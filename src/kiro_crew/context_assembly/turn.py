@@ -223,7 +223,13 @@ def post_compaction_parts(
         )
         caps = ctx._resolve_caps(model_window)
         required_skills, skills_ctx = _inclusion.skill_parts(
-            builder, globs=_globs, project=project, caps=caps, lazy_skills=lazy_skills
+            builder,
+            globs=_globs,
+            project=project,
+            caps=caps,
+            lazy_skills=lazy_skills,
+            provider_type=provider_type,
+            agent=agent,
         )
         skills_ctx = "".join(required_skills) + skills_ctx
         if skills_ctx:

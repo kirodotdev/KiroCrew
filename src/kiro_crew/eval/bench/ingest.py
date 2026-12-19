@@ -473,7 +473,13 @@ def ingest_instance(
                 # either is equally defensible, but silently overwriting the mapping
                 # would make turn-level recall depend on iteration order. Keep the
                 # first and let the drop be counted below.
-                first_seen = text in text_to_turn
+                #
+                # Keyed on the text as STORED: `write_episodic` strips the text before
+                # it writes, and every reader of this map looks a row up by the text
+                # the store hands back, so a fragment with whitespace at either end
+                # (an EventQA chunk cut at a space) is otherwise never attributed.
+                stored_text = text.strip()
+                first_seen = stored_text in text_to_turn
                 embedding = embed_fn(text)
                 # A NaN, an infinity or only zeros is stored as a NULL embedding too.
                 if embedding is None or not (all(map(math.isfinite, embedding)) and any(embedding)):
@@ -505,7 +511,7 @@ def ingest_instance(
                 )
                 if ok and not first_seen:
                     report.written += 1
-                    text_to_turn[text] = unit_id
+                    text_to_turn[stored_text] = unit_id
                 else:
                     report.dropped_fragments += 1
                     # Classify the cause while the text is still to hand. `write_episodic` returns

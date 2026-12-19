@@ -26,6 +26,13 @@
 //   tray's Ask also makes it the key window, so typing reaches it while the app
 //   in front stays in front. A click in the panel does activate the app as a
 //   rule; the gateway's takeover check allows for both.
+// - Kiro Crew keeps its Dock tile, and stays the active app, while the panel
+//   shows and after it hides. On macOS the call that puts the panel on every
+//   Space and over full-screen apps would otherwise turn the app into an
+//   accessory: its tile leaves the Dock, and an app that was active gives
+//   that up, so the panel made from the main window loses the keys. The call
+//   passes `skipTransformProcessType`, so the process type never changes; the
+//   panel style alone keeps the panel over full-screen apps.
 // - It is content-protected, so it never shows in a screenshot, a recording or
 //   a screen share, as the desktop window host's windows are.
 // - Its title stays "Kiro Crew" whatever the page sets, which the Computer Use
@@ -219,7 +226,9 @@ function createPanelWindow({
     // The window facade's locality check reads the backend a window shows.
     panel._mcBackendUrl = backendUrl;
     panel.setAlwaysOnTop(true, "floating");
-    panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    // Without skipTransformProcessType, macOS makes the app an accessory here:
+    // no Dock tile, and an active app hands the keys to the next app.
+    panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     // Never in the person's screenshots, recordings or screen shares.
     panel.setContentProtection(true);
     panel.on("resize", () => redrawShadow());

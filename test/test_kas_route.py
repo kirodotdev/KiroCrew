@@ -581,6 +581,51 @@ class TestCrewSignInLapsed:
         monkeypatch.setattr(lts_sign_in, "resolve", _resolve)
         assert kas_route.crew_sign_in_lapsed() is expected
 
+    @pytest.mark.parametrize("bundle", [True, False], ids=["bundle", "relay"])
+    def test_a_key_put_first_on_the_bundle_takes_no_stored_sign_in(self, monkeypatch, bundle):
+        monkeypatch.setattr("kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: None)
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda **k: True)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda *a, **k: True)
+        monkeypatch.setattr(
+            kas_route, "resolve_kas_route", lambda **k: kas_route.KasRoute(bundle=bundle)
+        )
+
+        def _lapsed(**kwargs):
+            raise lts_sign_in.SignInError(
+                "expired", lts_sign_in.CAUSE_SIGN_IN_UNUSABLE, lts_sign_in.Source.VAULT
+            )
+
+        monkeypatch.setattr(lts_sign_in, "resolve", _lapsed)
+        assert kas_route.crew_sign_in_lapsed() is (not bundle)
+
+    @pytest.mark.parametrize(
+        "pins,needs_sign_in", [({""}, False), ({"kiro"}, True), ({"", "kiro"}, True)]
+    )
+    def test_a_relay_bots_lapsed_sign_in_is_not_hidden_by_the_default_key(
+        self, monkeypatch, pins, needs_sign_in
+    ):
+        from kiro_crew.dashboard.handlers.acp_backend_status import _crewmate_harness
+
+        monkeypatch.setattr("kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: None)
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda **k: True)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda *a, **k: True)
+        monkeypatch.setattr(kas_route, "_crew_holds_usable_sign_in", lambda: False)
+        monkeypatch.setattr(
+            kas_route,
+            "resolve_kas_route",
+            lambda *, pin="", **k: kas_route.KasRoute(bundle=not pin),
+        )
+        monkeypatch.setattr(
+            "kiro_crew.crewmate_harness.inherited_harness_source",
+            lambda config: SimpleNamespace(as_dict=lambda: {}),
+        )
+        monkeypatch.setattr("kiro_crew.crewmate_harness.bots_kept_on_kas", lambda config: [])
+        monkeypatch.setattr("kiro_crew.crewmate_harness.kas_bot_route_pins", lambda config: pins)
+        assert kas_route.crew_sign_in_lapsed() is False
+        readout = _crewmate_harness()
+        assert readout is not None
+        assert readout["bots_need_sign_in"] is needs_sign_in
+
 
 class TestRouteText:
     def test_the_automatic_route_says_why(self):

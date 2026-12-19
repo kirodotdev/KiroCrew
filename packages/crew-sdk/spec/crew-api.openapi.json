@@ -2349,6 +2349,7 @@
                 "type": "integer"
               },
               "rate_limit_per_minute": {
+                "description": "Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).",
                 "type": "integer"
               }
             },
@@ -3115,6 +3116,36 @@
         "required": [
           "model",
           "input"
+        ],
+        "type": "object"
+      },
+      "CreateScheduleRequest": {
+        "description": "Runs only an agent message; scripts and shell commands are not available (the script and command modes of today's cron are not opened).",
+        "properties": {
+          "conversation": {
+            "description": "Run in an existing conversation; omit to start a new one each time.",
+            "pattern": "^conv_",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "model": {
+            "description": "The agent id of this app's capability bundle, or a Bot id the grant allows. With a Bot, every trigger runs under the rules for conversations that use a Bot as the model.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/ScheduleSpec"
+          }
+        },
+        "required": [
+          "name",
+          "model",
+          "message",
+          "schedule"
         ],
         "type": "object"
       },
@@ -4175,6 +4206,11 @@
               }
             ]
           },
+          "rate_limit_per_minute": {
+            "description": "The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH (request limit amendment, 2026-12-18, proposed).",
+            "minimum": 1,
+            "type": "integer"
+          },
           "scopes": {
             "items": {
               "type": "string"
@@ -4413,7 +4449,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global; and that how often an app searches is not limited yet (amendment, 2026-12-16, proposed).",
+            "description": "What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses (amendment, 2026-12-14, proposed), and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16, proposed); and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18).",
             "type": "object"
           },
           "status": {
@@ -4620,6 +4656,11 @@
           },
           "quota": {
             "$ref": "#/components/schemas/Quota"
+          },
+          "rate_limit_per_minute": {
+            "description": "The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed).",
+            "minimum": 1,
+            "type": "integer"
           },
           "scopes": {
             "items": {
@@ -6258,6 +6299,163 @@
           "crew.notice"
         ]
       },
+      "Schedule": {
+        "properties": {
+          "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "id": {
+            "pattern": "^sch_",
+            "type": "string"
+          },
+          "last_run": {
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              "response": {
+                "pattern": "^resp_",
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "ok",
+                  "error",
+                  "skipped_quota"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_run_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "object": {
+            "const": "schedule"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/ScheduleSpec"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "paused"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "object",
+          "name",
+          "schedule",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ScheduleList": {
+        "description": "Paged list. Page by id cursor: the next page passes `after=last_id`.",
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/Schedule"
+            },
+            "type": "array"
+          },
+          "first_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "last_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "object": {
+            "const": "list"
+          }
+        },
+        "required": [
+          "object",
+          "data",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "ScheduleRun": {
+        "properties": {
+          "response": {
+            "pattern": "^resp_",
+            "type": "string"
+          },
+          "schedule": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "schedule",
+          "response"
+        ],
+        "type": "object"
+      },
+      "ScheduleSpec": {
+        "description": "Exactly one of these.",
+        "oneOf": [
+          {
+            "required": [
+              "every_secs"
+            ]
+          },
+          {
+            "required": [
+              "cron"
+            ]
+          },
+          {
+            "required": [
+              "at"
+            ]
+          }
+        ],
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "cron": {
+            "description": "Five-field cron expression.",
+            "type": "string"
+          },
+          "every_secs": {
+            "minimum": 60,
+            "type": "integer"
+          },
+          "timezone": {
+            "description": "IANA time zone. Defaults to the user's time zone.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "Timestamp": {
         "description": "Unix seconds.",
         "type": "integer"
@@ -6308,7 +6506,7 @@
       },
       "UpdateGrantRequest": {
         "additionalProperties": false,
-        "description": "Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.",
+        "description": "Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed).",
         "minProperties": 1,
         "properties": {
           "bots": {
@@ -6368,12 +6566,70 @@
             },
             "type": "object"
           },
+          "rate_limit_per_minute": {
+            "description": "The grant's requests in any 60 seconds from its next request, a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did (request limit amendment, 2026-12-18, proposed).",
+            "maximum": 600,
+            "minimum": 1,
+            "type": "integer"
+          },
           "status": {
             "const": "paused",
             "description": "The owner pauses this app in one step: the grant records pause.by user. After that a wake is 403 grant_paused, a tool call returns the tool error grant_paused, and queued wakes are dropped."
           },
           "wake_limits": {
             "$ref": "#/components/schemas/WakeLimits"
+          }
+        },
+        "type": "object"
+      },
+      "UpdateScheduleRequest": {
+        "minProperties": 1,
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/UpdateScheduleSpec"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "paused"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "UpdateScheduleSpec": {
+        "additionalProperties": false,
+        "description": "Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.",
+        "oneOf": [
+          {
+            "required": [
+              "every_secs"
+            ]
+          },
+          {
+            "required": [
+              "cron"
+            ]
+          }
+        ],
+        "properties": {
+          "cron": {
+            "description": "Five-field cron expression.",
+            "type": "string"
+          },
+          "every_secs": {
+            "minimum": 60,
+            "type": "integer"
+          },
+          "timezone": {
+            "description": "IANA time zone. Keeps the schedule's own when omitted.",
+            "type": "string"
           }
         },
         "type": "object"
@@ -6531,7 +6787,7 @@
     }
   },
   "info": {
-    "description": "The 66 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 71 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -10012,6 +10268,9 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLargeNoQuota"
           },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
           "503": {
             "$ref": "#/components/responses/InstanceUnavailableNoQuota"
           }
@@ -10203,7 +10462,7 @@
     },
     "/v1/crew/knowledge/search": {
       "post": {
-        "description": "Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. The route has no per-grant rate limit yet, so an app that holds the scope can cause that spend on every call; the consent text for knowledge:read says so.",
+        "description": "Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. An app that holds the scope can cause that spend on every call, up to its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18); the consent text for knowledge:read says so.",
         "operationId": "searchKnowledge",
         "parameters": [
           {
@@ -12529,7 +12788,7 @@
         "x-crew-tier": "owner"
       },
       "patch": {
-        "description": "Takes effect at once: the next request uses the new values; a turn in flight finishes its reserved part.\n\nPause amendments, 2026-12-04, proposed. (1) For a grant made through local authorization, the host owner's credential is required, and Shared Crew teammates and app tokens receive 403 owner_only, so no app pauses, resumes or changes its own grant. The body may hold `status` (only `paused`) and `bots`. `quota`, `wake_limits`, `monitor` and `notify_per_hour` are not served yet: a body with any of them is 422 capability_unavailable and changes nothing, whatever else it holds. A body that is empty, holds another field, or sets `status` to anything but `paused` is 400. A grant that is revoked or past its expiry is 404. (2) `bots.ids` is the grant's new list of Bots and must name only Bots the grant holds; naming another is 403 insufficient_scope, and the app has to ask again for consent. A Bot left out is no longer the grant's from the next request. (3) A pause is stored before the answer, with `pause.by` user and `pause.at`, and holds across a gateway restart. From the next request, every operation that serves the grant's app credential answers 403 grant_paused, except `GET /v1/crew/grant`; a request admitted before the pause was stored finishes. grant_paused is given after the checks of tier, entitlement and scope and before the operation reads anything, so it is the same answer whichever resource the request names. A token that is not valid, has expired, or belongs to a revoked grant is answered 401 as before, never grant_paused. The app's refresh token still works at `/oauth/token`, and the access token it gives is answered the same; the app can still give up the grant at `/oauth/revoke`. (4) This replaces \"a turn in flight finishes its reserved part\" for a pause: a pause stops the grant's running turns as a revoke does, once the pause is stored, because the tool error grant_paused that would hold a running turn's tool calls is not built. A stopped turn reads `cancelled`, and a tool approval it waited on reads `expired` with reason `turn_cancelled`. A change that only removes Bots stops no turn. (5) A pause does not stop the grant's clocks: the grant still ends at its `expires_at`, and earlier when its refresh token runs out unused. A revoke, by the owner, by the app, or for a code or refresh token used again, ends a paused grant as it ends an active one. Pausing a paused grant answers it unchanged. No event is sent for a pause or a resume.\n\nEntitlement amendment, 2026-12-07, proposed. For a grant made through local authorization the body may also hold `entitlements`, the grant's new full list, which may only drop entitlements it holds; naming another is 422 entitlement_not_held and changes nothing. One that is dropped is gone from the next request, the app's tokens already issued included, and a call that needs it is 403 entitlement_required. The scope it unlocks stays on the grant.",
+        "description": "Takes effect at once: the next request uses the new values; a turn in flight finishes its reserved part.\n\nPause amendments, 2026-12-04, proposed. (1) For a grant made through local authorization, the host owner's credential is required, and Shared Crew teammates and app tokens receive 403 owner_only, so no app pauses, resumes or changes its own grant. The body may hold `status` (only `paused`) and `bots`. `quota`, `wake_limits`, `monitor` and `notify_per_hour` are not served yet: a body with any of them is 422 capability_unavailable and changes nothing, whatever else it holds. A body that is empty, holds another field, or sets `status` to anything but `paused` is 400. A grant that is revoked or past its expiry is 404. (2) `bots.ids` is the grant's new list of Bots and must name only Bots the grant holds; naming another is 403 insufficient_scope, and the app has to ask again for consent. A Bot left out is no longer the grant's from the next request. (3) A pause is stored before the answer, with `pause.by` user and `pause.at`, and holds across a gateway restart. From the next request, every operation that serves the grant's app credential answers 403 grant_paused, except `GET /v1/crew/grant`; a request admitted before the pause was stored finishes. grant_paused is given after the checks of tier, entitlement and scope and before the operation reads anything, so it is the same answer whichever resource the request names. A token that is not valid, has expired, or belongs to a revoked grant is answered 401 as before, never grant_paused. The app's refresh token still works at `/oauth/token`, and the access token it gives is answered the same; the app can still give up the grant at `/oauth/revoke`. (4) This replaces \"a turn in flight finishes its reserved part\" for a pause: a pause stops the grant's running turns as a revoke does, once the pause is stored, because the tool error grant_paused that would hold a running turn's tool calls is not built. A stopped turn reads `cancelled`, and a tool approval it waited on reads `expired` with reason `turn_cancelled`. A change that only removes Bots stops no turn. (5) A pause does not stop the grant's clocks: the grant still ends at its `expires_at`, and earlier when its refresh token runs out unused. A revoke, by the owner, by the app, or for a code or refresh token used again, ends a paused grant as it ends an active one. Pausing a paused grant answers it unchanged. No event is sent for a pause or a resume.\n\nEntitlement amendment, 2026-12-07, proposed. For a grant made through local authorization the body may also hold `entitlements`, the grant's new full list, which may only drop entitlements it holds; naming another is 422 entitlement_not_held and changes nothing. One that is dropped is gone from the next request, the app's tokens already issued included, and a call that needs it is 403 entitlement_required. The scope it unlocks stays on the grant.\n\nRequest limit amendment, 2026-12-18, proposed. The body may also hold `rate_limit_per_minute`, the grant's requests in any 60 seconds (the request limit of RFC section 4.3), a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. It holds from the grant's next request, for every kind of grant, an installed App's included, and GET /v1/crew/grant, GET /v1/crew/owner/grants and, for the app, GET /v1/crew/capabilities report it. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it.",
         "operationId": "updateOwnerGrant",
         "parameters": [
           {
@@ -12704,6 +12963,553 @@
         "x-crew-spec-operation-id": "post_v1_crew_owner_grants_grant_id_resume",
         "x-crew-status": "available",
         "x-crew-tier": "owner"
+      }
+    },
+    "/v1/crew/schedules": {
+      "get": {
+        "description": "Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) Newest first, paged with after and limit (1 to 100, default 20). (2) status is paused while the schedule is paused, and an at schedule reads paused once it has run; next_run_at is null while paused. (3) last_run is null before the first run; its response is the resp_ id the run is kept under, which GET /v1/responses/{id} reads, with schedules:manage alone too (that operation's amendment (8), 2026-12-18, proposed). It is omitted when the run could not be kept. A manual run refused or stopped before its turn starts also has a last_run without response; its failed Response remains readable under the id that POST /v1/crew/schedules/{schedule_id}/run returned. last_run.status is ok when the turn completed and error otherwise; skipped_quota is not served, because per-grant quota is not built.",
+        "operationId": "listSchedules",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/After"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleList"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Crew-Quota-Limit": {
+                "$ref": "#/components/headers/X-Crew-Quota-Limit"
+              },
+              "X-Crew-Quota-Remaining": {
+                "$ref": "#/components/headers/X-Crew-Quota-Remaining"
+              },
+              "X-Crew-Quota-Reset": {
+                "$ref": "#/components/headers/X-Crew-Quota-Reset"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "delegatedCredential": [
+              "schedules:manage"
+            ]
+          },
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "List this grant's schedules",
+        "tags": [
+          "schedules"
+        ],
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
+        "x-crew-entitlement": "schedules.manage",
+        "x-crew-not-served-yet": {
+          "response-headers": [
+            "X-Crew-Quota-Limit",
+            "X-Crew-Quota-Remaining",
+            "X-Crew-Quota-Reset"
+          ]
+        },
+        "x-crew-phase": "2",
+        "x-crew-scope": "schedules:manage",
+        "x-crew-spec-operation-id": "get_v1_crew_schedules",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      },
+      "post": {
+        "description": "Each run spends credits against the same grant quota; when quota is short the run is skipped and last_run.status=skipped_quota. Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) model follows POST /v1/responses: an app names a Bot its grant may run a turn with, which needs bots:chat (else 403 insufficient_scope; any other name is 404 model_not_found); the owner names any model GET /v1/models lists. It is judged again at every run. (2) A body field the request does not name, an empty name, model or message, a schedule that is not exactly one of every_secs (60 or more), cron (five fields) and at (a future time), a timezone that is not an IANA zone, a message POST /v1/responses would refuse, and a conversation that is not one of the caller's own are 400 invalid_request with param naming the field. Proposal: a message longer than 200 KiB once JSON-escaped is 400 invalid_request with param message, so the schedule a create answers always fits the 256 KiB result that Idempotency-Key keeps. (3) Proposal, with no measured data: an app's grant keeps at most 20 schedules; past it the answer is 403 schedule_limit_reached and nothing is written. When this machine's policy turns scheduled jobs off (capabilities.cron), every caller gets 403 cron_disabled and nothing is written. It bounds the turns an app can start unattended while per-grant quota is not built. The owner has no such limit. (4) Each run is one turn as POST /v1/responses runs it for the same caller: an app's turn runs on a session of its grant, every tool call waits for the owner and the Bot's memory is used as the grant's memory setting says. A run continues the conversation named here, or starts a new one each time. While the grant is paused a run is skipped; once it has ended, or no longer holds the scope, the entitlement or the Bot, a run fails. A revoke deletes the grant's schedules, and a grant that ended another way loses each schedule at its next run. Two creates at once cannot both take the last place. (5) Idempotency-Key is honoured.",
+        "operationId": "createSchedule",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "message": "Summarize yesterday's changes",
+                "model": "agent_writer",
+                "name": "Morning summary",
+                "schedule": {
+                  "cron": "0 9 * * 1-5",
+                  "timezone": "Asia/Shanghai"
+                }
+              },
+              "schema": {
+                "$ref": "#/components/schemas/CreateScheduleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Crew-Quota-Limit": {
+                "$ref": "#/components/headers/X-Crew-Quota-Limit"
+              },
+              "X-Crew-Quota-Remaining": {
+                "$ref": "#/components/headers/X-Crew-Quota-Remaining"
+              },
+              "X-Crew-Quota-Reset": {
+                "$ref": "#/components/headers/X-Crew-Quota-Reset"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "delegatedCredential": [
+              "schedules:manage"
+            ]
+          },
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Create a schedule",
+        "tags": [
+          "schedules"
+        ],
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
+        "x-crew-entitlement": "schedules.manage",
+        "x-crew-not-served-yet": {
+          "response-headers": [
+            "X-Crew-Quota-Limit",
+            "X-Crew-Quota-Remaining",
+            "X-Crew-Quota-Reset"
+          ]
+        },
+        "x-crew-phase": "2",
+        "x-crew-scope": "schedules:manage",
+        "x-crew-spec-operation-id": "post_v1_crew_schedules",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/schedules/{schedule_id}": {
+      "delete": {
+        "description": "Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) The answer is the Deleted object with object schedule.",
+        "operationId": "deleteSchedule",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "sch_ id",
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Crew-Quota-Limit": {
+                "$ref": "#/components/headers/X-Crew-Quota-Limit"
+              },
+              "X-Crew-Quota-Remaining": {
+                "$ref": "#/components/headers/X-Crew-Quota-Remaining"
+              },
+              "X-Crew-Quota-Reset": {
+                "$ref": "#/components/headers/X-Crew-Quota-Reset"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "delegatedCredential": [
+              "schedules:manage"
+            ]
+          },
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Delete a schedule",
+        "tags": [
+          "schedules"
+        ],
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
+        "x-crew-entitlement": "schedules.manage",
+        "x-crew-not-served-yet": {
+          "response-headers": [
+            "X-Crew-Quota-Limit",
+            "X-Crew-Quota-Remaining",
+            "X-Crew-Quota-Reset"
+          ]
+        },
+        "x-crew-phase": "2",
+        "x-crew-scope": "schedules:manage",
+        "x-crew-spec-operation-id": "delete_v1_crew_schedules_schedule_id",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      },
+      "patch": {
+        "description": "Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) name, message, schedule and status; at least one. A schedule replaces every_secs or cron; at cannot be set here (400 invalid_request, param schedule.at): delete the schedule and create a new one. A schedule without timezone keeps the one it had. (2) status paused pauses the schedule and active resumes it.",
+        "operationId": "updateSchedule",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "sch_ id",
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateScheduleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Crew-Quota-Limit": {
+                "$ref": "#/components/headers/X-Crew-Quota-Limit"
+              },
+              "X-Crew-Quota-Remaining": {
+                "$ref": "#/components/headers/X-Crew-Quota-Remaining"
+              },
+              "X-Crew-Quota-Reset": {
+                "$ref": "#/components/headers/X-Crew-Quota-Reset"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "delegatedCredential": [
+              "schedules:manage"
+            ]
+          },
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Change, pause or resume",
+        "tags": [
+          "schedules"
+        ],
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
+        "x-crew-entitlement": "schedules.manage",
+        "x-crew-not-served-yet": {
+          "response-headers": [
+            "X-Crew-Quota-Limit",
+            "X-Crew-Quota-Remaining",
+            "X-Crew-Quota-Reset"
+          ]
+        },
+        "x-crew-phase": "2",
+        "x-crew-scope": "schedules:manage",
+        "x-crew-spec-operation-id": "patch_v1_crew_schedules_schedule_id",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/schedules/{schedule_id}/run": {
+      "post": {
+        "description": "Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged again. Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) The response id is drawn before the run starts and reads 404 until its turn starts; a run refused before its turn starts, by the grant or by a gate of the gateway, is kept as a failed Response under that id. (2) While the schedule is running, or an earlier run has not reached its turn, the answer is 409 schedule_running. A model the grant may no longer run is 404 model_not_found. (3) A paused schedule runs too. (4) Idempotency-Key is honoured: a retry with the same key answers the first run and starts none. Spending against a quota is not served yet.",
+        "operationId": "runSchedule",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "sch_ id",
+            "in": "path",
+            "name": "schedule_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleRun"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Crew-Quota-Limit": {
+                "$ref": "#/components/headers/X-Crew-Quota-Limit"
+              },
+              "X-Crew-Quota-Remaining": {
+                "$ref": "#/components/headers/X-Crew-Quota-Remaining"
+              },
+              "X-Crew-Quota-Reset": {
+                "$ref": "#/components/headers/X-Crew-Quota-Reset"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "delegatedCredential": [
+              "schedules:manage"
+            ]
+          },
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Trigger once now",
+        "tags": [
+          "schedules"
+        ],
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
+        "x-crew-entitlement": "schedules.manage",
+        "x-crew-not-served-yet": {
+          "response-headers": [
+            "X-Crew-Quota-Limit",
+            "X-Crew-Quota-Remaining",
+            "X-Crew-Quota-Reset"
+          ]
+        },
+        "x-crew-phase": "2",
+        "x-crew-scope": "schedules:manage",
+        "x-crew-spec-operation-id": "post_v1_crew_schedules_schedule_id_run",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
       }
     },
     "/v1/crew/token": {
@@ -13742,7 +14548,7 @@
     },
     "/v1/responses/{response_id}": {
       "get": {
-        "description": "Holding either conversations:read or responses:write is enough; with only responses:write, only responses this grant created can be read. Stream events are stored with the response, so the stream can be resumed. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period this returns 404 not_found. Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) The events themselves are not stored. For a turn that was answered as a stream, the text of each of its deltas is stored and the same events are made from it again when the stream is read. A turn that was answered as JSON has no stream to store; its stream is built from the stored Response. (2) A turn that is still running reads in_progress with no output, and with stream=true its two opening events are sent and the stream closes: the rest of a running stream cannot be followed yet. (3) The `crew_api.retention_days` setting is not built yet: a response is kept 30 days. (4) A query value the parameters do not allow is 400 invalid_request. (5) A turn whose reply text is larger than 1 MiB (UTF-8), or whose input texts and ignored field names together, as sent, are larger than 1 MiB, is answered as ever and is not stored: reading it returns 404 not_found. The limits are the same for a turn answered as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02: (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation's latest turn ended, and reads 404 not_found once the conversation's retention is over; its input items follow the same rule. Amendment, 2026-12-08, proposed: (7) An app credential reads only the responses its own grant created, with either scope; any other response, the owner's included, reads 404 not_found.",
+        "description": "Holding either conversations:read or responses:write is enough; with only responses:write, only responses this grant created can be read. Stream events are stored with the response, so the stream can be resumed. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period this returns 404 not_found. Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) The events themselves are not stored. For a turn that was answered as a stream, the text of each of its deltas is stored and the same events are made from it again when the stream is read. A turn that was answered as JSON has no stream to store; its stream is built from the stored Response. (2) A turn that is still running reads in_progress with no output, and with stream=true its two opening events are sent and the stream closes: the rest of a running stream cannot be followed yet. (3) The `crew_api.retention_days` setting is not built yet: a response is kept 30 days. (4) A query value the parameters do not allow is 400 invalid_request. (5) A turn whose reply text is larger than 1 MiB (UTF-8), or whose input texts and ignored field names together, as sent, are larger than 1 MiB, is answered as ever and is not stored: reading it returns 404 not_found. The limits are the same for a turn answered as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02: (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation's latest turn ended, and reads 404 not_found once the conversation's retention is over; its input items follow the same rule. Amendment, 2026-12-08, proposed: (7) An app credential reads only the responses its own grant created, with either scope; any other response, the owner's included, reads 404 not_found. Amendment, 2026-12-18, proposed: (8) An app credential whose grant holds schedules:manage and the entitlement schedules.manage, and neither conversations:read nor responses:write, reads the responses of the runs its own grant's schedules started (the `response` that POST /v1/crew/schedules/{schedule_id}/run answers and `last_run.response` names), except every run of a schedule that names a conversation, since its turn is given that conversation's earlier turns; any other response of its grant is 403 insufficient_scope, a grant without the entitlement is 403 entitlement_required, and a response of another grant reads 404 not_found.",
         "operationId": "getResponse",
         "parameters": [
           {
@@ -13904,6 +14710,11 @@
             ]
           },
           {
+            "delegatedCredential": [
+              "schedules:manage"
+            ]
+          },
+          {
             "firstPartySession": []
           }
         ],
@@ -13925,7 +14736,8 @@
         "x-crew-phase": "1a",
         "x-crew-scope": [
           "conversations:read",
-          "responses:write"
+          "responses:write",
+          "schedules:manage"
         ],
         "x-crew-spec-operation-id": "get_v1_responses_response_id",
         "x-crew-stability": "preview",
@@ -14179,6 +14991,7 @@
     "GrantList",
     "GrantRequestList",
     "InputItemList",
+    "ScheduleList",
     "WorkflowRunList"
   ]
 }

@@ -106,17 +106,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Max Concurrent Subagents"
   },
   {
-    "id": "agent.max-turns-per-subagent",
-    "labelKey": "pages.overview.kiroCrewCfgTab.max_turns_per_subagent",
-    "tab": "agent",
-    "type": "input",
-    "occurrence": 1,
-    "configKey": "agent.subagent_max_turns",
-    "settingId": "agent.max-turns-per-subagent",
-    "label": "Max Turns per Subagent",
-    "description": "How many tool calls one subagent may make before it stops. A turn is one tool call (1–1000). Default: 1000."
-  },
-  {
     "id": "agent.model-strands",
     "label": "Model (Strands)",
     "labelKey": "pages.developer.strandsSetup.model_label",
@@ -1232,23 +1221,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.folder_suggestions_auto_apply"
   },
   {
-    "id": "chat.approval-mode-for-new-chats",
-    "label": "Approval Mode for New Chats",
-    "labelKey": "pages.settings.chatPanel.default_approval_mode",
-    "hint": "Trust also answers your block rules; locked safety rules still refuse, and risky actions like wiping a disk still ask. Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
-    "tab": "chat",
-    "type": "select",
-    "occurrence": 1,
-    "params": {
-      "sub": "sessions"
-    },
-    "configKey": "dashboard.default_approval_mode"
-  },
-  {
     "id": "chat.auto-compact-threshold",
     "label": "Auto-Compact Threshold",
     "labelKey": "pages.settings.chatPanel.auto_compact_threshold",
-    "hint": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to KAS sessions, which compact on their own.",
+    "hint": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to Kiro Agent sessions, which compact on their own.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,
@@ -2862,7 +2838,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.artifacts-via-crew-api",
     "label": "Artifacts via Crew API",
     "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
-    "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
+    "hint": "Covers: the Artifacts list, an artifact's Versions list, its comments, and the open chat's finished replies and tool calls. Turn this off if a covered page fails to load.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2982,11 +2958,11 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
-    "id": "developer.kas-background-jobs",
-    "label": "KAS background jobs",
+    "id": "developer.kiro-agent-background-jobs",
+    "label": "Kiro Agent background jobs",
     "labelKey": "pages.developer.featurePreviewsTab.kas_background_jobs",
     "description": "Each job that ends starts a turn, which uses credits.",
-    "hint": "In your own KAS chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
+    "hint": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2995,11 +2971,11 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.kas-sub-agents",
-    "label": "KAS sub-agents",
+    "id": "developer.kiro-agent-sub-agents",
+    "label": "Kiro Agent sub-agents",
     "labelKey": "pages.developer.featurePreviewsTab.kas_subagents",
     "description": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
-    "hint": "In KAS chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
+    "hint": "In Kiro Agent chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3467,7 +3443,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "display.font-family",
     "label": "Font Family",
     "labelKey": "pages.settings.displayPanel.font_family",
-    "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.",
+    "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.",
     "tab": "display",
     "type": "buttonGroup",
     "occurrence": 1,

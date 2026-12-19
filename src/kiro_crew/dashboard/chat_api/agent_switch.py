@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         KiroCrewConfig,
         LLMProvider,
         _app_cancel_denied,
+        _background_jobs_response,
         _ChatSlot,
         _CommitToken,
         _default_template_stamp,
@@ -702,6 +703,11 @@ async def switch_slot_agent(
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        # A background job runs between turns, so the turn probe above reads idle,
+        # and the reset would stop it. The reset re-reads it in its lock hold.
+        jobs_409 = _background_jobs_response(busy_provider)
+        if jobs_409 is not None:
+            return jobs_409
         # Rollback baseline for the session_rebound path below. The commit is
         # otherwise deliberately not rolled back on a failing reset (see the
         # teardown_incomplete comment), so this is the ONE case that unwinds.
@@ -1145,6 +1151,13 @@ async def switch_slot_agent(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
         teardown_incomplete = False
+        from kiro_crew.agent_sdk.background_tasks import provider_running_jobs
+
+        def _runs_jobs() -> bool:
+            # Read in the reset's pop lock hold: a job recorded after every check
+            # above, while the reset waited for that lock, still declines it.
+            return provider_running_jobs(state.sessions.get_provider(session_key)) > 0
+
         reset_ok = True
         # The switch is COMMITTED already (slot.agent above), so a POST-POP
         # teardown raise is answered as a success with a degraded-teardown
@@ -1162,7 +1175,7 @@ async def switch_slot_agent(
         # reads.
         try:
             reset_verdict = await _reset_slot_session_or_warn(
-                state, slot, session_key, switch_kind="agent"
+                state, slot, session_key, switch_kind="agent", refuse_if=_runs_jobs
             )
         except BaseException:
             # The identity probe proved the pop never happened: the old
@@ -1190,6 +1203,11 @@ async def switch_slot_agent(
             # there was nothing to tear down — the next message cold-starts
             # under the new binding, which is what the reset would arrange.
             busy_provider = state.sessions.get_provider(session_key)
+            jobs_409 = _background_jobs_response(busy_provider)
+            if jobs_409 is not None:
+                # The reset declined on a job recorded after the check above.
+                _rollback_switch()
+                return jobs_409
             if isinstance(busy_provider, LLMProvider):
                 if busy_provider.has_active_turn():
                     _rollback_switch()
@@ -1204,7 +1222,7 @@ async def switch_slot_agent(
                 # the first-attempt guard prevents.
                 try:
                     reset_verdict = await _reset_slot_session_or_warn(
-                        state, slot, session_key, switch_kind="agent"
+                        state, slot, session_key, switch_kind="agent", refuse_if=_runs_jobs
                     )
                 except BaseException:
                     _rollback_switch()
@@ -1214,6 +1232,11 @@ async def switch_slot_agent(
                     teardown_incomplete = True
                 else:
                     reset_ok = reset_verdict
+                if not reset_ok and not teardown_incomplete:
+                    jobs_409 = _background_jobs_response(state.sessions.get_provider(session_key))
+                    if jobs_409 is not None:
+                        _rollback_switch()
+                        return jobs_409
                 if (
                     not reset_ok
                     and not teardown_incomplete

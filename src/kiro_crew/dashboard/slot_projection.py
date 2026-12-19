@@ -585,6 +585,18 @@ class SlotProjection:
                 # relays it shows its text beside the approving choice, or offers none.
                 if meta.get("aws_first_use") == "1":
                     pending_approval_info["aws_first_use"] = "1"
+                if meta.get("soft_confirm"):
+                    # A held irreversible cloud command (``security.soft_confirm``),
+                    # as the coordinator branch below carries it, so a card that
+                    # relays the request shows its warning.
+                    pending_approval_info["soft_confirm"] = redact(str(meta["soft_confirm"]))
+                    pending_approval_info["soft_confirm_why"] = redact(
+                        str(meta.get("soft_confirm_why") or "")
+                    )
+                if any(str(k).startswith("deny_override_") for k in meta):
+                    # A deny-rule override: its own decisions, which only its own
+                    # card in the session's chat sends.
+                    pending_approval_info["deny_override"] = "1"
                 break
         if pending_approval_info is None and coordinator_pending:
             # No unresolved permission row supplied the card: the pending
@@ -802,6 +814,9 @@ class SlotProjection:
             "trust": slot._trust,
             "trust_scope": live_trust_scope(slot),
             "trust_reads": slot._trust_reads,
+            # The chat's own YOLO (``chat_yolo``): -1 until shutdown, 0 when off.
+            "chat_yolo_remaining_secs": chat_yolo_remaining(slot),
+            "mode_own_pick": slot._mode_own_pick,
             "trusted_patterns_count": len(slot._trusted_patterns),
             "slack_linked": slot._slack_linked,
             "slack_channel": slot._slack_channel,
@@ -868,3 +883,17 @@ class SlotProjection:
             # or ``None`` for every other session. Counts and fixed words only.
             "work_aggregate": getattr(slot, "_work_aggregate", None),
         }
+
+
+def chat_yolo_remaining(slot: Any) -> int:
+    """Seconds left on *slot*'s own YOLO where it reaches the chat; 0 when it does not."""
+    from kiro_crew.dashboard import chat_yolo
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.deny_override import slot_is_owners
+
+    try:
+        if not slot_is_owners(slot):
+            return 0
+        return chat_yolo.remaining_secs(effective_session_key(slot))
+    except Exception:
+        return 0

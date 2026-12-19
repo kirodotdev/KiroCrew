@@ -955,7 +955,15 @@ async def run_github_command(
         body_kind="json",
         auth=["bearer"],
         ok={200: None},
-        errors={400: m.Error, 401: m.Error, 403: m.Error, 404: m.Error, 413: m.Error, 503: m.Error},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            413: m.Error,
+            429: m.Error,
+            503: m.Error,
+        },
     )
     return result
 
@@ -1011,7 +1019,7 @@ async def search_knowledge(
 ) -> m.KnowledgeResult:
     """Knowledge base search (off by default)
 
-    Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. The route has no per-grant rate limit yet, so an app that holds the scope can cause that spend on every call; the consent text for knowledge:read says so.
+    Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. An app that holds the scope can cause that spend on every call, up to its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18); the consent text for knowledge:read says so.
     """
     result: m.KnowledgeResult = await t.call(
         "POST",
@@ -1739,6 +1747,8 @@ async def update_owner_grant(
     Pause amendments, 2026-12-04, proposed. (1) For a grant made through local authorization, the host owner's credential is required, and Shared Crew teammates and app tokens receive 403 owner_only, so no app pauses, resumes or changes its own grant. The body may hold `status` (only `paused`) and `bots`. `quota`, `wake_limits`, `monitor` and `notify_per_hour` are not served yet: a body with any of them is 422 capability_unavailable and changes nothing, whatever else it holds. A body that is empty, holds another field, or sets `status` to anything but `paused` is 400. A grant that is revoked or past its expiry is 404. (2) `bots.ids` is the grant's new list of Bots and must name only Bots the grant holds; naming another is 403 insufficient_scope, and the app has to ask again for consent. A Bot left out is no longer the grant's from the next request. (3) A pause is stored before the answer, with `pause.by` user and `pause.at`, and holds across a gateway restart. From the next request, every operation that serves the grant's app credential answers 403 grant_paused, except `GET /v1/crew/grant`; a request admitted before the pause was stored finishes. grant_paused is given after the checks of tier, entitlement and scope and before the operation reads anything, so it is the same answer whichever resource the request names. A token that is not valid, has expired, or belongs to a revoked grant is answered 401 as before, never grant_paused. The app's refresh token still works at `/oauth/token`, and the access token it gives is answered the same; the app can still give up the grant at `/oauth/revoke`. (4) This replaces "a turn in flight finishes its reserved part" for a pause: a pause stops the grant's running turns as a revoke does, once the pause is stored, because the tool error grant_paused that would hold a running turn's tool calls is not built. A stopped turn reads `cancelled`, and a tool approval it waited on reads `expired` with reason `turn_cancelled`. A change that only removes Bots stops no turn. (5) A pause does not stop the grant's clocks: the grant still ends at its `expires_at`, and earlier when its refresh token runs out unused. A revoke, by the owner, by the app, or for a code or refresh token used again, ends a paused grant as it ends an active one. Pausing a paused grant answers it unchanged. No event is sent for a pause or a resume.
 
     Entitlement amendment, 2026-12-07, proposed. For a grant made through local authorization the body may also hold `entitlements`, the grant's new full list, which may only drop entitlements it holds; naming another is 422 entitlement_not_held and changes nothing. One that is dropped is gone from the next request, the app's tokens already issued included, and a call that needs it is 403 entitlement_required. The scope it unlocks stays on the grant.
+
+    Request limit amendment, 2026-12-18, proposed. The body may also hold `rate_limit_per_minute`, the grant's requests in any 60 seconds (the request limit of RFC section 4.3), a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. It holds from the grant's next request, for every kind of grant, an installed App's included, and GET /v1/crew/grant, GET /v1/crew/owner/grants and, for the app, GET /v1/crew/capabilities report it. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it.
     """
     result: m.Grant = await t.call(
         "PATCH",
@@ -1816,6 +1826,175 @@ async def resume_owner_grant(
             403: m.Error,
             404: m.Error,
             409: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def list_schedules(
+    t: AsyncTransport,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    after: str | None = None,
+    limit: int | None = None,
+) -> m.ScheduleList:
+    """List this grant's schedules
+
+    Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) Newest first, paged with after and limit (1 to 100, default 20). (2) status is paused while the schedule is paused, and an at schedule reads paused once it has run; next_run_at is null while paused. (3) last_run is null before the first run; its response is the resp_ id the run is kept under, which GET /v1/responses/{id} reads, with schedules:manage alone too (that operation's amendment (8), 2026-12-18, proposed). It is omitted when the run could not be kept. A manual run refused or stopped before its turn starts also has a last_run without response; its failed Response remains readable under the id that POST /v1/crew/schedules/{schedule_id}/run returned. last_run.status is ok when the turn completed and error otherwise; skipped_quota is not served, because per-grant quota is not built.
+    """
+    result: m.ScheduleList = await t.call(
+        "GET",
+        "/v1/crew/schedules",
+        path_params={},
+        query={"after": after, "limit": limit},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.ScheduleList},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+async def create_schedule(
+    t: AsyncTransport,
+    body: m.CreateScheduleRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.Schedule:
+    """Create a schedule
+
+    Each run spends credits against the same grant quota; when quota is short the run is skipped and last_run.status=skipped_quota. Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) model follows POST /v1/responses: an app names a Bot its grant may run a turn with, which needs bots:chat (else 403 insufficient_scope; any other name is 404 model_not_found); the owner names any model GET /v1/models lists. It is judged again at every run. (2) A body field the request does not name, an empty name, model or message, a schedule that is not exactly one of every_secs (60 or more), cron (five fields) and at (a future time), a timezone that is not an IANA zone, a message POST /v1/responses would refuse, and a conversation that is not one of the caller's own are 400 invalid_request with param naming the field. Proposal: a message longer than 200 KiB once JSON-escaped is 400 invalid_request with param message, so the schedule a create answers always fits the 256 KiB result that Idempotency-Key keeps. (3) Proposal, with no measured data: an app's grant keeps at most 20 schedules; past it the answer is 403 schedule_limit_reached and nothing is written. When this machine's policy turns scheduled jobs off (capabilities.cron), every caller gets 403 cron_disabled and nothing is written. It bounds the turns an app can start unattended while per-grant quota is not built. The owner has no such limit. (4) Each run is one turn as POST /v1/responses runs it for the same caller: an app's turn runs on a session of its grant, every tool call waits for the owner and the Bot's memory is used as the grant's memory setting says. A run continues the conversation named here, or starts a new one each time. While the grant is paused a run is skipped; once it has ended, or no longer holds the scope, the entitlement or the Bot, a run fails. A revoke deletes the grant's schedules, and a grant that ended another way loses each schedule at its next run. Two creates at once cannot both take the last place. (5) Idempotency-Key is honoured.
+    """
+    result: m.Schedule = await t.call(
+        "POST",
+        "/v1/crew/schedules",
+        path_params={},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.Schedule},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def update_schedule(
+    t: AsyncTransport,
+    schedule_id: str,
+    body: m.UpdateScheduleRequest | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.Schedule:
+    """Change, pause or resume
+
+    Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) name, message, schedule and status; at least one. A schedule replaces every_secs or cron; at cannot be set here (400 invalid_request, param schedule.at): delete the schedule and create a new one. A schedule without timezone keeps the one it had. (2) status paused pauses the schedule and active resumes it.
+    """
+    result: m.Schedule = await t.call(
+        "PATCH",
+        "/v1/crew/schedules/{schedule_id}",
+        path_params={"schedule_id": schedule_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.Schedule},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def delete_schedule(
+    t: AsyncTransport,
+    schedule_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.Deleted:
+    """Delete a schedule
+
+    Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) The answer is the Deleted object with object schedule.
+    """
+    result: m.Deleted = await t.call(
+        "DELETE",
+        "/v1/crew/schedules/{schedule_id}",
+        path_params={"schedule_id": schedule_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.Deleted},
+        errors={401: m.Error, 403: m.Error, 404: m.Error, 429: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+async def run_schedule(
+    t: AsyncTransport,
+    schedule_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.ScheduleRun:
+    """Trigger once now
+
+    Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged again. Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) The response id is drawn before the run starts and reads 404 until its turn starts; a run refused before its turn starts, by the grant or by a gate of the gateway, is kept as a failed Response under that id. (2) While the schedule is running, or an earlier run has not reached its turn, the answer is 409 schedule_running. A model the grant may no longer run is 404 model_not_found. (3) A paused schedule runs too. (4) Idempotency-Key is honoured: a retry with the same key answers the first run and starts none. Spending against a quota is not served yet.
+    """
+    result: m.ScheduleRun = await t.call(
+        "POST",
+        "/v1/crew/schedules/{schedule_id}/run",
+        path_params={"schedule_id": schedule_id},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={202: m.ScheduleRun},
+        errors={
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            422: m.Error,
             429: m.Error,
             500: m.Error,
             503: m.Error,
@@ -2125,7 +2304,7 @@ async def get_response(
 ) -> m.Response:
     """Read a turn; can resume its stream
 
-    Holding either conversations:read or responses:write is enough; with only responses:write, only responses this grant created can be read. Stream events are stored with the response, so the stream can be resumed. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period this returns 404 not_found. Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) The events themselves are not stored. For a turn that was answered as a stream, the text of each of its deltas is stored and the same events are made from it again when the stream is read. A turn that was answered as JSON has no stream to store; its stream is built from the stored Response. (2) A turn that is still running reads in_progress with no output, and with stream=true its two opening events are sent and the stream closes: the rest of a running stream cannot be followed yet. (3) The `crew_api.retention_days` setting is not built yet: a response is kept 30 days. (4) A query value the parameters do not allow is 400 invalid_request. (5) A turn whose reply text is larger than 1 MiB (UTF-8), or whose input texts and ignored field names together, as sent, are larger than 1 MiB, is answered as ever and is not stored: reading it returns 404 not_found. The limits are the same for a turn answered as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02: (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation's latest turn ended, and reads 404 not_found once the conversation's retention is over; its input items follow the same rule. Amendment, 2026-12-08, proposed: (7) An app credential reads only the responses its own grant created, with either scope; any other response, the owner's included, reads 404 not_found.
+    Holding either conversations:read or responses:write is enough; with only responses:write, only responses this grant created can be read. Stream events are stored with the response, so the stream can be resumed. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period this returns 404 not_found. Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) The events themselves are not stored. For a turn that was answered as a stream, the text of each of its deltas is stored and the same events are made from it again when the stream is read. A turn that was answered as JSON has no stream to store; its stream is built from the stored Response. (2) A turn that is still running reads in_progress with no output, and with stream=true its two opening events are sent and the stream closes: the rest of a running stream cannot be followed yet. (3) The `crew_api.retention_days` setting is not built yet: a response is kept 30 days. (4) A query value the parameters do not allow is 400 invalid_request. (5) A turn whose reply text is larger than 1 MiB (UTF-8), or whose input texts and ignored field names together, as sent, are larger than 1 MiB, is answered as ever and is not stored: reading it returns 404 not_found. The limits are the same for a turn answered as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02: (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation's latest turn ended, and reads 404 not_found once the conversation's retention is over; its input items follow the same rule. Amendment, 2026-12-08, proposed: (7) An app credential reads only the responses its own grant created, with either scope; any other response, the owner's included, reads 404 not_found. Amendment, 2026-12-18, proposed: (8) An app credential whose grant holds schedules:manage and the entitlement schedules.manage, and neither conversations:read nor responses:write, reads the responses of the runs its own grant's schedules started (the `response` that POST /v1/crew/schedules/{schedule_id}/run answers and `last_run.response` names), except every run of a schedule that names a conversation, since its turn is given that conversation's earlier turns; any other response of its grant is 403 insufficient_scope, a grant without the entitlement is 403 entitlement_required, and a response of another grant reads 404 not_found.
     """
     result: m.Response = await t.call(
         "GET",

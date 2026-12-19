@@ -87,8 +87,6 @@ export interface BotChannelsRead {
   preview: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
-  /** The Bot's chat trusts all tools, so the channel host holds its messages. */
-  trust_holds_messages?: boolean
 }
 
 /** `PUT /api/members/{slug}/channels/{kind}`. A token left out keeps the stored one. */

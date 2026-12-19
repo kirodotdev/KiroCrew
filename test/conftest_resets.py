@@ -571,6 +571,9 @@ def _reset_kept_grants() -> None:
     chat_trust_restart = sys.modules.get("kiro_crew.dashboard.chat_trust_restart")
     if chat_trust_restart is not None:
         chat_trust_restart._reset_for_tests()
+    for name in ("kiro_crew.dashboard.chat_yolo", "kiro_crew.dashboard.yolo_migration"):
+        if (module := sys.modules.get(name)) is not None:  # per-chat YOLO, _cached move
+            module._reset_for_tests()
 
 
 @per_test_guard
@@ -1906,6 +1909,15 @@ def _forget_shared_crew_capability_sources():
 
     yield
     capabilities._reset_capability_sources_for_tests()
+
+
+@per_test_guard
+def _forget_crew_api_grant_request_counts():
+    """Drop the per-grant request counts app requests left (``crew_api_auth._requests``)."""
+    yield
+    auth = sys.modules.get("kiro_crew.dashboard.crew_api_auth")
+    if auth is not None:
+        auth._requests.clear()
 
 
 @per_test_guard

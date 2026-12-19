@@ -154,7 +154,7 @@ def test_refusal_for(key, held, code, reason) -> None:
 def test_a_scope_refusal_names_the_scopes_of_which_one_is_enough() -> None:
     refusal = refusal_for(("GET", "/v1/responses/{response_id}"), set(), ())
     assert refusal is not None
-    assert refusal.message == "needs conversations:read or responses:write"
+    assert refusal.message == "needs conversations:read or responses:write or schedules:manage"
 
 
 def test_an_entitlement_refusal_names_the_first_entitlement_the_spec_lists() -> None:
@@ -219,8 +219,16 @@ WORKFLOWS = {
 #: The route a local grant reaches only with ``memory.read`` and ``memory.global``
 #: (crew_api_memory), which also reads the grant's Global memory switch.
 MEMORY = ("POST", "/v1/crew/memory/recall")
+#: The routes a local grant reaches only with ``schedules.manage`` (crew_api_schedules).
+SCHEDULES = {
+    ("GET", "/v1/crew/schedules"),
+    ("POST", "/v1/crew/schedules"),
+    ("PATCH", "/v1/crew/schedules/{schedule_id}"),
+    ("DELETE", "/v1/crew/schedules/{schedule_id}"),
+    ("POST", "/v1/crew/schedules/{schedule_id}/run"),
+}
 #: The served routes the ``ALL_SCOPES`` grant is refused ``entitlement_required`` on.
-NEEDS_ENTITLEMENT = {INSTALLED_ONLY, KNOWLEDGE, NOTIFICATIONS, MEMORY, *WORKFLOWS}
+NEEDS_ENTITLEMENT = {INSTALLED_ONLY, KNOWLEDGE, NOTIFICATIONS, MEMORY, *WORKFLOWS, *SCHEDULES}
 
 
 def test_the_routes_that_serve_an_app_credential() -> None:
@@ -263,16 +271,18 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         ("DELETE", "/v1/files/{file_id}"),
         *WORKFLOWS,
         MEMORY,
+        *SCHEDULES,
     }
     # A served route needs no entitlement, except one an installed App's grant alone
-    # holds and the knowledge search's, notification send's, workflow runs' and memory
-    # recall's, which local authorization gives.
+    # holds and the knowledge search's, notification send's, workflow runs', memory
+    # recall's and schedules', which local authorization gives.
     local = {
         "knowledge.read",
         "notifications.send",
         "workflows.run",
         "memory.read",
         "memory.global",
+        "schedules.manage",
     }
     for key in crew_api_auth.APP_SERVED_ROUTES:
         assert ROUTES[key].api_tier == PUBLIC

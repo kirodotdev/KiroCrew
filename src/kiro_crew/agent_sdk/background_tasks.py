@@ -26,6 +26,7 @@ import logging
 import threading
 import time
 import unicodedata
+import weakref
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
@@ -82,7 +83,9 @@ STATUSES = frozenset(
 LIVE_STATUSES = frozenset({STATUS_RUNNING, STATUS_LAUNCHED})
 
 #: Who stopped a cancelled task. The first four are KAS's own words; the rest are
-#: Kiro Crew's own stops. There is no run-time limit, so no reason names one.
+#: Kiro Crew's own stops. A job has no run-time limit of its own; a cron run or a
+#: sub-agent that waits for its jobs stops the ones left at its deadline
+#: (``run_deadline``, ``agent_sdk.background_settle``).
 STOP_REASONS = frozenset(
     {
         "user",
@@ -92,12 +95,14 @@ STOP_REASONS = frozenset(
         "memory_watchdog",
         "trust_expired",
         "job_cap",
+        "run_deadline",
     }
 )
 STOP_MEMORY_WATCHDOG = "memory_watchdog"
-CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "job_cap"})
+CREW_STOP_REASONS = frozenset({"memory_watchdog", "trust_expired", "job_cap", "run_deadline"})
 STOP_TRUST_EXPIRED = "trust_expired"
 STOP_JOB_CAP = "job_cap"
+STOP_RUN_DEADLINE = "run_deadline"
 
 
 def runtime_tag(runtime: Any) -> str:
@@ -141,6 +146,10 @@ _WAKES_MAX = 256
 #: holds many; kept past the origins so a dropped frame never shifts which origin
 #: a later turn takes.
 _WAKE_FRAMES_MAX = 4 * _WAKES_MAX
+#: The ``turn_end`` frames, and the drained wake ranges, a session keeps.
+_WAKE_ENDS_MAX = 64
+#: How long after a job ends its wake may still be on the way (:meth:`wake_may_follow`).
+WAKE_GRACE_SECS = 30.0
 
 
 def preview_on(cfg: Any = None) -> bool:
@@ -341,6 +350,21 @@ class _Session:
     wake_frames: list[object] = field(default_factory=list)
     #: The wake whose frames the reader receives now: its first chunk names the reason.
     wake_current: dict[str, Any] | None = None
+    #: Every wake ever started on this session, read or not (:meth:`wakes_unread_since`).
+    wake_starts: int = 0
+    #: The part of ``wake_starts`` whose wake has not ended yet (no ``turn_end`` seen):
+    #: its frames may still reach a typed turn's stream (:meth:`wake_mark`).
+    wake_open: int = 0
+    #: Each ``turn_end`` frame that ended wakes (a weak reference: the store keeps no
+    #: payload), with the wakes it ended (``(lo, hi]`` of ``wake_starts``).
+    wake_ends: list[tuple[Any, int, int]] = field(default_factory=list)
+    #: Wakes (``(lo, hi]`` of ``wake_starts``) whose ``turn_end`` a pre-turn drain
+    #: discarded: no frame of theirs reaches the turn that drain started.
+    wakes_drained: list[tuple[int, int]] = field(default_factory=list)
+    #: Which record this is: one made again after its eviction counts wakes from 0.
+    generation: int = 0
+    #: When a job last ended with no wake started since (monotonic), else 0.
+    ended_awaiting_wake: float = 0.0
 
     def running(self) -> list[BackgroundTask]:
         return [t for t in self.tasks.values() if t.status == STATUS_RUNNING]
@@ -351,6 +375,11 @@ class BackgroundTaskStore:
 
     def __init__(self) -> None:
         self._records: OrderedDict[str, _Session] = OrderedDict()
+        #: The last record's :attr:`_Session.generation`; 0 names no record.
+        self._generation = 0
+        #: A dropped record's (generation, wake starts), newest last, as many as
+        #: :data:`MAX_SESSIONS`: a turn's mark still reads its count.
+        self._dropped_wakes: OrderedDict[str, tuple[int, int]] = OrderedDict()
         #: Jobs a gateway stop interrupted, by Kiro Crew session key: the engine that
         #: ran them is gone, so no session of this process holds them
         #: (``restore_interrupted``).
@@ -399,6 +428,8 @@ class BackgroundTaskStore:
             if task.live or status not in LIVE_STATUSES or resumed:
                 task.status = status
                 changed = True
+                if not task.live:
+                    sess.ended_awaiting_wake = time.monotonic()
         kind = fields.pop("kind", None)
         if kind in KINDS and kind != task.kind:
             task.kind = kind
@@ -534,6 +565,15 @@ class BackgroundTaskStore:
             return
         self._session(session_id, "").pending_wake_task = task_id
 
+    def wake_may_follow(self, session_id: str) -> bool:
+        """Whether a job's wake may still reach *session_id*: a job ended under
+        :data:`WAKE_GRACE_SECS` ago, its end notification included, and no wake started."""
+        sess = self._records.get(session_id)
+        if sess is None:
+            return False
+        ended = sess.ended_awaiting_wake
+        return bool(ended) and time.monotonic() - ended < WAKE_GRACE_SECS
+
     def disarm_wake(self, session_id: str) -> None:
         """A frame other than a job's notification or its wake reached *session_id*."""
         sess = self._records.get(session_id)
@@ -553,7 +593,10 @@ class BackgroundTaskStore:
             return False
         sess.wake_current = {"reason": None, "task_id": sess.pending_wake_task}
         self._queue_wake(sess, sess.wake_current)
+        sess.wake_starts += 1
+        sess.wake_open += 1
         sess.pending_wake_task = None
+        sess.ended_awaiting_wake = 0.0
         if frame is not None:
             sess.wake_frames.append(frame)
             if len(sess.wake_frames) > _WAKE_FRAMES_MAX:
@@ -572,14 +615,26 @@ class BackgroundTaskStore:
         return False
 
     def note_wake_reason(self, session_id: str, reason: str) -> None:
-        """The receiving wake turn's reason (``job_end`` / ``check_in``), from its first chunk."""
+        """The receiving wake turn's reason (``job_end`` / ``check_in``), from its first chunk.
+
+        A wake no start frame showed (a check-in) is counted here, and so is every
+        later chunk that names a reason (a second check-in, or more of this one): a
+        typed turn whose stream reads one asks nobody. A drain takes no wake back:
+        the rest of that turn may still reach the typed turn's stream.
+        """
         sess = self._records.get(session_id)
         if sess is None:
             return
         wake = sess.wake_current
         if wake is None:
+            # A wake turn whose start no frame showed (a check-in): counted as one.
             wake = sess.wake_current = {"reason": None, "task_id": None}
             self._queue_wake(sess, wake)
+            sess.wake_starts += 1
+            sess.wake_open += 1
+        elif wake.get("reason") is not None:
+            sess.wake_starts += 1
+            sess.wake_open += 1
         if wake.get("reason") is None:
             wake["reason"] = reason
             if reason != "job_end":
@@ -592,7 +647,105 @@ class BackgroundTaskStore:
             sess.wakes.clear()
             sess.wakes_dropped = 0
             sess.wake_current = None
+            sess.wake_open = 0
             sess.wake_frames.clear()
+
+    def note_turn_end(self, session_id: str, frame: object = None) -> None:
+        """A ``turn_end`` *frame* reached *session_id*: the wake the reader received has ended.
+
+        Every frame of it is then in the queue or read, so a typed turn that will not
+        be handed it reads none of it (:meth:`wake_mark` with *ended_taken*), and one
+        whose pre-turn drain discards *frame* reads none of it either
+        (:meth:`note_drained`).
+        """
+        sess = self._records.get(session_id)
+        if sess is not None and sess.wake_current is not None:
+            if frame is not None and sess.wake_open:
+                try:
+                    ref = weakref.ref(frame)
+                except TypeError:
+                    ref = None  # not referable: its wake stays counted
+                if ref is not None:
+                    sess.wake_ends = [e for e in sess.wake_ends if e[0]() is not None]
+                    sess.wake_ends.append(
+                        (ref, sess.wake_starts - sess.wake_open, sess.wake_starts)
+                    )
+                    del sess.wake_ends[:-_WAKE_ENDS_MAX]
+            sess.wake_current = None
+            sess.wake_open = 0
+
+    def note_drained(self, session_id: str, frames: list[object]) -> None:
+        """A pre-turn drain on *session_id* discarded *frames*, which no turn reads.
+
+        A wake whose ``turn_end`` is among them had every frame before it in the
+        queue the drain emptied, so none of it reaches the turn starting now: it no
+        longer counts as unread (:meth:`wakes_unread_since`). A wake whose end is not
+        among them (still open, or handed over) still counts.
+        """
+        sess = self._records.get(session_id)
+        if sess is None or not sess.wake_ends or not frames:
+            return
+        kept = []
+        for entry in sess.wake_ends:
+            live = entry[0]()
+            if live is not None and any(live is f for f in frames):
+                sess.wakes_drained.append((entry[1], entry[2]))
+            elif live is not None:
+                kept.append(entry)
+        sess.wake_ends = kept
+        del sess.wakes_drained[:-_WAKE_ENDS_MAX]
+
+    def wake_mark(self, session_id: str, *, ended_taken: bool = False) -> tuple[int, int]:
+        """(record, wakes taken) on *session_id*: the wakes a chat turn already took.
+
+        A typed turn records it before its prompt; a wake still queued then, or
+        started after, is one its stream may read (:meth:`wakes_unread_since`).
+        ``(0, <the last record's generation>)`` when the session has no record now:
+        a record of it made later has a higher one.
+
+        *ended_taken*: the turn will not be handed a pending agent turn, so the
+        pre-turn drain discards every frame of a wake that already ended; only a
+        wake still open can reach its stream.
+        """
+        sess = self._records.get(session_id)
+        if sess is None:
+            return (0, self._generation)
+        unread = len(sess.wakes) + sess.wakes_dropped
+        if ended_taken:
+            # Of the wakes no turn took, only the one still open stays unread.
+            unread = min(unread, sess.wake_open)
+        return (sess.generation, sess.wake_starts - unread)
+
+    def wakes_unread_since(self, session_id: str, mark: tuple[int, int]) -> bool:
+        """Whether a wake started on *session_id* that no turn took before *mark*.
+
+        A record dropped since *mark* was taken (``_trim_sessions``) is read from
+        the count it left; one whose count is gone too counts as one, so the turn
+        keeps asking nobody. A record made again counts its own wakes.
+        """
+        generation, taken = mark
+        sess = self._records.get(session_id)
+        if sess is not None and sess.generation == generation:
+            return self._undrained_since(sess, taken)
+        if sess is not None and sess.wake_starts > 0:
+            # A wake started on the record made since: every one of its wakes counts.
+            return self._undrained_since(sess, 0)
+        dropped = self._dropped_wakes.get(session_id)
+        if generation == 0:
+            # No record at the mark: only a record made after it, since dropped, counts.
+            return dropped is not None and dropped[0] > taken and dropped[1] > 0
+        if dropped is None or dropped[0] != generation:
+            return True  # its count is gone: unknown
+        return dropped[1] > taken
+
+    @staticmethod
+    def _undrained_since(sess: _Session, taken: int) -> bool:
+        """Whether a wake *sess* counted after its first *taken* is one no drain discarded."""
+        drained = [r for r in sess.wakes_drained if r[1] > taken]
+        return any(
+            not any(lo < n <= hi for lo, hi in drained)
+            for n in range(taken + 1, sess.wake_starts + 1)
+        )
 
     def take_wake(self, session_id: str) -> bool:
         """The chat starts reading *session_id*'s oldest queued wake: it is the one shown.
@@ -608,7 +761,14 @@ class BackgroundTaskStore:
             sess.wakes_dropped -= 1
             sess.wake = None
             return True
-        sess.wake = sess.wakes.popleft() if sess.wakes else None
+        if sess.wakes:
+            sess.wake = sess.wakes.popleft()
+        else:
+            # A wake turn whose start no frame showed yet: counted and taken now, and
+            # its reason lands on this entry (:meth:`note_wake_reason`), shown as none.
+            sess.wake, sess.wake_current = None, {"reason": None, "task_id": None}
+            sess.wake_starts += 1
+            sess.wake_open += 1
         return False
 
     @staticmethod
@@ -633,7 +793,7 @@ class BackgroundTaskStore:
 
     def forget(self, session_id: str) -> bool:
         """Drop *session_id*'s tasks (its session was replaced); whether it had any."""
-        return self._records.pop(session_id, None) is not None
+        return self._drop(session_id) is not None
 
     # ── binding, from the dashboard ──
 
@@ -664,6 +824,10 @@ class BackgroundTaskStore:
             self._interrupted[session_key] = kept
         else:
             del self._interrupted[session_key]
+
+    def watched(self) -> bool:
+        """Whether a gateway-wide listener (Kiro Crew's own job limits) is installed."""
+        return bool(self._global)
 
     def add_global_listener(self, listener: Listener) -> Callable[[], None]:
         """Hear every change of every session; the returned call stops it."""
@@ -704,7 +868,27 @@ class BackgroundTaskStore:
     def busy_session_keys(self) -> frozenset[str]:
         """The Kiro Crew session keys whose session has a running task: the idle hold."""
         return frozenset(
-            s.session_key for s in self._records.values() if s.session_key and s.running()
+            s.session_key for s in list(self._records.values()) if s.session_key and s.running()
+        )
+
+    def running_for_key(self, session_key: str) -> int:
+        """Running KAS jobs of the Kiro Crew session *session_key*, either dashboard spelling.
+
+        The work ledger names a session ``chat-1`` and a slot binds it as
+        ``dashboard:chat-1``, so both are folded (``session_ledger.ledger_key``). Only
+        KAS jobs count: a job's end starts the turn that reports on it.
+        """
+        from kiro_crew.session_ledger_layout import ledger_key
+
+        want = ledger_key(session_key)
+        if not want:
+            return 0
+        return sum(
+            1
+            for s in list(self._records.values())
+            if s.session_key and ledger_key(s.session_key) == want
+            for t in s.running()
+            if t.backend == BACKEND_KAS
         )
 
     def live_session_ids(self) -> frozenset[str]:
@@ -803,7 +987,8 @@ class BackgroundTaskStore:
     def _session(self, session_id: str, backend: str) -> _Session:
         sess = self._records.get(session_id)
         if sess is None:
-            sess = _Session(backend=backend)
+            self._generation += 1
+            sess = _Session(backend=backend, generation=self._generation)
             self._records[session_id] = sess
             self._trim_sessions()
         elif backend and not sess.backend:
@@ -822,7 +1007,17 @@ class BackgroundTaskStore:
             victim = next((k for k, s in self._records.items() if not s.running()), None)
             if victim is None:
                 victim = next(iter(self._records))
-            del self._records[victim]
+            self._drop(victim)
+
+    def _drop(self, session_id: str) -> _Session | None:
+        """Drop *session_id*'s record, keeping its wake count (:meth:`wakes_unread_since`)."""
+        sess = self._records.pop(session_id, None)
+        if sess is not None:
+            self._dropped_wakes[session_id] = (sess.generation, sess.wake_starts)
+            self._dropped_wakes.move_to_end(session_id)
+            while len(self._dropped_wakes) > MAX_SESSIONS:
+                self._dropped_wakes.popitem(last=False)
+        return sess
 
     def _notify(self, session_id: str, sess: _Session, task: BackgroundTask) -> None:
         snapshot = replace(task)
@@ -851,6 +1046,18 @@ def provider_session(provider: Any) -> tuple[str, str]:
     except Exception:  # noqa: BLE001 -- no client yet
         session_id = ""
     return str(session_id or ""), str(getattr(client, "backend", "") or "")
+
+
+def provider_running_jobs(provider: Any) -> int:
+    """Running KAS jobs of *provider*'s live session: what ending that session stops.
+
+    Read by session id, so a job a retired session of the same chat left in the
+    store is not counted. Synchronous, so a caller can read it in a lock hold.
+    """
+    session_id, _backend = provider_session(provider)
+    if not session_id:
+        return 0
+    return sum(1 for t in STORE.running(session_id) if t.backend == BACKEND_KAS)
 
 
 class JobCallError(Exception):
@@ -917,11 +1124,114 @@ def provider_engine_has_jobs(provider: Any) -> bool | None:
     return engine_has_jobs(caps)
 
 
-def chat_gets_jobs(session_key: str, agent: str) -> bool:
-    """Whether a chat of *session_key* on *agent* is one jobs are for: a plain dashboard chat."""
-    from kiro_crew.acp.kas_background_jobs import is_plain_chat
+#: The kinds of chat :func:`chat_kind` tells apart. Each kind that gets jobs is named in
+#: :data:`JOB_CHAT_KINDS`; a kind is added there only with the wake reader and the
+#: lifetime rules its path needs.
+CHAT_PLAIN = "plain"
+CHAT_WORKER = "worker"
+CHAT_CONDUCTOR = "conductor"
+#: A Bot's thread, app turn, worker or conductor: a non-owner starts the job.
+CHAT_BOT = "bot"
+#: A messaging channel's own session (``slack:``, ``discord:``, ...): its turns do not
+#: run on a dashboard slot, so nothing reads a wake there.
+CHAT_CHANNEL = "channel"
+#: A cron run (``cron:<job>``): its session ends with the run.
+CHAT_CRON = "cron"
+#: A ``spawn_run`` sub-agent (``subagent:<id>``): its session ends with its task.
+CHAT_SUBAGENT = "subagent"
+#: Any other key shape: off, as every shape not named is.
+CHAT_OTHER = "other"
 
-    return is_plain_chat(session_key, agent)
+#: The kinds whose sessions get jobs: each runs its turns on a dashboard slot, which
+#: reads the turn a job's end starts.
+JOB_CHAT_KINDS = frozenset({CHAT_PLAIN, CHAT_WORKER, CHAT_CONDUCTOR})
+
+
+def chat_kind(session_key: str, agent: str) -> str:
+    """Which kind of chat *session_key* / *agent* is, for which sessions get jobs.
+
+    A positive test per kind: only a key the owner's gateway minted
+    (``is_owner_minted_session_key``) can be a plain chat, a worker or a conductor, and
+    every other key shape is a kind that stays off.
+    """
+    from kiro_crew.constants import CHANNEL_SESSION_NAMESPACES, is_owner_minted_session_key
+    from kiro_crew.crew_mode import conductor_agents
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
+    from kiro_crew.members import is_member_app_turn_key, is_member_session_key
+    from kiro_crew.worker_guidance import WORKER_AGENT
+
+    key = session_key or ""
+    if (
+        is_member_session_key(key)
+        or is_member_app_turn_key(key)
+        or agent in (MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT)
+    ):
+        return CHAT_BOT
+    if not is_owner_minted_session_key(key):
+        namespace = key.split(":", 1)[0] if ":" in key else ""
+        if namespace == "cron":
+            return CHAT_CRON
+        if namespace == "subagent":
+            return CHAT_SUBAGENT
+        if namespace in CHANNEL_SESSION_NAMESPACES:
+            return CHAT_CHANNEL
+        return CHAT_OTHER
+    if agent == WORKER_AGENT:
+        return CHAT_WORKER
+    if agent in conductor_agents():
+        return CHAT_CONDUCTOR
+    return CHAT_PLAIN
+
+
+def _bound_to_another_crew(session_key: str) -> bool:
+    """Whether the work ledger binds *session_key* to another crew's item. BLOCKING read.
+
+    Such a session (any agent) was dispatched here by another crew's conductor, and that
+    crew reads its liveness as the turn only, so a running job would read there as a
+    stall. shortcut: no jobs for it until peer job liveness lands (follow-up B1d).
+    Through the mailbox's own read (``remote_dispatch_mailbox.bound_mailbox``); a read
+    that fails answers True, which keeps the session as on main.
+    """
+    from kiro_crew.remote_dispatch_mailbox import WorkLedgerError, bound_mailbox
+
+    try:
+        return bound_mailbox(session_key, strict=True) is not None
+    except (OSError, WorkLedgerError):
+        # A path the store refuses (a binding outside its directory) is unknown too.
+        return True
+
+
+def is_bot_thread(session_key: str, agent: str) -> bool:
+    """Whether *session_key* / *agent* is a Bot's own thread on the dashboard.
+
+    The ``member-<slug>`` slot (``members.is_member_session_key``), which only the members
+    thread endpoint mints, under the owner-minted ``dashboard`` namespace, on the Bot's
+    own conductor (``mate_worker.MATE_CONDUCTOR_AGENT``), whose spec starts no
+    sub-agent, task or workflow (``MATE_CONDUCTOR_EXCLUDED_TOOLS``). Never an app's
+    turn for a Bot (no slot reads its wake), a worker, or a Bot still on another agent.
+    A :data:`CHAT_BOT` kind still: other people write in this thread, so a turn a job
+    starts there asks nobody, and every card it raises is declined
+    (``dashboard.background_tasks.wake_asks_nobody``).
+    """
+    from kiro_crew.constants import is_owner_minted_session_key
+    from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+    from kiro_crew.members import is_member_app_turn_key, is_member_session_key
+
+    key = session_key or ""
+    return (
+        agent == MATE_CONDUCTOR_AGENT
+        and is_owner_minted_session_key(key)
+        and is_member_session_key(key)
+        and not is_member_app_turn_key(key)
+    )
+
+
+def chat_gets_jobs(session_key: str, agent: str) -> bool:
+    """Whether *session_key* / *agent* is a kind of chat jobs are for (:data:`JOB_CHAT_KINDS`)
+    or a Bot's own thread (:func:`is_bot_thread`), and is not bound to another crew's
+    item. BLOCKING: reads the session's binding."""
+    eligible = chat_kind(session_key, agent) in JOB_CHAT_KINDS or is_bot_thread(session_key, agent)
+    return eligible and not _bound_to_another_crew(session_key)
 
 
 def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
@@ -931,9 +1241,13 @@ def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
     queue reads no wake; a chat that gets jobs cold-starts instead. False while the
     preview is off, so the pool is used as on main. Blocking (config reads).
     """
-    from kiro_crew.acp.kas_background_jobs import is_plain_chat, started_turns_on
+    from kiro_crew.acp.kas_background_jobs import run_reads_jobs, started_turns_on
 
-    return preview_on() and started_turns_on() and is_plain_chat(session_key, agent or "")
+    return (
+        preview_on()
+        and started_turns_on()
+        and (chat_gets_jobs(session_key, agent or "") or run_reads_jobs(session_key))
+    )
 
 
 #: Session key -> whether its KAS session's last start or load stated jobs on
@@ -973,8 +1287,8 @@ def contract_jobs_on(provider_label: str | None, session_key: str) -> bool:
     """Whether a session's operating contract says how background jobs behave.
 
     Only a KAS chat whose session start stated jobs on, the whole gate included (the
-    preview, ``agent.agent_started_turns``, a plain chat, the engine floor and its
-    ``initialize`` answer). A session not started yet, or started with jobs off,
+    preview, ``agent.agent_started_turns``, a kind of chat jobs are for, the engine floor
+    and its ``initialize`` answer). A session not started yet, or started with jobs off,
     keeps today's contract.
     """
     from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
@@ -997,7 +1311,18 @@ __all__ = [
     "provider_job_call",
     "provider_engine_has_jobs",
     "provider_jobs_on",
+    "CHAT_BOT",
+    "CHAT_CHANNEL",
+    "CHAT_CONDUCTOR",
+    "CHAT_CRON",
+    "CHAT_OTHER",
+    "CHAT_PLAIN",
+    "CHAT_SUBAGENT",
+    "CHAT_WORKER",
+    "JOB_CHAT_KINDS",
     "chat_gets_jobs",
+    "chat_kind",
+    "is_bot_thread",
     "contract_jobs_on",
     "jobs_need_cold_start",
     "JobCallError",

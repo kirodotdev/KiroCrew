@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web import WebClient
 
-from kiro_crew import platform_compat, slack_manifest
+from kiro_crew import edition, platform_compat, slack_manifest
 from kiro_crew.acp.client import KIRO_CLI_BIN
 from kiro_crew.agent_sdk import kas_bundle
 from kiro_crew.cli_chat import _ensure_default_agent_in_config
@@ -220,7 +220,9 @@ def _ensure_prerequisites() -> bool:
             )
 
     # kiro-cli is the agent backend. Note its absence so the user can install it.
-    if not shutil.which(KIRO_CLI_BIN):
+    # An LTS build runs KAS on Crew's own engine and sign-in, so it never asks the
+    # user to install kiro-cli (RFC crew-lts-edition D4).
+    if not edition.is_lts() and not shutil.which(KIRO_CLI_BIN):
         _header()
         print(
             "  ℹ️  kiro-cli not found on PATH — install it (the agent backend) "
@@ -640,7 +642,12 @@ def _setup_workspace_dir() -> None:
     the reason :func:`_prompt_verified_slack_value` gives: a re-ask would read the
     next line of a piped answer file.
     """
-    platform_default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+    try:
+        platform_default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+    except OSError:
+        # The macOS probe of /Volumes/workplace raises when /Volumes cannot be
+        # searched; setup is the step the start-up fallback warning names.
+        platform_default = Path.home() / "workplace" / _WORKSPACE_DIR_NAME
     default = platform_default
     label = "Default"
     configured = _read_saved_workspace_dir(_workspace_dir_file())

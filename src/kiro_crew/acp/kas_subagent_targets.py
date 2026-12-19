@@ -1484,20 +1484,18 @@ def _excluding_switched_off(entry: dict[str, Any], muted: frozenset[str]) -> dic
     own agent, or an ``mcp.json`` server. Crew's servers and KAS's always-started
     ones are not exempt, as they are in ``kas_settings_mcp.excluded_whole``: that
     spares servers an agent never named, and the target named these and switched
-    them off. Its existing exclusions keep their order. A server whose ``@<name>``
-    KAS reads as its own tag or tool (``default_crew_servers.kas_tag_names``:
-    ``@mcp`` is on every MCP tool, ``@subagent`` selects the sub-agent tool) is
-    excluded as ``@<name>/*``, which only its own tools carry; one named
-    ``builtin`` gets no ref, since built-in tools answer to ``@builtin/...`` too.
+    them off. Its existing exclusions keep their order. Each ref is
+    ``default_crew_servers.kas_server_exclusion``'s: ``@<name>/*`` for a name KAS
+    reads as its own tag (``@mcp`` is on every MCP tool). One named ``builtin``
+    gets no ref, since built-in tools answer to ``@builtin/...`` too.
     """
     if not muted:
         return entry
-    from kiro_crew.acp.default_crew_servers import kas_tag_names
+    from kiro_crew.acp.default_crew_servers import kas_server_exclusion
 
-    tags = kas_tag_names()
     current = entry.get("excludedTools")
     kept = current if isinstance(current, list) else []
-    refs = [f"@{n}/*" if n in tags else f"@{n}" for n in sorted(muted) if n != _BUILTIN_TAG_NAME]
+    refs = [kas_server_exclusion(n) for n in sorted(muted) if n != _BUILTIN_TAG_NAME]
     return {**entry, "excludedTools": list(dict.fromkeys([*kept, *refs]))}
 
 

@@ -16,7 +16,11 @@ this chat), ``limit`` (1 to 100, default 20) and ``order``, with the 400s of
 ``GET /v1/conversations/{conversation_id}/items``. The rows are the transcript the
 dashboard's whole read gets for the chat: every chained file, the rows a size rotation
 archived included (``derive_messages_chained_full_with_keys``, the derivation seam), then the window rows not saved yet,
-without the rows behind a cron tab's display floor. A ``user`` or ``assistant`` row the chat draws as speech becomes a ``message``
+without the rows behind a cron tab's display floor. A page is first read from the
+newest rows alone (the dashboard's own bounded page, under the same derivation fence,
+cut at a turn opener), and from the whole transcript only when those rows cannot give
+the page the whole read gives (:func:`_window_items`): the newest page of a long chat
+costs its newest rows, not its whole history. A ``user`` or ``assistant`` row the chat draws as speech becomes a ``message``
 item (``system_notices.is_speech_row``); a system notice, a sub-agent or workflow
 completion envelope, a reply with no visible text, and the empty row that carries a
 turn's file changes do not.
@@ -414,7 +418,12 @@ async def _list_items(request: web.Request) -> web.Response:
         found = await asyncio.to_thread(_find, source, dict(state._slots), wanted, owner_id)
         items: list[dict[str, Any]] | str | None = None
         if found is not None:
-            items = await _read(state, *found, owner=_owner_own_dashboard(request))
+            items = await _read(
+                state,
+                *found,
+                owner=_owner_own_dashboard(request),
+                page=(limit, newest_first, after),
+            )
     except TranscriptBusy:
         items = BUSY
     except TranscriptWithheld:
@@ -445,16 +454,188 @@ async def _list_items(request: web.Request) -> web.Response:
         return _bad(request, str(invalid))
 
 
+#: The newest-row windows a page is first read from, smallest first. A window that
+#: cannot settle the page is followed by the next, and the last by the whole read.
+_WINDOW_ROWS: Final = (400, 1600, 6400)
+
+#: A page: ``limit``, ``newest_first`` and ``after``, as ``_paging`` reads them.
+Paging = tuple[int, bool, "str | None"]
+
+
+async def _newest_rows(
+    state: Any, slot: Any, want: int
+) -> tuple[list[dict[str, Any]], bool] | None:
+    """The newest *want* rows of the transcript :func:`_transcript` reads, and whether
+    they are all of it; ``None`` when only the whole read can tell.
+
+    The rows are the page the dashboard's own bounded read composes for the chat
+    (``slot_detail._bounded_slot_page``: the durable rows from the newest file pages,
+    the window rows not saved yet), read under the derivation seam's chain fence
+    (``derive_within_chain``), so a restricted line is refused as the whole read
+    refuses it. A cron tab (its display floor), a chat with no log, a window not
+    loaded, a transcript with archived rows (or whose archived rows cannot be counted),
+    a chain that grew past the one the fence validated, and every case the
+    bounded read hands to its full reader answer ``None``."""
+    from kiro_crew.dashboard import archived_prefix
+    from kiro_crew.dashboard.chat_handlers import (
+        _bounded_slot_page,
+        _durable_prefix_counter,
+        _snapshot_slot_window,
+    )
+    from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+    log = getattr(state, "conversation_log", None)
+    key = slot_history_key(slot)
+    if log is None or key.startswith("cron:") or getattr(slot, "window_pending", False) is True:
+        return None
+    snapshot = _snapshot_slot_window(slot)
+
+    def _within(validated: tuple[str, ...]) -> None:
+        # The page reader resolves the chain itself: a chain that grew past the one
+        # the fence validated is refused, before and after the read.
+        if not set(log.chained_keys(key) or [key]) <= set(validated):
+            raise TranscriptBusy("the chain changed while it was being read")
+
+    def _read(validated: tuple[str, ...]) -> tuple[list[dict[str, Any]], bool] | None:
+        # The archived rows are counted inside the chain fence too, so no line is read
+        # before it is validated. shortcut: a rotated chat is read whole, because the
+        # whole read matches its window against the archive's rows too and the bounded
+        # page does not; upgrade when the two index the window the same way.
+        if archived_prefix.count(log, key) != 0:
+            return None
+        _within(validated)
+        rows, _total, more, _start, _plan = _bounded_slot_page(
+            log,
+            slot,
+            key,
+            limit=want,
+            before=None,
+            snapshot=snapshot,
+            durable_prefix_count=_durable_prefix_counter(slot),
+        )
+        _within(validated)
+        return rows, not more
+
+    try:
+        result = await asyncio.to_thread(log.derive_within_chain, key, _read)
+        if result is not None:
+            old_count, old_window = snapshot
+            new_count, new_window = _snapshot_slot_window(slot)
+            # Streaming chunks append rows, so the old window still gives a valid
+            # snapshot. Reject rewrites and trims so discarded rows stay discarded.
+            if new_count != old_count or new_window[: len(old_window)] != old_window:
+                return None
+        return result
+    except (TranscriptBusy, TranscriptWithheld):
+        raise
+    except Exception as exc:
+        # The bounded read's own hand-overs (a prefix mismatch, a revision that moved,
+        # a window that does not start on disk), an archive directory that cannot be
+        # listed, or a log with no paging index: the whole read answers instead.
+        logger.debug("Crew API chat items: window read handed over: %s", type(exc).__name__)
+        return None
+
+
+def _settles(items: list[dict[str, Any]], page: Paging) -> bool:
+    """Whether *page* of *items* (the newest items of a longer list, oldest first) is
+    the page the whole list gives: the same items and the same ``has_more``."""
+    limit, newest_first, after = page
+    ordered = items[::-1] if newest_first else items
+    if after is None:
+        # Oldest first from the start needs the oldest item; newest first needs one
+        # item past the page, so that has_more is true on both.
+        return newest_first and len(ordered) > limit
+    if not newest_first:
+        # Oldest first, the whole read takes the OLDEST item with the cursor's id, and
+        # an older one may sit before the window (an id a caller sent twice).
+        return False
+    ids = [item["id"] for item in ordered]
+    if after not in ids:
+        return False
+    # Newest first, both reads take the newest item with the cursor's id.
+    return len(ordered) - ids.index(after) - 1 > limit
+
+
+async def _window_items(
+    state: Any,
+    slot: Any,
+    key: bytes,
+    history_key: str,
+    owner: bool,
+    start: tuple[int, str] | None,
+    page: Paging,
+) -> list[dict[str, Any]] | None:
+    """Items whose *page* is the page of the whole transcript's items, read from its
+    newest rows only, or ``None`` when no window settles it.
+
+    A window that is not the whole transcript is cut at its first turn opener, so a
+    tool call's rows are all there (a call never crosses a turn), and every item it
+    gives is the item the whole read gives: an item's id, place and texts depend only
+    on its own turn's rows."""
+    from kiro_crew.crew_timeline import _opens_turn
+    from kiro_crew.dashboard.state import load_window_off_loop
+
+    # As the whole read starts: the window loaded. No reconciliation: the bounded page
+    # reads the disk rows past the window itself, as slot detail's page does.
+    await load_window_off_loop(slot)
+    # One read of the largest window; the smaller cuts are tried on those same rows,
+    # so a page that needs more rows reads nothing twice.
+    got = await _newest_rows(state, slot, _WINDOW_ROWS[-1])
+    if got is None:
+        return None
+    read, whole = got
+    for want in _WINDOW_ROWS:
+        all_rows = whole and want >= len(read)
+        rows = read if all_rows else read[-want:]
+        if not all_rows:
+            opener = next(
+                (
+                    i
+                    for i, row in enumerate(rows)
+                    if _opens_turn(
+                        row.get("role"), m if isinstance(m := row.get("meta"), dict) else {}
+                    )
+                ),
+                None,
+            )
+            if opener is None:
+                continue
+            rows = rows[opener:]
+        finished = _finished(rows, start)
+        if finished is None:
+            if all_rows:
+                return None
+            continue
+        items = await asyncio.to_thread(_items, finished, key, history_key, owner)
+        if all_rows or _settles(items, page):
+            return items
+    return None
+
+
 async def _read(
-    state: Any, slot: Any, key: bytes, history_key: str, *, owner: bool = False
+    state: Any,
+    slot: Any,
+    key: bytes,
+    history_key: str,
+    *,
+    owner: bool = False,
+    page: Paging | None = None,
 ) -> list[dict[str, Any]] | str:
     """The items of *slot*'s finished turns, or :data:`BUSY` when the running turn's
-    rows cannot be told apart. The loads and the redaction run off the loop."""
+    rows cannot be told apart. With *page*, the newest rows are read first
+    (:func:`_window_items`) and the whole transcript only when they cannot settle
+    the page. The loads and the redaction run off the loop."""
     if _held(slot):
         return BUSY
     generation = getattr(slot, "_turn_generation", 0)
     start = _turn_start(state, slot)
-    rows = await _transcript(state, slot)
+    # Oldest first, the page starts at the chat's first item: only the whole read has it.
+    items = (
+        await _window_items(state, slot, key, history_key, owner, start, page)
+        if page is not None and page[1]
+        else None
+    )
+    rows = await _transcript(state, slot) if items is None else []
     # A turn that starts or ends during the read moves the place its rows begin.
     if (
         _held(slot)
@@ -462,6 +643,8 @@ async def _read(
         or _turn_start(state, slot) != start
     ):
         return BUSY
+    if items is not None:
+        return items
     finished = _finished(rows, start)
     if finished is None:
         return BUSY

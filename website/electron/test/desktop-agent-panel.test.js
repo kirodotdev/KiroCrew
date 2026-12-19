@@ -5,7 +5,8 @@
 // protected, transparent panel at the top center of the display under the
 // pointer, the size its page reports (desktop-agent-island.test.js), signed
 // in to the dashboard's /desktop-agent route, shown without activating the app
-// and made the key window so the person's typing reaches it. Also what the
+// and made the key window so the person's typing reaches it, with the app kept
+// in the macOS Dock. Also what the
 // shell does when the panel's document goes away during a run: it stops the run
 // at the gateway itself (runtime/desktop-agent/run-stop.js) and keeps Stop in
 // the tray until that answers. Every stop that starts in the shell (the tray's
@@ -79,7 +80,7 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.deepEqual(win.calls.find(([name]) => name === "setAlwaysOnTop"), ["setAlwaysOnTop", true, "floating"]);
   assert.deepEqual(
     win.calls.find(([name]) => name === "setVisibleOnAllWorkspaces"),
-    ["setVisibleOnAllWorkspaces", true, { visibleOnFullScreen: true }],
+    ["setVisibleOnAllWorkspaces", true, { visibleOnFullScreen: true, skipTransformProcessType: true }],
   );
   assert.ok(calls.includes("showInactive"));
   assert.ok(!calls.includes("show"), "never the activating show");
@@ -309,6 +310,35 @@ test("off macOS the panel is an ordinary window", () => {
   });
   panel.show();
   assert.equal("type" in made[0].options, false);
+});
+
+// --- the Dock ---------------------------------------------------------------
+//
+// On macOS, `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })`
+// without `skipTransformProcessType` turns the app into an accessory: its tile
+// leaves the Dock until the app is opened again, and an app that was active
+// gives that up, so a panel summoned from the main window loses the keys. The
+// tile is how a person brings the main window back.
+
+test("on macOS making, showing, hiding and remaking the panel never changes the activation policy or the Dock", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  press();
+  const win = h.panel();
+  await h.send("desktop-agent:hide", win.webContents);
+  press();
+  press();
+  assert.equal(win.visible, true);
+  // A renderer that died is replaced by a new window, which makes the same call.
+  win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  press();
+  assert.equal(h.made.length, 2);
+  for (const made of h.made) {
+    assert.deepEqual(
+      made.calls.filter(([name]) => name === "setVisibleOnAllWorkspaces"),
+      [["setVisibleOnAllWorkspaces", true, { visibleOnFullScreen: true, skipTransformProcessType: true }]],
+    );
+  }
+  assert.deepEqual(h.dock, [], "nothing to put back: the process type never changed");
 });
 
 test("the panel is admitted to the local gate while it is open, and only then", BOUNDED, async () => {

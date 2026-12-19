@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../../../utils/codePoints'
 import { createElement, useMemo } from 'react'
 import { selectPersonSlots } from '../../../store/dashboardSlice'
 import { MessageSquare, Clock } from 'lucide-react'
@@ -176,7 +177,7 @@ export function recencyEpoch(slot: ChatSlot): number {
 
 function shortMsg(slot: ChatSlot): string {
   const m = (slot.last_message || slot.prompt_preview || '').replace(/\s+/g, ' ').trim()
-  return m.length > 80 ? `${m.slice(0, 80).trimEnd()}…` : m
+  return m.length > 80 ? `${sliceCodePoints(m, 0, 80).trimEnd()}…` : m
 }
 
 /**

@@ -355,6 +355,7 @@ and every other concern has one owner under `components/markdown/`.
 | `markdown/contentDirection.ts` | semantic direction for sanitized prose and technical text, and direction/language attributes forwarded by styled overrides |
 | `markdown/treeTransforms.ts` | fenced-code marking, block unwrapping, soft breaks, source positions, position-stable root keys |
 | `markdown/streamingEffects.ts` | the streaming tail's glow, reveal and caret |
+| `markdown/parseCache.ts` | the bounded cache of parsed blocks, so a transcript row that mounts again does not parse its markdown again; `ParsedMarkdown` builds the key |
 | `markdown/linkBoundaryRepair.ts` | the source-level link repairs gated on remark's own parse: CJK autolink boundaries and refused link destinations |
 | `markdown/elements.tsx` | the restyle-only element overrides and the sanitizer-derived attribute forwarding they share (`sp` / `spa`) |
 | `markdown/typography.ts` | the heading, list, table-cell and inline-run class strings `markdown/elements.tsx` and the Office preview's `OfficeBlockList` (`FileRenderers.tsx`) both render; `markdownTypographyParity.test.tsx` pins the two surfaces to it |
@@ -815,6 +816,12 @@ machine (`canPickFolderNatively`); a plain click is unchanged. A line number tak
 it only where every hunk header carries numbers, and never on a tool call's edit
 card, which counts the replaced text from 1.
 
+In any embedded pane, a plain click on a link with no target to another origin
+opens with `window.open` too (`lib/paneLinkOpen.ts`, installed by
+`EmbeddedHostBridge`), so it goes where a `target="_blank"` link goes: the system
+browser in the desktop app, a new tab in a browser. Followed in place, it would
+take the pane off the crew, and the hub's `frame-src` refuses most sites.
+
 How a refused destination RENDERS is part of the contract: the
 transform's rejection sentinel is `''`, and `MdAnchor`'s `!href` guard renders
 the label as inert text with **no anchor** — never `<a href="">`, whose empty
@@ -1168,7 +1175,8 @@ files own it:
   order. Each is one contiguous slice of the cascade, so some also hold a
   neighbouring rule that has no file of its own; those strays are named:
   - `font-faces.css` owns every `@font-face`: the script-fallback and
-    straight-quote aliases, the brand faces and OpenDyslexic.
+    straight-quote aliases, the brand faces, OpenDyslexic and Atkinson
+    Hyperlegible Next / Mono.
   - `design-tokens.css` owns the custom properties every theme shares and the
     default dark and light palette.
   - `theme-palettes.css` owns one `[data-theme]` block pair per named theme.

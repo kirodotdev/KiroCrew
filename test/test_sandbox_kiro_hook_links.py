@@ -18,7 +18,14 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import agent, sandbox, sandbox_seatbelt, sandbox_tiers
+from kiro_crew import (
+    agent,
+    sandbox,
+    sandbox_seals,
+    sandbox_seatbelt,
+    sandbox_tiers,
+    terminal_safe,
+)
 from kiro_crew.config import config_path
 from kiro_crew.sandbox_plan import (
     BACKEND_NAMESPACE,
@@ -211,13 +218,11 @@ def test_a_loop_through_the_hook_link_itself_denies_its_outside_name(
     outside.parent.mkdir()
     (hooks / "gate.json").symlink_to(outside)
     outside.symlink_to(hooks / "gate.json")
-    plan, host, profile = _plans()
+    with caplog.at_level(logging.WARNING):
+        plan, host, profile = _plans()
     assert f'(deny file-write* (literal "{outside}"))' in profile
     assert str(outside) not in plan.readonly
     assert str(outside) in host.project_ancestor_guards  # Linux: pinned, not sealed
-    caplog.clear()
-    with caplog.at_level(logging.WARNING):
-        _namespace_plan()
     assert any("loops" in r.getMessage() for r in caplog.records)
 
 
@@ -241,16 +246,14 @@ def test_a_link_on_the_way_to_dev_null_is_denied_and_dev_null_stays_writable(
     middle.parent.mkdir()
     middle.symlink_to("/dev/null")
     (hooks / "gate.json").symlink_to(middle)
-    plan, host, profile = _plans()
+    with caplog.at_level(logging.WARNING):
+        plan, host, profile = _plans()
     assert f'(deny file-write* (literal "{middle}"))' in profile
     assert "/dev/null" not in plan.readonly
     assert '"/dev/null"' not in profile
     # Linux pins the link itself, so binding it never seals /dev/null.
     assert str(middle) in host.project_ancestor_guards
     assert str(middle) not in plan.readonly
-    caplog.clear()
-    with caplog.at_level(logging.WARNING):
-        _namespace_plan()
     assert any("not a file" in r.getMessage() for r in caplog.records)
 
 
@@ -746,3 +749,147 @@ def test_a_folder_link_to_a_folder_holding_crew_state_is_logged_not_sealed(
     assert _sealed_under(host, target) == []
     assert f'(deny file-write* (subpath "{target}"))' not in profile
     assert any("crew data home" in r.getMessage() for r in caplog.records)
+
+
+@_POSIX_ONLY
+def test_an_unchanged_dangling_hook_link_warns_once_across_plan_builds(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every chat, cron and subagent spawn builds a plan; the person reads one warning."""
+    missing = hooks.parents[2] / "gone" / "gate.json"
+    missing.parent.mkdir()
+    (hooks / "gate.json").symlink_to(missing)
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.sandbox"):
+        for _ in range(3):
+            _namespace_plan()
+    said = [r for r in caplog.records if "does not exist" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+
+
+@_POSIX_ONLY
+def test_a_second_dangling_hook_link_still_warns(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    gone = hooks.parents[2] / "gone"
+    gone.mkdir()
+    (hooks / "a.json").symlink_to(gone / "a.json")
+    _namespace_plan()
+    (hooks / "b.json").symlink_to(gone / "b.json")
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        _namespace_plan()
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(str(gone / "b.json") in m for m in warned)
+    assert not any(str(gone / "a.json") in m for m in warned)
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("cause", "says"),
+    [("missing", "does not exist"), ("loop", "loops"), ("device", "not a file")],
+)
+def test_a_hook_link_warning_names_its_own_cause(
+    hooks: Path, cause: str, says: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    home = hooks.parents[1]
+    end = {"missing": home / "gone.json", "device": Path("/dev/null")}
+    if cause == "loop":
+        _hook_loop(hooks)
+    else:
+        middle = home / "dotfiles" / "gate.json"
+        middle.parent.mkdir()
+        middle.symlink_to(end[cause])
+        (hooks / "gate.json").symlink_to(middle)
+    with caplog.at_level(logging.WARNING):
+        _namespace_plan()
+    warned = [r.getMessage() for r in caplog.records if " links to " in r.getMessage()]
+    assert warned
+    assert all(says in m for m in warned)
+    others = {"does not exist", "loops", "not a file"} - {says}
+    assert not any(other in m for m in warned for other in others)
+
+
+@_POSIX_ONLY
+def test_a_skipped_hook_link_target_is_not_logged_as_a_project_mcp_file(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (hooks / "gate.json").symlink_to("/dev/null")
+    with caplog.at_level(logging.INFO):
+        _namespace_plan()
+    skipped = [r.getMessage() for r in caplog.records if "skipping" in r.getMessage()]
+    assert skipped
+    assert not any("project MCP" in m for m in skipped)
+
+
+@_POSIX_ONLY
+def test_a_hook_link_through_a_file_on_the_way_says_so(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``current/../gate.json`` after ``current`` became a file: the target exists."""
+    dotfiles = hooks.parents[1] / "dotfiles"
+    dotfiles.mkdir()
+    (dotfiles / "current").write_text("not a folder", encoding="utf-8")
+    (dotfiles / "gate.json").write_text("{}", encoding="utf-8")
+    (hooks / "gate.json").symlink_to(f"{dotfiles}/current/../gate.json")
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+    warned = [r.getMessage() for r in caplog.records if " links to " in r.getMessage()]
+    assert warned
+    assert all("not a folder" in m for m in warned)
+    assert not any("does not exist" in m for m in warned)
+
+
+@_POSIX_ONLY
+def test_a_hook_link_warning_the_log_level_hid_is_shown_once_it_allows(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    missing = hooks.parents[2] / "gone" / "gate.json"
+    missing.parent.mkdir()
+    (hooks / "gate.json").symlink_to(missing)
+    with caplog.at_level(logging.ERROR, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+    assert any(
+        r.levelno == logging.WARNING and "does not exist" in r.getMessage() for r in caplog.records
+    )
+
+
+@_POSIX_ONLY
+def test_two_links_the_display_cuts_to_one_text_warn_apart(
+    hooks: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The log cuts a long path; two targets that share the shown prefix still warn apart."""
+    # Cut at 40 characters so short test paths share the shown prefix, as two paths past
+    # the real 2,000-character cut do (such a path cannot exist on macOS).
+    monkeypatch.setattr(terminal_safe, "_TERMINAL_TEXT_MAX", 40)
+    deep = hooks.parents[2] / "dotfiles" / ("d" * 60)
+    deep.mkdir(parents=True)
+    for name in ("a.json", "b.json"):
+        target = deep / name
+        target.write_text("{}", encoding="utf-8")
+        os.link(target, hooks.parents[2] / f"second-{name}")
+        (hooks / name).symlink_to(target)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+    hard = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.sandbox" and "another hard link" in r.getMessage()
+    ]
+    assert len(hard) == 2
+    assert hard[0].getMessage() == hard[1].getMessage()  # the display alone cannot tell
+
+
+def test_the_link_warning_record_keeps_only_the_most_recent(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A link repointed on every update cannot grow the record without bound."""
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        for n in range(sandbox_seals._LINK_WARNED_MAX + 1):
+            sandbox._warn_link_once("%s links to a gone revision", f"/home/me/rev{n}")
+        assert len(sandbox_seals._LINK_WARNED) == sandbox_seals._LINK_WARNED_MAX
+        caplog.clear()
+        sandbox._warn_link_once("%s links to a gone revision", "/home/me/rev0")
+    assert [r.levelno for r in caplog.records if r.name == "kiro_crew.sandbox"] == [logging.WARNING]

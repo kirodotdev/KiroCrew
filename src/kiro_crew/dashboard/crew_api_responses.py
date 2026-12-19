@@ -119,6 +119,7 @@ from kiro_crew.dashboard.crew_api_response_reads import replay_turn
 from kiro_crew.dashboard.crew_api_response_records import (
     MAX_REQUEST_BYTES,
     NAMESPACE,
+    SCHEDULE_FIELD,
     STORE_KEY,
     RecordNotDurable,
     ResponseStore,
@@ -597,7 +598,7 @@ def _stop_took_effect(slot: Any) -> bool:
 
 
 async def _answer(
-    request: web.Request,
+    request: web.Request | None,
     state: DashboardState,
     slot: Any,
     task: "asyncio.Task[Any]",
@@ -610,7 +611,8 @@ async def _answer(
     *said* is how a stream follows the turn: it is awaited with each piece of reply
     text as it is read, and with ``None`` when a wait ended with nothing new.
     *turn_stream* is the turn's conversation stream, which is told of each tool
-    prompt as its row is read.
+    prompt as its row is read. *request* is ``None`` for a turn no caller waits on
+    (a schedule's run, ``crew_api_schedule_runs``): there is no reader to lose.
     """
     collected: list[str] = []
     outcome = _TurnOutcome()
@@ -637,7 +639,7 @@ async def _answer(
             break
         if asked and turn_stream is not None:
             await turn_stream.approvals_raised(state, slot.key)
-        if _client_gone(request):
+        if request is not None and _client_gone(request):
             await stop_slot_turn(state, slot, source="crew_api", escalate=False)
             await _settled(task)
             raise CallerGone(500, "internal_error", "the caller closed the connection")
@@ -805,12 +807,15 @@ async def _record(
     items: list[dict[str, Any]],
     stream: dict[str, Any] | None,
     caller: Caller,
+    *,
+    scheduled: bool = False,
 ) -> bool:
     """Keep the turn that ended as *response*, so it can be read back; whether a
     read finds it.
 
     *stream* is what a stream's events are made from again
     (``crew_api_response_stream.rebuilt``), ``None`` for a turn answered as JSON.
+    *scheduled* marks the turn of a Crew API schedule's run.
     """
     record = {
         "id": response["id"],
@@ -822,6 +827,8 @@ async def _record(
         "created_by_grant": caller.grant,
         "namespace": NAMESPACE,
     }
+    if scheduled:
+        record[SCHEDULE_FIELD] = True
     try:
         await asyncio.to_thread(store.save, record)
     except RecordNotDurable as exc:

@@ -92,6 +92,11 @@ FIELDS: Final = (
 #: A field an earlier build wrote and nothing read. A file that carries it is still
 #: a record; the field is left out of what a read is given.
 _FORMER_FIELDS: Final = ("slot",)
+#: A key only some records carry: ``created_by_schedule`` is ``True`` on the turn of
+#: a Crew API schedule's run, which ``schedules:manage`` may read back. It is kept in a
+#: marker file beside the record, never in the record file, so a build that does not
+#: know it still believes the record.
+SCHEDULE_FIELD: Final = "created_by_schedule"
 #: Every record's namespace, as on a grant of local authorization.
 NAMESPACE: Final = "default"
 
@@ -106,6 +111,9 @@ _ID_RE: Final = re.compile(r"resp_[0-9a-f]{32}")
 _CONVERSATION_ID_RE: Final = re.compile(r"conv_[0-9a-f]{32}")
 _ITEM_ID_RE: Final = re.compile(r"msg_[0-9a-f]{32}")
 _SUFFIX: Final = ".json"
+#: The empty marker file that says a record's turn was a schedule's run. Its name does
+#: not end in ``_SUFFIX``, so no record reader or sweep of any build takes it for one.
+_SCHEDULE_SUFFIX: Final = ".schedule"
 #: What follows a record's file name once ``crew_api_approval_records.set_aside``
 #: moved it aside; the sweep finds the copies by it.
 _ASIDE: Final = ".damaged-"
@@ -380,6 +388,9 @@ class ResponseStore:
     def _path(self, response_id: str) -> Path:
         return self._dir() / (response_id + _SUFFIX)
 
+    def _marker(self, response_id: str) -> Path:
+        return self._dir() / (response_id + _SCHEDULE_SUFFIX)
+
     def _expired(self, created_at: float) -> bool:
         return created_at + RETENTION_SECS <= self.clock()
 
@@ -403,6 +414,14 @@ class ResponseStore:
             platform_compat.restrict_dir_to_owner(path.parent)
         except OSError:
             pass
+        marker = self._marker(response_id)
+        if record.get(SCHEDULE_FIELD) is True:
+            # Before the record: a record never reads back as a schedule's run without
+            # its marker, and a marker whose record was never written goes with the sweep.
+            atomic_write(marker, "", fsync=True, restrict_to_owner=True, newline="\n")
+            os.utime(marker, (kept["created_at"], kept["created_at"]))
+        else:
+            marker.unlink(missing_ok=True)
         # No newline translation: the file holds the bytes the size above counted.
         atomic_write(path, serialized, fsync=True, restrict_to_owner=True, newline="\n")
         # From here the record reads back, so a failure is not "nothing was written".
@@ -447,7 +466,12 @@ class ResponseStore:
                     return None
             if self._expired(kept_from):
                 path.unlink(missing_ok=True)
+                self._marker(response_id).unlink(missing_ok=True)
                 return None
+        # A marker that cannot be seen reads as none: the turn is then not readable
+        # with schedules:manage alone, which only refuses more.
+        if os.path.isfile(self._marker(response_id)):
+            record[SCHEDULE_FIELD] = True
         return record
 
     def discard(self, response_id: str) -> None:
@@ -455,6 +479,7 @@ class ResponseStore:
         if is_response_id(response_id):
             with RETENTION_LOCK:
                 self._path(response_id).unlink(missing_ok=True)
+                self._marker(response_id).unlink(missing_ok=True)
 
     def keep_with(self, response_ids: list[str], latest_turn_at: float) -> None:
         """Keep the records of a conversation's turns as long as the conversation.
@@ -523,6 +548,17 @@ class ResponseStore:
         except OSError:
             return 0
         for entry in entries:
+            marked = entry.name.removesuffix(_SCHEDULE_SUFFIX)
+            if marked != entry.name:
+                # A marker goes once its record is gone and its own time is up.
+                if is_response_id(marked) and not os.path.lexists(self._path(marked)):
+                    try:
+                        with RETENTION_LOCK:
+                            if self._expired(os.stat(entry.path, follow_symlinks=False).st_mtime):
+                                os.unlink(entry.path)
+                    except OSError:
+                        pass
+                continue
             name, _, aside = entry.name.partition(_ASIDE)
             if not name.endswith(_SUFFIX) or not is_response_id(name.removesuffix(_SUFFIX)):
                 continue

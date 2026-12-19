@@ -21,6 +21,7 @@ def isolate_pause_store(mp: pytest.MonkeyPatch, path: Path) -> Path:
     mp.setattr(crew_pause, "_stored", {})
     mp.setattr(crew_pause, "_memory_only", {})
     mp.setattr(crew_pause, "_continuing", set())
+    mp.setattr(crew_pause, "_resuming_roots", set())
     mp.setattr(crew_pause, "_resuming", {})
     mp.setattr(crew_pause, "_unsaved", False)
     return path

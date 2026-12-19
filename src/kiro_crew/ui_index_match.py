@@ -331,8 +331,9 @@ def _bare_verb(q: _Text, locale: str) -> str | None:
     """The verb when the question is only action verbs (no object), else None."""
     if q.cjk:
         return q.core if q.core in _BARE_CJK_VERBS else None
-    if q.content and q.content <= _BARE_VERBS:
-        return " ".join(tok for tok in q.tokens if tok in q.content)
+    words = frozenset(q.content)
+    if words and words <= _BARE_VERBS:
+        return " ".join(tok for tok in q.tokens if tok in words)
     return None
 
 
@@ -347,7 +348,7 @@ def _noun_verb(q: _Text) -> str | None:
             if q.core.endswith(noun) and q.core[: -len(noun)] in _BARE_CJK_VERBS:
                 return q.core[: -len(noun)]
         return None
-    rest = q.content - _UI_NOUNS
+    rest = frozenset(q.content) - _UI_NOUNS
     if len(rest) == 1 and rest <= _BARE_VERBS and _UI_NOUNS & set(q.tokens):
         return next(iter(rest))
     return None
@@ -404,14 +405,16 @@ class _Text:
     ``core`` the CJK compact form minus question phrases: what coverage is
     measured on. The index holds about 12,000 of them for its whole life, so
     they keep no ``__dict__``, and the index's forms share equal tokens, token
-    tuples and content sets (*shared* in :meth:`of`).
+    tuples and content tuples (*shared* in :meth:`of`).
     """
 
     norm: str
     compact: str
     cjk: bool
     tokens: tuple[str, ...]
-    content: frozenset[str]
+    #: A question's content words as a set; an index form's as a sorted tuple (it holds
+    #: about 10,000), so readers that need set operations take ``frozenset(t.content)``.
+    content: frozenset[str] | tuple[str, ...]
     core: str
     term: bool = False
     #: The catalog key a label form came from (None for a search term).
@@ -438,9 +441,14 @@ class _Text:
             tokens = tuple(shared.setdefault(t, t) for t in tokens)
             tokens = shared.setdefault(tokens, tokens)
         stop = _stopwords(locale)
-        content = frozenset(t for t in tokens if t not in stop)
+        words = frozenset(t for t in tokens if t not in stop)
+        content: frozenset[str] | tuple[str, ...] = words
         if shared is not None:
-            content = shared.setdefault(content, content)
+            # An index form keeps its content words as a sorted tuple: a frozenset
+            # costs 216+ bytes and the index holds about 10,000 of them. Matching
+            # reads it through frozenset(), which returns a frozenset as it is.
+            kept = tuple(sorted(words))
+            content = shared.setdefault(kept, kept)
         core = _strip_cjk(compact)
         return cls(norm, compact, cjk, tokens, content, core, term, key)
 
@@ -515,36 +523,33 @@ def _score(
     # Words an ancestor's label explains leave the question before coverage is
     # measured; every other question word must still be explained by the form.
     ancestors: frozenset[str] = frozenset().union(*(c.content for c in context))
-    coverage = _jaccard(q.content - (ancestors - t.content), t.content)
+    tc = frozenset(t.content)  # an index form stores a tuple
+    qc = frozenset(q.content)
+    coverage = _jaccard(qc - (ancestors - tc), tc)
     # When the form and its path together explain EVERY question word ("import
     # an artifact": Import from a file, under Artifacts), the path's words also
     # count on the form's side, so a form's own extra word ("file") does not
     # sink it. A question word nobody explains ("dinner") keeps the strict share.
-    by_path = (ancestors & q.content) - t.content
-    if by_path and q.content <= t.content | by_path:
-        coverage = max(coverage, _jaccard(q.content, t.content | by_path))
-    q_content = tuple(tok for tok in q.tokens if tok in q.content)
+    by_path = (ancestors & qc) - tc
+    if by_path and qc <= tc | by_path:
+        coverage = max(coverage, _jaccard(qc, tc | by_path))
+    q_content = tuple(tok for tok in q.tokens if tok in qc)
     if len(t.norm) >= 3 and _contains_run(q.tokens, t.tokens):
         return _SCORE_LABEL_IN_QUERY + min(len(t.norm), 50), "label_phrase", coverage
     if q_content and len(" ".join(q_content)) >= 3 and _contains_run(t.tokens, q_content):
         return _SCORE_QUERY_IN_LABEL, "query_phrase", coverage
-    if phrase_only or not t.content:
+    if phrase_only or not tc:
         return 0, "", 0.0
-    matched = len(t.content & q.content)
-    if matched == len(t.content):
+    matched = len(tc & qc)
+    if matched == len(tc):
         return _SCORE_ALL_TOKENS + 10 * matched, "tokens", coverage
-    if matched >= 2 and matched / len(t.content) >= 0.6:
+    if matched >= 2 and matched / len(tc) >= 0.6:
         return _SCORE_MOST_TOKENS + 10 * matched, "tokens", coverage
     # The form matches part of the question and the path the rest ("Import from
     # a file" under Artifacts for "import an artifact"). The form must still
     # carry a question word and at least half of its own words: the path only
     # completes a match, it never makes one.
-    if (
-        matched >= 1
-        and by_path
-        and q.content <= t.content | by_path
-        and matched / len(t.content) >= 0.5
-    ):
+    if matched >= 1 and by_path and qc <= tc | by_path and matched / len(tc) >= 0.5:
         return _SCORE_MOST_TOKENS + 10 * matched, _PATH_BASIS, coverage
     return 0, "", 0.0
 
@@ -557,7 +562,7 @@ class _Index:
     surfaces: frozenset[str]
     labels: dict[str, dict[str, str]]
     #: location id -> locale -> searchable forms (label, aliases, then search terms).
-    texts: dict[str, dict[str, list[_Text]]] = field(default_factory=dict)
+    texts: dict[str, dict[str, tuple[_Text, ...]]] = field(default_factory=dict)
     conditions: dict[str, str] = field(default_factory=dict)
     reveal_states: dict[str, str] = field(default_factory=dict)
     #: (location id, locale) -> its ancestors' label forms, built on first use.

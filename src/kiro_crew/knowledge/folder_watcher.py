@@ -14,6 +14,7 @@ from fnmatch import fnmatch, fnmatchcase
 from pathlib import Path
 from typing import Callable, Collection
 
+from kiro_crew import _sqlite_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.embeddings import PRIORITY_NORMAL
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
@@ -1167,7 +1168,7 @@ class FolderWatcher:
                                    commit=False, included=included)
             self.store.db.execute("COMMIT")
         except BaseException:
-            self.store.db.execute("ROLLBACK")
+            _sqlite_compat.rollback_if_open(self.store.db)
             raise
         return pending
 
@@ -1286,7 +1287,7 @@ class FolderWatcher:
                     self._write_include_record(source_id, file_path, set())
             self.store.db.execute("COMMIT")
         except Exception:
-            self.store.db.execute("ROLLBACK")
+            _sqlite_compat.rollback_if_open(self.store.db)
             raise
         self.store.reload_graph()
 
@@ -1514,7 +1515,7 @@ class FolderWatcher:
                     self._mark_committed(source_id, file_path, committed, record)
                     self.store.db.execute("COMMIT")
                 except BaseException:
-                    self.store.db.execute("ROLLBACK")
+                    _sqlite_compat.rollback_if_open(self.store.db)
                     raise
             except Exception:
                 logger.warning(

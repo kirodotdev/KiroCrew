@@ -37,8 +37,10 @@ function homeHolder({
   health = { app: "kirocrew", version: "0.13.1" },
   platform = "darwin",
   cgroup = TERMINAL_CGROUP,
+  drainingPid = 0,
 } = {}) {
   const dialogs = [];
+  const exitWaits = [];
   const stops = [];
   const ownership = [];
   const idleAsks = [];
@@ -91,11 +93,12 @@ function homeHolder({
     fetchHealthInfo: async () => health,
     fetchGatewayReadiness: async () => "ready",
     waitForPortFree: async () => !port.held,
-    waitForIncumbentExit: async () => "exited",
+    async waitForIncumbentExit(pids, label) { exitWaits.push({ pids, label }); return "exited"; },
+    drainingLockHolderPid: async () => drainingPid,
     resolveFamilyConflict: async () => "family",
     isLaunchdJob: async () => true,
   });
-  return { decision, dialogs, stops, ownership, idleAsks };
+  return { decision, dialogs, stops, ownership, idleAsks, exitWaits };
 }
 
 test("an older gateway holding this home's lock from another tree is asked about while it runs work", async () => {
@@ -137,9 +140,17 @@ test("a holder replaced while the dialog was open is not stopped on the first an
 });
 
 test("a holder that left the port while the dialog was open is replaced without a stop", async () => {
-  const { decision, stops } = homeHolder({ choose: "stop", lockPidAfterDialog: 0 });
+  const { decision, stops, exitWaits } = homeHolder({ choose: "stop", lockPidAfterDialog: 0 });
   assert.strictEqual(await decision.resolveGatewayConflict(), "spawn");
   assert.deepStrictEqual(stops, []);
+  assert.deepStrictEqual(exitWaits, [], "no lock holder, so nothing to wait for");
+});
+
+test("a holder that left the port but still holds this home's lock is waited for before the spawn", async () => {
+  const { decision, stops, exitWaits } = homeHolder({ choose: "stop", lockPidAfterDialog: 0, drainingPid: 4242 });
+  assert.strictEqual(await decision.resolveGatewayConflict(), "spawn");
+  assert.deepStrictEqual(stops, []);
+  assert.deepStrictEqual(exitWaits, [{ pids: [4242], label: "lock holder" }]);
 });
 
 test("an unproven, service-owned, same-version or unpackaged holder is reused with no dialog", async () => {

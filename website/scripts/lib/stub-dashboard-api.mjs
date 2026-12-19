@@ -50,7 +50,7 @@ export const KIROCREW_CONFIG_FIXTURE = {
   agent: {
     default_agent: 'kirocrew', provider: 'acp', model: 'auto',
     approval_mode: 'interactive', sandbox: 'auto',
-    subagent_max_turns: 100, max_subagents: 3, subagent_auto_max: 16,
+    max_subagents: 3, subagent_auto_max: 16,
     tool_search: true,
     max_channels: 8, max_channel_agents: 4,
   },

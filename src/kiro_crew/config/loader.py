@@ -3,10 +3,11 @@
 Config location: ~/.kiro/crew/config.json (overridden by KIROCREW_HOME)
 Credentials:    ~/.kiro/crew/.env (overridden by KIROCREW_HOME)
 
-KiroCrew is KiroACP-only: the sole provider is the ACP adapter driving the
-kiro-cli backend. This module handles session timeouts, hook rules, and the
-dashboard URL via the config file. (The dashboard *port* is set with the
-``KIROCREW_PORT`` env var, not a config key.)
+Kiro Crew is KiroACP-only: the sole provider is the ACP adapter driving the
+harness ``agent.acp_backend`` selects (KAS when it holds no choice). This module
+handles session timeouts, hook rules, and the dashboard URL via the config file.
+(The dashboard *port* is set with the ``KIROCREW_PORT`` env var, not a config
+key.)
 """
 
 from __future__ import annotations
@@ -292,7 +293,6 @@ from kiro_crew.config.sections import (  # noqa: F401
     SOFT_STOP_BUDGET_MIN,
     STT_PROVIDER_LOCAL,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     SWEEP_CHUNK_BUDGET_MAX,
     TELEGRAM_ACTIVATIONS,
     THRESHOLD_PCT_MAX,
@@ -446,7 +446,6 @@ from kiro_crew.constants import (  # noqa: F401 - loader namespace compatibility
     DEFAULT_SUBAGENT_COST_GB,
     DEFAULT_SUBAGENT_MAX_TURNS,
     DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
-    SUBAGENT_TIMEOUT_MAX,
     SUBAGENT_TIMEOUT_MIN,
     SUBAGENT_TIMEOUT_SECS,
 )
@@ -973,7 +972,10 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         write_config_atomically,
     )
     from kiro_crew.config.loader_locations import (  # noqa: F401
+        WORKSPACE_FALLBACK_ENV,
         WorkspaceDirUnusable,
+        _fall_back_from,
+        _fallen_back,
         _first_non_directory_on_path,
         _is_broad_root,
         _PinnedCreateRefusal,
@@ -989,6 +991,8 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         credential_redaction_path,
         decisions_consent_path,
         denied_commands_path,
+        env_without_workspace_fallback,
+        fallback_workspace_root,
         materialize_workspace_dir,
         memory_provider_bench_dir,
         memory_provider_consent_path,

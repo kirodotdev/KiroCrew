@@ -343,9 +343,10 @@ def _semantic_scoring_max_bytes() -> int:
     try:
         # The standalone reader answers from the owner without loading the sub-agent
         # manager (about 1,000 modules), and follows a patch of the facade.
-        from kiro_crew.subagent_standalone import _available_memory_gb
+        from kiro_crew.subagent_standalone import _gateway_available_memory_gb
 
-        available_gb = _available_memory_gb()
+        # The set is held in this process, so its own cgroup bounds it.
+        available_gb = _gateway_available_memory_gb()
     except Exception:  # pragma: no cover - defensive; the probe must never raise here
         return floor
     if available_gb <= 0:  # unreadable probe -> fail safe to the floor

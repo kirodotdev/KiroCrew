@@ -737,7 +737,17 @@ and the display turns off.
 On a Mac you can ask Kiro Crew to act on the app in front of you from a small panel
 over that app, without switching to the dashboard. Computer Use must be on, and the
 panel comes with the Kiro Crew desktop app when it runs its own gateway: set it up in
-Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar icon.
+Settings, then press your shortcut, choose **Ask Kiro Crew** from the menu bar icon,
+or click the **Ask Kiro Crew** app.
+
+- **The Ask Kiro Crew app.** It comes inside the Kiro Crew app, so Spotlight finds
+  it and you can keep it in the Dock. **Open** beside the **Ask Kiro Crew**
+  heading in Settings > Computer Use starts it, once your shortcut is on. A click shows the
+  panel over the app you are using, which stays in front, also on the click that
+  starts the Ask Kiro Crew app, and Kiro Crew starts first when it is not
+  running, without its window.
+  Quitting Kiro Crew quits it too.
+  It asks for no permission of its own.
 
 - **The panel.** It opens as a small bar at the top of the screen: the Kiro ghost,
   a field and the microphone. Once you ask, the same bar folds into a small capsule

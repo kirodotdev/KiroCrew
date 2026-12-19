@@ -137,7 +137,7 @@ def print_session_notices(provider: Any, hooks: ChannelTurnHooks, kiro_agent: st
         )
     if spec.lost:
         lines.append(spec_keys_notice(agent, list(spec.lost)))
-    for line in lines:
+    for line in filter(None, lines):
         print(_owned_text(line), file=sys.stderr)
 
 

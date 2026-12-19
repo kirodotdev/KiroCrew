@@ -93,19 +93,6 @@ describe('BotChannelsSection', () => {
     expect(await screen.findByText(i18nT('pages.membersPage.bot_channels_status_restart'))).toBeTruthy()
   })
 
-  it('warns that Trust holds Slack messages only when the read says so', async () => {
-    setPreviewFlag(PREVIEW_SLACK_V2, true)
-    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, trust_holds_messages: true })
-    const { unmount } = renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
-    expect(await screen.findByTestId('bot-channels-trust-holds')).toBeTruthy()
-    expect(screen.getByTestId('bot-channels-open-settings')).toBeTruthy()
-    unmount()
-    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, trust_holds_messages: false })
-    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
-    expect(await screen.findByTestId('bot-channel-slack')).toBeTruthy()
-    expect(screen.queryByTestId('bot-channels-trust-holds')).toBeNull()
-  })
-
   it('removes only after the second step in the same dialog', async () => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue(SAVED)

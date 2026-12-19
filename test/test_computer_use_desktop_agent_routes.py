@@ -23,7 +23,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from teammate_caller import enable_teammates, publish_teammate
 
-from kiro_crew.computer_use import desktop_agent
+from kiro_crew.computer_use import desktop_agent, policy
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
 from kiro_crew.computer_use.types import AppRef
@@ -941,7 +941,7 @@ MAIL = AppRef(name="Mail", pid=13, bundle_id="com.apple.mail", window_title="Inb
 
 @pytest.fixture
 def desk(monkeypatch: pytest.MonkeyPatch) -> Any:
-    from kiro_crew.computer_use import enable_state, policy, service
+    from kiro_crew.computer_use import enable_state, service
 
     holder = SimpleNamespace(svc=_Svc([], {}), on=True, refused=False)
     monkeypatch.setattr(enable_state, "load_state", lambda: {})
@@ -962,6 +962,27 @@ def test_the_front_app_skips_kiro_crew(desk) -> None:
     desk.svc = _Svc([CREW, NOTES, MAIL], {11: True, 12: False, 13: False})
     front = mod.read_front_app()
     assert front == mod.FrontApp("Notes", "com.apple.Notes", "Groceries", 12)
+
+
+# The Ask app's id is its containing app's plus ".ask", so one per prefix the
+# self rule refuses.
+_SELF_RULE = next(
+    rule
+    for rule in policy._DENIED_BUNDLE_PREFIXES
+    if rule.category == policy.CATEGORY_KIROCREW_SELF
+)
+
+
+@pytest.mark.parametrize("ask_id", [f"{prefix}.ask" for prefix in _SELF_RULE.bundle_prefixes])
+def test_the_front_app_passes_over_the_ask_app_while_it_is_still_front(desk, ask_id: str) -> None:
+    # The Ask app opens kirocrew://ask after a short fallback even when macOS
+    # leaves it the active app. It has no window, so the window list does not
+    # name it; were it ever listed, its id is a Kiro Crew one. Either way the
+    # summon names the app the person was in, first in window order.
+    ask = AppRef(name="Ask Kiro Crew", pid=14, bundle_id=ask_id, window_title="")
+    for listed in ([NOTES, MAIL], [ask, NOTES, MAIL]):
+        desk.svc = _Svc(listed, {14: True, 12: False, 13: False})
+        assert mod.read_front_app() == mod.FrontApp("Notes", "com.apple.Notes", "Groceries", 12)
 
 
 def test_the_front_app_is_the_frontmost_one(desk) -> None:

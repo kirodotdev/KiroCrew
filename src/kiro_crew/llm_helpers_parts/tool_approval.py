@@ -1143,8 +1143,9 @@ async def _resolve_permission(
     # no rung below approves a call it covers on its own; the caller's approver
     # is asked as a person's (``held_call``), and with none the call is refused.
     # A READ_ONLY turn has no approver, so a held read is refused there.
-    # An organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the same
-    # way under every policy: KAS asks so a person answers.
+    # A call only a person may approve (``person_ask``: an organisation's ``ask`` on
+    # a KAS web call, the AWS access tool, a Kiro Agent plan handoff) is held the
+    # same way under every policy.
     from kiro_crew import mate_held_rules, person_ask
     from kiro_crew.security import soft_confirm
 
@@ -1163,14 +1164,14 @@ async def _resolve_permission(
     # A cloud command that cannot be undone is not held here: this ladder serves
     # surfaces nobody drives (cron, task runner, headless runs), so their grants
     # answer it as before and it leaves an audit row, whichever rung approves it.
-    _web_held = await person_ask.held_phrases(event)
+    _person_held = await person_ask.held_phrases(event)
     await soft_confirm.audit_unattended(
         event,
         session_key=session_key,
         agent=agent,
         surface="headless" if on_tool_approval is None else "unattended",
     )
-    _held = list(_bot_held) + _web_held
+    _held = list(_bot_held) + _person_held
 
     if policy in (ToolApprovalPolicy.HOOK_BASED, ToolApprovalPolicy.READ_ONLY) and hooks:
         # A person can answer this request only when the caller passed an approver;
@@ -1375,9 +1376,9 @@ async def _resolve_permission(
                 + "), so a person must approve it, and this surface has no approver"
             )
         else:
-            _log("rejected", metadata={"reason": person_ask.headless_reason(_web_held)})
+            _log("rejected", metadata={"reason": person_ask.headless_reason(_person_held)})
             _why = (
-                "; ".join(_web_held)
+                "; ".join(_person_held)
                 + ", so a person must approve it, and this surface has no approver"
             )
         reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)

@@ -65,8 +65,12 @@ pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles", "child")
 
 #: What a snapshot of the fixture app answered a refused ``AXWindows`` read.
 _NO_WINDOW = (
-    "'Fixture' (pid 4242) exposed no accessible window (AX error -25211). "
-    "Electron apps may need a moment after launch."
+    "'Fixture' (pid 4242) exposed no accessible window (AX error -25211): the app "
+    "macOS holds responsible for this process has no Accessibility permission, so "
+    "waiting will not help. Turn it on for that app in System Settings > Privacy & "
+    "Security > Accessibility. When macOS holds Kiro Crew's own program "
+    "responsible, no switch helps: start Kiro Crew from the desktop app or a "
+    "terminal you keep open."
 )
 #: A point inside the fixture app's window, and the window around it.
 _POINT = (300.0, 200.0)

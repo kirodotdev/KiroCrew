@@ -19,12 +19,15 @@ batch: the cursor stays before that event and the next poll returns it again.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import re
+import secrets
 import threading
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +51,23 @@ _CURSOR = re.compile(r"^[0-9]{1,20}$")
 
 Deliver = Callable[[dict[str, Any]], Awaitable[bool]]
 
+#: How long the secret is that a server makes and hands the host, once per start.
+SECRET_BYTES = 32
+
+
+def answer_mac(secret: bytes, nonce: str, answer: Mapping[str, Any]) -> str:
+    """The MAC a server puts beside a poll answer (``mac``), which the shim checks.
+
+    Over the poll's nonce and the whole answer but ``mac`` itself: every event
+    record, the ``live`` list, the workspace and the cursor. Both sides build the
+    same text from it: once through JSON, then keys sorted, no spaces, ASCII only.
+    ``ValueError`` or ``TypeError`` for an answer JSON cannot carry.
+    """
+    body = {k: v for k, v in answer.items() if k != "mac"}
+    plain = json.loads(json.dumps(body, allow_nan=False))
+    text = json.dumps([nonce, plain], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hmac.new(secret, text.encode("ascii"), hashlib.sha256).hexdigest()
+
 
 class CursorStore:
     """One owner-only JSON file per server: ``{bot: cursor}``.
@@ -57,7 +77,13 @@ class CursorStore:
     read-modify-write.
     """
 
-    def __init__(self, path: Path, *, pattern: re.Pattern[str] = _CURSOR, default: str = "0"):
+    def __init__(
+        self,
+        path: Path,
+        *,
+        pattern: re.Pattern[str] | _PrintableCursor = _CURSOR,
+        default: str = "0",
+    ):
         self.path = path
         self.pattern, self.default = pattern, default
         self._lock = threading.Lock()
@@ -112,9 +138,13 @@ class EventsShim:
         deliver: Deliver,
         *,
         timeout_ms: int = POLL_TIMEOUT_MS,
+        proof: Callable[[], tuple[int, bytes]] = lambda: (0, b""),
     ):
         self.server, self.bot, self.url, self.key = server, bot, url, events_key
         self.cursors, self.deliver, self.timeout_ms = cursors, deliver, timeout_ms
+        #: The running server's start number, and the secret that start handed the
+        #: host (empty for none): see ``_vouched``.
+        self.proof = proof
         #: The event ``run`` polls for.
         self.event_name = _EVENT_NAME
         # Read from the store when ``run`` starts, off the event loop.
@@ -140,6 +170,9 @@ class EventsShim:
         for _ in range(STOP_PAGES_MAX):
             out = await self._poll(client, STOP_QUERY, after, 0)
             for event in out.get("events") or []:
+                if valid_event(event):
+                    # A Stop is never the owner's message.
+                    event["data"]["live"], event["vouched"] = "false", None
                 if (
                     valid_event(event)
                     and event["data"].get("kind") == "stop"
@@ -155,15 +188,62 @@ class EventsShim:
                 return
             after = nxt
 
+    def _vouched(
+        self, out: dict[str, Any], start: int, secret: bytes, nonce: str
+    ) -> Callable[[], bool] | None:
+        """A call that asks whether the server that vouched for *out* still runs, or None.
+
+        The server of start *start* vouches for an answer with a MAC under the secret
+        it handed the host, over this poll's own nonce and the whole answer
+        (:func:`answer_mac`). Whatever else answers on that port holds no such
+        secret, a MAC for another poll names another nonce, and a changed record is
+        another answer. None without a secret, a nonce or that MAC.
+
+        The call answers whether *start* is still the server's running start: what a
+        server said counts only while the host has not seen it exit or be replaced.
+        """
+        given = out.get("mac")
+        if not secret or not nonce or not isinstance(given, str):
+            return None
+        try:
+            expected = answer_mac(secret, nonce, out).encode("ascii")
+            if not hmac.compare_digest(given.encode("utf-8"), expected):
+                return None
+        except (TypeError, ValueError):
+            return None
+        return lambda: self.proof()[0] == start
+
     async def _take(self, out: dict[str, Any]) -> bool:
-        """Deliver one page; True when every event in it was taken."""
+        """Deliver one page; True when every event in it was taken.
+
+        ``out["vouched"]`` is :meth:`_vouched`'s call for this page, set by
+        :meth:`_poll_vouched` only; a page without one (JSON carries no call) is
+        believed in nothing it says of itself.
+        """
         delivered_message = False
-        for event in out.get("events") or []:
+        events = out.get("events") or []
+        vouched = out.get("vouched") if callable(out.get("vouched")) else None
+        # Which events the server took off its own connection in this process: a
+        # list beside the events, in their order, that the server answers from its
+        # memory. The mark is written from it over whatever an event's own data
+        # holds, which a server may have read back from a file; no list, or one of
+        # another length, marks none.
+        live = out.get("live")
+        marks = live if vouched and isinstance(live, list) and len(live) == len(events) else []
+        # The workspace (or organization) the server signed in to, written the same way.
+        workspace = out.get("workspace")
+        workspace = workspace if vouched and isinstance(workspace, str) else ""
+        for n, event in enumerate(events):
             if not valid_event(event):
                 logger.warning(
                     "channel host: %s/%s dropped a malformed event", self.server, self.bot
                 )
                 continue
+            is_live = bool(marks) and marks[n] is True
+            event["data"]["live"] = "true" if is_live else "false"
+            event["data"]["workspace"] = workspace
+            # Asked again where the turn starts (``deliver.owner_message``).
+            event["vouched"] = vouched if is_live else None
             if event["eventId"] in self._seen:
                 self.cursor = event["cursor"]
                 continue
@@ -214,6 +294,26 @@ class EventsShim:
             timeout=timeout_ms / 1000 + 30,
         )
 
+    async def _poll_vouched(self, client: Any, start: int, secret: bytes) -> dict[str, Any]:
+        """One page of messages from a server that handed the host *secret*.
+
+        The poll carries a nonce of its own, so no other poll's answer passes for
+        this one, and the page comes back with ``vouched`` set (:meth:`_vouched`).
+        """
+        nonce = secrets.token_hex(16)
+        out = await client.call_tool(
+            "events_poll",
+            {
+                "name": self.event_name,
+                "cursor": self.cursor,
+                "timeoutMs": self.timeout_ms,
+                "nonce": nonce,
+            },
+            timeout=self.timeout_ms / 1000 + 30,
+        )
+        out["vouched"] = self._vouched(out, start, secret, nonce)
+        return out
+
     async def _save_cursor(self) -> None:
         await asyncio.to_thread(self.cursors.save, self.bot, self.cursor)
 
@@ -225,9 +325,15 @@ class EventsShim:
             try:
                 async with self._connect() as client:
                     while True:
-                        out = await self._poll(
-                            client, self.event_name, self.cursor, self.timeout_ms
-                        )
+                        # Read before the poll: the answer is checked against the
+                        # start that was running when it was asked for.
+                        start, secret = self.proof()
+                        if secret:
+                            out = await self._poll_vouched(client, start, secret)
+                        else:
+                            out = await self._poll(
+                                client, self.event_name, self.cursor, self.timeout_ms
+                            )
                         if not await self._take(out):
                             # A held message is tried again on a growing wait, so a
                             # long hold (a closed session, a live YOLO grant) costs
@@ -255,12 +361,32 @@ class EventsShim:
             delay = min(delay * 2, RETRY_CAP_SECS)
 
 
-#: A SEP-3415 cursor is opaque to the client: any short printable string.
-SPEC_CURSOR = re.compile(r"^[\x21-\x7e]{1,4096}$")
+class _PrintableCursor:
+    """The ``fullmatch`` of a pattern, for a rule ``str.isprintable`` states better."""
+
+    def fullmatch(self, value: object) -> bool:
+        return isinstance(value, str) and 0 < len(value) <= 4096 and value.isprintable()
+
+
+#: A SEP-3415 cursor is opaque to the client: any printable string of 1 to 4,096
+#: characters, spaces and non-ASCII letters included (``{"offset": 2}``, ``café``);
+#: a control or format character is never one.
+SPEC_CURSOR = _PrintableCursor()
 #: Bounds on the server's ``nextPollMs`` between two quiet polls.
 SPEC_POLL_MIN_SECS = 10.0
 SPEC_POLL_MAX_SECS = 300.0
 _EVENT_ID_MAX = 200
+
+
+class SpecPage:
+    """A stream's page in progress: the held rest of a page and the ``eventId``s
+    taken. One per checkpoint, so a shim replaced on the same stream (a chat
+    rebound with the entry and dir unchanged) resumes where the last one stopped
+    instead of polling the page again from the saved cursor."""
+
+    def __init__(self) -> None:
+        self.held: dict[str, Any] | None = None
+        self.seen: OrderedDict[str, None] = OrderedDict()
 
 
 class SpecEventsShim(EventsShim):
@@ -289,6 +415,7 @@ class SpecEventsShim(EventsShim):
         arguments: dict[str, Any],
         cursors: CursorStore,
         deliver: Deliver,
+        page: SpecPage | None = None,
     ):
         super().__init__(server, bot, lambda: "", "", cursors, deliver)
         self._open = connect
@@ -296,10 +423,19 @@ class SpecEventsShim(EventsShim):
         self.arguments = arguments
         self.cursor = ""
         self._wait = 0.0
-        #: A page whose delivery was held: the events not yet taken and its cursor.
-        #: The next try resumes there instead of polling the page again, so a page
-        #: longer than the ``eventId`` memory is never replayed from its start.
-        self._held: dict[str, Any] | None = None
+        self.page = page if page is not None else SpecPage()
+        self._seen = self.page.seen
+
+    @property
+    def _held(self) -> dict[str, Any] | None:
+        """A page whose delivery was held: the events not yet taken and its cursor.
+        The next try resumes there instead of polling the page again, so a page
+        longer than the ``eventId`` memory is never replayed from its start."""
+        return self.page.held
+
+    @_held.setter
+    def _held(self, value: dict[str, Any] | None) -> None:
+        self.page.held = value
 
     def _connect(self) -> Any:
         return self._open()

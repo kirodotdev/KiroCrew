@@ -95,7 +95,7 @@ MAX_COMMENTS_PER_ARTIFACT = 500
 #: keeps the events in meta.json to about 75KB.
 MAX_EVENTS_PER_ARTIFACT = 500
 
-_VERSION_FILE_RE = re.compile(r"^v(\d+)\.html$")
+_VERSION_FILE_RE = re.compile(r"v([0-9]+)\.html\Z")
 
 
 def _now_iso() -> str:
@@ -603,8 +603,10 @@ def _write_text(self: ArtifactStore, path: Path, text: str) -> None:
     # before the first byte is written (created so, exclusively, under a fresh
     # name), so the published file is never readable by others.
     opener = _prepare_store_write(resolved, owner_only=self._owner_only)
+    # newline="" writes the text as given. Left unset, Windows writes each "\n"
+    # as "\r\n", and a CRLF document lands as CR CR LF.
     _write_tmp_then_publish(
-        resolved, lambda fh: fh.write(text), "w", encoding="utf-8", opener=opener
+        resolved, lambda fh: fh.write(text), "w", encoding="utf-8", newline="", opener=opener
     )
 
 
