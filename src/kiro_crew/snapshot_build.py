@@ -15,6 +15,7 @@ from __future__ import annotations
 import getpass
 import json
 import os
+import secrets
 import socket
 import stat as _stat
 import tarfile
@@ -533,9 +534,12 @@ def _build_snapshot(
         # temp is created 0600 before its first byte: a chmod after the write would not
         # revoke a descriptor another account opened during it. The temp is opened
         # exclusively outside the try, so a clash never unlinks a temp this run did not make.
+        # Its name is unique PER RUN, never derived from the bundle's one-second stamp
+        # alone: two runs starting in the same second would otherwise clash on one temp
+        # path. The leading dot keeps every in-flight temp out of the
+        # `kirocrew-snapshot-*.tar.gz` glob that `--list`, retention and `--keep` read.
         mkdirs_owner_only(out)
-        outfile = out / f"{name}.tar.gz"
-        tmp_tar = outfile.with_suffix(".tar.gz.tmp")
+        tmp_tar = out / f".{name}.{secrets.token_hex(8)}.tar.gz.tmp"
         raw = open(tmp_tar, "xb", opener=owner_only_opener)
         try:
             with raw, tarfile.open(fileobj=raw, mode="w:gz") as tar:
@@ -547,8 +551,44 @@ def _build_snapshot(
             # owner-only ACE. It retries the Windows sharing violation a scanner holding
             # the fresh temp causes, as the restore does.
             platform_compat.restrict_to_owner(str(tmp_tar))
-            replace_with_retry(tmp_tar, outfile)
+            outfile = _claim_bundle_name(out, name)
+            try:
+                replace_with_retry(tmp_tar, outfile)
+            except BaseException:
+                # The claimed name matches the glob `--keep` counts as a backup,
+                # so an empty placeholder left by a failed publish would let
+                # retention prune a real bundle while keeping this one. Removed
+                # only while still empty: once the replace landed, the name
+                # holds this run's finished tarball.
+                try:
+                    if outfile.stat().st_size == 0:
+                        outfile.unlink()
+                except OSError:
+                    pass
+                raise
         except BaseException:
             tmp_tar.unlink(missing_ok=True)
             raise
     return outfile
+
+
+def _claim_bundle_name(out: Path, name: str) -> Path:
+    """Reserve ``name.tar.gz`` in *out*, or ``name-2.tar.gz`` and up if taken.
+
+    The reservation is an exclusive create (``O_CREAT | O_EXCL``), so two runs
+    publishing the same one-second stamp each claim their own final name instead
+    of the later rename silently replacing the earlier bundle (POSIX) or failing
+    (Windows). The placeholder is immediately replaced by this run's own
+    finished tarball. A publish that fails removes its still-empty claim (the
+    name matches the glob retention counts); only an unclean process death can
+    leave one behind, which the next run skips past — never a half-written
+    archive under a published name.
+    """
+    for attempt in range(1, 1000):
+        candidate = out / (f"{name}.tar.gz" if attempt == 1 else f"{name}-{attempt}.tar.gz")
+        try:
+            os.close(os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            continue
+        return candidate
+    raise FileExistsError(f"every bundle name from {name}.tar.gz to -999 is taken in {out}")

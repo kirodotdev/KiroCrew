@@ -30,6 +30,7 @@ import importlib
 import json
 import logging
 import os
+import re
 import shutil  # noqa: F401 - facade re-exports (tests patch snapshot.shutil)
 import socket
 import sys
@@ -130,6 +131,7 @@ from kiro_crew.snapshot_archive import (  # noqa: F401 - facade re-exports
 from kiro_crew.snapshot_build import (  # noqa: F401 - facade re-exports
     _build_snapshot,
     _caller_name,
+    _claim_bundle_name,
     _configured_named_workspace_trees,
     _estimate_selected_bytes,
     _fsize,
@@ -791,12 +793,28 @@ def snapshot_main(
         if not out.is_dir():
             print(f"No snapshots found in {out}")
             return 0
-        snaps = newest_first(list(out.glob("kirocrew-snapshot-*.tar.gz")))
+        # An empty file is a publish claim, not a bundle (`_claim_bundle_name`).
+        snaps = newest_first([p for p in out.glob("kirocrew-snapshot-*.tar.gz") if _fsize(p) > 0])
         for s in snaps:
             print(s)
         if not snaps:
             print(f"No snapshots found in {out}")
         return 0
+
+    # Refused BEFORE anything is staged: `_build_snapshot` would otherwise copy the
+    # whole data home and only then hit this as a FileExistsError traceback from the
+    # publish directory's mkdir.
+    try:
+        out_is_file = out.exists() and not out.is_dir()
+    except PermissionError as e:
+        # Python 3.12's exists() raises on an ancestor it cannot search: the same
+        # refusal the staging handler gives, with its audit entry, not a traceback.
+        _audit("snapshot_rejected", f"reason=permission_denied detail={e}")
+        print(f"❌ No snapshot was written: permission denied on {_safe_name(e.filename, str(e))}.")
+        return 1
+    if out_is_file:
+        print(f"❌ {out} is a file, not a directory; no snapshot was taken.")
+        return 1
 
     mc = _mc_dir()
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -1000,7 +1018,25 @@ def snapshot_main(
     # from off-host storage is not newer than the one this run just wrote. That
     # bundle holds the first slot whatever the others say, so a clock set back
     # after a future-stamped run cannot prune it either.
-    others = [p for p in out.glob("kirocrew-snapshot-*.tar.gz") if p.name != outfile.name]
+    # The stamp ``snapshot_main`` writes, right after the prefix — the same read
+    # ``newest_first`` orders by. Lexical comparison of this format is chronological.
+    def _bundle_stamp(name: str) -> str:
+        match = re.match(r"kirocrew-snapshot-(\d{8}T\d{6}Z)", name)
+        return match.group(1) if match else ""
+
+    # A zero-byte file under a bundle name is a publish reservation, not a backup:
+    # another run claims its final name with an exclusive create and replaces it
+    # with the finished tarball (`_claim_bundle_name`), and an unclean death can
+    # leave the claim behind empty. It is left out of retention ENTIRELY — counted,
+    # it would take a --keep slot and prune a restorable bundle in its favor;
+    # deleted, it would free a name a live run mid-publish still owns, letting a
+    # third run claim the same name. Empty and unowned, it is replaced by the next
+    # same-stamp run or sits inert; it is never the backup --keep promises.
+    others = [
+        p
+        for p in out.glob("kirocrew-snapshot-*.tar.gz")
+        if p.name != outfile.name and _fsize(p) > 0
+    ]
     snaps = [outfile, *newest_first(others)]
     # A run that could not carry something it was asked to does not prune by age alone:
     # with `--keep 1` an incomplete bundle would delete the last complete one. An older
@@ -1018,7 +1054,16 @@ def snapshot_main(
         if omitted and not _bundle_lacks_all(old, omitted_paths):
             held.append(old)
             continue
-        old.unlink()
+        # Never prune a bundle stamped in this run's own second: a run started in
+        # the same second publishes beside this one (`_claim_bundle_name`), and with
+        # --keep 1 the two would otherwise each unlink the other's bundle and both
+        # report success with no backup left on disk. The extra bundle goes away on
+        # the next run. A future stamp is still pruned (a clock set back must not
+        # pin it), and a name with no stamp reads as older, as newest_first ranks it.
+        if _bundle_stamp(old.name) == ts:
+            continue
+        # A same-second run's retention may have pruned it first.
+        old.unlink(missing_ok=True)
         print(f"🗑  Pruned: {_safe_name(old.name)}")
     if held:
         reasons = ", ".join(sorted({str(s["reason"]) for s in omitted}))
@@ -1031,7 +1076,7 @@ def snapshot_main(
             + ", ".join(_safe_name(p.name) for p in held)
         )
 
-    remaining = len(list(out.glob("kirocrew-snapshot-*.tar.gz")))
+    remaining = len([p for p in out.glob("kirocrew-snapshot-*.tar.gz") if _fsize(p) > 0])
     print(f"📦 Snapshots in {out}: {remaining} (keep={args.keep})")
     # Opt-in only. The same predicate that held the prune decides the exit, so a caller
     # never has to re-classify `skipped` reasons itself.
