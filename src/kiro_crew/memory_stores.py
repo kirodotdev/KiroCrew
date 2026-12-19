@@ -20,6 +20,7 @@ and configuration import cycles.
 
 from __future__ import annotations
 
+import copy
 import errno
 import logging
 import os
@@ -1812,6 +1813,7 @@ def persist_member_config(
     expected_approval_mode: str | None = None,
     new_workspace: str = "",
     expected_values: Mapping[str, object] | None = None,
+    replaced: dict[str, object] | None = None,
 ) -> None:
     """Atomically publish a member and its ownership while retaining other writes.
 
@@ -1847,6 +1849,10 @@ def persist_member_config(
     A write that landed after the caller took its snapshot therefore wins, the
     way ``expected_approval_mode`` already works for the permission. An absent
     stored field compares as the dataclass default.
+
+    *replaced*, on an update, is filled under the same lock with a copy of the
+    raw on-disk value of every field this write sets (an absent field as the
+    dataclass default): exactly what the write replaced, for an audit "before".
     """
     from dataclasses import asdict
 
@@ -1887,6 +1893,8 @@ def persist_member_config(
     workspace_entry = config.workspaces[new_workspace] if new_workspace else None
 
     def mutate(data: dict) -> dict:
+        if replaced is not None:
+            replaced.clear()  # update_config_locked may run the mutation again
         agents = data.setdefault("agents", {})
         stores = data.setdefault("memory_stores", {})
         if not isinstance(agents, dict) or not isinstance(stores, dict):
@@ -1974,6 +1982,11 @@ def persist_member_config(
             publish_member_workspace(data, new_workspace, workspace_entry)
         if create:
             crew_teams.release_for_create(member)
+        if replaced is not None and not create:
+            on_disk = current if isinstance(current, dict) else {}
+            defaults = asdict(type(config.agents[member])())
+            for key in agent_record:
+                replaced[key] = copy.deepcopy(on_disk.get(key, defaults.get(key)))
         agents[member] = {**(current or {}), **agent_record}
         return data
 

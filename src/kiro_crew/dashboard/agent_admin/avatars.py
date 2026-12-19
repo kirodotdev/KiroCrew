@@ -467,6 +467,23 @@ async def api_kirocrew_agent_avatar_upload(request: web.Request) -> web.Response
                 {"error": f"Agent '{name}' not found", "code": "agent_not_found"},
                 status=404,
             )
+        from kiro_crew.dashboard.handlers.undo_identity_guard import (
+            REQ_CARD_UNDO_CREWMATE_EXPECT,
+            UNDO_IDENTITY_CHANGED_CODE,
+            UNDO_IDENTITY_CHANGED_MESSAGE,
+            identity_mismatch,
+        )
+
+        undo_expect = request.get(REQ_CARD_UNDO_CREWMATE_EXPECT)
+        if (
+            isinstance(undo_expect, str)
+            and undo_expect
+            and identity_mismatch(undo_expect, getattr(cfg.agents[name], "member_id", None) or None)
+        ):
+            return web.json_response(
+                {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
+                status=409,
+            )
         await _drained_to_thread(_stage)
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),

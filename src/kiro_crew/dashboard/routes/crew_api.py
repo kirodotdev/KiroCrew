@@ -5,7 +5,8 @@ Each route but ``/v1/crew/grant`` is served through
 The Bot roster wraps the handler of an existing ``/api/*`` route, whose twin stays
 registered for the clients that still call it. So do the artifact library, an artifact's
 version list and its comments, for the machine owner alone (``crew_api_owner_artifacts``),
-and a Bot's goals and their writes (``crew_api_owner_goals``).
+a Bot's goals and their writes (``crew_api_owner_goals``), and one Bot's configuration
+(``crew_api_owner_bot_config``).
 The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
@@ -127,6 +128,12 @@ from kiro_crew.dashboard.crew_api_memory import api_memory_recall
 from kiro_crew.dashboard.crew_api_models import api_models
 from kiro_crew.dashboard.crew_api_notifications import api_notification_send
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_owner_bot_config import (
+    avatar_route,
+    delete_route,
+    read_route,
+    update_route,
+)
 from kiro_crew.dashboard.crew_api_owner_goals import owner_goals_route
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
@@ -216,6 +223,19 @@ def register(app: web.Application) -> None:
     app.router.add_get(
         "/v1/crew/owner/artifacts/{artifact_id}/comments",
         crew_api_owner_artifacts.api_owner_artifact_comments,
+    )
+    # Twins of the Bot profile's routes (/api/members, /api/agents), for the machine owner alone
+    # (crew_api_owner_bot_config).
+    app.router.add_get("/v1/crew/owner/bots/{slug}", read_route(handlers.api_members))
+    app.router.add_patch(
+        "/v1/crew/owner/bots/{slug}", update_route(handlers.api_kirocrew_agent_update)
+    )
+    app.router.add_delete(
+        "/v1/crew/owner/bots/{slug}", delete_route(handlers.api_kirocrew_agent_delete)
+    )
+    app.router.add_post(
+        "/v1/crew/owner/bots/{slug}/avatar",
+        avatar_route(handlers.api_kirocrew_agent_avatar_upload),
     )
     # Twins of the Goals tab's /api/members/{slug}/goals routes, for the machine owner
     # alone (crew_api_owner_goals).

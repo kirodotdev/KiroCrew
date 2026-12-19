@@ -477,6 +477,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/v1/crew/owner/artifacts"),
         ("GET", "/v1/crew/owner/artifacts/{artifact_id}/comments"),
         ("GET", "/v1/crew/owner/artifacts/{artifact_id}/versions"),
+        ("GET", "/v1/crew/owner/bots/{slug}"),
         ("GET", "/v1/crew/owner/bots/{slug}/goals"),
         ("GET", "/v1/crew/owner/bots"),
         ("PATCH", "/api/agents/detail/{name}"),

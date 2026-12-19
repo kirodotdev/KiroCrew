@@ -457,6 +457,113 @@
         }
       }
     },
+    "/v1/crew/owner/bots/{slug}": {
+      "get": {
+        "operationId": "get_v1_crew_owner_bots_slug",
+        "summary": "One Bot's row, as GET /api/members answers it",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/members",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The Bot's roster row",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotConfig"}}}
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "patch": {
+        "operationId": "patch_v1_crew_owner_bots_slug",
+        "summary": "Change a Bot's configuration, as PUT /api/agents/{name} does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/agents/{name}",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotConfigSaved"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "delete": {
+        "operationId": "delete_v1_crew_owner_bots_slug",
+        "summary": "Remove a Bot, as DELETE /api/agents/{name} does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "DELETE /api/agents/{name}",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotRemoved"}}}
+          },
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/avatar": {
+      "post": {
+        "operationId": "post_v1_crew_owner_bots_slug_avatar",
+        "summary": "Stage a Bot's picture, as POST /api/agents/{name}/avatar does",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "POST /api/agents/{name}/avatar",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}},
+          {"name": "member", "in": "query", "required": false, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Staged",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotAvatarStaged"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "413": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/crew/owner/bots/{slug}/goals": {
       "get": {
         "operationId": "get_v1_crew_owner_bots_slug_goals",
@@ -1111,6 +1218,22 @@
           "slug": {"type": "string"},
           "versions": {"type": "array", "items": {"type": "integer"}}
         }
+      },
+      "OwnerBotConfig": {
+        "type": "object",
+        "required": ["name", "slug"],
+        "properties": {"name": {"type": "string"}, "slug": {"type": "string"}, "model": {"type": "string"}, "approval_mode": {"type": "string"}}
+      },
+      "OwnerBotConfigSaved": {
+        "type": "object",
+        "required": ["ok", "name"],
+        "properties": {"ok": {"type": "boolean"}, "name": {"type": "string"}, "memory_store": {"type": "string"}, "warnings": {"type": "array", "items": {"type": "string"}}}
+      },
+      "OwnerBotRemoved": {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}},
+      "OwnerBotAvatarStaged": {
+        "type": "object",
+        "required": ["ok", "staged"],
+        "properties": {"ok": {"type": "boolean"}, "staged": {"type": "boolean"}, "token": {"type": "string"}}
       },
       "OwnerBotGoals": {
         "type": "object",

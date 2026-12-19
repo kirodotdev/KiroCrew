@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -216,9 +217,32 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         # its load->save span and awaits in between). Without taking the same
         # lock here, that stale snapshot lands after the delta and silently
         # reverts the switch while both requests report success.
+        from kiro_crew.dashboard.handlers.undo_identity_guard import (
+            REQ_CARD_UNDO_CREWMATE_EXPECT,
+            UNDO_IDENTITY_CHANGED_CODE,
+            UNDO_IDENTITY_CHANGED_MESSAGE,
+        )
+        from kiro_crew.dashboard.handlers.update_request_keys import (
+            REQ_CAPTURE_CHANGES,
+            REQ_CHANGES,
+        )
+
+        # The card Undo's recorded member_id is compared inside the rebind's
+        # cross-process critical section, so a crew recreated under this name by
+        # another process before that lock is refused rather than rebound.
+        undo_expect = request.get(REQ_CARD_UNDO_CREWMATE_EXPECT)
         try:
             async with _get_config_lock():
-                await asyncio.to_thread(_rebind_crew_locked, name, expected, new_target)
+                # The binding replaced, read under the rebind's own file lock.
+                replaced = await asyncio.to_thread(
+                    _rebind_crew_locked,
+                    name,
+                    expected,
+                    new_target,
+                    expect_member_id=undo_expect if isinstance(undo_expect, str) else None,
+                )
+                if request.get(REQ_CAPTURE_CHANGES):
+                    request[REQ_CHANGES] = {"kiro_agent": (replaced, new_target)}
         except CapabilityError as exc:
             error = exc.code
             if exc.code == "capabilities_editor_required":
@@ -227,7 +251,12 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                     "editor, so it cannot be switched here; change it in the Capabilities panel."
                 )
             return web.json_response({"error": error, "code": exc.code}, status=exc.status)
-        except _StaleBinding:
+        except _StaleBinding as exc:
+            if exc.args == ("identity_changed",):
+                return web.json_response(
+                    {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
+                    status=409,
+                )
             return web.json_response(
                 {
                     "error": "The crew's template changed underneath this switch; reload and retry.",
@@ -529,6 +558,28 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                 {"error": UNDO_IDENTITY_CHANGED_MESSAGE, "code": UNDO_IDENTITY_CHANGED_CODE},
                 status=409,
             )
+        from kiro_crew.dashboard.handlers.update_request_keys import (
+            REQ_CAPTURE_CHANGES,
+            REQ_CHANGES,
+            REQ_REFUSE_MASKED_STARTERS,
+        )
+
+        # The Owner PATCH arms this: its read leaves a masked starter out, so a list
+        # it sends would delete that starter. Judged on the record loaded under the
+        # lock, so a starter saved since the route's own read is covered too.
+        if (
+            "starters" in body
+            and request.get(REQ_REFUSE_MASKED_STARTERS)
+            and any(_roster_mask(s) != s for s in agent.starters or [])
+        ):
+            return web.json_response(
+                {
+                    "error": "the saved starters include one this API cannot show;"
+                    " a list sent here would delete it",
+                    "code": "starters_masked",
+                },
+                status=409,
+            )
         if "kiro_agent" in body and body["kiro_agent"] != agent.kiro_agent:
             new_target = body["kiro_agent"]
             if not isinstance(new_target, str) or not TEMPLATE_NAME_RE.fullmatch(new_target):
@@ -565,6 +616,9 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         effort_inputs_before = _effort_inputs(agent)
         effort_before = agent.reasoning_effort
         conducts_before = agent.worker_conducts
+        # The Owner PATCH audits each field it changed. The record as loaded under
+        # this lock, before any edit below, is what the save replaces.
+        audit_before = copy.deepcopy(agent) if request.get(REQ_CAPTURE_CHANGES) else None
         # Best-effort per-member event log: snapshot the config-derived roster
         # fields before mutation so member/config can report which changed.
         _ev_before = {
@@ -881,6 +935,10 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
         from kiro_crew.memory_stores import MemberApprovalConflict, check_member_approval_mode
 
         expected_on_disk = body.get("expected_approval_mode") if "approval_mode" in body else None
+        # The audited save takes its "before" from the values the write replaced on
+        # disk, under the cross-process lock: a CLI write since audit_before was taken
+        # is what it overwrote. The save itself stays last-write-wins.
+        replaced_on_disk: dict[str, object] | None = {} if audit_before is not None else None
 
         async def _persist() -> None:
             await _drained_to_thread(
@@ -890,6 +948,7 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
                     expected_store=prior_memory_store,
                     changed_fields=set(changed),
                     expected_approval_mode=expected_on_disk,
+                    replaced=replaced_on_disk,
                 )
             )
             if harness_changed:
@@ -1075,6 +1134,20 @@ async def api_kirocrew_agent_update(request: web.Request) -> web.Response:
             if _avatar_promoted:
                 await _drained_to_thread(_rollback_promoted_avatar, name, _avatar_pin, _prior_pin)
             return harness_refusal
+        if audit_before is not None and replaced_on_disk is not None:
+            # (replaced on disk, stored) per field; audit_before only for a field the
+            # persist did not write.
+            request[REQ_CHANGES] = {
+                f: (
+                    (
+                        replaced_on_disk[f]
+                        if f in replaced_on_disk
+                        else getattr(audit_before, f, None)
+                    ),
+                    copy.deepcopy(getattr(agent, f, None)),
+                )
+                for f in dict.fromkeys(changed)
+            }
         if _avatar_promoted:
             await _drained_to_thread(_commit_promoted_avatar, name, _avatar_pin)
         if _remove_files_after_save:
