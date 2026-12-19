@@ -736,14 +736,15 @@ export default function SidePanel({
     // buffers, which are an envelope rather than the file, and the seeded
     // "file not found" placeholder, which is no copy at all, are excluded. A
     // working-tree diff tab carries the file's full text too, and its single ×
-    // runs the same guard, so it is preflighted alongside file tabs. Dirty
-    // tabs are named separately below.
-    const cleanFiles = targets.filter(tab =>
-      (tab.kind === 'file' || tab.kind === 'wtdiff') && tab.content === tab.savedContent
+    // runs the same guard, so it is preflighted alongside file tabs. A dirty
+    // tab is read too: once its disk copy is gone, closing it loses the whole
+    // file, not only the edits, so it is named as a last copy below.
+    const preflight = targets.filter(tab =>
+      (tab.kind === 'file' || tab.kind === 'wtdiff')
       && !tab.binary && !tab.placeholder && (tab.content ?? '') !== '' && !!tab.path)
     const lastCopy: PanelTab[] = []
     const unread: PanelTab[] = []
-    await Promise.all(cleanFiles.map(async tab => {
+    await Promise.all(preflight.map(async tab => {
       try {
         const r = await fetchFileRead(tab.path!)
         // 404 = gone from disk; any other non-ok (or a transport throw) is a
@@ -760,13 +761,16 @@ export default function SidePanel({
     const live = new Map(tabsRef.current.map(t => [t.id, t]))
     const liveTargets = targets.map(t => live.get(t.id)).filter((t): t is PanelTab => !!t)
     const dirty = liveTargets.filter(tab => tab.kind === 'file' && tab.content !== tab.savedContent)
-    // A file that turned dirty during the read is no longer a silent last-copy
-    // close — it is named under the unsaved-edits list instead.
     const dirtyIds = new Set(dirty.map(t => t.id))
-    const lastCopyLive = lastCopy.filter(t => !dirtyIds.has(t.id))
+    // A file gone from disk is named as a last copy whether or not it holds
+    // edits (including one edited during the read): closing it loses the whole
+    // file. Every other dirty file is named under the unsaved-edits list.
+    const goneIds = new Set(lastCopy.map(t => t.id))
+    const lastCopyLive = liveTargets.filter(t => goneIds.has(t.id))
+    const unsavedOnly = dirty.filter(t => !goneIds.has(t.id))
     const unreadLive = unread.filter(t => !dirtyIds.has(t.id))
     const ask = batchCloseConfirm(
-      dirty.map(tab => ({ name: tab.title, path: tab.path })),
+      unsavedOnly.map(tab => ({ name: tab.title, path: tab.path })),
       shells,
       lastCopyLive.map(tab => ({ name: tab.title, path: tab.path })),
       unreadLive.map(tab => ({ name: tab.title, path: tab.path })),
