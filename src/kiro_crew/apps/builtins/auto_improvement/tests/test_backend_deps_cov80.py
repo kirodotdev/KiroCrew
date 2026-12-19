@@ -346,10 +346,60 @@ class TestInstallDeps:
         assert out["installed"] == []
         assert out["error"] == "pip failed: ERROR: no matching distribution"
 
+    def test_a_pip_failure_reports_pips_error_not_its_upgrade_notice(
+        self, which: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """pip checks for a newer pip after a failed install too, so its last
+        lines can be its upgrade notice; the reason is still its ERROR line."""
+        error = "ERROR: Could not install packages due to an OSError: [Errno 13] Permission denied"
+        stderr = (
+            f"{error}\n"
+            "\n"
+            "[notice] A new release of pip is available: 25.0.1 -> 26.3\n"
+            "[notice] To update, run: pip install --upgrade pip\n"
+        )
+        monkeypatch.setattr(deps.subprocess, "run", lambda *a, **k: _proc(1, stderr=stderr))
+        assert deps.install_deps() == {
+            "ok": False,
+            "installed": [],
+            "error": f"pip failed: {error}",
+        }
+
+    def test_a_pip_failure_reports_its_last_error_line_over_later_detail(
+        self, which: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stderr = (
+            "ERROR: first error\n"
+            "ERROR: Could not find a version that satisfies the requirement ruff\n"
+            "    trailing detail\n"
+        )
+        monkeypatch.setattr(deps.subprocess, "run", lambda *a, **k: _proc(1, stderr=stderr))
+        assert deps.install_deps()["error"] == (
+            "pip failed: ERROR: Could not find a version that satisfies the requirement ruff"
+        )
+
+    def test_a_pip_failure_with_no_error_line_reports_its_last_line_before_the_notice(
+        self, which: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stderr = (
+            "Killed\n"
+            "[notice] A new release of pip is available: 25.0.1 -> 26.3\n"
+            "[notice] To update, run: pip install --upgrade pip\n"
+        )
+        monkeypatch.setattr(deps.subprocess, "run", lambda *a, **k: _proc(1, stderr=stderr))
+        assert deps.install_deps()["error"] == "pip failed: Killed"
+
+    def test_a_pip_failure_with_only_notice_lines_reports_no_notice(
+        self, which: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        stderr = "[notice] To update, run: pip install --upgrade pip\n"
+        monkeypatch.setattr(deps.subprocess, "run", lambda *a, **k: _proc(1, stderr=stderr))
+        assert deps.install_deps()["error"] == "pip failed: "
+
     def test_a_pip_failure_with_no_stderr_still_reports_an_error(
         self, which: dict[str, str], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The ``or [""]`` fallback — an empty stderr must not IndexError."""
+        """An empty stderr must not IndexError."""
         monkeypatch.setattr(deps.subprocess, "run", lambda *a, **k: _proc(2, stderr=""))
         out = deps.install_deps()
         assert out["ok"] is False
