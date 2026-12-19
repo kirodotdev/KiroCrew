@@ -3,11 +3,11 @@ title: The session-stable head of a new chat rides in the KAS agent prompt, so t
 status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-11-13
-last-audited: 2026-11-20
-audited-at: 0c5d8bd5f3
+last-audited: 2026-12-19
+audited-at: 36df3353e4
 doc-pr: 36964
 implementation-prs: [37108]
-tracking-issues: [36928]
+tracking-issues: [36928, 41994]
 supersedes: []
 superseded-by: []
 ---
@@ -18,7 +18,8 @@ Status: implemented. The repository owner asked for this in the conductor chat o
 2026-11-13; this document merged in #36964 and the implementation shipped in
 #37108 (`session_head.py`, read by `acp/harness/kas.py` and
 `context_assembly/turn_message.py`). Every code
-reference below was read at `911bde870d`.
+reference below was read at `911bde870d`. Section 4.5, added on 2026-12-19, sends
+the head on Kiro Crew's own engine too; its references were read at `36df3353e4`.
 
 This document lands on its own because it changes what the default agent's
 system prompt holds on KAS, and the First Principles lane reads that decision
@@ -100,9 +101,10 @@ not have had. The three blocks above qualify. These stay in the first message:
 
 All four hold, each a positive test (harness-parity H5, H6):
 
-1. The harness is KAS and `KasHarness.session_head_sent` is true (the relay at
-   or above `KAS_AGENT_PROMPT_MIN_KIRO_CLI`). Kiro Crew's own engine and an
-   unknown release keep today's path.
+1. The harness is KAS and `KasHarness.agent_prompt_applied` is true: the relay
+   at or above `KAS_AGENT_PROMPT_MIN_KIRO_CLI`, or Kiro Crew's own engine at or
+   above `KAS_AGENT_PROMPT_MIN_ENGINE` (section 4.5). An older or unknown
+   release keeps today's path.
 2. The agent is the default `kirocrew`.
 3. Its spec prompt is the managed stub (`is_managed_prompt`). A prompt a person
    wrote into the spec is sent as it is today.
@@ -133,7 +135,7 @@ crewmate workers, sub-agent targets, mode and model switches.
 | Path | Behaviour |
 |---|---|
 | Re-open on the same route | the head is sent again; same bytes, the engine replays its first message from the cache |
-| Re-open where the head is not applied (Kiro Crew's own engine, a Kiro CLI below the floor, a build without this change) | **the agent prompt is re-sent in the resume message** (below) |
+| Re-open where the head is not applied (a Kiro CLI or an engine of Kiro Crew's own below its floor, a build without this change) | **the agent prompt is re-sent in the resume message** (below) |
 | Compaction | unchanged: Kiro Crew re-sends `[AGENT SYSTEM PROMPT]` and `[TOOL NAMES]` as today |
 | A host reading or the prompt file changed before a re-open | the engine rebuilds its first message once from the new head (its designed path for a changed client prompt) and caches that |
 
@@ -149,12 +151,36 @@ the resume message, the same check answered correctly. A chat whose first turn
 carried the block in its message is not affected, so no chat pays for the block
 twice.
 
+### 4.5 Kiro Crew's own engine (added 2026-12-19, #41994)
+
+This document first left Kiro Crew's own engine on the first-message path "until a
+capture shows it applies a client prompt". It gets the head from
+`KAS_AGENT_PROMPT_MIN_ENGINE` (KAS 0.66.58, `acp/kas_engine_prompt.py`), the gate
+#46329 put on the record of a custom agent's prompt for that route. The head and
+that record rest on one fact, that the engine runs a client agent on the prompt it
+is sent:
+
+- The engine is the `@kiro/agent` package the relay runs, and the relay captures
+  show that package applying a client prompt from 0.66.58
+  (`test/fixtures/acp_frames/kas/worker-kit-live.jsonl`, `markdown-agent-live.jsonl`).
+- Since #46329 a Bot's worker on this route gets its prompt from the engine alone:
+  its first message keeps only the heading of the `#prompt` document. Two live
+  worker sessions were read that way, on 0.66.117 (#46329) and on 0.66.179 (this
+  change): each held one copy of its agent's prompt, ahead of the gateway's
+  message, and followed it.
+- Section 4.4 records this engine rebuilding its first message from the stub it
+  was sent on a re-open.
+
+Not done: no frame capture with a marker prompt was taken on this route, and the
+saving in section 3 was measured through the relay only. If the engine did not
+apply the prompt, a chat there would lose the three blocks, as a Bot's worker would
+already lose its prompt. An engine release that cannot be read keeps the
+first-message path.
+
 ## 5. Not decided here
 
 - Channels, sub-agents, cron and custom agents.
 - Moving any other block.
-- Kiro Crew's own engine: it keeps today's path until a capture shows it applies
-  a client prompt.
 
 ## 6. Rollback
 
