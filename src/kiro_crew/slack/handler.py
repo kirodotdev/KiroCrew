@@ -540,6 +540,7 @@ from kiro_crew.voice_reply import (  # noqa: F401 - read by the owners
     validated_language_code,
 )
 from kiro_crew.voice_reply import voice_reply as _voice_reply_fn  # noqa: F401 - read by the owners
+from kiro_crew.voice_summary import speak_mode_from_config  # noqa: F401 - read by the owners
 
 logger = logging.getLogger(__name__)
 
@@ -778,6 +779,12 @@ class _VoiceConfig:
     auto_speak: bool = False
     # Dashboard auto-speak reads aloud only the reply to a dictated message.
     auto_speak_after_dictation: bool = False
+    # What the dashboard's Auto-speak and Read aloud speak: ``full`` reads the
+    # reply as written; ``summary`` speaks a short spoken summary of it and
+    # falls back to the full reply when no summary can be made. Values and
+    # validation live in ``kiro_crew.voice_summary``; Slack, Telegram and
+    # WhatsApp voice replies never read this field.
+    speak_mode: str = "full"
     voices: dict[str, str] = None  # type: ignore[assignment]
     engines: dict[str, str] = None  # type: ignore[assignment]
     rates: dict[str, str] = None  # type: ignore[assignment]

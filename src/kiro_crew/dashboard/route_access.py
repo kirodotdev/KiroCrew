@@ -793,6 +793,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PUT", "/api/slack/shared-access/users/{user_id}"): RouteAccess(
         "slack.shared_access.set_person", UNSTABLE
     ),
+    # Owner or admitted teammate (dashboard/chat_voice.py, ``voice.summarize``): a model
+    # call on the owner's background session that answers the text to speak.
+    ("POST", "/api/voice/summarize"): RouteAccess("voice.summarize", UNSTABLE),
 }
 
 

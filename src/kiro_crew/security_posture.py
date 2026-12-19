@@ -992,6 +992,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # dashboard/slot_projection.py redacts again; it emits nothing of its own.
         "dashboard/agent_welcome.py",
         "dashboard/chat_voice.py",
+        # The spoken summary behind ``voice_reply.speak_mode``: scrubs the reply before
+        # the tool-free background one-liner dashboard/chat_title.py also uses, and
+        # scrubs the model's answer on return. It returns that string to the summarize
+        # route in dashboard/chat_voice.py and emits nothing of its own.
+        "voice_summary.py",
         # The grep route and its content-search engines, composed into
         # dashboard/handlers/files.py: they redact each hit row, and that facade, a
         # registered sink module, serves the route that returns the rows.
