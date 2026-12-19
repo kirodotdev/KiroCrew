@@ -4532,10 +4532,28 @@ budgeted `[Memory activity]` block
 and the lessons block reuses that vector, so a fresh first turn embeds the
 request once — three embed calls on the same text through the shared embedder,
 one inference. The request is the user's own span of the turn
-(`context_assembly.turn.recall_query`, the `user_text_range` slice the
-per-message and post-compaction lesson paths also read): a notice or context a
+(`context_assembly.turn.recall_query`; the per-message and post-compaction lesson
+paths rank the current turn by the same `user_text_range` slice, and the request
+kept for a later continuation is what `recall_query` gives, or a transform hook's
+output when one rewrote the turn): a notice or context a
 dispatcher put in front of it ranks nothing, and an `@prompt` turn's empty span
-ranks the prompt body after the prefix. With the switch off, that material
+ranks the prompt body after the prefix. On a turn that matches no skill (the
+builder's `skill_trigger_text` is `""`: a runner continuation, a sub-agent report),
+the post-compaction re-send ranks by the last request a person sent in that
+session instead, kept in memory per session (`store_admission.lesson_query`), or by
+nothing when none is kept (after a gateway restart, or when a new conversation's
+first turn was not theirs; a resume keeps the record); the other readers keep the
+turn's own span. Only a request a person sent is kept: one sent on a dashboard slot
+(`directive_user_origin`) or from a Slack door (`slack_sender`). A trusted bot's Slack
+post (`from_trusted_bot`) is not kept. An `@prompt` turn keeps the prompt body, which
+session start ranks. A wake or another producer's turn ranks by its own text and is
+not kept. A turn from any other
+channel (Discord, Webex and the rest) run outside a dashboard slot carries neither
+signal, so nothing is kept for it and such a turn that matches no skill ranks by
+nothing. The record keeps each request up to the message cap (50,000 characters,
+`validation.MAX_LONG_STRING`); a longer one is cut, and the cut is logged without its
+text. Each request the 256-session bound drops is counted and logged, without its
+text. With the switch off, that material
 is on demand through the store-bound `memory_recall` route and startup performs
 no query embedding. Warm follow-ups do not repeat startup memory injection. The
 prompt-build embedding deadline bounds that first-turn inference; past it the three
@@ -7319,7 +7337,7 @@ Vector scoring builds one scorer per query (`_stored_similarity_scorer`) so the 
 ### Pinned memory (`pinned_memory.py`)
 
 Pinned memory is the set of memories one chat must never lose. A compaction drops
-session start, and the re-sent rule block is ranked against the next turn's text inside
+session start, and the re-sent rule block is ranked against the next turn's request inside
 the 37,000-character rule budget, so nothing guarantees a given memory comes back. A
 chat pins EXISTING memories of its own store instead, and each pinned memory is sent
 again, as it reads now, after every compaction. `memory.pinned_memory` (`off` /

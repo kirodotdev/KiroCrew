@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _TurnDiedNote
     from kiro_crew.dashboard.chat_turn.turn_stats import _FirstVisibleClock
+    from kiro_crew.dashboard.chat_utils import RecoveryProvenance
     from kiro_crew.dashboard.deny_override import DenyOverrideOffer
     from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
     from kiro_crew.dashboard.responsive_chat import ResponsiveTurn
@@ -195,6 +196,7 @@ class _ChatTurn:
     _crew_log_terminal: "dict[Any, Any] | None"
     _crew_log_turn_no: "int"
     _crew_log_turn_open: "bool"
+    _current_recovery_provenance: "RecoveryProvenance | None"
     _current_replay_message: "dict[Any, Any] | None"
     _declined_grant_notices: "dict[str, str]"
     _deferred_cut_text: "str"
@@ -307,11 +309,15 @@ class _ChatTurn:
     # gate and they passed; reset at the start of each request's decision.
     _pre_tool_hooks_fired: "bool"
     _produced_visible_output: "bool"
+    _pending_budget_notice_text: "str | None"
+    _provider_budget_banner: "bool"
+    _provider_budget_recovery_owned: "bool"
     _provider_has_history: "bool"
     _recovering_compaction: "bool"
     _recovering_infra: "bool"
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
+    _recovering_provider_artifact: "bool"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
@@ -380,6 +386,7 @@ class _ChatTurn:
     _this_turn_is_clear: "bool"
     _todo_recovery_carried: "bool"
     _todo_sync_rendered: "tuple[tuple[str, str, bool], ...]"
+    _transient_recovery_owned: "bool"
     _trusted_prompt_tail: "str | None"
     _ttft_quiet_text: "bool"
     _ttft_t0: "float | None"
@@ -428,6 +435,13 @@ class _ChatTurn:
     #: The runner's Stop check (``_stop_pressed``), read when a queued call's turn comes.
     _tool_risk_stopped: "Callable[[Any], bool]"
     _turn_usage_persisted: "bool"
+    _user_authority_text: "str"
+    # A consumed user steer was dropped from ``_user_authority_text`` by its size
+    # bound, so a capacity request or count it carried is not there to read. The
+    # banner classifier fails open rather than read the truncated authority as
+    # proof the keep signal is absent. Bound at turn open so the settle can read
+    # it on a turn that consumed no steer.
+    _user_authority_overflowed: "bool"
     _user_msg_for_mirror: "str"
     _user_prepend_offset: "int"
     _user_span: "list[int]"
