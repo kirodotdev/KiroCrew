@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
+import { QueryClient } from '@tanstack/react-query'
 import { usePanelTabs, openPanelView, __resetPanelTabs, useAnyLiveAppTab, useAllAppTabs, evictDocumentBodies, purgeDocumentBodiesForRedactionChange, documentBodyEpochNow, takePlainPanelShow, notePanelStoppedShowing, notePanelShown } from '../hooks/usePanelTabs'
 import * as panelTabsModule from '../hooks/usePanelTabs'
 import { shouldMountSidePanel, isSidePanelHidden } from '../pages/chat/sidePanelMount'
@@ -205,8 +206,25 @@ describe('usePanelTabs', () => {
     const reset: unknown[][] = []
     // RESET, not remove: a mounted observer must drop its result and refetch.
     act(() => purgeDocumentBodiesForRedactionChange({ resetQueries: f => { reset.push(f.queryKey) } }))
-    expect(reset).toEqual([['file-read'], ['file-diff']])
+    expect(reset).toEqual([['file-read'], ['file-diff'], ['file-diff-summary'], ['file-diff-hunks'], ['file-diff-lines']])
     expect(a.result.current.tabs.find(t => t.id === 'file:/clean.md')?.content).toBeUndefined()
+  })
+
+  it("purgeDocumentBodiesForRedactionChange empties the paged diff's pages and drops a page still in flight", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const summaryKey = ['file-diff-summary', '/repo/big.ts', 'head', '', '']
+    const linesKey = ['file-diff-lines', 'd1', 'new', 11, 20]
+    qc.setQueryData(summaryKey, { diff_id: 'd1', small: { original: 'AKIA-raw-while-off', current: '' } })
+    qc.setQueryData(['file-diff-hunks', 'd1'], { pages: [{ hunks: [{ patch: '+AKIA-raw-while-off\n' }], total: 1 }], pageParams: [0] })
+    // A lines page read while redaction was off, still out when the switch flips.
+    let release!: (v: unknown) => void
+    const inFlight = qc.fetchQuery({ queryKey: linesKey, queryFn: () => new Promise(r => { release = r }) }).catch((e: unknown) => e)
+    act(() => purgeDocumentBodiesForRedactionChange(qc))
+    release({ start: 11, lines: ['AKIA-raw-while-off'], total_lines: 100 })
+    await inFlight
+    expect(qc.getQueryData(summaryKey)).toBeUndefined()
+    expect(qc.getQueryData(['file-diff-hunks', 'd1'])).toBeUndefined()
+    expect(qc.getQueryData(linesKey)).toBeUndefined()
   })
 
   it('re-opening a file with unsaved edits focuses it and keeps the edited buffer', () => {
@@ -339,6 +357,29 @@ describe('usePanelTabs', () => {
     act(() => result.current.openDiff('/src/App.tsx', 'mod-2'))
     expect(result.current.tabs).toHaveLength(1)
     expect(result.current.activeTab?.modified).toBe('mod-2')
+  })
+
+  it("openSnapshotDiff opens the path's diff tab against a chat's snapshot, and either opener replaces the other", () => {
+    const { result } = renderHook(() => usePanelTabs(null, mock.descriptors))
+    act(() => result.current.openDiff('/src/App.tsx', 'mod', 'orig'))
+    act(() => result.current.openSnapshotDiff('/src/App.tsx', 'chat-7', 'edit-1'))
+    expect(result.current.tabs).toHaveLength(1)
+    expect(result.current.activeTab).toMatchObject({ id: 'diff:/src/App.tsx', kind: 'diff', title: 'App.tsx - Diff', snapshotSlot: 'chat-7', snapshotChange: 'edit-1' })
+    // No stale pair rides along under the snapshot body.
+    expect(result.current.activeTab?.modified).toBeUndefined()
+    expect(result.current.activeTab?.original).toBeUndefined()
+    act(() => result.current.openDiff('/src/App.tsx', 'mod-2', 'orig-2'))
+    expect(result.current.activeTab?.snapshotSlot).toBeUndefined()
+    expect(result.current.activeTab?.snapshotChange).toBeUndefined()
+    expect(result.current.activeTab?.modified).toBe('mod-2')
+  })
+
+  it('re-opening the snapshot diff for a newer recorded edit carries that edit into the same tab', () => {
+    const { result } = renderHook(() => usePanelTabs(null, mock.descriptors))
+    act(() => result.current.openSnapshotDiff('/src/App.tsx', 'chat-7', 'edit-1'))
+    act(() => result.current.openSnapshotDiff('/src/App.tsx', 'chat-7', 'edit-2'))
+    expect(result.current.tabs).toHaveLength(1)
+    expect(result.current.activeTab).toMatchObject({ id: 'diff:/src/App.tsx', snapshotSlot: 'chat-7', snapshotChange: 'edit-2' })
   })
 
   describe('openWorkingTreeDiff (#9695 — coexisting diff tab)', () => {
@@ -936,6 +977,7 @@ describe('usePanelTabs — per-slot isolation', () => {
     openFile: t => t.openFile('/repo/a.md', '# a'),
     openWorkingTreeDiff: t => t.openWorkingTreeDiff('/repo/a.md', '# a'),
     openDiff: t => t.openDiff('/repo/a.md', '# b', '# a'),
+    openSnapshotDiff: t => t.openSnapshotDiff('/repo/big.md', 'choice-slot', 'edit-1'),
     openArtifact: t => t.openArtifact({ slug: 'doc', kind: 'markdown' }, '# doc'),
     openFolder: t => t.openFolder('/repo/src'),
     openApp: t => t.openApp('tool-call-1', 'App'),
