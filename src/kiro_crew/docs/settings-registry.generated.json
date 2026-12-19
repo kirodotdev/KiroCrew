@@ -2440,6 +2440,15 @@
       "guidable": true
     },
     {
+      "id": "display.terminal-panel",
+      "label": "Terminal panel",
+      "tab": "display",
+      "route": "/settings/display/terminal?highlight=key%3Adashboard.terminal.enabled",
+      "description": "Off hides the Terminal everywhere and ends every running terminal shell.",
+      "configKey": "dashboard.terminal.enabled",
+      "guidable": true
+    },
+    {
       "id": "display.theme",
       "label": "Theme",
       "tab": "display",

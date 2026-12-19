@@ -525,5 +525,6 @@
   "pages.chat.backgroundTasks.count_running",
   "pages.chat.backgroundTasks.count_done",
   "pages.chat.backgroundTasks.count_failed",
-  "pages.chat.backgroundTasks.count_stopped"
+  "pages.chat.backgroundTasks.count_stopped",
+  "pages.settings.displayPanel.terminal_disable_confirm_body"
 ]

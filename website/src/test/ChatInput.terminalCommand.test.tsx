@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { MotionGlobalConfig } from 'framer-motion'
 import ChatInput from '../components/ChatInput'
+import { api } from '../api/client'
 import RunInTerminalBtn from '../components/RunInTerminalBtn'
 import { ComposerVoiceSliceOverride } from '../chat-core/composer/Composer'
 import { parseOptions } from '../app-sdk/protocol'
@@ -721,9 +722,19 @@ describe('direct terminal commands', () => {
     terminal.enabled = false
     const { props } = setup()
     expect(screen.getByRole('button', { name: 'Review terminal command' })).toBeDisabled()
-    expect(screen.getByText('Terminal is turned off. Enable dashboard.terminal.enabled in the server configuration. Remove the leading ! to return to chat.')).toBeVisible()
+    expect(screen.getByText("The Terminal isn't available here. Remove the leading ! to return to chat.")).toBeVisible()
+    expect(screen.queryByTestId('composer-terminal-settings-link')).toBeNull()
     expect(terminal.addTab).not.toHaveBeenCalled()
     expect(props.onSend).not.toHaveBeenCalled()
+  })
+
+  it('T39: tells the owner the terminal is turned off and links to its switch', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    terminal.enabled = false
+    setup()
+    expect(await screen.findByText('The Terminal is turned off. Remove the leading ! to return to chat.')).toBeVisible()
+    expect(screen.getByTestId('composer-terminal-settings-link').getAttribute('href')).toContain('dashboard.terminal.enabled')
   })
 
   it.each([

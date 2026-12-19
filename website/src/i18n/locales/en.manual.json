@@ -1608,7 +1608,8 @@
       "terminal_review_at_capacity": "Review the command. Run opens the terminal panel; if it is still full, close an unused tab and try again. Nothing is queued.",
       "terminal_default_directory": "Terminal starting directory",
       "terminal_failed": "Command not sent. Your draft is kept; see the terminal panel.",
-      "terminal_unavailable": "Terminal is turned off. Enable dashboard.terminal.enabled in the server configuration. Remove the leading ! to return to chat.",
+      "terminal_unavailable": "The Terminal is turned off. Remove the leading ! to return to chat.",
+      "terminal_unavailable_here": "The Terminal isn't available here. Remove the leading ! to return to chat.",
       "terminal_limit": "Terminal limit reached. Close an unused terminal tab, then try again.",
       "terminal_main_window": "Open this session in the main window to run terminal commands.",
       "terminal_remote": "Terminal commands are unavailable for sessions on another server. Remove the leading ! to return to chat.",
@@ -1702,7 +1703,9 @@
       "use_starting_directory_hint": "Opens a new shell in the server's configured terminal directory (dashboard.terminal.cwd, otherwise the server's home directory). The failed command is not sent again.",
       "loading": "Starting terminal…",
       "load_failed": "The terminal couldn't load. Check the connection to the gateway, then try again.",
-      "early_input_capped": "Input typed while the terminal was starting went past {{size}} KB; the rest was not sent."
+      "early_input_capped": "Input typed while the terminal was starting went past {{size}} KB; the rest was not sent.",
+      "terminal_off_message": "The Terminal is turned off by configuration.",
+      "terminal_off_policy_message": "The Terminal is turned off by your organization's policy."
     },
     "codeBlock": {
       "add_comment": "Add comment",
@@ -4953,6 +4956,11 @@
       "message": "Your old YOLO is now Trust on all chats, with no 6-hour timer. Trust still asks for held rules, cloud deletes, sub-agent cards and deny rules you turned on. The new YOLO, in Settings > Security, approves everything.",
       "message_normal": "YOLO moved to Settings > Security, where it is off. Your organization's policy does not allow Trust, so your chats stay on Normal and ask before each tool.",
       "dismiss_failed": "Could not save that you closed this notice. It may show again."
+    },
+    "terminalOffNotice": {
+      "message": "The Terminal is turned off by this dashboard's configuration, so its tabs cannot connect.",
+      "open_settings": "Open Terminal settings",
+      "message_policy": "The Terminal is turned off by your organization's policy, so its tabs cannot connect."
     }
   },
   "hooks": {
@@ -9894,7 +9902,16 @@
         "keep_bots_roster_open_hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
         "channels": "Show Channels",
         "channels_hint": "Off hides Channels from the rail and search. Channels and their agents keep running.",
-        "channels_save_failed": "Could not save the Channels setting. Try again."
+        "channels_save_failed": "Could not save the Channels setting. Try again.",
+        "terminal_enabled": "Terminal panel",
+        "terminal_enabled_desc": "Off hides the Terminal everywhere and ends every running terminal shell.",
+        "terminal_enabled_save_failed": "Could not save the Terminal panel setting",
+        "terminal_enabled_overlay_owned": "A config.local.json entry overrides this switch. Change or remove it there.",
+        "terminal_disable_confirm_title": "Turn the Terminal off?",
+        "terminal_disable_confirm_body_unknown": "Turning the Terminal off ends every running terminal shell, with anything started in it. Turning it back on starts new shells; the ended ones do not come back.",
+        "terminal_disable_confirm_ok": "Turn off and end shells",
+        "terminal_disable_confirm_body_one": "{{count}} terminal shell is running. Turning the Terminal off ends it now, with anything started in it. Turning it back on starts new shells; the ended one does not come back.",
+        "terminal_disable_confirm_body_other": "{{count}} terminal shells are running. Turning the Terminal off ends them now, with anything started in them. Turning it back on starts new shells; the ended ones do not come back."
       },
       "instancesPanel": {
         "add_remote_crew": "Add remote crew",
