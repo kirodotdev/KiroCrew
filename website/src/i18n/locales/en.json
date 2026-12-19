@@ -9934,6 +9934,9 @@
       "toast_site_saved_other": "Saved. {{site}} opened: add the images to your post.",
       "toast_failed": "Could not make the image: {{reason}}",
       "usage_title": "Your {{year}} Wrapped",
+      "share_sites_unavailable": "The list of sites you may share to did not load. Close the Share menu, then press Share again.",
+      "share_sites_unavailable_all": "The list of sites you may share to did not load. Press Share again.",
+      "share_sites_unavailable_held": "The list of sites you may share to did not load.",
       "share_text_plain": "My {{year}} with {{productName}}. Make your own crew: {{url}}",
       "usage_open": "Open",
       "load_failed": "{{productName}} Wrapped couldn't open."
