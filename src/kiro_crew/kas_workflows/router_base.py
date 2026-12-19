@@ -57,9 +57,11 @@ _MAX_PLAN_CHARS = 16000
 
 #: Option kinds a person may pick. Anything else on a request is not offered.
 _OFFERED_KINDS = frozenset({"allow_once", "allow_always", "reject_once", "reject_always"})
-#: The kinds a step's plan request does not offer a person: approve once or reject,
-#: as the chat's own plan request (``KasWorkflowRouter._answer`` sends one once).
-_PLAN_HIDDEN_KINDS = frozenset({"allow_always", "reject_always"})
+#: The kinds a request answered once only (``PendingApproval.one_time_only``) does
+#: not offer a person: approve once or reject, as the chat's own plan request and
+#: its question before a cloud command that cannot be undone
+#: (``KasWorkflowRouter._answer`` sends one once).
+_STANDING_KINDS = frozenset({"allow_always", "reject_always"})
 
 
 #: Control actions a person may send, and the method each maps to.
@@ -261,6 +263,13 @@ class PendingApproval:
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 
+    @property
+    def one_time_only(self) -> bool:
+        """Whether a person answers it this once only: a plan, or a call held by the
+        question before a cloud command that cannot be undone, whose standing grant
+        would never be read (``_admit_request`` reads no grant for a held call)."""
+        return self.is_plan or self.soft_held
+
     def _card_grant(self, option: Mapping[str, str]) -> dict[str, Any] | None:
         """What picking *option* grants, as its card states it; None on a plan's card.
 
@@ -285,7 +294,7 @@ class PendingApproval:
             "options": [
                 {**dict(o), "grant": self._card_grant(o)}
                 for o in self.options
-                if not (self.is_plan and o.get("kind") in _PLAN_HIDDEN_KINDS)
+                if not (self.one_time_only and o.get("kind") in _STANDING_KINDS)
             ],
             # A plan handoff carries KAS's text and, when KAS sent it, the steps
             # to add as a tree (``_meta.kiro.workflowPlan``), already neutralized.

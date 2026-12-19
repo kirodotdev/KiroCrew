@@ -278,6 +278,75 @@ async def test_turning_yolo_on_leaves_a_channel_started_runs_cloud_command_waiti
     assert answered == 0 and _sent(rt) == [] and len(router.approvals()) == 1
 
 
+_CLOUD_COMMAND = "gcloud compute instances delete vm-1"
+
+
+@pytest.mark.asyncio
+async def test_a_step_held_for_its_irreversible_cloud_command_offers_only_one_time_answers():
+    from test_soft_confirm import _off
+
+    from kiro_crew.security import soft_confirm
+
+    with patch.object(soft_confirm, "off_state", return_value=_off()):
+        # Given: under Normal, a step's irreversible cloud command waits for the person
+        router, _rt, _modes = await _held_cloud_step("normal")
+
+    # When: the person's permission request is shown
+    [request] = router.approvals()
+
+    # Then: it offers Allow once and the refusal, never Always allow, as the chat's own does
+    assert [o["kind"] for o in request["options"]] == ["allow_once", "reject_once"]
+    assert all(o["grant"] == {"scope": "once", "match": None} for o in request["options"])
+
+
+@pytest.mark.asyncio
+async def test_an_always_allow_sent_for_a_held_cloud_command_records_no_step_grant():
+    from test_kas_workflows_step_gate import PERM, _shell
+    from test_soft_confirm import _off
+
+    from kiro_crew.security import soft_confirm
+
+    with patch.object(soft_confirm, "off_state", return_value=_off()):
+        # Given: under Normal, a step's irreversible cloud command waits for the person
+        router, rt, _modes = await _held_cloud_step("normal")
+
+        # When: an Always allow is sent for it anyway
+        await router.answer(router.approvals()[0]["key"], "always")
+
+        # Then: it is allowed this once, and the same command from that step asks again
+        assert _sent(rt) == ["yes"]
+        router.sink_for(rt).on_step_request(2, "s0", PERM, _shell(_CLOUD_COMMAND))
+        await async_wait_until(lambda: router.approvals())
+        assert _sent(rt) == ["yes"] and len(router.approvals()) == 1
+
+    # And: with the command's row turned off, no standing grant answers it either
+    with patch.object(soft_confirm, "off_state", return_value=_off(all_off=True)):
+        router.sink_for(rt).on_step_request(3, "s0", PERM, _shell(_CLOUD_COMMAND))
+        await async_wait_until(lambda: len(router.approvals()) == 2 or len(rt.responses) > 1)
+    assert _sent(rt) == ["yes"] and len(router.approvals()) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_step_not_held_for_a_cloud_command_keeps_always_allow_and_its_grant():
+    from test_kas_workflows_step_gate import PERM, _router, _shell
+
+    # Given: under Normal, a step's ordinary command waits for the person
+    router, rt, sink, _mode, _ = await _router("normal")
+    sink.on_step_request(1, "s0", PERM, _shell("ls"))
+    await async_wait_until(lambda: router.approvals())
+    [request] = router.approvals()
+    [always] = [o for o in request["options"] if o["kind"] == "allow_always"]
+    assert always["grant"] == {"scope": "step", "match": "command"}
+
+    # When: the person picks Always allow
+    await router.answer(request["key"], "always")
+
+    # Then: the same command from that step is allowed with no question
+    sink.on_step_request(2, "s0", PERM, _shell("ls"))
+    await async_wait_until(lambda: len(rt.responses) == 2)
+    assert _sent(rt) == ["yes", "yes"] and router.approvals() == []
+
+
 @pytest.mark.parametrize("yolo_already_on", [False, True])
 @pytest.mark.asyncio
 async def test_turning_trust_on_leaves_a_cloud_command_waiting(yolo_already_on):

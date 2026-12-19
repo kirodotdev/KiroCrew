@@ -1084,9 +1084,9 @@ class KasWorkflowRouter:
                     "Kiro Crew's rules now refuse this step, so it was rejected."
                 )
         sent_id = option_id
-        if kind == "reject_always" and approval.is_plan:
-            # A plan offers no Always (``PendingApproval.to_payload``): one that
-            # still arrives rejects this plan once.
+        if kind == "reject_always" and approval.one_time_only:
+            # Such a request offers no Always (``PendingApproval.to_payload``): one
+            # that still arrives rejects it once.
             sent_id = next(
                 (o["optionId"] for o in approval.options if o.get("kind") == "reject_once"),
                 option_id,
@@ -1121,7 +1121,7 @@ class KasWorkflowRouter:
             raise KasWorkflowError(_r_gate.SWITCHED_OFF_ANSWER)
         if self._pending.get(key) is not approval:
             raise KasWorkflowError("That approval is no longer waiting.")
-        if kind == "allow_always" and not approval.is_plan and approval.grant_key:
+        if kind == "allow_always" and not approval.one_time_only and approval.grant_key:
             self._record_step_grant(approval.session_id, approval.grant_key)
         self._pending.pop(key, None)
         self._decided_under.pop(key, None)
