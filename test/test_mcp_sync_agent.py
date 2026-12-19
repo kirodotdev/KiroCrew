@@ -554,9 +554,7 @@ class TestExactNameCollisionIsDecidedByTheMarker:
         old = {"url": "https://old.example.net/mcp"}
         typed = {"type": "http", "url": "https://typed.example.net/mcp"}
         sidecar.write_text(
-            json.dumps(
-                {"mcpServers": {"old": stamp(dict(old)), "mine": dict(old), "typed": typed}}
-            )
+            json.dumps({"mcpServers": {"old": stamp(dict(old)), "mine": dict(old), "typed": typed}})
         )
         sources = {
             "old": {"url": "https://old.example.net/mcp"},
