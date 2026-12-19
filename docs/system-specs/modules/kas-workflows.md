@@ -478,9 +478,11 @@ no-answer reply (`router_gate._run_refusal`).
    run the mirror let go that runs again, asks once, as a person's run does)
    (`security.soft_confirm`, its audit row written at admission as before, and no
    Trust sweep approving it; a request held by this question alone is marked
-   `soft_held`, and turning YOLO on judges it again and approves it only where the
-   chat's mode reader then says a live YOLO reaches the run and nothing else holds
-   or refuses it; one that kept no identity event keeps waiting), a first use of the
+   `soft_held`, and turning on YOLO for the whole gateway judges it again and
+   approves it only where the chat's mode reader then says a live YOLO reaches the
+   run and nothing else holds or refuses it; turning on a chat's own YOLO does not
+   judge it again (`mode_scope.chat_yolo_pick` sweeps with no `yolo_on`), and it
+   keeps waiting for its person; one that kept no identity event keeps waiting), a first use of the
    AWS access tool). A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
    passes these checks is held for a person whatever the chat's mode.
 7. A person's earlier "Always" in this step session (`_step_grant_key`, at most 64

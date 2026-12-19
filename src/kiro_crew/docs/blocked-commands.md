@@ -467,9 +467,10 @@ project, terminating an instance, releasing an address, and similar commands for
   mode, also under YOLO, and turning YOLO on does not answer them. Kiro Crew
   remembers these runs the same way; a step of such a run that it no longer
   remembers follows your chat's mode again. If a step of
-  a Kiro Agent workflow run waits for you on such a command and you turn YOLO
-  on, the step runs it only where YOLO covers its run and nothing else made the
-  step wait for you when it asked.
+  a Kiro Agent workflow run waits for you on such a command and you turn on YOLO
+  for the whole gateway, the step runs it only where YOLO covers its run and
+  nothing else made the step wait for you when it asked. Turning on a chat's own
+  YOLO in its approval picker does not release it: the step keeps waiting for you.
 - Reads (`describe`, `get`, `list`, `show`) never ask.
 
 Manage the list in **Settings > Security > Irreversible cloud commands**: the

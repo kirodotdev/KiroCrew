@@ -26,9 +26,9 @@ turn's own call asks. That a self-wake turn, or such a wake turn,
 started a run is kept in memory until Kiro Crew restarts, for every run the
 router's mirror still holds, so a step of a run reattached after a restart, or of
 an ended run the mirror let go that runs again, asks its person as a step of a
-person's run does, and follows the chat's YOLO again. Turning
-YOLO on lets a Kiro Workflows step that waits on this question go ahead only
-where YOLO then reaches its run and nothing else held it.
+person's run does, and follows the chat's YOLO again. Turning YOLO on for the
+whole gateway lets a Kiro Workflows step waiting on this question go ahead where
+YOLO reaches its run and nothing else held it; a chat's own YOLO leaves it waiting.
 
 Matching reads the parsed command (``shell_commands.read_commands``), never the raw
 text, so a command that only mentions another (``echo``, ``grep``, a commit
