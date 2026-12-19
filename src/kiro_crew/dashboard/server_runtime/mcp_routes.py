@@ -447,6 +447,16 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/member/self/notes", "api_member_self_notes"),
     ):
         app.router.add_route(_method, _path, _deferred("member_goals", _name))
+    # Which of its own changes a Bot makes without a card (``agents.<name>.self_apply``):
+    # the machine owner's own session only, never an agent, an App or a teammate.
+    app.router.add_get(
+        "/api/members/{slug}/self-apply",
+        _deferred("member_self_apply", "api_member_self_apply_get"),
+    )
+    app.router.add_put(
+        "/api/members/{slug}/self-apply",
+        _deferred("member_self_apply", "api_member_self_apply_put"),
+    )
     # The Bot's Usage card, under the goals GET's own gate.
     app.router.add_get("/api/members/{slug}/usage", _deferred("member_usage", "api_member_usage"))
     # Spelled with ``add_put``: the ``crewmate.goal``, ``crewmate.key_results``

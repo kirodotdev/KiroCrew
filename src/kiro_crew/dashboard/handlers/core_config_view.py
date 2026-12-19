@@ -225,6 +225,14 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
 
     _walk(masked, JSON_SCHEMA)
 
+    # ``agents.<name>.self_apply`` is the owner's own grant: its one read is the
+    # owner-only ``GET /api/members/{slug}/self-apply``, so this view, which
+    # teammates and pane relays read too, leaves it out for every caller. No write
+    # path of this endpoint takes an ``agents.*`` key, so nothing echoes it back.
+    for record in (masked.get("agents") or {}).values():
+        if isinstance(record, dict):
+            record.pop("self_apply", None)
+
     # ``agent.strands_providers[].key`` and each ``headers`` value hold a
     # ``secret://`` reference, which the card reads to show the value as saved. A
     # hand-edited plain-text value is masked: the list is not a sensitive field as a

@@ -353,6 +353,20 @@ switch off 0 still sets no limit. Owned by
 when its owner says so") and
 [rfc-bot-workers-conduct](../../request-for-change/rfc-bot-workers-conduct.md).
 
+`agents.<name>.self_apply` (default `[]`) lists the `kirocrew-mate` requests
+the Bot applies to itself without a card: only `goal` and `key_results`
+(`SELF_APPLY_REQUESTS`, `config/sections_agent_fields.py`). The load keeps
+each of those once, in that order, and leaves every other entry out with one
+warning naming it; a non-list keeps nothing. The machine owner's own session
+reads and replaces it through `GET` / `PUT /api/members/{slug}/self-apply`
+(400 `invalid_self_apply` for any other value; 409 `set_in_local_config`,
+with nothing written, when `config.local.json` sets it for that Bot or cannot
+be read). A config file the load could not read grants nothing; an App token gets 404 and an
+internal caller or a teammate 403. No change card or `kirocrew-mate` request
+writes it. The organisation row `capabilities.bot_self_apply` turns it off for
+every Bot (default on; off in the LTS baseline). Owned by
+`dashboard/handlers/member_self_apply.py`.
+
 ## Orchestration prompt contract
 
 `config/prompt.md` guides direct work and delegation using a concrete-value

@@ -289,6 +289,50 @@ def _dropped_characters(texts: Any) -> dict[str, list[str]]:
     return {"dropped_characters": list(named)} if named else {}
 
 
+class ScheduleFailed(Exception):
+    """The record was written but its check-ins could not be scheduled.
+
+    The switches that write turned on are off again (:func:`_sync_or_turn_off`).
+    """
+
+
+async def locked_goal_write(
+    state: Any,
+    slug: str,
+    member: str,
+    cfg: KiroCrewConfig,
+    fn: Any,
+    *,
+    turned_on: list[str] | None = None,
+) -> dict[str, Any]:
+    """Run the goal-record write *fn* ``(slug, member) -> record`` and return the record.
+
+    The one writer the owner's goal routes and a Bot's own applied change
+    (:mod:`handlers.member_self_apply`) share: *fn* runs off the loop under
+    :func:`_schedule_lock`, and the check-in schedules are kept in step with the
+    record it leaves under the same lock. *fn*'s own compare-and-set (``expected``)
+    is what refuses a newer edit. Raises :class:`member_goals.GoalError`,
+    :class:`member_goals.GoalsUnreadable`, :class:`OSError` or
+    :class:`ScheduleFailed`.
+    """
+    async with _schedule_lock(slug):
+        rec = await asyncio.to_thread(fn, slug, member)
+        if turned_on:
+            # An Undo of the last goal's removal turned these check-ins back on.
+            if await _sync_or_turn_off(state, slug, member, cfg, rec, turned_on):
+                raise ScheduleFailed(slug)
+        elif not member_goals.has_goal(rec):
+            # Removing the last goal turns every check-in off; keep the schedules
+            # in step with the record as stored, under the same lock as a save.
+            # The record is already saved, so a schedule that cannot be removed
+            # is logged, not answered as a failed write.
+            try:
+                await _sync_reminder(state, slug, member, cfg)
+            except OSError:
+                logger.warning("check-ins of %r could not be turned off", slug, exc_info=True)
+    return rec
+
+
 async def _owner_write(
     request: web.Request,
     operation: str,
@@ -302,25 +346,19 @@ async def _owner_write(
     if isinstance(who, web.Response):
         return who
     slug, member, cfg = who
-    async with _schedule_lock(slug):
-        try:
-            rec = await asyncio.to_thread(fn, slug, member)
-        except member_goals.GoalError as exc:
-            return _goal_refusal(exc)
-        except member_goals.GoalsUnreadable:
-            return _unreadable()
-        except OSError:
-            logger.warning("goal write failed for %r", slug, exc_info=True)
-            return _deny(500, "goals_write_failed", "could not save the goal")
-        if turned_on:
-            # An Undo of the last goal's removal turned these check-ins back on.
-            failed = await _sync_or_turn_off(request, slug, member, cfg, rec, turned_on)
-            if failed is not None:
-                return failed
-        elif not member_goals.has_goal(rec):
-            # Removing the last goal turns every check-in off; keep the schedules
-            # in step with the record as stored, under the same lock as a save.
-            await _sync_reminder(request, slug, member, cfg)
+    try:
+        rec = await locked_goal_write(
+            request.app.get("state"), slug, member, cfg, fn, turned_on=turned_on
+        )
+    except member_goals.GoalError as exc:
+        return _goal_refusal(exc)
+    except member_goals.GoalsUnreadable:
+        return _unreadable()
+    except OSError:
+        logger.warning("goal write failed for %r", slug, exc_info=True)
+        return _deny(500, "goals_write_failed", "could not save the goal")
+    except ScheduleFailed:
+        return _deny(503, "schedule_failed", "the check-in could not be scheduled")
     more = extra() if callable(extra) else {}
     return web.json_response(
         {"ok": True, "slug": slug, "member": member, **more, **(await _view(request, slug, rec))}
@@ -583,7 +621,7 @@ def _label(cfg: KiroCrewConfig, member: str) -> str:
     return name.strip() if isinstance(name, str) and name.strip() else member
 
 
-async def _sync_reminder(request: web.Request, slug: str, member: str, cfg: KiroCrewConfig) -> None:
+async def _sync_reminder(state: Any, slug: str, member: str, cfg: KiroCrewConfig) -> None:
     """Make the check-in schedules match the record as it is stored NOW.
 
     Called with :func:`_schedule_lock` held, and reads the record again rather
@@ -592,7 +630,7 @@ async def _sync_reminder(request: web.Request, slug: str, member: str, cfg: Kiro
     """
     from kiro_crew.dashboard import goal_reminder
 
-    crons = getattr(request.app.get("state"), "crons", None)
+    crons = getattr(state, "crons", None)
     if crons is None:
         return
     rec = await asyncio.to_thread(member_goals.read_goals, slug, member)
@@ -600,20 +638,21 @@ async def _sync_reminder(request: web.Request, slug: str, member: str, cfg: Kiro
 
 
 async def _sync_or_turn_off(
-    request: web.Request,
+    state: Any,
     slug: str,
     member: str,
     cfg: KiroCrewConfig,
     rec: dict[str, Any],
     turned_on: list[str],
-) -> web.Response | None:
-    """Sync the schedules, or answer 503 once the switches *turned_on* are off again.
+) -> bool:
+    """Sync the schedules; True (the caller answers 503) once the switches
+    *turned_on* are off again because they could not be scheduled.
 
     Called with :func:`_schedule_lock` held, right after the write that turned
     them on stored *rec*, so no switch shows a check-in nothing will send.
     """
     try:
-        await _sync_reminder(request, slug, member, cfg)
+        await _sync_reminder(state, slug, member, cfg)
     except Exception:
         logger.warning("goal check-in schedule failed for %r", slug, exc_info=True)
         if turned_on:
@@ -629,8 +668,8 @@ async def _sync_or_turn_off(
                 if exc.code != "changed_meanwhile":
                     raise
                 # A later schedule write owns these switches now.
-        return _deny(503, "schedule_failed", "the check-in could not be scheduled")
-    return None
+        return True
+    return False
 
 
 async def api_member_goals_schedules(request: web.Request) -> web.Response:
@@ -679,9 +718,8 @@ async def api_member_goals_schedules(request: web.Request) -> web.Response:
         except member_goals.GoalsUnreadable:
             return _unreadable()
         turned_on = [c for c in member_goals.CADENCES if changes.get(c) is True]
-        failed = await _sync_or_turn_off(request, slug, member, cfg, rec, turned_on)
-        if failed is not None:
-            return failed
+        if await _sync_or_turn_off(request.app.get("state"), slug, member, cfg, rec, turned_on):
+            return _deny(503, "schedule_failed", "the check-in could not be scheduled")
     return web.json_response(
         {"ok": True, "slug": slug, "member": member, **(await _view(request, slug, rec))}
     )

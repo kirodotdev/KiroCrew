@@ -370,6 +370,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # The goals GET's gate: owner or Shared Crew teammate, an app token refused
     # (dashboard/handlers/member_usage.py); reads the usage rows, writes nothing.
     ("GET", "/api/members/{slug}/usage"): RouteAccess("members.goals.usage", UNSTABLE),
+    # The machine owner's own session only (handlers/member_self_apply.py): 404 for an
+    # app token, 403 for an internal caller or a teammate. Reads, or replaces, which of
+    # its own changes the Bot makes without a card (``agents.<name>.self_apply``).
+    ("GET", "/api/members/{slug}/self-apply"): RouteAccess("members.self_apply.read", UNSTABLE),
+    ("PUT", "/api/members/{slug}/self-apply"): RouteAccess("members.self_apply.write", UNSTABLE),
     # Same callers as the read; ends every held limit the page showed.
     ("POST", "/api/members/{slug}/held-limits/release"): RouteAccess(
         "members.held_limits.release", UNSTABLE

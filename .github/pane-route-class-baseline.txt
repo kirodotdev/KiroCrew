@@ -204,6 +204,7 @@ GET /api/managed-environments/list
 GET /api/managed-environments/ssh-config
 GET /api/members/{slug}/panel
 GET /api/members/{slug}/rules
+GET /api/members/{slug}/self-apply
 GET /api/members/{slug}/usage
 GET /api/memory/graph
 GET /api/memory/kiro
@@ -668,6 +669,7 @@ PUT /api/members/{slug}/goals/key-results
 PUT /api/members/{slug}/goals/long-term
 PUT /api/members/{slug}/goals/schedules
 PUT /api/members/{slug}/rules
+PUT /api/members/{slug}/self-apply
 PUT /api/memory/provider
 PUT /api/projects/{id}
 PUT /api/workflows/definitions/{workflow_ref}/apps

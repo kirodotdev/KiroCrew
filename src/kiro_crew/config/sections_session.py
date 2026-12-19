@@ -505,6 +505,22 @@ class KiroCrewAgentConfig:
             "thread opens in trust.",
         ),
     )
+    self_apply: list[str] = field(
+        default_factory=list,
+        metadata=_meta(
+            "Changes without asking",
+            "The changes this Bot may make to itself without a card: goal (add or "
+            "change one of its goals) and key_results (add, change or remove its "
+            "milestones). In a turn "
+            "nobody sent (a Heartbeat, a check-in, a sub-agent result) each one is "
+            "applied at once, written to the security log first, and shown in its "
+            "chat with an Undo; in a turn a person sent it stays a card. Empty (the "
+            "default) means every such change is a card the owner presses. Any other "
+            "value is left out with a warning. Set by the "
+            "owner; the Bot cannot change it, and an organisation policy can turn it "
+            "off (capabilities.bot_self_apply).",
+        ),
+    )
     display_name: str = field(
         default="",
         metadata=_meta(
