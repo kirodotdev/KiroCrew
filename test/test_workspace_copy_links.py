@@ -235,3 +235,45 @@ class TestOnWindows:
         attrs = os.lstat(dst / "docs").st_file_attributes  # type: ignore[attr-defined]
         assert attrs & stat.FILE_ATTRIBUTE_DIRECTORY
         assert os.listdir(dst / "docs") == ["d.txt"]
+
+    @requires_symlinks
+    def test_a_file_link_whose_target_is_now_a_folder_stays_a_file_link(self, tmp_path):
+        (src := tmp_path / "src").mkdir()
+        os.symlink("target", src / "file-link")  # a file link: nothing is at "target" yet
+        (src / "target").mkdir()  # then the name became a folder
+        (src / "target" / "t.txt").write_text("t", encoding="utf-8")
+        before = os.lstat(src / "file-link").st_file_attributes  # type: ignore[attr-defined]
+        assert not before & stat.FILE_ATTRIBUTE_DIRECTORY
+        assert not copy_workspace_tree(src, dst := tmp_path / "dst", ignore=None)
+        attrs = os.lstat(dst / "file-link").st_file_attributes  # type: ignore[attr-defined]
+        assert not attrs & stat.FILE_ATTRIBUTE_DIRECTORY
+        assert os.readlink(dst / "file-link") == "target"
+
+
+class TestWindowsLinkType:
+    """``os.symlink`` on Windows types a link by its target's current kind; the copy keeps the
+    recorded kind (the real API call is pinned by ``TestOnWindows``)."""
+
+    @pytest.mark.parametrize(
+        ("is_dir", "folder_now", "native"),
+        [(False, True, True), (False, False, False), (True, True, False), (True, False, False)],
+    )
+    def test_only_a_file_link_to_a_folder_bypasses_os_symlink(
+        self, monkeypatch, is_dir, folder_now, native
+    ):
+        calls: list[str] = []
+        monkeypatch.setattr(workspace_copy.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(workspace_copy, "_names_a_folder_now", lambda *_: folder_now)
+        monkeypatch.setattr(
+            workspace_copy, "_make_file_link_on_windows", lambda *_: calls.append("api")
+        )
+        _patch_os(monkeypatch, symlink=lambda *_a: calls.append("os"))
+        workspace_copy._symlink("target", "link", is_dir)
+        assert calls == ["api" if native else "os"]
+
+    def test_off_windows_the_type_goes_to_os_symlink(self, monkeypatch):
+        calls: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(workspace_copy.platform_compat, "IS_WINDOWS", False)
+        _patch_os(monkeypatch, symlink=lambda *a: calls.append(a))
+        workspace_copy._symlink("target", "link", False)
+        assert calls == [("target", "link", False)]
