@@ -213,6 +213,16 @@ _POST_COMPACTION_METADATA_GRACE_SECS = 5.0
 # treat the turn as done.  Handles kiro-cli silently finishing without
 # sending the JSON-RPC `result` response.
 _STALE_TURN_TIMEOUT = 90.0
+
+
+async def _model_silent_probe_secs_async() -> float:
+    """Resolve the existing model-wait window without adding a client setting."""
+    from kiro_crew.acp.session_handle_watchdog import _load_watchdog_settings
+
+    settings = await asyncio.to_thread(_load_watchdog_settings)
+    return settings.model_silent_probe_secs
+
+
 # After a tool is DISPATCHED, if no data of ANY kind (tool result, progress
 # update, permission request, completion) arrives for this many seconds, treat
 # the turn as a dead stall and exit.  Unlike _STALE_TURN_TIMEOUT this does NOT
@@ -226,8 +236,9 @@ _STALE_TURN_TIMEOUT = 90.0
 # CONTRACT FOR BACKEND AUTHORS: a backend that emits NO frame at all while a
 # tool runs gets exactly this window for the whole tool, so a >10min build must
 # either stream tool_call_update progress frames or ping the session-keepalive
-# endpoint (both reset the clock).  This window — not the ~90s stale-turn
-# cutoff — is what governs an open tool call's silence.
+# endpoint (both reset the clock).  This window — not the stale-turn gate's
+# ordinary 90s window or its platform-limited model-wait extension — is what
+# governs an open tool call's silence.
 #
 # It must sit strictly ABOVE the longest wait a harness's own built-in tool may
 # legally spend silent, or a call the model was allowed to make is reaped as a
