@@ -11,6 +11,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import enqueue_only_pool
 from kiro_crew.apps.manifest import AppManifest
 
 logger = logging.getLogger(__name__)
@@ -209,7 +210,9 @@ def _scan_builtins(builtins_dir: Path) -> tuple[list[dict[str, Any]], bool]:
                 # The path screen did not answer, which is not a verdict on the
                 # shipped manifest. The builtin stays listed (and so is not read
                 # as orphaned); registration screens each path again and retries.
-                logger.warning(
+                # At interpreter exit the pools refuse new work, so the screen cannot answer.
+                log = logger.debug if enqueue_only_pool._exiting else logger.warning
+                log(
                     "Builtin %s: paths not checked yet, keeping it listed: %s",
                     entry.name,
                     "; ".join(unchecked),
@@ -219,8 +222,13 @@ def _scan_builtins(builtins_dir: Path) -> tuple[list[dict[str, Any]], bool]:
         except ValueError as exc:
             whole = False
             logger.warning("Failed to parse builtin manifest %s: %s", manifest_path, exc)
-        except Exception:
+        except Exception as exc:
             whole = False
+            if enqueue_only_pool._exiting and isinstance(exc, RuntimeError):
+                # Every pool refuses new work once the interpreter starts to exit, so
+                # a scan still running in a daemon thread then fails on each manifest.
+                logger.debug("Builtin manifest not read at interpreter exit: %s", manifest_path)
+                continue
             logger.warning(
                 "Unexpected error loading builtin manifest: %s",
                 manifest_path,

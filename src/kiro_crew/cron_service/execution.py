@@ -373,6 +373,8 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     target.limit_hold_until = run.limit_hold_until
     target.last_retry_count = run.last_retry_count
     target.last_retry_run_ts = run.last_retry_run_ts
+    # The servers the run's agent called (``mcp_check.after_agent_run``).
+    target.mcp_servers_used = dict(run.mcp_servers_used)
 
 
 def pause_at_current_limit(target: CronJob, run: CronJob) -> None:

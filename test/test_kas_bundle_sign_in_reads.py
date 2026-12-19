@@ -1,7 +1,8 @@
 """How often one polled dashboard answer reads kiro-cli's sign-in store.
 
-The dashboard polls ``GET /api/kas-bundle`` and ``GET /api/sessions/usage``, and
-every read of kiro-cli's store writes a synchronous SEL audit row
+The dashboard polls ``GET /api/kas-bundle``, ``GET /api/sessions/usage``,
+``GET /api/acp-backends`` and ``GET /api/models``, and every read of kiro-cli's
+store writes a synchronous SEL audit row
 (``lts_sign_in._kiro_cli_entry``). Each answer asks several questions about Kiro
 Crew's sign-in, which reads that store, so one answer must read it once and hand
 the result to every question, with that one read still audited.
@@ -156,17 +157,65 @@ async def test_each_reply_reads_the_store_again(host: SimpleNamespace) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("crew_signed_in", [True, False], ids=["crew-signed-in", "kiro-cli-only"])
-async def test_one_usage_poll_reads_kiro_clis_store_once(
+async def test_one_usage_poll_reads_kiro_clis_store_at_most_once(
     host: SimpleNamespace, crew_signed_in: bool
 ) -> None:
-    """The usage reading's owner check asks the vault, then the route: one read."""
+    """The usage reading's owner check asks the vault, which reads no kiro-cli
+    store, then, with no Crew sign-in, the route: one read."""
     from kiro_crew.dashboard.handlers import sessions
 
     if crew_signed_in:
         _save_vault(host.vault)
+    per_poll = [] if crew_signed_in else ["success"]
     # Crew signed in owns the reading; kiro-cli alone keeps the relay, so kiro-cli does.
     assert await sessions._vault_owns_usage() is crew_signed_in
-    assert host.reads == ["success"]
+    assert host.reads == per_poll
     # Nothing is kept between polls.
     assert await sessions._vault_owns_usage() is crew_signed_in
-    assert host.reads == ["success", "success"]
+    assert host.reads == per_poll * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crew_signed_in", [True, False], ids=["crew-signed-in", "kiro-cli-only"])
+async def test_one_harness_panel_reply_reads_kiro_clis_store_once(
+    host: SimpleNamespace, crew_signed_in: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``GET /api/acp-backends`` asks whether a Kiro CLI pick runs on KAS, whether
+    the Crew sign-in lapsed, then once per Bot pin whether that Bot's route lacks
+    one: one read answers every question."""
+    from kiro_crew import crewmate_harness
+    from kiro_crew.dashboard.handlers import acp_backend_status as panel
+
+    if crew_signed_in:
+        _save_vault(host.vault)
+
+    async def _owner(request):
+        return None
+
+    monkeypatch.setattr(panel, "_deny_non_owner", _owner)
+    monkeypatch.setattr(panel, "_snapshot", lambda: [])
+    monkeypatch.setattr(
+        crewmate_harness,
+        "inherited_harness_source",
+        lambda config: SimpleNamespace(as_dict=lambda: {}),
+    )
+    monkeypatch.setattr(crewmate_harness, "bots_kept_on_kas", lambda config: [])
+    monkeypatch.setattr(crewmate_harness, "kas_bot_route_pins", lambda config: {"", "kas"})
+    reply = await panel.api_acp_backend_status(_FakeRequest())
+    body = json.loads(reply.text)
+    assert body["crewmate_harness"]["bots_need_sign_in"] is False
+    assert host.reads == ["success"]
+
+
+@pytest.mark.parametrize("crew_signed_in", [True, False], ids=["crew-signed-in", "kiro-cli-only"])
+def test_one_models_relay_check_reads_kiro_clis_store_once(
+    host: SimpleNamespace, crew_signed_in: bool
+) -> None:
+    """``GET /api/models``'s relay check asks whether the Crew sign-in is usable,
+    then the route, which asks again: one read answers both."""
+    from kiro_crew.dashboard.handlers import models_kas_bundle
+
+    if crew_signed_in:
+        _save_vault(host.vault)
+    assert models_kas_bundle._crew_sign_in_starts_spawn() is crew_signed_in
+    assert host.reads == ["success"]

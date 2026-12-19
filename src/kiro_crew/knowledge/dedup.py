@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from datetime import MINYEAR, date, datetime
 from difflib import SequenceMatcher
 
+from kiro_crew import _sqlite_compat
 from kiro_crew.knowledge.audience import EVERYTHING, Scope, holder_audiences
 from kiro_crew.sel import sel
 
@@ -1089,7 +1090,7 @@ def _collapse_doc(store, loser: DocRef, winner: DocRef) -> bool:
             _move_holders_and_delete_in_txn(store, loser, winner)
         store.db.execute("COMMIT")
     except Exception:
-        store.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(store.db)
         raise
     if edited:
         logger.info("dedup: kept %r, an item of it was edited (duplicate of %r)",

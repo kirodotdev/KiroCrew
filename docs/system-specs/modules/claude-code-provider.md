@@ -96,6 +96,8 @@ which of the two is absent (`COMPONENT_CLAUDE_ACP_ADAPTER`,
 `COMPONENT_CLAUDE_CODE_CLI`) plus the command that installs the adapter at its
 tested release (`CLAUDE_ACP_TESTED_INSTALL`, the command the tested-range notice
 and the not-found message name), so a half-install does not read as a total one.
+With only the adapter absent, `present_components` names the `claude` CLI and
+the card asks for the adapter.
 A probe that itself fails reads `UNKNOWN`, never `MISSING`.
 
 Both operator-facing surfaces read that one verdict:

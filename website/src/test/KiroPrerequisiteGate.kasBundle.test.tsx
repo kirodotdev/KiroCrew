@@ -309,7 +309,7 @@ describe('KiroPrerequisiteGate: KAS on Crew\'s own engine', () => {
     render()
 
     const notice = await screen.findByTestId('kas-setup-engine-downloading', {}, WAIT)
-    expect(notice.textContent).toMatch(/Downloading .*KAS engine/)
+    expect(notice.textContent).toMatch(/Downloading .*Kiro Agent engine/)
     expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Get Kiro CLI' })).not.toBeInTheDocument()
     expect(screen.queryByText('Dashboard loaded')).not.toBeInTheDocument()

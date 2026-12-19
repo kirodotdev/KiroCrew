@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+from kiro_crew import _sqlite_compat
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.knowledge.store_parts.entity_graph import ENTITY_ALIAS_INDEX, index_entity_aliases
 from kiro_crew.knowledge.store_parts.fulltext_index import FTS_INDEX_VERSION
@@ -379,7 +380,7 @@ def _ensure_entity_alias_index(self: KnowledgeStore) -> None:
             self.db.execute(f"CREATE INDEX {ENTITY_ALIAS_INDEX} ON entity_aliases(alias_key)")
         self.db.execute("COMMIT")
     except BaseException:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
 
 

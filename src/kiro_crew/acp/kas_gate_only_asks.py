@@ -17,14 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from kiro_crew.acp.kas_permissions import (
-    CREW_SHELL_ALLOWLIST_KEY,
-    CREW_SPEC_DENIES_KEY,
-    CREW_UNJUDGED_DENIES_KEY,
-    CREW_WRITE_ALLOWLIST_KEY,
-    UNPARSEABLE_SHELL_GUARD,
-)
-from kiro_crew.acp.kas_spec_grants import CREW_SHELL_READONLY_KEY
+from kiro_crew.acp.kas_permissions import CREW_SPEC_DENIES_KEY, UNPARSEABLE_SHELL_GUARD
 
 #: The tool names a carried parent record lists as unreadable -> their capability.
 _UNREAD_CAPABILITY = {"execute_bash": "shell", "fs_write": "fs_write", "web_fetch": "web_fetch"}
@@ -33,37 +26,43 @@ _ALL = frozenset(_UNREAD_CAPABILITY.values())
 #: The unscoped shell ask, as KAS names it in a consent's ``matchedRule``; the same
 #: rule the hooks add (``kas_spec_denies._HOOK_SHELL_ASK``).
 _SHELL_ASK: dict[str, str] = {"capability": "shell", "effect": "ask"}
+#: Where a relative path limit is anchored to tell whether it limits anything; only
+#: whether a limit is there is read, never what it covers.
+_ANCHOR = "/"
 
 
 def _limited(limits: Any) -> set[str]:
     """The capabilities whose calls one entry's (or one parent record's) gate-only
-    limits judge. A malformed field holds every capability it could name."""
-    from kiro_crew.acp.kas_parent_limits import _UNREAD_KEY
+    limits judge, read by the readers the session handle stamps the gate's limits
+    with (``KasHarness.record_session_projection``, its mode-switch twin and
+    ``kas_parent_limits.projected_parent_limits``), so an ask and the limit it
+    brings to the gate cannot disagree. A record those readers cannot read holds
+    every capability it could name."""
+    from kiro_crew.acp.kas_parent_limits import _carried_unread
+    from kiro_crew.acp.kas_permissions import _entry_shell_allowlist
+    from kiro_crew.acp.kas_spec_denies import _entry_spec_denies, _entry_unjudged_denies
+    from kiro_crew.acp.kas_spec_grants import _entry_shell_readonly
+    from kiro_crew.acp.kas_write_allowlist import _entry_write_allowlist
 
     if not isinstance(limits, dict):
         return set()
     out: set[str] = set()
-    if CREW_WRITE_ALLOWLIST_KEY in limits:
+    if _entry_write_allowlist(limits, _ANCHOR) is not None:
         out.add("fs_write")
-    if any(k in limits for k in (CREW_SHELL_ALLOWLIST_KEY, CREW_SHELL_READONLY_KEY)):
+    if _entry_shell_allowlist(limits) is not None or _entry_shell_readonly(limits):
         out.add("shell")
-    if CREW_UNJUDGED_DENIES_KEY in limits:
+    if _entry_unjudged_denies(limits):
         out.add("shell")
     if CREW_SPEC_DENIES_KEY in limits:
-        record = limits[CREW_SPEC_DENIES_KEY]
-        if not isinstance(record, dict):
+        record = _entry_spec_denies(limits, _ANCHOR)
+        if record is None:
             out |= {"shell", "fs_write"}
         else:
-            if record.get("deniedCommands"):
+            if record.denied_commands:
                 out.add("shell")
-            if record.get("deniedPaths"):
+            if record.denied_write_paths:
                 out.add("fs_write")
-    if _UNREAD_KEY in limits:
-        unread = limits[_UNREAD_KEY]
-        if isinstance(unread, list) and all(isinstance(t, str) for t in unread):
-            out |= {_UNREAD_CAPABILITY[t] for t in unread if t in _UNREAD_CAPABILITY}
-        else:
-            out |= _ALL
+    out |= {_UNREAD_CAPABILITY[t] for t in _carried_unread(limits) if t in _UNREAD_CAPABILITY}
     return out
 
 
@@ -84,6 +83,21 @@ def gate_limited_capabilities(entry: Any) -> set[str]:
     return out
 
 
+def batch_limited_capabilities(custom_agents: Any) -> set[str]:
+    """The capabilities any entry of a registered batch has a gate-only limit on.
+
+    The gate judges a call by the limits of the entry the session runs now: the
+    first entry, or any entry a KAS mode switch moves it to
+    (``session_handle_kas``, the ``switched_*`` readers), and it stamps that entry's
+    limits on its native sub-agents' requests too, whichever entry each runs. So any
+    entry's limit may judge a call of any entry, and every entry asks for all of
+    them."""
+    out: set[str] = set()
+    for entry in custom_agents if isinstance(custom_agents, list) else ():
+        out |= gate_limited_capabilities(entry)
+    return out
+
+
 def crew_adds_shell_ask(custom_agents: Any, entry: Any) -> bool:
     """Whether the wire copy of *entry*, registered in *custom_agents*, gets the unscoped
     shell ``ask`` from :func:`with_gate_only_asks` rather than from its own rules.
@@ -94,8 +108,7 @@ def crew_adds_shell_ask(custom_agents: Any, entry: Any) -> bool:
     hold that ask keeps it binding as written."""
     if not isinstance(entry, dict):
         return False
-    first = custom_agents[0] if isinstance(custom_agents, list) and custom_agents else None
-    if "shell" not in gate_limited_capabilities(first):
+    if "shell" not in batch_limited_capabilities(custom_agents):
         return False
     own = entry.get("permissions")
     rules = own.get("rules") if isinstance(own, dict) else None

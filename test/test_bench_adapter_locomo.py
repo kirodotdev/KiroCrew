@@ -170,7 +170,7 @@ def test_unexpected_category_degrades_to_unknown_instead_of_raising() -> None:
 
 
 def test_dangling_evidence_ref_is_dropped_and_query_becomes_unscorable() -> None:
-    """7 of 2 815 real refs name a dia_id present in no conversation."""
+    """5 of the 2 824 real refs name a dia_id present in no conversation."""
     qa = [{"question": "q", "answer": "a", "category": 4, "evidence": ["D99:99"]}]
     query = _only([_conv(qa=qa)]).queries[0]
     assert query.gold_turn_ids == ()
