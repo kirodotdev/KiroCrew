@@ -121,6 +121,7 @@ import { useSearchHitWalk } from '../pages/chat/useSearchHitWalk'
 import SearchHighlightContext from '../hooks/SearchHighlightContext'
 import type { ChatHistoryHit } from '../api/client'
 import { slotRowByKey } from '../store/slotIndex'
+import { slotIsRemoteBound } from '../store/slotIdentity'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
 import { platformShortcut } from '../utils/platform'
@@ -937,8 +938,11 @@ export default function ChatPane({
   // VoicePlaybackNotice reports it; its replies reveal their action rows.
   const [voiceRecoverySlot, setVoiceRecoverySlot] = useState<string | null>(null)
   // A project-changed row's fixes go through this pane's own project picker, under
-  // the main chat's guards: an unlocked project on a chat confirmed to run here.
-  const paneProjectSwitchOff = !paneSlot || pickerModels.projectLocked || paneRunsHere !== true
+  // the main chat's guards: not an embedded or popout host, an unlocked project, and
+  // a local chat confirmed to run here (`useSlotRunsHere(null)` reads true, so a
+  // remote or read-only cron-run pane is ruled out here, as the main chat does).
+  const paneProjectSwitchOff = noSignIn || !paneSlot || slotIsRemoteBound(paneSlot)
+    || pickerModels.projectLocked || paneRunsHere !== true
   const { switchProject } = pickerActions
   const { anchorProjectBtn, setProjectPickerOpen } = pickerModels
   const onSwitchProject = useMemo(
