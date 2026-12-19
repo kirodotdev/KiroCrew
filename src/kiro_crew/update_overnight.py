@@ -678,7 +678,7 @@ async def run_night(
         """Whether *target* is armed now, by this night or already by a person."""
         from kiro_crew import update_next_start
 
-        own = update_next_start.arm_if_unarmed(target)
+        own = update_next_start.arm_if_unarmed(target, by="overnight")
         if own is not None:
             taken["armed_at"] = own.armed_at
             return True

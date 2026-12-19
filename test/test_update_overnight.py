@@ -700,12 +700,12 @@ class TestRunNight:
         monkeypatch.setattr(
             update_next_start,
             "arm_if_unarmed",
-            lambda version: armed.append(version) or SimpleNamespace(armed_at=1.0),
+            lambda version, **kw: armed.append((version, kw)) or SimpleNamespace(armed_at=1.0),
         )
         night.waiting = ""
         night.relaunch_first = "9.9.9"
         assert _run() == "restarted"
-        assert armed == ["9.9.9"]
+        assert armed == [("9.9.9", {"by": "overnight"})]
         record = json.loads(night.record.read_text())
         assert record["to"] == "9.9.9" and "relaunched" not in record
         # Still the same night after the start: nothing restarts again.
@@ -720,7 +720,9 @@ class TestRunNight:
         from kiro_crew import update_next_start
 
         monkeypatch.setattr(
-            update_next_start, "arm_if_unarmed", lambda version: SimpleNamespace(armed_at=42.0)
+            update_next_start,
+            "arm_if_unarmed",
+            lambda version, **_kw: SimpleNamespace(armed_at=42.0),
         )
         disarmed = []
         monkeypatch.setattr(update_next_start, "disarm", lambda at: disarmed.append(at))
@@ -740,7 +742,9 @@ class TestRunNight:
         from kiro_crew import update_next_start
 
         monkeypatch.setattr(
-            update_next_start, "arm_if_unarmed", lambda version: SimpleNamespace(armed_at=42.0)
+            update_next_start,
+            "arm_if_unarmed",
+            lambda version, **_kw: SimpleNamespace(armed_at=42.0),
         )
         disarmed = []
         monkeypatch.setattr(update_next_start, "disarm", lambda at: disarmed.append(at))
@@ -1506,9 +1510,9 @@ class TestTheNightsArm:
         gate = _Gate()
         real = update_next_start.arm_if_unarmed
 
-        def slow_arm(version):
+        def slow_arm(version, **kw):
             gate.hold()
-            return real(version)
+            return real(version, **kw)
 
         monkeypatch.setattr(update_next_start, "arm_if_unarmed", slow_arm)
         _cancel_once(gate, _DEADLINE)

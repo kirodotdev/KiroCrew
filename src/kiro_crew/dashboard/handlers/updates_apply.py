@@ -579,7 +579,7 @@ async def api_update_apply(request: web.Request) -> web.Response:
     # The desktop app owns its own update feed and apply (this gateway often cannot
     # see the release at all), so a gateway it hosts records the version it names.
     if named_version and update_boot_apply.hosted_by_desktop():
-        armed = await asyncio.to_thread(update_next_start.arm, named_version)
+        armed = await asyncio.to_thread(update_next_start.arm, named_version, by="desktop")
         state.push_refresh("update_available")
         return web.json_response(
             {"ok": True, "armed": True, "version": armed.armed_version}, status=202
@@ -628,7 +628,9 @@ async def api_update_apply(request: web.Request) -> web.Response:
         )
     behind = _update_info.get("commits_behind")
     armed = await asyncio.to_thread(
-        lambda: update_next_start.arm(version, behind=behind if isinstance(behind, int) else 0)
+        lambda: update_next_start.arm(
+            version, behind=behind if isinstance(behind, int) else 0, by="dashboard"
+        )
     )
     state.push_refresh("update_available")
     return web.json_response(
