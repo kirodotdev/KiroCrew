@@ -85,9 +85,7 @@ def _chat() -> Any:
 
     chat = bot_messaging.running()
     if chat is None:
-        raise _Refused(
-            503, "instance_unavailable", "bot messaging is not running; restart applies it"
-        )
+        raise _Refused(503, "instance_unavailable", bot_messaging.not_running_message())
     if not chat.running():
         message = chat.install.error or "bot messaging is starting"
         raise _Refused(503, "instance_unavailable", message)
@@ -392,9 +390,7 @@ async def _status(request: web.Request) -> web.Response:
 
     chat = bot_messaging.running()
     if chat is None:
-        raise _Refused(
-            503, "instance_unavailable", "bot messaging is not running; restart applies it"
-        )
+        raise _Refused(503, "instance_unavailable", bot_messaging.not_running_message())
     out = chat.status()
     seq = 0
     if chat.running():

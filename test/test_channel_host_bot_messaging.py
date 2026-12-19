@@ -183,6 +183,27 @@ class TestSetting:
         assert handlers_system._bot_messaging_at_start() is True
 
     @pytest.mark.asyncio
+    async def test_a_policy_denial_says_so_not_that_a_restart_applies_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import crew_api_bot_messaging as api
+
+        monkeypatch.setattr(bot_messaging, "_NOT_STARTED", None)
+        cfg = KiroCrewConfig()
+        cfg.dashboard.feature_previews = dict(ON)
+        orch = SimpleNamespace(_cfg=cfg, _bot_messaging_task=None)
+        await bot_messaging_boot.start_bot_messaging(orch, lambda name: False)
+        with pytest.raises(api._Refused) as refused:
+            api._chat()
+        assert str(refused.value) == bot_messaging.POLICY_REFUSED
+        assert "restart" not in str(refused.value)
+        # Allowed at the next start: the refusal is gone with it.
+        await bot_messaging_boot.start_bot_messaging(
+            SimpleNamespace(_cfg=KiroCrewConfig(), _bot_messaging_task=None), lambda name: True
+        )
+        assert bot_messaging.not_started() is None
+
+    @pytest.mark.asyncio
     async def test_a_policy_that_denies_it_starts_nothing(self) -> None:
         cfg = KiroCrewConfig()
         cfg.dashboard.feature_previews = dict(ON)

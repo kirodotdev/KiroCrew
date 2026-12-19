@@ -43,10 +43,13 @@ async def start_bot_messaging(orch: Any, permitted: Callable[[str], bool]) -> No
     global started_with_preview
     # Saved on but MCP events off: one log line, nothing starts.
     started_with_preview = cfg is not None and preview_gate(bot_messaging.PREVIEW_NAME, cfg, logger)
+    bot_messaging.set_not_started(None)
     if not started_with_preview:
         return
     if not await asyncio.to_thread(permitted, bot_messaging.SERVER):
         logger.warning("bot messaging: not permitted by the channels policy")
+        # A restart under the same policy changes nothing: say why instead.
+        bot_messaging.set_not_started(bot_messaging.POLICY_REFUSED)
         return
     chat = bot_messaging.BotMessaging(bot_messaging.state_root(), bot_messaging.Install())
     bot_messaging.set_running(chat)
