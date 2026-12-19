@@ -1443,7 +1443,9 @@ class TestSweepIsNotQuadratic:
             item_ids=item_ids if item_ids is not None else [f"i{idx}"],
             content_hash=content_hash, embedding_sig=embedding_sig,
             recency=float(idx) if recency is None else recency,
-            resident_since=float(idx))
+            resident_since=float(idx),
+            # Every synthetic document is Global, so the store is never read.
+            readers=frozenset({None}))
 
     # equivalence with the dense reference, over randomized corpora
 

@@ -171,9 +171,15 @@ def _refused(tool_name: str, grant_id: str, code: str, message: str) -> web.Resp
     return web.json_response({"error": message, "code": code}, status=403)
 
 
-async def knowledge_document_refusal(request: Any) -> web.Response | None:
-    """Refuse a document a local grant's session adds, unless its grant says ``read_write``.
+async def knowledge_document_refusal(
+    request: Any,
+    tool_name: str = "knowledge.agent_document.add",
+    change: str = "add a document to",
+) -> web.Response | None:
+    """Refuse a knowledge change a local grant's session makes, unless its grant says ``read_write``.
 
+    *tool_name* and *change* name the change in the audit line and the refusal:
+    adding a document by default, removing a source for ``knowledge_remove_source``.
     ``None`` for any other caller. A grant that cannot be read is refused.
     """
     grant_id = grant_of_request(request)
@@ -190,11 +196,11 @@ async def knowledge_document_refusal(request: Any) -> web.Response | None:
     if setting == "read_write":
         return None
     return _refused(
-        "knowledge.agent_document.add",
+        tool_name,
         grant_id,
         "grant_memory_read_only",
         "This conversation was started by an app whose grant does not let it change "
-        "the Bot's memory, so it cannot add a document to the knowledge library.",
+        f"the Bot's memory, so it cannot {change} the knowledge library.",
     )
 
 

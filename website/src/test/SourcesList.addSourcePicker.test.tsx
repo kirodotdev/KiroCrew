@@ -127,7 +127,7 @@ describe('Add Source — files and folders without a switch (#26892)', () => {
     const { onIngest } = await openAdd()
     const f = new File(['# a'], 'a.md')
     fireEvent.drop(dropZone(), { dataTransfer: dataTransfer([{ file: f }]) })
-    expect(onIngest).toHaveBeenCalledWith([f])
+    expect(onIngest).toHaveBeenCalledWith([f], undefined)
   })
 
   it('ingests several dropped files in one go', async () => {
@@ -142,7 +142,7 @@ describe('Add Source — files and folders without a switch (#26892)', () => {
     const { onIngest } = await openAdd()
     const readme = new File(['hello'], 'README')
     fireEvent.drop(dropZone(), { dataTransfer: dataTransfer([{ file: readme }]) })
-    expect(onIngest).toHaveBeenCalledWith([readme])
+    expect(onIngest).toHaveBeenCalledWith([readme], undefined)
   })
 
   it('Add folder by path opens the watched-folder form, and adding it still sends a local_folder source', async () => {
@@ -245,7 +245,7 @@ describe('Add Source — files and folders without a switch (#26892)', () => {
     const { onIngest } = await openAdd()
     const f = new File(['a'], 'a.md')
     fireEvent.drop(dropZone(), { dataTransfer: dataTransfer([{ file: f }, folderItem('notes')]) })
-    expect(onIngest).toHaveBeenCalledWith([f])
+    expect(onIngest).toHaveBeenCalledWith([f], undefined)
     await waitFor(() => expect(screen.getByLabelText('Folder path')).toHaveProperty('value', '/home/u/notes'))
   })
 })

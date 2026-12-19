@@ -29,6 +29,7 @@ from kiro_crew.security import (  # noqa: F401 - pinned by test_ingestion_facade
 )
 from kiro_crew.sel import sel
 
+from .audience import may_share_holder
 from .chunker import CHUNK_OVERLAP, CHUNK_TOKEN_SIZE, HeadingAwareChunker
 from .dedup import PERSISTENT_SOURCE_TYPES, dedup_document
 from .embedder import embedder_signature, floats_to_bytes
@@ -317,9 +318,7 @@ def _coerce_aliases(
         if not truncated:
             continue
         # A lone surrogate (from a JSON "\ud800" escape in the model output)
-        # cannot be bound by SQLite, so the alias-fallback find_entity(alias)
-        # would raise and drop the whole chunk's entities. Such a spelling can
-        # match nothing stored anyway; leave it out.
+        # cannot be bound by SQLite for identity lookup or storage.
         try:
             truncated.encode("utf-8")
         except UnicodeEncodeError:
@@ -367,6 +366,28 @@ def _summary_shaped(value: object) -> bool:
     parse as dicts but never carry the ``topic``/``themes`` fields this
     caller consumes."""
     return isinstance(value, dict) and not _SUMMARY_PAYLOAD_KEYS.isdisjoint(value)
+
+
+def _doc_holders_by_content_hash(
+    store: KnowledgeStore, content_hash: str, exclude_source_id: str | None = None
+) -> list[dict]:
+    """Every source holding this exact content, first-written first.
+
+    The rows ``find_doc_by_content_hash`` picks its first from, one per source,
+    so the duplicate gate can pass over a holder it may not join (another
+    audience's copy) and reach the next one.
+    """
+    sql = (
+        "SELECT i.source_id, s.source_type, s.name AS source_name "
+        "FROM items i JOIN sources s ON s.id = i.source_id "
+        "WHERE i.content_hash = ?"
+    )
+    params: list[str] = [content_hash]
+    if exclude_source_id:
+        sql += " AND i.source_id != ?"
+        params.append(exclude_source_id)
+    sql += " GROUP BY i.source_id ORDER BY MIN(i.rowid)"
+    return [dict(r) for r in store.db.execute(sql, tuple(params)).fetchall()]
 
 
 class IngestionPipeline:
@@ -507,14 +528,25 @@ class IngestionPipeline:
         # its only surviving items are deleted, and the content is unrecoverable.
         self.store.db.execute("BEGIN IMMEDIATE")
         try:
-            holder = self.store.find_doc_by_content_hash(
-                content_hash, exclude_source_id=source_id)
-            if not holder:
-                # Vanished between the probe and the lock: fall through to a
-                # normal ingest instead of deduping against something gone.
-                self.store.db.execute("COMMIT")
-                return None
-            if self._outranks_holder(source_id, str(holder.get("source_type") or "")):
+            # Every holder in turn, first-written first: an earlier copy for
+            # another audience must not hide a later one this source may join.
+            # None left (vanished between the probe and the lock, or none for
+            # this audience): fall through to a normal ingest.
+            holder_items = None
+            for holder in _doc_holders_by_content_hash(
+                    self.store, content_hash, exclude_source_id=source_id):
+                if self._outranks_holder(source_id, str(holder.get("source_type") or "")):
+                    continue
+                items = [row["id"] for row in self.store.db.execute(
+                    "SELECT id FROM items WHERE content_hash = ? AND source_id = ?",
+                    (content_hash, holder.get("source_id"))).fetchall()]
+                # Never across audiences: a copy for another reader keeps its own
+                # holder row (``knowledge/audience.py``), so no reader of this
+                # source reads what the holder's owner wrote.
+                if may_share_holder(self.store.db, items, source_id):
+                    holder_items = items
+                    break
+            if holder_items is None:
                 self.store.db.execute("COMMIT")
                 return None
             if old_item_ids:
@@ -533,10 +565,8 @@ class IngestionPipeline:
             # content would vanish from the Library with nothing to bring it back.
             # Attaching costs nothing and makes the refusal safe.
             if source_id:
-                for row in self.store.db.execute(
-                        "SELECT id FROM items WHERE content_hash = ? AND source_id = ?",
-                        (content_hash, holder.get("source_id"))).fetchall():
-                    self.store.add_source_location_in_txn(row["id"], source_id)
+                for item_id in holder_items:
+                    self.store.add_source_location_in_txn(item_id, source_id)
             job_id = uuid4().hex[:12]
             now = datetime.now().isoformat()
             self.store.db.execute(

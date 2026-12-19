@@ -28,6 +28,7 @@ from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.handlers.knowledge import ranked_results
+from kiro_crew.knowledge import audience as knowledge_audience
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.sel import sel
 
@@ -137,7 +138,9 @@ async def _search(request: web.Request) -> web.Response:
     except _Invalid as invalid:
         return await _refused(request, 400, "invalid_request", str(invalid))
     try:
-        results = await ranked_results(request, query, limit)
+        # An app credential is not a bot: it searches Global sources only.
+        reader = knowledge_audience.OWNER if credential is None else knowledge_audience.GLOBAL_ONLY
+        results = await ranked_results(request, query, limit, reader=reader)
         rows = [_row(r) for r in results[:limit]]
     except Exception as exc:
         # The exception's type only: its text or traceback could repeat the query.

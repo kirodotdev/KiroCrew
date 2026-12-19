@@ -14531,6 +14531,15 @@
         "extraction_effort_label": "Esforço de extração",
         "effort_hint": "O padrão usa effort High até você escolher um nível.",
         "effort_model_unknown_hint": "O modelo é escolhido em tempo de execução, então o effort só se aplica quando o modelo resolvido o suporta. O padrão usa effort High."
+      },
+      "audience": {
+        "all_sources": "Todos os Bots",
+        "global": "Global (todos os Bots)",
+        "show_documents_for": "Bot",
+        "bots_failed": "Não foi possível carregar os Bots.",
+        "for_bot": "Apenas para o Bot {{name}}",
+        "removed_bot": "um Bot removido",
+        "add_for": "Disponível para"
       }
     },
     "localStorageDebug": {
@@ -22743,7 +22752,9 @@
     "copy_reason_provider_active": "Parada: um provedor de memória substitui a memória de {{target}}.",
     "copy_reason_bot_deleted": "{{target}} foi excluído. Para desfazer isto, crie um bot com a memória dele.",
     "copy_reason_restored": "Parada: a memória de {{store}} foi restaurada de um backup. Copie de novo para continuar.",
-    "copy_reason_repeated_error": "Parada: falhou 3 vezes seguidas. Copie de novo para continuar."
+    "copy_reason_repeated_error": "Parada: falhou 3 vezes seguidas. Copie de novo para continuar.",
+    "knowledge_docs_failed": "Não foi possível ler as fontes de Knowledge deste Bot.",
+    "knowledge_docs": "Conhecimento deste Bot: {{formatted}}"
   },
   "uiLocations": {
     "description": {

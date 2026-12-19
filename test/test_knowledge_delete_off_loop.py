@@ -305,7 +305,9 @@ async def test_finalizer_runs_even_when_cancelled_while_queued():
 
 
 @pytest.mark.asyncio
-async def test_duplicate_gate_reingests_when_the_holder_vanishes_before_the_lock(tmp_path):
+async def test_duplicate_gate_reingests_when_the_holder_vanishes_before_the_lock(
+    tmp_path, monkeypatch
+):
     """A holder deleted between the probe and the write lock must not dedupe.
 
     The gate reads a holder and makes the target depend on it, so both steps are one
@@ -340,19 +342,26 @@ async def test_duplicate_gate_reingests_when_the_holder_vanishes_before_the_lock
         real_find = store.find_doc_by_content_hash
         calls: list[int] = []
 
-        def vanishing(*args, **kwargs):
+        def probe(*args, **kwargs):
+            # The unlocked probe: the holder is still there, so it hits.
             calls.append(1)
-            # First call is the unlocked probe (hit); the second is the
-            # authoritative read under BEGIN IMMEDIATE -- by then the holder is
-            # "deleted", so it must miss.
-            return real_find(*args, **kwargs) if len(calls) == 1 else None
+            return real_find(*args, **kwargs)
 
-        store.find_doc_by_content_hash = vanishing  # type: ignore[method-assign]
+        def vanished(*args, **kwargs):
+            # The authoritative read under BEGIN IMMEDIATE: by then the holder
+            # is "deleted", so it must miss.
+            calls.append(2)
+            return []
+
+        store.find_doc_by_content_hash = probe  # type: ignore[method-assign]
+        monkeypatch.setattr(
+            "kiro_crew.knowledge.ingestion._doc_holders_by_content_hash", vanished
+        )
 
         job = await pipeline.ingest_text("shared body", title="T",
                                          source_id=target, old_item_ids=[])
 
-        assert len(calls) >= 2, (
+        assert calls == [1, 2], (
             "the gate consulted the holder only once, so the holder is still "
             "read outside the write lock and this test proves nothing")
         rows = store.db.execute(

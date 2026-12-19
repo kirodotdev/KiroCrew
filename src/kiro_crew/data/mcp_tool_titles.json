@@ -75,6 +75,7 @@
     "knowledge_list_sources": "List knowledge sources",
     "knowledge_add_document": "Add knowledge document",
     "knowledge_dedup": "Deduplicate knowledge",
+    "knowledge_remove_source": "Remove knowledge source",
     "search_chat_history": "Search chat history",
     "get_chat_session": "Read chat session",
     "list_sessions": "List sessions",
