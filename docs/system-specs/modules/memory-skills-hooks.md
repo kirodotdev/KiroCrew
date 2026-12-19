@@ -8964,7 +8964,13 @@ Skills with auxiliary files (scripts, assets) include `dir` path so the LLM can 
 
 **Discovery (`skills.lazy_load`, default true):** startup and post-compaction use
 one bounded directory. The default is the usage-ranked index with a family hint
-for omitted rows; false selects a shorter search pointer. A `false` that 0.6.x
+for omitted rows; false selects a shorter search pointer. A mapped agent
+(`skill://` resources) on a harness whose `SessionCapabilities.lists_skills_natively`
+is true (KAS, which lists those resources in its own skill tool) always gets the
+pointer, so the same skills are not listed twice. An unmapped agent keeps the
+`lazy_load` choice there, because its catalog includes trees KAS does not load,
+and so does an agent the project checkout declares, because KAS is not handed a
+checkout spec's `resources`. A `false` that 0.6.x
 materialized (when it meant the full listing) is removed once on upgrade; see the
 legacy `skills.lazy_load` rewrite in [config](config.md). Both variants order
 rows through one function, `_user_first`: the user's own skills take up to
