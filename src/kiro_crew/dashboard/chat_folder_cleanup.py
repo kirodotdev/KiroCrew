@@ -108,6 +108,7 @@ _KEEP_FIELDS = (
     "color",
     "icon",
     "pinned",
+    "skip_sessions_badge",
 )
 
 

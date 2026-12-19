@@ -393,6 +393,8 @@ def test_serialize_slots_stamps_every_row():
         _slots_under_construction=(),
         _drop_orphaned_mcp_report=lambda slot: None,
         serialize_slot=lambda slot, **_k: dict(rows[slot.key]),
+        _folders=[],
+        folders_generation=lambda: 0,
     )
     out = {row["key"]: row for row in slots_frame.serialize_slots(fake)}  # type: ignore[arg-type]
     assert out["root"]["crew_mode_root"] is True

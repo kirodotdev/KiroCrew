@@ -142,6 +142,13 @@ describe('surfaces registry', () => {
       expect(selectAllSurfacesAttention({ ...state, dashboard: { ...state.dashboard, enabledAppIds: ['secretary'] } })).toBe(6)
     })
 
+    it('leaves a badge-skipped row out of the tab title attention count', () => {
+      registerBuiltinSurface({ navId: 'chat', route: '/chat', label: 'Chat', icon: TEST_ICON, group: 'Main', slotMode: '' })
+      const state = buildState([slot('chat-1', ''), { ...slot('cron-1', ''), sessions_badge_skipped: true }], ['chat-1', 'cron-1'])
+      expect(selectSurfaceBadgeCount('chat')(state)).toBe(1)
+      expect(selectAllSurfacesAttention(state)).toBe(1)
+    })
+
     it('does not contribute to selectAllSurfacesAttention when disabled', () => {
       registerBuiltinSurface({ navId: 'chat', route: '/chat', label: 'Chat', icon: TEST_ICON, group: 'Main', slotMode: '' })
       registerBuiltinSurface({
