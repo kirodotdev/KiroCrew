@@ -8095,7 +8095,7 @@
         "interface_cli_mode_action": "Arayüz ayarını aç",
         "interface_cli_mode_body": "Sohbet balonları yerine terminal tarzı, satır satır çıktıyı mı tercih ediyorsunuz? **Ayarlar › Sohbet › Döküm › Arayüz → CLI** olarak ayarlayın. Bu tarayıcı için geçerlidir.",
         "interface_cli_mode_title": "CLI tarzı çıktıya geçin",
-        "interfaces_body": "Crew'u bir terminalde veya Slack'te mi kullanmak istiyorsunuz? Düğme Slack'i ve diğer sohbet uygulamalarını bağlar.",
+        "interfaces_body": "Crew'u bir terminalde veya Slack'te mi kullanmak istiyorsunuz?",
         "interfaces_title": "Başka bir arayüzden devam edin",
         "knowledge_source_action": "Bilgi bölümünü aç",
         "knowledge_source_body": "Bu kaynağı sık sık mı kullanıyorsunuz? **Özelleştir > Bilgi** bölümünü açın, **Kaynaklar** seçeneğini seçin, ardından **+ Kaynak Ekle** düğmesine tıklayın.",
