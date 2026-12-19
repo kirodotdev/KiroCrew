@@ -874,7 +874,17 @@ def person_wait_has_expired(loop: "NudgeLoop") -> bool:
 
 
 def person_wait_ends_on_budget(loop: "NudgeLoop") -> bool:
-    """Whether the declared hold ends because its runtime budget is exhausted."""
+    """Whether the declared hold ends because its runtime budget is exhausted.
+
+    False on a work-ledger patrol: its spent budget is raised while the ledger has
+    open work (``firing._extend_for_open_ledger``), so the hold's expiry does not
+    end the goal there, and the popover must not say it does.
+    """
+    from kiro_crew import probes
+
+    monitor = loop.monitor
+    if monitor is not None and str(getattr(monitor, "kind", "")) == probes.WORK_LEDGER:
+        return False
     return _person_wait_expiry(loop)[1]
 
 

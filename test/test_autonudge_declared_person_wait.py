@@ -34,7 +34,7 @@ from kiro_crew.dashboard import responsive_chat, session_control
 from kiro_crew.dashboard.handlers import autonudge as autonudge_routes
 from kiro_crew.dashboard.responsive_chat import turn_state
 from kiro_crew.dashboard.session_directive_apply import apply_session_directive
-from kiro_crew.monitoring.models import MonitorBudgets
+from kiro_crew.monitoring.models import MONITOR_STATE_VERSION, MonitorBudgets, MonitorState
 from kiro_crew.probes import gh_pr
 from kiro_crew.testing.wait import async_wait_until, await_until, until_parked
 
@@ -1732,3 +1732,67 @@ async def test_a_declaration_during_a_ledger_read_is_not_released(svc, monkeypat
         tick.cancel()
         await asyncio.gather(tick, return_exceptions=True)
         svc.stop()
+
+
+# --------------------------------------------------------------------------- #
+# Review fixes: a steer answers, a newer monitor record, a renewable budget
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_a_delivered_steer_answers_the_wait_its_turn_declares_next(svc):
+    loop = await svc.add(slot_key=SLOT, message="check", idle_secs=600)
+    slot = _slot(generation=7)
+    request = {"is_dashboard_user": True}
+    try:
+        with patch("kiro_crew.autonudge.release_approval_hold_for"):
+            responsive_chat.note_person_steer(request, slot)
+        result = await _apply(
+            svc, {"waiting_on_person": True}, slot=slot, producer_is_user_facing=True
+        )
+        assert "NOT held" in result
+        assert loop.person_wait_declared is False
+    finally:
+        svc.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_monitor_record_of_another_version_is_not_held(svc, monkeypatch):
+    await svc.start()
+    added = await svc.add(slot_key=SLOT, message="check", idle_secs=600)
+    loop = svc._loops[added.id]
+    loop.monitor = MonitorState(
+        kind="github_pull_request",
+        target="o/r#1",
+        objective="watch",
+        created_ts=time.time(),
+        version=MONITOR_STATE_VERSION + 1,
+    )
+    loop.gate = True  # a gated prompt loop with probe state, not a structured monitor
+    armed: list = []
+    monkeypatch.setattr(svc, "_arm_timer", lambda lp, delay=None: armed.append(delay))
+    writer = AsyncMock()
+    monkeypatch.setattr(svc, "_write_monitor_snapshot_locked", writer)
+    try:
+        assert await svc.declare_person_wait(SLOT, held=True) is False
+        writer.assert_not_awaited()  # left as stored, for a gateway that implements it
+        assert loop.person_wait_declared is False and loop.waiting_on_person is False
+        assert armed == []
+    finally:
+        loop.monitor = None
+        svc.stop()
+
+
+def test_a_work_ledger_patrol_does_not_say_its_goal_ends_on_the_budget():
+    from kiro_crew import probes
+
+    now = time.time()
+    loop = NudgeLoop(id="l1", slot_key=SLOT, message="patrol", idle_secs=600)
+    loop.person_wait_declared = True
+    loop.waiting_on_person = True
+    loop.waiting_on_person_at = now
+    loop.max_runtime_secs = 600
+    loop.created_ts = now - 300
+    assert model.person_wait_ends_on_budget(loop) is True
+    loop.monitor = SimpleNamespace(kind=probes.WORK_LEDGER, version=MONITOR_STATE_VERSION)
+    assert model.person_wait_ends_on_budget(loop) is False

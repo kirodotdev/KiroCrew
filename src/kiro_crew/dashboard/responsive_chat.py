@@ -611,6 +611,8 @@ def note_person_steer(request: web.Request, slot: Any, *, person: bool = True) -
     end of an agent-started turn arms nothing.
     """
     if _person_is_back(request, person=person):
+        # The steer reached this turn: a person-wait the turn declares next is answered.
+        turn_state(slot).human_input_generation = getattr(slot, "_turn_generation", None)
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="a person steered into the turn", arm=False)

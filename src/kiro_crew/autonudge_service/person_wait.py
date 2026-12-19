@@ -51,6 +51,7 @@ from kiro_crew.autonudge_service.model import (
     is_structured_monitor_loop,
 )
 from kiro_crew.autonudge_service.timers import _held_tick_delay, _run_admitted_transaction
+from kiro_crew.monitoring.models import MONITOR_STATE_VERSION
 
 if TYPE_CHECKING:
     from kiro_crew.autonudge import AutoNudgeService
@@ -105,7 +106,8 @@ async def _declare_person_wait_admitted(
     True once the loop is in the requested state, including when it already was, and
     for a declaration while an approval hold is on, which writes nothing: that hold
     already waits for the person. False for a missing, inactive, replaced or
-    structured loop, and for a write the store refused.
+    structured loop, a hold on a loop whose monitor record is a version this gateway
+    does not implement, and for a write the store refused.
 
     The hold replaces the loop's pending timer with its next held tick: one read
     interval out when the loop names one pull request, and no later than the hold's
@@ -128,6 +130,17 @@ async def _declare_person_wait_admitted(
             return True
         if held and loop.approval_stalled:
             return True
+        if held and loop.monitor is not None and loop.monitor.version != MONITOR_STATE_VERSION:
+            # As ``_arm_from_deadline`` refuses to arm it: a monitor record this
+            # gateway does not implement is left as stored, for one that does.
+            logger.info(
+                "AutoNudge: not holding loop %s -- its monitor record is version %s and "
+                "this gateway implements %s",
+                loop.id,
+                loop.monitor.version,
+                MONITOR_STATE_VERSION,
+            )
+            return False
     if held:
         if not await _commit_person_wait(
             svc,
