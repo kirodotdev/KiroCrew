@@ -483,9 +483,10 @@ no-answer reply (`router_gate._run_refusal`).
    run and nothing else holds or refuses it; turning on a chat's own YOLO does not
    judge it again (`mode_scope.chat_yolo_pick` sweeps with no `yolo_on`), and it
    keeps waiting for its person; one that kept no identity event keeps waiting;
-   its permission request offers only Allow once and the one-time refusal, as the
-   chat's own does, and an Always allow sent anyway is answered once and records
-   no step grant (`PendingApproval.one_time_only`)), a first use of the
+   a request this question asks about, whatever else holds it too, offers only
+   Allow once and the one-time refusal, as the chat's own does, and an Always or
+   a reject-always sent anyway is answered once and records no step grant
+   (`PendingApproval.one_time_only`)), a first use of the
    AWS access tool). A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
    passes these checks is held for a person whatever the chat's mode.
 7. A person's earlier "Always" in this step session (`_step_grant_key`, at most 64

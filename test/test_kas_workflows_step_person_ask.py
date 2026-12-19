@@ -162,9 +162,12 @@ async def test_a_run_a_monitors_self_wake_started_runs_an_irreversible_cloud_com
     assert _sent(rt) == ["yes"] and router.approvals() == []
 
 
-async def _held_cloud_step(base: str, *, from_channel: bool = False):
+async def _held_cloud_step(
+    base: str, *, from_channel: bool = False, options: list[dict[str, str]] | None = None
+):
     """A step's irreversible cloud command, held for the person under *base* (``normal``
-    or ``trust``), in a run channel content started (*from_channel*) or not.
+    or ``trust``), in a run channel content started (*from_channel*) or not, its
+    request offering *options* (the step gate's own by default).
 
     Returns ``(router, runtime, modes)``: setting ``modes["yolo"]`` turns YOLO on, which
     reaches the run unless channel content started it (``yolo_reaches``); setting
@@ -201,7 +204,10 @@ async def _held_cloud_step(base: str, *, from_channel: bool = False):
         wire.NOTIFY_NODE_START,
         {"workflowId": "w0", "nodeId": "a", "type": "step", "sessionId": "s0"},
     )
-    sink.on_step_request(1, "s0", PERM, _shell("gcloud compute instances delete vm-1"))
+    params = _shell("gcloud compute instances delete vm-1")
+    if options is not None:
+        params["options"] = options
+    sink.on_step_request(1, "s0", PERM, params)
     await async_wait_until(lambda: router.approvals() or rt.responses)
     return router, rt, modes
 
@@ -324,6 +330,66 @@ async def test_an_always_allow_sent_for_a_held_cloud_command_records_no_step_gra
         router.sink_for(rt).on_step_request(3, "s0", PERM, _shell(_CLOUD_COMMAND))
         await async_wait_until(lambda: len(router.approvals()) == 2 or len(rt.responses) > 1)
     assert _sent(rt) == ["yes"] and len(router.approvals()) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_cloud_command_a_bots_held_limit_also_holds_offers_only_one_time_answers(
+    monkeypatch,
+):
+    from test_kas_workflows_step_gate import PERM, _shell
+    from test_soft_confirm import _off
+
+    from kiro_crew import mate_held_rules
+    from kiro_crew.security import soft_confirm
+
+    # Given: under Normal, a step's irreversible cloud command that a moved Bot's
+    # held limit covers too waits for the person
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_kw: ["ask before any shell"])
+    with patch.object(soft_confirm, "off_state", return_value=_off()):
+        router, rt, _modes = await _held_cloud_step("normal")
+
+    # Then: its permission request offers Allow once and the refusal only
+    [request] = router.approvals()
+    assert [o["kind"] for o in request["options"]] == ["allow_once", "reject_once"]
+
+    # When: an Always allow is sent for it anyway
+    await router.answer(request["key"], "always")
+    assert _sent(rt) == ["yes"]
+
+    # Then: once neither hold covers the command, no standing grant answers it
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_kw: [])
+    with patch.object(soft_confirm, "off_state", return_value=_off(all_off=True)):
+        router.sink_for(rt).on_step_request(2, "s0", PERM, _shell(_CLOUD_COMMAND))
+        await async_wait_until(lambda: router.approvals() or len(rt.responses) > 1)
+    assert _sent(rt) == ["yes"] and len(router.approvals()) == 1
+
+
+@pytest.mark.parametrize("second_hold", [False, True])
+@pytest.mark.asyncio
+async def test_a_reject_always_sent_for_a_held_cloud_command_is_sent_as_reject_once(
+    monkeypatch, second_hold
+):
+    from test_kas_workflows_step_gate import _OPTIONS
+    from test_soft_confirm import _off
+
+    from kiro_crew import mate_held_rules
+    from kiro_crew.security import soft_confirm
+
+    # Given: under Normal, a step's irreversible cloud command, held by that question
+    # alone or with a moved Bot's held limit too, offered with a reject-always
+    if second_hold:
+        monkeypatch.setattr(
+            mate_held_rules, "held_for", lambda *_a, **_kw: ["ask before any shell"]
+        )
+    options = [*_OPTIONS, {"optionId": "never", "kind": "reject_always", "name": "Never"}]
+    with patch.object(soft_confirm, "off_state", return_value=_off()):
+        router, rt, _modes = await _held_cloud_step("normal", options=options)
+
+        # When: a reject-always is sent for it anyway
+        await router.answer(router.approvals()[0]["key"], "never")
+
+    # Then: it is refused once, never always
+    assert _sent(rt) == ["no"] and router.approvals() == []
 
 
 @pytest.mark.asyncio

@@ -145,8 +145,8 @@ async def _step_refusal(
     event: Any = None,
     fire_hooks: bool = True,
     identity: tuple[Any, str | None] | None = None,
-) -> tuple[str | None, bool, Any, bool, tuple[str, str] | None]:
-    """Judge a step's request: ``(refusal, held, identity event, soft only, mode)``.
+) -> tuple[str | None, bool, Any, bool, bool, tuple[str, str] | None]:
+    """Judge a step's request: ``(refusal, held, identity event, soft only, soft confirm, mode)``.
 
     A step of a run a Dashboard card's turn started, and any step while the switch
     is off, is refused before anything else (:func:`_run_refusal`). Then the
@@ -154,27 +154,29 @@ async def _step_refusal(
     reader's caches, unless *event* is the one admission built), then the input
     screen, then the tool gate. A refusal rejects the request; ``held`` keeps it for
     a person, and ``soft only`` says only the question before a cloud command that
-    cannot be undone holds it (``policy.StepGate.soft_only``). A check that raises
+    cannot be undone holds it (``policy.StepGate.soft_only``), and ``soft confirm``
+    says that question asks the person, whatever else holds it too
+    (``policy.StepGate.soft_confirm``). A check that raises
     refuses. ``mode`` is the chat's mode (:func:`_run_mode`), read once after the
     gate's hooks have run: it decides whether that question holds the request
     (:func:`_soft_confirm_asks`), and the caller's grant and approval use it too.
     """
     refused = await _run_refusal(self, owner[0])
     if refused:
-        return refused, False, event, False, None
+        return refused, False, event, False, False, None
     if event is None:
         if params is None:
-            return "identity: the step's request was not kept", False, None, False, None
+            return "identity: the step's request was not kept", False, None, False, False, None
         event, why = identity if identity is not None else _identity_now(self, params, plan=plan)
         if event is None:
-            return f"identity: {why}", False, None, False, None
+            return f"identity: {why}", False, None, False, False, None
     try:
         reason = await asyncio.to_thread(self._input_screen, event, params)
     except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
         logger.warning("workflow step input screen failed; rejecting", exc_info=True)
         reason = "the tool-input screen could not run"
     if reason:
-        return f"input screen: {reason}", False, event, False, None
+        return f"input screen: {reason}", False, event, False, False, None
     slot_key = self.slot_of(owner[0]) or ""
     step_session = (params or {}).get("sessionId")
     # Judged under the key the chat's own turn is judged under, not the slot name
@@ -197,12 +199,13 @@ async def _step_refusal(
         )
     except Exception:  # noqa: BLE001 -- a gate that cannot run refuses
         logger.warning("workflow step tool gate failed; rejecting", exc_info=True)
-        return "tool gate: the tool gate could not run", False, event, False, None
+        return "tool gate: the tool gate could not run", False, event, False, False, None
     if verdict.refusal:
-        return f"tool gate: {verdict.refusal}", False, event, False, None
+        return f"tool gate: {verdict.refusal}", False, event, False, False, None
     mode = _run_mode(self, owner[0])
-    held = verdict.held and not (verdict.soft_only and not _soft_confirm_asks(self, owner[0], mode))
-    return None, held, event, held and verdict.soft_only, mode
+    asks = verdict.soft_confirm and _soft_confirm_asks(self, owner[0], mode)
+    held = verdict.held and not (verdict.soft_only and not asks)
+    return None, held, event, held and verdict.soft_only, asks, mode
 
 
 def _soft_confirm_asks(
@@ -287,7 +290,7 @@ async def _recheck_refusal(
             reason = "the deny-rule screen could not run"
         if reason:
             return f"deny rule: {reason}", False, None
-    refusal, held, _event, _soft_only, mode = await self._step_refusal(
+    refusal, held, _event, _soft_only, _soft_confirm, mode = await self._step_refusal(
         approval.raw_params,
         (approval.workflow_id, approval.node_id),
         plan=approval.is_plan,

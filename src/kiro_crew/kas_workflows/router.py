@@ -822,7 +822,7 @@ class KasWorkflowRouter:
         # granted, auto-approved or held: every allow path starts here, a plan
         # handoff's included (router_gate).
         # ``judged``, the chat's mode read once after its hooks, decides the rest.
-        refusal, gate_held, gate_event, soft_held, judged = await self._step_refusal(
+        refusal, gate_held, gate_event, soft_held, soft_confirm, judged = await self._step_refusal(
             params, owner, plan=is_plan, identity=identity
         )
         # The switch read again: the gate's hooks can run for seconds.
@@ -881,6 +881,7 @@ class KasWorkflowRouter:
             gate_event=_r_gate._retained_event(gate_event),
             gate_held=gate_held,
             soft_held=soft_held,
+            soft_confirm=soft_confirm,
             claim=claim,
         )
         self._pending[approval.key] = approval

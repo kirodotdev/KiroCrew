@@ -260,15 +260,18 @@ class PendingApproval:
     #: (``policy.StepGate.soft_only``): turning YOLO on where it reaches the run
     #: judges it again (``router_gate.recheck_pending``).
     soft_held: bool = False
+    #: That question asks the person for it, whatever else holds it too
+    #: (``policy.StepGate.soft_confirm``; not where the chat's YOLO lifts it).
+    soft_confirm: bool = False
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 
     @property
     def one_time_only(self) -> bool:
-        """Whether a person answers it this once only: a plan, or a call held by the
-        question before a cloud command that cannot be undone, whose standing grant
+        """Whether a person answers it this once only: a plan, or a call the question
+        before a cloud command that cannot be undone asks about, whose standing grant
         would never be read (``_admit_request`` reads no grant for a held call)."""
-        return self.is_plan or self.soft_held
+        return self.is_plan or self.soft_confirm
 
     def _card_grant(self, option: Mapping[str, str]) -> dict[str, Any] | None:
         """What picking *option* grants, as its card states it; None on a plan's card.

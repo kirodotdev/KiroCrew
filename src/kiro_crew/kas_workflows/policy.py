@@ -212,6 +212,8 @@ class StepGate:
     #: Held only by the one question before a cloud command that cannot be undone
     #: (``security.soft_confirm``): turning YOLO on may answer it.
     soft_only: bool = False
+    #: That question is among the reasons it is held, whatever else holds it too.
+    soft_confirm: bool = False
 
 
 #: Why a step whose chat's ``(agent, app)`` cannot be read is refused: the
@@ -367,6 +369,7 @@ async def step_gate(
     return StepGate(
         held=held or bool(phrases),
         soft_only=not held and phrases == [soft_confirm.HELD_PHRASE],
+        soft_confirm=soft_confirm.HELD_PHRASE in phrases,
     )
 
 
