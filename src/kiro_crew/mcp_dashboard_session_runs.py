@@ -1511,6 +1511,8 @@ def _run_session_read_message(args: dict[str, Any], ctx: ToolContext) -> str:
         [row.get("index") for row in msg_rows],
         cursor_line,
         since_read=args.get("since") is not None,
+        # Named by the read route for a caller on KAS, whose tool-result cut is smaller.
+        budget=resp.get("read_budget"),
     )
 
 

@@ -463,3 +463,115 @@ def test_read_reports_the_targets_queue_depth(tmp_path):
     out = sc.read_messages(state, caller_session_key=_key(caller), target="chat-2")
 
     assert out["queue_depth"] == 1
+
+
+# ── Reading: the reply fits an engine with a smaller cut ──────────────────────
+
+#: KAS saves a tool result of this many characters or more to a file and shows the
+#: model only its first and last 500.
+_KAS_CUT = 30_000
+
+
+def _on_kas(resp: dict) -> dict:
+    """*resp* as the read route answers a caller whose session runs on KAS."""
+    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+
+    return {**resp, "read_budget": KAS_SKILL_READ_CAPACITY}
+
+
+def _as_sent_on_kas(text: str) -> tuple[list[int], int]:
+    """The row positions and the cursor of a reply KAS shows whole."""
+    assert len(sanitize_string(text)) < _KAS_CUT, "KAS would save this reply to a file"
+    return _as_sent(text)
+
+
+@pytest.mark.parametrize("fill", ["x", "\u0344"], ids=["ascii", "nfc-lengthened"])
+def test_a_default_tail_read_on_kas_keeps_the_newest_rows_and_the_cursor(tmp_path, fill):
+    """Twenty full rows pass KAS's cut, so on KAS the reply reached the model as a file."""
+    limit = sc.DEFAULT_READ_MESSAGES
+    state, caller = _long_rows_target(tmp_path, limit, fill)
+    resp = sc.read_messages(state, caller_session_key=_key(caller), target="chat-2", limit=limit)
+    whole = _tool_reply(resp, limit=limit)
+    assert len(sanitize_string(whole)) >= _KAS_CUT, "the read must overflow"
+
+    rows, cursor = _as_sent_on_kas(_tool_reply(_on_kas(resp), limit=limit))
+
+    assert 0 < len(rows) < limit
+    assert rows == list(range(resp["total"] - len(rows), resp["total"])), "the newest rows stay"
+    assert cursor == resp["next_since"] == resp["total"]
+
+
+def test_a_since_read_on_kas_pages_on_through_every_row_once(tmp_path):
+    """On KAS a ``since`` read keeps its oldest rows and resumes at the first left out."""
+    limit = sc.DEFAULT_READ_MESSAGES
+    state, caller = _long_rows_target(tmp_path, limit)
+
+    seen: list[int] = []
+    since = 0
+    pages = 0
+    while pages <= limit:
+        resp = sc.read_messages(
+            state, caller_session_key=_key(caller), target="chat-2", limit=limit, since=since
+        )
+        rows, since = _as_sent_on_kas(_tool_reply(_on_kas(resp), limit=limit, since=since))
+        if not rows:
+            break
+        seen += rows
+        pages += 1
+
+    assert seen == list(range(resp["total"])), "every row read once, in order"
+    assert pages > 1, "the read was split across pages"
+
+
+def test_a_read_under_the_kas_cut_is_the_same_reply_on_kas(tmp_path):
+    """Only a reply past KAS's cut loses rows."""
+    state, caller = _long_rows_target(tmp_path, 5)
+    resp = sc.read_messages(state, caller_session_key=_key(caller), target="chat-2")
+
+    assert _tool_reply(_on_kas(resp)) == _tool_reply(resp)
+    assert _as_sent_on_kas(_tool_reply(_on_kas(resp))) == (list(range(5)), 5)
+
+
+@pytest.mark.parametrize("budget", [True, 0, -29_000, "29000", 29_000.0], ids=repr)
+def test_a_read_budget_that_is_not_a_smaller_whole_number_is_ignored(tmp_path, budget):
+    """Only a positive whole number under the default bound narrows the fit."""
+    limit = sc.DEFAULT_READ_MESSAGES
+    state, caller = _long_rows_target(tmp_path, limit)
+    resp = sc.read_messages(state, caller_session_key=_key(caller), target="chat-2", limit=limit)
+
+    assert _tool_reply({**resp, "read_budget": budget}, limit=limit) == _tool_reply(
+        resp, limit=limit
+    )
+
+
+def test_a_read_budget_equal_to_the_default_keeps_the_reply_cut_as_the_ceiling(tmp_path):
+    """A reply between the default bound and the reply cut is sent whole, as with no budget."""
+    from kiro_crew.mcp_session_read_fit import MAX_READ_REPLY_CHARS
+
+    limit = 23
+    state, caller = _long_rows_target(tmp_path, limit)
+    resp = sc.read_messages(state, caller_session_key=_key(caller), target="chat-2", limit=limit)
+    whole = _tool_reply(resp, limit=limit)
+    assert MAX_READ_REPLY_CHARS < len(sanitize_string(whole)) <= MAX_RESPONSE_LEN
+
+    assert _tool_reply({**resp, "read_budget": MAX_READ_REPLY_CHARS}, limit=limit) == whole
+
+
+def test_one_row_past_a_smaller_budget_alone_is_cut_short_under_it():
+    """A row that passes the caller's budget by itself is cut to fit that budget."""
+    from kiro_crew.mcp_session_read_fit import fit_read_reply
+    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+
+    text = fit_read_reply(
+        "head",
+        ["[0] assistant: " + "x" * 40_000],
+        [0],
+        lambda _resume: "Pass since=1 on your next read.",
+        since_read=False,
+        budget=KAS_SKILL_READ_CAPACITY,
+    )
+
+    assert len(sanitize_string(text)) <= KAS_SKILL_READ_CAPACITY
+    _head, row, _cursor = text.splitlines()
+    assert row.endswith("…[truncated]")
+    assert len(row) > KAS_SKILL_READ_CAPACITY - 200, "the row keeps what the budget holds"

@@ -250,6 +250,35 @@ def test_one_row_past_the_cut_alone_is_cut_short_and_keeps_the_reply_cursor(fill
     assert sent.endswith("No cursor while it is still working: read again without since.")
 
 
+def test_a_tail_read_on_kas_keeps_its_newest_rows_under_the_budget_the_route_names():
+    """KAS files a tool result at its own, smaller cut, so the route names a smaller budget."""
+    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+
+    resp = _page(0, 20, 4000, running=False, total=20, next_since=20)
+    ask = {"crew": "c1", "target": "chat-2"}
+    whole = tools.run_crew_read(ask, _ctx(_Client(resp)))
+    out = tools.run_crew_read(ask, _ctx(_Client({**resp, "read_budget": KAS_SKILL_READ_CAPACITY})))
+    sent = sanitize_response(out)
+    assert sent == out and len(sent) <= KAS_SKILL_READ_CAPACITY < len(whole)
+    assert "[19] [assistant] r19 " + "x" * 4000 + "\n" in sent
+    assert "[0] [assistant] r0 " in whole and "[0] [assistant] r0 " not in sent
+    assert sent.endswith("Pass since=20 on your next read to see only what is new.")
+
+
+def test_a_since_read_on_kas_resumes_at_the_first_row_it_leaves_out():
+    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+
+    resp = _page(10, 20, 4000, running=True, total=30, next_since=30)
+    out = tools.run_crew_read(
+        {"crew": "c1", "target": "chat-2", "since": 10},
+        _ctx(_Client({**resp, "read_budget": KAS_SKILL_READ_CAPACITY})),
+    )
+    assert sanitize_response(out) == out and len(out) <= KAS_SKILL_READ_CAPACITY
+    kept = [line for line in out.splitlines() if line.startswith("[")]
+    assert kept[0].startswith("[10] ") and 1 < len(kept) < 20
+    assert out.endswith(f"Pass since={10 + len(kept)} on your next read to see only what is new.")
+
+
 def test_read_renders_a_refusal():
     out = tools.run_crew_read({"crew": "lab", "target": "t"}, _ctx(_Client(refuse=_REFUSAL)))
     assert out.startswith("Error: could not read that crew session")

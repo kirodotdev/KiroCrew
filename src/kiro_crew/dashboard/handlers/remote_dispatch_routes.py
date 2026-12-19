@@ -1249,4 +1249,10 @@ async def handle_crew_call(request: web.Request, verb: str, body: dict[str, Any]
         )
         return _response(exc)
     _audit(declared, verb, "success", crew=instance_id)
-    return web.json_response({**result, "crew_name": name})
+    answer = {**result, "crew_name": name}
+    if verb == "read":
+        # The MCP tool fits a read to its caller's engine, as it does a local read.
+        from kiro_crew.skills_body_reads import kas_read_budget
+
+        answer.update(kas_read_budget(getattr(state, "sessions", None), declared))
+    return web.json_response(answer)

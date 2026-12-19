@@ -375,6 +375,36 @@ class TestTheRoutesRequireTheInternalSecret:
         assert resp.status == 200
         assert self._body(resp)["target"] == "chat-2"
 
+    @pytest.mark.parametrize("engine", ["kas", "kiro-cli", "none"])
+    def test_read_names_a_reply_budget_only_for_a_caller_on_kas(
+        self, tmp_path, monkeypatch, engine
+    ):
+        """A caller on KAS is told that engine's smaller reply bound; the read is the same."""
+        from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT, PROVIDER_LABEL_KAS
+        from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY
+
+        label = {"kas": PROVIDER_LABEL_KAS, "kiro-cli": PROVIDER_LABEL_DEFAULT, "none": None}
+        asked: list[object] = []
+
+        def _label(served):
+            asked.append(served)
+            return label[engine]
+
+        monkeypatch.setattr("kiro_crew.agent_discovery.served_provider_label", _label)
+        req = self._request(tmp_path, internal=True, path="/api/session-control/read", method="GET")
+        caller_key = req.headers["X-Session-Key"]
+        serving = object()
+        req.app["state"].sessions.get_provider = lambda key: serving if key == caller_key else None
+
+        resp = asyncio.run(handlers_sc.api_session_control_read(req))
+
+        assert resp.status == 200
+        body = self._body(resp)
+        assert asked == [serving], "the engine read is of the caller's session, not the target's"
+        budget = KAS_SKILL_READ_CAPACITY if engine == "kas" else None
+        assert body.pop("read_budget", None) == budget
+        assert body["target"] == "chat-2" and "messages" in body
+
 
 # ── The config switch ────────────────────────────────────────────────────────
 

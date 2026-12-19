@@ -227,6 +227,8 @@ def run_crew_read(args: dict[str, Any], ctx: ToolContext) -> str:
         [row.get("index") for row in rows] or [None],
         cursor_line,
         since_read=args.get("since") is not None,
+        # Named by the read route for a caller on KAS, whose tool-result cut is smaller.
+        budget=resp.get("read_budget"),
     )
     # A reply with no cursor line ends on its last row, not on the join's newline.
     return text.removesuffix("\n")
