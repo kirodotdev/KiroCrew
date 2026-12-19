@@ -78,7 +78,10 @@ like `GET /api/file-diff`), and is labelled in `dashboard/route_access.py`:
 - A `lines` page carries at most `engine.PAGE_MAX_BYTES` (16 MiB) of line text, counted
   as drawn like a hunks page, and always its first line, so it may hold fewer than `count`; `start` and `lines`
   say what it holds, and the client steps by `lines.length`, never by the count it
-  asked for.
+  asked for. A gap's press ("Show all hidden lines", "Show N more") asks again after
+  the last line shown until the lines it names are in, at most
+  `ContextGap.PAGES_PER_PRESS` (8) pages per press; past that the bar stays with the
+  lines still hidden.
 - In a `cells` diff every segment carries `sheet`: the worksheet its first line
   belongs to (the last `### Sheet: <name>` line at or before it on the new side,
   or on the old side when the segment adds nothing), or null when none precedes
@@ -88,7 +91,13 @@ like `GET /api/file-diff`), and is labelled in `dashboard/route_access.py`:
 - Every other outcome of the summary is HTTP 200 with a `status` and, on failure, a
   `reason` from the table below.
 
-The old `GET /api/file-diff` keeps its response shape. It has no 32 MB cap: when the
+The old `GET /api/file-diff` keeps its response shape. A modified pair whose HEAD body or
+working bytes are not UTF-8 carries `lossy: true` beside its bodies: two different bytes
+decode to one replacement character, so the panel pages that pair (`PagedFileDiff`),
+which draws each byte as its escape, and a dirty editor keeps the bodies as its
+baseline. The paged view opens such a pair on its `text` view (`initialView`), since a
+parsing view (a notebook's `cells`) decodes both bytes alike; the picker still offers
+the others. It has no 32 MB cap: when the
 pair is over the panel's own pair budget it reads no body and answers
 `{diff: "", original: "", status, reason: "too_large"}`, where `status` is
 git's own verdict (`modified`, `clean` or `untracked`; `error` when git cannot say):
@@ -224,7 +233,10 @@ diffing them would drop the context and put the edit at the window's line number
 When those stored sides are gone the answer carries `reason: "snapshot_expired"`,
 beside the record's own pair when it has one, and **Show changes** opens that answer
 in the snapshot view, which says the sides
-expired, rather than a working-tree diff of another change. A tab reused for another
+expired, rather than a working-tree diff of another change. That answer can carry the
+same change id a tab is already open on, so **Show changes** also marks that file's
+`snapshot` summaries of the chat stale (`invalidateSnapshotSummaries`), and the open tab
+asks again and shows the expiry instead of the summary it cached. A tab reused for another
 recorded change starts from its own base again (`PagedFileDiff` resets on a new
 `change`), so a base picked for the earlier one does not stand in for it.
 A change with no stored sides whose inline pair is such windows answers `no_snapshot`
@@ -554,7 +566,9 @@ rewritten, not the side on screen. A hunk draws no
 above it already says the lines are hidden and expands them. A summary REQUEST the
 gateway answers with a 4xx code (not a summary with `status: "error"`) gets the notice of
 the nearest reason: `not_found`, `not_edited` and `invalid_base` read as `base_missing` (compare
-with something else; a refused ref is named in the sentence). A path the policy refuses
+with something else). `invalid_base` has its own sentence: the route refuses a revision
+name over 255 characters before git reads it, so the name may exist, and the sentence says
+it was not accepted and names the limit. A path the policy refuses
 (`access_denied`, `unc_path_refused`), a transcript that cannot be read (503), any other code, a
 network failure or a 5xx has no sentence that would be true, so it keeps the plain retry
 (`requestFailureReason`).
@@ -595,7 +609,7 @@ stream) ends the walk, so such a package under no telling name is an `archive`.
 
 | View | Text written |
 |---|---|
-| `text` | The source's text with universal newlines. A byte that is not UTF-8 is kept as itself (`safe_open.KEEP_BYTES`): it passes the normalizer and the credential pass as a lone surrogate and is written back as that byte, so git compares the source's own bytes and two sides that differ only there (a Latin-1 file) show the change. The hunk and line responses show such a byte as its own escape (`\xe9`) and double a run of literal backslashes of the same piece that leads into what would read as such an escape (`\xHH`, or a byte that is drawn as one), so two different bytes, and a byte and the text of its escape, read as different texts (any other backslash is left as it is), and the summary carries no inline pair for a side that holds one. `cells` of a CSV does the same. The views that parse the source (`pretty`, a notebook's `cells`) decode with replacement |
+| `text` | The source's text with universal newlines. A byte that is not UTF-8 is kept as itself (`safe_open.KEEP_BYTES`): it passes the normalizer and the credential pass as a lone surrogate and is written back as that byte, so git compares the source's own bytes and two sides that differ only there (a Latin-1 file) show the change. The hunk and line responses show such a byte as its own escape (`\xe9`) and double a run of literal backslashes that leads into what would read as such an escape (`\xHH`, or a byte that is drawn as one), so two different bytes, and a byte and the text of its escape, read as different texts (any other backslash is left as it is). The policy is one per diff: when either side's text holds such a byte (`index.holds_non_utf8`, recorded as `escapes` in `meta.json`), every hunk segment and every lines page doubles such runs, so a byte in one hunk and the text of its escape in another still read apart. This page format is `engine.ENGINE_VERSION` "4", part of the content key, so an id of the earlier format is never rebuilt into it; an entry whose meta names no `escapes` decides per piece, and the summary carries no inline pair for a side that holds one. `cells` of a CSV does the same. The views that parse the source (`pretty`, a notebook's `cells`) decode with replacement |
 | `pretty` | Structured text re-indented (JSON, JSONL, minified one-liners) |
 | `cells` | A notebook as one block per cell; a CSV, or a sheet as CSV per worksheet, with one record per line. Both workbooks are read as cells with their types (`_write_sheets`), and a text cell that could be read as something else is written with a leading `'` (Excel's own text mark): text that prints like a number, `True`/`False`, a date, a time of day, a duration or an error value, text that starts with `=` or `'` or holds ` =`, and empty text. So the number `42` becoming the text `"42"`, a formula (cached or never cached) becoming its own text, and an error (`#N/A`, `#SPILL!`) becoming its name are changed cells; a real error cell, typed `e`, stays plain. A formula follows its cached value (`42 =SUM(A2)`), an array formula carries its range (`{A1:A3}`) and a data-table formula its attributes (`=TABLE(...)`), a duration is written `[48:00:00]` so it differs from a time of day, and the pattern is linear in a cell's length (a 32,767-digit cell is matched in milliseconds). An explicit empty text (a null-valued inline string) is written `'`, and an absent cell is written empty. The reader (openpyxl) gives a date or time as its converted Python value, so two serials that convert alike read as one cell: serial 59 and serial 60 (Excel's fictitious 1900-02-29, which Python cannot hold) and two time serials less than a millisecond apart. Recovering the serial needs a raw-XML read beside the reader and is tracked in #55099 |
 | `cells_outputs` | `cells` plus each notebook cell's outputs; a payload that is not plain text is one `[mime, N bytes, crc XXXXXXXX]` line, so an edit that keeps the size still shows; an error output shows its traceback, and an nbformat 3 output lists every payload key it holds |

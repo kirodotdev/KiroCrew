@@ -70,8 +70,10 @@ from kiro_crew.security.text_redaction import _CRED_CLASS
 
 logger = logging.getLogger(__name__)
 
-#: Bumped when anything the engine writes changes shape, so old entries miss.
-ENGINE_VERSION = "3"
+#: Bumped when anything the engine writes changes shape, so old entries miss. "4":
+#: pages follow the diff's one drawing policy (``meta.json`` ``escapes``), so an id
+#: of the earlier page format is never rebuilt into this one.
+ENGINE_VERSION = "4"
 DEADLINE_BASE_SECS = 10.0
 DEADLINE_PER_MB_SECS = 1.0
 #: The same, for a request whose sides go through a credential pass. The pass and
@@ -781,6 +783,7 @@ def _compute_into(
     small = None
     redacted = False
     redacted_count = 0
+    escapes = False
     if view == "media":
         for name, side in zip(_SIDES, (old, new)):
             if side.raw is None:
@@ -827,6 +830,13 @@ def _compute_into(
                 ),
                 None,
             )
+        # One drawing policy for every page of this diff: a byte that is not UTF-8
+        # on either side escapes the text of every piece alike (``index._shown``).
+        escapes = any(
+            index.holds_non_utf8(txt)
+            for txt in (staging / f"{name}.txt" for name in _SIDES)
+            if txt.is_file()
+        )
         patch = _git_diff(staging, deadline)
         counts = index.index_patch(patch, staging / "hunks.bin")
         stats = {
@@ -852,7 +862,12 @@ def _compute_into(
     }
     if small is not None:
         summary["small"] = small
-    meta = {"mode": req.mode, "rules": req.rules, "name": os.path.basename(req.path)}
+    meta = {
+        "mode": req.mode,
+        "rules": req.rules,
+        "name": os.path.basename(req.path),
+        "escapes": escapes,
+    }
     safe_open.write_text(staging / _META_FILE, json.dumps(meta))
     safe_open.write_text(staging / cache.SUMMARY_FILE, json.dumps(summary))
     return summary, diff_id
@@ -1286,6 +1301,15 @@ def current_rules(entry_mode: str, entry_rules: str) -> bool:
     return entry_mode == REDACTION_NONE or entry_rules == rules_token(entry_mode)
 
 
+def _entry_escapes(path: Path) -> bool | None:
+    """The entry's drawing policy (``meta.json`` ``escapes``); None when it names none."""
+    try:
+        escapes = json.loads(safe_open.read_text(path / _META_FILE)).get("escapes")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return escapes if isinstance(escapes, bool) else None
+
+
 def read_summary(diff_id: str) -> dict[str, Any] | None:
     path = cache.entry(diff_id)
     if path is None:
@@ -1336,7 +1360,12 @@ def hunks_page(diff_id: str, start: int, count: int) -> dict[str, Any] | None:
         sheets = {side: index.load_sheets(path / f"{side}.sheets.json") for side in _SIDES}
     try:
         hunks = index.read_hunks(
-            path / "patch", path / "hunks.bin", start, count, max_bytes=PAGE_MAX_BYTES
+            path / "patch",
+            path / "hunks.bin",
+            start,
+            count,
+            max_bytes=PAGE_MAX_BYTES,
+            escape=_entry_escapes(path),
         )
         # Inside the guard too: another computation can evict the entry between
         # the read above and this stat.
@@ -1369,6 +1398,7 @@ def lines_page(diff_id: str, side: str, start: int, count: int) -> dict[str, Any
             count,
             max_bytes=PAGE_MAX_BYTES,
             cuts=cuts,
+            escape=_entry_escapes(path),
         )
     except OSError:
         return None  # a file of the entry that is gone or not a regular file: expired

@@ -8740,6 +8740,7 @@
       "reason_unreadable": "No se pudo leer el archivo.",
       "reason_base_missing": "Este archivo no está en lo que elegiste para comparar.",
       "reason_unknown_ref": "Ningún commit, rama o etiqueta se llama \"{{ref}}\".",
+      "reason_invalid_base": "Este nombre de revisión no se acepta: un nombre puede tener como máximo 255 caracteres.",
       "reason_unmerged": "Este archivo está en medio de una fusión, así que no tiene una copia preparada con la que comparar.",
       "reason_still_changing": "El chat sigue editando este archivo. Inténtalo de nuevo cuando termine.",
       "reason_no_snapshot": "Este chat no guardó una copia completa del archivo anterior a su edición.",

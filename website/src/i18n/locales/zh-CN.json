@@ -8418,6 +8418,7 @@
       "reason_unreadable": "无法读取该文件。",
       "reason_base_missing": "你选的比较对象里没有此文件。",
       "reason_unknown_ref": "没有名为“{{ref}}”的提交、分支或标签。",
+      "reason_invalid_base": "不接受此修订名称：名称最多 255 个字符。",
       "reason_unmerged": "此文件正在合并中，因此没有可比较的暂存副本。",
       "reason_still_changing": "此对话仍在修改此文件。等它完成后再试。",
       "reason_no_snapshot": "此对话没有保留修改之前的完整文件副本。",

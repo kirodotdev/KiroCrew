@@ -24,7 +24,7 @@ vi.mock('../pierre', async importOriginal => ({
 }))
 
 vi.mock('../components/largeDiff/PagedFileDiff', () => ({
-  default: (props: { path: string }) => <div data-testid="paged-diff" data-path={props.path} />,
+  default: (props: { path: string; initialView?: string }) => <div data-testid="paged-diff" data-path={props.path} data-view={props.initialView ?? ''} />,
 }))
 
 vi.mock('../api/client', () => ({
@@ -126,6 +126,28 @@ describe('MarkdownPanel diff engine', () => {
     render(panel())
     expect(await screen.findByTestId('paged-diff', {}, CHAIN)).toHaveAttribute('data-path', '/repo/huge.ts')
     expect(screen.queryByTestId('markdown-panel-partial-notice')).toBeNull()
+  })
+
+  it('pages a pair the gateway decoded lossily, and opens it by itself', async () => {
+    // Two different Latin-1 bytes decode to one replacement character, so the
+    // pair's patch is empty although git saw a change.
+    vi.mocked(api.fileDiff).mockResolvedValue({ diff: '', original: 'caf\ufffd\n', status: 'modified', lossy: true })
+    render(<Panel filePath="/repo/latin.txt" content={'caf\ufffd\n'} diffMode={false} />)
+    expect(await screen.findByTestId('paged-diff', {}, CHAIN)).toHaveAttribute('data-path', '/repo/latin.txt')
+    expect(screen.queryByTestId('pierre-diff')).toBeNull()
+  })
+
+  it('opens a lossy notebook pair on its text view, and any other paged pair on the default', async () => {
+    // A notebook's cells view decodes both bytes to one replacement character,
+    // so the lossy fallback starts on the source text.
+    vi.mocked(api.fileDiff).mockResolvedValue({ diff: '', original: '{}\n', status: 'modified', lossy: true })
+    const { unmount } = render(<Panel filePath="/repo/latin.ipynb" content={'{}\n'} diffMode={false} />)
+    expect(await screen.findByTestId('paged-diff', {}, CHAIN)).toHaveAttribute('data-view', 'text')
+    unmount()
+    qc.clear()
+    vi.mocked(api.fileDiff).mockResolvedValue({ diff: '', original: '', status: 'modified', reason: 'too_large' })
+    render(<Panel filePath="/repo/huge.ipynb" content={'{}\n'} diffMode={false} />)
+    expect(await screen.findByTestId('paged-diff', {}, CHAIN)).toHaveAttribute('data-view', '')
   })
 
   it('gives a byte-backed file a diff through the paged view', async () => {

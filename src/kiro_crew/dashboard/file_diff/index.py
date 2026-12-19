@@ -24,6 +24,7 @@ Lines end at ``\\n`` only, as git reads them; the texts were normalized to
 from __future__ import annotations
 
 import bisect
+import codecs
 import json
 import re
 import struct
@@ -218,26 +219,44 @@ def hunk_count(hunks_bin: Path) -> int:
 _ESCAPE_LEAD = re.compile(r"(?<!\\)\\+(?=x[0-9A-Fa-f]{2}|[\udc80-\udcff])")
 
 
-def _shown(data: bytes) -> str:
+def _shown(data: bytes, escape: bool | None = None) -> str:
     """*data* as the viewer draws it.
 
     Text that is UTF-8 is drawn as it is. Where a byte is not UTF-8 it is drawn as its
-    own escape (``\\xe9``), and a run of literal backslashes of the same piece that leads
-    into such an escape, or into a byte that is drawn as one, is doubled, so a file that
-    holds the four characters ``\\xe9`` is not drawn like the byte ``E9``, and two
-    different bytes read as two different texts. Any other backslash (``C:\\temp``,
-    ``C:\\\u00e9``) is left as it is.
+    own escape (``\\xe9``), and a run of literal backslashes that leads into such an
+    escape, or into a byte that is drawn as one, is doubled, so a file that holds the
+    four characters ``\\xe9`` is not drawn like the byte ``E9``, and two different bytes
+    read as two different texts. Any other backslash (``C:\\temp``, ``C:\\\u00e9``) is
+    left as it is.
+
+    *escape* is the diff's one policy (:func:`holds_non_utf8` of either side): True
+    doubles such a run in every piece, valid UTF-8 or not, so a byte in one hunk and
+    the text of its escape in another still read apart. None decides per piece.
     """
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        text = data.decode("utf-8", errors="surrogateescape")
-        text = _ESCAPE_LEAD.sub(lambda match: match.group(0) * 2, text)
-        # Back to bytes and out again: the decoder writes each undecodable byte as its
-        # escape without a Python string per byte.
-        return text.encode("utf-8", errors="surrogateescape").decode(
-            "utf-8", errors="backslashreplace"
-        )
+    if escape is not True:
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+    text = data.decode("utf-8", errors="surrogateescape")
+    text = _ESCAPE_LEAD.sub(lambda match: match.group(0) * 2, text)
+    # Back to bytes and out again: the decoder writes each undecodable byte as its
+    # escape without a Python string per byte.
+    return text.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="backslashreplace")
+
+
+def holds_non_utf8(text: Path) -> bool:
+    """Whether *text* holds a byte sequence that is not UTF-8, read in bounded pieces."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    with safe_open.open_read(text) as fin:
+        while True:
+            piece = fin.read(_READ_PIECE * 16)
+            try:
+                decoder.decode(piece, final=not piece)
+            except UnicodeDecodeError:
+                return True
+            if not piece:
+                return False
 
 
 def _range(count: int, start: int) -> str:
@@ -267,12 +286,19 @@ def _cut_utf8(data: bytes) -> bytes:
 
 
 def read_hunks(
-    patch: Path, hunks_bin: Path, start: int, count: int, *, max_bytes: int | None = None
+    patch: Path,
+    hunks_bin: Path,
+    start: int,
+    count: int,
+    *,
+    max_bytes: int | None = None,
+    escape: bool | None = None,
 ) -> list[Hunk]:
     """Segments ``start .. start + count - 1`` (0-based), clipped to those that exist.
 
     With *max_bytes*, the page stops before the segment that would take its patch
-    text past it; the first segment is always returned.
+    text past it; the first segment is always returned. *escape* is the diff's
+    drawing policy for :func:`_shown`.
     """
     total = hunk_count(hunks_bin)
     start = max(0, start)
@@ -311,7 +337,7 @@ def read_hunks(
                 f"@@ -{_range(old_lines, old_start)} +{_range(new_lines, new_start)} @@"
                 + suffix.decode("utf-8", errors="replace")
             )
-            text = _shown(body).removesuffix("\n")
+            text = _shown(body, escape).removesuffix("\n")
             # The page is charged what it carries: a byte that is not UTF-8 is drawn as a
             # four-character escape, so the source size is not the size of the answer.
             rendered = len(header.encode("utf-8")) + 1 + len(text.encode("utf-8"))
@@ -393,6 +419,7 @@ def read_lines(
     *,
     max_bytes: int | None = None,
     cuts: list[tuple[int, int]] | None = None,
+    escape: bool | None = None,
 ) -> list[str]:
     """Lines ``start .. start + count - 1`` (1-based) of *text*, without their newline.
 
@@ -401,7 +428,8 @@ def read_lines(
     appended to it, so a caller can say the line is not whole. With
     *max_bytes*, the page stops before the line that would take its text past
     that many bytes, so it may hold fewer than *count*; it always holds at
-    least one line when one is there.
+    least one line when one is there. *escape* is the diff's drawing policy for
+    :func:`_shown`.
     """
     if start < 1 or count <= 0:
         return []
@@ -438,7 +466,7 @@ def read_lines(
             cut = whole > len(data)
             if cut:
                 data = _cut_utf8(data)
-            shown = _shown(data)
+            shown = _shown(data, escape)
             # Charged as drawn (a byte that is not UTF-8 becomes a four-character escape).
             rendered = len(shown.encode("utf-8"))
             if max_bytes is not None and out and used + rendered > max_bytes:

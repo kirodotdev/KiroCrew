@@ -8740,6 +8740,7 @@
       "reason_unreadable": "Impossible de lire le fichier.",
       "reason_base_missing": "Ce fichier n'est pas dans ce que tu as choisi pour la comparaison.",
       "reason_unknown_ref": "Aucun commit, branche ou tag ne s'appelle « {{ref}} ».",
+      "reason_invalid_base": "Ce nom de révision n'est pas accepté : un nom peut compter au plus 255 caractères.",
       "reason_unmerged": "Ce fichier est en cours de fusion, il n'a donc pas de copie indexée à comparer.",
       "reason_still_changing": "Le chat modifie encore ce fichier. Réessaie quand il aura terminé.",
       "reason_no_snapshot": "Ce chat n'a pas conservé de copie complète du fichier d'avant sa modification.",

@@ -8418,6 +8418,7 @@
       "reason_unreadable": "파일을 읽지 못했습니다.",
       "reason_base_missing": "선택한 비교 대상에 이 파일이 없습니다.",
       "reason_unknown_ref": "이름이 ‘{{ref}}’인 커밋, 브랜치 또는 태그가 없습니다.",
+      "reason_invalid_base": "이 리비전 이름은 허용되지 않습니다. 이름은 최대 255자까지 가능합니다.",
       "reason_unmerged": "이 파일은 병합 중이므로 비교할 스테이징된 사본이 없습니다.",
       "reason_still_changing": "채팅이 아직 이 파일을 수정하고 있습니다. 끝난 뒤 다시 시도하세요.",
       "reason_no_snapshot": "이 채팅은 수정하기 전 파일의 전체 사본을 보관하지 않았습니다.",

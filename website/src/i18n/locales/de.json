@@ -8579,6 +8579,7 @@
       "reason_unreadable": "Die Datei konnte nicht gelesen werden.",
       "reason_base_missing": "Diese Datei ist nicht in dem enthalten, womit du vergleichen wolltest.",
       "reason_unknown_ref": "Kein Commit, Branch oder Tag heißt „{{ref}}“.",
+      "reason_invalid_base": "Dieser Revisionsname wird nicht angenommen: Ein Name darf höchstens 255 Zeichen haben.",
       "reason_unmerged": "Diese Datei wird gerade zusammengeführt, daher gibt es keine bereitgestellte Kopie zum Vergleichen.",
       "reason_still_changing": "Der Chat ändert diese Datei noch. Versuche es erneut, wenn er fertig ist.",
       "reason_no_snapshot": "Dieser Chat hat keine vollständige Kopie der Datei von vor seiner Änderung behalten.",

@@ -150,6 +150,7 @@ from kiro_crew.dashboard.file_api.desktop import (  # noqa: F401
     api_upload,
 )
 from kiro_crew.dashboard.file_api.editor import (  # noqa: F401
+    _decoded,
     _read_safe_end,
     _resolve_diff_path,
     _too_large,
@@ -1440,6 +1441,11 @@ _PROJECT_TREE_SKIP_DIRS = frozenset(
 # The dot-named tool folders of the tree's set, also hidden by the Open/Browse
 # picker and the file browser.
 _HIDDEN_TOOL_DIRS = frozenset(d for d in _PROJECT_TREE_SKIP_DIRS if d.startswith("."))
+
+
+#: The internal mark of an ``api_file_diff`` worker result whose HEAD body is not
+#: UTF-8, popped before the answer is sent.
+_LOSSY = "_lossy"
 
 
 # Every function the owners define runs on this module's globals, so a patch of
