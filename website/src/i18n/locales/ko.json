@@ -10016,7 +10016,7 @@
         "capabilities_foreign_copy_unnamed": "이 Bot은 다른 Bot의 전용 에이전트를 사용하므로 새 채팅을 시작할 수 없습니다. Bot을 열고 {{field}}에서 다른 에이전트를 선택하세요. 그런 다음 새 채팅을 시작하세요.",
         "capabilities_project_changed": "이 Bot의 저장된 설정은 {{project}} 프로젝트에 속하므로 이 프로젝트에서는 채팅을 시작할 수 없습니다. {{project}} 프로젝트에서 채팅을 시작하세요.",
         "capabilities_project_changed_other": "이 Bot의 저장된 설정은 다른 프로젝트에 속하므로 이 프로젝트에서는 채팅을 시작할 수 없습니다. Bot의 프로젝트에서 채팅을 시작하세요.",
-        "capabilities_template_shadowed": "{{project}}의 .kiro/agents 폴더에서 {{file}}의 이름을 바꾸거나 제거한 다음 새 채팅을 시작하세요. 이 프로젝트 파일 때문에 Bot의 에이전트 파일이 가려져 새 채팅을 시작할 수 없습니다.",
+        "capabilities_template_shadowed": "{{project}}의 .kiro/agents 폴더에 있는 {{file}}이(가) 이 Bot의 에이전트 파일을 가립니다. .kiro/agents 폴더 밖으로 옮기거나 제거한 다음 메시지를 다시 보내세요.",
         "open_crewmate": "{{name}} 열기",
         "fresh_session": "새 세션 시작",
         "fresh_session_hint": "이 채팅과 스크린샷은 화면에 그대로 남습니다. 어시스턴트는 이미지를 다시 읽지 않고 텍스트 요약에서 이어갑니다.",

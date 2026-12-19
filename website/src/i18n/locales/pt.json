@@ -10410,7 +10410,7 @@
         "capabilities_foreign_copy_unnamed": "Este Bot usa o agente privado de outro Bot, então novos chats não podem começar. Abra o Bot e escolha outro agente em {{field}}. Depois inicie um novo chat.",
         "capabilities_project_changed": "A configuração salva deste Bot pertence ao projeto {{project}}, então chats não podem começar neste. Inicie o chat em {{project}}.",
         "capabilities_project_changed_other": "A configuração salva deste Bot pertence a outro projeto, então chats não podem começar neste. Inicie o chat no projeto do próprio Bot.",
-        "capabilities_template_shadowed": "Renomeie ou remova {{file}} na pasta .kiro/agents de {{project}} e depois inicie um novo chat. Esse arquivo do projeto esconde o arquivo de agente deste Bot, então novos chats não podem começar.",
+        "capabilities_template_shadowed": "{{file}} na pasta .kiro/agents de {{project}} esconde o arquivo de agente deste Bot. Mova esse arquivo para fora da pasta .kiro/agents ou remova-o e depois envie sua mensagem de novo.",
         "open_crewmate": "Abrir {{name}}",
         "fresh_session": "Iniciar uma nova sessão",
         "fresh_session_hint": "Mantém este chat e suas capturas de tela na tela; o assistente segue a partir de um resumo em texto em vez de reler as imagens.",

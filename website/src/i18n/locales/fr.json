@@ -10410,7 +10410,7 @@
         "capabilities_foreign_copy_unnamed": "Ce Bot utilise l’agent privé d’un autre Bot, donc les nouvelles discussions ne peuvent pas démarrer. Ouvre le Bot et choisis un autre agent dans {{field}}. Puis démarre une nouvelle discussion.",
         "capabilities_project_changed": "La configuration enregistrée de ce Bot appartient au projet {{project}}, donc les discussions ne peuvent pas démarrer dans celui-ci. Démarre la discussion dans {{project}}.",
         "capabilities_project_changed_other": "La configuration enregistrée de ce Bot appartient à un autre projet, donc les discussions ne peuvent pas démarrer dans celui-ci. Démarre la discussion dans le projet de ce Bot.",
-        "capabilities_template_shadowed": "Renomme ou supprime {{file}} dans le dossier .kiro/agents de {{project}}, puis démarre une nouvelle discussion. Ce fichier du projet masque le fichier d’agent de ce Bot, donc les nouvelles discussions ne peuvent pas démarrer.",
+        "capabilities_template_shadowed": "{{file}} dans le dossier .kiro/agents de {{project}} masque le fichier d’agent de ce Bot. Déplace-le hors du dossier .kiro/agents ou supprime-le, puis renvoie ton message.",
         "open_crewmate": "Ouvrir {{name}}",
         "fresh_session": "Démarrer une nouvelle session",
         "fresh_session_hint": "Garde ce chat et ses captures d’écran à l’écran ; l’assistant reprend à partir d’un résumé texte au lieu de relire les images.",
