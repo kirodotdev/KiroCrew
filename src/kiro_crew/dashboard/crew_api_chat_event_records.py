@@ -254,10 +254,12 @@ class ChatLog(EventLog):
 
     def page(self, chat: str, since: int | None, limit: int) -> dict[str, Any] | None:
         """:meth:`events_after` for *chat*, or ``None`` once its stream was removed (the
-        chat left the list), so a reader of an empty stream ends too. Blocks."""
-        if not self._stream_present(chat):
-            return None
-        return self.events_after(chat, since, limit)
+        chat left the list), so a reader of an empty stream ends too. The check and the
+        read hold one lock, so a removal comes before both or after both. Blocks."""
+        with RETENTION_LOCK:
+            if not self._stream_present(chat):
+                return None
+            return self.events_after(chat, since, limit)
 
     def put(self, chat: str, kind: str, /, **data: Any) -> bool:
         """Write one event to *chat*'s stream, then wake its readers; whether it was

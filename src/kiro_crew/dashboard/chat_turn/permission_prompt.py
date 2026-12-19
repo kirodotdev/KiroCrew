@@ -470,7 +470,14 @@ async def _on_permission_prompt(
     from kiro_crew.computer_use.desktop_agent import approval_declined
 
     _desktop_declined = approval_declined(session_key)
-    if tool_approval_timeout_secs() <= 0 or _desktop_declined:
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.dashboard import background_tasks as _bg_tasks
+    from kiro_crew.deny_notice import DENY_CAUSE_BOT_WAKE_NO_ASKER
+
+    # A job's wake turn in a Bot's chat asks nobody: its card is born declined, so it
+    # is not mirrored, relayed or waited on, and the decline is named below.
+    _wake_unasked = _bg_tasks.wake_asks_nobody(turn, slot)
+    if tool_approval_timeout_secs() <= 0 or _desktop_declined or _wake_unasked:
         perm_meta["resolved"] = "rejected"
     else:
         # Only a card someone can still answer gets the held notices.
@@ -519,7 +526,10 @@ async def _on_permission_prompt(
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
     slot.register_approval(str(event.request_id), fut, permission_row)
-    if _desktop_declined or approval_declined(session_key):
+    if _wake_unasked:
+        # Settled before any slots update, so no window ever counts it as waiting.
+        fut.set_result("rejected")
+    elif _desktop_declined or approval_declined(session_key):
         # A desktop agent request whose run is not running or paused is declined as a
         # stop declines it. Asked again here, with no await since the registration,
         # because the person's Stop may have rejected the pending approvals while
@@ -809,7 +819,17 @@ async def _on_permission_prompt(
     _unattended_wait = slot.unattended
     _approval_card: str | None = None
     try:
-        if fut.done():
+        if _wake_unasked:
+            # Declined with no await, so no answer can land while the approval is
+            # registered; the linked thread is told after the rejection is sent.
+            logger.warning("Declining approval for %r: a Bot's job wake turn", _log_title)
+            _approval_card = _bg_tasks.WAKE_DECLINE_NOTICE
+            _host_deny_cause = DENY_CAUSE_BOT_WAKE_NO_ASKER
+            _host_deny_reason = _bg_tasks.WAKE_DECLINE_REASON
+            if _override_offer is not None:
+                # A deny-rule override card: the host decline names the rule's refusal too.
+                _host_deny_reason += f" (a rule also refused it: {_override_offer.reason})"
+        elif fut.done():
             outcome = fut.result()  # answered during the Slack post; see above
         elif _approval_window <= 0:
             # Too little of the turn left to both wait and report.
@@ -1112,11 +1132,15 @@ async def _on_permission_prompt(
             deny_cause=_host_deny_cause,
             host_ended=bool(_host_cancelled or _host_stopped),
         )
-    if _override_offer is not None and (
-        outcome != "approved"
-        or not deny_override_enabled()
-        # Turning YOLO on answered it, but the rule is now at the YOLO stop.
-        or (_swept_by_yolo and await asyncio.to_thread(applies_under_yolo, _override_offer.key))
+    if (
+        _override_offer is not None
+        and not _wake_unasked
+        and (
+            outcome != "approved"
+            or not deny_override_enabled()
+            # Turning YOLO on answered it, but the rule is now at the YOLO stop.
+            or (_swept_by_yolo and await asyncio.to_thread(applies_under_yolo, _override_offer.key))
+        )
     ):
         # Declined, timed out, answered by anything but an override click, or
         # agent.deny_override turned off while the card was showing: the
@@ -1414,6 +1438,12 @@ async def _on_permission_prompt(
         else:
             _reject_label = tool_row("refused", f"{_safe_reject_title} (rejected)")
         slot.append("tool", _reject_label, "msg msg-tool")
+        if _wake_unasked:
+            # After the rejection is on the wire: the Bot's linked thread hears it too.
+            await _bg_tasks.tell_linked_thread(state, slot, session_key)
+            # No batch cascade: each later card of the batch is born declined too,
+            # with its own decline and notice, an override card's included.
+            return _Flow.CONTINUE
         # NOTE: Do NOT append to _refusal_reasons here.
         # This is an interactive user denial — the user chose to reject
         # the tool. Refusal-recovery is only for system-side blocks —

@@ -1,7 +1,7 @@
 """``kirocrew pod <verb>`` — kubectl-style control of worktree test pods.
 
 Thin verb layer over :mod:`kiro_crew.pod.runtime` / :mod:`kiro_crew.pod.unit`.
-Dispatched from :func:`kiro_crew.cli_commands._pod`. ``pod down`` is defined in
+Dispatched from :func:`kiro_crew.cli_commands_pod._pod`. ``pod down`` is defined in
 :mod:`kiro_crew.pod.cli_down` and bound in the verb table here.
 """
 

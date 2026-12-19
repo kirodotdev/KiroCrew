@@ -214,7 +214,7 @@ def _spec_withheld_hooks_notice(agent: str, *, user_hooks_run: bool) -> str:
     return f"{lead} To run a hook you trust, add it to your user-level spec for agent {agent}."
 
 
-def _slot_is_trusted(slot: Any) -> bool:
+def _slot_is_trusted(slot: Any, *, granted: bool = False) -> bool:
     """True when this slot's tool calls are auto-approved. TWO representations.
 
     * ``slot._trust`` — the interactive "trust this session" grant. A human clicked
@@ -225,9 +225,9 @@ def _slot_is_trusted(slot: Any) -> bool:
       via ``is_scope_active`` — so the grant lapsing is what revokes trust, with no
       cooperation required from whatever armed it.
 
-    Strictly additive: the scope is consulted only when the slot actually carries a
-    key, so a slot without the attribute — which is every ordinary chat session —
-    takes exactly the decision it took before this existed.
+    Strictly additive: the scope is consulted only when the slot carries a key.
+    A Bot's job turn takes no Trust; *granted* asks whether the grant is on anyway,
+    for a check that holds back because of it (``turn_ending``, the channel host).
 
     Deliberately does NOT renew the grant. The task runner slides its grant forward
     on tool activity because the run's own progress is the liveness signal; a crew's
@@ -235,9 +235,9 @@ def _slot_is_trusted(slot: Any) -> bool:
     keep its grant alive off its own tool calls — which is the bound this is for.
     """
     if getattr(slot, "_trust", False):
-        return True
+        return granted or not _bg().slot_asks_nobody(slot)  # a Bot's job turn takes none
     scope = str(getattr(slot, "_trust_scope", "") or "")
-    if not scope:
+    if not scope or (not granted and _bg().slot_asks_nobody(slot)):
         return False
     from kiro_crew.dashboard.approval_posture import remote_scope_denied
 
@@ -308,7 +308,7 @@ def _persistable_session_policy(slot: Any, yolo_active: bool) -> str:
     return "auto" if trust_reaches_subagents(slot) else ""
 
 
-def _native_crew_should_auto_approve(native_tracker, state, slot) -> bool:
+def _native_crew_should_auto_approve(native_tracker, state, slot, turn=None) -> bool:
     """Return True only when a native crew subagent is ACTIVE *and* an
     auto-approve condition holds — otherwise deny (CWE-1188 secure default).
 
@@ -325,11 +325,10 @@ def _native_crew_should_auto_approve(native_tracker, state, slot) -> bool:
     )
     if not has_active_crew:
         return False
-    return bool(
-        (state.context_builder and state.context_builder.hooks.auto_approve_subagent_tools)
-        or _slot_is_trusted(slot)
-        or (state.is_yolo_active() and state.yolo_reaches(slot))
-    )
+    hook = state.context_builder and state.context_builder.hooks.auto_approve_subagent_tools
+    if hook or (turn is not None and _bg().wake_asks_nobody(turn, slot)):
+        return bool(hook)
+    return bool(_slot_is_trusted(slot) or (state.is_yolo_active() and state.yolo_reaches(slot)))
 
 
 #: The reads a Crew Mode root makes of its own crew members. ``session_send`` is NOT
@@ -728,9 +727,10 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     from kiro_crew.security import soft_confirm as _soft_confirm
 
     _nobody = slot.unattended or bool(getattr(turn, "_directive_self_wake", False))
-    _soft = not _nobody and not (
-        state.is_yolo_active()
-        and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin)
+    _soft = not _nobody and (
+        _bg().wake_asks_nobody(turn, slot)  # YOLO lifts no confirm there
+        or not state.is_yolo_active()
+        or not state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin)
     )
     _web_ask = person_ask.term_past_trust(await person_ask.needs_person(event, soft_confirm=_soft))
     turn._web_ask = _web_ask
@@ -866,8 +866,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 # memory_recall`` and its siblings). A surface fact, like
                 # ``classifier_only``: it unlocks that one proof and
                 # nothing else, and the auto-approve it yields walks the
-                # same hook branch below -- PreToolUse hooks and all.
-                trust_reads=bool(slot._trust_reads),
+                # same hook branch below. Never in a Bot's job wake (no grant).
+                trust_reads=bool(slot._trust_reads) and not _bg().wake_asks_nobody(turn, slot),
                 # The hook branch below fires the PreToolUse hooks on an
                 # auto-approve too, so the gate may answer a grant a hook held.
                 pre_tool_hooks_fire=True,
@@ -1267,7 +1267,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             or (
                 not _unattributed_children
                 and _crew_child_call
-                and _native_crew_should_auto_approve(_native_tracker, state, slot)
+                and _native_crew_should_auto_approve(_native_tracker, state, slot, turn)
             )
         )
         and _child_grant_eligible
@@ -1600,7 +1600,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         )
         slot_trusted = False
         yolo_active = False
-    if getattr(turn, "_kas_wake", False) is True and not _bg().wake_follows_chat_mode(slot):
+    if _bg().wake_takes_no_grant(turn, slot):
         slot_trusted = yolo_active = False  # a job's wake: the background-turn mode rule
     # Approve for me: KAS's own verdict that it would run this call. It approves
     # the call here, where Trust and YOLO do, so every check above has already run
@@ -1619,7 +1619,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         and not yolo_active
         and cmd
         and not _child_low_fidelity
-        and not _card_turn
+        and not (_card_turn or _bg().wake_asks_nobody(turn, slot))
     ):
         # Trust-reads never auto-approves git: git reads
         # ``.git/config`` on every invocation and ``core.fsmonitor``
@@ -1861,7 +1861,7 @@ async def _rejudge_overridden_call(
             app=slot._app or "",
             **hook_gate_kwargs(event),
             resolved_agent=read_effective_agent(turn.client),
-            trust_reads=bool(slot._trust_reads),
+            trust_reads=bool(slot._trust_reads) and not _bg().wake_asks_nobody(turn, slot),
             deny_waivers=_override_waivers(turn, offer),
         )
     if result.action == TOOL_DENY:

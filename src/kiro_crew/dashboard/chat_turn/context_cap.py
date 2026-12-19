@@ -237,11 +237,23 @@ async def _context_cap_trim(
     if await subagents_attached_async(state, slot, session_key, "context_cap"):
         # The teardown releases the runtime the children run on.
         return "subagents_attached"
+    if _jobs_held(slot, provider):
+        # A running job ends with its session, and a queued job wake is read by nobody.
+        return "jobs_held"
     if not await _context_cap_discard(state, slot, session_key):
         # Another turn holds the session, or a start is loading it; nothing changed.
         return "busy"
     _remember_context_cap_trim(session_key)
     return "trimmed"
+
+
+def _jobs_held(slot: Any, provider: Any) -> bool:
+    """Whether a Bot *slot*'s live session runs a background job or holds or awaits its
+    wake (``background_tasks.jobs_held``). Only a Bot's: every other chat keeps main's cap.
+    """
+    from kiro_crew.dashboard.background_tasks import is_bot_slot, jobs_held
+
+    return is_bot_slot(slot) and jobs_held(provider)
 
 
 def _context_cap_rule(
@@ -353,7 +365,9 @@ async def _context_cap_discard(state: DashboardState, slot: _ChatSlot, session_k
             session_key,
             replay=True,
             skip_if_busy=True,
-            refuse_if=lambda: state.sessions.restoring_start_in_flight(session_key),
+            # Read again under the lock: a wake can queue while the discard waits.
+            refuse_if=lambda: state.sessions.restoring_start_in_flight(session_key)
+            or _jobs_held(slot, state.sessions.get_provider(session_key)),
         )
     except Exception:
         # A teardown that raised leaves a session this slot cannot vouch for.

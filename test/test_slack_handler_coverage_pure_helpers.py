@@ -205,6 +205,20 @@ class TestPureHelpers:
         assert h.is_owner("U999") is False
         assert h.is_owner("") is False
 
+    def test_is_owner_swaps_only_the_leading_u_or_w(self, monkeypatch):
+        # One member under Slack's two prefixes: only the first letter differs.
+        monkeypatch.setattr(h, "_owner_id", "W01AU23")
+        assert h.is_owner("U01AU23") is True
+        monkeypatch.setattr(h, "_owner_id", "U01AU23")
+        assert h.is_owner("W01AU23") is True
+        # A U or W further in names another member.
+        assert h.is_owner("U01AW23") is False
+        assert h.is_owner("W01AW23") is False
+        monkeypatch.setattr(h, "_owner_id", "U01AW23")
+        assert h.is_owner("U01AU23") is False
+        # Any other leading letter is not the other prefix.
+        assert h.is_owner("B01AW23") is False
+
     def test_is_owner_without_configured_owner(self, monkeypatch):
         monkeypatch.setattr(h, "_owner_id", "")
         assert h.is_owner("U1") is False
