@@ -299,8 +299,11 @@ message posts while the flag is still up and replaces it in place. The caption
 is built (`warm_task_brief_checking.py`) from what the welcome is about to read:
 the non-zero counts of pull requests it will read on GitHub, its work items
 (open ones, plus any that closed while the owner was away) and running worker
-chats, then the goal, redacted and cut to 60 characters ("Checking 2 PRs on
-GitHub, 3 tasks for “…”."), or the goal alone when every count is zero. The
+chats, then the goal, redacted and cut to 60 characters at a boundary the
+shared grapheme check accepts, and never right after a virama that joins two
+consonants (a vowel sign, a conjunct, a flag or a ZWJ emoji is kept whole or left
+out) ("Checking 2 PRs on GitHub, 3 tasks for “…”."), or the goal alone when
+every count is zero. The
 slots frame sends it as `preparing_text` with the language it is written in,
 `preparing_lang`; a client shows it only when that is its UI language, and its
 own translated "Preparing your catch-up…" otherwise. The claim and every
