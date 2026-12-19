@@ -80,6 +80,7 @@ def _setup(tmp_path, monkeypatch, clock: ManualClock | None = None):
         _session_stop_gen_at_entry=0,
         _stop_gen_at_entry=slot._stop_generation,
         _current_message="do the thing",
+        _current_recovery_provenance=None,
     )
     return state, slot, turn, started
 
