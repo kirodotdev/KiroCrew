@@ -20,6 +20,7 @@ import { ApiError } from '../../../api/apiError'
 import { fmtTime } from '../../../i18n/format'
 import { reportForError } from '../../../utils/errorReport'
 import type { Conversation as Channel, Msg } from './botMessagingApi'
+import { REACTION_EMOJI } from './reactionEmoji'
 import {
   botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
 } from './useBotMessaging'
@@ -41,12 +42,8 @@ function useTitle(c: Channel, bot: string | null): string {
   return bot ? others.map(name).join(', ') : c.members.map(name).join(' · ')
 }
 
-/** A reaction is user content, not an interface icon (the owner's ruling): the
- *  stored reaction value is drawn as the emoji it names, so a button looks like
- *  the reaction it adds, and its translated name labels it for screen readers.
- *  A Map, not an object: a stored reaction named `constructor` or `__proto__`
- *  must find no glyph, never an inherited property. */
-const REACTION_EMOJI: ReadonlyMap<string, string> = new Map([['thumbs-up', '👍'], ['eyes', '👀'], ['tada', '🎉'], ['thanks', '🙏']])
+// A reaction is drawn as the emoji its stored value names (reactionEmoji.ts), so a
+// button looks like the reaction it adds; its translated name labels it.
 /** A quick reaction's name in the reader's language, which its label shows instead
  *  of the stored key ("party popper", never "tada"). */
 function reactionName(name: string, t: (key: string) => string): string {
