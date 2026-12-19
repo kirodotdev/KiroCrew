@@ -642,13 +642,20 @@ class TestCurrentReadsOffTheLoop:
         del meta["content_token"]
         path.write_text(json.dumps(meta), encoding="utf-8")
         real_get = isolated_store.get
+        real_get_meta = isolated_store.get_meta
         threads: list[int] = []
 
         def _get(*args, **kwargs):
             threads.append(threading.get_ident())
             return real_get(*args, **kwargs)
 
+        # The delete reads the record alone before it removes the artifact.
+        def _get_meta(*args, **kwargs):
+            threads.append(threading.get_ident())
+            return real_get_meta(*args, **kwargs)
+
         monkeypatch.setattr(isolated_store, "get", _get)
+        monkeypatch.setattr(isolated_store, "get_meta", _get_meta)
         resp = await handler(_request(match={"slug": "x"}))
         assert resp.status == 200
         assert threads and threading.get_ident() not in threads
