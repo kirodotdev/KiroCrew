@@ -1136,6 +1136,7 @@ async def _fire(
     mcp_server: str = "",
     replay: bool = False,
     extra_hooks_tool_response: dict | None = None,
+    tool_id_stated: bool = True,
 ) -> list[str]:
     """Fire script hooks. Returns stdout texts from exit-0 hooks (for context injection).
 
@@ -1148,6 +1149,9 @@ async def _fire(
     canonical name and trusted MCP server, and join both, as on the subagent
     gate (``hooks.pre_tool_match_names``). ``extra_hooks_tool_response`` is the
     uncut ``PostToolUse`` payload the spec's hooks get (``ScriptHookStore.fire``).
+    ``tool_id_stated=False`` marks a ``tool_id`` Crew inferred rather than the harness
+    stated: glob matchers still meet it, but a hook file's regex matcher is given no id,
+    as for any call the engine named no tool for.
     """
     session_key = turn.session_key
     slot = turn.slot
@@ -1197,7 +1201,7 @@ async def _fire(
             extra_hooks=turn._spec_hooks,
             extra_hooks_cwd=turn._spec_hooks_cwd,
             extra_hooks_tool_names=_spec_tool_names,
-            extra_hooks_tool_id=tool_id or None,
+            extra_hooks_tool_id=(tool_id or None) if tool_id_stated else None,
             tool_match_names=_match_names,
             acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
             session_model=_model,

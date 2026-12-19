@@ -33,7 +33,6 @@ from kiro_crew.hooks import (
     ToolHookResult,
     approver_present,
     hook_gate_kwargs,
-    hook_tool_input,
     identity_grant_covers_child,
     reads_unfamiliar_share,
     unattended_turn,
@@ -69,6 +68,7 @@ if TYPE_CHECKING:
         capabilities_of,
         is_claude_backend_name,
         logger,
+        pre_tool_fields,
         read_effective_agent,
         redact_credentials,
         redact_exfiltration_urls,
@@ -1077,17 +1077,12 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 # Declarative auto-approve must NOT bypass scripted
                 # PreToolUse hooks — those are the audit/policy gate
                 # and exit-2 BLOCKED takes precedence over auto-approve.
-                _parsed_input = hook_tool_input(
-                    event.raw_tool_params,
-                    event.tool_input,
-                    mcp_server=event.mcp_server_name,
-                    tool_identity=event.tool_name,
-                )
+                _pre_name, _parsed_input = await pre_tool_fields(turn, event, validated_tool)
                 try:
                     pre_hook_results = await _fire(
                         turn,
                         HOOK_EVENT_PRE_TOOL_USE,
-                        tool_name=validated_tool,
+                        tool_name=_pre_name,
                         tool_input=_parsed_input,
                         tool_id=event.harness_tool_id,
                         tool_identity=event.tool_name,
@@ -1169,17 +1164,12 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 refusal_reasons=_refusal_reasons,
             )
             return _Flow.CONTINUE
-        _parsed_input = hook_tool_input(
-            event.raw_tool_params,
-            event.tool_input,
-            mcp_server=event.mcp_server_name,
-            tool_identity=event.tool_name,
-        )
+        _pre_name, _parsed_input = await pre_tool_fields(turn, event, validated_tool)
         try:
             pre_hook_results = await _fire(
                 turn,
                 HOOK_EVENT_PRE_TOOL_USE,
-                tool_name=validated_tool,
+                tool_name=_pre_name,
                 tool_input=_parsed_input,
                 tool_id=event.harness_tool_id,
                 tool_identity=event.tool_name,
