@@ -6,7 +6,7 @@
 
 export const RING_SIZE = 15
 const RING_STROKE = 2.5
-export const RING_MASK = `radial-gradient(farthest-side, transparent calc(100% - ${RING_STROKE}px), #000 calc(100% - ${RING_STROKE}px))`
+export const RING_MASK = `radial-gradient(farthest-side, transparent calc(100% - ${RING_STROKE}px), black calc(100% - ${RING_STROKE}px))`
 const RING_LIT = 'var(--ok)'
 const RING_DIM = 'color-mix(in srgb, var(--muted) 35%, transparent)'
 
