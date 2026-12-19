@@ -17,9 +17,10 @@ import { useImeGuard } from '../../../hooks/useImeGuard'
 import Modal from '../../../components/Modal'
 import SegmentedControl from '../../../components/SegmentedControl'
 import { fmtTime } from '../../../i18n/format'
+import { reportForError } from '../../../utils/errorReport'
 import type { Conversation as Channel, Msg } from './botMessagingApi'
 import {
-  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadFailed, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages,
+  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages,
 } from './useBotMessaging'
 
 /** An action whose failure the surface shows: `run` starts it, `failed` says it failed. */
@@ -540,7 +541,7 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
 }) {
   const { t } = useTranslation()
   const title = useTitle(c, bot)
-  const readFailed = useBotMessagingReadFailed(c.id)
+  const readError = useBotMessagingReadError(c.id)
   // No hand-off while the message box holds unsent text: leaving would lose it.
   const draftHeld = useBotMessagingDraftHeld()
   const action = useAction()
@@ -595,7 +596,16 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
           </Btn>
         )}
       </header>
-      <ErrorNotice variant="inline" askAgent={!draftHeld} message={readFailed ? t('pages.botMessaging.read_failed') : null} className="mx-4 mt-2" testId="bot-messaging-read-error" />
+      {/* The gateway's reason under the generic line, with its report for the hand-off. */}
+      <ErrorNotice
+        variant="inline"
+        askAgent={!draftHeld}
+        title={readError?.message ? t('pages.botMessaging.read_failed') : undefined}
+        message={readError ? readError.message || t('pages.botMessaging.read_failed') : null}
+        report={readError ? reportForError(readError) : undefined}
+        className="mx-4 mt-2"
+        testId="bot-messaging-read-error"
+      />
       <ErrorNotice variant="inline" askAgent={!draftHeld} message={action.failed ? t('pages.botMessaging.action_failed') : null} className="mx-4 mt-2" testId="bot-messaging-action-error" />
       {notice}
       {/* relative: each row's offsetTop is measured from this pane. */}

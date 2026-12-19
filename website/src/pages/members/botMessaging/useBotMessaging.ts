@@ -79,14 +79,15 @@ export function useMessages(id: string) {
   return useQuery({ queryKey: keys.messages(id), queryFn: () => botMessagingApi.listMessages(id), enabled: on })
 }
 
-/** Whether the last read of the people and Bots, the channel list, or channel
- *  *id*'s messages failed. */
-export function useBotMessagingReadFailed(id: string | null): boolean {
+/** The error of the last failed read of the people and Bots, the channel list,
+ *  or channel *id*'s messages, or null. Its message is the gateway's reason
+ *  (blocked by the channels policy, a failed start), which the notices show. */
+export function useBotMessagingReadError(id: string | null): Error | null {
   const on = useBotMessagingOn()
   const users = useQuery({ queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
   const conversations = useQuery({ queryKey: keys.conversations, queryFn: () => botMessagingApi.listConversations(), enabled: on })
   const messages = useQuery({ queryKey: keys.messages(id ?? ''), queryFn: () => botMessagingApi.listMessages(id ?? ''), enabled: on && !!id })
-  return users.isError || conversations.isError || (!!id && messages.isError)
+  return users.error ?? conversations.error ?? (id ? messages.error : null) ?? null
 }
 
 function useStatusQuery() {

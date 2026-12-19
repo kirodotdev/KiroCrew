@@ -11,7 +11,8 @@ import { Plus } from 'lucide-react'
 import { Btn, PanelSectionHeader } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { ChannelRow } from './BotMessagingView'
-import { botMessagingView, useConversations, useBotMessagingDraftHeld, useBotMessagingOn, useBotMessagingReadFailed, useOpenChannel } from './useBotMessaging'
+import { reportForError } from '../../../utils/errorReport'
+import { botMessagingView, useConversations, useBotMessagingDraftHeld, useBotMessagingOn, useBotMessagingReadError, useOpenChannel } from './useBotMessaging'
 
 function NewChannelAction({ before }: { before?: () => void }) {
   const { t } = useTranslation()
@@ -28,6 +29,26 @@ function NewChannelAction({ before }: { before?: () => void }) {
   )
 }
 
+/** A failed channel list: the gateway's reason under the generic line (blocked by
+ *  the channels policy, a failed start), with the refusal's own report for the
+ *  agent hand-off. */
+function ListFailed({ testId, askAgent, className }: { testId: string; askAgent: boolean; className?: string }) {
+  const { t } = useTranslation()
+  const error = useBotMessagingReadError(null)
+  const reason = error?.message ?? ''
+  return (
+    <ErrorNotice
+      variant="inline"
+      askAgent={askAgent}
+      title={error && reason ? t('pages.botMessaging.list_failed') : undefined}
+      message={error ? reason || t('pages.botMessaging.list_failed') : null}
+      report={error ? reportForError(error) : undefined}
+      className={className}
+      testId={testId}
+    />
+  )
+}
+
 function useChannels() {
   return useConversations().filter(c => c.kind === 'channel')
 }
@@ -36,14 +57,13 @@ function RosterRows({ onOpened }: { onOpened?: () => void }) {
   const { t } = useTranslation()
   const channels = useChannels()
   const openId = useOpenChannel()
-  const failed = useBotMessagingReadFailed(null)
   // No hand-off while a channel holds unsent text: leaving the page would lose it.
   const draftHeld = useBotMessagingDraftHeld()
   return (
     <>
       <li className="px-3 pt-2 pb-1" data-testid="bot-messaging-roster-channels">
         <PanelSectionHeader label={t('pages.botMessaging.channels')} count={channels.length} trailing={<NewChannelAction />} />
-        <ErrorNotice variant="inline" askAgent={!draftHeld} message={failed ? t('pages.botMessaging.list_failed') : null} testId="bot-messaging-roster-error" />
+        <ListFailed testId="bot-messaging-roster-error" askAgent={!draftHeld} />
       </li>
       {channels.map(c => (
         <li key={c.id} className="px-2">
@@ -61,7 +81,6 @@ function SwitcherRows({ onPicked }: { onPicked: () => void }) {
   const { t } = useTranslation()
   const channels = useChannels()
   const openId = useOpenChannel()
-  const failed = useBotMessagingReadFailed(null)
   // No hand-off while a channel holds unsent text: leaving the page would lose it.
   const draftHeld = useBotMessagingDraftHeld()
   return (
@@ -72,7 +91,7 @@ function SwitcherRows({ onPicked }: { onPicked: () => void }) {
         className="px-2.5 pt-1 pb-0.5"
         trailing={<NewChannelAction before={onPicked} />}
       />
-      <ErrorNotice variant="inline" askAgent={!draftHeld} message={failed ? t('pages.botMessaging.list_failed') : null} className="mx-2.5" testId="bot-messaging-switcher-error" />
+      <ListFailed testId="bot-messaging-switcher-error" askAgent={!draftHeld} className="mx-2.5" />
       {channels.map(c => (
         <div key={c.id} role="option" aria-selected={openId === c.id}>
           <ChannelRow c={c} bot={null} active={openId === c.id} onOpen={() => { onPicked(); botMessagingView.openChannel(c.id) }} />

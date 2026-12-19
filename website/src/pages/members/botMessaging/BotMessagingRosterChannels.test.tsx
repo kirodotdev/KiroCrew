@@ -90,6 +90,14 @@ describe('Bot messaging channel rows', () => {
     expect(await screen.findByTestId('bot-messaging-switcher-error')).toBeInTheDocument()
   })
 
+  it('a refused channel list says why, under the generic line', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockRejectedValue(new Error('bot messaging is blocked by the channels policy'))
+    await renderIn(<ul><RosterChannelRows /></ul>)
+    const notice = await screen.findByTestId('bot-messaging-roster-error')
+    expect(notice).toHaveTextContent('Could not load the channels.')
+    expect(notice).toHaveTextContent('bot messaging is blocked by the channels policy')
+  })
+
   it('renders nothing while bot messaging is off', async () => {
     localStorage.removeItem(PREVIEW_BOT_MESSAGING)
     await renderIn(<ul><RosterChannelRows /></ul>)
