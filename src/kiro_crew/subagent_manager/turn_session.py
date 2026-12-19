@@ -150,6 +150,12 @@ def approval_policy_of(manager: Any, key: str) -> str:
         return manager._sessions.get_approval_policy(key)
     run = _run_on(manager, key)
     yolo_session = yolo_session_of(getattr(run, "_approval_lineage", None), "")
+    from kiro_crew.dashboard import chat_yolo
+
+    # The root's refusal vetoes the shared-runtime fallback below too, which reads
+    # no stored policy and so never reaches the getter's own veto.
+    if yolo_session and chat_yolo.refuses_auto(yolo_session):
+        return ""
     # The keyword only when there is a root chat to name: a store without it
     # answers the plain read.
     policy = (
@@ -157,6 +163,12 @@ def approval_policy_of(manager: Any, key: str) -> str:
         if yolo_session
         else manager._sessions.get_approval_policy(key)
     )
+    if policy == "auto" and yolo_session:
+        # A stored "auto" inherited from a root chat must not outlive that chat's
+        # re-derive: the root's write away from "auto" stamps a revocation.
+        stamped = parent_trust_revoked(manager._sessions, getattr(run, "_approval_lineage", None))
+        if stamped is not None and stamped():
+            return ""
     if policy:
         return policy
     if run is None or run.done or run._session_sharing is not True:

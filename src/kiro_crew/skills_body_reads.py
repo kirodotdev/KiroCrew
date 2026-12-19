@@ -22,7 +22,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Iterator, NamedTuple
+from typing import Any, Iterator, NamedTuple
 
 from kiro_crew import hooks as hooks_module
 from kiro_crew import skill_trust
@@ -85,6 +85,23 @@ def kas_read_capacity(key: str, capacity: int) -> int:
     1,000 plus 3 per key character covers it.
     """
     return max(1, min(capacity, KAS_SKILL_READ_CAPACITY - 1_000 - 3 * len(key)))
+
+
+def kas_read_budget(sessions: Any, session_key: str) -> dict[str, int]:
+    """What a read route adds to its answer for a caller whose session runs on KAS.
+
+    ``{"read_budget": KAS_SKILL_READ_CAPACITY}`` then, and ``{}`` for a session on
+    another engine, a key with no live provider, or no session manager (*sessions*
+    is ``None``). The MCP tool that carries the route's answer to a model fits its
+    reply under that bound, as it fits any read over budget.
+    """
+    from kiro_crew.agent_discovery import served_provider_label
+    from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
+
+    served = sessions.get_provider(session_key) if sessions is not None else None
+    if is_kas_provider_label(served_provider_label(served)):
+        return {"read_budget": KAS_SKILL_READ_CAPACITY}
+    return {}
 
 
 # Why an exact-key read delivered no body. Three values because the caller acts

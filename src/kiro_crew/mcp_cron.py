@@ -1382,6 +1382,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if was_auto:
             note += _AUTO_APPROVAL_RESET_NOTE.format(job_id=updated.id)
         note += _never_fires_note(updated)
+        from kiro_crew.cron_service.mcp_check import save_warning
+
+        note += redact(save_warning(updated))
         return f"Updated job: {updated.id} ({updated.name}) [{sched_str}]{caveat}{note}"
 
     if name == "cron_remove":

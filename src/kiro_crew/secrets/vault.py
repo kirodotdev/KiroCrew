@@ -557,8 +557,7 @@ class SecretVault:
         written: dict[str, str] = {}
 
         def _mutate(entries: dict) -> dict:
-            entry = entries.get(name)
-            current = entry_revision(entry) if isinstance(entry, dict) else None
+            current = entry_revision(entries[name]) if name in entries else None
             if current != revision:
                 return entries
             new = self._encrypt_entry(name, value.encode("utf-8"))

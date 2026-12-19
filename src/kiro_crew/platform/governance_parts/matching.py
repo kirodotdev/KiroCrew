@@ -222,9 +222,58 @@ def _match_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
     if isinstance(item, GuestPath):
         norm = guest_norm(item)
         return norm is not None and fnmatch.fnmatchcase(norm, _expand(pattern))
-    forms = _norm_items(item)
     expanded = _expand(pattern)
-    return any(_match_local_path(f, expanded, any_case=any_case) for f in forms)
+    return any(_spelling_meets(s, expanded, any_case) for s in _item_spellings(item))
+
+
+def _item_spellings(item: str) -> list[tuple[str, str]]:
+    """Each ``(expanded, normalized)`` reading of *item*: the host's, then the tool's if it differs.
+
+    On Windows this host expands ``%VAR%`` and the tool does not
+    (``paths_resolver._expanded_spellings``), so a ``%VAR%\\..\\x`` item names two files. A deny
+    that meets either refuses and an allow must meet both (``_path_allowed``), so the rule
+    judges the file the write lands on whichever reading is right.
+    """
+    from kiro_crew.security.paths_resolver import _expanded_spellings
+
+    host = _expand(item)
+    return [(host, _norm_item(item))] + [
+        (s, _norm_expanded(s)) for s in _expanded_spellings(item) if s != host
+    ]
+
+
+def _spelling_meets(forms: tuple[str, str], pattern: str, any_case: bool = False) -> bool:
+    """Whether one expanded spelling of an item meets an expanded *pattern* (``_match_path``).
+
+    An allow list makes only the as-written comparison (``_path_allowed``), so the fold
+    admits nothing. The pattern is matched as written, by the anchored item twice. Once
+    with its loopback-share prefix folded to its drive, so ``\\\\localhost\\C$\\x`` meets a
+    rule naming ``C:\\x``, a relative item under a share CWD included. Once as written,
+    the comparison made without that fold, so a rule naming the share
+    (``\\\\*\\C$\\x\\**``) meets everything it met before: the fold only adds matches.
+    The share prefix is folded before anchoring as well: Win32 ``abspath`` reads a
+    leading ``\\??\\`` as root-relative (``C:\\??\\UNC\\localhost\\C$\\x``), after which
+    the anchored fold sees no prefix to rewrite.
+    A share spelling the fold leaves as written (a device form whose ``..`` climbs past
+    the share) stays so once anchored too, since anchoring reads its ``..`` differently
+    from Win32.
+    """
+    from kiro_crew.security.paths_resolver import (
+        _WIN_LOOPBACK_ADMIN_SHARE_RE,
+        _fold_loopback_admin_share,
+    )
+
+    spelling, norm = forms
+    pre = _fold_loopback_admin_share(spelling)
+    if pre != spelling:
+        folded = _norm_expanded(pre)
+    elif _WIN_LOOPBACK_ADMIN_SHARE_RE.match(spelling):
+        folded = norm
+    else:
+        folded = _fold_loopback_admin_share(norm)
+    return _match_local_path(folded, pattern, any_case=any_case) or _match_local_path(
+        norm, pattern, any_case=any_case
+    )
 
 
 def _match_denied_path(item: str, pattern: str) -> bool:
@@ -257,16 +306,18 @@ def _match_denied_path(item: str, pattern: str) -> bool:
 
 
 def _path_allowed(item: str, patterns: Sequence[str]) -> bool:
-    """Whether an ALLOW list covers *item*: each spelling (``_norm_items``) meets an entry.
+    """Whether an ALLOW list covers *item*: each spelling (``_item_spellings``) meets an entry.
 
     Elsewhere a path meets a pattern when any spelling does, since a match there
     refuses or narrows. An allow admits, so it must cover the file the write lands
     on whichever reading is right; separate entries may cover separate readings.
+    Each spelling meets an entry as written, without the loopback-share fold
+    (``_spelling_meets``): a loopback admin share meets only an entry naming it.
     """
     if isinstance(item, GuestPath):
         return any(_match_path(item, p) for p in patterns)
     expanded = [_expand(p) for p in patterns]
-    return all(any(_match_local_path(f, p) for p in expanded) for f in _norm_items(item))
+    return all(any(_match_local_path(n, p) for p in expanded) for _, n in _item_spellings(item))
 
 
 def _match_host(item: str, pattern: str) -> bool:
@@ -430,22 +481,6 @@ def _expand(path_str: str) -> str:
     return os.path.expanduser(os.path.expandvars(path_str))
 
 
-def _norm_items(path_str: str) -> list[str]:
-    """:func:`_norm_item` of *path_str*, plus the spelling the tool writes if it differs.
-
-    On Windows this host expands ``%VAR%`` and the tool does not
-    (``paths_resolver._expanded_spellings``), so a ``%VAR%\\..\\x`` item names two files. A deny
-    that meets either refuses and an allow must meet both
-    (``_path_allowed``), so the rule judges the
-    file the write lands on whichever reading is right.
-    """
-    from kiro_crew.security.paths_resolver import _expanded_spellings
-
-    forms = [_norm_item(path_str)]
-    forms += [_norm_expanded(s) for s in _expanded_spellings(path_str) if s != _expand(path_str)]
-    return forms
-
-
 def _norm_item(path_str: str) -> str:
     """Expand, absolutize, then lexically collapse ``.``/``..`` in a queried item.
 
@@ -454,11 +489,14 @@ def _norm_item(path_str: str) -> str:
 
     1. ``_expand`` — ``~`` / ``$VAR`` substitution.
     2. on Windows, fold a namespace or default-stream alias of a local path to its
-       plain spelling (``_fold_windows_alias``, the keystone's own fold):
+       plain spelling (``_fold_windows_namespace``, the keystone's fold less its
+       loopback step):
        ``\\\\?\\C:\\x``, ``\\\\.\\C:\\x``, ``//?/C:/x``, ``\\??\\C:\\x`` and
        ``C:\\x::$DATA`` all open ``C:\\x``, so each would otherwise dodge a deny
-       naming ``C:\\x`` and satisfy no allow that names it. UNC, volume GUID and
-       named-stream spellings stay as written. Identity off Windows.
+       naming ``C:\\x`` and satisfy no allow that names it. A loopback admin share
+       (``\\\\localhost\\C$\\x``) stays as written here; ``_match_path`` folds it
+       once the item is anchored. Other UNC, volume GUID and named-stream spellings
+       stay as written. Identity off Windows.
     3. ``os.path.abspath`` — anchor a relative path (e.g. ``../../etc/passwd`` or
        ``etc/passwd``) to the host CWD so it cannot dodge an absolute DENY glob by
        failing to match; ``abspath`` also runs ``normpath``, collapsing ``..``.
@@ -481,9 +519,9 @@ def _norm_item(path_str: str) -> str:
 
 def _norm_expanded(path_str: str) -> str:
     """Steps 2-4 of :func:`_norm_item`, for a spelling already expanded."""
-    from kiro_crew.security.paths_resolver import _fold_windows_alias
+    from kiro_crew.security.paths_resolver import _fold_windows_namespace
 
-    p = os.path.abspath(_fold_windows_alias(path_str))
+    p = os.path.abspath(_fold_windows_namespace(path_str))
     if p.startswith("//") and not p.startswith("///"):
         p = p[1:]
     return p

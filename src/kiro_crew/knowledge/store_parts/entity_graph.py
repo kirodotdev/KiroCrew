@@ -27,6 +27,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from kiro_crew import _sqlite_compat
+
 if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
 
@@ -414,7 +416,7 @@ def add_entity_aliases(self: KnowledgeStore, entity_id: str, new_aliases: list[s
             index_entity_aliases(self.db, entity_id, persisted + accepted)
         self.db.execute("COMMIT")
     except BaseException:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
 
 
@@ -636,7 +638,7 @@ def merge_entities(self: KnowledgeStore, keep_id, merge_id):
         self.db.execute("DELETE FROM entities WHERE id = ?", (merge_id,))
         self.db.execute("COMMIT")
     except BaseException:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     self.mark_graph_stale()
 
