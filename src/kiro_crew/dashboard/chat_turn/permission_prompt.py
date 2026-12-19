@@ -15,6 +15,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.deny_override import (
     deny_key_note_label,
     deny_override_enabled,
+    hold_exact_key,
     override_decision,
 )
 from kiro_crew.dashboard.grant_answers import swept_by_yolo
@@ -525,6 +526,10 @@ async def _on_permission_prompt(
     )
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
+    if _override_offer is not None:
+        # The card shows its rule key redacted; a YOLO sweep reads the stop of the
+        # rule that drew it by the exact key, kept with the future in memory only.
+        hold_exact_key(fut, _override_offer.key)
     slot.register_approval(str(event.request_id), fut, permission_row)
     if _wake_unasked:
         # Settled before any slots update, so no window ever counts it as waiting.

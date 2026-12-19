@@ -916,6 +916,24 @@ def _tool_row(state, call_id: str, label: str, command: str, output: str) -> Non
 
 
 @pytest.mark.asyncio
+async def test_the_seed_names_no_tool_call_from_before_a_clear(tmp_path, monkeypatch):
+    """A call the person cleared away is not listed again in a seed's pointers."""
+    from kiro_crew import session_ledger
+    from kiro_crew.dashboard.chat_turn.context_cap import _context_cap_seed_head
+
+    monkeypatch.setattr(session_ledger, "render_snapshot", lambda key: "")
+    state = _state(tmp_path)
+    _tool_row(state, "toolu_old", "Read the secret plan", "cat plan.txt", "x" * 9)
+    state.conversation_log.append(KEY, "user", "/clear")
+    _tool_row(state, "toolu_new", "Run the tests", "pytest test/x.py", "3 passed")
+
+    head = await _context_cap_seed_head(KEY, state.conversation_log)
+
+    assert "toolu_new" in head
+    assert "toolu_old" not in head and "plan.txt" not in head
+
+
+@pytest.mark.asyncio
 async def test_the_trimmed_seed_lists_each_stored_tool_result(tmp_path, snapshot_reads):
     sessions = _Sessions(_Provider(412_000))
     state, slot = _conductor(tmp_path, sessions)

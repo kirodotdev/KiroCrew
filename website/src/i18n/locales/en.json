@@ -6924,6 +6924,8 @@
       "sessions_wakes_omitted": "Older app wakes not kept: {{count}}",
       "sessions_panel_reopen": "Reopen session",
       "sessions_panel_remote": "This session runs on {{crew}}. Open it there.",
+      "sessions_panel_link_missed": "The linked session is not one of {{name}}'s sessions.",
+      "sessions_panel_link_failed": "Could not open the linked session.",
       "recap_loading": "Loading…",
       "recap_failed": "Could not load this session's details.",
       "recap_answer_where": "open that session from the sidebar to answer it",

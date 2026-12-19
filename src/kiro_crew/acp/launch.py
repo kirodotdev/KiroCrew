@@ -1101,6 +1101,13 @@ class LaunchHost(Protocol):
     ) -> Any: ...
 
 
+def _hard_limits_on() -> bool:
+    """``shared_crew.containment.hard_limits_on``, imported at call time (heavy)."""
+    from kiro_crew.shared_crew.containment import hard_limits_on
+
+    return hard_limits_on()
+
+
 @dataclass(frozen=True)
 class LaunchTools:
     """The OS-facing collaborators the tail calls, as one driver's module binds them.
@@ -1588,6 +1595,14 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # cancellation here must not orphan it.
     unscoped_argv = argv
     argv = await host._to_thread_guarding_sandbox(tools.cgroup_scope_argv, argv)
+    if argv == unscoped_argv and await host._to_thread_guarding_sandbox(_hard_limits_on):
+        # Shared Crew hard mode: no agent starts without its cgroup ceilings, checked
+        # on the argv itself, so a manager that went away after any earlier check
+        # cannot turn this start into an unscoped one.
+        from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+        host._discard_sandbox_cleanup()
+        raise ContainmentUnavailable("hard_limits: this start would run without a cgroup scope")
     # No scope means no memory.max over this tree, so the host OOM killer is its
     # only ceiling: bias the tree so that killer takes an agent, not the gateway.
     # A scope without CPUWeight (cpu controller not delegated) sets no CPU share,

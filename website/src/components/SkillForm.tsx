@@ -18,6 +18,10 @@ export interface SkillFormData {
   frontmatter?: string
   /** Raw markdown content (frontmatter + body). Used in raw editing mode. */
   raw?: string
+  /** Set when the file on disk ends every line with CRLF. The form works on the
+   *  newline-folded text and a save writes CRLF back, so the file keeps its own
+   *  ending instead of being rewritten line by line. */
+  eol?: '\r\n'
 }
 
 interface SkillFormProps {
@@ -46,7 +50,23 @@ function splitBlock(raw: string): { block: string; body: string } | null {
   if (!raw.startsWith('---')) return null
   const end = raw.indexOf('\n---', 3)
   if (end === -1) return null
-  return { block: raw.slice(4, end), body: raw.slice(end + 4).trim() }
+  // A CRLF fence's CR belongs to the fence, not to the first or last line of the
+  // block: left in, the last value would read with a trailing `\r`.
+  const start = raw.startsWith('---\r\n') ? 5 : 4
+  const blockEnd = raw[end - 1] === '\r' ? end - 1 : end
+  return { block: raw.slice(start, blockEnd), body: raw.slice(end + 4).trim() }
+}
+
+/** Whether *text* has a line break and every one of them is CRLF. A file that
+ *  mixes endings is edited as it is, since writing it back as CRLF would rewrite
+ *  the LF lines its author kept. */
+function isCrlf(text: string): boolean {
+  return text.includes('\r\n') && !/\r(?!\n)|(?<!\r)\n/.test(text)
+}
+
+/** *text* with CRLF folded to LF when every break in it is CRLF, else unchanged. */
+function foldCrlf(text: string): string {
+  return isCrlf(text) ? text.replace(/\r\n/g, '\n') : text
 }
 
 /** Parse a block for READING. Deliberately tolerant: a file with a duplicate key
@@ -874,6 +894,11 @@ function spliceBlock(block: string, doc: Document.Parsed, data: SkillFormData): 
 
 /** Assemble YAML frontmatter + body from structured fields */
 export function assembleSkillContent(data: SkillFormData): string {
+  const text = assembleFolded(data)
+  return data.eol ? text.replace(/\r?\n/g, data.eol) : text
+}
+
+function assembleFolded(data: SkillFormData): string {
   // If raw mode was used, return raw content directly
   if (data.raw !== undefined) return data.raw
 
@@ -918,7 +943,7 @@ export function frontmatterError(raw: string): string | null {
  *  in both cases the form would show empty inputs over content that a save then
  *  overwrites, so the editor stays raw instead. */
 export function canEditStructured(raw: string): boolean {
-  const split = splitBlock(raw)
+  const split = splitBlock(foldCrlf(raw))
   // An opener with no closer is refused: see `parseSkillContent`.
   if (!split) return !raw.startsWith('---')
   if (!split.block.trim()) return true
@@ -931,7 +956,13 @@ export function canEditStructured(raw: string): boolean {
  *  `frontmatter`, which opens the raw editor. The structured form would have to
  *  guess where its fields live in bytes it could not parse, and a wrong guess
  *  rewrites the file. */
-export function parseSkillContent(raw: string, key: string): SkillFormData {
+export function parseSkillContent(raw: string, key: string, eol?: 'crlf' | 'lf'): SkillFormData {
+  // *eol* is the ending the server found on disk; the text it sends is folded.
+  const parsed = parseFolded(foldCrlf(raw), key)
+  return eol === 'crlf' || isCrlf(raw) ? { ...parsed, eol: '\r\n' } : parsed
+}
+
+function parseFolded(raw: string, key: string): SkillFormData {
   const slash = key.indexOf('/')
   const name = slash > 0 ? key.slice(slash + 1) : key
   const category = slash > 0 ? key.slice(0, slash) : ''
@@ -1122,7 +1153,8 @@ export default function SkillForm({ data, onChange, hideIdentity, allowRaw = tru
       : i18nT('components.skillForm.name_preview', { filename: stem })
 
   const switchToRaw = () => {
-    const assembled = assembleSkillContent({ ...data, raw: undefined })
+    // The textarea holds LF text; `data.eol` stays set, so a save still writes CRLF.
+    const assembled = assembleSkillContent({ ...data, raw: undefined, eol: undefined })
     onChange({ ...data, raw: assembled })
     setRawMode(true)
   }
@@ -1132,7 +1164,7 @@ export default function SkillForm({ data, onChange, hideIdentity, allowRaw = tru
       // Never hand the structured form a block it cannot represent: it would show
       // empty inputs, and the next save would write them over the real content.
       if (!canEditStructured(data.raw)) return
-      const parsed = parseSkillContent(data.raw, data.category ? `${data.category}/${data.name}` : data.name)
+      const parsed = parseSkillContent(data.raw, data.category ? `${data.category}/${data.name}` : data.name, data.eol ? 'crlf' : undefined)
       onChange({ ...parsed, raw: undefined })
     }
     setRawMode(false)

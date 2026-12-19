@@ -487,6 +487,7 @@ from conftest_resets_cron_deny_allow import _forget_cron_deny_allow_once  # noqa
 from conftest_resets_cron_shell_probe import _forget_cron_shell_probe_state  # noqa: E402,F401
 from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_app_event_declarations,
+    _forget_background_compaction,
     _forget_chat_event_streams,
     _forget_chat_list_event_books,
     _forget_chat_turn_event_writes,
@@ -881,6 +882,52 @@ def _no_kiro_telemetry_destination(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(kiro_export, "_suppressed_for_tests", True)
     _floor_monkeypatch.setattr(kiro_export, "_last_build_kept", False)
+
+
+#: Test modules that cover the user-manager and linger helpers themselves; each stubs
+#: every host call it reaches (``subprocess``, the cgroup, the unit file) on its own.
+_REAL_USER_MANAGER_HELPER_MODULES = frozenset(
+    {"test_acp_user_manager_exit", "test_service_linger_keep"}
+)
+
+
+@per_test_guard
+def _no_real_linger_or_user_manager_calls(request, _floor_monkeypatch):
+    """Keep every test away from the host's ``loginctl enable-linger`` and user manager.
+
+    A test that boots the gateway outside test mode schedules
+    ``linger_keep.catch_up_once``, which runs ``loginctl enable-linger`` when the test
+    process sits inside an installed ``kirocrew.service`` (a crew whose agent runs this
+    suite); a start that dies at scope admission asks ``systemctl --user`` for the
+    manager's state. Here the catch-up does nothing and the manager reads as running.
+    The helpers' own test modules (``_REAL_USER_MANAGER_HELPER_MODULES``) keep them.
+    """
+    module = getattr(request, "module", None)
+    if module is not None and (
+        module.__name__.rpartition(".")[2] in _REAL_USER_MANAGER_HELPER_MODULES
+    ):
+        return
+    from kiro_crew.acp import user_manager_exit
+    from kiro_crew.service import linger_keep
+
+    _floor_monkeypatch.setattr(linger_keep, "catch_up_once", lambda: linger_keep.NOT_APPLICABLE)
+    _floor_monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "running")
+
+
+@per_test_guard
+def _linger_record_in_the_test_data_home(_floor_monkeypatch):
+    """Keep the service linger record out of the developer's own home, for every test.
+
+    ``service.linger_keep.record_path`` reads the account's home from the password
+    database, not ``HOME``, so the data-home pin does not move it; any test that drives
+    ``kirocrew service install`` as a non-root user would write it there. The tests of
+    the record path itself set ``_home_for_tests`` back to ``None`` with their own
+    ``monkeypatch``.
+    """
+    from kiro_crew.config.paths import config_dir
+    from kiro_crew.service import linger_keep
+
+    _floor_monkeypatch.setattr(linger_keep, "_home_for_tests", config_dir() / "account-home")
 
 
 @per_test_guard

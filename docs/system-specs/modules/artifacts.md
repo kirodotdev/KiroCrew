@@ -610,7 +610,7 @@ with a message before any request, and a given N always reads that version.
 | `DELETE` | `/api/apps/{name}/artifacts/{slug}` | An app's delete of an artifact its own token created (`apps/own_artifacts_routes.py`): the same delete, for the app's own token only, and only for an artifact whose `created_by_app` is `{name}`. See [app-kit-platform § 56](app-kit-platform.md#56-an-app-deletes-only-the-artifacts-it-created-no-seam-level) |
 | `PATCH` | `/api/artifacts/{slug}/pin` | Star/unstar — body `{pinned: bool}` (strictly boolean; non-booleans rejected). Metadata-only, no version bump |
 | `PATCH` | `/api/artifacts/{slug}/relocate` | Point a file-backed artifact at a validated `source_path`; dashboard HTTP surface only (the `artifact_move` MCP tool moves folders instead) |
-| `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`. Registered before the `/{slug}` dynamic route |
+| `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`, and `updated_at`, its session's last write as ISO 8601 UTC with `+00:00` (empty when unknown). Registered before the `/{slug}` dynamic route |
 | `POST` | `/api/artifacts/materialize` | Turn a recorded chat document into a real, pinned file-backed artifact — body `{path}`. The path MUST be a document recorded in chat `file_changes` (authorization allowlist); the read goes through `hooks.safe_read_file_bytes_with_identity(..., canonical_gate=True)` (the sensitive-path gate + `O_NOFOLLOW` + the opened file's inode in the allowlist + `MAX_FILE_BYTES` cap), on the artifact store's worker, so a resolver stall cannot refuse a healthy document ([security: `is_sensitive_resolved_path`](security.md)). Idempotent by `source_path` |
 | `GET` | `/api/artifacts/{slug}/versions` | `{slug, versions: [int]}` |
 | `GET` | `/api/artifacts/{slug}/docx` | A `markdown` or `text` artifact as a Word file attachment (`artifact_docx.build`), the live text or `?version=N`; the text is the detail route's redacted text. Coded errors: `bad_version` and `bad_slug` and `unsupported_kind` 400, `not_found` 404, `too_large` 413, `read_failed` 500. The redaction and the build run off the event loop. Same headers as `/api/artifact-downloads/{id}` |
@@ -1380,7 +1380,9 @@ inputs, distinguished by the leading **star** column:
   with it: bytes the backend marks binary render an **undecodable** status (no
   Retry, since a refetch cannot make them text), and a 404 at render time shows a
   missing-file placeholder. In the table view the session documents sit under a
-  "From your chats · N" divider.
+  "From your chats · N" divider, after every artifact; a sort by Name, Kind,
+  Source or Updated orders them among themselves, and any other sort or none
+  keeps the gateway's newest-session-first order.
   A document recorded with a **relative path is refused client-side** (no
   request is sent): `resolve=1` would resolve it against the gateway's
   *current* project directory, not the project it was recorded under, so a

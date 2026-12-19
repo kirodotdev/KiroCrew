@@ -25,6 +25,7 @@ import { canOpenFileInEditor, editorAcceptsPath } from '../../lib/electron'
 import { usePathKind } from '../../hooks/usePathKind'
 import { useBranding } from '../../hooks/useBranding'
 import { guidePick } from '../../uiLocations/targetRegistry'
+import { compareText } from '../../i18n/format'
 import type { Artifact, ArtifactFolder, SessionDoc } from '../../types'
 
 export type SortKey = 'name' | 'slug' | 'kind' | 'source' | 'version' | 'tags' | 'updated'
@@ -73,6 +74,30 @@ export function isoToTs(iso: string): number {
 export function docFileType(path: string): Artifact['kind'] {
   const ext = path.split('.').pop()?.toLowerCase() || ''
   return ext === 'txt' || ext === 'rst' ? 'text' : 'markdown'
+}
+
+/** The session documents in the column sort's order, for the rows drawn after
+ * the artifacts. The page sorts only the artifacts, so without this the
+ * documents keep the gateway's newest-first order under a head that shows
+ * another column sorted. Slug, version and tags hold no value for a document,
+ * so those sorts (and no sort) keep the gateway's order; the sort is stable. */
+export function sortSessionDocs(docs: SessionDoc[], sort: SortState): SessionDoc[] {
+  if (!sort) return docs
+  const value: ((d: SessionDoc) => string) | null =
+    sort.key === 'name' ? (d) => d.name
+      : sort.key === 'kind' ? (d) => docFileType(d.path)
+        : sort.key === 'source' ? (d) => d.session_title || ''
+          : sort.key === 'updated' ? (d) => d.updated_at || ''
+            : null
+  if (!value) return docs
+  const mul = sort.dir === 'desc' ? -1 : 1
+  return [...docs].sort((a, b) => {
+    const av = value(a)
+    const bv = value(b)
+    // Updated: the same byte-order ISO compare the artifacts' sort uses.
+    const c = sort.key === 'updated' ? (av < bv ? -1 : av > bv ? 1 : 0) : compareText(av, bv)
+    return c * mul
+  })
 }
 
 /** Payload carried by draggable cards/rows; routes the drop in handleDragEnd. */
@@ -767,7 +792,7 @@ export function LibraryTable({
             {items.map((a) => (
               <ArtifactRow key={a.slug} a={a} onOpen={onOpen} onDelete={onDelete} deletingSlug={deletingSlug} onTogglePin={onTogglePin} pinningSlug={pinningSlug} edgeRight={edges.right} />
             ))}
-            {onMaterialize && sessionDocs.map((d) => (
+            {onMaterialize && sortSessionDocs(sessionDocs, sort).map((d) => (
               <SessionDocRow key={d.path} d={d} busy={materializingPath === d.path} onMaterialize={onMaterialize} onPreview={onPreviewDoc} edgeRight={edges.right} />
             ))}
           </tbody>
@@ -1018,7 +1043,7 @@ export function LibraryTree({ items, sort, onSort, folders, expandedIds, onToggl
               </td>
             </tr>
           )}
-          {onMaterialize && sessionDocs.map((d) => (
+          {onMaterialize && sortSessionDocs(sessionDocs, sort).map((d) => (
             <SessionDocRow key={d.path} d={d} busy={materializingPath === d.path} onMaterialize={onMaterialize} onPreview={onPreviewDoc} edgeRight={edges.right} />
           ))}
         </tbody>

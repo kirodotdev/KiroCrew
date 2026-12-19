@@ -81,9 +81,11 @@ from kiro_crew.messaging.queue_drain import entries_queued_by
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, ReceiptSurface, short
 from kiro_crew.messaging.turn_bracket import arm_cancelled_turn
 from kiro_crew.safety_override import (
+    ARM_POLICY_DENIED_TEXT,
     ARM_REFUSED_TEXT,
     describe_grant_lifetime,
     safety_override,
+    yolo_policy_permits,
 )
 from kiro_crew.security import redact
 from kiro_crew.sel import sel
@@ -422,7 +424,7 @@ async def run_yolo_command(
                 f"{YOLO_SCOPE_NOTE} Denied-by-policy tools are still blocked."
             )
         else:
-            reply = ARM_REFUSED_TEXT
+            reply = ARM_REFUSED_TEXT if yolo_policy_permits() else ARM_POLICY_DENIED_TEXT
             outcome = "denied"
     elif action == YOLO_OFF:
         from kiro_crew import kept_grants
