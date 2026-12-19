@@ -916,6 +916,7 @@ TURN_STARTS = {
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): "task to chat",
     ("dashboard/mate_welcome.py", "dispatch_hidden_turn"): "Bot welcome",
     ("dashboard/crew_api_responses.py", "_run"): "unlisted: Crew API turn",
+    ("dashboard/crew_api_responses.py", "_start_nudge"): "unlisted: Crew API json_schema retry",
     ("dashboard/crew_api_schedule_runs.py", "_turn"): "unlisted: Crew API schedule run",
     ("dashboard/crew_api_bot_wake.py", "_run_turn"): "unlisted: bot wake",
     ("dashboard/openai_compat.py", "api_completions"): "unlisted: chat completions turn",

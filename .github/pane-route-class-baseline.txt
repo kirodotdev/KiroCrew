@@ -464,6 +464,7 @@ POST /api/connected-computers/devices/{device_id}/remove
 POST /api/connected-computers/devices/{device_id}/revoke
 POST /api/connected-computers/local/off
 POST /api/connection-proxy
+POST /api/crew-api/turn-result
 POST /api/crons/tools
 POST /api/delete-message
 POST /api/deploy/destroy

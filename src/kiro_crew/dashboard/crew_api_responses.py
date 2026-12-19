@@ -65,6 +65,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
+from kiro_crew.dashboard import crew_api_structured_output as structured
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_handlers import (
@@ -120,6 +121,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     MAX_REQUEST_BYTES,
     NAMESPACE,
     SCHEDULE_FIELD,
+    STOP_ASKED,
     STORE_KEY,
     RecordNotDurable,
     ResponseStore,
@@ -293,6 +295,8 @@ class ParsedRequest:
     #: is known to name anything yet.
     conversation: str | None = None
     previous_response_id: str | None = None
+    #: The ``json_schema`` format the answer is to be in; ``None`` for a text answer.
+    output_format: structured.ResultFormat | None = None
 
 
 def _flag(body: dict[str, Any], name: str) -> bool:
@@ -409,16 +413,21 @@ def _tools(body: dict[str, Any]) -> None:
         raise _invalid("tool_choice must be auto or none")
 
 
-def _output_format(body: dict[str, Any]) -> None:
+def _output_format(body: dict[str, Any]) -> structured.ResultFormat | None:
+    """The ``json_schema`` format the request asks its answer in; ``None`` for text."""
     text = body.get("text")
     if text is None:
-        return
+        return None
     output_format = text.get("format") if isinstance(text, dict) else "invalid"
     kind = output_format.get("type") if isinstance(output_format, dict) else output_format
-    if kind == "json_schema":
-        raise _not_served("text.format: json_schema")
+    if kind == "json_schema" and isinstance(output_format, dict):
+        try:
+            return structured.parse_format(output_format)
+        except structured.FormatRefused as refused:
+            raise _invalid(str(refused)) from None
     if kind not in (None, "text"):
-        raise _invalid("text.format.type must be text")
+        raise _invalid("text.format.type must be text or json_schema")
+    return None
 
 
 def _with_files(files: str, prompt: str) -> str:
@@ -450,7 +459,7 @@ def parse_request(body: object, files: FileReader | None = None) -> ParsedReques
     stream = _flag(body, "stream")
     _switch(body, "background")
     _tools(body)
-    _output_format(body)
+    output_format = _output_format(body)
     reasoning = body.get("reasoning")
     if isinstance(reasoning, dict) and reasoning.get("summary") is not None:
         raise _not_served("reasoning.summary")
@@ -486,6 +495,7 @@ def parse_request(body: object, files: FileReader | None = None) -> ParsedReques
         instructions=instructions or "",
         conversation=body.get("conversation"),
         previous_response_id=body.get("previous_response_id"),
+        output_format=output_format,
     )
 
 
@@ -676,6 +686,49 @@ async def _answer(
     return answering.response("completed", text)
 
 
+@dataclass(frozen=True)
+class _ResultRun:
+    """A turn that wants its answer as data (``crew_api_structured_output``)."""
+
+    turn: structured.ResultTurn
+    #: Starts the one more turn a turn that ended without a result is given.
+    nudge: "Callable[[], asyncio.Task[Any]]"
+    #: Whether a stop was asked for the turn (the cancel route, a grant that ended):
+    #: then no more attempt starts.
+    stopped: "Callable[[], bool]" = lambda: False
+
+
+async def _answer_turn(
+    request: web.Request,
+    state: DashboardState,
+    slot: Any,
+    task: "asyncio.Task[Any]",
+    answering: _Answering,
+    said: "Callable[[str | None], Awaitable[None]] | None",
+    turn_stream: "_TurnStream | None",
+    result: _ResultRun | None,
+) -> dict[str, Any]:
+    """The ``Response`` the turn is answered with: :func:`_answer`'s for a text answer.
+
+    A turn that wants its answer as data is answered with its result, as JSON, and
+    never with its reply text. One that ends without a result is asked once more; with
+    still none it is ``incomplete``, reason ``output_schema_mismatch``. A turn that
+    did not complete keeps its own status and has no output.
+    """
+    final = await _answer(request, state, slot, task, answering, said, turn_stream)
+    if result is None:
+        return final
+    if final["status"] == "completed" and result.turn.result is None:
+        if result.stopped():
+            return answering.response("cancelled")
+        final = await _answer(request, state, slot, result.nudge(), answering, said, turn_stream)
+    if final["status"] != "completed":
+        return {**final, "output": []}
+    if result.turn.result is None:
+        return answering.response("incomplete", incomplete=structured.MISMATCH)
+    return answering.response("completed", structured.output_text(result.turn.result))
+
+
 async def _stream(
     request: web.Request,
     state: DashboardState,
@@ -684,11 +737,14 @@ async def _stream(
     answering: _Answering,
     keep: "Callable[[dict[str, Any], dict[str, Any] | None], Awaitable[None]]",
     turn_stream: "_TurnStream | None",
+    result: _ResultRun | None = None,
 ) -> web.StreamResponse:
     """Answer the turn as Responses stream events, and *keep* how it ended.
 
     The events end on the ``Response`` the JSON answer would be. The headers leave
     before the turn ends, so a turn that cannot be answered is an ``error`` event.
+    A turn that wants its answer as data streams none of its reply text: its result
+    is one text delta, sent once the turn has ended.
     """
     resp = web.StreamResponse()
     resp.content_type = "text/event-stream"
@@ -703,18 +759,25 @@ async def _stream(
         for event in batch:
             await write_sse_or_abort(request, resp, encode(event))
 
+    #: When the stream last sent a keepalive for reply text it did not send.
+    kept_alive = [time.monotonic()]
+
     async def _said(text: str | None) -> None:
-        if text is None:
-            await write_sse_or_abort(request, resp, b": keepalive\n\n")
-        else:
+        if result is None and text is not None:
             await _write(events.text(text))
+        elif text is None or time.monotonic() - kept_alive[0] >= WAKE_SECS:
+            # A turn whose reply text is not streamed still shows it is alive.
+            kept_alive[0] = time.monotonic()
+            await write_sse_or_abort(request, resp, b": keepalive\n\n")
 
     kept = False
     try:
         await resp.prepare(request)
         await _write(events.start(answering.response("in_progress")))
         try:
-            final = await _answer(request, state, slot, task, answering, _said, turn_stream)
+            final = await _answer_turn(
+                request, state, slot, task, answering, _said, turn_stream, result
+            )
         except CallerGone:
             # Stopped for a reader that left: the ending the write path below keeps.
             raise ConnectionResetError from None
@@ -723,7 +786,10 @@ async def _stream(
             final = answering.response("failed", error=refusal.message)
             closed_on_error = True
         else:
-            batch = events.end(final)
+            batch = []
+            if result is not None and final["output"]:
+                batch = events.delta(final["output"][0]["content"][0]["text"])
+            batch += events.end(final)
             final = batch[-1]["response"]
             closed_on_error = False
         # Kept before the last events leave: a reader that saw the turn end finds it.
@@ -1357,6 +1423,39 @@ _GRANT_ROW_MARKS: Final = (
 )
 
 
+def _with_instruction(prompt: str, instruction: str) -> SegmentedPrompt:
+    """*prompt* with *instruction* after it, as injected context: never the caller's words."""
+    return SegmentedPrompt([*segments_of(prompt), (SOURCE_INJECTED, "\n\n" + instruction)])
+
+
+def _start_nudge(
+    request: web.Request, state: DashboardState, slot: Any, grant: GrantTurn | None
+) -> "asyncio.Task[Any]":
+    """Start the one more turn of a turn that ended without its result, on its session.
+
+    Its prompt is the gateway's (``crew_api_structured_output.NUDGE``), marked as
+    injected text, and the turn is charged to the caller as the first one was. Called
+    while the request's handler still holds the session's turns.
+    """
+    nudge = SegmentedPrompt([(SOURCE_INJECTED, structured.NUDGE)])
+    meta: dict[str, Any] = (
+        dict.fromkeys(_GRANT_ROW_MARKS, True)
+        if grant is not None
+        else {TEXT_INJECTED_META_KEY: True}
+    )
+    slot.append("user", nudge, "msg msg-u", meta=meta)
+    with initiated_by(actor_budget(request)):
+        task = spawn_guarded_turn(
+            state,
+            slot,
+            _run_chat(
+                state, slot, nudge, _directive_user_origin=grant is None, _message_is_typed=False
+            ),
+        )
+    slot.task = task
+    return task
+
+
 async def _run(
     request: web.Request,
     parsed: ParsedRequest,
@@ -1439,6 +1538,16 @@ async def _run(
         # wrote a grant's, so it is always marked injected and a card's (no
         # auto-approval), with commands and mentions off, and never the person's: the
         # row is what a session reopened from History keeps, without the grant's owner.
+        result: _ResultRun | None = None
+        if parsed.output_format is not None:
+            # The session lists the tool the result is handed in from here on: its
+            # servers read its tool policy when the turn starts them.
+            prompt = _with_instruction(prompt, structured.instruction(parsed.output_format))
+            result = _ResultRun(
+                structured.attach(slot, parsed.output_format),
+                functools.partial(_start_nudge, request, state, slot, grant),
+                lambda: bool((store.live.get(response_id) or {}).get(STOP_ASKED)),
+            )
         if grant is not None:
             meta: dict[str, Any] | None = dict.fromkeys(_GRANT_ROW_MARKS, True)
         elif isinstance(prompt, SegmentedPrompt):
@@ -1513,11 +1622,16 @@ async def _run(
                     store.live[response_id]["stream"] = stream_of_turn
                 await asyncio.shield(stream_of_turn.started())
             if parsed.stream:
-                return await _stream(request, state, slot, task, answering, _keep, stream_of_turn)
-            final = await _answer(request, state, slot, task, answering, None, stream_of_turn)
+                return await _stream(
+                    request, state, slot, task, answering, _keep, stream_of_turn, result
+                )
+            final = await _answer_turn(
+                request, state, slot, task, answering, None, stream_of_turn, result
+            )
             await _keep(final, None)
             return web.json_response(final)
     finally:
+        structured.detach(slot)
         if started is not None:
             # The caller of this function releases a conversation it named.
             conversations.release(started)
