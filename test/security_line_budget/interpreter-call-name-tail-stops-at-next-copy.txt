@@ -1,0 +1,6 @@
++29
+The two interpreter rows end the tail after spawn, exec and create_subprocess_ at the
+next copy of that name, so a word of repeated copies is read once instead of from
+every copy, and every verdict stays the same. The lines are the comment that says why,
+the call-name lines each row's pattern now needs, and the lookup-only aliases that
+keep a governance pin written in each row's prior spelling resolving to its row.
