@@ -1431,8 +1431,18 @@ Four sibling start refusals get the same row treatment, each with its own fix.
 `parent_identity_changed` and `foreign_private_copy` open the member editor at
 `/capabilities?tab=crews&crew=<member>`, where Built from picks a different
 agent; the `parent_identity_changed` copy also offers putting the parent back,
-since no dashboard surface stops following it. `project_identity_changed`
-offers no button, and the copy names the fix. A `private_template_shadowed`
+since no dashboard surface stops following it. A `project_identity_changed`
+row offers one button: "Switch to {{folder}}" (`components.folderProjectHint.use_folder_project`)
+moves this chat to `meta.project`, and when the row names no project, "Choose
+project" (`pages.chat.errorCard.choose_project`) opens the chat's project
+picker. The button shows only on the newest unresolved refusal
+(`capabilityRefusalIsNewest`), and never in an embedded or popout chat, a
+project-locked chat, a remote-bound chat, or one not yet confirmed to run on
+this machine (`useSlotRunsHere`); the copy still names the fix there. A chat
+pane (`ChatPane`: a Split View pane, and the chat on the Members page) offers
+it through its own project picker. It is withheld in a project-locked,
+remote-bound or not-yet-confirmed-local pane (`useSlotRunsHere`), and also on a
+surface without Kiro Crew's sign-in (`noSignIn`). A `private_template_shadowed`
 row offers Open file for `<meta.project>/.kiro/agents/<meta.file>` when
 `meta.project` is absolute; the fix is to move the file out of .kiro/agents or
 remove it, then send the message again. A
