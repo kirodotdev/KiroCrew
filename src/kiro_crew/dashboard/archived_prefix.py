@@ -70,6 +70,7 @@ async def live_offset(
     page: list[dict],
     *,
     window_may_predate_rotation: bool,
+    generation: int | None = None,
 ) -> int:
     """How far a resume page's cursor, counted in *slot*'s live rows, sits short of the corpus.
 
@@ -80,22 +81,48 @@ async def live_offset(
     live positions (``_disk_older_count`` plus the window), and *page* the rows
     it returns.
 
-    :func:`count` answers it while its record vouches and the window was loaded
-    after the newest rotation. A window that may predate one
-    (*window_may_predate_rotation*: an open slot keeps the ``_disk_older_count``
-    it loaded with) or a count the record does not vouch for is placed in the
-    corpus slot detail's full reader serves. 0 for a chat that never rotated,
-    for a chain whose later member rotated (:func:`_corpus_offset`), and when
-    the archive cannot be read: a resume does not fail for a derived count.
+    :func:`count` answers it while its record vouches and the window's count was taken
+    on the file's current rotation generation (*generation*, read with the
+    ``_disk_older_count`` the caller built *live_total* from): a rotation since then,
+    one that lands while a resume loads included, counted rows that *live_total*
+    counts too. Any other window, or a count the record does not vouch for, is placed
+    in the corpus slot detail's full reader serves. An open slot
+    (*window_may_predate_rotation*) of several files is always placed there, since
+    another file of its tab may have rotated since it loaded. 0 for a chat that never
+    rotated, and when the archive cannot be read: a resume does not fail for a
+    derived count.
     """
     try:
         archived = await asyncio.to_thread(count, conv_log, key)
-        if archived == 0 or (archived is not None and not window_may_predate_rotation):
+        if archived == 0:
+            return archived
+        # The window is current when the count the caller read was re-based on the
+        # file's own rotation generation (a save re-bases it after every rotation
+        # it sees). The slot's own fields are not read here: a save may re-base
+        # them after the caller built its cursor from the older count.
+        if archived is not None and await asyncio.to_thread(
+            _window_current, conv_log, key, generation, window_may_predate_rotation
+        ):
             return archived
         return await _corpus_offset(conv_log, slot, key, live_total, page)
     except Exception:
         logger.warning("rotated-archive count failed for %s", key, exc_info=True)
         return 0
+
+
+def _window_current(
+    conv_log: ConversationLog | None, key: str, generation: int | None, opened_before: bool
+) -> bool:
+    """Whether a count taken on rotation *generation* is current for *key*'s file.
+
+    A slot *opened_before* must be a chat of one file: :func:`count` reads the first
+    chain member's archive, which another member's generation does not cover.
+    """
+    if conv_log is None or generation is None:
+        return False
+    if opened_before and len(conv_log.chained_keys(key) or [key]) != 1:
+        return False
+    return conv_log.rotation_generation(key) == generation
 
 
 async def _corpus_offset(
@@ -110,11 +137,11 @@ async def _corpus_offset(
     window but not in that corpus, so a page row of that kind moves the page's
     first row one place older than its live position says.
     """
-    # shortcut: a chain member after the first that rotated puts its archive
-    # between live rows, so the window's live rows are not one block of the
-    # corpus and no flat offset places them; that chain keeps the live-row
-    # cursor. Upgrade by building such a resume page from the corpus itself.
-    if conv_log is None or await asyncio.to_thread(conv_log.chain_mid_rotation, key):
+    # A tab of several files holds to this too, whichever of them rotated: a window
+    # loaded since starts after the last archived row (``restored_rows.window_start``),
+    # and a rotation under an open window moves its rows into the corpus's archived
+    # part in place.
+    if conv_log is None:
         return 0
     from kiro_crew.dashboard.chat_handlers import (
         _UNOWED_WINDOW_ROLES,
@@ -179,7 +206,12 @@ def window_starts_on_disk(
 
 
 async def settle(
-    conv_log: ConversationLog, key: str, page: Page, archived: int | None
+    conv_log: ConversationLog,
+    key: str,
+    page: Page,
+    archived: int | None,
+    *,
+    total_only: bool = False,
 ) -> Page | None:
     """*page*, read from the live chain, at its place after *archived* rows; or ``None``.
 
@@ -190,7 +222,9 @@ async def settle(
     The page's prompt scan is finished here, in live-chain positions. ``None``
     as well when the page starts at the first live row (it may be short of rows
     the archive holds) or the scan ran out of live rows with budget left (the
-    full reader's goes on into the archive).
+    full reader's goes on into the archive). With *total_only* the caller serves
+    none of the page's rows, so a page at the first live row stands too: one row
+    larger than the rotation budget can be the whole live file.
     """
     if await asyncio.to_thread(count, conv_log, key) != archived:
         return None
@@ -204,12 +238,72 @@ async def settle(
             if prompt_above.needs_disk(plan)
             else plan[0]
         )
-    if start == 0 or (
+    if (start == 0 and not total_only) or (
         plan is not None and found is None and start < prompt_above.PROMPT_ABOVE_SCAN_ROWS
     ):
         return None
     placed = found and (found[0] + archived, found[1])
     return rows, total + archived, True, start + archived, plan and (placed, 0, 0)
+
+
+#: Rows :func:`archive_page` reads at a time while it looks for the prompt above a page.
+_PROMPT_CHUNK_ROWS = 200
+
+
+def in_archive(archived: int | None, before: int | None) -> bool:
+    """Whether a page ending at *before* holds only archived rows, so :func:`archive_page` serves it."""
+    return bool(archived) and before is not None and 0 < before <= (archived or 0)
+
+
+async def archive_page(
+    conv_log: ConversationLog,
+    key: str,
+    newest: Page,
+    archived: int | None,
+    *,
+    before: int,
+    limit: int,
+    with_prompt: bool,
+) -> Page | None:
+    """The page of *limit* rows ending at *before*, read from the archive itself; or ``None``.
+
+    *newest* is the chat's newest page as :func:`settle` placed it, read only for
+    the corpus total, which counts the live rows and the unsaved tail the archive
+    does not hold. Only the page's rows (and, *with_prompt*, the rows the prompt
+    scan reads above it) are read, so a page deep in a long chat costs what a
+    page of the live file costs. ``None`` sends the caller to the full reader:
+    the record does not vouch for the archive, or a rotation landed under the read.
+    """
+    from kiro_crew.history_archive_rows import read_rotated_range
+
+    start = max(0, before - limit)
+    scan = with_prompt and start > 0
+
+    def _read() -> tuple[list[dict], prompt_above.Found | None] | None:
+        # The archived rows are the first chain member's (``count`` vouches for that).
+        live = conv_log._path((conv_log.chained_keys(key) or [key])[0])
+        rows = read_rotated_range(conv_log._dir, live, start, before)
+        if rows is None:
+            return None
+        # Newest first, a chunk at a time, as the full reader's scan reads them:
+        # a prompt is usually a few rows up, and a chunk costs what a page does.
+        found: prompt_above.Found | None = None
+        end = start if scan else 0
+        stop = max(0, start - prompt_above.PROMPT_ABOVE_SCAN_ROWS)
+        while found is None and end > stop:
+            first = max(stop, end - _PROMPT_CHUNK_ROWS)
+            above = read_rotated_range(conv_log._dir, live, first, end)
+            if above is None:
+                return None
+            found = prompt_above.newest_prompt_in(above, first, budget=len(above))
+            end = first
+        return rows, found
+
+    got = await asyncio.to_thread(_read)
+    if got is None or await asyncio.to_thread(count, conv_log, key) != archived:
+        return None
+    rows, found = got
+    return rows, newest[1], start > 0, start, (found, 0, 0) if scan else None
 
 
 def page_reader(conv_log: ConversationLog | None) -> CorpusPages | None:

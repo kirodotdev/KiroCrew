@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
-from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -41,13 +40,13 @@ if TYPE_CHECKING:
         _recent_session_slot_name,
         _reconcile_mcp_app_claims,
         _restored_agent_name,
+        _restored_rows,
         _seed_session_tree,
         _takeover_ordering,
         _window_tail,
         _write_guards,
         carry_provenance,
         default_row_cls,
-        durable_row_count,
         effective_session_key,
         first_row_time,
         logger,
@@ -160,7 +159,7 @@ def _prefetch_rehydrate_inputs(
     ):
         messages = _window_tail.read_window_tail(conv_log, history_key, _WINDOW_ROWS)
     if messages is None:
-        messages = conv_log.read_messages_chained(history_key)
+        messages = _restored_rows.read(conv_log, history_key)
     return (
         meta,
         readable,
@@ -363,7 +362,7 @@ class _PendingWindow:
         tail = _window_tail.read_window_tail(conv_log, self._history_key, _WINDOW_ROWS)
         if tail is not None:
             return tail, claims
-        return conv_log.read_messages_chained(self._history_key), claims
+        return _restored_rows.read(conv_log, self._history_key), claims
 
     def __call__(
         self,
@@ -396,24 +395,19 @@ def _load_rehydrated_window(
     """
     if isinstance(messages, _window_tail.WindowTail):
         # Read through the page index: the older rows were counted, not loaded.
-        older_cut = messages.total - len(messages.rows)
-        older_durable = messages.older_durable
-        messages = messages.rows
+        slot._disk_older_count = messages.total - len(messages.rows)
+        _restored_rows.set_position_base(slot, messages.older_durable, messages.archived)
+        messages, older = messages.rows, 0
     else:
         # Only the recent window is loaded into memory; older on-disk lines become
         # the FROZEN PREFIX that saves never rewrite. _disk_older_count must
         # therefore count those older lines so the save model preserves them.
-        older_cut = max(0, len(messages) - _WINDOW_ROWS)
-        # Recomputed from the on-disk rows on every load (never trusted from any
-        # stored value): the durable-only view of the same prefix, which is what
-        # absolute message positions are built over. See ``init_transcript_fields``
-        # in dashboard/state_parts/slot_transcript.py. ``islice``, not
-        # ``messages[:older_cut]`` — this can run on the event loop for a large
-        # transcript, and a slice would copy the whole prefix.
-        older_durable = durable_row_count(islice(messages, older_cut))
-    slot._disk_older_count = older_cut
-    slot._disk_older_durable_count = older_durable
-    for m in messages[-_WINDOW_ROWS:]:
+        # The base absolute message positions are built over is recounted from the
+        # same rows on every load. See ``init_transcript_fields`` in
+        # dashboard/state_parts/slot_transcript.py.
+        older = _restored_rows.window_start(messages, _WINDOW_ROWS)
+        _restored_rows.set_frozen_prefix(slot, messages, older)
+    for m in messages[older:]:
         role = m.get("role", "assistant")
         cls = m.get("cls") or default_row_cls(role)
         content = m.get("content", "")
@@ -610,7 +604,7 @@ def _rehydrate_slot_from_history(
         applied = _metadata_codec.apply(state, slot, meta, purpose)
         # The generation of the line read above, before the rows the count is taken from.
         slot._disk_older_generation = _write_guards.rotation_generation(meta)
-        # Use read_messages_chained (not read_messages) so the loaded window walks
+        # A chained read (not read_messages) so the loaded window walks
         # the tab_id ancestry across forks, matching restore_recent_sessions.
         # read_messages alone caps visible history at 200 lines from THIS file and
         # drops the ancestor chain — long-running forked sessions would lose 200+
@@ -622,7 +616,7 @@ def _rehydrate_slot_from_history(
         elif _lazy_tail is not None:
             messages = []
         else:
-            messages = state.conversation_log.read_messages_chained(history_key)
+            messages = _restored_rows.read(state.conversation_log, history_key)
         if applied.minted_tab_id is not None:
             # Persist the freshly-minted tab_id AFTER the transcript read, never
             # before: on Windows the backfill's os.replace makes a concurrent open()
@@ -1077,7 +1071,7 @@ def _prefetch_recent_session(
         return meta, None, member_identity, agent, effort_marker, tail
     return (
         meta,
-        conv_log.read_messages_chained(key),
+        _restored_rows.read(conv_log, key),
         member_identity,
         agent,
         effort_marker,
@@ -1196,13 +1190,10 @@ def _apply_recent_session(
             slot._dirty = False
             logger.info("Restored session %s (%s) as a sidebar row", slot_name, slot.title)
             return
-        older_cut = max(0, len(messages) - 500)
-        slot._disk_older_count = older_cut
-        # Durable-only view of the same prefix, recomputed from disk on every load —
-        # see the equivalent line (and the islice rationale) in
-        # _rehydrate_slot_from_history.
-        slot._disk_older_durable_count = durable_row_count(islice(messages, older_cut))
-        for m in messages[-500:]:
+        # See the equivalent line in _load_rehydrated_window.
+        older = _restored_rows.window_start(messages, _WINDOW_ROWS)
+        _restored_rows.set_frozen_prefix(slot, messages, older)
+        for m in messages[older:]:
             role = m.get("role", "assistant")
             cls = m.get("cls") or default_row_cls(role)
             content = m.get("content", "")

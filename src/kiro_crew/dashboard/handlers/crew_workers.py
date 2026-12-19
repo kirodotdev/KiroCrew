@@ -30,6 +30,7 @@ are read fresh each time, so an unchanged world costs the live rows and nothing 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -41,7 +42,7 @@ from typing import Any, NamedTuple
 
 from aiohttp import web
 
-from kiro_crew import crew_mode
+from kiro_crew import crew_mode, history_archive_tail
 from kiro_crew.dashboard import session_approvals
 from kiro_crew.dashboard.conditional_get import conditional_json_response
 from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
@@ -543,7 +544,20 @@ def _closed_rows(state: Any, key: str) -> list[dict[str, Any]] | None:
     if log is None:
         return None
     try:
-        rows = log.read_messages_chained_tail(f"dashboard:{key}", CLOSED_LANE_ROWS)
+        history_key = f"dashboard:{key}"
+        rows = history_archive_tail.live_or_archived(
+            log,
+            history_key,
+            lambda: log.read_messages_chained_tail(history_key, CLOSED_LANE_ROWS),
+            # Each file's archived rows are newer than any row of the file before it.
+            lambda: history_archive_tail.read_newest_first(
+                log,
+                history_key,
+                lambda newest: list(itertools.islice(newest, CLOSED_LANE_ROWS))[::-1],
+                chained=True,
+            ),
+            chained=True,
+        )
     except Exception:
         logger.debug("crew timeline: no transcript for closed %s", key, exc_info=True)
         return None

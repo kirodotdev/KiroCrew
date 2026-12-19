@@ -73,7 +73,10 @@ from kiro_crew.history_consolidation_selection import (
     _select_semantic_rows,
     _SemanticSelection,
 )
-from kiro_crew.history_consolidation_skills import _session_touched_sensitive
+from kiro_crew.history_consolidation_skills import (
+    _rotated_session_touched_sensitive,
+    _session_touched_sensitive,
+)
 from kiro_crew.history_consolidation_span import (  # noqa: F401 - facade re-exports
     _CONSOLIDATION_DEFERRED,
     _CONSOLIDATION_EMPTY,
@@ -1317,7 +1320,9 @@ class HistoryConsolidator:
             return total, unconsolidated, False
         if not self.retry_eligible(key, message_count=total):
             return None
-        sensitive = self._log.read_newest_first(key, _session_touched_sensitive)
+        sensitive = self._log.read_newest_first(
+            key, _session_touched_sensitive
+        ) or _rotated_session_touched_sensitive(self._log, key)
         return total, unconsolidated, sensitive
 
     async def _session_end_pass(self, key: str, claim: _CountClaim) -> None:
@@ -1490,7 +1495,9 @@ class HistoryConsolidator:
         if remaining < 1:
             return True
         messages = await asyncio.to_thread(self._log._read_messages, key)
-        if _session_touched_sensitive(messages):
+        if _session_touched_sensitive(messages) or await asyncio.to_thread(
+            _rotated_session_touched_sensitive, self._log, key
+        ):
             self._logger.info("consolidate_now skipped for %s: sensitive session", key)
             return True
         first_pass = True
@@ -1503,7 +1510,9 @@ class HistoryConsolidator:
                 # deliberately consolidates a sensitive session for memory and
                 # suppresses only skill synthesis.
                 messages = await asyncio.to_thread(self._log._read_messages, key)
-                if _session_touched_sensitive(messages):
+                if _session_touched_sensitive(messages) or await asyncio.to_thread(
+                    _rotated_session_touched_sensitive, self._log, key
+                ):
                     self._logger.info(
                         "consolidate_now stopped for %s: session turned sensitive mid-drain",
                         key,

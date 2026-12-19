@@ -116,6 +116,49 @@ def test_an_edited_or_id_less_row_is_archived_again(tmp_path):
     assert history_archive_text.already_archived(tmp_path, "chat", lines) == set()
 
 
+def test_rows_no_segment_names_are_new_without_parsing_the_segments(tmp_path, monkeypatch):
+    """After a restart no segment is in the memo: a first row none names ends the compare."""
+    from kiro_crew import history_archive_text
+    from kiro_crew.history_files import _archive_lines
+
+    def rows(first, last):
+        at = "2026-01-01T00:{:02d}:00"
+        return [
+            json.dumps({**_msg(f"q{i}", f"m{i}x"), "ts": at.format(i)}) + "\n"
+            for i in range(first, last)
+        ]
+
+    _archive_lines("chat", rows(0, 3), "rotate", base=tmp_path)
+    _archive_lines("chat", rows(3, 6), "rotate", base=tmp_path)
+    parsed = []
+    real = history_archive_text._segment_digests
+    monkeypatch.setattr(
+        history_archive_text, "_segment_digests", lambda path: parsed.append(path) or real(path)
+    )
+    assert history_archive_text.already_archived(tmp_path, "chat", rows(6, 9)) == set()
+    assert parsed == []
+    # Rows held across both segments are still found, from the older one on.
+    assert history_archive_text.already_archived(tmp_path, "chat", rows(2, 8)) == {0, 1, 2, 3}
+
+
+def test_a_compaction_segment_does_not_hide_an_older_rotations_rows(tmp_path):
+    """A newer ``compact`` segment that starts no later than the dropped rows is passed over."""
+    from kiro_crew import history_archive_text
+    from kiro_crew.history_files import _archive_lines
+
+    at = "2026-01-01T00:{:02d}:00"
+    lines = [json.dumps({**_msg(f"q{i}", f"m{i}x"), "ts": at.format(i)}) + "\n" for i in range(5)]
+    summed = json.dumps({**_msg("summed up", "c1x"), "ts": at.format(2)}) + "\n"
+    _archive_lines("chat", lines, "rotate", base=tmp_path)
+    _archive_lines("chat", [summed], "compact", base=tmp_path)
+    segments = history_archive_text.rotated_segment_paths(tmp_path, "chat")
+    assert [json.loads(p.open().readline())["reason"] for p in segments] == ["rotate", "compact"]
+    # The open tab wrote rows 2 on back; the rotation holds them.
+    copies, holders = history_archive_text.archived_copies(tmp_path, "chat", lines[2:])
+    assert copies == {0, 1, 2}
+    assert holders == segments[:1]
+
+
 def _msg(content, mid=None):
     row = {"role": "user", "content": content}
     return {**row, "meta": {"mid": mid}} if mid else row

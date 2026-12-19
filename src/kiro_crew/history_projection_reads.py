@@ -280,48 +280,8 @@ class TranscriptReadProjection:
         messages: list[dict] = []
         with open(path, "rb") as handle:
             for raw in bounded_raw_records(handle, path, label="history_projection"):
-                if b'"file_changes"' not in raw:
-                    continue
-                try:
-                    data = json.loads(raw)
-                except ValueError:
-                    continue
-                if not isinstance(data, dict) or data.get("_type") == "metadata":
-                    continue
-                meta = data.get("meta")
-                if not isinstance(meta, dict):
-                    continue
-                file_changes = meta.get("file_changes")
-                if not isinstance(file_changes, list):
-                    continue
-                # Keep only the string ``path`` of each change: the one reader
-                # (the Artifacts session-docs scan) uses nothing else, and the
-                # ``before``/``after`` bodies made the cache ~112 MB on a real
-                # store. Entries without a string path were skipped by that
-                # reader anyway, so dropping them here changes no output.
-                # ``omitted_reason`` is kept too, a short marker: the Files tab
-                # skips a write whose outcome was never proven.
-                paths = [
-                    {"path": fc["path"]}
-                    | (
-                        {"omitted_reason": fc["omitted_reason"]}
-                        if isinstance(fc.get("omitted_reason"), str)
-                        else {}
-                    )
-                    for fc in file_changes
-                    if isinstance(fc, dict) and isinstance(fc.get("path"), str)
-                ]
-                # How many changed files the turn's budget left out of
-                # ``file_changes``: a reader listing them must know the row is short.
-                omitted = meta.get("file_changes_omitted_files")
-                if not (isinstance(omitted, int) and not isinstance(omitted, bool) and omitted > 0):
-                    omitted = 0
-                if not paths and not omitted:
-                    continue
-                kept_meta: dict = {"file_changes": paths}
-                if omitted:
-                    kept_meta["file_changes_omitted_files"] = omitted
-                messages.append({"ts": data.get("ts"), "role": data.get("role"), "meta": kept_meta})
+                if (row := _file_change_row(raw)) is not None:
+                    messages.append(row)
 
         try:
             after = path.stat()
@@ -337,6 +297,17 @@ class TranscriptReadProjection:
                 gen=generation,
             )
         return messages
+
+    def archived_file_change_reader(self) -> Callable[[str], list[dict]]:
+        """A reader of a key's :meth:`read_file_change_messages` rows in its ``rotate`` segments.
+
+        A document whose only file-change row size rotation moved to the archive
+        is still the chat's (the Artifacts scan). For one scan of many chats: the
+        archive is listed once, on the first call, and grouped by transcript, so the
+        scan makes that call after its last live read (a rotation between the two
+        would hide the rows it moved). An unreadable listing or segment reads as no rows.
+        """
+        return _ArchivedFileChangeScan(self._log._dir)
 
     def _chain_keys(self, key: str) -> list[str]:
         """Return the established chronological tab chain for *key* (never empty)."""
@@ -518,7 +489,11 @@ class TranscriptReadProjection:
         the corpus once per page and archives change only on a rotation, so the
         multi-MB parse must not repeat per scroll step.
         """
-        from kiro_crew.history_archive_text import page_row_count, rotated_segment_paths
+        from kiro_crew.history_archive_text import (
+            page_row_count,
+            rotated_segment_paths,
+            transient_row_count,
+        )
 
         # Raises when the archive DIRECTORY cannot be listed: `return []` there is
         # indistinguishable from "this session never rotated", and an unreadable
@@ -538,7 +513,9 @@ class TranscriptReadProjection:
                 raise OSError(f"rotated segment {p.name} could not be stat'd") from exc
             sig.append((p.name, st.st_size, st.st_mtime_ns))
         cache: (
-            _LRUCache[tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int]] | None]]
+            _LRUCache[
+                tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int, int]] | None]
+            ]
             | None
         ) = getattr(self, "_rotated_cache", None)
         if cache is None:
@@ -551,9 +528,9 @@ class TranscriptReadProjection:
             return hit[1]
         rows: list[dict] = []
         prev_seg_rows: list[dict] = []
-        # Each ``rotate`` segment's row count, for ``record_full_read``; ``None``
+        # Each ``rotate`` segment's row and transient-row counts, for ``record_full_read``; ``None``
         # once a segment repeats rows of another, when no per-segment count adds up.
-        seg_counts: list[tuple[Path, int]] | None = []
+        seg_counts: list[tuple[Path, int, int]] | None = []
         # A transient segment read failure is neither cached nor served. A
         # finished rotation's stat signature never changes, so a cached empty
         # entry would hide the transcript's head until restart. Serving it
@@ -652,7 +629,7 @@ class TranscriptReadProjection:
             if dropped or seg_count is None:
                 seg_counts = None
             elif seg_counts is not None:
-                seg_counts.append((p, seg_count))
+                seg_counts.append((p, seg_count, transient_row_count(seg_rows)))
             rows.extend(merged)
             prev_seg_rows = seg_rows
         if complete:
@@ -695,32 +672,37 @@ class TranscriptReadProjection:
             keys = [key]
         messages: list[dict] = []
         for chained_key in keys:
-            # LIVE FIRST, then the archive. These are two separate snapshots, so a
-            # rotation can land between them, and the ORDER decides which way that
-            # race fails. Archive-then-live loses rows: the archive snapshot
-            # predates the rotation so it lacks the newly-archived rows, the live
-            # snapshot postdates the head rewrite that removed them, and those rows
-            # appear in NEITHER — silently absent, with every index above them
-            # shifted. Live-then-archive can only ever DUPLICATE them, which is the
-            # exact condition `drop_persisted_tail_prefix` below already removes.
-            live = self._log._read_messages(chained_key)
-            rotated = self.read_rotated_messages(chained_key)
-            # Rotation archives first and rewrites the live head second, so it
-            # never loses the only copy; a crash in between leaves rows in both
-            # files. A duplicate would shift every cursor and fork index above it.
-            deduped = drop_persisted_tail_prefix(rotated, live)
-            # No row in two files: the segments' row counts add up to `rotated`
-            # and all of it comes before the live file's first row, which is what
-            # a page read from the live file alone needs (`rotated_row_count`).
-            # Only the counts of the list this read checked are recorded.
-            hit = getattr(self, "_rotated_cache", {}).get(chained_key)
-            if deduped is live and live and hit and hit[1] is rotated and hit[2]:
-                from kiro_crew.history_archive_text import record_full_read
-
-                record_full_read(self._log._dir, self._log._path(chained_key).stem, hit[2], live[0])
+            _live, rotated, deduped = self.live_and_rotated(chained_key)
             messages.extend(rotated)
             messages.extend(deduped)
         return messages
+
+    def live_and_rotated(self, key: str) -> tuple[list[dict], list[dict], list[dict]]:
+        """*key*'s live rows, its archived rows, and the live rows no archive holds."""
+        # LIVE FIRST, then the archive. These are two separate snapshots, so a
+        # rotation can land between them, and the ORDER decides which way that
+        # race fails. Archive-then-live loses rows: the archive snapshot
+        # predates the rotation so it lacks the newly-archived rows, the live
+        # snapshot postdates the head rewrite that removed them, and those rows
+        # appear in NEITHER — silently absent, with every index above them
+        # shifted. Live-then-archive can only ever DUPLICATE them, which is the
+        # exact condition `drop_persisted_tail_prefix` below already removes.
+        live = self._log._read_messages(key)
+        rotated = self.read_rotated_messages(key)
+        # Rotation archives first and rewrites the live head second, so it
+        # never loses the only copy; a crash in between leaves rows in both
+        # files. A duplicate would shift every cursor and fork index above it.
+        deduped = drop_persisted_tail_prefix(rotated, live)
+        # No row in two files: the segments' row counts add up to `rotated`
+        # and all of it comes before the live file's first row, which is what
+        # a page read from the live file alone needs (`rotated_row_count`).
+        # Only the counts of the list this read checked are recorded.
+        hit = getattr(self, "_rotated_cache", {}).get(key)
+        if deduped is live and live and hit and hit[1] is rotated and hit[2]:
+            from kiro_crew.history_archive_text import record_full_read
+
+            record_full_read(self._log._dir, self._log._path(key).stem, hit[2], live[0])
+        return live, rotated, deduped
 
     def read_rotated_messages_chained(self, key: str) -> list[dict]:
         """All rotate-archived rows across *key*'s tab chain, chain order."""
@@ -1875,3 +1857,135 @@ class TranscriptReadProjection:
         messages = self._log._read_messages(key)
         split = max(0, len(messages) - keep_recent * 2)
         return messages[:split], messages[split:]
+
+
+def _file_change_row(raw: bytes) -> dict | None:
+    """One transcript line's lightweight file-change row, or None (``read_file_change_messages``)."""
+    if b'"file_changes"' not in raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("_type") == "metadata":
+        return None
+    meta = data.get("meta")
+    if not isinstance(meta, dict):
+        return None
+    file_changes = meta.get("file_changes")
+    if not isinstance(file_changes, list):
+        return None
+    # Keep only the string ``path`` of each change: the one reader
+    # (the Artifacts session-docs scan) uses nothing else, and the
+    # ``before``/``after`` bodies made the cache ~112 MB on a real
+    # store. Entries without a string path were skipped by that
+    # reader anyway, so dropping them here changes no output.
+    # ``omitted_reason`` is kept too, a short marker: the Files tab
+    # skips a write whose outcome was never proven.
+    paths = [
+        {"path": fc["path"]}
+        | (
+            {"omitted_reason": fc["omitted_reason"]}
+            if isinstance(fc.get("omitted_reason"), str)
+            else {}
+        )
+        for fc in file_changes
+        if isinstance(fc, dict) and isinstance(fc.get("path"), str)
+    ]
+    # How many changed files the turn's budget left out of
+    # ``file_changes``: a reader listing them must know the row is short.
+    omitted = meta.get("file_changes_omitted_files")
+    if not (isinstance(omitted, int) and not isinstance(omitted, bool) and omitted > 0):
+        omitted = 0
+    if not paths and not omitted:
+        return None
+    kept_meta: dict = {"file_changes": paths}
+    if omitted:
+        kept_meta["file_changes_omitted_files"] = omitted
+    return {"ts": data.get("ts"), "role": data.get("role"), "meta": kept_meta}
+
+
+#: ``path -> ((size, mtime_ns), rows)`` for archive segments: a segment is never
+#: rewritten, so its file-change rows are read once per process. Bounded by the
+#: allocated size of every object an entry keeps (a shared key string counts each time).
+_SEGMENT_FILE_CHANGES_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _retained_bytes(value: object) -> int:
+    """The allocated size of *value* and of every object inside its dicts, lists and tuples."""
+    import sys
+
+    total = 0
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        total += sys.getsizeof(item)
+        if isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+    return total
+
+
+_segment_file_changes: _LRUCache[tuple[tuple[int, int], list[dict]]] = _LRUCache(
+    maxsize=0,
+    max_weight=_SEGMENT_FILE_CHANGES_MAX_BYTES,
+    weigh=_retained_bytes,
+)
+
+
+class _ArchivedFileChangeScan:
+    """:meth:`TranscriptReadProjection.archived_file_change_reader`'s reader, one per scan."""
+
+    def __init__(self, base_dir: Path) -> None:
+        self._base_dir = base_dir
+        self._segments: dict[str, list[Path]] | None = None
+
+    def __call__(self, key: str) -> list[dict]:
+        import os
+
+        from kiro_crew import history as facade
+        from kiro_crew.history_archive_text import segments_by_owner
+
+        if self._segments is None:
+            try:
+                self._segments = segments_by_owner(self._base_dir)
+            except OSError:
+                self._segments = {}
+        # No ``_path``: its ``exists`` would stat a transcript the indexed
+        # listing vouches for; the segment lookup takes the key itself.
+        return _archived_file_change_rows(
+            self._segments.get(os.path.normcase(facade._safe_key(key)), [])
+        )
+
+
+def _archived_file_change_rows(segments: list[Path]) -> list[dict]:
+    """File-change rows of the ``rotate`` archive *segments*, in their order.
+
+    An unreadable segment is skipped: the live rows still list.
+    """
+    rows: list[dict] = []
+    for segment in segments:
+        try:
+            st = segment.stat()
+            stamp = (st.st_size, st.st_mtime_ns)
+            cached = _segment_file_changes.get(str(segment))
+            if cached is None or cached[0] != stamp:
+                found: list[dict] = []
+                with open(segment, "rb") as handle:
+                    header = handle.readline(4096)
+                    try:
+                        reason = json.loads(header).get("reason")
+                    except (ValueError, RecursionError, AttributeError):
+                        reason = None
+                    if reason == "rotate":
+                        for raw in bounded_raw_records(handle, segment, label="history_projection"):
+                            if (row := _file_change_row(raw)) is not None:
+                                found.append(row)
+                cached = (stamp, found)
+                _segment_file_changes[str(segment)] = cached
+        except OSError:
+            continue
+        rows.extend(cached[1])
+    return rows

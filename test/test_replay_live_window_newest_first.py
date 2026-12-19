@@ -95,9 +95,13 @@ def test_the_held_rows_give_the_replay_of_every_row(seed: int) -> None:
     live = [*pending, *([current] if current is not None else []), *excluded]
     quotas = {"conv_max": 6, "inject_max": 2}
     held = _replay._merge_candidates(disk, live, **quotas)
-    assert _replay_of(held, pending, current, excluded, **quotas) == _replay_of(
-        disk, pending, current, excluded, **quotas
-    )
+    want = _replay_of(disk, pending, current, excluded, **quotas)
+    assert _replay_of(held, pending, current, excluded, **quotas) == want
+    assert all(r["role"] in _replay.REPLAY_ROLES for r in held if r.get("ts"))
+    # A rotated chat is read from its end, and holds no more.
+    back = _replay._merge_candidates(iter(disk[::-1]), live, newest_first=True, **quotas)
+    assert _replay_of(back, pending, current, excluded, **quotas) == want
+    assert len(back) <= len(held) + 1
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -156,3 +160,7 @@ def test_only_the_newest_rows_are_held() -> None:
     ]
     held = _replay._merge_candidates(disk, [], conv_max=6, inject_max=2)
     assert held == disk[-6:]
+    assert (
+        _replay._merge_candidates(disk[::-1], [], conv_max=6, inject_max=2, newest_first=True)
+        == held
+    )

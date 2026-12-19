@@ -1,0 +1,1066 @@
+"""A dashboard chat's own save rotates an oversized transcript, keeping its window's rows.
+
+A chat written only by its slot saves (a Bot) never meets ``ConversationLog.append``'s
+rotation, so the save rotates it, and only rows older than the open window may leave
+the file. The segment it cuts outlives archive retention, as live rows do.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from collections import Counter
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_app, _make_state
+
+
+@pytest.mark.asyncio
+async def test_save_rotates_only_the_frozen_prefix(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.chat import (
+        _history_key_for,
+        _save_slot_to_history,
+        restore_recent_sessions,
+    )
+
+    turns = 400
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    for i in range(turns):
+        slot.append("user", f"question {i}")
+        slot.append("assistant", f"answer {i}")
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.clear()
+    restore_recent_sessions(state, window_minutes=9999)
+    slot = state._slots["s1"]
+    key = _history_key_for("s1")
+    log = state.conversation_log
+    path = log._path(key)
+    assert slot._disk_older_count == 2 * turns - 500
+
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    await asyncio.to_thread(_all_consolidated, log, key)
+    slot.append("user", "question new")
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+
+    live = [m.get("content") for m in log.read_messages(key)]
+    # The window (500 rows, more than _SESSION_KEEP_LINES) stays whole; the prefix left.
+    assert len(live) == 501
+    assert live[0] == f"question {turns - 250}" and live[-1] == "question new"
+    assert log.rotation_generation(key) == 1
+    # The slot's count already describes the rotated file: the live rows are its window.
+    # The durable count is the absolute position base (session-control cursors, turn
+    # ordinals), so it stays; the rotated-row count says how many of its rows left the file.
+    assert slot._disk_older_count == 0
+    assert slot._disk_older_durable_count == 2 * turns - 500
+    assert slot._disk_older_rotated_rows == 2 * turns - 500
+    assert slot._disk_older_generation == 1
+
+    # A second save writes nothing twice.
+    slot.append("assistant", "answer new")
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    assert slot._disk_older_count == 0
+    full = [m.get("content") for m in log.read_messages_chained_full(key)]
+    assert [n for n in Counter(full).values() if n > 1] == []
+    want = [t for i in range(turns) for t in (f"question {i}", f"answer {i}")]
+    assert full == want + ["question new", "answer new"]
+
+
+@pytest.mark.asyncio
+async def test_save_never_drops_window_rows_over_the_byte_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    for i in range(50):
+        slot.append("user", f"question {i} " + "x" * 2000)
+    slot.drain()
+    key = _history_key_for("s1")
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", 10_000)
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    # Every row is in the window, so nothing may leave even though the file is over budget.
+    assert len(state.conversation_log.read_messages(key)) == 50
+    assert state.conversation_log.rotation_generation(key) == 0
+
+
+@pytest.mark.asyncio
+async def test_pages_after_the_rotating_save_keep_the_bounded_reader(tmp_path, monkeypatch):
+    """Before the next save, a page read is checked against the rotated file and passes."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.chat import (
+        _history_key_for,
+        _save_slot_to_history,
+        restore_recent_sessions,
+    )
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    for i in range(400):
+        slot.append("user", f"question {i}")
+        slot.append("assistant", f"answer {i}")
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.clear()
+    restore_recent_sessions(state, window_minutes=9999)
+    slot = state._slots["s1"]
+    key = _history_key_for("s1")
+    log = state.conversation_log
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", log._path(key).stat().st_size // 2)
+    await asyncio.to_thread(_all_consolidated, log, key)
+    slot.append("user", "question new")
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    assert log.rotation_generation(key) == 1
+
+    full_reads: list[str] = []
+    real = log.read_messages_chained_full
+
+    def recording(k: str) -> list[dict]:
+        full_reads.append(k)
+        return real(k)
+
+    monkeypatch.setattr(log, "read_messages_chained_full", recording)
+    want = [m.get("content") for m in real(key)]
+    async with TestClient(TestServer(_make_app(state))) as client:
+        for query, rows in (("?limit=100", want[-100:]), ("?limit=100&before=200", want[100:200])):
+            resp = await client.get(f"/api/chat/slots/s1{query}")
+            data = await resp.json()
+            assert [m["content"] for m in data["messages"]] == rows, query
+            assert data["total"] == len(want)
+    assert full_reads == []
+
+
+@pytest.mark.asyncio
+async def test_a_saved_segment_outlives_retention(tmp_path, monkeypatch):
+    """Retention expires an append's segment; a save's segment waits for the chat's delete."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    import kiro_crew.history as history
+    import kiro_crew.history_files as history_files
+    from kiro_crew.dashboard.chat import (
+        _history_key_for,
+        _save_slot_to_history,
+        restore_recent_sessions,
+    )
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    for i in range(400):
+        slot.append("user", f"question {i}")
+        slot.append("assistant", f"answer {i}")
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.clear()
+    restore_recent_sessions(state, window_minutes=9999)
+    slot = state._slots["s1"]
+    log = state.conversation_log
+    key = _history_key_for("s1")
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", log._path(key).stat().st_size // 2)
+    await asyncio.to_thread(_all_consolidated, log, key)
+    slot.append("user", "question new")
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    archive = log._dir / "archive"
+    (saved,) = archive.glob("*.jsonl")
+    appended = history_files._archive_lines(
+        "other_chat", ['{"role": "user", "content": "x"}\n'], "rotate", base=log._dir
+    )
+    assert appended is not None
+    old = 1_000_000.0
+    for p in (saved, appended):
+        os.utime(p, (old, old))
+    monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
+    history_files._cleanup_old_archives(retention_days=1, base=log._dir)
+    assert saved.exists() and not appended.exists()
+    rows = [m.get("content") for m in log.read_messages_chained_full(key)]
+    assert rows[0] == "question 0" and len(rows) == 801
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_save_leaves_rotation_to_the_next_save(tmp_path, monkeypatch):
+    """A rewind's save puts its own count back afterwards, so it must not rotate."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.chat import (
+        _history_key_for,
+        _save_slot_to_history,
+        restore_recent_sessions,
+    )
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    for i in range(400):
+        slot.append("user", f"question {i}")
+        slot.append("assistant", f"answer {i}")
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.clear()
+    restore_recent_sessions(state, window_minutes=9999)
+    slot = state._slots["s1"]
+    log = state.conversation_log
+    key = _history_key_for("s1")
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", log._path(key).stat().st_size // 2)
+    before = slot._disk_older_count
+    await asyncio.to_thread(
+        _save_slot_to_history,
+        state,
+        slot,
+        list(slot.messages),
+        expected_disk_older_count=slot._disk_older_count,
+    )
+    # The snapshot save does not cut the frozen prefix itself: the count stays
+    # the caller's to put back, and the next ordinary save re-bases it.
+    assert slot._disk_older_count == before
+    slot.append("user", "question new")
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    full = [m.get("content") for m in log.read_messages_chained_full(key)]
+    assert [n for n in Counter(full).values() if n > 1] == []
+    assert len(full) == 801
+
+
+@pytest.mark.asyncio
+async def test_a_save_a_turn_waits_for_leaves_rotation_to_the_idle_flush(tmp_path, monkeypatch):
+    """No awaited save, and no save during a turn, holds the lock for the rotation."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.chat import (
+        _history_key_for,
+        _save_slot_to_history,
+        restore_recent_sessions,
+    )
+    from kiro_crew.dashboard.chat_persistence import (
+        save_all_slots_to_history,
+        save_slot_off_loop,
+    )
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    for i in range(400):
+        slot.append("user", f"question {i}")
+        slot.append("assistant", f"answer {i}")
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.clear()
+    restore_recent_sessions(state, window_minutes=9999)
+    slot = state._slots["s1"]
+    log = state.conversation_log
+    key = _history_key_for("s1")
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", log._path(key).stat().st_size // 2)
+
+    # Rows consolidation has not read hold the file back, so nothing is owed.
+    slot.append("user", "question new")
+    assert await save_slot_off_loop(state, slot)
+    assert not slot._rotation_owed
+    await asyncio.to_thread(_all_consolidated, log, key)
+    slot.append("assistant", "answer new")
+    assert await save_slot_off_loop(state, slot)
+    assert slot._rotation_owed and log.rotation_generation(key) == 0
+
+    # The periodic flush leaves the file alone while the turn runs.
+    slot.task = asyncio.get_running_loop().create_future()
+    slot.append("assistant", "answer more")
+    await asyncio.to_thread(state._flush_dirty_slots)
+    assert not slot._dirty
+    assert slot._rotation_owed and log.rotation_generation(key) == 0
+
+    # Nor does the shutdown save rotate: its deadline is for the slots that owe a write.
+    slot.task.set_result(None)
+    slot.append("assistant", "answer last")
+    await asyncio.to_thread(save_all_slots_to_history, state)
+    assert slot._rotation_owed and log.rotation_generation(key) == 0
+
+    # The next pass moves the prefix although no row is new.
+    slot._dirty = False
+    await asyncio.to_thread(state._flush_dirty_slots)
+    assert not slot._rotation_owed and log.rotation_generation(key) == 1
+    assert (slot._disk_older_count, slot._disk_older_rotated_rows) == (0, 300)
+    assert len(log.read_messages(key)) == 504
+    full = [m.get("content") for m in log.read_messages_chained_full(key)]
+    assert len(full) == len(set(full)) == 804
+
+
+@pytest.mark.asyncio
+async def test_a_prefix_shorter_than_the_kept_rows_waits(tmp_path, monkeypatch):
+    """A save does not cut a segment of a few rows, nor read the file to decide that."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.chat import (
+        _history_key_for,
+        _save_slot_to_history,
+        restore_recent_sessions,
+    )
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    for i in range(300):
+        slot.append("user", f"question {i}")
+        slot.append("assistant", f"answer {i}")
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.clear()
+    restore_recent_sessions(state, window_minutes=9999)
+    slot = state._slots["s1"]
+    key = _history_key_for("s1")
+    log = state.conversation_log
+    assert slot._disk_older_count == 100 < history._SESSION_KEEP_LINES
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", log._path(key).stat().st_size // 2)
+    slot.append("user", "question new")
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    assert log.rotation_generation(key) == 0
+    assert len(log.read_messages(key)) == 601
+
+
+@pytest.mark.asyncio
+async def test_an_appends_rotation_leaves_the_open_window(tmp_path, monkeypatch):
+    """Another writer's append rotates only rows older than the window: no row is there twice."""
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.chat import (
+        _history_key_for,
+        _save_slot_to_history,
+        restore_recent_sessions,
+    )
+
+    turns = 400
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    for i in range(turns):
+        slot.append("user", f"question {i}")
+        slot.append("assistant", f"answer {i}")
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.clear()
+    restore_recent_sessions(state, window_minutes=9999)
+    slot = state._slots["s1"]
+    key = _history_key_for("s1")
+    log = state.conversation_log
+    path = log._path(key)
+    slot._pending_rewrite = True  # the next save writes the whole file
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    prefix = 2 * turns - 500
+    assert log.get_metadata(key)["rows_before_window"] == prefix
+
+    # A workflow result appends to the chat and its append rotates the file. The
+    # budget still holds the window, so the stamp bounds the rotation.
+    generation = log.rotation_generation(key)
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size * 4 // 5)
+    # An id keeps the row apart from the next one when both land in one clock tick.
+    log.append(key, "assistant", "workflow result", mid="workflow-result")
+    assert log.rotation_generation(key) == generation + 1
+    slot.append("user", "question new")
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    # The save counts the rotated prefix, so the page check still adds up.
+    assert (slot._disk_older_count, slot._disk_older_rotated_rows) == (0, prefix)
+    assert slot._disk_older_durable_count == prefix
+    assert slot._disk_older_generation == log.rotation_generation(key)
+
+    on_disk = [
+        line
+        for p in [*sorted((log._dir / "archive").glob("*.jsonl")), path]
+        for line in p.read_text(encoding="utf-8").splitlines()[1:]
+    ]
+    import json
+
+    contents = Counter(json.loads(line).get("content") for line in on_disk)
+    assert [c for c, n in contents.items() if n > 1] == []
+    assert contents["question 0"] == 1 and contents[f"answer {turns - 1}"] == 1
+
+
+async def _unstamped_tab(tmp_path, monkeypatch, turns: int):
+    """An idle open tab whose file, from before the stamp, an append took over the cap."""
+    import json
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.chat import (
+        _history_key_for,
+        _save_slot_to_history,
+        restore_recent_sessions,
+    )
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("s1")
+    for i in range(turns):
+        slot.append("user", f"question {i}")
+        slot.append("assistant", f"answer {i}")
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    key = _history_key_for("s1")
+    log = state.conversation_log
+    path = log._path(key)
+    # The file as a save before the stamp wrote it: a tab id, no stamp.
+    head, rows = path.read_text(encoding="utf-8").split("\n", 1)
+    meta = json.loads(head)
+    assert meta.pop("rows_before_window") == 0 and meta.get("tab_id")
+    path.write_text(json.dumps(meta) + "\n" + rows, encoding="utf-8")
+    log._invalidate_cache(key)
+    state._slots.clear()
+    restore_recent_sessions(state, window_minutes=9999)
+    slot = state._slots["s1"]
+    assert slot.messages and not slot._dirty
+
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size * 4 // 5)
+    # An id keeps the row apart from the next one when both land in one clock tick.
+    log.append(key, "assistant", "workflow result", mid="workflow-result")
+    assert log.rotation_generation(key) == 0  # the append left the file whole
+    return state, slot, key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_message", [True, False], ids=["message", "idle"])
+async def test_an_appends_rotation_leaves_an_unstamped_tab_file_whole(
+    tmp_path, monkeypatch, new_message
+):
+    """An append does not rotate a tab's file from before the stamp, so no row is written twice.
+
+    The tab's next save stamps it; for a tab with nothing to save, the periodic flush does.
+    """
+    import json
+
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.chat import _save_slot_to_history
+
+    turns = 400
+    state, slot, key = await _unstamped_tab(tmp_path, monkeypatch, turns)
+    log = state.conversation_log
+    path = log._path(key)
+    if new_message:
+        slot.append("user", "question new")
+        await asyncio.to_thread(_save_slot_to_history, state, slot)
+    else:
+        await asyncio.to_thread(state._flush_dirty_slots)
+
+    on_disk = [
+        json.loads(line).get("content")
+        for p in [*sorted((log._dir / "archive").glob("*.jsonl")), path]
+        for line in p.read_text(encoding="utf-8").splitlines()[1:]
+    ]
+    assert [c for c, n in Counter(on_disk).items() if n > 1] == []
+    assert len(on_disk) == 2 * turns + 1 + new_message
+    # That save stamped the file (and rotated its prefix); an append rotates it again.
+    assert log.get_metadata(key)["rows_before_window"] == slot._disk_older_count
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size * 4 // 5)
+    generation = log.rotation_generation(key)
+    log.append(key, "assistant", "x" * (path.stat().st_size // 4))
+    assert log.rotation_generation(key) == generation + 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_first_stamp_is_tried_again_and_a_written_one_is_not(tmp_path, monkeypatch):
+    """A busy or failed save stays owed to the next flush; after one save the flush is quiet."""
+    from kiro_crew.dashboard import chat
+    from kiro_crew.history_locks import HistoryLockBusy
+
+    state, slot, key = await _unstamped_tab(tmp_path, monkeypatch, 400)
+    save = chat._save_slot_to_history
+    outcomes = [HistoryLockBusy("busy"), OSError("disk full"), None]
+    calls = []
+
+    def saver(*args, **kwargs):
+        calls.append(outcomes[len(calls)])
+        if calls[-1] is not None:
+            raise calls[-1]
+        return save(*args, **kwargs)
+
+    monkeypatch.setattr(chat, "_save_slot_to_history", saver)
+    for owed in (True, True, False, False, False):
+        await asyncio.to_thread(state._flush_dirty_slots)
+        assert slot._rotation_owed is owed
+    assert calls == outcomes
+    assert "rows_before_window" in state.conversation_log.get_metadata(key)
+
+
+def test_an_unstamped_file_no_tab_saves_rotates_at_twice_the_cap(tmp_path, monkeypatch):
+    """Only appends reach such a file, so an append bounds it and leaves a restore's rows."""
+    import json
+
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.chat_persistence import _WINDOW_ROWS
+
+    rows = _rows(3000)
+    meta = {"created_at": "x", "tab_id": "t1", "memory_mode": "persistent"}
+    log, path = _transcript(tmp_path, meta, rows)
+    size = path.stat().st_size
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", size * 2 // 3)
+    log.append("chat", "user", "row 3000", mid="m3000")
+    assert log.rotation_generation("chat") == 0
+
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", size * 2 // 5)
+    log.append("chat", "user", "row 3001", mid="m3001")
+    assert log.rotation_generation("chat") == 1
+    live = [m["content"] for m in log.read_messages("chat")]
+    assert live == [f"row {i}" for i in range(2002, 3002)] and len(live) >= 2 * _WINDOW_ROWS
+    (segment,) = (tmp_path / "archive").glob("*.jsonl")
+    archived = [json.loads(line) for line in segment.read_text(encoding="utf-8").splitlines()[1:]]
+    assert [m["content"] for m in archived] == [f"row {i}" for i in range(2002)]
+    # The rows it leaves fit the cap, so the next append moves nothing.
+    log.append("chat", "user", "row 3002", mid="m3002")
+    assert log.rotation_generation("chat") == 1
+
+
+def _all_consolidated(log, key: str) -> None:
+    """Mark every live row of *key* read by memory consolidation, so a save may rotate it."""
+    log.update_metadata(key, {"last_consolidated": len(log.read_messages(key))})
+
+
+def _rows(n: int, start: int = 0) -> list[str]:
+    import json
+
+    return [
+        json.dumps({"role": "user", "content": f"row {i}", "meta": {"mid": f"m{i}"}}) + "\n"
+        for i in range(start, start + n)
+    ]
+
+
+def _transcript(tmp_path, meta: dict, rows: list[str], key: str = "chat"):
+    import json
+
+    from kiro_crew.history import ConversationLog
+
+    log = ConversationLog(base_dir=tmp_path)
+    path = log._path(key)
+    path.write_text(json.dumps({"_type": "metadata", **meta}) + "\n" + "".join(rows))
+    return log, path
+
+
+def test_a_saves_rotation_retains_the_segment_that_holds_its_rows(tmp_path, monkeypatch):
+    """A save's rotation writes no second copy of archived rows; their segment outlives expiry."""
+    import kiro_crew.history as history
+    import kiro_crew.history_files as history_files
+
+    rows = _rows(700)
+    # An append archived rows 0-499 while an open tab held rows 200-499, which its
+    # next save wrote back: the live file starts inside that segment.
+    live = rows[200:]
+    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 500}, live)
+    appended = history_files._archive_lines(path.stem, rows[:500], "rotate", base=tmp_path)
+    assert appended is not None and not history_files._retained(appended)
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=200) == 200
+    assert list((tmp_path / "archive").glob("*.jsonl")) == [appended]
+    assert history_files._retained(appended)
+    want = [f"row {i}" for i in range(700)]
+    assert [m.get("content") for m in log.read_messages_chained_full("chat")] == want
+    old = 1_000_000.0
+    os.utime(appended, (old, old))
+    monkeypatch.setattr(history_files, "_last_cleanup", 0.0)
+    history_files._cleanup_old_archives(retention_days=1, base=tmp_path)
+    assert appended.exists()
+
+
+@pytest.mark.parametrize("stamp", [{}, {"rows_before_window": 50}, {"rows_before_window": 250}])
+@pytest.mark.parametrize(("closed", "rotations"), [(False, 0), (True, 1)])
+def test_an_appends_rotation_ignores_the_window_of_a_closed_tab(
+    tmp_path, monkeypatch, closed, rotations, stamp
+):
+    """A tab closed for good has no window to write back, so its file rotates as any other."""
+    import kiro_crew.history as history
+
+    meta = {"created_at": "x", "tab_id": "t1", "memory_mode": "persistent", **stamp}
+    log, path = _transcript(tmp_path, {**meta, **({"closed": True} if closed else {})}, _rows(500))
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size * 19 // 20)
+    log.append("chat", "assistant", "a channel reply")
+    live = len(log.read_messages("chat"))
+    if stamp.get("rows_before_window", 0) >= 200 and not closed:
+        # The open tab's window stays; only the rows ahead of it leave.
+        assert (log.rotation_generation("chat"), live) == (1, 501 - 250)
+        return
+    assert log.rotation_generation("chat") == rotations
+    assert live == (200 if closed else 501)
+
+
+def test_a_saves_rotation_moves_the_consolidation_marker_down(tmp_path, monkeypatch):
+    """The kept rows were consolidated already: the marker drops by the rows that left."""
+    import kiro_crew.history as history
+
+    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 350}, _rows(500))
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=300) == 300
+    assert log._read_metadata("chat")["last_consolidated"] == 50
+
+
+@pytest.mark.parametrize(
+    ("meta", "left"),
+    [
+        ({"last_consolidated": 250}, 250),  # only the rows consolidation has read
+        ({"last_consolidated": 50}, 0),  # too few for a segment: the prefix waits
+        ({}, 0),  # consolidation has read nothing yet
+        ({"memory_mode": "incognito"}, 300),  # never consolidated: nothing waits
+    ],
+)
+def test_a_saves_rotation_keeps_the_rows_consolidation_has_not_read(
+    tmp_path, monkeypatch, meta, left
+):
+    """Consolidation reads the live file only, so a save's rotation leaves its pending rows."""
+    import kiro_crew.history as history
+
+    rows = _rows(500)
+    log, path = _transcript(tmp_path, {"created_at": "x", **meta}, rows)
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=300) == left
+    live = path.read_text(encoding="utf-8").splitlines(keepends=True)[1:]
+    assert live == rows[left:]
+    if "last_consolidated" in meta:
+        assert log._read_metadata("chat")["last_consolidated"] == meta["last_consolidated"] - left
+
+
+@pytest.mark.parametrize(("marker", "moved"), [(499, 0), (500, 500)])
+def test_a_save_waits_until_a_quarter_of_a_long_prefix_is_read(
+    tmp_path, monkeypatch, marker, moved
+):
+    """Passes that catch up on a long chat do not each make a save rewrite the whole file."""
+    import kiro_crew.history as history
+
+    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": marker}, _rows(2100))
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=2000) == moved
+
+
+def test_a_rotated_file_change_row_still_lists_its_document(tmp_path, monkeypatch):
+    """Artifacts reads file-change rows from the rotated segments too; the Files tab lists one."""
+    import json
+
+    import kiro_crew.history as history
+    from kiro_crew.dashboard import session_files
+    from kiro_crew.dashboard.handlers import artifacts as h
+
+    key = "dashboard:s1"  # the file and its segments are named by the key's safe stem
+    doc = json.dumps(
+        {"role": "assistant", "content": "made it", "meta": {"file_changes": [{"path": "/w/r.md"}]}}
+    )
+    log, path = _transcript(tmp_path, {"created_at": "x"}, [doc + "\n", *_rows(500)], key)
+    assert path.stem != key
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, key) > 0
+    assert "/w/r.md" not in path.read_text(encoding="utf-8")
+    assert [e["path"] for e in h._collect_session_docs(log, {})] == ["/w/r.md"]
+    assert log.read_file_change_messages(key) == []  # the live projection stays live-only
+    files = [
+        fc["path"]
+        for m in session_files._read_rows(log, key)
+        for fc in m["meta"].get("file_changes", [])
+    ]
+    assert files == ["/w/r.md"]
+
+
+@pytest.mark.asyncio
+async def test_a_resume_of_a_current_window_uses_the_archive_count(monkeypatch):
+    """A window re-based on the file's rotation generation needs no full-corpus read."""
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import archived_prefix
+
+    monkeypatch.setattr(archived_prefix, "count", lambda conv_log, key: 7)
+
+    async def full_read(*args):
+        return 3
+
+    monkeypatch.setattr(archived_prefix, "_corpus_offset", full_read)
+    log = SimpleNamespace(chained_keys=lambda key: [], rotation_generation=lambda key: 2)
+
+    async def offset(generation):
+        return await archived_prefix.live_offset(
+            log,
+            SimpleNamespace(),
+            "k",
+            10,
+            [],
+            window_may_predate_rotation=True,
+            generation=generation,
+        )
+
+    assert await offset(2) == 7
+    assert await offset(1) == 3
+    assert await offset(None) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_resume_racing_the_saves_rotation_counts_no_row_twice(tmp_path, monkeypatch):
+    """A save that rotates while the resume page is built leaves its cursor where a calm one is."""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    import kiro_crew.history as history
+    from kiro_crew.dashboard import chat_handlers, display_floor
+    from kiro_crew.dashboard.chat import (
+        _history_key_for,
+        _save_slot_to_history,
+        restore_recent_sessions,
+    )
+
+    state = _make_state(tmp_path)
+    state.sessions._session_map.get = MagicMock(return_value="")
+    slot = state.get_or_create_slot("s1")
+    for i in range(400):
+        slot.append("user", f"question {i}")
+        slot.append("assistant", f"answer {i}")
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.clear()
+    restore_recent_sessions(state, window_minutes=9999)
+    slot = state._slots["s1"]
+    key = _history_key_for("s1")
+    log = state.conversation_log
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", log._path(key).stat().st_size // 2)
+    await asyncio.to_thread(_all_consolidated, log, key)
+    slot.append("user", "question new")
+    older = slot._disk_older_count
+    assert older > 0
+    real_clip = display_floor.clip_page_off_loop
+
+    async def clip_then_save(*args):
+        page = await real_clip(*args)
+        if log.rotation_generation(key) == 0:  # the save lands during the resume's await
+            await asyncio.to_thread(_save_slot_to_history, state, slot)
+        return page
+
+    monkeypatch.setattr(display_floor, "clip_page_off_loop", clip_then_save)
+    raced = await chat_handlers._live_slot_resume_payload(state, slot)
+    assert log.rotation_generation(key) == 1 and slot._disk_older_count < older
+    calm = await chat_handlers._live_slot_resume_payload(state, slot)
+    # The cursor names the same corpus row: none of the rotated rows is counted twice.
+    assert raced["next_before"] == calm["next_before"]
+
+
+async def _chat_its_save_rotated(tmp_path, monkeypatch):
+    """An open chat of 400 turns whose own save moved the rows ahead of its window."""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.chat import (
+        _history_key_for,
+        _save_slot_to_history,
+        restore_recent_sessions,
+    )
+
+    state = _make_state(tmp_path)
+    state.sessions._session_map.get = MagicMock(return_value="")
+    slot = state.get_or_create_slot("s1")
+    for i in range(400):
+        slot.append("user", f"question {i}")
+        slot.append("assistant", f"answer {i}")
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    state._slots.clear()
+    restore_recent_sessions(state, window_minutes=9999)
+    slot = state._slots["s1"]
+    key = _history_key_for("s1")
+    log = state.conversation_log
+    path = log._path(key)
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    await asyncio.to_thread(_all_consolidated, log, key)
+    slot.append("user", "question new")
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    assert slot._disk_older_count == 0 and log.rotation_generation(key) == 1
+    return state, slot, key, path
+
+
+@pytest.mark.asyncio
+async def test_a_rewind_by_index_after_the_saves_rotation_is_refused(tmp_path, monkeypatch):
+    """The save's rotation archives the prefix, so a numeric rewind refuses and cuts nothing."""
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_rewind._run_chat", AsyncMock(return_value=None))
+    state, slot, key, path = await _chat_its_save_rotated(tmp_path, monkeypatch)
+    before = [m.get("content") for m in slot.messages]
+    lines = path.read_bytes()
+    async with TestClient(TestServer(_make_app(state))) as client:
+        # An archived prompt (question 10), and a prompt the window holds.
+        for index in (20, 2 * 400 - 2):
+            resp = await client.post(
+                "/api/chat/slots/s1/rewind", json={"at_message_index": index, "content": "edited"}
+            )
+            assert resp.status == 409, await resp.text()
+            assert (await resp.json())["code"] == "rewind_rotated_chat"
+    assert [m.get("content") for m in slot.messages] == before
+    assert path.read_bytes() == lines
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["rewind", "edit-resend"])
+async def test_an_edit_by_id_right_after_the_saves_rotation_lands(tmp_path, monkeypatch, route):
+    """The save re-bases the slot on the rotated file, so the next edit needs no other save."""
+    from unittest.mock import AsyncMock
+
+    from test_rotated_chat_reads import _corpus, _edit_resend_app
+
+    for module in ("chat_rewind", "chat_regenerate"):
+        monkeypatch.setattr(f"kiro_crew.dashboard.{module}._run_chat", AsyncMock(return_value=None))
+    state, slot, key, path = await _chat_its_save_rotated(tmp_path, monkeypatch)
+    state.sessions.discard_conversation = AsyncMock(return_value=True)
+    state.sessions.aflush = AsyncMock()
+    row = next(m for m in slot.messages if m.get("content") == "question 399")
+    corpus = _corpus(state, key)
+    archive = {p.name: p.read_bytes() for p in (path.parent / "archive").glob("*.jsonl")}
+    assert archive
+    app = _edit_resend_app(state) if route == "edit-resend" else _make_app(state)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            f"/api/chat/slots/s1/{route}",
+            json={"ts": row["ts"], "at_message_id": row["meta"]["mid"], "content": "edited"},
+        )
+        assert resp.status == 200, await resp.text()
+    assert _corpus(state, key) == [*corpus[: corpus.index("question 399")], "edited"]
+    after = {p.name: p.read_bytes() for p in (path.parent / "archive").glob("*.jsonl")}
+    assert {name: after.get(name) for name in archive} == archive
+
+
+def test_a_saves_rotation_with_memory_writes_off_keeps_unread_rows(tmp_path, monkeypatch):
+    """With memory writes off the marker still holds unread rows in the live file."""
+    import kiro_crew.history as history
+    from kiro_crew import history_consolidation
+
+    monkeypatch.setattr(history_consolidation, "_persistence_disabled", lambda: True)
+    rows = _rows(500)
+    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 250}, rows)
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=300) == 250
+
+
+def test_a_save_held_for_consolidation_reads_only_the_metadata_line(tmp_path, monkeypatch):
+    """A save the marker holds back returns before it reads the transcript under the lock."""
+    import kiro_crew.history as history
+
+    log, path = _transcript(tmp_path, {"created_at": "x", "last_consolidated": 50}, _rows(500))
+    # A last line no read can decode: a whole-file read raises, the first line reads.
+    with open(path, "ab") as handle:
+        handle.write(b"\xff\n")
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=300) == 0
+
+
+@pytest.mark.parametrize("stamp", [{}, {"rows_before_window": 50}])
+def test_an_append_that_leaves_an_open_tabs_file_whole_reads_only_its_head(
+    tmp_path, monkeypatch, stamp
+):
+    """No stamp, or too few rows ahead of the window: judged without reading the transcript."""
+    import kiro_crew.history as history
+
+    meta = {"created_at": "x", "tab_id": "t1", "memory_mode": "persistent", **stamp}
+    log, path = _transcript(tmp_path, meta, _rows(500))
+    # A last line no read can decode: a whole-file read raises, the first lines read.
+    with open(path, "ab") as handle:
+        handle.write(b"\xff\n")
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size * 19 // 20)
+    assert log._maybe_rotate(path, "chat") == 0
+
+
+def test_the_leading_rows_are_sized_without_reading_the_row_after_them(tmp_path):
+    """Every append of a large open chat asks, so a multi-megabyte next row is not read."""
+    import tracemalloc
+
+    from kiro_crew.history_rewrite import _leading_row_bytes
+
+    path = tmp_path / "chat.jsonl"
+    path.write_bytes(b"{}\n" + b"ab\n" * 3 + b"x" * 4_000_000 + b"\n")
+    tracemalloc.start()
+    try:
+        assert _leading_row_bytes(path, 3) == 9
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1_000_000
+    assert _leading_row_bytes(path, 4) is None
+
+
+def test_an_appends_rotation_measures_the_window_as_it_is_on_disk(tmp_path, monkeypatch):
+    """A file in CRLF (a Windows text-mode write) is measured in its bytes on disk."""
+    import kiro_crew.history as history
+
+    rows = _rows(500)
+    meta = {"created_at": "x", "tab_id": "t", "memory_mode": "persistent", "rows_before_window": 0}
+    log, path = _transcript(tmp_path, meta, rows)
+    path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    # The budget sits between the rows' LF size and their size on disk: the stamped
+    # window alone is over it on disk, so it does not stop the file shrinking.
+    lf_size = len(path.read_bytes().replace(b"\r\n", b"\n"))
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", lf_size + 10)
+    assert log._maybe_rotate(path, "chat") == 300
+    assert path.read_text(encoding="utf-8").splitlines(keepends=True)[1:] == rows[300:]
+    assert b"\r\r" not in path.read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_a_resume_reading_a_torn_rebase_places_the_page_by_the_corpus(tmp_path, monkeypatch):
+    """A count read while a save re-bases it is not paired with the file's generation."""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    from kiro_crew.dashboard import archived_prefix, chat_handlers
+    from kiro_crew.dashboard.chat import _save_slot_to_history
+
+    state = _make_state(tmp_path)
+    state.sessions._session_map.get = MagicMock(return_value="")
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", "question 0")
+    slot.drain()
+    await asyncio.to_thread(_save_slot_to_history, state, slot)
+    seen: list[object] = []
+
+    async def spy(*args, generation=None, **kwargs):
+        seen.append(generation)
+        return 0
+
+    monkeypatch.setattr(archived_prefix, "live_offset", spy)
+    slot._disk_older_rebases = 1  # a save's worker is between its two writes
+    await chat_handlers._live_slot_resume_payload(state, slot)
+    slot._disk_older_rebases = 2
+    await chat_handlers._live_slot_resume_payload(state, slot)
+    assert seen == [None, slot._disk_older_generation]
+
+
+@pytest.mark.asyncio
+async def test_a_session_read_after_the_saves_rotation_returns_the_whole_chat(
+    tmp_path, monkeypatch
+):
+    """GET /api/sessions/{key} leads with the rows the save's rotation archived."""
+    import json
+    from types import SimpleNamespace
+
+    from aiohttp import web
+
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.handlers import api_session_detail
+
+    rows = _rows(500)
+    meta = {"created_at": "x", "memory_mode": "persistent", "last_consolidated": 500}
+    log, path = _transcript(tmp_path, meta, rows)
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, "chat", drop_at_most=300) == 300
+    want = [json.loads(row)["content"] for row in rows]
+    app = web.Application()
+    app["state"] = SimpleNamespace(conversation_log=log, _slots={})
+    app.router.add_get("/api/sessions/{key}", api_session_detail)
+    async with TestClient(TestServer(app)) as client:
+        for query in ("", "?exclude_incognito=1"):
+            resp = await client.get(f"/api/sessions/chat{query}")
+            assert resp.status == 200, await resp.text()
+            assert [m.get("content") for m in await resp.json()] == want, query
+        before = sorted(p.name for p in tmp_path.rglob("*"))
+        resp = await client.get("/api/sessions/never-was")
+        assert (resp.status, await resp.json()) == (200, [])
+        assert sorted(p.name for p in tmp_path.rglob("*")) == before
+
+
+def test_the_artifacts_scan_lists_the_archive_once(tmp_path, monkeypatch):
+    """Every session's archived file-change rows come from one listing of the archive."""
+    import kiro_crew.history as history
+    from kiro_crew import history_archive_text
+    from kiro_crew.dashboard.handlers import artifacts as h
+
+    log = None
+    for n in range(3):
+        log, path = _transcript(tmp_path, {"created_at": "x"}, _rows(500), f"chat{n}")
+        monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+        assert log._maybe_rotate(path, f"chat{n}") > 0
+    archive = history._archive_dir(tmp_path)
+    listings: list[str] = []
+    real = os.listdir
+
+    def counting(target=None):
+        if target is not None and os.path.samefile(target, archive):
+            listings.append(str(target))
+        return real(target) if target is not None else real()
+
+    monkeypatch.setattr(history_archive_text.os, "listdir", counting)
+    h._collect_session_docs(log, {})
+    assert len(listings) == 1
+
+
+def test_a_rotation_during_the_document_scan_hides_no_document(tmp_path, monkeypatch):
+    """A chat that rotates after the scan read another chat still lists its document."""
+    import json
+
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.handlers import artifacts as h
+
+    for n in range(2):
+        doc = {
+            "role": "assistant",
+            "content": "x",
+            "meta": {"file_changes": [{"path": f"/{n}.md"}]},
+        }
+        rows = [json.dumps(doc) + "\n", *_rows(500)]
+        log, path = _transcript(tmp_path, {"created_at": "x"}, rows, f"chat{n}")
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    real, read = log.read_file_change_messages, []
+
+    def rotates_first(key, **kwargs):
+        read.append(key)
+        if len(read) == 2:
+            assert log._maybe_rotate(log._path(key), key) > 0
+        return real(key, **kwargs)
+
+    monkeypatch.setattr(log, "read_file_change_messages", rotates_first)
+
+    assert sorted(e["path"] for e in h._collect_session_docs(log, {})) == ["/0.md", "/1.md"]
+
+
+def test_the_archive_file_change_cache_charges_what_it_keeps():
+    """An entry's weight covers the memory its rows hold, short paths included."""
+    import json
+    import tracemalloc
+
+    from kiro_crew.history_projection_reads import _file_change_row, _segment_file_changes
+
+    raws = [
+        json.dumps(
+            {
+                "ts": f"2026-12-22T00:00:{n % 60:02d}",
+                "role": "assistant",
+                "meta": {"file_changes": [{"path": f"a{i}"} for i in range(40)]},
+            }
+        ).encode()
+        for n in range(50)
+    ]
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        rows = [_file_change_row(raw) for raw in raws]
+        kept = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+    assert all(rows)
+    assert _segment_file_changes._weigh(((1, 1), rows)) >= kept
+
+
+def test_an_apps_saved_transcript_after_a_rotation_returns_every_row(tmp_path, monkeypatch):
+    """With no live slot, an app reads its saved chat with the rotated rows first."""
+    from types import SimpleNamespace
+
+    import kiro_crew.history as history
+    from kiro_crew.apps.chat_slot_sdk import ChatSlotSDK
+    from kiro_crew.dashboard.chat_utils import _history_key_for
+
+    app = "slot-probe"
+    key = f"{app}-job-1"
+    saved = _history_key_for(key)
+    log, path = _transcript(tmp_path, {"created_at": "x", "app": app}, _rows(500), saved)
+    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size // 2)
+    assert log._maybe_rotate(path, saved) > 0
+    state = SimpleNamespace(get_slot=lambda _key: None, conversation_log=log)
+    rows = asyncio.run(ChatSlotSDK(app).transcript(state, key))
+    assert len(rows) == 500
+
+
+def test_a_resume_of_a_chained_chat_does_not_trust_one_members_generation():
+    """The archive count comes from the first member, so a later member's generation is no proof."""
+    from kiro_crew.dashboard import archived_prefix
+
+    class _Log:
+        def __init__(self, keys):
+            self.keys = keys
+
+        def chained_keys(self, key):
+            return self.keys
+
+        def rotation_generation(self, key):
+            return 7
+
+    assert archived_prefix._window_current(_Log(["chat"]), "chat", 7, True)
+    assert not archived_prefix._window_current(_Log(["chat-1", "chat"]), "chat", 7, True)

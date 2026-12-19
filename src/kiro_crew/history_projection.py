@@ -863,4 +863,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _iter_splitlines,
         drop_persisted_tail_prefix,
     )
-    from kiro_crew.history_projection_reads import TranscriptReadProjection  # noqa: F401
+    from kiro_crew.history_projection_reads import (  # noqa: F401
+        _SEGMENT_FILE_CHANGES_MAX_BYTES,
+        TranscriptReadProjection,
+        _archived_file_change_rows,
+        _ArchivedFileChangeScan,
+        _file_change_row,
+        _retained_bytes,
+        _segment_file_changes,
+    )

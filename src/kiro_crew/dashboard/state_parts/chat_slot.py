@@ -341,6 +341,9 @@ class _ChatSlot:
         "_disk_older_generation",
         "_disk_older_durable_count",
         "_disk_older_rotated_rows",
+        "_disk_older_chained_rows",
+        "_disk_older_rebases",
+        "_rotation_owed",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
         "_disk_meta_created_at",
@@ -921,6 +924,9 @@ class _ChatSlot:
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
     _disk_older_rotated_rows: int
+    _disk_older_chained_rows: int
+    _disk_older_rebases: int
+    _rotation_owed: bool
     _disk_window_len: int
     _disk_tail_ts: str | None
     # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.

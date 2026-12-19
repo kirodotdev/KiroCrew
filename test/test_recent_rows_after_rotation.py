@@ -1,0 +1,625 @@
+"""A read of a chat's newest rows is as full after a size rotation as before it.
+
+A rotation leaves only the newest rows in the live file. In a tool-heavy chat few of
+those are messages, so a reader that asked for the newest N messages came back short,
+without a word, while the rest sat in the archive.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from types import SimpleNamespace
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from dynamic_dashboard_cards_helpers import (  # noqa: F401 -- fixtures register by import
+    _seeded_session_tree,
+    lifecycle_fixture,
+)
+
+from kiro_crew import mcp_core
+from kiro_crew.context import build_session_replay
+from kiro_crew.history import ConversationLog, TranscriptWithheld
+from kiro_crew.history_archive_text import rotated_segment_paths
+
+_KEY = "dashboard:chat-1"
+_ROLES = frozenset({"user", "assistant"})
+_TURNS = 60
+#: Messages left in the live file, behind a run of tool rows.
+_LIVE = 4
+
+
+def _row(i: int, role: str, content: str) -> dict:
+    ts = f"2026-12-20T{i // 3600:02d}:{i // 60 % 60:02d}:{i % 60:02d}+00:00"
+    return {"role": role, "content": content, "ts": ts, "meta": {"mid": f"m{i}"}}
+
+
+def _write(log: ConversationLog, *, drops: tuple[int, ...], memory_mode: str = "") -> list[str]:
+    """A saved chat whose size rotations each dropped *drops* rows; its messages, oldest first."""
+    rows: list[dict] = []
+    for turn in range(_TURNS):
+        rows.append(_row(len(rows), "user", f"question {turn}"))
+        rows.append(_row(len(rows), "assistant", f"answer {turn}"))
+        if turn == _TURNS - _LIVE // 2 - 1:
+            rows += [_row(len(rows) + n, "tool", f"step {n}") for n in range(30)]
+    # A save rotates only rows the memory consolidation has read.
+    head = {"_type": "metadata", "created_at": rows[0]["ts"], "last_consolidated": len(rows)}
+    if memory_mode:
+        head["memory_mode"] = memory_mode
+    path = log._path(_KEY)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in [head, *rows]), encoding="utf-8")
+    for drop in drops:
+        assert log._maybe_rotate(path, _KEY, drop_at_most=drop) == drop
+    return [r["content"] for r in rows if r["role"] in _ROLES]
+
+
+@pytest.fixture
+def small(monkeypatch):
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 1000)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 1)
+
+
+@pytest.fixture
+def log(tmp_path, small) -> ConversationLog:
+    return ConversationLog(base_dir=tmp_path / "sessions")
+
+
+#: Two rotations that leave the last two turns and the tool rows live.
+_DROPS = (70, 2 * _TURNS - _LIVE - 70)
+
+
+def _contents(rows: list[dict]) -> list[str]:
+    return [r["content"] for r in rows]
+
+
+# -- the four callers ---------------------------------------------------------
+
+
+def test_the_session_history_tool_returns_as_many_messages_as_asked(tmp_path, monkeypatch, log):
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:global-v1")
+    said = _write(log, drops=_DROPS)
+
+    out = mcp_core._call_tool_inner("get_chat_session", {"session_key": _KEY})
+
+    assert [s for s in said[-50:] if f" {s}\n" in out + "\n"] == said[-50:]
+    assert "could not be read" not in out
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_history_search_shows_the_text_it_matched_in_an_archived_row(
+    tmp_path, monkeypatch, log, damaged
+):
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:global-v1")
+    rows = [_row(0, "user", "plan the zebra launch"), _row(1, "assistant", "a launch plan")]
+    _write_rows(log, rows + [_row(n, "user", f"launch {n}") for n in range(2, 60)], drop=40)
+
+    def unreadable(*_args):
+        raise OSError("the archive")
+
+    if damaged:
+        monkeypatch.setattr(ConversationLog, "derive_messages_full", unreadable)
+    out = mcp_core._call_tool_inner("search_chat_history", {"query": "zebra launch"})
+
+    assert _KEY.replace(":", "_") in out
+    assert ("<<<zebra launch>>>" in out) is not damaged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["archived", "damaged", "clear"])
+async def test_consolidation_checks_the_whole_session_before_it_starts(
+    tmp_path, monkeypatch, log, case
+):
+    """The rows a rotation archived count too, and so does an archive nobody can read."""
+    from kiro_crew.history import HistoryConsolidator
+    from kiro_crew.memory import MemoryStore
+
+    tool = "read ~/.aws/credentials" if case == "archived" else "ls"
+    rows = [_row(0, "tool", tool)]
+    rows += [_row(n, "user", f"message {n}") for n in range(1, 60)]
+    _write_rows(log, rows, drop=40)
+    await asyncio.to_thread(log.append, _KEY, "user", "a new message")
+    if case == "damaged":
+        _damage(log, 0)
+    memory = MemoryStore(workspace=tmp_path / "memory")
+    memory.init()
+    consolidator = HistoryConsolidator(log=log, memory=memory)
+    passes = []
+
+    async def one_pass(key, **_kwargs):
+        passes.append(key)
+
+    monkeypatch.setattr(consolidator, "_consolidate", one_pass)
+
+    _total, left, sensitive = await asyncio.to_thread(consolidator._session_end_eligibility, _KEY)
+    assert left and sensitive is (case != "clear")
+    await consolidator.consolidate_now(_KEY)
+    assert passes == ([_KEY] if case == "clear" else [])
+
+
+@pytest.mark.asyncio
+async def test_the_counted_remote_read_returns_as_many_messages_as_asked(log):
+    from kiro_crew.dashboard.handlers import api_session_detail
+
+    said = await asyncio.to_thread(_write, log, drops=_DROPS)
+    app = web.Application()
+    app["state"] = SimpleNamespace(conversation_log=log, _slots={})
+    app.router.add_get("/api/sessions/{key}", api_session_detail)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get(f"/api/sessions/{_KEY}?exclude_incognito=1&max_messages=50")
+        body = await resp.json()
+
+    assert _contents(body) == said[-50:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", [False, True])
+async def test_a_session_summary_reads_its_full_window(log, monkeypatch, damaged):
+    from kiro_crew.dashboard.handlers.sessions_parts import summaries
+
+    said = await asyncio.to_thread(_write, log, drops=_DROPS)
+    if damaged:
+        await asyncio.to_thread(_damage, log, -1)
+    prompts: list[str] = []
+
+    async def model(_sessions, prompt, **_kw):
+        prompts.append(prompt)
+        return "A chat about questions"
+
+    monkeypatch.setattr(summaries, "run_bg_oneliner", model)
+    await summaries._summarize_one(SimpleNamespace(conversation_log=log, sessions=None), _KEY)
+
+    want = said[-_LIVE:] if damaged else said[-summaries._SUMMARIZE_MSG_LIMIT :]
+    assert [s for s in said if f": {s}\n" in prompts[0] + "\n"] == want
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", [False, True])
+async def test_card_evidence_reads_its_full_window(log, lifecycle, monkeypatch, damaged):
+    from kiro_crew.dashboard import card_lifecycle
+
+    service, slot, state = lifecycle
+    said = await asyncio.to_thread(_write, log, drops=_DROPS)
+    if damaged:
+        await asyncio.to_thread(_damage, log, -1)
+    state.conversation_log = log
+    seen: list[list[dict]] = []
+
+    def evidence(messages):
+        seen.append(messages)
+        return []
+
+    monkeypatch.setattr(card_lifecycle, "_evidence_rows", evidence)
+    monkeypatch.setattr(service, "_valid", lambda entry: True)
+    entry = SimpleNamespace(key=slot.key, binding=_KEY, published_source=None)
+    await service._generate(entry)
+
+    want = said[-_LIVE:] if damaged else said[-card_lifecycle._EVIDENCE_ROWS :]
+    assert [m["content"] for m in seen[0] if m["role"] in _ROLES] == want
+
+
+# -- the other readers of the newest rows -------------------------------------
+
+
+@pytest.mark.parametrize("live", [None, [{"role": "user", "content": "new", "ts": "2026-12-21"}]])
+def test_a_session_replay_carries_the_archived_turns(log, live):
+    said = _write(log, drops=_DROPS)
+
+    text = build_session_replay(log, _KEY, pending_messages=live)
+
+    lines = text.split("\n\n")
+    want = said + ([] if live is None else ["new"])
+    assert [line.split(": ", 1)[1] for line in lines] == want
+
+
+def test_a_session_replay_stops_at_an_archived_clear(log):
+    said = _write(log, drops=())
+    path = log._path(_KEY)
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines.insert(81, json.dumps(_row(80, "user", "/clear")) + "\n")
+    path.write_text("".join(lines), encoding="utf-8")
+    assert log._maybe_rotate(path, _KEY, drop_at_most=2 * _TURNS - _LIVE) > 80
+
+    text = build_session_replay(log, _KEY)
+
+    assert [line.split(": ", 1)[1] for line in text.split("\n\n")] == said[80:]
+
+
+def _write_rows(log: ConversationLog, rows: list[dict], *, drop: int = 0, **head) -> None:
+    """*rows* saved as the chat *key* of a tab, *drop* of them then moved to its archive."""
+    key = head.pop("key", _KEY)
+    head = {"_type": "metadata", "created_at": rows[0]["ts"], **head}
+    path = log._path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    head["last_consolidated"] = len(rows)
+    path.write_text("".join(json.dumps(r) + "\n" for r in [head, *rows]), encoding="utf-8")
+    if drop:
+        assert log._maybe_rotate(path, key, drop_at_most=drop) == drop
+
+
+def _long_chat() -> list[dict]:
+    """A note, then more messages than a replay carries, each behind a tool row."""
+    rows = [_row(0, "user", "first"), _row(1, "inject", "a note")]
+    for n in range(600):
+        rows += [_row(len(rows), "tool", f"step {n}")]
+        rows += [_row(len(rows), "assistant" if n % 2 else "user", f"message {n}")]
+    return rows
+
+
+@pytest.mark.parametrize("site", ["replay", "live window", "recall"])
+def test_an_archived_note_keeps_its_own_quota(log, monkeypatch, site):
+    from kiro_crew import history_archive_tail
+    from kiro_crew.context import _recall_rows, _replay_rows
+
+    def read() -> list[dict]:
+        if site == "recall":
+            return _recall_rows(log, _KEY, conv_max=20)
+        live = [_row(5000, "user", "new")] if site == "live window" else None
+        return _replay_rows(log, _KEY, pending_messages=live)
+
+    rows = _long_chat()
+    _write_rows(log, rows)
+    whole = read()
+    assert [r["content"] for r in whole if r["role"] == "inject"] == ["a note"]
+    _write_rows(log, rows, drop=len(rows) - 100)
+    real, roles = history_archive_tail.segment_rows_newest_first, set()
+
+    def spy(*args):
+        for row in real(*args):
+            roles.add(row["role"])
+            yield row
+
+    monkeypatch.setattr(history_archive_tail, "segment_rows_newest_first", spy)
+
+    assert read() == whole
+    # The archive's tool rows are passed over, neither parsed nor held.
+    assert "inject" in roles and "tool" not in roles
+
+
+@pytest.mark.parametrize(
+    ("site", "live_read"),
+    [
+        ("replay", "read_newest_first"),
+        ("live window", "read_oldest_first"),
+        ("recall", "read_newest_first"),
+        ("lane", "read_messages_chained_tail"),
+    ],
+)
+def test_a_first_rotation_that_lands_before_the_live_read_loses_no_row(
+    log, monkeypatch, site, live_read
+):
+    """The chat had no archive when the reader looked, and has one once it has read."""
+    from kiro_crew.context import _recall_rows, _replay_rows
+    from kiro_crew.dashboard.handlers.crew_workers import _closed_rows
+
+    def read() -> list[dict]:
+        if site == "lane":
+            return _closed_rows(SimpleNamespace(conversation_log=log), "chat-1")
+        if site == "recall":
+            return _recall_rows(log, _KEY, conv_max=20)
+        live = [_row(5000, "user", "new")] if site == "live window" else None
+        return _replay_rows(log, _KEY, pending_messages=live)
+
+    rows = _long_chat()
+    _write_rows(log, rows)
+    whole = read()
+    assert "a note" in _contents(whole)
+    real, rotated = getattr(log, live_read), []
+
+    def rotates_first(*args, **kwargs):
+        if not rotated:
+            drop = len(rows) - 100
+            rotated.append(log._maybe_rotate(log._path(_KEY), _KEY, drop_at_most=drop))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(log, live_read, rotates_first)
+
+    assert _contents(read()) == _contents(whole)
+    assert rotated == [len(rows) - 100]
+
+
+def test_an_archive_with_no_record_is_not_kept_in_memory(log):
+    from kiro_crew.context import _replay_rows
+    from kiro_crew.history_archive_text import _record_file
+
+    said = _write(log, drops=_DROPS)
+    record = _record_file(log._dir, log._path(_KEY).stem)
+    record.unlink()
+
+    rows = _replay_rows(log, _KEY, pending_messages=[_row(5000, "user", "new")])
+
+    assert _contents(rows) == [*said, "new"]
+    assert record.exists()
+    assert _KEY not in log._read_projection._rotated_cache
+
+
+def test_only_a_whole_row_of_another_role_is_passed_over_unparsed():
+    from kiro_crew.history_archive_tail import other_role
+
+    def line(**row) -> bytes:
+        return json.dumps(row).encode()
+
+    tool = line(role="tool", content="x", ts="2026-12-20T00:00:00+00:00")
+    assert other_role(tool, _ROLES)
+    assert not other_role(line(role="user", content="x", ts="2026-12-20T00:00:00"), _ROLES)
+    assert not other_role(line(role="tool", content="x"), _ROLES)
+    assert not other_role(line(content="x", role="tool", ts="2026-12-20T00:00:00"), _ROLES)
+    assert not other_role(tool[:-5], _ROLES)
+
+
+def test_a_closed_workers_lane_shows_its_archived_rows(log):
+    from kiro_crew.dashboard.handlers.crew_workers import _closed_rows
+
+    _write(log, drops=_DROPS)
+
+    rows = _closed_rows(SimpleNamespace(conversation_log=log), "chat-1")
+
+    assert rows == log.read_messages_chained_full(_KEY)
+
+
+@pytest.mark.parametrize("found", ["by the index", "partway"])
+def test_a_live_record_the_pages_cannot_frame_leaves_the_lane_whole(log, monkeypatch, found):
+    """The full reader takes the file from its newest row: none missing, none twice."""
+    from kiro_crew.dashboard.handlers import crew_workers
+    from kiro_crew.jsonl_util import UnreadableRecord
+
+    _write(log, drops=_DROPS)
+    path = log._path(_KEY)
+    if found == "by the index":
+        last = {**_row(5000, "user", "a\u2028b"), "meta": {"mid": "last"}}
+        with open(path, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(last, ensure_ascii=False) + "\n")
+    whole = log.read_messages_chained_full(_KEY)
+    monkeypatch.setattr("kiro_crew.history_cache._TRANSCRIPT_CACHE_MAX_BYTES", 10)
+    reads = log._read_projection
+    if found == "partway":
+        pages = reads._pages_newest_first
+
+        def breaks(indexed):
+            rows = pages(indexed)
+            yield next(rows)
+            yield next(rows)
+            raise UnreadableRecord("a record")
+
+        monkeypatch.setattr(reads, "_pages_newest_first", breaks)
+
+    rows = crew_workers._closed_rows(SimpleNamespace(conversation_log=log), "chat-1")
+
+    assert _contents(rows) == _contents(whole)
+
+
+def test_a_segment_with_windows_line_ends_passes_its_tool_rows_over(tmp_path):
+    from kiro_crew.history_archive_tail import other_role, segment_rows_newest_first
+
+    rows = [_row(0, "user", "one"), _row(1, "tool", "step"), _row(2, "assistant", "two")]
+    lines = [json.dumps(r) for r in [{"_type": "archive", "reason": "rotate"}, *rows]]
+    path = tmp_path / "segment.jsonl"
+    path.write_bytes("".join(line + "\r\n" for line in lines).encode())
+    passed = []
+
+    def skip(raw: bytes) -> bool:
+        passed.append(other_role(raw, _ROLES))
+        return passed[-1]
+
+    assert _contents(list(segment_rows_newest_first(path, skip))) == ["two", "one"]
+    assert passed == [False, True, False]
+
+
+def test_a_closed_workers_lane_puts_its_newest_files_archive_before_an_older_file(log, monkeypatch):
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "CLOSED_LANE_ROWS", 60)
+    older = [_row(n, "user", f"older {n}") for n in range(80)]
+    newer = [_row(100 + n, "user", f"newer {n}") for n in range(50)]
+    _write_rows(log, older, key="dashboard:chat-0", tab_id="t")
+    _write_rows(log, newer, tab_id="t", drop=40)
+    assert log.chained_keys(_KEY) == ["dashboard:chat-0", _KEY]
+
+    rows = crew_workers._closed_rows(SimpleNamespace(conversation_log=log), "chat-1")
+
+    assert _contents(rows) == _contents([*older[-10:], *newer])
+
+
+def test_a_closed_workers_lane_that_never_rotated_is_read_once(log, monkeypatch):
+    from kiro_crew import history_archive_tail
+    from kiro_crew.dashboard.handlers.crew_workers import _closed_rows
+
+    _write(log, drops=())
+    monkeypatch.setattr(history_archive_tail, "read_newest_first", None)
+
+    rows = _closed_rows(SimpleNamespace(conversation_log=log), "chat-1")
+
+    assert rows == log.read_messages_chained_full(_KEY)
+
+
+def test_a_loop_finds_its_subject_in_an_archived_row(tmp_path, monkeypatch, log):
+    from kiro_crew.autonudge_service import subject
+
+    said = _write(log, drops=_DROPS)
+    monkeypatch.setattr("kiro_crew.history.ConversationLog", lambda: log)
+
+    assert [t for t in subject._session_texts("chat-1") if t in said] == said
+
+
+# -- how the archive is read --------------------------------------------------
+
+
+def _damage(log: ConversationLog, segment: int) -> None:
+    """Break the last row of an archive segment."""
+    path = rotated_segment_paths(log._dir, log._path(_KEY).stem)[segment]
+    path.write_text(path.read_text(encoding="utf-8")[:-10] + "\n", encoding="utf-8")
+
+
+def test_the_tail_alone_answers_when_it_is_full(log, monkeypatch):
+    from kiro_crew import history_archive_tail
+
+    said = _write(log, drops=_DROPS)
+
+    def refuse(*_a, **_k):
+        raise AssertionError("the archive was read")
+
+    monkeypatch.setattr(history_archive_tail, "has_archive", refuse)
+    assert _contents(log.derive_recent(_KEY, _LIVE, _ROLES)) == said[-_LIVE:]
+
+
+def test_a_short_tail_reads_no_older_segment_than_it_needs(log):
+    from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
+
+    said = _write(log, drops=_DROPS)
+    # The oldest segment is broken, but the newest one completes this read.
+    oldest = rotated_segment_paths(log._dir, log._path(_KEY).stem)[0]
+    size = oldest.stat()
+    text = oldest.read_text(encoding="utf-8")
+    oldest.write_text(text[:-10] + "x" * 9 + "\n", encoding="utf-8")
+    import os
+
+    os.utime(oldest, ns=(size.st_atime_ns, size.st_mtime_ns))
+
+    assert _contents(log.derive_recent(_KEY, 20, _ROLES)) == said[-20:]
+    with pytest.raises(ArchivedRowsUnreadable) as short:
+        log.derive_recent(_KEY, 100, _ROLES)
+    # Everything newer than the broken row, and nothing across it.
+    assert _contents(short.value.rows) == said[70:]
+
+
+@pytest.mark.parametrize("listing", [False, True])
+def test_an_unreadable_archive_is_logged_and_told_to_the_caller(
+    tmp_path, monkeypatch, log, caplog, listing
+):
+    from kiro_crew import history_archive_tail
+    from kiro_crew.history_archive_tail import ArchivedRowsUnreadable
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setenv("KIROCREW_SESSION_KEY", "dashboard:global-v1")
+    said = _write(log, drops=_DROPS)
+    if listing:
+
+        def fail(*_a):
+            raise OSError("no listing")
+
+        monkeypatch.setattr(history_archive_tail, "rotated_segment_paths", fail)
+    else:
+        _damage(log, -1)
+
+    with caplog.at_level("WARNING", logger="kiro_crew.history"):
+        with pytest.raises(ArchivedRowsUnreadable) as short:
+            log.derive_recent(_KEY, 50, _ROLES)
+    assert _contents(short.value.rows) == said[-_LIVE:]
+    assert "could not be read" in caplog.text
+    out = mcp_core._call_tool_inner("get_chat_session", {"session_key": _KEY})
+    assert "Older messages of this conversation could not be read" in out
+    assert f" {said[-1]}" in out
+
+
+def test_rows_left_in_both_files_are_returned_once(log):
+    said = _write(log, drops=_DROPS)
+    # A rotation that stopped after the archive was written: its last rows are still live.
+    path = log._path(_KEY)
+    newest = rotated_segment_paths(log._dir, path.stem)[-1]
+    head, *live = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    archived = newest.read_text(encoding="utf-8").splitlines(keepends=True)
+    path.write_text("".join([head, *archived[-6:], *live]), encoding="utf-8")
+
+    assert _contents(log.derive_recent(_KEY, 50, _ROLES)) == said[-50:]
+
+
+def test_a_rotation_during_an_unlocked_read_repeats_no_row(log, monkeypatch):
+    from kiro_crew import history_archive_tail
+
+    said = _write(log, drops=_DROPS[:1])
+    path = log._path(_KEY)
+    real, moves = history_archive_tail.rotated_row_count, []
+
+    def rotate_first(*args):
+        if not moves:
+            moves.append(log._maybe_rotate(path, _KEY, drop_at_most=_DROPS[1]))
+        return real(*args)
+
+    monkeypatch.setattr(history_archive_tail, "rotated_row_count", rotate_first)
+    rows = log.recent(_KEY, 100, _ROLES)
+
+    assert moves == [_DROPS[1]]
+    assert _contents(rows) == said[-100:]
+
+
+def test_a_live_file_that_keeps_changing_repeats_no_row(log, monkeypatch):
+    from kiro_crew import history_archive_tail
+
+    said = _write(log, drops=_DROPS)
+    monkeypatch.setattr(history_archive_tail, "_ATTEMPTS", 0)
+
+    assert _contents(log.recent(_KEY, 50, _ROLES)) == said[-50:]
+
+
+@pytest.mark.parametrize("mode", ["incognito", "temporary"])
+def test_a_restricted_chat_yields_no_archived_row(log, mode):
+    _write(log, drops=_DROPS, memory_mode=mode)
+
+    with pytest.raises(TranscriptWithheld):
+        log.derive_recent(_KEY, 50, _ROLES)
+
+
+def test_an_archive_with_no_live_file_yields_nothing(log):
+    _write(log, drops=_DROPS)
+    log._path(_KEY).unlink()
+
+    assert log.derive_recent(_KEY, 50, _ROLES) == []
+
+
+def test_a_live_file_past_the_cache_is_read_in_pages(log, monkeypatch):
+    said = _write(log, drops=_DROPS)
+    monkeypatch.setattr("kiro_crew.history_cache._TRANSCRIPT_CACHE_MAX_BYTES", 10)
+
+    assert _contents(log.recent(_KEY, 50, _ROLES)) == said[-50:]
+
+
+def test_a_skipped_newest_row_is_skipped_once(log):
+    said = _write(log, drops=_DROPS)
+
+    assert _contents(log.recent(_KEY, 50, _ROLES, exclude_last_n=1)) == said[-51:-1]
+
+
+def test_a_discarded_segment_is_not_read(log):
+    said = _write(log, drops=_DROPS)
+    stem = log._path(_KEY).stem
+    newest = rotated_segment_paths(log._dir, stem)[-1]
+    dropped = newest.with_name(newest.name.replace("2026", "2999", 1))
+    dropped.write_text(
+        json.dumps({"_type": "archive", "reason": "compact"})
+        + "\n"
+        + json.dumps(_row(1, "user", "taken back"))
+        + "\n",
+        encoding="utf-8",
+    )
+    assert dropped in rotated_segment_paths(log._dir, stem)
+
+    assert _contents(log.derive_recent(_KEY, 50, _ROLES)) == said[-50:]
+
+
+def test_an_unchanged_archive_folder_is_listed_once(log, monkeypatch):
+    from kiro_crew import history_archive_tail
+    from kiro_crew.history_archive_tail import has_archive
+
+    listed = []
+    real = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda d: listed.append(d) or real(d))
+    _write(log, drops=())
+    folder = log._path(_KEY).parent / "archive"
+    folder.mkdir()
+    old = time.time_ns() - 10 * history_archive_tail._SETTLED_NS
+    os.utime(folder, ns=(old, old))
+
+    assert [has_archive(log, _KEY) for _ in range(3)] == [False] * 3
+    assert listed.count(folder) == (1 if os.name == "posix" else 3)
+
+    # The first rotation is seen by the next read, and a fresh change is not remembered.
+    said = _write(log, drops=_DROPS)
+    assert _contents(log.recent(_KEY, 50, roles=_ROLES)) == said[-50:]
+    assert not has_archive(log, "dashboard:chat-2")
+    assert has_archive(log, _KEY)

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.chat_attachments import same_text_modulo_images
+from kiro_crew.dashboard import restored_rows
 from kiro_crew.dashboard.chat_persistence import (
     _restore_dismissed_source_links,
     _validate_turn_timeout_secs,
@@ -1412,10 +1413,11 @@ def _drop_history_copy(log: "ConversationLog", copy_key: str) -> None:
 
 def read_cron_tab_rows(log: "ConversationLog", key: str) -> CronTabRows:
     """*key*'s rows for hydrating its tab: without those its display floor hides."""
-    rows = log.read_messages(key)
+    rows = restored_rows.read(log, key, chained=False)
     floor = read_display_floor(log, key)
     shown, start, _ = clip_to_floor(rows, 0, floor) if floor else (rows, 0, False)
-    return shown, (start, durable_row_count(rows[:start]))
+    hidden = (start, durable_row_count(rows[:start]))
+    return restored_rows.RestoredRows(shown, rows.archived), hidden
 
 
 async def prefetch_cron_history(
@@ -1704,10 +1706,10 @@ def hydrate_slot_from_history(
     reconciliation selects the identity walk, no window id matches, and the
     whole hydrated history is served twice until the next flush rewrites it.
     """
-    if hidden[0]:
-        slot._disk_older_count, slot._disk_older_durable_count = hidden
-        # Both counters now count from the live file, so no rotated part is left.
-        slot._disk_older_rotated_rows = 0
+    archived = messages.archived if isinstance(messages, restored_rows.RestoredRows) else 0
+    if hidden[0] or (archived and not slot.messages):
+        slot._disk_older_count = hidden[0]
+        restored_rows.set_position_base(slot, hidden[1], archived)
     # Only rows a reused slot held BEFORE this replay are skipped. Checking the
     # growing window would drop a replayed row that repeats an earlier one (a
     # second "yes"), and the next save would then write it ahead of the window.

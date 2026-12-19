@@ -8,10 +8,10 @@ Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_channel_window_mtime``, ``_dirty_flag``, ``_dirty_gen``,
 ``_disk_older_count``, ``_disk_older_durable_count``, ``_disk_older_generation``,
-``_disk_tail_ts``, ``_disk_window_len``, ``_foreign_reported``, ``_frozen_prefix_cache``,
+``_disk_older_rebases``, ``_disk_tail_ts``, ``_disk_window_len``, ``_foreign_reported``, ``_frozen_prefix_cache``,
 ``_guarded_history_writes``, ``_lazy_tail``, ``_lazy_window``, ``_messages``,
 ``_metadata_persist_inflight``, ``_pending_rewrite``, ``_question_pending``,
-``_resumed_count``, ``_row_links_memo``, ``_row_redacted_memo``,
+``_resumed_count``, ``_rotation_owed``, ``_row_links_memo``, ``_row_redacted_memo``,
 ``_row_summary_memo``, ``_slot_links_memo``, ``_unknown_row_fields_bytes``,
 ``_window_loader_thread``, ``total_messages``.
 Reads only: ``_buffers``, ``_coordinator_approvals``, ``_full_chat_waits``, ``_on_card_event``,
@@ -258,6 +258,17 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # files: the base counts them, the live-file count does not, so while the two
     # agree ``_disk_older_count + this == _disk_older_durable_count``.
     self._disk_older_rotated_rows = 0
+    # Live rows of the tab's earlier files, when the window was cut at an archived row
+    # after them (``restored_rows.window_start``): in the base and in the count above,
+    # not in ``_disk_older_count``. A reader of the chained live rows adds them back.
+    self._disk_older_chained_rows = 0
+    # Odd while a save's worker thread re-bases the count and its generation, and
+    # bumped twice by each re-base: a reader on the loop that sees it odd or moved
+    # read a torn pair (``chat_api.resume_live``).
+    self._disk_older_rebases = 0
+    # The transcript is due for a size rotation that the last save left to the
+    # periodic flush, because a turn or a request was waiting for that save.
+    self._rotation_owed = False
     # Count of in-memory window messages the LAST save persisted to disk
     # (the on-disk window region). Trimming may only fold a leading window
     # message into the frozen prefix once it is known to be on disk; this

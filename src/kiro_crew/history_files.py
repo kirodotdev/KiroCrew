@@ -99,7 +99,7 @@ def _archive_dir(base: Path | None = None) -> Path:
 
 
 def _archive_lines(
-    key: str, lines: list[str], reason: str, base: Path | None = None
+    key: str, lines: list[str], reason: str, base: Path | None = None, *, retain: bool = False
 ) -> Path | None:
     """Append dropped message lines to archive/{key}.{YYYYMMDD-HHMMSS}.jsonl. Returns path or None.
 
@@ -113,6 +113,8 @@ def _archive_lines(
     parent (an earlier call may have created it and then failed that sync).
     A write or sync that fails removes the file this call created before it
     raises, so a lasting fault does not leave a copy behind on every retry.
+    With *retain*, the header carries ``"retain": true`` and the retention sweep
+    leaves the file (:func:`_cleanup_old_archives`).
     """
     if not lines:
         return None
@@ -123,17 +125,15 @@ def _archive_lines(
     now = datetime.now()
     stamp = now.strftime("%Y%m%d-%H%M%S")
     safekey = _safe_key(key)
-    header = (
-        json.dumps(
-            {
-                "_type": "archive",
-                "reason": reason,
-                "archived_at": now.isoformat(),
-                "count": len(lines),
-            }
-        )
-        + "\n"
-    )
+    fields: dict[str, object] = {
+        "_type": "archive",
+        "reason": reason,
+        "archived_at": now.isoformat(),
+        "count": len(lines),
+    }
+    if retain:
+        fields["retain"] = True
+    header = json.dumps(fields) + "\n"
     payload = header + "".join(lines)
     # Atomic exclusive-create to avoid TOCTOU clobber when two archives land in the same second.
     for n in itertools.count():
@@ -280,7 +280,7 @@ def _cleanup_old_archives(retention_days: int | None = None, base: Path | None =
         expired: dict[str, list[Path]] = {}
         for p in adir.glob("*.jsonl"):
             try:
-                if p.stat().st_mtime < cutoff:
+                if p.stat().st_mtime < cutoff and not _retained(p):
                     stem = p.name.rpartition(ARCHIVE_SEGMENT_DELIMITER)[0]
                     expired.setdefault(stem, []).append(p)
             except OSError:
@@ -291,6 +291,21 @@ def _cleanup_old_archives(retention_days: int | None = None, base: Path | None =
         logger.info("Cleaned %d expired archive files (>%dd)", removed, retention_days)
     _cleanup_expired_crew_logs(retention_days, now)
     return removed
+
+
+def _retained(path: Path) -> bool:
+    """Whether *path*'s archive header carries ``"retain": true`` (a slot save's rotation).
+
+    Such a segment holds rows a dashboard chat would otherwise keep in its live
+    file, so retention leaves it to the chat's delete.
+    """
+    with open(path, "rb") as f:
+        head = f.readline(4096)
+    try:
+        header = json.loads(head)
+    except ValueError:
+        return False
+    return isinstance(header, dict) and header.get("retain") is True
 
 
 def _remove_expired_segments(

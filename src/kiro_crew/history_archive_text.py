@@ -19,8 +19,12 @@ import contextlib
 import hashlib
 import json
 import logging
+import mmap
 import os
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+import re
+import threading
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from datetime import datetime
 from pathlib import Path
@@ -32,6 +36,7 @@ from kiro_crew.history_files import (
     STAGED_ARCHIVE_OWNER,
     STAGED_ARCHIVE_PREFIX,
     STAGED_PURGE_HINT,
+    _retained,
     path_present,
 )
 from kiro_crew.history_metadata_line import METADATA_LINE_TRANSIENT, read_metadata_state
@@ -68,26 +73,57 @@ def rotated_segment_paths(base_dir: Path, key: str) -> list[Path]:
     stem = facade._safe_key(key) + facade.ARCHIVE_SEGMENT_DELIMITER
 
     def _seg_order(p: Path) -> tuple[str, int]:
-        # Same-second segments carry ``-N`` suffixes; lexicographic order
-        # puts ``-10`` before ``-2``, so split the numeric part out.
-        rest = p.name[len(stem) : -len(".jsonl")]
-        stamp, dash, suffix = rest.partition("-")
-        # The stamp itself contains one dash (YYYYMMDD-HHMMSS): re-join,
-        # then look for a SECOND dash carrying the collision counter.
-        if dash:
-            stamp2, dash2, suffix2 = suffix.partition("-")
-            stamp = f"{stamp}-{stamp2}"
-            suffix = suffix2 if dash2 else ""
-        try:
-            n = int(suffix) if suffix else 0
-        except ValueError:
-            n = 0
-        return (stamp, n)
+        return segment_stamp_order(p.name[len(stem) : -len(".jsonl")])
 
     try:
         return sorted(facade.archive_segments_listed(adir, facade._safe_key(key)), key=_seg_order)
     except OSError as exc:
         raise OSError(f"rotated archive for {key} could not be enumerated") from exc
+
+
+def segment_stamp_order(rest: str) -> tuple[str, int]:
+    """The sort key of a segment whose name after ``<stem>__`` is *rest* (no ``.jsonl``)."""
+    # Same-second segments carry ``-N`` suffixes; lexicographic order
+    # puts ``-10`` before ``-2``, so split the numeric part out.
+    stamp, dash, suffix = rest.partition("-")
+    # The stamp itself contains one dash (YYYYMMDD-HHMMSS): re-join,
+    # then look for a SECOND dash carrying the collision counter.
+    if dash:
+        stamp2, dash2, suffix2 = suffix.partition("-")
+        stamp = f"{stamp}-{stamp2}"
+        suffix = suffix2 if dash2 else ""
+    try:
+        n = int(suffix) if suffix else 0
+    except ValueError:
+        n = 0
+    return (stamp, n)
+
+
+def segments_by_owner(base_dir: Path) -> dict[str, list[Path]]:
+    """Every archive segment under *base_dir*, grouped by owner stem, each oldest first.
+
+    One listing for a scan of many transcripts; a stem is looked up as
+    ``os.path.normcase(_safe_key(key))``, matching :func:`rotated_segment_paths`
+    (case-insensitive exactly where ``Path.glob`` is). Raises ``OSError`` when the
+    directory cannot be listed; an absent one has no segments.
+    """
+    from kiro_crew import history as facade
+    from kiro_crew.history_files import archive_segment_split
+
+    adir = facade._archive_dir(base_dir)
+    try:
+        names = os.listdir(adir)
+    except FileNotFoundError:
+        return {}
+    groups: dict[str, list[tuple[tuple[str, int], Path]]] = {}
+    for name in names:
+        if not os.path.normcase(name).endswith(os.path.normcase(".jsonl")):
+            continue
+        split = archive_segment_split(name[: -len(".jsonl")])
+        if split:
+            entry = (segment_stamp_order(split[1]), adir / name)
+            groups.setdefault(os.path.normcase(split[0]), []).append(entry)
+    return {owner: [path for _, path in sorted(found)] for owner, found in groups.items()}
 
 
 def page_row_count(rows: list[dict]) -> int | None:
@@ -98,6 +134,14 @@ def page_row_count(rows: list[dict]) -> int | None:
     holds one is left uncounted and read in full.
     """
     return None if any(row.get("role") in ("chunk", "done") for row in rows) else len(rows)
+
+
+def transient_row_count(rows: list[dict]) -> int:
+    """How many of *rows* have a role no durable read returns (``durable_row_count``)."""
+    # call-time: the dashboard package imports this module
+    from kiro_crew.dashboard.state import durable_row_count
+
+    return len(rows) - durable_row_count(rows)
 
 
 def _segment_message_rows(lines: list[str]) -> list[dict] | None:
@@ -122,8 +166,9 @@ def _segment_message_rows(lines: list[str]) -> list[dict] | None:
 
 #: A chat's record of its archived rows, ``archive/.rotated/<stem>.json``: a
 #: dot-directory no segment listing matches. ``segments`` maps a segment's name to
-#: ``[size, mtime_ns, rows]``; ``live_head`` names the first row of the live file
-#: that those rows all come before. It is derived data: every read checks it
+#: ``[size, mtime_ns, rows, transient]`` (*transient* of those rows are not durable;
+#: absent in a record that did not count them); ``live_head`` names the first row of
+#: the live file that those rows all come before. It is derived data: every read checks it
 #: against the files as they are, so a lost or stale record costs one full read.
 RECORD_DIR = ".rotated"
 
@@ -229,13 +274,63 @@ def rotated_row_count(base_dir: Path, key: str, live: Path) -> int | None:
     """
     # The live file's stem names its segments and record (rotation writes both
     # under ``path.stem``), which for a pre-migration Slack thread is not *key*'s.
+    entries = _vouched_entries(base_dir, live)
+    return None if entries is None else sum(entry[2] for entry in entries.values())
+
+
+def rotated_durable_count(
+    base_dir: Path, live: Path, may_hold_transient: Callable[[Path], bool]
+) -> int | None:
+    """:func:`rotated_row_count` for the durable rows alone (``durable_row_count``).
+
+    A segment recorded without its transient rows is searched for one, once:
+    ``None`` when *may_hold_transient* finds any, for the full read to count them.
+    """
+    entries = _vouched_entries(base_dir, live)
+    if entries is None:
+        return None
+    archive_dir = _record_file(base_dir, live.stem).parent.parent
+    uncounted = [name for name, entry in entries.items() if len(entry) < 4]
+    if any(may_hold_transient(archive_dir / name) for name in uncounted):
+        return None
+    if uncounted:
+        entries.update({name: [*entries[name], 0] for name in uncounted})
+        record = _record_file(base_dir, live.stem)
+        _save_record(record, _load_record(record)[0], entries)
+    return sum(entry[2] - entry[3] for entry in entries.values())
+
+
+def readable_rotated_count(base_dir: Path, stem: str) -> int:
+    """The durable rows that read back from *stem*'s ``rotate`` segments, damage skipped.
+
+    For an archive the full read refuses. 0 when the folder cannot be listed.
+    """
+    total = 0
+    with contextlib.suppress(OSError):
+        for path in rotated_segment_paths(base_dir, stem):
+            with contextlib.suppress(OSError), open(path, "rb") as handle:
+                if _discarded_segment(path):
+                    continue
+                rows = [
+                    row
+                    for line in bounded_records(
+                        handle, path, cap=_SEGMENT_RECORD_CAP, label="history_archive_text"
+                    )
+                    if (row := message_row(line)) is not None and "_type" not in row
+                ]
+                total += len(rows) - transient_row_count(rows)
+    return total
+
+
+def _vouched_entries(base_dir: Path, live: Path) -> dict[str, list[int]] | None:
+    """The record's entry of each segment by name, under :func:`rotated_row_count`'s rules."""
     stem = live.stem
     segments = rotated_segment_paths(base_dir, stem)
     if not segments:
-        return 0
+        return {}
     record = _record_file(base_dir, stem)
     head, known = _load_record(record)
-    total = 0
+    entries: dict[str, list[int]] = {}
     learned: dict[str, list[int]] = {}
     for path in segments:
         stamp, entry = _stamp(path), known.get(path.name)
@@ -243,29 +338,29 @@ def rotated_row_count(base_dir: Path, key: str, live: Path) -> int | None:
             return None
         if (
             isinstance(entry, list)
-            and len(entry) == 3
+            and len(entry) in (3, 4)
             and entry[:2] == stamp
-            and type(entry[2]) is int
-            and entry[2] >= 0
+            and all(type(n) is int and n >= 0 for n in entry[2:])
         ):
-            total += entry[2]
+            entries[path.name] = entry
         elif stamp[0] == 0 or _discarded_segment(path):
-            learned[path.name] = [*stamp, 0]
+            learned[path.name] = [*stamp, 0, 0]
+            entries[path.name] = learned[path.name]
         else:
             return None
-    if total and (not head or head != _live_head(live)):
+    if any(entry[2] for entry in entries.values()) and (not head or head != _live_head(live)):
         return None
     if learned:
         _save_record(record, head, {**known, **learned})
-    return total
+    return entries
 
 
 def rotation_plan(
     base_dir: Path, live: Path, dropped: list[str], kept: list[str]
-) -> tuple[int, str] | None:
+) -> tuple[int, int, str] | None:
     """What a rotation of *live* may record for the segment it is about to write.
 
-    The segment's row count and the identity of the first row the live file
+    The segment's row count, its transient rows and the identity of the first row the live file
     keeps; ``None`` when the count would not add up with the full read's: a
     *dropped* line that read refuses or folds, earlier segments the record does
     not vouch for, or a *kept* row that read would drop as a copy of the newest
@@ -282,28 +377,28 @@ def rotation_plan(
         return None
     if any(not drop_persisted_tail_prefix(rows[-1:], [row]) for row in staying):
         return None
-    return len(rows), head_identity(staying[0])
+    return len(rows), transient_row_count(rows), head_identity(staying[0])
 
 
-def record_rotation(base_dir: Path, key: str, segment: Path, plan: tuple[int, str]) -> None:
+def record_rotation(base_dir: Path, key: str, segment: Path, plan: tuple[int, int, str]) -> None:
     """Add *segment* to *key*'s record once its rotation has rewritten the live file."""
     record = _record_file(base_dir, key)
     _head, known = _load_record(record)
     stamp = _stamp(segment)
     if stamp is not None:
         on_disk = {name: e for name, e in known.items() if (segment.parent / name).exists()}
-        _save_record(record, plan[1], {**on_disk, segment.name: [*stamp, plan[0]]})
+        _save_record(record, plan[2], {**on_disk, segment.name: [*stamp, *plan[:2]]})
 
 
 def record_full_read(
-    base_dir: Path, key: str, counts: list[tuple[Path, int]], first_live: dict
+    base_dir: Path, key: str, counts: list[tuple[Path, int, int]], first_live: dict
 ) -> None:
     """Record what a full read found: each segment's rows, all before *first_live*.
 
     For a read that met no row in two files. An archive older than the record
     is counted here, once, by the read that parsed it anyway.
     """
-    segments = {path.name: [*stamp, rows] for path, rows in counts if (stamp := _stamp(path))}
+    segments = {path.name: [*stamp, *n] for path, *n in counts if (stamp := _stamp(path))}
     if len(segments) == len(counts):
         _save_record(_record_file(base_dir, key), head_identity(first_live), segments)
 
@@ -362,12 +457,17 @@ _digest_memo: "_LRUCache[_DigestEntry]" = _LRUCache(
 )
 
 
-def _digest_lines(lines: Iterable[str]) -> _DigestEntry:
-    """The first row's instant and every row's whole-row digest, for *lines*."""
+def _digest_lines(lines: Iterable[str], *, pause: float = 0.0) -> _DigestEntry:
+    """The first row's instant and every row's whole-row digest, for *lines*.
+
+    With *pause*, sleeps that long after each ``_DIGEST_CHUNK_ROWS`` lines.
+    """
     first: float | None = None
     seen_row = False
     digests: set[bytes] = set()
-    for line in lines:
+    for index, line in enumerate(lines):
+        if pause and index and index % _DIGEST_CHUNK_ROWS == 0:
+            time.sleep(pause)
         row = _line_row(line)
         if row is None:
             continue
@@ -396,14 +496,84 @@ def _segment_digests(path: Path) -> _DigestEntry | None:
     return entry
 
 
+#: A segment with more rows than this is digested on a background thread, so the
+#: rotation that wrote it does not hold the transcript lock for it: the first
+#: rotation of a chat that never rotated moves its whole history (seconds of
+#: digests). A rotation that runs before the digests land reads the segment back.
+_REMEMBER_INLINE_ROWS = 20_000
+#: The background digests sleep this long after each chunk of rows, so the event
+#: loop is not left waiting on the GIL while they run: they are needed only by
+#: the next rotation, which is a whole ``_SESSION_MAX_BYTES`` of rows away.
+_DIGEST_CHUNK_ROWS = 200
+_DIGEST_PAUSE_SECS = 0.02
+
+
 def remember_segment(path: Path | None, lines: Sequence[str]) -> None:
     """Hold the digests of the segment a rotation just wrote, so no later one reads it back."""
-    if path is not None and (key := _segment_key(path)) is not None:
+    if path is None or (key := _segment_key(path)) is None:
+        return
+    segment = path
+
+    def _remember() -> None:
         _digest_memo[key] = _digest_lines(lines)
+
+    def _remember_large() -> None:
+        _digest_memo[key] = _digest_lines(lines, pause=_DIGEST_PAUSE_SECS)
+        # A segment this large is a long chat's history, which "load earlier" pages
+        # into: its row index is built here, while the file is in the page cache,
+        # rather than by the first such page.
+        from kiro_crew.history_archive_rows import warm_row_offsets
+
+        warm_row_offsets(segment)
+
+    if len(lines) <= _REMEMBER_INLINE_ROWS:
+        _remember()
+    else:
+        threading.Thread(target=_remember_large, name="archive-digests", daemon=True).start()
 
 
 def already_archived(base_dir: Path, key: str, dropped: Sequence[str]) -> set[int]:
+    """The indexes :func:`archived_copies` returns, without the segments."""
+    return archived_copies(base_dir, key, dropped)[0]
+
+
+def _may_hold(segments: Sequence[Path], line: str, oldest: float | None) -> bool:
+    """Whether a segment :func:`archived_copies` walks may hold the row of *line*.
+
+    False only when none has the bytes of the row's id. It answers without parsing
+    the segments: after a restart none is in the memo, and the newest can be a long
+    chat's whole history. An id JSON can spell in more than one way, or a segment
+    that cannot be read, answers True, and the caller compares whole rows.
+    """
+    mid = (_line_row(line) or {})["meta"]["mid"]
+    if not isinstance(mid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", mid):
+        return True
+    for path in reversed(segments):
+        try:
+            with open(path, "rb") as handle:
+                header = json.loads(handle.readline(_SEGMENT_RECORD_CAP))
+                # As the walk does: a compaction's rows neither match nor end it.
+                if not isinstance(header, dict) or header.get("reason") != "rotate":
+                    continue
+                with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
+                    if view.find(mid.encode("ascii")) >= 0:
+                        return True
+                row = _line_row(handle.readline(_SEGMENT_RECORD_CAP).decode("utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return True
+        first = _instant(row.get("ts")) if row is not None else None
+        if first is not None and oldest is not None and first <= oldest:
+            return False
+    return False
+
+
+def archived_copies(
+    base_dir: Path, key: str, dropped: Sequence[str]
+) -> tuple[set[int], list[Path]]:
     """Indexes of the leading *dropped* lines whose rows a ``rotate`` segment of *key* holds.
+
+    With them, the segments that hold those rows (a save's rotation marks them
+    ``retain``, :func:`retain_segments`).
 
     A dashboard tab that stays open saves its whole window back into the live
     file after a rotation took the older part of it, so the next rotation would
@@ -421,6 +591,11 @@ def already_archived(base_dir: Path, key: str, dropped: Sequence[str]) -> set[in
     found is archived as before, so a miss costs disk, never a row. Raises
     ``OSError`` when the archive directory cannot be listed.
     """
+    segments = rotated_segment_paths(base_dir, key)
+    if not segments:
+        # A chat's first rotation has nothing to compare against; digesting every
+        # dropped row would only cost time (seconds for a chat that never rotated).
+        return set(), []
     wanted: dict[bytes, list[int]] = {}
     oldest: float | None = None
     for index, line in enumerate(dropped):
@@ -431,8 +606,11 @@ def already_archived(base_dir: Path, key: str, dropped: Sequence[str]) -> set[in
         at = _instant(row.get("ts"))
         if at is not None and (oldest is None or at < oldest):
             oldest = at
+    if wanted and not _may_hold(segments, dropped[0], oldest):
+        return set(), []  # Only a leading run counts, and its first row is in none.
     found: set[int] = set()
-    for path in reversed(rotated_segment_paths(base_dir, key) if wanted else []):
+    holder: dict[int, Path] = {}
+    for path in reversed(segments if wanted else []):
         try:
             entry = _segment_digests(path)
         except (OSError, ValueError, RecursionError):
@@ -441,7 +619,9 @@ def already_archived(base_dir: Path, key: str, dropped: Sequence[str]) -> set[in
             continue
         first, digests = entry
         for digest in [d for d in wanted if d in digests]:
-            found.update(wanted.pop(digest))
+            for index in wanted.pop(digest):
+                found.add(index)
+                holder[index] = path
         if not wanted or (first is not None and oldest is not None and first <= oldest):
             break
     leading = 0
@@ -450,8 +630,45 @@ def already_archived(base_dir: Path, key: str, dropped: Sequence[str]) -> set[in
     if 0 < leading < len(dropped) and not _has_mid(row := _line_row(dropped[leading])):
         # The read folds an id-less row only when the new segment opens with the
         # newest segment's rows, the copy a crash before the live rewrite leaves.
-        return set(range(_newest_segment_start(base_dir, key, dropped, leading, row)))
-    return set(range(leading))
+        leading = _newest_segment_start(base_dir, key, dropped, leading, row)
+    return set(range(leading)), sorted({holder[i] for i in range(leading)})
+
+
+def retain_segments(base_dir: Path, key: str, paths: Sequence[Path]) -> None:
+    """Mark each of *paths*, ``rotate`` segments of *key*, ``"retain": true``.
+
+    For a save's rotation that leaves out the rows these segments already hold:
+    they must then outlive archive retention, as the segment the save cuts does.
+    The header is rewritten (synced), so the file's mtime is now and a sweep
+    that listed it earlier does not find it due when it checks again under
+    the chat's lock; later sweeps read the mark. The record keeps each
+    rewritten segment's row count under its new size and mtime. The caller
+    holds *key*'s transcript lock. Raises ``OSError`` or ``ValueError`` when a
+    segment cannot be read, is not a ``rotate`` segment, or cannot be rewritten.
+    """
+    record = _record_file(base_dir, key)
+    head, known = _load_record(record)
+    moved: dict[str, list[int]] = {}
+    for path in paths:
+        if _retained(path):
+            continue
+        before = _stamp(path)
+        with open(path, "rb") as handle:
+            data = handle.read()
+        first, newline, rest = data.partition(b"\n")
+        header = json.loads(first)
+        if not isinstance(header, dict) or header.get("reason") != "rotate":
+            raise ValueError(f"{path.name} is not a rotate segment")
+        header["retain"] = True
+        # The line ending stays as written (CRLF from a Windows text-mode write).
+        ending = b"\r" if first.endswith(b"\r") else b""
+        content = json.dumps(header).encode("utf-8") + ending + newline + rest
+        atomic_write(path, content, fsync=True, mode=OWNER_ONLY_FILE_MODE)
+        entry, after = known.get(path.name), _stamp(path)
+        if isinstance(entry, list) and len(entry) in (3, 4) and entry[:2] == before and after:
+            moved[path.name] = [*after, *entry[2:]]
+    if moved:
+        _save_record(record, head, {**known, **moved})
 
 
 def _newest_segment_start(

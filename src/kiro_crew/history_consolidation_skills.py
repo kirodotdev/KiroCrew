@@ -52,6 +52,7 @@ from kiro_crew.skills_script_validator import validate_skill_script
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    from kiro_crew.history import ConversationLog
     from kiro_crew.history_consolidation import HistoryConsolidator
 
 
@@ -241,6 +242,21 @@ def _session_touched_sensitive(messages: Iterable[dict]) -> bool:
                     if pattern in lower:
                         return True
     return False
+
+
+def _rotated_session_touched_sensitive(log: ConversationLog, key: str) -> bool:
+    """:func:`_session_touched_sensitive` over a rotated transcript, archived rows included.
+
+    ``False`` for one that never rotated: its live rows, which the caller checks, are
+    all there is. ``True`` when an archived row cannot be read, since nothing then
+    shows that the session is clear. BLOCKING.
+    """
+    from kiro_crew.history_archive_tail import has_archive, newest_first
+
+    if not has_archive(log, key):
+        return False
+    touched, whole = newest_first(log, key, _session_touched_sensitive)
+    return bool(touched) or not whole
 
 
 async def _run_skill_detection(

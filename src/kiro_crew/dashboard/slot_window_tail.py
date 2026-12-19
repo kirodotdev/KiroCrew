@@ -20,9 +20,11 @@ import mmap
 import re
 from typing import TYPE_CHECKING, NamedTuple
 
+from kiro_crew.dashboard import restored_rows
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES
 
 if TYPE_CHECKING:
+    from pathlib import Path
 
     from kiro_crew.history import ConversationLog
 
@@ -40,11 +42,15 @@ TAIL_WINDOW_THRESHOLD_BYTES = 16 * 1024 * 1024
 
 
 class WindowTail(NamedTuple):
-    """The newest *rows* of a transcript of *total* rows, *older_durable* of the older ones durable."""
+    """The newest *rows* of a transcript of *total* rows, *older_durable* of the older ones durable.
+
+    *archived* durable rows of the chat come before all of them (``restored_rows``).
+    """
 
     rows: list[dict]
     total: int
     older_durable: int
+    archived: int = 0
 
 
 def _may_hold_transient_rows(conv_log: ConversationLog, key: str) -> bool:
@@ -56,19 +62,38 @@ def _may_hold_transient_rows(conv_log: ConversationLog, key: str) -> bool:
     path = conv_log._path(key)
     start = conv_log._read_projection.transient_free_prefix(key)
     try:
+        clear = _transient_free_size(path, start)
+    except FileNotFoundError:
+        return False
+    if clear is None:
+        return True
+    if clear:
+        conv_log._read_projection.mark_transient_free(key, clear)
+    return False
+
+
+def may_hold_transient_role(path: Path) -> bool:
+    """Whether *path*, an archived segment, may hold a row with a transient role. BLOCKING."""
+    try:
+        return _transient_free_size(path, 0) is None
+    except FileNotFoundError:
+        return True
+
+
+def _transient_free_size(path: Path, start: int) -> int | None:
+    """*path*'s size when no byte from *start* on names a transient role, else ``None``."""
+    try:
         with open(path, "rb") as handle:
             size = handle.seek(0, 2)
             if size == 0:
-                return False
+                return 0
             with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
-                if _TRANSIENT_ROLE.search(view, start) is not None:  # type: ignore[call-overload]
-                    return True
+                hit = _TRANSIENT_ROLE.search(view, start)  # type: ignore[call-overload]
+                return size if hit is None else None
     except FileNotFoundError:
-        return False
+        raise
     except (OSError, ValueError):
-        return True
-    conv_log._read_projection.mark_transient_free(key, size)
-    return False
+        return None
 
 
 def read_row_page(
@@ -106,11 +131,17 @@ def read_window_tail(conv_log: ConversationLog, key: str, window: int) -> Window
     """The newest *window* rows of *key*'s chained transcript, or ``None``. BLOCKING.
 
     ``None`` means the caller must read the transcript in full: a file may hold
-    a transient row, or the page read refused this transcript.
+    a transient row, the page read refused this transcript, nothing vouches for
+    how many archived rows come before it, or some come between its files' live rows.
     """
     try:
         keys = conv_log.chained_keys(key) or [key]
-        page = conv_log.read_messages_chained_page(key, limit=window)
+        page, counts = restored_rows.with_archived(
+            conv_log, keys, lambda: conv_log.read_messages_chained_page(key, limit=window)
+        )
+        # The full read finds where the rows after the last archived one start.
+        if counts is None or any(counts[1:]):
+            return None
         if any(_may_hold_transient_rows(conv_log, k) for k in keys):
             return None
     except Exception:  # noqa: BLE001 -- the full read is the authority; let it answer
@@ -118,7 +149,7 @@ def read_window_tail(conv_log: ConversationLog, key: str, window: int) -> Window
     older = page.total - len(page.messages)
     if older < 0:
         return None
-    return WindowTail(page.messages, page.total, older)
+    return WindowTail(page.messages, page.total, older, counts[0])
 
 
 def chain_bytes(conv_log: ConversationLog, key: str) -> int:

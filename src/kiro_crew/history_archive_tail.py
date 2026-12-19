@@ -1,0 +1,391 @@
+"""A transcript's newest rows, continued into the rows size rotation archived.
+
+A rotation leaves only a chat's newest rows in its live file, so a reader that
+wants the newest N of some kind can run out there while older ones sit in the
+``rotate`` segments. :func:`newest_first` hands a reader the live rows and then
+the archived ones, newest first, and reads a segment from its end only as far as
+the reader goes: a long archive is not parsed for a few dozen rows.
+
+A segment is read that way only while the chat's record of its archived rows
+vouches that no row sits in two files (``history_archive_text.rotated_row_count``).
+Without that the full reader, which drops such copies, answers.
+
+An archive that cannot be read ends the rows early. That is logged, and
+:func:`newest_first` and :func:`recent` say whether their rows are whole.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import mmap
+import os
+import time
+from collections.abc import Callable, Iterator
+from collections.abc import Set as AbstractSet
+from itertools import islice
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, TypeVar
+
+from kiro_crew.context_assembly.replay import is_steered_wake
+from kiro_crew.history_archive_text import rotated_row_count, rotated_segment_paths
+from kiro_crew.history_files import archive_segment_stem
+from kiro_crew.history_projection import drop_persisted_tail_prefix
+from kiro_crew.jsonl_util import UnreadableRecord
+from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
+
+if TYPE_CHECKING:
+    from kiro_crew.history import ConversationLog
+
+_HISTORY_LOGGER = logging.getLogger("kiro_crew.history")
+
+T = TypeVar("T")
+
+#: Reads tried while the live file keeps changing under them, before the full reader.
+_ATTEMPTS = 3
+
+#: How every writer starts a message row.
+_ROLE_FIRST = b'{"role": "'
+
+#: How long an archive folder must have been unchanged for its listing to be kept.
+_SETTLED_NS = 2_000_000_000
+
+#: The last archive folder listed: its mtime then, and the stems it held segments of.
+_OWNERS: dict[Path, tuple[int, frozenset[str]]] = {}
+
+
+class ArchivedRowsUnreadable(OSError):
+    """The archive could not complete a read; ``rows`` holds what was read before it."""
+
+    def __init__(self, key: str, rows: list[dict]) -> None:
+        super().__init__(f"archived rows of {key} could not be read")
+        self.rows = rows
+
+
+class _ReadAgain(Exception):
+    """What was read so far does not stand: read again from the newest row."""
+
+
+def other_role(raw: bytes, roles: AbstractSet[str]) -> bool:
+    """Whether the line *raw* is surely a row of a role not in *roles*, without parsing it.
+
+    Only a whole row in the shape every writer leaves (its role first, a timestamp)
+    is told apart; any other line answers ``False``, for the parser to judge.
+    """
+    if not raw.startswith(_ROLE_FIRST) or not raw.endswith(b"}") or b'"ts": "2' not in raw:
+        return False
+    start = len(_ROLE_FIRST)
+    end = raw.find(b'"', start, start + 64)
+    return end > start and raw[start:end].decode("utf-8", "replace") not in roles
+
+
+def segment_rows_newest_first(
+    path: Path, skip: Callable[[bytes], bool] | None = None
+) -> Iterator[dict]:
+    """The message rows of the ``rotate`` segment *path*, last first; none for another reason.
+
+    A line *skip* answers true for is passed over unparsed. Raises ``OSError`` for
+    any other row, or a header, the full reader would call damaged.
+    """
+    with open(path, "rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        if size == 0:
+            return
+        with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as view:
+            newline = view.find(b"\n")
+            start = size if newline < 0 else newline + 1
+            if _parsed(view[:start], path).get("reason") != "rotate":
+                return
+            end = size
+            while end > start:
+                newline = view.rfind(b"\n", start, end)
+                # Windows ends a line with ``\r\n``.
+                raw = view[max(newline + 1, start) : end].removesuffix(b"\r")
+                end = max(newline, start)
+                if raw.strip() and not (skip is not None and skip(raw)):
+                    row = _parsed(raw, path)
+                    if "_type" not in row:
+                        yield row
+
+
+def _parsed(raw: bytes, path: Path) -> dict:
+    try:
+        row = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise OSError(f"rotated segment {path.name} holds an unparseable line") from exc
+    if not isinstance(row, dict):
+        raise OSError(f"rotated segment {path.name} holds a line that is not an object")
+    return row
+
+
+def _live_newest_first(
+    log: ConversationLog, key: str, stamp: Any, paged: dict[str, Any], unpaged: set[str]
+) -> Iterator[dict]:
+    """*key*'s live rows, newest first, a page at a time when the cache cannot hold them.
+
+    A paged read is noted in *paged* with *stamp*: its pages are only right while
+    the file stays as it was, which the caller checks when it is done. A file with a
+    record the pages cannot frame goes to the full reader, which has its own answer for
+    one. Found partway, it is noted in *unpaged* and the read starts over, so no row
+    already given is given again.
+    """
+    reads = log._read_projection
+    if key not in unpaged and reads._too_big_to_cache(key, chained=False):
+        try:
+            index = reads._row_index(key)
+        except (UnreadableRecord, ValueError, OSError):
+            index = None
+        if index is not None:
+            paged[key] = stamp
+            try:
+                yield from reads._pages_newest_first([(key, index)])
+            except (UnreadableRecord, OSError) as exc:
+                unpaged.add(key)
+                raise _ReadAgain from exc
+            return
+    yield from reversed(log._read_messages(key))
+
+
+def _archived_newest_first(
+    log: ConversationLog, key: str, stamp: Any, skip: Callable[[bytes], bool] | None
+) -> Iterator[dict]:
+    """*key*'s archived rows after its live ones, read while the live file was at *stamp*."""
+    live = log._path(key)
+    segments = rotated_segment_paths(log._dir, live.stem)
+    if not segments:
+        return
+    reads = log._read_projection
+    vouched = rotated_row_count(log._dir, live.stem, live) is not None
+    copies = 0
+    rows: list[dict] = []
+    if not vouched:
+        kept, rows, deduped = reads.live_and_rotated(key)
+        copies = len(kept) - len(deduped)
+        vouched = rotated_row_count(log._dir, live.stem, live) is not None
+        if vouched:
+            # The full read recorded the archive, once. From here it is streamed,
+            # and its rows are let go rather than kept for a page that may not come.
+            rows = []
+            reads._rotated_cache.pop(key, None)
+    if reads._file_stamp(live) != stamp:
+        raise _ReadAgain
+    if vouched:
+        for path in reversed(segments):
+            yield from segment_rows_newest_first(path, skip)
+    else:
+        yield from reversed(rows[: len(rows) - copies])
+
+
+def newest_first(
+    log: ConversationLog,
+    key: str,
+    consume: Callable[[Iterator[dict]], Any],
+    *,
+    chained: bool = False,
+    skip: Callable[[bytes], bool] | None = None,
+) -> tuple[Any, bool]:
+    """``consume`` over *key*'s live rows, then its archived ones, newest first. BLOCKING.
+
+    Also returns whether the rows it was given are whole: ``False`` when an
+    archive could not be read, and the rows then stop where it broke, so none is
+    skipped over. *chained* reads every file of the tab, each before its own
+    archive. A key with no live file yields nothing: the live line is what says
+    whether the archived rows may be read. *skip* is asked about each archived line
+    before it is parsed, and one it answers true for may be left out: a reader that
+    wants few kinds of row pays little for the others. *consume* may run more than
+    once, so it must not have side effects.
+    """
+    reads = log._read_projection
+    whole = True
+    paged: dict[str, Any] = {}
+    unpaged: set[str] = set()
+
+    def rows() -> Iterator[dict]:
+        nonlocal whole
+        for member in reversed(reads._chain_keys(key) if chained else [key]):
+            stamp = reads._file_stamp(log._path(member))
+            if stamp is None:
+                continue
+            yield from _live_newest_first(log, member, stamp, paged, unpaged)
+            try:
+                yield from _archived_newest_first(log, member, stamp, skip)
+            except OSError:
+                _HISTORY_LOGGER.warning(
+                    "archived rows of %s could not be read; its newest rows are incomplete",
+                    member,
+                    exc_info=True,
+                )
+                whole = False
+                return
+
+    for _attempt in range(_ATTEMPTS):
+        whole = True
+        paged.clear()
+        try:
+            result = consume(rows())
+        except (_ReadAgain, ValueError):
+            # ``ValueError``: a page of a file rewritten under the read.
+            continue
+        if all(reads._file_stamp(log._path(k)) == stamp for k, stamp in paged.items()):
+            return result, whole
+
+    # A file written to on every try: its rows and its archive's as two snapshots,
+    # joined by the reader that drops the rows both hold.
+    def settled() -> Iterator[dict]:
+        nonlocal whole
+        for member in reversed(reads._chain_keys(key) if chained else [key]):
+            live = log._read_messages(member)
+            yield from reversed(live)
+            if not log.has_log(member):
+                continue
+            try:
+                archived = reads.read_rotated_messages(member)
+            except OSError:
+                _HISTORY_LOGGER.warning("archived rows of %s could not be read", member)
+                whole = False
+                return
+            copies = len(live) - len(drop_persisted_tail_prefix(archived, live))
+            yield from reversed(archived[: len(archived) - copies])
+
+    whole = True
+    return consume(settled()), whole
+
+
+def _archive_owners(adir: Path) -> frozenset[str]:
+    """The case-normalized stems that own a segment in *adir*, listed again when it changed.
+
+    Adding or removing a segment moves the folder's mtime, so one stat answers for
+    an unchanged folder. A folder changed moments ago is not remembered: a second
+    change could fall inside one tick of its clock. Nor is any on Windows, where a
+    folder's mtime may lag. Raises ``OSError`` when it cannot be listed.
+    """
+    try:
+        changed = os.stat(adir).st_mtime_ns
+    except FileNotFoundError:
+        return frozenset()
+    known = _OWNERS.get(adir)
+    if known is not None and known[0] == changed:
+        return known[1]
+    stems = {archive_segment_stem(name) for name in os.listdir(adir)}
+    owners = frozenset(os.path.normcase(stem) for stem in stems if stem)
+    if os.name == "posix" and time.time_ns() - changed > _SETTLED_NS:
+        _OWNERS.clear()
+        _OWNERS[adir] = (changed, owners)
+    return owners
+
+
+def has_archive(log: ConversationLog, key: str, *, chained: bool = False) -> bool:
+    """Whether *key* (*chained*: any file of its tab) has archive segments. BLOCKING.
+
+    ``True`` when the archive cannot be listed: the read that follows reports it.
+    """
+    return _any_archived(log, _stems(log, key, chained))
+
+
+def _stems(log: ConversationLog, key: str, chained: bool) -> list[str]:
+    """The case-normalized file stems of *key* (*chained*: of every file of its tab)."""
+    from kiro_crew import history as facade
+
+    keys = log._read_projection._chain_keys(key) if chained else [key]
+    # Only a key with a legacy name needs ``_path``, which stats the file.
+    return [
+        os.path.normcase(facade._safe_key(k) if facade.legacy_key(k) is None else log._path(k).stem)
+        for k in keys
+    ]
+
+
+def _any_archived(log: ConversationLog, stems: list[str]) -> bool:
+    """Whether one of *stems* owns a segment; ``True`` when the archive cannot be listed."""
+    from kiro_crew import history as facade
+
+    if not stems:
+        return False
+    try:
+        return not _archive_owners(facade._archive_dir(log._dir)).isdisjoint(stems)
+    except OSError:
+        return True
+
+
+def live_or_archived(
+    log: ConversationLog,
+    key: str,
+    live: Callable[[], T],
+    archived: Callable[[], T],
+    *,
+    chained: bool = False,
+) -> T:
+    """``live()`` for a chat with no archive, else ``archived()``. BLOCKING.
+
+    The archive is looked for again after ``live()``: a first rotation during that read
+    may have moved rows it then lacks, and a rotation writes its segment before it
+    takes a row out of the live file, so no segment afterwards means no row is missing.
+    """
+    stems = _stems(log, key, chained)
+    if not _any_archived(log, stems):
+        rows = live()
+        if not _any_archived(log, stems):
+            return rows
+    return archived()
+
+
+def read_newest_first(
+    log: ConversationLog,
+    key: str,
+    consume: Callable[[Iterator[dict]], Any],
+    *,
+    chained: bool = False,
+    skip: Callable[[bytes], bool] | None = None,
+) -> Any:
+    """``ConversationLog.read_newest_first``, each file's archived rows after its own. BLOCKING.
+
+    See :func:`newest_first`. A chat with no archive takes the live read as it is.
+    """
+    return live_or_archived(
+        log,
+        key,
+        lambda: log.read_newest_first(key, consume, chained=chained),
+        lambda: newest_first(log, key, consume, chained=chained, skip=skip)[0],
+        chained=chained,
+    )
+
+
+def recent(
+    log: ConversationLog,
+    key: str,
+    max_messages: int,
+    roles: AbstractSet[str] | None,
+    exclude_last_n: int,
+) -> tuple[list[dict], bool]:
+    """``TranscriptReadProjection.recent``, completed from the archive when it falls short.
+
+    Also returns whether the rows are whole, as :func:`newest_first` does. The
+    live read answers alone when it fills *max_messages* or nothing was archived.
+    """
+    rows = log._read_projection.recent(key, max_messages, roles, exclude_last_n=exclude_last_n)
+    if max_messages <= 0 or len(rows) >= max_messages or not has_archive(log, key):
+        return rows, True
+
+    def newest(found: Iterator[dict]) -> list[dict]:
+        kept = (
+            {"role": row.get("role"), "content": row.get("content", "")}
+            for row in islice(found, max(0, exclude_last_n), None)
+            if not is_warm_task_brief_message(row)
+            and (not roles or (row.get("role") in roles and not is_steered_wake(row)))
+        )
+        return list(islice(kept, max_messages))[::-1]
+
+    def skip(raw: bytes) -> bool:
+        return bool(roles) and exclude_last_n <= 0 and other_role(raw, roles or frozenset())
+
+    return newest_first(log, key, newest, skip=skip)
+
+
+__all__ = [
+    "ArchivedRowsUnreadable",
+    "has_archive",
+    "live_or_archived",
+    "newest_first",
+    "other_role",
+    "read_newest_first",
+    "recent",
+]

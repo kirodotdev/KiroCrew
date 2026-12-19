@@ -58,9 +58,9 @@ import logging
 import math
 import time
 import weakref
-from itertools import islice
 from typing import TYPE_CHECKING, Any, Iterable
 
+from kiro_crew.dashboard import restored_rows
 from kiro_crew.dashboard.channel_folders import (
     CHANNEL_CONFIG_SECTIONS,
     configured_folder_name,
@@ -725,13 +725,9 @@ def _rebuild_window(slot: "_ChatSlot", messages: list[dict[str, Any]]) -> None:
     """
     slot.messages.clear()
     slot._pending.clear()
-    older_cut = max(0, len(messages) - _RESTORE_WINDOW)
-    slot._disk_older_count, slot._disk_older_rotated_rows = older_cut, 0
-    # Durable-only view of the same prefix (transient-role lines excluded),
-    # recomputed from the transcript on every rebuild — the base absolute
-    # message positions are built over. ``islice`` avoids copying the whole
-    # prefix. See ``init_transcript_fields`` in dashboard/state_parts/slot_transcript.py.
-    slot._disk_older_durable_count = durable_row_count(islice(messages, older_cut))
+    # With the base absolute message positions are built over, recounted on every
+    # rebuild. See ``init_transcript_fields`` in dashboard/state_parts/slot_transcript.py.
+    restored_rows.set_frozen_prefix(slot, messages, max(0, len(messages) - _RESTORE_WINDOW))
     for msg in messages[-_RESTORE_WINDOW:]:
         role = msg.get("role", "assistant")
         content = msg.get("content", "")
@@ -1058,7 +1054,7 @@ async def refresh_linked_channel_slot(state: Any, session_key: str) -> int:
         slot = linked_channel_slot(state, session_key)
         if slot is None or not _window_refresh_is_safe(slot):
             return 0
-        messages = await asyncio.to_thread(log.read_messages, session_key)
+        messages = await asyncio.to_thread(restored_rows.read, log, session_key, chained=False)
         # Re-checked after the read: the tab may have closed, or a turn started
         # on it, while the file was being read.
         if linked_channel_slot(state, session_key) is not slot or not _window_refresh_is_safe(slot):
@@ -1293,7 +1289,7 @@ async def _reconcile_channel_slots_locked(
             if key in out:
                 continue
             try:
-                out[key] = log.read_messages(key)
+                out[key] = restored_rows.read(log, key, chained=False)
             except Exception:
                 # Omit the key rather than storing an empty list: a failed read
                 # must not look like "the file is empty" and advance a watermark

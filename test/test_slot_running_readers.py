@@ -347,6 +347,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # (chat_resume_all.collect_interrupted_idle) reads this same
                 # predicate, so the banner's count and the server's total agree.
                 ("slot_projection.py", "turn_in_flight"),
+                # Size rotation waits for a slot no send has reserved, so the turn
+                # on its way does not wait for the rotation's transcript lock.
+                ("chat_persistence_parts/save_transaction.py", "_save_slot_to_history"),
+                ("dashboard_persistence.py", "DashboardPersistenceCoordinator.flush_slot_now"),
             }
         },
         **{

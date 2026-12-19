@@ -65,8 +65,9 @@ async def _rotated_open_chat(tmp_path, monkeypatch, *, released=False, turns=TUR
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
     await asyncio.to_thread(_save_slot_to_history, state, slot)
-    # The rotation keeps 200 rows: the window's, and with *released* 99 of the prefix.
-    assert (slot._disk_older_count, slot._disk_older_generation) == (99 if released else 0, 1)
+    # The rotation moves only the 300 rows the last full save wrote ahead of its
+    # window: the window stays, and with *released* 401 more of the prefix.
+    assert (slot._disk_older_count, slot._disk_older_generation) == (401 if released else 0, 1)
     return state, slot, key
 
 

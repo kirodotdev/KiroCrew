@@ -143,6 +143,14 @@ def _opens_wake_turn(row: dict) -> bool:
     return row.get("role") in _WAKE_ROLES and not is_steered_wake(row)
 
 
+def is_conversation_row(row: dict) -> bool:
+    """Whether *row* takes a slot of the replay's conversation quota."""
+    if _is_steer_row(row) and row["meta"].get("steerState") == _STEER_STATE_RETRACTED:
+        return False
+    role = row.get("role")
+    return role != "inject" and (role in RECALL_ROLES or _opens_wake_turn(row))
+
+
 def is_steered_wake(row: dict) -> bool:
     """Whether *row* is a sub-agent report or a wake steered into a running turn
     (``meta.steer``). It opened no turn, so a read of a chat's ``REPLAY_ROLES`` rows
@@ -421,10 +429,11 @@ def _merge_candidates(
     *,
     conv_max: int,
     inject_max: int,
+    newest_first: bool = False,
 ) -> list[dict]:
     """The disk rows, oldest first, that decide a replay merged with the live window.
 
-    *rows* are the disk rows oldest first; *live* is every row the merge matches
+    *rows* are the disk rows oldest first (*newest_first*: the other way round); *live* is every row the merge matches
     them against (the window, the current message, the excluded rows). The replay's
     merge, filters, ``/clear`` cut and quotas give the same rows over this subset as
     over all of *rows*, while only a few hundred rows are held. The subset keeps,
@@ -451,7 +460,10 @@ def _merge_candidates(
     clear_by_ts: tuple | None = None
     clear_by_pos: tuple | None = None
     untimed = False
-    for pos, row in enumerate(rows):
+    for count, row in enumerate(rows):
+        pos = -count if newest_first else count
+        if row.get("role") not in REPLAY_ROLES and row.get("ts"):
+            continue  # no replay carries it, and it settles no order
         if _replay_identity(row) in live_ids:
             keep[pos] = row
             continue
@@ -463,7 +475,8 @@ def _merge_candidates(
             continue
         order = (transcript_sort_key(ts), pos, row) if ts else None
         if is_clear_command_row(row):
-            clear_by_pos = (None, pos, row)
+            if clear_by_pos is None or not newest_first:
+                clear_by_pos = (None, pos, row)
             if order is not None and (clear_by_ts is None or order[:2] > clear_by_ts[:2]):
                 clear_by_ts = order
             continue
@@ -478,7 +491,8 @@ def _merge_candidates(
             continue
         if not limits[kind]:
             continue
-        newest_by_pos[kind].append((None, pos, row))
+        if not newest_first or len(newest_by_pos[kind]) < limits[kind]:
+            newest_by_pos[kind].append((None, pos, row))
         if order is not None:
             heap = newest_by_ts[kind]
             if len(heap) < limits[kind]:

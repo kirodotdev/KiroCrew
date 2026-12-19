@@ -1126,9 +1126,16 @@ class ChatSlotSDK:
         history_key = _host("kiro_crew.dashboard.chat_utils", "_history_key_for")(key)
 
         def _read() -> list[Any]:
+            # Asked unlocked first, so a key this app has no claim on makes no lock file.
             if self._saved_owner(state, key) != self._app:
                 return []
-            return list(log.read_messages(history_key) or [])
+            # Asked again under the hold the read runs in: a delete and recreate
+            # between them would hand over another owner's rows.
+            with log._locked(history_key):
+                if self._saved_owner(state, key) != self._app:
+                    return []
+                # The rows a size rotation moved to the archive come first, as on screen.
+                return list(log._read_messages_with_rotated_head(history_key) or [])
 
         return await asyncio.to_thread(_read)
 

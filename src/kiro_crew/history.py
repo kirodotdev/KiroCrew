@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any, Literal, overload
 from kiro_crew import platform_compat  # noqa: F401 - facade re-export
 from kiro_crew import _facade_mirror
 from kiro_crew import history_append as _history_append
+from kiro_crew import history_archive_tail
 from kiro_crew import history_derivation as _history_derivation
 from kiro_crew import history_locks as _history_locks
 from kiro_crew import history_marker as _history_marker
@@ -551,6 +552,9 @@ class ConversationLog:
         self._read_projection = TranscriptReadProjection(self)
         self._metadata_projection = SessionMetadataProjection(self)
         self._rewrite_coordinator = HistoryRewriteCoordinator(self)
+        #: File stems of open tabs an append left over the size cap because no full
+        #: save has stamped them. The dashboard's flush saves such a tab once.
+        self.unstamped_tab_files: set[str] = set()
 
     @staticmethod
     def _cache_identity(stat: os.stat_result) -> CacheIdentity:  # noqa: F811
@@ -694,7 +698,9 @@ class ConversationLog:
         *,
         exclude_last_n: int = 0,
     ) -> list[dict]:
-        return self._read_projection.recent(key, max_messages, roles, exclude_last_n=exclude_last_n)
+        """The newest messages, the rows size rotation archived included when the live file is short."""
+        rows, _whole = history_archive_tail.recent(self, key, max_messages, roles, exclude_last_n)
+        return rows
 
     def recent_chained(
         self,
@@ -838,6 +844,9 @@ class ConversationLog:
         self, key: str, *, identity: CacheIdentity | None = None
     ) -> list[dict]:
         return self._read_projection.read_file_change_messages(key, identity=identity)
+
+    def archived_file_change_reader(self) -> Callable[[str], list[dict]]:
+        return self._read_projection.archived_file_change_reader()
 
     def read_messages_chained(self, key: str) -> list[dict]:
         return self._read_projection.read_messages_chained(key)
@@ -1181,8 +1190,8 @@ class ConversationLog:
     def _rewrite_session_locked(self, key: str, messages: list[dict]) -> None:
         self._rewrite_coordinator._rewrite_session_locked(key, messages)
 
-    def _maybe_rotate(self, path: Path, key: str) -> None:
-        self._rewrite_coordinator._maybe_rotate(path, key)
+    def _maybe_rotate(self, path: Path, key: str, *, drop_at_most: int | None = None) -> int:
+        return self._rewrite_coordinator._maybe_rotate(path, key, drop_at_most=drop_at_most)
 
     # -- Transcript locks and delete-in-flight marks (``history_locks``).
     _file_lock = _history_locks._file_lock
@@ -1203,6 +1212,7 @@ class ConversationLog:
     publication_hold = _history_derivation.publication_hold
     _withhold_if_restricted = _history_derivation._withhold_if_restricted
     derive_messages = _history_derivation.derive_messages
+    derive_messages_full = _history_derivation.derive_messages_full
     derive_messages_chained = _history_derivation.derive_messages_chained
     derive_messages_chained_with_keys = _history_derivation.derive_messages_chained_with_keys
     derive_messages_chained_full_with_keys = (

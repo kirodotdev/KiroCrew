@@ -200,6 +200,7 @@ binds from them. New work goes to the owner of its responsibility:
 | Owner | Owns |
 |---|---|
 | `history_archive_text.py` | the archive half of the search corpus: `rotated_segment_paths` (a key's segments, oldest first, shared with `read_rotated_messages`, listed through `history_files.archive_segments_listed`, so a chat whose stem is `<stem>__more` keeps its segments and an `archive/` folder that cannot be listed raises `OSError` instead of reading as never rotated), `iter_rotated_texts` (the `reason="rotate"` segments' message texts, streamed through `jsonl_util.bounded_records` so a record past `_SEGMENT_RECORD_CAP` is skipped, which `_iter_message_texts` yields before the live file's; each comes with its `row_identity`, the row's `meta.mid` or else a digest of its line, and a row an earlier segment held, or a live row the archive yielded, is skipped, so the rows a rotation that stopped between its archive write and its live rewrite leaves in two files, and the overlapping segment the next rotation writes, are counted once; index and chunk rows stored before that rule are not rebuilt for it, since only a chat left in that state differs and its rows are rebuilt once its transcript next changes) and `remove_expired_segments` (retention's delete: per chat, under that chat's `_locked(stem)`, the lock under which `index_session` and `chunk_session` write their rows (`history_index_hold.py`), it first drops the chat's search index rows, semantic chunk rows and chat history search cache (`chat_search_cache.drop`, which also removes every cache whose tab chain reads the chat; a cache built before a size rotation holds the rows the rotation moved into the segments) under every spelling its caches know (as `delete_session` does; the stores key rows by the transcript stem `list_sessions` returns), and unlinks the expired segments and moves the stem's cache generations only once all three drops succeeded, so an index pass that read a segment either finds the segment list changed when it takes the lock and writes nothing, or wrote before the purge and has its rows dropped by it, and a failed drop keeps the segments for the next sweep to retry; a chat whose lock times out keeps its segments too), and `finish_staged_archives` (the same sweep finishing a chat delete that left its staged folder behind; see `delete_session`) |
+| `history_archive_tail.py` | a chat's newest rows continued into its `rotate` segments: `newest_first` (the live rows, then each segment read from its end only as far as the reader goes) and `recent` (what `ConversationLog.recent` and `derive_recent` return when the live file holds fewer messages than asked). A chat with no archive is read from its live files alone (`live_or_archived`), and the archive is looked for again after that read, since a first rotation during it moves rows. An archive that cannot be read is logged; `derive_recent` then raises `ArchivedRowsUnreadable`, which carries the newest rows it did read |
 | `history_files.py` | transcript stems and their Slack aliases (`transcript_stem(s)`, `transcript_lock_stems`, `_safe_key`), the sessions and archive directories, the durable archive write (`_archive_lines`) and its retention sweep (`_cleanup_old_archives`), the file stamps (`_safe_mtime`, `_cache_identity`, `_restore_mtime`) |
 | `history_schema.py` | which metadata keys a rebuilding writer owns (`SLOT_OWNED_META_KEYS`, `ROWS_ONLY_*`, `carry_unowned_metadata`), row provenance (`carry_provenance`), `HUMAN_TURN_META_KEY`, `mint_row_mid`, and the spelling and order of transcript timestamps (`transcript_sort_key`, `metadata_now_iso`, `monotonic_transcript_ts`, `latest_transcript_ts`) |
 | `history_offload.py` | the on-loop persistence discipline (`OnLoopPersistError`, `allow_on_loop_persist`, `on_loop_persist_strict`) and the off-loop writers (`append_off_loop`, `append_if_absent_off_loop`, `append_rows_if_absent_off_loop`, `update_metadata_off_loop`) |
@@ -1167,16 +1168,30 @@ by mtime, so a read-side scrub is bypassed by any warm entry. The residual cost 
 side is the irreversible false positive, which nothing undoes.
 
 - Append-only for LLM cache efficiency
-- Rotation at 10MB (keeps metadata + last 200 messages, atomic write), enforced
-  by `ConversationLog.append`. The dashboard whole-file save
-  (`_save_slot_to_history`) does NOT rotate: a transcript written only through
-  that path is bounded by `_MAX_SLOT_MESSAGES`, not by this byte cap. Rotation
-  moves the dropped lines to `archive/`, and no TRANSCRIPT read stitches them
-  back — `read_messages_chained` globs the sessions dir non-recursively, so an
-  archived row leaves the rendered conversation even though it stays retrievable
-  through the `/api/session/archive` endpoints. Rotating a session the dashboard
-  still displays therefore removes the head of that conversation from the chat,
-  which is why the save path does not do it.
+- Rotation at 10MB (keeps metadata + last 200 messages, atomic write), run by
+  `ConversationLog.append` and by the dashboard whole-file save
+  (`_save_slot_to_history`). Rotation moves the dropped lines to `archive/`.
+  `read_messages_chained` does not stitch them back; `read_messages_chained_full`
+  does, and slot detail pages into them by row offset (`history_archive_rows.py`).
+  A save rotates only the rows ahead of its open window, at least 200 of them,
+  and only rows memory consolidation has read (`last_consolidated`; a chat whose
+  `memory_mode` is never consolidated has no such limit). While that limit holds
+  rows back, it waits until a quarter of the rows ahead of the window are read,
+  because each rotation rewrites the rows that stay. It lowers the marker by
+  the rows that left. A save of a caller's own snapshot (a rewind, an edit) does
+  not rotate; the next ordinary save does. Nor does a save that a turn or a
+  request awaits (`save_slot_off_loop`), the shutdown save, or one while the slot's turn runs, since
+  moving a long chat's prefix holds the transcript lock for seconds: it marks the
+  slot `_rotation_owed`, and the periodic flush (every 5 s) rotates the file once
+  no turn runs. The flush does the same for a clean tab whose unstamped file an
+  append found over the cap (`ConversationLog.unstamped_tab_files`).
+  A full save writes `rows_before_window` (the rows ahead of its window) on the
+  metadata line. While the tab is open, an append's rotation moves at most that
+  many rows, so the window's rows stay in the live file, unless those rows alone
+  exceed the byte cap. An open tab's file without the stamp waits for the tab's
+  next full save; past twice the cap an append rotates it, leaving the newest
+  1,000 rows (`_UNSTAMPED_KEEP_ROWS`). A tab closed for good (`closed`) has no window to write back, so
+  an append rotates its file as any other, whatever its stamp.
   A rotation that fails after the append is logged and retried on the next
   append; it never fails the append, whose row is already durable, so a caller
   writing a turn's rows writes the rest. When the rewrite after the archive
@@ -1663,8 +1678,9 @@ window that loads is the one an eager restore builds, so older rows still page i
 from disk. The load reads that window through the page index
 (`dashboard/slot_window_tail.py`): the newest `_WINDOW_ROWS` rows from
 `read_messages_chained_page`, the older row count from its total, and the durable
-prefix count proved equal to it by a byte search for transient roles. A hit, or
-a page read that fails, takes the full chained read instead. The async paths that act on an existing tab await
+prefix count proved equal to it by a byte search for transient roles. A hit, a
+page read that fails, or an archive the chat's record does not vouch for takes the
+full chained read instead. The async paths that act on an existing tab await
 `state.load_window_off_loop` first, which reads on a worker thread: every
 `/api/chat/slots/{slot}` route but the close and a bounded open (`slot_ownership.load_routed_slot_window`),
 a send, a session-control send, retry, read, fork or generate-title, a message, file card, MCP app
@@ -1922,7 +1938,20 @@ no longer destroy older turns.
   many non-transient rows (`state._TRANSIENT_ROLES`) have left the window off
   the front. Maintained at every site that sets or advances
   `_disk_older_count` (restore/resume/rehydrate/channel rebuild recompute it
-  from disk; the trim path advances it by the durable rows in the WHOLE
+  from disk through `dashboard/restored_rows.py`, the durable rows a size rotation
+  archived included, and set `_disk_older_rotated_rows` to that part, so
+  `_disk_older_count` stays relative to the live file. The archived count comes
+  from the chat's record, `rotated_durable_count`, read before the live rows
+  and again after them when the live file changed, so that no rotation ran between
+  them; a segment recorded without its transient rows is searched for a transient
+  role once; when the record does not vouch, the
+  archive is read once against the same live rows, and an archive that cannot be
+  read is logged as an error and counts the rows that still read back. When a tab is a
+  chain of files and a later one rotated, that file's archived rows lie between the live
+  rows of the two, so the window starts no earlier than the live rows after the last
+  archived one (`restored_rows.window_start`). The earlier files' live rows count in the
+  base and in `_disk_older_chained_rows`, not in `_disk_older_count`, and a reader that
+  indexes the chained live rows adds them back (`restored_rows.chained_older`). The trim path advances it by the durable rows in the WHOLE
   evicted slice, unpersisted overflow included — it is a position base with no
   disk contract, so an uncounted lost row would silently shift every later
   position). It exists for absolute message positions
@@ -3208,7 +3237,10 @@ archived instead of being permanently deleted:
 - **Retention**: configurable via `session.archive_retention_days` (default 30
   days; `-1` or `null` disables cleanup so the user manages deletion manually).
   `_cleanup_old_archives()` reads the value from config when called with no
-  explicit `retention_days`, and is rate-limited to once per hour. Session
+  explicit `retention_days`, and is rate-limited to once per hour. A segment a
+  dashboard save cut, or one holding a row such a save dropped, has
+  `"retain": true` in its header: the sweep leaves it, and deleting the chat
+  removes it. Session
   search reads the `rotate` segments, and every search cache is keyed on the
   live file, which retention does not touch, so the sweep deletes segments
   through `history_archive_text.remove_expired_segments`, one chat at a time
@@ -3254,11 +3286,10 @@ archived instead of being permanently deleted:
   already-open chat, carry the same cursor: `next_before` and `total` count the
   rotated rows ahead of the live window, so the next older page is the one slot
   detail serves. The count is `archived_prefix.count` while its record vouches
-  and the window loaded after the newest rotation; an open slot's window, or an
-  unvouched count, is placed in the full reader's deduplicated corpus instead
-  (`archived_prefix.live_offset`). A chain whose later member rotated keeps the
-  live-row cursor: its archive sits between live rows, so no flat offset places
-  the page. Plain `read_messages_chained` keeps its
+  and the window was counted on the file's current rotation generation; any other
+  window, an open one of a chain, or an unvouched count, is placed in the full
+  reader's deduplicated corpus instead (`archived_prefix.live_offset`), whichever
+  file of the chain rotated. Plain `read_messages_chained` keeps its
   archive-blind semantics: `_disk_older_count` and `last_consolidated` offsets
   are counted against the un-archived files and must not shift when a rotation
   lands. Rotated rows parse with a per-key cache invalidated on the segments'
@@ -3269,7 +3300,8 @@ archived instead of being permanently deleted:
   read whose page lies wholly in the live rows needs only how many archived rows
   come before them (`dashboard/archived_prefix.py`). Each chat keeps a record
   of them, `archive/.rotated/<stem>.json` (`history_archive_text`): every
-  segment's size, mtime and row count, and the identity of the live file's first
+  segment's size, mtime, row count and transient-row count (a segment recorded
+  without the last one still serves a page), and the identity of the live file's first
   row (`meta.mid`, else a digest of ts, role and content) that those rows all
   come before. `_maybe_rotate` adds its segment once its live rewrite has landed,
   and `read_messages_chained_full` writes the whole record once it has found no

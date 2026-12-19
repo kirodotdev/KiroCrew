@@ -3050,7 +3050,9 @@ replies, on exactly the sessions that need it most. Positions are based on the
 **durable-only** frozen-prefix counter (`_disk_older_durable_count`), which
 counts only trimmed rows a durable read returns — never the all-rows
 `_disk_older_count`, which also counts transient rows and would shift every
-position as soon as one was trimmed. A trimmed session therefore keeps an exact
+position as soon as one was trimmed. The rows a size rotation archived count too, in
+an open slot and in one rebuilt after a restart, so a cursor saved before either names
+the same row. A trimmed session therefore keeps an exact
 cursor: `next_since` is returned as usual. The one trim-related refusal left is
 a `since` **below** the trimmed prefix (409 `cursor_unavailable`): those rows
 exist only on disk now, and starting the read at the window instead would

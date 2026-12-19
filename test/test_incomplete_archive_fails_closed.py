@@ -275,10 +275,10 @@ def test_the_live_snapshot_is_taken_before_the_archive() -> None:
     src = (
         Path(__file__).resolve().parents[1] / "src" / "kiro_crew" / "history_projection_reads.py"
     ).read_text(encoding="utf-8")
-    body = src[src.index("def read_messages_chained_full") :]
-    body = body[: body.index("def chain_mid_rotation")]
-    live_at = body.index("live = self._log._read_messages(chained_key)")
-    rot_at = body.index("rotated = self.read_rotated_messages(chained_key)")
+    body = src[src.index("def live_and_rotated") :]
+    body = body[: body.index("def read_rotated_messages_chained")]
+    live_at = body.index("live = self._log._read_messages(key)")
+    rot_at = body.index("rotated = self.read_rotated_messages(key)")
     assert (
         live_at < rot_at
     ), "read `live` first: the other order drops rows a concurrent rotation moves"

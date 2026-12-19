@@ -778,7 +778,7 @@ async def api_session_detail(request: web.Request) -> web.Response:
                 # for and not the transcript's size.
                 guarded = await asyncio.to_thread(log.derive_recent, key, tail, REPLAY_ROLES)
             else:
-                guarded = await asyncio.to_thread(log.derive_messages, key)
+                guarded = await asyncio.to_thread(log.derive_messages_full, key)
         except TranscriptBusy:
             # Before TranscriptWithheld: Busy is its subclass, and a busy lock is
             # "cannot vouch right now", not a refusal.
@@ -788,7 +788,7 @@ async def api_session_detail(request: web.Request) -> web.Response:
             )
         except TranscriptWithheld:
             return web.json_response([], headers={INCOGNITO_EXCLUDED_HEADER: "1"})
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, OSError):
             return _detail_corpus_unreadable(key)
         return web.json_response(guarded, headers={INCOGNITO_EXCLUDED_HEADER: "1"})
     if request_app:
@@ -798,7 +798,7 @@ async def api_session_detail(request: web.Request) -> web.Response:
             messages = await asyncio.to_thread(_app_owned_messages, log, request_app, key)
         except HistoryLockTimeout:
             return _app_transcript_busy()
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, OSError):
             return _detail_corpus_unreadable(key)
         if messages is None:
             return _app_not_found(
@@ -811,19 +811,37 @@ async def api_session_detail(request: web.Request) -> web.Response:
     # blocking file IO — on the event loop, stalling every other request. Off the
     # loop, like every other conversation_log read of the session routes
     # (list_sessions, get_metadata, session_mtime, search_sessions, delete_session).
+    # The whole conversation: size rotation's archived head, then the live rows,
+    # under one lock hold. A lock timeout raises ``HistoryLockTimeout``, an archive
+    # that cannot be listed ``OSError``.
+    from kiro_crew.history_archive_text import rotated_segment_paths
+    from kiro_crew.history_files import transcript_lock_stems
+
+    def _whole_transcript() -> list[dict]:
+        # Unlocked first, so no lock sidecar is created for a session that is not there.
+        if not log.has_log(key) and not rotated_segment_paths(log._dir, log._path(key).stem):
+            return []
+        with log.locked_stems(transcript_lock_stems(key)):
+            return log._read_messages_with_rotated_head(key)
+
     try:
-        messages = await asyncio.to_thread(state.conversation_log.read_messages, key)
-    except UnicodeDecodeError:
+        messages = await asyncio.to_thread(_whole_transcript)
+    except HistoryLockTimeout:
+        return web.json_response(
+            {"error": "transcript is being written; retry", "code": "transcript_busy"},
+            status=503,
+        )
+    except (UnicodeDecodeError, OSError):
         return _detail_corpus_unreadable(key)
     return web.json_response(messages)
 
 
 def _detail_corpus_unreadable(key: str) -> web.Response:
-    """The 503 for a transcript that is not valid UTF-8, so no shorter list is served."""
+    """The 503 for a transcript (or its archive) that cannot be read, so no shorter list is served."""
     # Imported here so the sessions facade does not mirror one more public name.
     from kiro_crew.dashboard.chat_utils import history_corpus_unreadable
 
-    logger.warning("session detail: transcript %s is not valid UTF-8", key)
+    logger.warning("session detail: transcript %s or its archive cannot be read", key)
     return history_corpus_unreadable()
 
 
