@@ -1059,7 +1059,7 @@ def format_results(results: list[ScenarioResult]) -> str:
         if r.memory_writes_off:
             lines.append(
                 f"Note: automatic memory writes are off ({r.memory_writes_off}), "
-                f"so no session's memory reached the next session"
+                f"which stopped at least one consolidation pass"
             )
         lines.append("")
 

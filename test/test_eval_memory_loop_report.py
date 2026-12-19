@@ -14,6 +14,7 @@ model is scripted.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -23,7 +24,7 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew.acp.types import AcpEvent as LLMEvent
-from kiro_crew.config.loader import config_path
+from kiro_crew.config.loader import update_config_locked
 from kiro_crew.eval.runner import EvalRunner, format_results, merge_repeats
 from kiro_crew.eval.scenario import Assertion, AssertionType, Scenario, Session, Turn
 from kiro_crew.history import ConversationLog
@@ -37,7 +38,10 @@ _GOOD_JSON = json.dumps(
     }
 )
 _WARNING = "consolidation failure(s)"
-_WRITES_OFF = "automatic memory writes are off (memory.writes_enabled)"
+_WRITES_OFF = (
+    "automatic memory writes are off (memory.writes_enabled), "
+    "which stopped at least one consolidation pass"
+)
 
 
 class _Provider:
@@ -71,12 +75,14 @@ class _Provider:
         if self._key.startswith("eval_teach"):
             text = self._reply
         elif self._key.startswith("eval_recall"):
+            if self._mode == "writes_off_during_recall":
+                await _write_memory_config({"writes_enabled": False})
             text = "Teal." if "teal" in message else "I don't know."
         elif self._mode == "raises":
             raise RuntimeError("backend dropped the consolidation turn")
         elif self._mode in ("prose", "prose_then_writes_off"):
             if self._mode == "prose_then_writes_off":
-                _write_memory_config({"writes_enabled": False})
+                await _write_memory_config({"writes_enabled": False})
             text = "I'm sorry, I can't produce that summary right now."
         elif self._mode == "empty":
             text = "{}"
@@ -86,10 +92,13 @@ class _Provider:
         yield LLMEvent(kind=EVENT_COMPLETE)
 
 
-def _write_memory_config(memory: dict[str, Any]) -> None:
-    path = config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"memory": memory}), encoding="utf-8")
+async def _write_memory_config(memory: dict[str, Any]) -> None:
+    # Through the config lock, as the dashboard writes a setting.
+    def _mutate(doc: dict) -> dict:
+        doc.setdefault("memory", {}).update(memory)
+        return doc
+
+    await asyncio.to_thread(update_config_locked, mutate=_mutate)
 
 
 def _scenario() -> Scenario:
@@ -131,7 +140,7 @@ async def test_failed_extraction_turn_is_counted(tmp_path, mode: str) -> None:
 
 @pytest.mark.asyncio
 async def test_memory_writes_off_is_named_not_counted(tmp_path) -> None:
-    _write_memory_config({"writes_enabled": False})
+    await _write_memory_config({"writes_enabled": False})
     result = await _run(tmp_path)
     assert result.consolidation_failures == 0
     assert result.memory_writes_off == "memory.writes_enabled"
@@ -148,6 +157,22 @@ async def test_writes_turned_off_during_a_failed_pass_still_count_it(tmp_path) -
     result = await _run(tmp_path, "prose_then_writes_off")
     assert result.consolidation_failures == 1
     assert result.memory_writes_off == "memory.writes_enabled"
+
+
+@pytest.mark.asyncio
+async def test_writes_turned_off_after_memory_carried_over_name_only_the_stopped_pass(
+    tmp_path,
+) -> None:
+    # The teach pass consolidates and recall answers from that memory; writes go off
+    # during recall, so only the recall pass is refused. The Note names the setting
+    # without claiming that no memory carried over.
+    result = await _run(tmp_path, "writes_off_during_recall")
+    assert result.passed
+    assert result.consolidation_failures == 0
+    assert result.memory_writes_off == "memory.writes_enabled"
+    report = format_results([result])
+    assert _WRITES_OFF in report
+    assert "reached the next session" not in report
 
 
 @pytest.mark.asyncio
@@ -214,7 +239,7 @@ async def test_appends_run_off_the_loop_and_keep_their_order(monkeypatch, tmp_pa
     assert len(threads) == _ROWS
     assert loop_thread not in threads
     assert "ON the event loop" not in caplog.text
-    rows = ConversationLog(base_dir=tmp_path).read_messages("eval_teach")
+    rows = await asyncio.to_thread(ConversationLog(base_dir=tmp_path).read_messages, "eval_teach")
     assert [(r["role"], r["content"]) for r in rows] == [
         ("user", "My favourite colour is teal."),
         ("assistant", "Noted: teal."),
