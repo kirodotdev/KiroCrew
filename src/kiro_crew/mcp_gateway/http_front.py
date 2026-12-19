@@ -886,7 +886,7 @@ class _VirtualSession:
                     if waiter is not None and not waiter.done():
                         waiter.set_result(msg)
                         continue
-                if self.events.full():
+                while self.events.full():
                     await self._refuse_evicted(self.events.get_nowait())
                 self.events.put_nowait(msg)
         finally:
@@ -897,7 +897,7 @@ class _VirtualSession:
 
         A dropped notification is owed nothing. A dropped request (``method`` and ``id``)
         never reached the client, so no answer would come: it gets a JSON-RPC error.
-        Only :meth:`_pump` puts on the queue, so the room it freed stays free meanwhile.
+        A retired GET stream may put its taken event back meanwhile; the pump checks again.
         """
         refusal = self._refusal(evicted, "the client's event queue was full")
         writer = self.writer

@@ -205,3 +205,64 @@ async def test_a_single_stream_still_gets_its_event() -> None:
     session, retired = _session(), asyncio.Event()
     session.events.put_nowait(_NOTE)
     assert await finished(http_front._next_event(session, retired), "the wait") == _NOTE
+
+
+# -- a put-back while the pump evicts ---------------------------------------------
+class _HeldWriter:
+    """The pump's writer: records each line; the first drain waits for :attr:`go`."""
+
+    def __init__(self) -> None:
+        self.lines: list[dict[str, Any]] = []
+        self.draining = asyncio.Event()
+        self.go = asyncio.Event()
+
+    def write(self, data: bytes) -> None:
+        self.lines.append(json.loads(data))
+
+    async def drain(self) -> None:
+        self.draining.set()
+        await self.go.wait()
+
+    def close(self) -> None:
+        pass
+
+    def write_eof(self) -> None:
+        pass
+
+
+def _ask(n: int) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": f"srv-{n}", "method": "elicitation/create", "params": {}}
+
+
+@pytest.mark.asyncio
+async def test_a_put_back_during_an_eviction_does_not_close_the_session() -> None:
+    grant: Any = SimpleNamespace(sessions={})
+    session = http_front._VirtualSession(grant, "kirocrew-core")
+    session.events = asyncio.Queue(maxsize=1)
+    writer, reader = _HeldWriter(), asyncio.StreamReader()
+    session.writer = writer  # type: ignore[assignment]
+    session.events.put_nowait(_ask(0))  # full
+    pump = asyncio.ensure_future(session._pump(reader))
+    try:
+        reader.feed_data(json.dumps(_ask(2)).encode() + b"\n")
+        await finished(writer.draining.wait(), "the pump waiting on its refusal's drain")
+        assert [m["id"] for m in writer.lines] == ["srv-0"] and session.events.empty()
+        # In that window a stale GET takes an event and is retired: it puts it back.
+        retired = asyncio.Event()
+        stale = asyncio.ensure_future(http_front._next_event(session, retired))
+        await async_wait_until(lambda: session.events._getters)  # the wait has begun
+        session.events.put_nowait(_ask(1))
+        retired.set()
+        assert await finished(stale, "the retired wait") is None
+        assert session.events.full()  # the put-back filled the room the pump freed
+        writer.go.set()
+        await async_wait_until(lambda: pump.done() or len(writer.lines) == 2)
+        await async_wait_until(lambda: pump.done() or session.events.qsize() == 1)
+        assert not pump.done(), pump.exception()  # a QueueFull would end the pump
+        assert not session.closed
+        assert session.events.get_nowait() == _ask(2)
+        assert [m["id"] for m in writer.lines] == ["srv-0", "srv-1"]
+        assert all(m["error"]["code"] == -32603 for m in writer.lines)
+    finally:
+        pump.cancel()
+        await asyncio.gather(pump, return_exceptions=True)
