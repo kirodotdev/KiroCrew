@@ -136,7 +136,12 @@ async def _run_queued_turn(
 
     release.set()
     await await_until(t1)
-    assert state.background_turn_stats() == {"cap": 1, "running": 0, "waiting": 0}
+    stats = state.background_turn_stats()
+    assert {k: stats[k] for k in ("cap", "running", "waiting")} == {
+        "cap": 1,
+        "running": 0,
+        "waiting": 0,
+    }
     return queued, turn, ended_at - dispatched_at
 
 
@@ -260,7 +265,12 @@ async def test_a_turn_stopped_while_it_waits_leaves_no_card_and_no_timer(tmp_pat
     assert _error_rows(queued) == []
     release.set()
     await await_until(t1)
-    assert state.background_turn_stats() == {"cap": 1, "running": 0, "waiting": 0}
+    stats = state.background_turn_stats()
+    assert {k: stats[k] for k in ("cap", "running", "waiting")} == {
+        "cap": 1,
+        "running": 0,
+        "waiting": 0,
+    }
 
 
 @pytest.mark.asyncio
