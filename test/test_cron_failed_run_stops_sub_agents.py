@@ -51,6 +51,33 @@ class TestAFailedCronRunStopsItsSubAgents(_TestParentEndCancelsItsChildrenHarnes
             await mgr.close_all()
 
     @pytest.mark.asyncio
+    async def test_the_ended_conversation_retires_its_kas_record(self, cfg):
+        """The end goes through ``reset_cron_session``, as ``_cron_end_run_session``
+        does, so the ended session's KAS record is deleted, not left behind."""
+        mgr = SessionManager(cfg, provider_factory=_mock_provider_factory())
+        _snapshotted, _cancelled, handler = self._recorder()
+        mgr.set_child_teardown_handler(handler)
+        retired: list[str] = []
+        try:
+            await mgr.get_or_create(_KEY)
+            with (
+                patch(
+                    "kiro_crew.kas_record_retirement.ended_cron_session",
+                    return_value="kas-session-1",
+                ),
+                patch(
+                    "kiro_crew.kas_record_retirement.retire_ended_cron_session",
+                    side_effect=lambda _sessions, sid: retired.append(sid),
+                ),
+            ):
+                assert await _end_failed_cron_turn(mgr, _KEY) is True
+            mgr.release(_KEY)
+
+            assert retired == ["kas-session-1"]
+        finally:
+            await mgr.close_all()
+
+    @pytest.mark.asyncio
     async def test_an_attempt_whose_session_was_torn_down_under_it_ends_the_keys_runs(self, cfg):
         """A recycling reset (a completion's timeout reset) tore the session down while
         the turn held it, and kept its runs. The failed attempt has no conversation left

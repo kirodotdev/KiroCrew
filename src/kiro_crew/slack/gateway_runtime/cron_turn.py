@@ -109,8 +109,8 @@ async def _end_failed_cron_turn(sessions: Any, session_key: str) -> bool:
     (``cron_fire.py``'s script arm); it never holds a session there.
 
     - It still holds the key's session: the conversation ends as a cron reaper or
-      cancel ends it (``reset(..., ends_conversation=True)``), which stops the key's
-      runs. Only the entry this task holds is reset (``expect_session``), and a
+      cancel ends it (``reset_cron_session(..., ends_conversation=True)``), which stops
+      the key's runs and deletes the ended session's KAS record. Only the entry this task holds is reset (``expect_session``), and a
       completion waiting on the permit is woken by the pop and finds no session.
     - No session is registered under the key: one was torn down under the turn (a
       completion's timeout reset, a provider shutdown, the retry's own ending), or
@@ -136,8 +136,12 @@ async def _end_failed_cron_turn(sessions: Any, session_key: str) -> bool:
     try:
         if sessions.turn_holder(session_key) is asyncio.current_task():
             entry = sessions._sessions.get(sessions._fold_key(session_key))
-            if entry is not None and await sessions.reset(
-                session_key, ends_conversation=True, expect_session=entry
+            # Through the KAS record retirement, as ``_cron_end_run_session``: the
+            # ended session's record is deleted, not left behind.
+            from kiro_crew.kas_record_retirement import reset_cron_session
+
+            if entry is not None and await reset_cron_session(
+                sessions, session_key, ends_conversation=True, expect_session=entry
             ):
                 logger.info("Cron session %s: the failed run ended its conversation", session_key)
                 return True
