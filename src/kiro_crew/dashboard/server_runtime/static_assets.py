@@ -105,8 +105,29 @@ def _window_entry_handler(
     reaches the filesystem.
     """
 
+    def _read() -> str | None:
+        path = _resolve_dist_file(dist_dir, _APP_WINDOWS_SUBDIR, entry)
+        if path is None:
+            return None
+        try:
+            return path.read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            return None
+
     async def _serve(_request: web.Request) -> web.StreamResponse:
-        return await _serve_dist_file(dist_dir, _APP_WINDOWS_SUBDIR, entry)
+        html = await asyncio.get_running_loop().run_in_executor(static_asset_executor(), _read)
+        if html is None:
+            return web.Response(status=404, text="404: Not Found")
+        from kiro_crew.dashboard.inline_script_hashes import (
+            INLINE_SCRIPT_HASHES,
+            inline_script_hashes,
+        )
+
+        # Read whole and sent as read, so the policy's hashes of the window's inline
+        # scripts are of the very text served.
+        resp = web.Response(text=html, content_type="text/html")
+        resp[INLINE_SCRIPT_HASHES] = inline_script_hashes(html)
+        return resp
 
     return _serve
 

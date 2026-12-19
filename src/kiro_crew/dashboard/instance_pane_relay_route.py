@@ -219,12 +219,25 @@ _EXPOSE_HEADERS = ", ".join(_APP_RESPONSE_HEADERS)
 # does the masking -- one choke point, not one per sink.
 
 
+#: The pane's ``script-src``: a copy of the one the hub's own shell carried before it
+#: dropped inline script, not the shell's current one. The relayed shell is the remote
+#: crew's build, which may be older than the hub's: its inline scripts hash to other
+#: values, the relay rewrite adds a script of its own, and an older build still draws
+#: widgets and MCP Apps as srcdoc frames that inherit this policy. The pane is an opaque
+#: ``sandbox`` origin, so what it may run reaches no hub document.
+_PANE_SCRIPT_SRC = (
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.tailwindcss.com "
+    "https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://esm.sh"
+)
+
+
 def pane_csp(prefix_origin: str) -> str:
     """The Content-Security-Policy every relay response carries (RFC §5).
 
     ``_BASE_CSP`` with these changes, so the real SPA keeps everything it uses
     today: a ``sandbox`` directive with no ``allow-same-origin`` (the pane is an
-    opaque origin even opened at top level); ``connect-src`` and ``form-action``
+    opaque origin even opened at top level); its own ``script-src``
+    (:data:`_PANE_SCRIPT_SRC`); ``connect-src`` and ``form-action``
     scoped to the capability prefix (and its ``wss:`` twin); and NO
     ``frame-ancestors`` directive.
 
@@ -250,6 +263,7 @@ def pane_csp(prefix_origin: str) -> str:
     ws_origin = ws_scheme + prefix_origin.split("://", 1)[-1]
     scoped = f"{prefix_origin} {ws_origin}"
     base = _BASE_CSP.format(
+        script_src_extra="",
         connect_src_extra="",
         frame_src_extra="",
         # A placeholder the loop drops: the relay sends no frame-ancestors.
@@ -260,7 +274,9 @@ def pane_csp(prefix_origin: str) -> str:
     directives = []
     for directive in base.split("; "):
         name = directive.split(" ", 1)[0]
-        if name == "connect-src":
+        if name == "script-src":
+            directives.append(_PANE_SCRIPT_SRC)
+        elif name == "connect-src":
             directives.append(f"connect-src {scoped}")
         elif name == "form-action":
             directives.append(f"form-action {scoped}")
