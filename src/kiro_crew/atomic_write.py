@@ -578,8 +578,9 @@ def unlink_with_retry(path: Path | str) -> None:
     an ACL) and every POSIX error raise at once, and on the event loop it never sleeps.
     The first try is a plain unlink. A retry deletes through ``unlink_path_if_identity``,
     so only the file whose full file id the call read first goes: one published at the name
-    since stays, raising ``FileNotFoundError``. Where the volume reports no full id (FAT) it
-    tries once. A directory at the name stays (``remove_with_retry`` deletes trees).
+    since stays, raising ``FileNotFoundError``. A file made read-only during the wait stays
+    too (its attribute is never cleared), and the sharing refusal is raised. Where the volume
+    reports no full id (FAT) it tries once. A directory at the name stays (``remove_with_retry`` deletes trees).
     """
     first: tuple[int, bytes] | None = None
     if platform_compat.IS_WINDOWS:
@@ -603,7 +604,9 @@ def unlink_with_retry(path: Path | str) -> None:
                 _REPLACE_MAX_ATTEMPTS,
             )
             time.sleep(_REPLACE_BACKOFF_SECONDS)
-            if platform_compat.unlink_path_if_identity(path, first, directory=False):
+            if platform_compat.unlink_path_if_identity(
+                path, first, directory=False, keep_read_only=True
+            ):
                 return
             if _full_file_id(path) != first:
                 raise FileNotFoundError(errno.ENOENT, "replaced during the wait", str(path))

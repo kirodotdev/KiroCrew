@@ -176,7 +176,9 @@ def test_every_retry_deletes_by_the_identity_read_first_never_by_name(held, monk
         aw.unlink_with_retry(held)
 
     assert len(calls) == 1  # the plain first try; no retry deletes by name
-    assert asked == [((held, first), {"directory": False})] * (aw._REPLACE_MAX_ATTEMPTS - 1)
+    # keep_read_only: a file made read-only during the wait is never stripped of it and deleted.
+    expected = ((held, first), {"directory": False, "keep_read_only": True})
+    assert asked == [expected] * (aw._REPLACE_MAX_ATTEMPTS - 1)
     assert held.exists()
 
 
