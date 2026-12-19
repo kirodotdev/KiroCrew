@@ -18693,10 +18693,13 @@ turn, once the hook gate (with `POLICY ∩ PROFILE`) has passed the call and its
 hooks have run, `dashboard/crew_api_unattended.py` approves the call only when: the grant is
 `installed`, active and its App on (`local_authorization._app_off`, which reads the preview
 too); the grant holds the entitlement; the call's host-read identity
-(`agent_turn_limits.call_names`) is one tool of the owner's approval read again now
+(`agent_turn_limits.call_names`, or for an Antigravity or goose built-in that stamps only
+its own `harness_tool_id` the declared name `crew_api_unattended_harness.UNATTENDED_HARNESS_IDS`
+gives it) is one tool of the owner's approval read again now
 (`crew_api_grant.settled_scopes`); the approval-mode policy permits auto-approval
 (`yolo_policy_permits`); and no rule needs a person (a held Bot limit, an `ask` rule, a
-cloud command that cannot be undone, an operator confirm pattern) and the call is not a
+cloud command that cannot be undone, an operator confirm pattern, matched on that declared
+name as well) and the call is not a
 sub-agent's whose arguments the host did not see. A critical SEL row (`source`
 `crew_api`, `metadata.reason` `turns_unattended`, the App and the grant) is written before
 the approval; one that cannot be written leaves the call to the owner's card. After that

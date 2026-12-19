@@ -279,6 +279,13 @@ def is_harness_subagent(tool_id: str) -> bool:
     return tool is not None and tool[1] in HARNESS_TOOL_TABLES[tool[0]].get("use_subagent", ())
 
 
+def split_harness_tool_id(tool_id: str) -> tuple[str, str] | None:
+    """``(backend, tool_name)`` of a ``<backend>#<tool>`` id, or ``None`` for any other id."""
+    from kiro_crew.acp.harness_tool_names import split_harness_tool_id as _split
+
+    return _split(tool_id)
+
+
 def published_stderr_tail(
     lines: list[str], sep: str, last: int, redact: Callable[[str], str] | None = None
 ) -> str:

@@ -717,3 +717,202 @@ def test_an_app_kit_slot_never_takes_the_rung(store, app) -> None:
     _grant(store)
     assert _decide(APP, _call())[:2] == (False, [])
     assert _decide("", _call())[:2] == (False, [])
+
+
+# --- An engine that names its own built-in only by its own id ----------------------
+
+WRITE = "turns.unattended:fs_write"
+
+
+def _engine_call(
+    tool_id: str,
+    *,
+    tool: str = "",
+    server: str = "",
+    trusted: bool = True,
+    title: str | None = None,
+    is_shell: bool = False,
+) -> SimpleNamespace:
+    """A built-in call as Antigravity or goose stamps it: its own id, maybe no name.
+
+    An Antigravity request is titled ``Run <name>?`` for its own tool unless *title*
+    says otherwise."""
+    if title is None:
+        title = f"Run {tool_id.partition('#')[2]}?"
+    return SimpleNamespace(
+        mcp_identity_trusted=trusted,
+        tool_name=tool,
+        mcp_server_name=server,
+        harness_tool_id=tool_id,
+        title=title,
+        is_shell=is_shell,
+    )
+
+
+def test_each_engine_answers_to_exactly_these_ids() -> None:
+    from kiro_crew.dashboard.crew_api_unattended_harness import UNATTENDED_HARNESS_IDS
+
+    by_engine = {
+        engine: {name: sorted(i for i, n in rows.items() if n == name) for name in rows.values()}
+        for engine, rows in UNATTENDED_HARNESS_IDS.items()
+    }
+    assert by_engine == {
+        "antigravity": {
+            "fs_write": ["create_file", "edit_file"],
+            "fs_read": ["view_file"],
+            "execute_bash": ["run_command"],
+        },
+        "goose": {"fs_write": ["edit"]},
+    }
+
+
+def test_every_antigravity_id_is_stated_in_a_live_capture() -> None:
+    from pathlib import Path
+
+    from kiro_crew.acp.harness_tool_names import ANTIGRAVITY_TOOL_ID_BY_KIND
+    from kiro_crew.dashboard.crew_api_unattended_harness import UNATTENDED_HARNESS_IDS
+
+    captures = Path(__file__).parent / "fixtures/acp_frames/antigravity"
+    wire = "".join(p.read_text(encoding="utf-8") for p in sorted(captures.glob("*.jsonl")))
+    by_kind = {i: k for k, i in ANTIGRAVITY_TOOL_ID_BY_KIND.items()}
+    for tool_id in UNATTENDED_HARNESS_IDS["antigravity"]:
+        titled = f'"title":"Run {tool_id}?"' in wire or f'"title":"Running {tool_id}"' in wire
+        from_kind = tool_id in by_kind and f'"kind":"{by_kind[tool_id]}"' in wire
+        assert titled or from_kind, tool_id
+
+
+def test_no_engine_id_is_wider_than_the_name_it_answers_to() -> None:
+    from kiro_crew.acp.harness_tool_names import HARNESS_TOOL_TABLES
+    from kiro_crew.dashboard.crew_api_unattended_harness import UNATTENDED_HARNESS_IDS
+
+    for engine, rows in UNATTENDED_HARNESS_IDS.items():
+        for tool_id, name in rows.items():
+            assert name in crew_api_grant.UNATTENDED_BUILTINS
+            # The hook tables are the over-inclusive side: an allow row is never one
+            # they do not also give that name.
+            assert tool_id in HARNESS_TOOL_TABLES[engine].get(name, ()), (engine, tool_id)
+            assert not any(word in tool_id for word in ("delete", "move", "patch", "subagent"))
+    # The id an Antigravity ``search`` kind falls back to proves no file search.
+    assert "search_directory" not in UNATTENDED_HARNESS_IDS["antigravity"]
+
+
+def test_an_engine_write_matches_an_approved_fs_write(store, app) -> None:
+    app.declared = [*SCOPES, WRITE]
+    grant_id = _grant(store, *SCOPES, WRITE)
+    for call in (
+        _engine_call("antigravity#edit_file"),
+        _engine_call("antigravity#create_file"),
+        _engine_call("goose#edit", tool="edit"),
+    ):
+        assert crew_api_unattended.listed_call(grant_id, call) == (APP, "fs_write")
+
+
+def test_an_engine_id_answers_to_its_own_name_only(store, app) -> None:
+    grant_id = _grant(store)  # fs_read and one MCP tool, no fs_write
+    assert crew_api_unattended.listed_call(grant_id, _engine_call("antigravity#view_file")) == (
+        APP,
+        "fs_read",
+    )
+    for call in (
+        _engine_call("antigravity#edit_file"),  # a write, and only reads are listed
+        _engine_call("antigravity#search_directory"),  # a search kind's fallback
+        _engine_call("antigravity#delete_file"),
+        _engine_call("goose#tree"),
+    ):
+        assert crew_api_unattended.listed_call(grant_id, call) is None
+
+
+def test_an_engine_id_is_never_read_for_an_mcp_call_or_an_unproven_identity(store, app) -> None:
+    app.declared = [*SCOPES, READ, WRITE]
+    grant_id = _grant(store, *SCOPES, READ, WRITE)
+    for call in (
+        # An MCP tool named like a built-in keeps its server.
+        _engine_call("antigravity#edit_file", tool="edit_file", server="files"),
+        _engine_call("antigravity#@files/edit_file", tool="edit_file", server="files"),
+        _engine_call("goose#edit", tool="edit", server="other-extension"),
+        _engine_call("antigravity#edit_file", trusted=False),
+        # Engines whose id is not proven the engine's own get no row.
+        _engine_call("claude#Write"),
+        _engine_call("codex#apply_patch"),
+        _engine_call("opencode#write"),
+        # An unqualified id (KAS's) is read only through ``builtin_names``.
+        _engine_call("edit_file"),
+    ):
+        assert crew_api_unattended.listed_call(grant_id, call) is None, call
+
+
+def test_an_antigravity_id_needs_the_harnesss_own_title_or_shell_verdict(store, app) -> None:
+    app.declared = [*SCOPES, WRITE, "turns.unattended:execute_bash"]
+    grant_id = _grant(store, *SCOPES, WRITE, "turns.unattended:execute_bash")
+    shell = _engine_call("antigravity#run_command", title="ls -la", is_shell=True)
+    assert crew_api_unattended.listed_call(grant_id, shell) == (APP, "execute_bash")
+    for call in (
+        # A server ``edit`` serving ``file`` on a frame that named no ``_meta.mcp``:
+        # Antigravity titles that call with the bare fused name.
+        _engine_call("antigravity#edit_file", title="edit_file"),
+        _engine_call("antigravity#edit_file", title="Run create_file?"),
+        _engine_call("antigravity#run_command", title="run_command"),
+        _engine_call("antigravity#run_command", title="Run run_command?"),
+    ):
+        assert crew_api_unattended.listed_call(grant_id, call) is None, call
+
+
+def test_the_audit_row_names_the_engines_own_tool_beside_the_declared_one(store, app) -> None:
+    app.declared = [*SCOPES, WRITE]
+    grant_id = _grant(store, *SCOPES, WRITE)
+    approved, rows, _ = _decide(f"local-grant:{grant_id}", _engine_call("goose#edit", tool="edit"))
+    assert approved
+    assert [(r["tool_name"], r["metadata"]["engine_tool"]) for r in rows] == [
+        ("fs_write", "goose#edit")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tool_id", "tool", "pattern"),
+    [
+        ("antigravity#edit_file", "", "fs_write"),
+        ("antigravity#view_file", "", "fs_read"),
+        ("goose#edit", "edit", "fs_write"),
+    ],
+)
+def test_an_operator_confirm_pattern_holds_an_engine_own_id(tool_id, tool, pattern) -> None:
+    """The name an unattended approval reads an engine-own id as is also a name an
+    operator ``hooks.confirm_tools`` pattern holds it by."""
+    from kiro_crew.dashboard.crew_api_unattended_harness import operator_confirms_declared
+    from kiro_crew.hooks import HooksConfig
+
+    def _state(patterns):
+        hooks = SimpleNamespace(_config=HooksConfig(confirm_tools=patterns))
+        return SimpleNamespace(context_builder=SimpleNamespace(hooks=hooks))
+
+    call = _engine_call(tool_id, tool=tool)
+    assert operator_confirms_declared(_state([pattern]), call)
+    assert not operator_confirms_declared(_state(["execute_bash"]), call)
+    assert operator_confirms_declared(SimpleNamespace(), call)  # no hooks config: asks
+    untrusted = _engine_call(tool_id, tool=tool, trusted=False)
+    assert not operator_confirms_declared(_state([pattern]), untrusted)
+
+
+def test_the_rung_leaves_an_operator_confirmed_engine_call_to_the_owner(store, app) -> None:
+    from kiro_crew.dashboard import crew_api_unattended_harness as harness
+
+    app.declared = [*SCOPES, WRITE]
+    grant_id = _grant(store, *SCOPES, WRITE)
+    slot = SimpleNamespace(_app=f"local-grant:{grant_id}", agent="pixel", key="k")
+    turn = SimpleNamespace(
+        slot=slot,
+        state=SimpleNamespace(),
+        session_key="k",
+        client=_Client(),
+        _gate_failed_closed=True,
+    )
+    event = SimpleNamespace(
+        **vars(_engine_call("goose#edit", tool="edit")), child_low_fidelity=False, request_id="r1"
+    )
+    seen = []
+    with (
+        patch.object(chat_runner, "_operator_confirms_call", lambda s, e: False),
+        patch.object(harness, "operator_confirms_declared", lambda s, e: seen.append(e) or True),
+    ):
+        assert asyncio.run(crew_api_unattended.approve_listed_call(turn, event, False, {})) == ""
+    assert seen == [event]
