@@ -20,6 +20,7 @@ import asyncio
 import logging
 import time
 
+from kiro_crew import kiro_cps_hosts
 from kiro_crew.agent_sdk import engine_sign_in
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.executors import subprocess_executor
@@ -46,7 +47,14 @@ def fetch_usage_limits_with_api_key(key: str) -> kiro_usage_api.UsageResult:
     unauthorized = False
     try:
         # Two regions share one host: ask each host once, in the table's order.
-        for endpoint in dict.fromkeys(api._USAGE_ENDPOINTS.values()):
+        # shortcut: a key names no partition, so only the commercial hosts are asked,
+        # as before GovCloud had rows; ask GovCloud's once a key can say it is one.
+        commercial = (
+            url
+            for region, url in api._USAGE_ENDPOINTS.items()
+            if not kiro_cps_hosts.is_govcloud(region)
+        )
+        for endpoint in dict.fromkeys(commercial):
             if time.monotonic() > deadline:
                 break
             attempt = api._get_usage(
