@@ -5,8 +5,11 @@ nothing else (``dashboard.chat_yolo``, keyed by ``slack_channel_key``); ``renew`
 arms a live one again, from now, through the same path; ``off`` ends it and any
 other word reports it. A background run in that channel (cron,
 task runner, app, loop) never takes it (``gateway_runtime.turn_approvals``).
-With YOLO on the whole gateway, or off, the commands keep their gateway-wide
-meaning.
+With YOLO on the whole gateway the commands keep their gateway-wide meaning.
+With YOLO off in Settings, ``on`` is refused (``chat_yolo.pick_refused_off``): only Settings
+turns YOLO on, after its typed confirm; ``off`` and the status keep their
+gateway-wide meaning. A ``--slack-only`` gateway serves no Settings
+(``chat_yolo.settings_served``), so there ``on`` still arms the gateway grant.
 """
 
 from __future__ import annotations

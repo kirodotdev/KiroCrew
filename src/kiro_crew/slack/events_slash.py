@@ -349,6 +349,44 @@ async def _handle_yolo(
         if slack_yolo:
             await respond(f"🟢 YOLO mode is already *ON* ({describe_grant_lifetime()}).")
             return
+        from kiro_crew.dashboard import chat_yolo
+
+        # On the loop, as every scope read is: a lapsed timed grant's expiry
+        # callback stops background jobs through this loop.
+        yolo_scope = chat_yolo.scope()
+        if yolo_scope == chat_yolo.SCOPE_CHAT:
+            # Per chat since ``applies`` was read: this channel's own YOLO only.
+            reply = await channel_yolo.run(
+                arg, slash_context.room.get()[0], caller_id, f"/{orch.slack_command} yolo"
+            )
+            if orch.dashboard_state:
+                orch.dashboard_state.push_slots_update()
+            await respond(reply)
+            return
+        # A ``--slack-only`` gateway has no Settings: there ``on`` arms the gateway grant.
+        settings = chat_yolo.settings_served()
+        if settings and chat_yolo.pick_refused_off(yolo_scope):
+            # Off in Settings: only Settings turns YOLO on, after its typed confirm.
+            await asyncio.to_thread(
+                chat_yolo.audit_off_refusal,
+                caller_id,
+                "slack.yolo_mode",
+                "yolo_on",
+                source="slack",
+            )
+            await respond(chat_yolo.YOLO_OFF_REPLY)
+            return
+        if settings and yolo_scope == chat_yolo.SCOPE_OFF:
+            # A policy deny, or a verdict still resolving, also reads as Off: never armed.
+            await asyncio.to_thread(
+                chat_yolo.audit_policy_refusal,
+                caller_id,
+                "slack.yolo_mode",
+                "yolo_on",
+                source="slack",
+            )
+            await respond("🔒 YOLO mode is disabled by your organization's policy.")
+            return
         # Off-loop: activate() writes a SEL event and consults the
         # ``approval_modes`` policy, so running it inline stalls the whole gateway
         # on a slow home. The sibling slash path in handler.py already offloads it.
