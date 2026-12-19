@@ -16,7 +16,9 @@ does not ship is harmless: nothing would reinstall it anyway.
 
 The record is read leniently (an unreadable or malformed file reads as empty,
 so a damaged record can only fail OPEN to the shipped default, never block
-startup) and written atomically.
+startup) and written atomically. A person may re-save it from an editor that
+leaves a UTF-8 byte-order mark, so one leading mark is dropped on read
+(``user_json``); the writer emits plain JSON.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ import threading
 from pathlib import Path
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +71,7 @@ def read_uninstalled(skills_dir: Path) -> frozenset[str]:
         logger.warning("Could not read %s; treating no shipped skill as uninstalled", path)
         return frozenset()
     try:
-        data = json.loads(raw)
+        data = loads_user_json(raw)
     except ValueError:
         logger.warning("Malformed %s; treating no shipped skill as uninstalled", path)
         return frozenset()
