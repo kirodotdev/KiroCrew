@@ -23,8 +23,13 @@ async def expand_cron_prompt_mention(
     job_id: str,
     job_name: str,
     app_owned: bool = False,
+    session_key: str | None = None,
 ) -> str:
     """Return *message* with a leading ``@name`` mention expanded, else unchanged.
+
+    The audit event names *session_key*, the session the run or sequence step
+    executes on, so ``kirocrew security events --caller`` finds it; without one it
+    names the job's ``cron:<id>`` key.
 
     An app's job (*app_owned*) runs as written: an app-authored chat turn expands no
     mention either, so an app cannot pull an owner's saved prompt into its own run.
@@ -53,7 +58,7 @@ async def expand_cron_prompt_mention(
         from kiro_crew import cron as seams  # the facade holds the patched names
 
         seams.sel.sel().log_tool_invocation(
-            session_key=f"cron:{job_id}",
+            session_key=session_key or f"cron:{job_id}",
             tool_name="prompt_expansion",
             tool_kind="prompt",
             outcome=status,

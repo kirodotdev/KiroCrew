@@ -466,6 +466,7 @@ async def _cron_run_single(
             job_id=job.id,
             job_name=job.name,
             app_owned=bool(_job_owning_app(self, job, cron_execution)),
+            session_key=session_key,
         )
         # Off-loop: build_message embeds the episodic query.
         full_message, _ = await run_in_embed_pool(

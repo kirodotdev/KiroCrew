@@ -1231,7 +1231,10 @@ async def test_a_package_prompt_body_is_sent_as_context(
     from kiro_crew.cron_service import prompt_mention
     from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt
 
-    async def expand(message: str, *_a: Any, **_kw: Any) -> str:
+    keys: list[Any] = []
+
+    async def expand(message: str, *_a: Any, **kw: Any) -> str:
+        keys.append(kw.get("session_key"))
         return SegmentedPrompt([(SOURCE_INJECTED, "the SOP"), (SOURCE_USER, "typed")])
 
     seen: list[Any] = []
@@ -1248,6 +1251,9 @@ async def test_a_package_prompt_body_is_sent_as_context(
     await fire.fire(job)
 
     assert seen and all(typed == "typed" for typed in seen)
+    # Audited under the key each turn runs on: the run's, or each step's own.
+    expected = ["cron:lj1:alpha", "cron:lj1:beta"] if sequence else ["cron:lj1"]
+    assert keys == expected
 
 
 @pytest.mark.asyncio

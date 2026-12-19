@@ -113,6 +113,29 @@ async def test_every_status_writes_the_audit_event(
 
 
 @pytest.mark.asyncio
+async def test_the_audit_event_names_the_executing_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stateless run or a sequence step runs on its own key; the event names it."""
+    import kiro_crew.sel as sel_mod
+
+    events: list[dict[str, Any]] = []
+
+    class _Sel:
+        def log_tool_invocation(self, **kw: Any) -> None:
+            events.append(kw)
+
+    monkeypatch.setattr(sel_mod, "sel", lambda: _Sel())
+    _resolver(monkeypatch, "ok", [])
+
+    await expand_cron_prompt_mention(
+        "@x rest", None, job_id="j1", job_name="n", session_key="cron:j1:alpha"
+    )
+
+    assert [e["session_key"] for e in events] == ["cron:j1:alpha"]
+
+
+@pytest.mark.asyncio
 async def test_an_apps_job_runs_as_written(monkeypatch: pytest.MonkeyPatch) -> None:
     """An app-authored chat turn expands no mention, and neither does an app's job."""
     seen: list[Any] = []
