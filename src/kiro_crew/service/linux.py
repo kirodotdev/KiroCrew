@@ -104,10 +104,9 @@ def user_unit_installed() -> bool:
     canonical ``Id`` is ours (``loaded``, ``masked``, ``bad-setting`` and
     ``error`` all count; only ``not-found`` does not).
 
-    The one scope question a caller outside this module needs: ``kirocrew logs``
-    reads the USER journal when the gateway is the per-user unit, and that
-    journal exists only if this answers True. An unreachable user scope (root
-    shell, no session bus) is False — there is nothing to read from here.
+    ``kirocrew logs`` reads the USER journal when this answers True, or when
+    :func:`user_unit_active` does. An unreachable user scope (root shell, no
+    session bus) is False — there is nothing to read from here.
     """
     state = _unit_state(user=True)
     return state.installed and state.ours
@@ -119,6 +118,13 @@ def system_unit_is_ours() -> bool:
     return state.load == "loaded" and state.ours
 
 
+def system_unit_runs_without_unit_file() -> bool:
+    """Our system unit still runs after its file was removed and the manager
+    reloaded (:attr:`_UnitState.runs_without_unit_file`). ``kirocrew logs``
+    reads its journal as it does while the file is in place."""
+    return _unit_state(user=False).runs_without_unit_file
+
+
 def user_unit_active() -> bool:
     """Whether the per-user unit is running right now — active, or crash-looping
     through ``activating (auto-restart)``, which is the unit whose journal holds
@@ -126,7 +132,10 @@ def user_unit_active() -> bool:
 
     ``kirocrew logs`` asks this when BOTH scopes hold a unit — a stopped system
     unit left by an earlier install beside the per-user one — so the journal it
-    shows is the running gateway's, not the dead unit's.
+    shows is the running gateway's, not the dead unit's. It also counts a unit of
+    ours the manager still runs after its file was removed (``not-found``), which
+    :func:`user_unit_installed` does not, so ``kirocrew logs`` reads that unit's
+    journal too.
     """
     return _unit_state(user=True).acts_on
 
