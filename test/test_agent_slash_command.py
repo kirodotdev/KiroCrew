@@ -329,7 +329,11 @@ async def test_an_announced_switch_appends_no_second_boundary_row(tmp_path, monk
         state, {"agent": WORKER, "agent_kind": "template", "announce": True}
     )
     assert status == 200 and body["ok"], body
-    assert not any((row.get("meta") or {}).get("kind") == "session_switch" for row in slot.messages)
+    # The announced line is the switch's one boundary row.
+    switch_rows = [
+        row for row in slot.messages if (row.get("meta") or {}).get("kind") == "session_switch"
+    ]
+    assert [row["content"] for row in switch_rows] == [switch_announcement(WORKER)]
 
 
 @pytest.mark.asyncio

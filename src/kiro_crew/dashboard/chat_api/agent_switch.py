@@ -256,7 +256,9 @@ async def api_chat_slot_agent(request: web.Request) -> web.Response:
             from kiro_crew.security import redact
 
             text = redact(text)
-            slot.append("assistant", text, "msg msg-a")
+            # The line marks the switch the way the picker's boundary row does, so
+            # the last-real-reply scans skip it: no user row asked for it.
+            slot.append("assistant", text, "msg msg-a", meta={"kind": SESSION_SWITCH_KIND})
             state.push_slots_update()
     return resp
 
