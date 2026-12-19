@@ -33,7 +33,7 @@ from unittest.mock import patch
 
 import pytest
 
-from kiro_crew import beacon
+from kiro_crew import beacon, workload_identity
 from kiro_crew.config.loader import KiroCrewConfig, TelemetryConfig
 from kiro_crew.metrics import kiro_export
 from kiro_crew.metrics import provider as pm
@@ -48,6 +48,7 @@ _ENV_VARS = (
     "DO_NOT_TRACK",
     "OTEL_EXPORTER_OTLP_HEADERS",
     "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+    workload_identity.ENV_MODE,
     *beacon._CI_ENV_VARS,
 )
 
@@ -463,6 +464,261 @@ class TestIdentity:
         send.assert_not_called()
 
 
+def _sign_in(identity: str, provider: str, start_url: str = ""):
+    from kiro_crew.auth.store import KasToken
+
+    return KasToken(
+        access_token="tok",
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        provider=provider,
+        identity=identity,
+        refresh_token="rt",
+        profile_arn="arn:aws:codewhisperer:us-east-1:1:profile/x",
+        extra={"start_url": start_url} if start_url else {},
+    )
+
+
+COMPANY_IDC = ("identity_center", "Enterprise", "https://acme.awsapps.com/start")
+OPTED_OUT = {"isContentCollectionOptIn": "false"}
+
+
+class TestOrganizationSignIn:
+    """``isContentCollectionOptIn=false`` follows the active sign-in: the vault's, or
+    kiro-cli's while the vault holds none."""
+
+    @pytest.fixture
+    def store(self, home, monkeypatch):
+        from kiro_crew.auth.bridge import default_token_store
+
+        monkeypatch.setattr(kiro_export, "_sign_in_read", None)
+        return default_token_store()
+
+    @pytest.mark.parametrize(
+        ("sign_in", "expected"),
+        [
+            (COMPANY_IDC, OPTED_OUT),
+            (("external_idp", "ExternalIdp"), OPTED_OUT),
+            (("identity_center", "Enterprise", "https://amzn.awsapps.com/start"), {}),
+            (("builder_id", "BuilderId"), {}),
+            (("social", "Google"), {}),
+            (("social", "Github"), {}),
+        ],
+    )
+    def test_only_an_organizations_sign_in_is_marked(self, store, sign_in, expected):
+        store.save(_sign_in(*sign_in))
+        assert kiro_export.sign_in_attributes() == expected
+
+    def test_no_sign_in_is_not_marked(self, store):
+        assert kiro_export.sign_in_attributes() == {}
+
+    def test_an_identity_center_sign_in_with_no_start_url_is_not_marked(self, store):
+        """It cannot be told apart from Amazon's own start URL: left unchanged."""
+        store.save(_sign_in("identity_center", "Enterprise"))
+        assert kiro_export.sign_in_attributes() == {}
+
+    def test_a_sign_in_change_applies_at_the_next_read(self, store):
+        store.save(_sign_in(*COMPANY_IDC))
+        assert kiro_export.sign_in_attributes() == OPTED_OUT
+        store.delete("identity_center")
+        store.save(_sign_in("builder_id", "BuilderId"))
+        assert kiro_export.sign_in_attributes() == {}
+        store.save(_sign_in("external_idp", "ExternalIdp"))
+        assert kiro_export.sign_in_attributes() == OPTED_OUT
+        store.delete("external_idp")
+        store.delete("builder_id")
+        assert kiro_export.sign_in_attributes() == {}
+
+    def test_an_unchanged_vault_is_not_read_again(self, store, monkeypatch):
+        from kiro_crew.auth import bridge
+
+        store.save(_sign_in(*COMPANY_IDC))
+        assert kiro_export.sign_in_attributes() == OPTED_OUT
+        monkeypatch.setattr(bridge, "vault_identity_claims", lambda: pytest.fail("vault read"))
+        assert kiro_export.sign_in_attributes() == OPTED_OUT
+
+    def test_an_unreadable_vault_is_retried_without_a_store_write(
+        self, store, monkeypatch, manual_clock
+    ):
+        from kiro_crew.auth import bridge
+
+        manual_clock.install(monkeypatch, kiro_export, time=False, datetime=True)
+        store.save(_sign_in(*COMPANY_IDC))
+        stamp = store.write_stamp()
+        with patch.object(
+            bridge, "vault_identity_claims", wraps=bridge.vault_identity_claims
+        ) as read:
+            read.side_effect = lambda: ("", {})
+            assert kiro_export.sign_in_attributes() == {}
+            read.assert_called_once()
+            read.side_effect = None
+            manual_clock.advance(59)
+            assert kiro_export.sign_in_attributes() == {}
+            read.assert_called_once()
+            manual_clock.advance(1)
+            assert kiro_export.sign_in_attributes() == OPTED_OUT
+            assert read.call_count == 2
+            manual_clock.advance(120)
+            assert kiro_export.sign_in_attributes() == OPTED_OUT
+            assert read.call_count == 2
+        assert store.write_stamp() == stamp
+
+    def test_the_descriptor_reads_it_at_each_export(self, home):
+        (dest,) = kiro_export.destinations()
+        assert dest.point_attributes_now is kiro_export.sign_in_attributes
+        assert kiro_export.is_builtin(dest)
+
+    def test_recording_off_builds_no_reader_for_an_organizations_sign_in(
+        self, store, monkeypatch, home
+    ):
+        store.save(_sign_in(*COMPANY_IDC))
+        _write_config(home, {"enabled": False})
+        assert _built(monkeypatch, home) == (False, [])
+
+    # ── kiro-cli's sign-in, used while the vault holds none ──
+
+    @pytest.fixture
+    def kiro_cli(self, tmp_path, monkeypatch):
+        """Write a kiro-cli store with one token row under *key*; return its path."""
+        import sqlite3
+
+        from kiro_crew import lts_sign_in
+
+        path = tmp_path / "kiro-cli" / "data.sqlite3"
+        monkeypatch.setattr(lts_sign_in, "_kiro_cli_store", lambda: path)
+
+        def save(key: str, start_url: str = "") -> Path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            expires = datetime.now(timezone.utc) + timedelta(hours=1)
+            row = {"access_token": "cli", "expires_at": expires.isoformat()}
+            if start_url:
+                row["start_url"] = start_url
+            con = sqlite3.connect(path)
+            con.execute("CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)")
+            con.execute("INSERT INTO auth_kv VALUES (?, ?)", (key, json.dumps(row)))
+            con.commit()
+            con.close()
+            return path
+
+        return save
+
+    def test_a_company_idp_sign_in_through_kiro_cli_is_marked(self, store, kiro_cli):
+        kiro_cli("kirocli:external-idp:token")
+        assert kiro_export.sign_in_attributes() == OPTED_OUT
+
+    @pytest.mark.parametrize(
+        ("start_url", "expected"),
+        [
+            ("https://acme.awsapps.com/start", OPTED_OUT),
+            ("", {}),
+            ("https://view.awsapps.com/start", {}),
+            ("https://view.awsapps.com/start/#/", {}),
+            ("https://amzn.awsapps.com/start", {}),
+            ("https://amzn.awsapps.com/start/#/", {}),
+        ],
+    )
+    def test_a_kiro_cli_sso_sign_in_is_marked_only_on_a_company_start_url(
+        self, store, kiro_cli, start_url, expected
+    ):
+        """kiro-cli's rules: no start URL or Builder ID's is Builder ID; Amazon's is Amazon's."""
+        kiro_cli("kirocli:odic:token", start_url)
+        assert kiro_export.sign_in_attributes() == expected
+
+    def test_an_unreadable_kiro_cli_store_is_not_marked(self, store, kiro_cli):
+        kiro_cli("kirocli:external-idp:token").write_bytes(b"not a database")
+        assert kiro_export.sign_in_attributes() == {}
+
+    def test_a_failed_kiro_cli_read_is_retried_without_a_store_write(
+        self, store, kiro_cli, monkeypatch, manual_clock
+    ):
+        from kiro_crew import lts_sign_in
+
+        manual_clock.install(monkeypatch, lts_sign_in, time=False, datetime=True)
+        manual_clock.install(monkeypatch, kiro_export, time=False, datetime=True)
+        kiro_cli("kirocli:external-idp:token")
+        vault_stamp = store.write_stamp()
+        cli_stamp = kiro_export._kiro_cli_store_stamp()
+        with patch.object(
+            lts_sign_in, "_read_kiro_cli_entry", wraps=lts_sign_in._read_kiro_cli_entry
+        ) as read:
+            read.side_effect = OSError("audit unavailable")
+            assert kiro_export.sign_in_attributes() == {}
+            read.assert_called_once()
+            read.side_effect = None
+            manual_clock.advance(59)
+            assert kiro_export.sign_in_attributes() == {}
+            read.assert_called_once()
+            manual_clock.advance(1)
+            assert kiro_export.sign_in_attributes() == OPTED_OUT
+            assert read.call_count == 2
+            manual_clock.advance(120)
+            assert kiro_export.sign_in_attributes() == OPTED_OUT
+            assert read.call_count == 2
+        assert store.write_stamp() == vault_stamp
+        assert kiro_export._kiro_cli_store_stamp() == cli_stamp
+
+    def test_a_vault_sign_in_wins_over_kiro_cli(self, store, kiro_cli, monkeypatch):
+        from kiro_crew import lts_sign_in
+
+        kiro_cli("kirocli:external-idp:token")
+        store.save(_sign_in("builder_id", "BuilderId"))
+        monkeypatch.setattr(
+            lts_sign_in, "_read_kiro_cli_entry", lambda: pytest.fail("kiro-cli read")
+        )
+        assert kiro_export.sign_in_attributes() == {}
+
+    def test_kiro_cli_selection_is_read_again_at_its_expiry_margin(
+        self, store, kiro_cli, monkeypatch, manual_clock
+    ):
+        import sqlite3
+
+        from kiro_crew import lts_sign_in
+
+        manual_clock.install(monkeypatch, lts_sign_in, time=False, datetime=True)
+        manual_clock.install(monkeypatch, kiro_export, time=False, datetime=True)
+        path = kiro_cli("kirocli:odic:token")
+        con = sqlite3.connect(path)
+        try:
+            for key, seconds in (
+                ("kirocli:odic:token", 120),
+                ("kirocli:external-idp:token", 3600),
+            ):
+                expires = manual_clock.now(timezone.utc) + timedelta(seconds=seconds)
+                con.execute(
+                    "INSERT OR REPLACE INTO auth_kv VALUES (?, ?)",
+                    (key, json.dumps({"access_token": "cli", "expires_at": expires.isoformat()})),
+                )
+            con.commit()
+        finally:
+            con.close()
+        vault_stamp = store.write_stamp()
+        cli_stamp = kiro_export._kiro_cli_store_stamp()
+        with patch.object(
+            lts_sign_in, "_read_kiro_cli_entry", wraps=lts_sign_in._read_kiro_cli_entry
+        ) as read:
+            assert kiro_export.sign_in_attributes() == {}
+            read.assert_called_once()
+            manual_clock.advance(59)
+            assert kiro_export.sign_in_attributes() == {}
+            read.assert_called_once()
+            manual_clock.advance(31)
+            assert kiro_export.sign_in_attributes() == OPTED_OUT
+            assert read.call_count == 2
+            assert kiro_export.sign_in_attributes() == OPTED_OUT
+            assert read.call_count == 2
+        assert store.write_stamp() == vault_stamp
+        assert kiro_export._kiro_cli_store_stamp() == cli_stamp
+
+    def test_an_unchanged_kiro_cli_store_is_not_read_again(self, store, kiro_cli, monkeypatch):
+        from kiro_crew import lts_sign_in
+
+        kiro_cli("kirocli:external-idp:token")
+        assert kiro_export.sign_in_attributes() == OPTED_OUT
+        monkeypatch.setattr(
+            lts_sign_in, "_read_kiro_cli_entry", lambda: pytest.fail("kiro-cli read")
+        )
+        assert kiro_export.sign_in_attributes() == OPTED_OUT
+
+
 # ── the real path, on the wire ──────────────────────────────────────────────
 
 
@@ -563,6 +819,65 @@ def test_the_real_provider_sends_product_metrics_to_the_endpoint(home, monkeypat
     assert points and point_ids == {expected_id}
     assert resource_keys <= kiro_export.RESOURCE_ALLOW
     assert "service.instance.id" not in resource_keys
+
+
+@pytest.mark.skipif(not _otlp_available(), reason="needs the otlp extra")
+def test_an_organizations_sign_in_marks_the_points_on_the_wire(home, monkeypatch):
+    """The real build and exporter: points sent while a company IdC sign-in is
+    active carry the opt-out; after a switch to Builder ID the next export's do not."""
+    from opentelemetry.proto.collector.metrics.v1 import metrics_service_pb2
+
+    from kiro_crew.auth.bridge import default_token_store
+    from kiro_crew.metrics import inventory_gauges as ig
+
+    monkeypatch.setattr(kiro_export, "_sign_in_read", None)
+    store = default_token_store()
+    store.save(_sign_in(*COMPANY_IDC))
+    # Loopback only: this listens for our own export.
+    server = _LoopbackServer(("127.0.0.1", 0), _Handler)
+    server.received = []  # type: ignore[attr-defined]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    monkeypatch.setattr(kiro_export, "ENDPOINT", f"http://{host}:{port}/v1/metrics")
+    _write_config(home, {"enabled": True, "export_interval_seconds": 3600})
+
+    def _opt_in_values() -> set:
+        values = set()
+        for _path, _headers, body in server.received:
+            request = metrics_service_pb2.ExportMetricsServiceRequest()
+            request.ParseFromString(body)
+            for rm in request.resource_metrics:
+                for sm in rm.scope_metrics:
+                    for metric in sm.metrics:
+                        for point in getattr(metric, metric.WhichOneof("data")).data_points:
+                            attrs = {a.key: a.value.string_value for a in point.attributes}
+                            values.add(attrs.get("isContentCollectionOptIn"))
+        server.received.clear()  # type: ignore[attr-defined]
+        return values
+
+    try:
+        ig.reset_for_testing()
+        ig.mark_install_reporter()
+        with patch.object(pm, "_default_metrics_dir", return_value=home / "metrics"):
+            with patch("kiro_crew.sel.sel"):
+                assert pm.get_recorder().enabled
+                assert pm._provider is not None
+                pm._provider.force_flush()
+                marked = _opt_in_values()
+                store.delete("identity_center")
+                store.save(_sign_in("builder_id", "BuilderId"))
+                pm._provider.force_flush()
+                unmarked = _opt_in_values()
+    finally:
+        pm.reset_for_testing()
+        ig.reset_for_testing()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+    assert marked == {"false"}
+    assert unmarked == {None}
 
 
 def test_the_suite_never_sees_it_by_default():
