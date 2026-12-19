@@ -38,9 +38,13 @@ from typing import Any, Iterator
 # live only in that module, so each is read off it at call time and a patch on
 # ``onboarding_import.<name>`` reaches this module too.
 from kiro_crew import onboarding_scan, platform_compat
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.config import write_provenance
-from kiro_crew.config.loader import ConfigReadError, update_config_locked
+from kiro_crew.config.loader import (
+    ConfigReadError,
+    read_merged_config_files,
+    update_config_locked,
+)
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.onboarding_plan import _SAFE_NAME_RE, _merge_missing
 from kiro_crew.onboarding_scan import _Item
@@ -240,6 +244,41 @@ def _preserve_replaced_json(payload: Any, destination: Path) -> str:
         target = destination.with_name(f"{destination.stem}-{attempt}{destination.suffix}")
     _write_json(target, payload)
     return str(target)
+
+
+def _overlay_document(data_home: Path) -> dict[str, Any]:
+    """The ``config.local.json`` beside *data_home*'s ``config.json``, read as the load reads it.
+
+    The overlay deep-merges OVER ``config.json`` on every load, so a setting or
+    workspace it already holds decides what the person gets: a base write under
+    it is not what loads. Best-effort, like the load: the read retries the load's
+    Windows sharing window, then an absent, unreadable or malformed overlay
+    contributes nothing.
+    """
+    path = data_home / "config.local.json"
+    try:
+        return retry_read_sharing_window(lambda: read_merged_config_files(path, strict=True), path)
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def _not_set_by(incoming: dict[str, Any], overlay: Any) -> dict[str, Any]:
+    """*incoming* without the keys *overlay* sets, which the load takes from the overlay.
+
+    A non-object overlay value (``"dashboard": null`` included) replaces the whole
+    base subtree on merge, so everything under it is dropped too.
+    """
+    if not isinstance(overlay, dict):
+        return {}
+    kept: dict[str, Any] = {}
+    for key, value in incoming.items():
+        if key not in overlay:
+            kept[key] = value
+        elif isinstance(value, dict):
+            nested = _not_set_by(value, overlay[key])
+            if nested:
+                kept[key] = nested
+    return kept
 
 
 def _write_workspace(
@@ -689,10 +728,13 @@ def _write_settings(item: _Item, data_home: Path) -> _WriteOutcome:
     # ONE locked read-modify-write -- see the workspace importer above for why a
     # raw read+write pair loses concurrent updates.
     changed = False
+    # A setting config.local.json already sets loads from there, so merging it into
+    # the base would report a value the person never gets.
+    incoming = _not_set_by(item.payload, _overlay_document(data_home))
 
     def _mutate(data: dict) -> dict | None:
         nonlocal changed
-        changed = _merge_missing(data, item.payload)
+        changed = _merge_missing(data, incoming)
         return data if changed else None
 
     try:
