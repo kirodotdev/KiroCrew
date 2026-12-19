@@ -354,6 +354,17 @@ switch off 0 still sets no limit. Owned by
 when its owner says so") and
 [rfc-bot-workers-conduct](../../request-for-change/rfc-bot-workers-conduct.md).
 
+`agents.<name>.self_apply` (default `[]`) lists the `kirocrew-mate` requests
+the Bot applies to itself without a card: only `goal` and `key_results`
+(`SELF_APPLY_REQUESTS`, `config/sections_agent_fields.py`). The load keeps
+each of those once, in that order, and leaves every other entry out with one
+warning naming it; a non-list keeps nothing. The owner sets it in the config
+file; no route, change card or `kirocrew-mate` request writes it, and the
+general config view leaves it out. A config file the load could not read
+grants nothing. The organisation row `capabilities.bot_self_apply` turns it off for
+every Bot (default on; off in the LTS baseline). Owned by
+`dashboard/handlers/member_self_apply.py`.
+
 ## Orchestration prompt contract
 
 `config/prompt.md` guides direct work and delegation using a concrete-value

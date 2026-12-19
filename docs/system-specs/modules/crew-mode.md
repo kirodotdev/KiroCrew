@@ -3448,7 +3448,67 @@ view: a stage opened for another of its sessions closes the older one.
   (`change_cards_records.rebuild_record` accepts its old `editable` list). A record written before goals were a list holds
   one `long_term` string: it reads as a one-goal list under
   `member_goals.LEGACY_GOAL_ID` and is written in the list shape on its next
-  write;
+  write. When the owner lists `goal` (or `key_results`) in the Bot's
+  `agents.<name>.self_apply`, a `set_goal` (or `set_key_results`) from the
+  Bot's own thread in one of its own check-ins (the Heartbeat, or a daily,
+  weekly or monthly check-in: `goal_reminder.fire` dispatches it with
+  `goal_checkin=True`, which sets `slot._turn_goal_checkin` for that turn, read
+  as `handlers.guide.REQ_CHECKIN_TURN`) that no other text reached is applied
+  for it. Other text is anything `slack.turn_requester.forget_turn_requester`
+  marks: a steer (the owner's included), queued context or a sub-agent notice put
+  in front of the prompt, an answer to the Bot's question card, a typed form
+  answer or a typed rejection reason; it clears the mark. The rule is outside
+  text: only text someone outside Crew can shape (a person's words, a tool
+  call's own arguments or title, a page's text) ends a check-in. A host notice
+  that names the call does: a refusal (`chat_turn/deny_chokepoints.py`, and one
+  steered from below the dashboard by the ACP permission floor or the batch
+  write guard through `deny_notice.steer_notice_into_refused_turn`, which finds
+  the turn's slot bound for its task by `turn_requester.bind_turn_slot`) and the
+  repeat-loop warning clear it through `slack.turn_requester.end_goal_checkin`,
+  which leaves who asked unchanged; so does a linked Slack thread's parent
+  message added to the prompt (`chat_turn/prompt_assembly.py`). Crew's own fixed wording, and lessons or
+  pinned memory steered back in (content the turn's own prompt carried), do not:
+  a tool's result already reaches a check-in, so they add nothing it lacks. The exception is a
+  `set_goal` that adds a goal (no `goal_id`), which stays a card because its Undo
+  deletes the goal and would drop milestone links made since; every other turn
+  (one a person sent, a sub-agent result, a goal-setup nudge, an app's wake, a
+  check-in other text reached) keeps
+  the card for the owner to press
+  (`handlers/member_self_apply.py`): the card is proposed as usual, one
+  critical SEL row (`member.self_apply`, `self_apply_started`, the card id
+  and its change lines) is written first and a second says `self_applied`
+  once the write is made; the card's own checks run (`changed_since_preview`, a
+  pending card only), and its first step's write runs through
+  `handlers/member_goals.locked_goal_write`, the owner routes' locked writer,
+  with the step's `expected` (`updated_by: crewmate`). The card is stored
+  `applied` with `self_applied: true` and its Undo, which the owner presses as
+  for any applied card, except that this Undo never drops old readings to fit
+  the record: one that would is refused (`record_too_large`,
+  `member_self_apply.undo_keeps_readings` around the owner routes' write), and so is
+  one that would remove a milestone the card added that has readings now
+  (`changed_meanwhile`, in `member_goals.restore_key_results`). A goal card raised this way is proposed with its
+  Heartbeat checkbox unticked (`heartbeat: false`), so its plan is the goal write
+  alone and no `heartbeat_offer` is stored; a card left to the owner can be ticked. An audit row that cannot be written, a
+  busy card, a card the owner edited since it was raised, a list or policy
+  that no longer allows it when read again just before the write, a check-in
+  mark (`slot._turn_goal_checkin`) other text or the turn's end cleared by then, a config
+  file that cannot be read, a change that would spoil the owner's Undo of a
+  removal (`owner_undo_pending`: a goal text equal to the removed goal's, any
+  milestones write while a removed milestone can still be undone, or a milestones
+  write that drops one the removed goal served), a write that would drop old
+  readings to fit the record's size cap (`record_too_large`: the Bot's own write
+  sets `member_goals.NO_PRUNE`, because the card's Undo never brings a dropped
+  reading back), a card store without room for the completed card
+  (`card_store_full`: its after state and Undo plan are reserved before the
+  goal changes, and `change_cards._write_locked` never saves a store past the
+  size it reads back), or a refused write puts the card back to `pending`
+  (with a second, non-critical row naming why); `capabilities.bot_self_apply`
+  off has the same effect; a card that cannot be saved back answers 503
+  `card_not_returned` and stays as disk holds it. The propose answer tells the
+  Bot the change is made; after a goal, when the Heartbeat is off and the owner
+  never answered its offer, the same answer tells the Bot to ask about the
+  Heartbeat in plain words in that reply (no extra turn starts; turning it on
+  stays the owner's card); no goal-setup or milestones nudge follows;
 - **key results**, one shared set with no cap on its length, `{id, text,
   target, current, updated_at, readings[], goal_ids[]}`, labelled
   **Milestones** on the tab (the code, API and tools keep `key_results`).

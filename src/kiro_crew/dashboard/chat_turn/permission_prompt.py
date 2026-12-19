@@ -191,6 +191,7 @@ async def _on_permission_prompt(
                 [],
                 cause=DENY_CAUSE_BATCH_CASCADE,
                 reason_sent=bool(_cascade_reject),
+                checkin_slot=slot,
             )
             turn._batch_cascade_steered = _batch_cascade_steered
         # User-originated cascade. When the
@@ -1399,6 +1400,7 @@ async def _on_permission_prompt(
                 [],
                 cause=_host_deny_cause,
                 reason_sent=bool(_host_reason),
+                checkin_slot=slot,
             )
         # Interactive user denial. The person
         # clicked Reject (or "reject once"), so kiro-cli's "User
