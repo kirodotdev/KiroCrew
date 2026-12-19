@@ -1340,7 +1340,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # the project's and plugins' servers). Settings and plugin hooks are
         # shell commands claude runs unprompted, so they are off, as in the
         # kiro-cli derived spec. A user's PreToolUse deny hook is off with them.
-        options["tools"] = list(CLAUDE_READ_ONLY_BUILTINS)
+        # A side turn on a worker keeps the worker's narrowing: a read built-in
+        # its Bot excludes stays out here too.
+        options["tools"] = [
+            t for t in CLAUDE_READ_ONLY_BUILTINS if worker_tools is None or t in worker_tools
+        ]
         options["strictMcpConfig"] = True
         options["allowDangerouslySkipPermissions"] = False
         read_denies = getattr(self, "_claude_side_read_denies", ())
