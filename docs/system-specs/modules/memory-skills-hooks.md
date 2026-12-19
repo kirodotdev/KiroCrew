@@ -2693,7 +2693,9 @@ fall from 19.5% to 0, and the links that cross between topics run to a
 neighbouring disc more often (a median gap of 4.0 radii instead of 5.1); a
 variant of concentric rings growing by φ, one sector per topic group, spread the
 same store over 3 times the width with 6% disc and was not taken. A row with no vector joins the topic nearest the rows that share its
-tags or key namespace, on that topic's own disc, which grows to hold it; what
+tags or key namespace, on that topic's own disc, which grows to hold it (so does
+a row whose vector is of another width or holds a NaN or an infinity: the build
+reads it as none, as the store index does, `read_store`); what
 is still unplaced goes on one disc labelled "No topic yet" (`NO_TOPIC_LABEL`).
 The discs are then packed on the sunflower spiral again, each topic near its side
 of the map and the no-topic disc, whose rows have no side, in the middle, and
@@ -2704,7 +2706,14 @@ with 30% of its rows embedded, the no-topic disc held 7,739 rows and sat beside
 the topics (86% of them farther out than the topics' 98th-percentile radius) on
 layout version 14, and sits inside it on version 15. A row placed later that has
 neither a vector nor a token goes onto the no-topic disc, or into the topic
-nearest the middle when the file has none. A row placed later, or placed again
+nearest the middle when the file has none. The token sums such a row is placed
+by stay those of the rows the file holds, as a build makes them: a token the
+file does not count yet starts from every row the file keeps it on (one a build
+left out as too common, `TOKEN_MAX_SHARE`, stays too common to place by unless
+most of its rows are on a build's no-topic disc, which keeps no tokens), and a
+row that is forgotten or placed again takes its old place out of them
+(`LayoutSidecar.remove`, `LayoutSidecar.place`; a file from before layout version
+17, whose sums need not hold that place, is built again). A row placed later, or placed again
 (a row that gets its vector moves from where its tags put it), then takes the
 free slot of its topic's sunflower nearest that place, every row of a batch that
 is placed again leaving its place before any row takes a slot (`LayoutSidecar.place`,
@@ -2820,7 +2829,9 @@ left out with it, and a box (`memory_edit._with_box`) takes only live rows, so n
 count, list or copy takes it (`memory_graph_forgotten.live_ids`). When more rows were placed this way than 20% of
 the rows the last build laid out (`REBUILD_DRIFT`; a build of an empty store counts
 as one row), or the layout version changed (both read from the file's meta by the
-read itself), or the vector width changed (seen by the pass), a full build runs in
+read itself), or the vector width changed (seen by the pass; the file keeps the width
+of the vectors its build read, usable or not, so a store with none it could use is
+built once, and again once a row with a usable one is placed), a full build runs in
 the background while the old file keeps serving. Drift waits while the store is still embedding (its count
 of rows with no vector fell within `EMBEDDING_QUIET_SECS`, 120 s): each row that
 gets its vector moves into its topic, and one build once embedding stops settles
