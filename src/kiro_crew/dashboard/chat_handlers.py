@@ -384,6 +384,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     end_approve_for_me,
 )
 from kiro_crew.dashboard.chat_api.slot_guards import (  # noqa: F401
+    _background_jobs_response,
     _CommitToken,
     _record_explicit_agent_selection,
     _replay_gap_open,

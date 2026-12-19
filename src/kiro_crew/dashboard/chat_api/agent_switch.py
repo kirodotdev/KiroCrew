@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         KiroCrewConfig,
         LLMProvider,
         _app_cancel_denied,
+        _background_jobs_response,
         _ChatSlot,
         _CommitToken,
         _default_template_stamp,
@@ -702,6 +703,11 @@ async def switch_slot_agent(
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        # A background job runs between turns, so the turn probe above reads idle,
+        # and the reset would stop it. Checked again at the reset point below.
+        jobs_409 = _background_jobs_response(session_key)
+        if jobs_409 is not None:
+            return jobs_409
         # Rollback baseline for the session_rebound path below. The commit is
         # otherwise deliberately not rolled back on a failing reset (see the
         # teardown_incomplete comment), so this is the ONE case that unwinds.
@@ -1144,6 +1150,11 @@ async def switch_slot_agent(
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        # Same no-await window: a job started during the awaits above.
+        jobs_409 = _background_jobs_response(session_key)
+        if jobs_409 is not None:
+            _rollback_switch()
+            return jobs_409
         teardown_incomplete = False
         reset_ok = True
         # The switch is COMMITTED already (slot.agent above), so a POST-POP

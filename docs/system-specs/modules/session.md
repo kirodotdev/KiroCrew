@@ -708,7 +708,8 @@ half-built set, or on a headless gateway that never began one, every root would 
 trivially on the target and the name recorded against slots it never saw, and over an
 unseeded tree the root rule falls back to the birth stamps, which an adopted worker
 lacks, so it would be read as a root and moved. Refusals that clear on their own
-(`turn_in_flight`, `slot_subagents_running`, `session_rebound`,
+(`turn_in_flight`, `slot_subagents_running`, `background_jobs_running`: the move's
+reset would stop a KAS background job the root still runs, `session_rebound`,
 `history_unavailable`, and `crew_mode_locked`: the configured name moved on mid-pass)
 are retried at the next idle point; any other refusal is audited, named in one
 dashboard notice and not retried by the loop (a config change or restart tries

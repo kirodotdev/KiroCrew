@@ -74,6 +74,31 @@ async def _subagents_attached_response(
     return None
 
 
+def _background_jobs_response(session_key: str) -> web.Response | None:
+    """409 while a KAS background job of *session_key* runs, else None.
+
+    A session reset ends the KAS session, which stops the job, and the turn its end
+    would start never arrives. No awaits, so a caller can place it in the no-await
+    window right before its reset, where a job started after its first check is
+    seen too. The count is ``STORE.running_for_key``, the one every job reader uses.
+    """
+    from kiro_crew.agent_sdk.background_tasks import STORE
+
+    jobs = STORE.running_for_key(session_key)
+    if not jobs:
+        return None
+    return web.json_response(
+        {
+            "error": "a background job is running in this chat; "
+            "stop it or wait for it to end, then switch",
+            # The code the work ledger's ``done`` refusal and the session close answer.
+            "code": "background_jobs_running",
+            "jobs": jobs,
+        },
+        status=409,
+    )
+
+
 async def _subagents_attached_detail(
     state: DashboardState, slot: _ChatSlot | None, session_key: str
 ) -> dict[str, Any]:
