@@ -290,7 +290,6 @@ from kiro_crew.dashboard.chat_turn.segment_flush import (  # noqa: F401
     _commit_reveals,
     _flush_segment,
     _redact_segment_text,
-    _turn_settle_answer,
 )
 from kiro_crew.dashboard.chat_turn.session_events import (
     _arm_first_event_notice,
@@ -395,6 +394,7 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     unanswered_turn_opener,
 )
 from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
+from kiro_crew.dashboard.chat_turn.turn_settle import _turn_settle_answer
 from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (  # noqa: F401
     _PROJECT_HOOK_ROWS,
     PROJECT_HOOKS_NOTICE_OFF,
@@ -448,6 +448,7 @@ from kiro_crew.dashboard.handlers.usage import (
 )
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.mate_thread_wakes import note_turn_end as _note_mate_wakes
+from kiro_crew.dashboard.member_message_notes import post_turn_reply  # noqa: F401
 from kiro_crew.dashboard.poisoned_escalation import POISONED_SESSION_CYCLES  # noqa: F401
 from kiro_crew.dashboard.prompt_handoff import prompt_answered, prompt_handed_off
 from kiro_crew.dashboard.recovery_replays import SESSION_NOT_FOUND_CANCELLED_TEXT  # noqa: F401
