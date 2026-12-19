@@ -21767,6 +21767,8 @@
       "sessions_wakes_omitted": "Ativações de apps mais antigas não mantidas: {{count}}",
       "sessions_panel_reopen": "Reabrir sessão",
       "sessions_panel_remote": "Esta sessão é executada em {{crew}}. Abra-a lá.",
+      "sessions_panel_link_missed": "A sessão vinculada não é uma das sessões de {{name}}.",
+      "sessions_panel_link_failed": "Não foi possível abrir a sessão vinculada.",
       "recap_loading": "Carregando…",
       "recap_failed": "Não foi possível carregar os detalhes desta sessão.",
       "recap_answer_where": "abra essa sessão na barra lateral para responder",

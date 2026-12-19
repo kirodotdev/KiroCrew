@@ -20775,6 +20775,8 @@
       "sessions_wakes_omitted": "未保留的更早 app 唤醒：{{count}}",
       "sessions_panel_reopen": "重新打开会话",
       "sessions_panel_remote": "此会话运行在 {{crew}} 上，请在那里打开。",
+      "sessions_panel_link_missed": "链接中的会话不是 {{name}} 的会话。",
+      "sessions_panel_link_failed": "无法打开链接中的会话。",
       "recap_loading": "加载中…",
       "recap_failed": "无法加载这个会话的详情。",
       "recap_answer_where": "在侧边栏打开那个会话来处理",

@@ -21271,6 +21271,8 @@
       "sessions_wakes_omitted": "রাখা হয়নি এমন পুরোনো অ্যাপ জাগানো: {{count}}",
       "sessions_panel_reopen": "সেশন আবার খুলুন",
       "sessions_panel_remote": "এই সেশনটি {{crew}}-এ চলে। সেখানে এটি খোলো।",
+      "sessions_panel_link_missed": "লিংক করা সেশনটি {{name}}-এর কোনো সেশন নয়।",
+      "sessions_panel_link_failed": "লিংক করা সেশনটি খোলা যায়নি।",
       "recap_loading": "লোড হচ্ছে…",
       "recap_failed": "এই সেশনের বিবরণ লোড করা যায়নি।",
       "recap_answer_where": "উত্তর দিতে সাইডবার থেকে সেই সেশনটি খোলো",

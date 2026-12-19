@@ -21767,6 +21767,8 @@
       "sessions_wakes_omitted": "Réveils d’apps plus anciens non conservés : {{count}}",
       "sessions_panel_reopen": "Rouvrir la session",
       "sessions_panel_remote": "Cette session s’exécute sur {{crew}}. Ouvre-la là-bas.",
+      "sessions_panel_link_missed": "La session liée ne fait pas partie des sessions de {{name}}.",
+      "sessions_panel_link_failed": "Impossible d’ouvrir la session liée.",
       "recap_loading": "Chargement…",
       "recap_failed": "Impossible de charger les détails de cette session.",
       "recap_answer_where": "ouvre cette session depuis la barre latérale pour répondre",

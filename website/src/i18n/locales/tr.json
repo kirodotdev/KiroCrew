@@ -16055,6 +16055,8 @@
       "sessions_panel_open_in_chat": "Sohbette aç",
       "sessions_panel_recap": "Özet",
       "sessions_panel_remote": "Bu oturum {{crew}} üzerinde çalışıyor. Orada açın.",
+      "sessions_panel_link_missed": "Bağlantıdaki oturum, {{name}} oturumlarından biri değil.",
+      "sessions_panel_link_failed": "Bağlantıdaki oturum açılamadı.",
       "sessions_panel_reopen": "Oturumu yeniden aç",
       "sessions_read_failed": "Oturum listesinin tamamı yüklenemedi. Açık oturumlar gösteriliyor.",
       "slug_collision": "Bu bot, kısa adını “{{name}}” ile paylaşıyor ve o botun sohbeti bu kısa adı zaten kullanıyor. Yeniden adlandırma kısa adı değiştirmez; bu yüzden “{{self}}” adlı botu silin ve kısa adı farklı olan bir adla yeniden oluşturun. “{{name}}” adlı botu silmeyin.",

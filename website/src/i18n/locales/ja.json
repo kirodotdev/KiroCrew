@@ -20775,6 +20775,8 @@
       "sessions_wakes_omitted": "保持していない以前のアプリ起動：{{count}}",
       "sessions_panel_reopen": "セッションを再度開く",
       "sessions_panel_remote": "このセッションは {{crew}} で実行されています。そちらで開いてください。",
+      "sessions_panel_link_missed": "リンク先のセッションは {{name}} のセッションではありません。",
+      "sessions_panel_link_failed": "リンク先のセッションを開けませんでした。",
       "recap_loading": "読み込み中…",
       "recap_failed": "このセッションの詳細を読み込めませんでした。",
       "recap_answer_where": "サイドバーからそのセッションを開いて対応してください",

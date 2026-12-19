@@ -21271,6 +21271,8 @@
       "sessions_wakes_omitted": "Ältere App-Weckrufe nicht behalten: {{count}}",
       "sessions_panel_reopen": "Sitzung erneut öffnen",
       "sessions_panel_remote": "Diese Sitzung läuft auf {{crew}}. Öffne sie dort.",
+      "sessions_panel_link_missed": "Die verlinkte Sitzung gehört nicht zu den Sitzungen von {{name}}.",
+      "sessions_panel_link_failed": "Die verlinkte Sitzung konnte nicht geöffnet werden.",
       "recap_loading": "Wird geladen…",
       "recap_failed": "Die Details dieser Sitzung konnten nicht geladen werden.",
       "recap_answer_where": "öffne diese Sitzung in der Seitenleiste, um zu antworten",

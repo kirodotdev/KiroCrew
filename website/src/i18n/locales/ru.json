@@ -22263,6 +22263,8 @@
       "sessions_wakes_omitted": "Более ранние пробуждения приложениями не сохранены: {{count}}",
       "sessions_panel_reopen": "Открыть сеанс снова",
       "sessions_panel_remote": "Этот сеанс работает в {{crew}}. Открой его там.",
+      "sessions_panel_link_missed": "Сеанс по ссылке не относится к сеансам {{name}}.",
+      "sessions_panel_link_failed": "Не удалось открыть сеанс по ссылке.",
       "recap_loading": "Загрузка…",
       "recap_failed": "Не удалось загрузить сведения об этом сеансе.",
       "recap_answer_where": "открой этот сеанс на боковой панели, чтобы ответить",

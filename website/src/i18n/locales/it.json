@@ -21767,6 +21767,8 @@
       "sessions_wakes_omitted": "Risvegli di app più vecchi non conservati: {{count}}",
       "sessions_panel_reopen": "Riapri la sessione",
       "sessions_panel_remote": "Questa sessione è in esecuzione su {{crew}}. Aprila lì.",
+      "sessions_panel_link_missed": "La sessione collegata non è una delle sessioni di {{name}}.",
+      "sessions_panel_link_failed": "Impossibile aprire la sessione collegata.",
       "recap_loading": "Caricamento…",
       "recap_failed": "Impossibile caricare i dettagli di questa sessione.",
       "recap_answer_where": "apri quella sessione dalla barra laterale per rispondere",
