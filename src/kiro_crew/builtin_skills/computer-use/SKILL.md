@@ -97,8 +97,7 @@ computer_get_state(app="Finder", screenshot=True)
 
 Request a screenshot on the first snapshot of each turn: do not pass
 `screenshot=false` while the user is watching. The capture opens the floating live
-view. You receive a file path, not an image; keep using the outline unless the
-pixels are needed.
+view. You receive a file path; keep using the outline unless the pixels are needed.
 
 Optional: `text_limit` (per-element text cap), `max_tree_nodes`, `max_tree_depth`,
 `screenshot` (bool). You get a numbered outline:
@@ -327,7 +326,7 @@ on it.
 ## Prefer the outline; read the screenshot only if you must
 
 The tree is the primary channel and it is usually sufficient. When a screenshot is
-attached you get a **path**, not an image:
+attached you get a **path**:
 
 ```
 Screenshot: /var/folders/.../kirocrew-computer-shots/shot-1769472013411.jpeg
@@ -338,8 +337,9 @@ Screenshot: /var/folders/.../kirocrew-computer-shots/shot-1769472013411.jpeg
 Read the file only when the outline cannot answer the question: a chart, rendered
 document, layout problem, or unexposed control. Reading the file adds about 1,000 to
 2,000 tokens to every later request, as the image stays in the history, plus one
-request to read it; capture alone is cheap. If the user asked "show me", give them
-the path to render. Use `screenshot=false` only for unwatched, structure-only work.
+request to read it; capture alone is cheap. To get the image in the reply instead,
+read `references/inline-image.md`. If the user asked "show me", give them the path to
+render. Use `screenshot=false` only for unwatched, structure-only work.
 
 ## A request from the desktop agent panel
 

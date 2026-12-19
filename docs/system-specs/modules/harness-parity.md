@@ -280,6 +280,15 @@ The public schema admits only `agent.provider = "acp"` (H2); a dormant
 a caller injects that unsupported label. An edition adding a provider seam must
 define its allocation and capability authority rather than inherit a label-based
 exemption.
+`ACP_BACKENDS_TOOL_RESULT_IMAGES` is the H6 opt-in for a Computer Use screenshot
+carried as an MCP image block (`computer_use/inline_image.py`). Only KAS belongs, on
+a model probe rather than an ACP capture, because the image travels over MCP stdio
+and nothing on the ACP wire changes; kiro-cli is out on the same probe, so the set
+names the harness positively and no site reads it by exclusion. The answer is read
+off the calling session's live runtime (`AcpRuntime.acp_backend`), never the
+configured `agent.acp_backend`, and an unknown or newly registered harness gets the
+path-only reply with a warning line until it joins. `check_harness_parity.py` lists it
+in `HARNESS_EXEMPT_SETS` as off the wire.
 `ACP_BACKENDS_HARNESS_OWNED_SLASH_COMMANDS` is the H6 opt-in for forwarding ANY
 leading-slash word to the harness raw, not only kiro-cli's command names: Claude
 Code resolves `/review`, `/init`, `/security-review`, `.claude/commands` and skills
