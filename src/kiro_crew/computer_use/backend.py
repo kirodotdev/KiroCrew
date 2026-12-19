@@ -41,6 +41,7 @@ from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     ANCHOR_UNSET,
     DRIVER_AUTO,
+    DRIVER_NATIVE,
     DRIVER_UPSTREAM,
     ERR_LAUNCH_ALREADY_RUNNING,
     ERR_LAUNCH_AMBIGUOUS,
@@ -175,6 +176,24 @@ class ComputerUseBackend(abc.ABC):
         MUST resolve from the on-screen window list, never from a process-name
         search: a ``pgrep``-style match returns short-lived helper processes
         whose accessibility trees are empty.
+        """
+
+    @abc.abstractmethod
+    def list_windows(self, app: AppRef) -> DriverResult:
+        """The on-screen windows of *app*, in ``DriverResult.windows``.
+
+        Front to back where the driver reads the stacking order. ``DriverResult.text``
+        is empty, or the note that the driver could not read them all.
+        """
+
+    @abc.abstractmethod
+    def resolve_window(self, app: AppRef, window_id: int) -> DriverResult:
+        """*app* narrowed to the window *window_id*, in ``DriverResult.app``.
+
+        MUST refuse an id that is not a live window of *app*'s own application
+        (window ids are recycled across processes), and MUST mark the returned ref
+        ``pinned_window`` so the walk refuses rather than substitutes when that
+        window has gone.
         """
 
     @abc.abstractmethod
@@ -596,6 +615,12 @@ class UnsupportedBackend(ComputerUseBackend):
         return self._refuse()
 
     def resolve_app(self, query: str) -> DriverResult:
+        return self._refuse()
+
+    def list_windows(self, app: AppRef) -> DriverResult:
+        return self._refuse()
+
+    def resolve_window(self, app: AppRef, window_id: int) -> DriverResult:
         return self._refuse()
 
     def launch_app(
@@ -1196,3 +1221,36 @@ def platform_id_for_current_os() -> str:
     if platform_compat.IS_LINUX:
         return PLATFORM_LINUX
     return PLATFORM_UNSUPPORTED
+
+
+#: The (platform, driver choice) pairs whose driver overrides ``list_windows``, so
+#: ``computer_list_windows`` answers there instead of refusing. Each pair is the
+#: choice :func:`select_default_backend` builds that driver for. Read without
+#: building a driver, like :func:`platform_could_be_supported`, because the computer
+#: MCP server lists its tools before any call and runs no driver of its own.
+#: ``test_the_window_listing_drivers_are_the_ones_that_override_list_windows`` pins
+#: it to the driver classes.
+WINDOW_LISTING_DRIVERS: "frozenset[tuple[str, str]]" = frozenset(
+    {
+        (PLATFORM_MACOS, DRIVER_AUTO),
+        (PLATFORM_MACOS, DRIVER_NATIVE),
+        (PLATFORM_WINDOWS, DRIVER_AUTO),
+        (PLATFORM_WINDOWS, DRIVER_NATIVE),
+        (PLATFORM_WINDOWS, DRIVER_UPSTREAM),
+        (PLATFORM_LINUX, DRIVER_AUTO),
+        (PLATFORM_LINUX, DRIVER_NATIVE),
+        (PLATFORM_LINUX, DRIVER_UPSTREAM),
+    }
+)
+
+
+def driver_lists_windows(choice: "str | None" = None) -> bool:
+    """Whether the driver for this OS and *choice* lists an app's windows.
+
+    *choice* is the keystone's ``driver``, read here when omitted; an unusable
+    keystone reads as ``auto``, as :func:`select_default_backend` reads it. A driver
+    that failed to load still refuses the call in band, so this decides only what the
+    model is offered.
+    """
+    choice = choice or _driver_choice() or DRIVER_AUTO
+    return (platform_id_for_current_os(), choice) in WINDOW_LISTING_DRIVERS

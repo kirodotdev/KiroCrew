@@ -83,6 +83,7 @@ from kiro_crew.computer_use.types import (
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
     SCREENSHOT_KEEP,
+    TOOL_GET_STATE,
     AppRef,
     BackendStatus,
     ClickRequest,
@@ -95,6 +96,10 @@ from kiro_crew.computer_use.types import (
     Snapshot,
     SnapshotRequest,
     StaleIndex,
+    WindowRef,
+)
+from kiro_crew.computer_use.window_pin import (
+    ERR_OTHER_WINDOW_STATE,
 )
 
 logger = logging.getLogger(__name__)
@@ -387,6 +392,32 @@ class ComputerUseService:
             raise ComputerUseError(f"the driver resolved '{query}' to no application")
         return result.app
 
+    def resolve_window(self, app: AppRef, window_id: int) -> AppRef:
+        """*app* narrowed to its window *window_id*, marked ``pinned_window``.
+
+        An id that is not a live window of *app*'s application is refused, never
+        substituted. On macOS a process with a denied window answers with that
+        window instead (see ``apps_macos.resolve_window``), unpinned, so the target
+        policy refuses it.
+        """
+        narrowed = self.backend.resolve_window(app, window_id)
+        self._require_ok(narrowed)
+        if narrowed.app is None:
+            raise ComputerUseError(
+                f"the driver resolved window {window_id} of '{app.label}' to no window"
+            )
+        return narrowed.app
+
+    def list_windows_noted(self, app: AppRef) -> "tuple[tuple[WindowRef, ...], str]":
+        """The on-screen windows of *app* (no walk), and the note the driver gave.
+
+        The note says the driver could not read all of *app*'s windows, so one it
+        leaves out may still be open; it is empty otherwise.
+        """
+        result = self.backend.list_windows(app)
+        self._require_ok(result)
+        return result.windows, result.text
+
     def launch_app(
         self,
         query: str,
@@ -482,10 +513,19 @@ class ComputerUseService:
         Never lazily re-snapshots. A lazy re-walk here would silently let the
         model act on a tree it was never shown, which is precisely the failure
         element indices exist to make impossible.
+
+        When the session holds no snapshot for THIS window but does for another
+        window of the same app, the refusal names that window's id: the indices
+        the model holds belong there, and the fix is to pass ``window_id``.
         """
-        return self.index.require(
-            app.window_key, app.bundle_id or app.name, session_key=session_key
-        )
+        label = app.bundle_id or app.name
+        if self.index.held(app.window_key, session_key=session_key) is None:
+            sibling = self.index.sibling_window_id(app, session_key=session_key)
+            if sibling:
+                raise StaleIndex(
+                    ERR_OTHER_WINDOW_STATE.format(app=label, tool=TOOL_GET_STATE, window_id=sibling)
+                )
+        return self.index.require(app.window_key, label, session_key=session_key)
 
     def element(self, snap: Snapshot, element_index: int) -> ElementRec:
         """The record at *element_index* within *snap* (raises :class:`StaleIndex`)."""

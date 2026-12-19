@@ -107,6 +107,7 @@ from kiro_crew.computer_use.types_tools import (  # noqa: F401 - re-exported for
     TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     TOOL_PERFORM_ACTION,
     TOOL_PRESS_KEY,
     TOOL_SCROLL,
@@ -570,6 +571,14 @@ NO_APPS_NOTE = (
     "No application computer use may drive has an on-screen window. "
     f"{UNLISTED_APPS_NOTE} Other apps can still be open."
 )
+WINDOWS_HEADER = "{count} on-screen window(s) of '{app}' (rects in screen coordinates):"
+#: ``computer_list_windows`` leaves out each window the target policy refuses, so a
+#: listing that does not say so reads as every window the app has, and an empty one
+#: as an app whose windows all closed. Static, like :data:`UNLISTED_APPS_NOTE`: it
+#: names no hidden window and counts none, so nothing refused reaches the model.
+UNLISTED_WINDOWS_NOTE = (
+    "Windows blocked in Computer Use settings or by its built-in denylist are never listed."
+)
 
 # ── Permission probe states (ADVISORY ONLY — never a hard gate) ──
 # macOS attributes a TCC grant to the RESPONSIBLE PARENT process, so a probe
@@ -964,6 +973,13 @@ class AppRef:
     window_title: str = ""
     anchor: str = ANCHOR_UNSET
     image_path: str = ""
+    #: ``True`` when the caller CHOSE this window by ``window_id``. A pinned window is
+    #: walked only if the accessibility layer can find that exact window: the
+    #: title / ``AXMain`` / first-window fallbacks a default resolution uses would
+    #: silently observe a different window than the one the model asked for.
+    #: Excluded from equality on purpose: it changes how the window is located, not
+    #: which window this is, and :attr:`window_key` does not carry it either.
+    pinned_window: bool = field(default=False, compare=False)
 
     @property
     def key(self) -> str:
@@ -1238,6 +1254,32 @@ class DriverResult:
     took_focus: "bool | None" = False
     moved_pointer: bool = False
     effect: "EffectFact | None" = None
+    windows: "tuple[WindowRef, ...]" = ()
+
+
+@dataclass(frozen=True)
+class WindowRef:
+    """One on-screen window of an application, for ``computer_list_windows``.
+
+    ``window_id`` is an opaque handle: the CoreGraphics window number on macOS, the
+    top-level HWND on Windows. It is only meaningful together with the app it was
+    listed for, and the drivers re-check that pairing on every use, because both
+    platforms recycle the numbers.
+
+    ``bounds`` is the screen rect in the package's top-left convention, or ``None``
+    when the window server did not report one. A small rect is worth showing: a
+    66x20 helper window is told apart from the document window by its size.
+
+    ``app`` is the window's own identity where the driver reads one per window: on
+    Linux each window carries its own ``WM_CLASS`` (or AT-SPI app), so one process can
+    show windows of different apps. ``None`` means the identity of the app it was
+    listed for. The target policy judges each window by it (``tools._permitted_windows``).
+    """
+
+    window_id: int
+    title: str = ""
+    bounds: "tuple[float, float, float, float] | None" = None
+    app: "AppRef | None" = None
 
 
 @dataclass(frozen=True)

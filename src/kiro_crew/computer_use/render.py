@@ -44,10 +44,16 @@ from kiro_crew.computer_use.types import (
     SELECTION_NOTE,
     TREE_INDENT,
     UNLISTED_APPS_NOTE,
+    UNLISTED_WINDOWS_NOTE,
     WINDOW_ORIGIN_NOTE,
+    WINDOWS_HEADER,
     AppRef,
     ElementRec,
     Snapshot,
+    WindowRef,
+)
+from kiro_crew.computer_use.window_pin import (
+    WINDOW_ID_NOTE,
 )
 from kiro_crew.imessage.plaintext import _grapheme_boundary, _grapheme_end
 from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
@@ -57,10 +63,11 @@ from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
 _KIB = 1024.0
 _MIB = _KIB * _KIB
 
-#: Per-field cap for the ``computer_list_apps`` listing. An app name, bundle id or
-#: window title is one line item here, so this bounds a single hostile app from
-#: crowding out the rest of the list; the flattening it comes with (see ``_clip``)
-#: is what stops an embedded newline forging additional entries.
+#: Per-field cap for the ``computer_list_apps`` and ``computer_list_windows``
+#: listings. An app name, bundle id or window title is one line item here, so this
+#: bounds a single hostile app from crowding out the rest of the list; the
+#: flattening it comes with (see ``_clip``) is what stops an embedded newline
+#: forging additional entries.
 _APP_FIELD_LIMIT = 200
 
 #: The macOS scroll-into-view action, named here because only a row's listing reads it.
@@ -129,8 +136,8 @@ class TreeLines:
     head: tuple[str, ...]
     #: One line per record, in the walk's order.
     rows: tuple[str, ...]
-    #: The window origin, focus and selection lines, ``""`` where there is none.
-    trailer: tuple[str, str, str]
+    #: The window id, origin, focus and selection lines, ``""`` where there is none.
+    trailer: tuple[str, str, str, str]
 
 
 class RenderedTree(str):
@@ -182,6 +189,39 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
         lines.append(line)
     lines.append(UNLISTED_APPS_NOTE)
     return policy.redact_result("\n".join(lines))
+
+
+def render_windows(app: AppRef, windows: "tuple[WindowRef, ...]") -> str:
+    """Render one application's on-screen windows, in the order the driver gave.
+
+    One line per window: the ``window_id`` to pass back, the title, and the screen
+    rect. The rect is what tells a 66x20 helper from the real document window, so
+    it is shown even though the title usually suffices. Titles are redacted, then
+    flattened and clipped (:func:`_clip_field`), and the whole listing ends with
+    :data:`UNLISTED_WINDOWS_NOTE` and the redaction pass, for the same reasons as
+    :func:`render_apps`.
+    """
+    label = _clip_field(app.bundle_id or app.name) or "(unnamed)"
+    lines = [WINDOWS_HEADER.format(count=len(windows), app=label)]
+    for win in windows:
+        line = f"- window_id {win.window_id}"
+        title = _clip_field(win.title)
+        line += f' "{title}"' if title else " (untitled)"
+        if win.bounds is not None:
+            line += " " + _render_frame(win.bounds)
+        lines.append(line)
+    lines.append(UNLISTED_WINDOWS_NOTE)
+    return policy.redact_result("\n".join(lines))
+
+
+def _clip_field(text: str) -> str:
+    """One listing field, redacted and then flattened and clipped (:func:`_clip`).
+
+    Redacted FIRST: the clip can cut through a credential and leave a prefix too
+    short for the redaction patterns to match, which the pass over the whole listing
+    then lets through.
+    """
+    return _clip(policy.redact_result(text), _APP_FIELD_LIMIT)
 
 
 def render_tree(snap: Snapshot, *, text_limit: int) -> RenderedTree:
@@ -262,12 +302,12 @@ def _tree_lines(snap: Snapshot, body: str, *, text_limit: int) -> "TreeLines | N
     if len(lines) != head + rows + (tail + 1 if tail else 0):
         return None
     shown = iter(lines[len(lines) - tail :])
-    origin, focus, selection = (next(shown) if slot else "" for slot in slots)
+    window, origin, focus, selection = (next(shown) if slot else "" for slot in slots)
     return TreeLines(
         body=body,
         head=tuple(lines[:head]),
         rows=tuple(lines[head : head + rows]),
-        trailer=(origin, focus, selection),
+        trailer=(window, origin, focus, selection),
     )
 
 
@@ -417,9 +457,9 @@ def _has_size(frame: tuple[float, float, float, float]) -> bool:
 
 
 def _trailer(snap: Snapshot, *, text_limit: int) -> list[str]:
-    """The lines that follow the tree: window origin, focus, selection.
+    """The lines that follow the tree: window id, window origin, focus, selection.
 
-    All three are ABOUT the tree rather than part of it, so they go after it — and
+    All four are ABOUT the tree rather than part of it, so they go after it — and
     they are returned as a list (rather than appended in place) so the ordering is
     stated in one place and testable without rendering a whole snapshot.
 
@@ -430,9 +470,11 @@ def _trailer(snap: Snapshot, *, text_limit: int) -> list[str]:
     return [line for line in _trailer_slots(snap, text_limit=text_limit) if line]
 
 
-def _trailer_slots(snap: Snapshot, *, text_limit: int) -> tuple[str, str, str]:
-    """The window origin, focus and selection lines in order, ``""`` where absent."""
-    origin = focus = selection = ""
+def _trailer_slots(snap: Snapshot, *, text_limit: int) -> tuple[str, str, str, str]:
+    """The window id, origin, focus and selection lines in order, ``""`` where absent."""
+    window = origin = focus = selection = ""
+    if snap.app.window_id > 0:
+        window = WINDOW_ID_NOTE.format(window_id=snap.app.window_id)
     if snap.window_bounds is not None:
         x, y, width, height = snap.window_bounds
         origin = WINDOW_ORIGIN_NOTE.format(
@@ -445,7 +487,7 @@ def _trailer_slots(snap: Snapshot, *, text_limit: int) -> tuple[str, str, str]:
         # Clipped and flattened like every other app-supplied string: a selection
         # can be a whole document, and its newlines would forge tree lines above.
         selection = SELECTION_NOTE.format(text=_clip(snap.selected_text, text_limit))
-    return origin, focus, selection
+    return window, origin, focus, selection
 
 
 def _render_frame(frame: tuple[float, float, float, float]) -> str:

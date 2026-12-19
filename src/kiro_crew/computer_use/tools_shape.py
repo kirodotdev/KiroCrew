@@ -2,7 +2,9 @@
 
 Every model-facing body a tool returns that can quote the operator's desktop passes
 through here: one flat sentence (:func:`_shape_desktop_sentence`), the application list
-(:func:`_render_apps`) and a window's tree (:func:`_render_snapshot`). Each puts the data
+(:func:`_render_apps`), one app's window list (:func:`_render_windows`, through
+:func:`_shape_windows`, which the multi-window note counts with too) and a window's
+tree (:func:`_render_snapshot`). Each puts the data
 through ``gate.apply_observation_ceiling`` and then the renderer's redaction pass, in that
 order, so a channel the ceiling withholds never reaches a renderer.
 
@@ -26,6 +28,7 @@ from kiro_crew.computer_use.types import (
     ElementRec,
     Snapshot,
     SnapshotRequest,
+    WindowRef,
 )
 
 # Quoted runs inside a refusal sentence. EVERY place this package interpolates
@@ -35,6 +38,11 @@ from kiro_crew.computer_use.types import (
 # denied. Non-greedy, and both quote styles, so a sentence carrying two quoted
 # fragments (a drift message names the old AND the new element) loses both.
 _QUOTED_RUN_RE = re.compile(r"\"[^\"]*\"|'[^']*'")
+
+#: The payload key of a window listing. Not one of :mod:`.gate`'s own keys: the
+#: ceiling passes every key through today, and a ceiling that narrows window
+#: titles reads each entry's ``APP_WINDOW_TITLE_KEY`` the way it does for apps.
+_PAYLOAD_WINDOWS = "windows"
 
 
 def _shape_desktop_sentence(detail: str, *, session_key: str, agent: str, app: str) -> str:
@@ -111,6 +119,60 @@ def _render_apps(
         if isinstance(entry, Mapping)
     )
     return _with_notes(render.render_apps(rebuilt), shaped)
+
+
+def _render_windows(
+    target: AppRef,
+    windows: Sequence[WindowRef],
+    *,
+    session_key: str,
+    agent: str,
+    app: str,
+    note: str = "",
+) -> str:
+    """Shape and render one app's window list through the observation ceiling.
+
+    Each window's title travels under the same key as an app entry's, so a ceiling
+    that narrows ``window_titles`` treats both listings alike. *note* is the driver's
+    own sentence that the listing is incomplete, carried as one of the list's notes.
+    """
+    rebuilt, shaped = _shape_windows(
+        windows, session_key=session_key, agent=agent, app=app, note=note
+    )
+    return _with_notes(render.render_windows(target, rebuilt), shaped)
+
+
+def _shape_windows(
+    windows: Sequence[WindowRef], *, session_key: str, agent: str, app: str, note: str = ""
+) -> "tuple[tuple[WindowRef, ...], dict]":
+    """The windows the observation ceiling lets through, and the shaped payload.
+
+    The one shaping step behind both :func:`_render_windows` and
+    :func:`_multi_window_note`, so the note never counts a window the listing hides.
+    *note* is carried as one of the payload's notes (:func:`_render_windows`).
+    """
+    payload = {
+        _PAYLOAD_WINDOWS: tuple(
+            {
+                "window_id": win.window_id,
+                gate.APP_WINDOW_TITLE_KEY: win.title,
+                "bounds": win.bounds,
+            }
+            for win in windows
+        ),
+        gate.PAYLOAD_NOTES: (note,) if note else (),
+    }
+    shaped = gate.apply_observation_ceiling(payload, session_key=session_key, agent=agent, app=app)
+    rebuilt = tuple(
+        WindowRef(
+            window_id=int(entry.get("window_id") or 0),
+            title=str(entry.get(gate.APP_WINDOW_TITLE_KEY) or ""),
+            bounds=entry.get("bounds"),
+        )
+        for entry in shaped.get(_PAYLOAD_WINDOWS) or ()
+        if isinstance(entry, Mapping)
+    )
+    return rebuilt, shaped
 
 
 def _render_snapshot(
@@ -252,8 +314,9 @@ def _with_notes(body: str, shaped: Mapping[str, Any]) -> str:
     """Append the ceiling's suppression notes below a rendered body.
 
     Appended AFTER the renderer's redaction pass on purpose: the notes are this
-    package's own static prose (no user data), and running them through redaction
-    could only mangle the explanation the model needs to stop retrying.
+    package's own prose, and running them through redaction again could only mangle
+    the explanation the model needs to stop retrying. A note that carries desktop
+    data is redacted where it is built (:func:`_multi_window_note`).
     """
     notes = tuple(str(note) for note in shaped.get(gate.PAYLOAD_NOTES) or () if str(note))
     if not notes:

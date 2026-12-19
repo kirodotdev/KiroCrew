@@ -73,6 +73,7 @@ from kiro_crew.computer_use.types import (
     MAX_TREE_NODES_LIMIT,
     ROW_BEARING_ROLES,
     SECURE_SUBROLE,
+    TOOL_LIST_WINDOWS,
     TRAIT_EDITABLE,
     TRAIT_EXPANDED,
     TRAIT_SELECTED,
@@ -81,6 +82,11 @@ from kiro_crew.computer_use.types import (
     ElementRec,
     Snapshot,
     SnapshotRequest,
+)
+from kiro_crew.computer_use.window_pin import (
+    AX_FOCUSED_WINDOW,
+    AX_WINDOW,
+    ERR_WINDOW_NOT_FOUND,
 )
 
 logger = logging.getLogger(__name__)
@@ -92,9 +98,11 @@ WINDOW_ATTRIBUTE = AX_WINDOWS
 # ``AXMain``: the app's own notion of its primary window. The tie-breaker when the
 # CG window id cannot be correlated.
 AX_MAIN = "AXMain"
-# How many AX windows are examined while looking for the one the window list
-# picked. Bounded so an app with a hundred open windows cannot make the
-# correlation scan expensive; the target is almost always in the first few.
+# How many AX windows are examined while looking for the default window the
+# window list picked. Bounded so an app with a hundred open windows cannot make
+# the correlation scan expensive; the target is almost always in the first few.
+# A pinned window is searched without this bound, because the caller chose it
+# from ``computer_list_windows``, which lists every window.
 MAX_WINDOWS_TO_INSPECT = 16
 # Returned by ``_frontmost_window`` in place of an AX error when ``AXWindows``
 # listed only the application element itself. Positive, so it can never collide
@@ -305,7 +313,11 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
             raise _no_connection(app)
 
         window, err = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem,
+            window_id=app.window_id,
+            window_title=app.window_title,
+            pinned=app.pinned_window,
+            pid=app.pid,
         )
         elements: tuple[ElementRec, ...] = ()
         stats = WalkStats()
@@ -354,7 +366,9 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                 if window is None:
                     raise _no_window(app, err)
 
-                selected_text = _selected_text(focused, text_limit=req.text_limit)
+                selected_text = _window_selection(
+                    focused, window, pinned=app.pinned_window, text_limit=req.text_limit
+                )
 
                 return Snapshot(
                     app=app,
@@ -384,7 +398,12 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
 
 
 def _frontmost_window(
-    app_elem: object, *, window_id: int = 0, window_title: str = ""
+    app_elem: object,
+    *,
+    window_id: int = 0,
+    window_title: str = "",
+    pinned: bool = False,
+    pid: int = 0,
 ) -> "tuple[object | None, int]":
     """``(window_element_or_None, ax_error)`` for the window we mean to observe.
 
@@ -428,7 +447,7 @@ def _frontmost_window(
     4. ``AXWindows[0]``, as a last resort.
     """
     listed = macos_ffi.ax_retained_elements(
-        app_elem, WINDOW_ATTRIBUTE, limit=MAX_WINDOWS_TO_INSPECT
+        app_elem, WINDOW_ATTRIBUTE, limit=0 if pinned else MAX_WINDOWS_TO_INSPECT
     )
     # A degraded accessibility server can list the APPLICATION element itself in
     # ``AXWindows``. It is not a window, and the last-resort ``windows[0]`` below
@@ -444,7 +463,7 @@ def _frontmost_window(
         _, err = macos_ffi.ax_attr_error(app_elem, WINDOW_ATTRIBUTE)
         return None, err
 
-    chosen = _select_window(windows, window_id, window_title)
+    chosen = _select_window(windows, window_id, window_title, pinned=pinned, pid=pid)
     # Release every window we did NOT choose: each came back +1.
     macos_ffi.release_all([w for w in windows if w is not chosen])
     if chosen is None:
@@ -503,8 +522,17 @@ def app_windows(app: AppRef) -> "tuple[AppRef, ...] | None":
     )
 
 
-def _select_window(windows: list, window_id: int, window_title: str) -> "object | None":
-    """Pick the window matching *window_id* / *window_title*, or ``None``; see the caller."""
+def _select_window(
+    windows: list, window_id: int, window_title: str, *, pinned: bool = False, pid: int = 0
+) -> "object | None":
+    """Pick the window matching *window_id* / *window_title*, or ``None``; see the caller.
+
+    *pinned* is the caller's explicit choice of window (``window_id`` on the tool
+    call). When no listed window reports an id, only a title prefix identifies THAT
+    window (:func:`_pinned_by_title`), and the ``AXMain`` and first-window fallbacks
+    are skipped, because walking whatever window the app calls main would hand the
+    model a different window than the one it named, a silent switch of target window.
+    """
     if window_id > 0:
         ids = [macos_ffi.ax_window_id(window) for window in windows]
         if window_id in ids:
@@ -512,6 +540,8 @@ def _select_window(windows: list, window_id: int, window_title: str) -> "object 
         if any(ids):
             return None
     stem = _title_stem(window_title)
+    if pinned:
+        return _pinned_by_title(windows, window_id, stem, pid)
     if stem:
         for window in windows:
             if macos_ffi.ax_str(window, AX_TITLE).startswith(stem):
@@ -520,6 +550,42 @@ def _select_window(windows: list, window_id: int, window_title: str) -> "object 
         if macos_ffi.ax_bool(window, AX_MAIN, default=False):
             return window
     return windows[0]
+
+
+def _pinned_by_title(windows: list, window_id: int, stem: str, pid: int) -> "object | None":
+    """The pinned window by title prefix, when no listed window reports an id.
+
+    The private id symbol answers ``0`` for every window on this macOS, so the window
+    counts only when exactly one window carries the prefix, in the accessibility tree
+    and in the CoreGraphics list of *pid*, where that one window has to be *window_id*.
+    Two windows sharing the title cannot say which one the caller named, and the AX
+    title alone cannot tell the pinned window from a sibling that starts with the same
+    words: the target policy checked only the pinned title, so if the pinned window
+    closed, the lone match could be a sibling the operator denies.
+    """
+    if not stem:
+        return None
+    matches = [w for w in windows if macos_ffi.ax_str(w, AX_TITLE).startswith(stem)]
+    if len(matches) != 1 or not _window_list_confirms_title(pid, window_id, stem):
+        return None
+    return matches[0]
+
+
+def _window_list_confirms_title(pid: int, window_id: int, stem: str) -> bool:
+    """True when the only window of *pid* whose CoreGraphics title starts with *stem*
+    is *window_id* itself. Fails closed."""
+    if pid <= 0 or window_id <= 0:
+        return False
+    try:
+        own = [
+            info
+            for info in macos_ffi.window_list()
+            if info.pid == pid and info.layer == macos_ffi.CG_WINDOW_LAYER_NORMAL
+        ]
+    except Exception:
+        return False
+    matching = [info for info in own if info.title.startswith(stem)]
+    return len(matching) == 1 and matching[0].window_id == window_id
 
 
 def _title_stem(window_title: str) -> str:
@@ -643,6 +709,34 @@ def _focused_element(app_elem: object) -> Iterator[object]:
         yield ref
     finally:
         macos_ffi.release_all([ref] if ref is not None else [])
+
+
+def _focus_in_window(focused: object, window: object) -> bool:
+    """Whether *focused* belongs to *window*, read from its ``AXWindow``.
+
+    ``False`` when the attribute cannot be read, so an unknown owner counts as
+    another window.
+    """
+    if not focused or window is None:
+        return False
+    with macos_ffi.ax_owned_attr(focused, AX_WINDOW) as (owner, err):
+        return (
+            err == macos_ffi.AX_ERR_SUCCESS
+            and owner is not None
+            and macos_ffi.same_element(owner, window)
+        )
+
+
+def _window_selection(focused: object, window: object, *, pinned: bool, text_limit: int) -> str:
+    """The selection to report for a snapshot of *window*.
+
+    The focused element is the application's, so on a pinned window it can sit in
+    a sibling the caller did not select, which the operator's app rules may deny.
+    A pinned snapshot therefore reports a selection only from inside its own window.
+    """
+    if pinned and not _focus_in_window(focused, window):
+        return ""
+    return _selected_text(focused, text_limit=text_limit)
 
 
 def _selected_text(focused: object, *, text_limit: int) -> str:
@@ -797,7 +891,11 @@ def _retry_with_manual_accessibility(
     while True:
         time.sleep(macos_ffi.ELECTRON_OPT_IN_POLL_SECS)
         window, err = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem,
+            window_id=app.window_id,
+            window_title=app.window_title,
+            pinned=app.pinned_window,
+            pid=app.pid,
         )
         if window is not None:
             elements, stats, _ = _walk(
@@ -885,7 +983,11 @@ def _expose_chromium_web_content(
     latest: "tuple[object, tuple[ElementRec, ...], WalkStats] | None" = None
     while True:
         window, _ = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem,
+            window_id=app.window_id,
+            window_title=app.window_title,
+            pinned=app.pinned_window,
+            pid=app.pid,
         )
         if window is not None:
             elements, stats, _ = _walk(
@@ -1320,6 +1422,13 @@ def _no_window(app: AppRef, err: int) -> ComputerUseError:
             f"{macos_ffi.AX_MESSAGING_TIMEOUT_SECS:g} seconds, so no window could be "
             "read. Read it again once the app is idle"
         )
+    if err == AX_WINDOW_NOT_LISTED and app.pinned_window:
+        # The caller named this window, so the way on is the app's window list.
+        return ComputerUseError(
+            ERR_WINDOW_NOT_FOUND.format(
+                window_id=app.window_id, app=app.name, tool=TOOL_LIST_WINDOWS
+            )
+        )
     if err == AX_WINDOW_NOT_LISTED:
         # Any other window would be filed under this one's cache key.
         return ComputerUseError(
@@ -1399,7 +1508,11 @@ def resolve_element(
         if not app_elem:
             raise _no_connection(app)
         window, err = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title
+            app_elem,
+            window_id=app.window_id,
+            window_title=app.window_title,
+            pinned=app.pinned_window,
+            pid=app.pid,
         )
         if window is None:
             raise _no_window(app, err)
@@ -1414,6 +1527,56 @@ def resolve_element(
         finally:
             macos_ffi.release_all([element] if element is not None else [])
             macos_ffi.release_all([window])
+
+
+#: What :func:`pinned_window_focus` finds: the pinned window is the application's
+#: focused window, another window is (or the pinned one is gone), or the application
+#: reports no focused window (common while it is in the background).
+FOCUS_ON_PINNED = "pinned"
+FOCUS_ELSEWHERE = "elsewhere"
+FOCUS_UNKNOWN = "unknown"
+
+
+def pinned_window_focus(app: AppRef) -> str:
+    """Whether keystrokes posted to *app* right now would reach its pinned window.
+
+    ``CGEventPostToPid`` keyboard events go to the application, which hands them to
+    its focused (key) window. The application element's ``AXFocusedWindow`` names
+    that window whatever its layer, a floating panel included, so the driver reads
+    it immediately before posting. It is compared by element identity
+    (``CFEqual``) with the window the pinned selection finds
+    (:func:`_frontmost_window` with the pin), which also works when the private
+    window-id symbol is absent.
+
+    :data:`FOCUS_ELSEWHERE` when another window is focused or the pinned window is
+    not in the accessibility tree; :data:`FOCUS_UNKNOWN` when the application reports
+    no focused window or a read fails.
+    """
+    try:
+        with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
+            if not app_elem:
+                return FOCUS_UNKNOWN
+            with macos_ffi.ax_owned_attr(app_elem, AX_FOCUSED_WINDOW) as (focused, err):
+                if err != macos_ffi.AX_ERR_SUCCESS or not focused:
+                    return FOCUS_UNKNOWN
+                window, _ = _frontmost_window(
+                    app_elem,
+                    window_id=app.window_id,
+                    window_title=app.window_title,
+                    pinned=True,
+                    pid=app.pid,
+                )
+                if window is None:
+                    return FOCUS_ELSEWHERE
+                try:
+                    if macos_ffi.same_element(focused, window):
+                        return FOCUS_ON_PINNED
+                    return FOCUS_ELSEWHERE
+                finally:
+                    macos_ffi.release_all([window])
+    except Exception:
+        logger.debug("focused window read failed", exc_info=True)
+        return FOCUS_UNKNOWN
 
 
 # Budgets for an addressing re-walk whose caller has no cached budget: the widest

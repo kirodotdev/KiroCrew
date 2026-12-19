@@ -57,7 +57,7 @@ MAX_IN_A_ROW = 5
 #: The ``computer_use`` config key that turns it on.
 CONFIG_KEY = "refresh_diff"
 #: The focus line's place in :attr:`TreeLines.trailer`. It is always sent, changed or not.
-_FOCUS_SLOT = 1
+_FOCUS_SLOT = 2
 
 
 @dataclass(frozen=True)

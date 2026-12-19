@@ -1,4 +1,4 @@
-"""The eleven computer-use tools and the single in-gateway dispatch chokepoint.
+"""The twelve computer-use tools and the single in-gateway dispatch chokepoint.
 
 **Everything in this module runs in the GATEWAY process**, never in the stdio MCP
 sidecar. :mod:`kiro_crew.mcp_computer` is a thin shim that resolves the caller's
@@ -122,10 +122,12 @@ screenshot as a path" is a property of the transport rather than a policy someon
 can regress.
 
 The argument vocabulary and the readers that turn a payload into values and pointer
-requests live in :mod:`kiro_crew.computer_use.tools_args`, and the response shaping (the
+requests live in :mod:`kiro_crew.computer_use.tools_args`, the response shaping (the
 observation ceiling, the redaction and the render of a sentence, the application list and
-a window's tree) in :mod:`kiro_crew.computer_use.tools_shape`. This module is their import
-path and patch surface (a :mod:`kiro_crew._facade_mirror` facade).
+a window's tree) in :mod:`kiro_crew.computer_use.tools_shape`, and which of an app's
+windows a call may list, pin to or count in :mod:`kiro_crew.computer_use.tools_windows`.
+This module is their import path and patch surface (a :mod:`kiro_crew._facade_mirror`
+facade).
 """
 
 from __future__ import annotations
@@ -171,6 +173,7 @@ from kiro_crew.computer_use.tools_args import (
     ARG_TEXT,
     ARG_TEXT_LIMIT,
     ARG_VALUE,
+    ARG_WINDOW_ID,
     _build_click_request,
     _build_drag_request,
     _opt_bool,
@@ -179,7 +182,13 @@ from kiro_crew.computer_use.tools_args import (
 from kiro_crew.computer_use.tools_shape import (
     _render_apps,
     _render_snapshot,
+    _render_windows,
     _shape_desktop_sentence,
+)
+from kiro_crew.computer_use.tools_windows import (
+    _multi_window_note,
+    _permitted_windows,
+    _pinned_target,
 )
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
@@ -198,6 +207,7 @@ from kiro_crew.computer_use.types import (
     TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     TOOL_PERFORM_ACTION,
     TOOL_PRESS_KEY,
     TOOL_SCROLL,
@@ -260,6 +270,7 @@ ERR_STOPPING = (
 # both are queried with ``requires_app_identity=False``.
 _APP_SCOPED_TOOLS: frozenset[str] = frozenset(
     {
+        TOOL_LIST_WINDOWS,
         TOOL_GET_STATE,
         TOOL_CLICK,
         TOOL_DRAG,
@@ -529,24 +540,41 @@ def _dispatch(
     #      caller's key was not attested while a desktop turn is live. One
     #      reading of the caller serves this step, the pointer rule and the target
     #      note. Static prose, refused in band here because a pre-authorized tool
-    #      skips the fail-open hooks gate. Reads still answer.
+    #      skips the fail-open hooks gate. Reads still answer, and
+    #      ``computer_list_windows`` is one: it is in ``MUTATING_TOOLS`` only to be
+    #      approved per call, so it never reaches the hold, the pointer rule or the
+    #      target note, and listing another app cannot move the takeover poll.
     caller = desktop_agent.desktop_caller(session_key, attested=attested)
-    desktop = tool_name in MUTATING_TOOLS and caller.desktop
+    desktop = tool_name in MUTATING_TOOLS and tool_name != TOOL_LIST_WINDOWS and caller.desktop
     if desktop:
         held = desktop_agent.hold_refusal(tool_name, caller)
         if held:
             return _static_refusal(held, session_key=session_key, agent=agent, tool_name=tool_name)
 
-    # (2) OS IDENTITY RESOLUTION — window list only, no tree walk, no pixels.
+    # (2) OS IDENTITY RESOLUTION — window list only, no tree walk, no pixels. An
+    #     optional ``window_id`` narrows the app to one of its windows; the driver
+    #     refuses an id that is not a live window of THIS application, so a recycled
+    #     id cannot point the call at another process.
+    #     A window-id refusal is DEFERRED like a stale index: "no window 5 in X"
+    #     would tell a caller the target policy is about to refuse whether that id
+    #     exists in a denied app. The app itself is resolved first, without the
+    #     window, so an app that does not resolve is refused as such and step (5)
+    #     still has an identity to check (see :func:`_pinned_target`).
     target: "AppRef | None" = None
+    window_error: "ComputerUseError | None" = None
     if tool_name in _APP_SCOPED_TOOLS:
         target = svc.resolve_app(str(clean.get(ARG_APP) or ""))
+        window_id = _opt_int(clean, ARG_WINDOW_ID) or 0
+        if window_id:
+            target, window_error = _pinned_target(
+                svc, target, window_id, cfg, verify_anchor=verify_anchor
+            )
 
     # (3) CACHED ELEMENT LOOKUP — in-memory, so the gate can bound the addressed
     #     element's role and subrole. Its refusals are deferred (see below).
     rec: "ElementRec | None" = None
     deferred: "StaleIndex | None" = None
-    if target is not None and tool_name in _ELEMENT_SCOPED_TOOLS:
+    if target is not None and window_error is None and tool_name in _ELEMENT_SCOPED_TOOLS:
         raw_index = clean.get(ARG_ELEMENT_INDEX)
         if isinstance(raw_index, int):
             try:
@@ -651,8 +679,10 @@ def _dispatch(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
-    # (6) DEFERRED SNAPSHOT-FRESHNESS REFUSAL — now that the call is authorized.
-    #     A snapshot this session held that expired is read again, audited as a read.
+    # (6) DEFERRED REFUSALS — now that the call is authorized. A snapshot this
+    #     session held that expired is read again, audited as a read.
+    if window_error is not None:
+        raise window_error
     if deferred is not None:
         if isinstance(deferred, ReadAgain) and target is not None:
             _audit_allowed(session_key, agent, tool_name, target)
@@ -867,6 +897,28 @@ def _run(
 
     assert target is not None  # every remaining tool is app-scoped (step 2)
 
+    if tool_name == TOOL_LIST_WINDOWS:
+        # Window list only — no tree walk, no pixels. The target policy at step (5)
+        # already ran on the resolved app, and on macOS that resolution surfaces a
+        # denied window of the process if it saw one, so a process hosting Kiro
+        # Crew's own dashboard is refused before its other windows are enumerated.
+        # The listing reads the window list again, so a denied window that opened
+        # after the resolution is caught by the per-window check instead: each
+        # listed window is held to the same ``policy.check_app`` the app list
+        # applies, which also catches an operator's ``extra_denied_apps`` pattern
+        # that matches one window's title and not the resolved one's. That title is
+        # the content the denylist keeps out of the model's context.
+        listed_windows, said = svc.list_windows_noted(target)
+        return _render_windows(
+            target,
+            _permitted_windows(listed_windows, target, cfg, verify_anchor=verify_anchor),
+            session_key=session_key,
+            agent=agent,
+            app=app,
+            # A driver's sentence, so it passes the egress redaction like any other.
+            note=policy.redact_result(said) if said else "",
+        )
+
     if tool_name == TOOL_GET_STATE:
         req = service.snapshot_request(
             max_nodes=_opt_int(clean, ARG_MAX_TREE_NODES),
@@ -888,8 +940,20 @@ def _run(
             req = replace(req, want_image=False)
             notes.append(gate.withheld_screenshot_note(session_key=session_key))
         notes.extend(window_change.held_notes(svc, target, cfg, verify_anchor))
+        snap = svc.snapshot(target, req, session_key=session_key)
+        multi = _multi_window_note(
+            svc,
+            snap.app,
+            cfg,
+            verify_anchor=verify_anchor,
+            session_key=session_key,
+            agent=agent,
+            app=app,
+        )
+        if multi:
+            notes.append(multi)
         return _render_snapshot(
-            svc.snapshot(target, req, session_key=session_key),
+            snap,
             req,
             session_key=session_key,
             agent=agent,
@@ -1295,8 +1359,8 @@ def _refusal_with_state(
 def _declared_observations(tool_name: str) -> tuple[str, ...]:
     """The observation channels a tool's reply would carry, for the gate.
 
-    Only the MANDATORY channel of each observation tool is declared, and only for
-    the observation tools:
+    Only the MANDATORY channel of each reading tool is declared, and only for the
+    reading tools:
 
     * ``computer_get_state`` declares ``a11y_tree``. Denying it denies the call —
       correct, because "no accessibility tree" has no partial form. ``screenshot``
@@ -1305,13 +1369,16 @@ def _declared_observations(tool_name: str) -> tuple[str, ...]:
       succeeds with the image omitted and annotated) rather than by a gate denial.
     * ``computer_list_apps`` declares ``window_titles`` — the only user data it
       can disclose.
-    * A mutator declares nothing. Its refreshed tree is narrowed by the response
+    * ``computer_list_windows`` declares ``window_titles`` for the same reason. Its
+      ``mutate`` class records that it is meant to be approved per call; it
+      synthesizes no input.
+    * An input tool declares nothing. Its refreshed tree is narrowed by the response
       shaper; declaring a channel here would let "deny screenshots" silently
       become "deny clicking".
     """
     if tool_name == TOOL_GET_STATE:
         return (OBS_A11Y_TREE,)
-    if tool_name == TOOL_LIST_APPS:
+    if tool_name in (TOOL_LIST_APPS, TOOL_LIST_WINDOWS):
         return (OBS_WINDOW_TITLES,)
     return ()
 
@@ -1422,7 +1489,11 @@ def _audit_allowed(session_key: str, agent: str, tool_name: str, target: "AppRef
 __all__ = ["dispatch", "dispatch_tool", "refuse_while_stopping"]
 
 #: The owner modules, lowest layer first.
-_OWNERS = ("kiro_crew.computer_use.tools_args", "kiro_crew.computer_use.tools_shape")
+_OWNERS = (
+    "kiro_crew.computer_use.tools_args",
+    "kiro_crew.computer_use.tools_shape",
+    "kiro_crew.computer_use.tools_windows",
+)
 for _owner in _OWNERS:
     _importlib.import_module(_owner)
 #: Name this module serves but does not bind -> the owner that answers a read of it.
@@ -1446,10 +1517,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _opt_point,
     )
     from kiro_crew.computer_use.tools_shape import (  # noqa: F401
+        _PAYLOAD_WINDOWS,
         _QUOTED_RUN_RE,
         _element_from_payload,
         _element_payload,
         _frame_from_payload,
+        _shape_windows,
         _strip_desktop_detail,
         _with_notes,
     )
