@@ -21,6 +21,13 @@ from kiro_crew.acp_backends import (
     ACP_BACKENDS_CHAT_RUNTIME_SHARING,
 )
 
+
+@pytest.fixture(autouse=True)
+def _switch_off(_floor_monkeypatch):
+    """Main's tests: the runtime fabric stays off here, even in a run that turns it on."""
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+
 #: The arguments that make a start shareable on the backend axis: KAS with its own
 #: switch on, on an engine ``kas_chat_sharing_ready`` accepts.
 _SHAREABLE = {"backend": ACP_BACKEND_KAS, "kas_engine_ready": True, "harness_enabled": True}
@@ -152,6 +159,23 @@ class TestTheCapIsGovernedByTheSwitch:
 
         cfg = SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews))
         assert chat_runtime_sharing_enabled(cfg) is on
+
+    def test_an_lts_build_reads_a_stored_true_as_off(self, monkeypatch):
+        # An LTS build locks every preview off; a true carried over from another
+        # build must not share a process there. Reading the raw mapping fails this.
+        from types import SimpleNamespace
+
+        import kiro_crew.edition_locks as edition_locks
+        from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
+
+        cfg = SimpleNamespace(
+            dashboard=SimpleNamespace(feature_previews={"chat_runtime_sharing": True})
+        )
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        edition_locks.reset_logged()
+        assert chat_runtime_sharing_enabled(cfg) is False
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "oss")
+        assert chat_runtime_sharing_enabled(cfg) is True
 
 
 # ── Which process ──

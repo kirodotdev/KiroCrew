@@ -8,7 +8,15 @@ from __future__ import annotations
 
 import importlib
 
+import pytest
+
 from kiro_crew.mcp_tools import DOMAIN_MODULES
+
+
+@pytest.fixture(autouse=True)
+def _switch_off(_floor_monkeypatch):
+    """Main's tests: the runtime fabric stays off here, even in a run that turns it on."""
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
 
 def _domain(name: str):

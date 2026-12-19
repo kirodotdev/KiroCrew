@@ -19,6 +19,13 @@ from mcp_shared_helpers import _framing_undetected, _tools_call  # noqa: F401 --
 import kiro_crew.mcp_shared as mcp_shared
 from kiro_crew import mcp_shared_listing as listing
 
+
+@pytest.fixture(autouse=True)
+def _switch_off(_floor_monkeypatch):
+    """Main's tests: the runtime fabric stays off here, even in a run that turns it on."""
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+
 _INITIALIZE = {
     "jsonrpc": "2.0",
     "id": 1,
