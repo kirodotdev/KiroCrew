@@ -174,7 +174,7 @@ def begin(slot_key: str, origin: str, t0: float | None = None) -> None:
             "task": _owner_task(),
         }
     )
-    if runtime_fabric_on():
+    if ENABLED and runtime_fabric_on():
         from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
 
         turn_timing_fabric.begin(t0)
@@ -239,7 +239,7 @@ def mark(name: str) -> None:
 
 def gate_acquired(queue: object, wait_ms: object) -> None:
     """Add one start-queue wait to the turn (called from ``notify_start_queue``)."""
-    if runtime_fabric_on():
+    if ENABLED and runtime_fabric_on():
         from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
 
         turn_timing_fabric.gate_acquired(queue, wait_ms)
@@ -286,7 +286,7 @@ def _spans(marks: dict[str, float]) -> dict[str, float | None]:
 def emit(outcome: str) -> None:
     """Close the record once: its INFO line under the flag, and its slow
     preparation line whatever the flag says."""
-    if runtime_fabric_on():
+    if ENABLED and runtime_fabric_on():
         from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
 
         turn_timing_fabric.emit(outcome)
