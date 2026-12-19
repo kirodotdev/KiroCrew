@@ -153,10 +153,7 @@ in the gateway's own environment cannot be replaced or removed here: in place of
 both key settings off and leaves the key set. A save that moves the engine between
 your sign-in and the key lets a running turn finish and starts agents on the new
 sign-in at their next turn; that next turn ends any background job still running
-on the old sign-in. Replacing a key the engine already uses does the same
-for a chat in the middle of a turn, but stops an idle chat's agent at once, which
-ends any background job it still runs; that chat starts on the new key at its
-next turn. A save that leaves your sign-in first changes nothing for them. **Remove key** and **Stop using key** act like **Sign out**: the
+on the old sign-in. A save that leaves your sign-in first changes nothing for them. **Remove key** and **Stop using key** act like **Sign out**: the
 running sub-agents of an idle Kiro chat are cancelled, even ones that ran on your
 sign-in and never used the key. A teammate and a
 relayed remote pane do not see the form.
