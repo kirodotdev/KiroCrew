@@ -337,6 +337,37 @@ async def test_a_holdout_reaction_is_labelled_from_the_install_not_from_memory(
     assert attrs["pick"] == "holdout"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("arm", "rotation", "pick", "counted_arm"),
+    [
+        ("treatment", True, "other", "treatment"),
+        ("holdout", True, "holdout", "holdout"),
+        # The setting off, or no install id, is its own cohort, not the treatment's.
+        ("treatment", False, "other", "other"),
+    ],
+)
+async def test_a_reaction_carries_the_arm_it_is_counted_under(
+    monkeypatch, points, arm, rotation, pick, counted_arm
+) -> None:
+    from aiohttp import streams
+
+    from kiro_crew.tips import api_tips_feedback
+
+    monkeypatch.setattr("kiro_crew.beacon.install_id", lambda create=True: _install_id(arm))
+    payload = streams.StreamReader(
+        Mock(_reading_paused=False), 2**16, loop=asyncio.get_event_loop()
+    )
+    payload.feed_data(json.dumps({"id": "split-view", "action": "ack"}).encode())
+    payload.feed_eof()
+    req = make_mocked_request("POST", "/api/tips/feedback", payload=payload)
+    req.app["state"] = types.SimpleNamespace(_tips_cache=_cache(["split-view"]))
+    with patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=_cfg(rotation=rotation)):
+        assert (await api_tips_feedback(req)).status == 200
+    [(name, attrs)] = [p for p in points if p[0] == fu.TIPS_FEEDBACK]
+    assert (attrs["pick"], attrs["arm"]) == (pick, counted_arm)
+
+
 # -- the daily arm point ----------------------------------------------------------
 
 

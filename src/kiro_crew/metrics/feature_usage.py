@@ -39,7 +39,7 @@ counter                                        one increment per
                                                (``step``, ``action``)
 ``kirocrew.tips.feedback``                     saved reaction to a feature tip
                                                (``action``, ``source``, ``feature``,
-                                               ``pick``)
+                                               ``pick``, ``arm``)
 ``kirocrew.tips.context_pick``                 one new tip pick made with the
                                                contextual-tips setting on
                                                (``placement``, ``signal``, ``result``)
@@ -921,6 +921,7 @@ def record_tip_feedback(
     feature: object,
     edition_tip_ids: frozenset[str] = frozenset(),
     pick: object = OTHER,
+    arm: object = OTHER,
 ) -> None:
     """One saved tip reaction. Never raises."""
     try:
@@ -931,6 +932,7 @@ def record_tip_feedback(
                 "source": _closed(source, TIP_SOURCE_VALUES),
                 "feature": tip_feature_label(feature, edition_tip_ids),
                 "pick": _closed(pick, TIP_PICK_VALUES),
+                "arm": _closed(arm, TIP_ARM_VALUES),
             },
         )
     except Exception:

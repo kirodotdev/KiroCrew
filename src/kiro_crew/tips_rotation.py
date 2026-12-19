@@ -70,16 +70,15 @@ def current_arm(rotation_on: bool) -> str:
         return ARM_OTHER
 
 
-def in_holdout() -> bool:
-    """Whether this install is in the holdout arm. Never raises."""
+def feedback_arm() -> str:
+    """The arm this install's tip reactions are counted under. Never raises."""
     try:
         from kiro_crew.config.loader import KiroCrewConfig
 
-        rotation_on = KiroCrewConfig.load().dashboard.tips_rotation is True
-        return current_arm(rotation_on) == ARM_HOLDOUT
+        return current_arm(KiroCrewConfig.load().dashboard.tips_rotation is True)
     except Exception:
-        logger.debug("tips holdout unreadable; treating the install as not in it", exc_info=True)
-        return False
+        logger.debug("tips arm unreadable; counting the reaction as unassigned", exc_info=True)
+        return ARM_OTHER
 
 
 @functools.lru_cache(maxsize=1)

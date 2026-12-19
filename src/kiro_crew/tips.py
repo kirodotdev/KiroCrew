@@ -1753,10 +1753,10 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
     # A card tip's reaction from an install in the rotation's holdout arm reads
     # ``pick=holdout``. The arm comes from the install id, so the label survives a
     # gateway restart between the pick and the reaction.
-    in_holdout = bool(tip_id) and action not in ("optout", "optin")
-    if in_holdout:
-        in_holdout = await asyncio.get_running_loop().run_in_executor(
-            None, tips_rotation.in_holdout
+    reaction_arm = tips_rotation.ARM_OTHER
+    if tip_id and action not in ("optout", "optin"):
+        reaction_arm = await asyncio.get_running_loop().run_in_executor(
+            None, tips_rotation.feedback_arm
         )
 
     async with cache._lock:
@@ -1764,7 +1764,9 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
         # offered tip, which is one of the places the doc is read from.
         tip_source, tip_doc = tip_metric_labels(cache, st, tip_id)
         tip_pick = tip_metric_pick(cache, tip_source, tip_id, client_pick)
-        if in_holdout and tip_source != "exploratory":
+        if tip_source == "exploratory":
+            reaction_arm = tips_rotation.ARM_OTHER
+        elif reaction_arm == tips_rotation.ARM_HOLDOUT:
             tip_pick = "holdout"
         # An exploratory dismissal that could not be saved is taken back out,
         # so the route never serves state the file does not hold.
@@ -1857,7 +1859,9 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
             if unsaved_dismissal is not None:
                 st.dismissed.remove(unsaved_dismissal)
             raise
-    record_tip_feedback_metric(action, tip_source, tip_doc, tip_id, cache.metric_tip_ids, tip_pick)
+    record_tip_feedback_metric(
+        action, tip_source, tip_doc, tip_id, cache.metric_tip_ids, tip_pick, reaction_arm
+    )
     if tip_source == "exploratory" and action == "shown" and tip_pick != "other":
         tips_context.note_thinking_pick(tip_pick)
     return web.json_response({"ok": True})
