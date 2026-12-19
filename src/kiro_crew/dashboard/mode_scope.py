@@ -912,6 +912,11 @@ async def chat_yolo_pick(
     note_own_pick(state, slot, True)
     sharing = [s for s in list(state._slots.values()) if _session_of(s) == session]
     await end_approve_for_me(state, sharing)
+    # Each rule's stop as saved now, read off the loop before the check below: a
+    # YOLO sweep answers an override card by it (``_sweep_pending_approvals``).
+    from kiro_crew.security import deny_scope
+
+    stop_of = await asyncio.to_thread(deny_scope.rule_stops_now)
     if not chat_yolo.live(session) or not pick.is_newest():
         # A newer pick in this chat (or a deny) ended the grant while this one
         # awaited: its waiting cards are not YOLO's to answer. No await from this
@@ -928,14 +933,17 @@ async def chat_yolo_pick(
         # turn keeps its card, as a live chat YOLO would still draw it.
         if not chat_yolo_reaches(s):
             continue
-        _sweep_pending_approvals(state, s, "yolo", audit_caller)
+        _sweep_pending_approvals(state, s, "yolo", audit_caller, stop_of)
         swept.add(s.key)
     # Its sub-agents' override cards wait in the gateway's coordinator, not the chat;
     # a card names its chat, not its run, so none is answered while a run under the
     # chat came from a turn its YOLO does not reach (as for the ordinary cards below).
     if _runs_under_follow_chat_mode(state, session):
         sweep_yolo_override_cards(
-            state, lambda aid: _audit_yolo_override(audit_caller, aid), session=session
+            state,
+            lambda aid: _audit_yolo_override(audit_caller, aid),
+            session=session,
+            stop_of=stop_of,
         )
     sweep_subagent_approvals(state, session, audit_caller)
     await finish_approval_change(state)

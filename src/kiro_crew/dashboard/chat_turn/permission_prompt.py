@@ -460,11 +460,7 @@ async def _on_permission_prompt(
         perm_meta[grant_answers.CARD_TURN_META_KEY] = "1"
     if ("soft_confirm" in perm_meta or _override_offer is not None) and (
         grant_answers.yolo_would_answer(
-            slot,
-            turn,
-            event,
-            override_card=_override_offer is not None,
-            stop=getattr(_override_offer, "stop", ""),
+            slot, turn, event, override_card=_override_offer is not None
         )
     ):
         # A card a live YOLO would not have drawn: turning YOLO on answers it.

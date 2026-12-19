@@ -72,6 +72,24 @@ DENY_OVERRIDE_SESSION = "deny_override_session"
 DENY_OVERRIDE_ACTIONS = frozenset({DENY_OVERRIDE_ONCE, DENY_OVERRIDE_SESSION})
 #: The permission-row field that marks a card as an override card.
 DENY_OVERRIDE_META_KEY = "deny_override_rule"
+#: Set on an override card whose rule key the card shows redacted: the YOLO sweeps
+#: map the shown key back to its rule (``deny_scope.rule_stops_now``, ``shown=True``)
+#: and leave the card for a person when they cannot.
+DENY_OVERRIDE_KEY_SHOWN_AS = "deny_override_key_redacted"
+
+
+def deny_override_key_fields(key: str, shown: str) -> dict[str, str]:
+    """An override card's rule field for refusal *key*, shown as *shown* (redacted).
+
+    Never empty. When the shown key differs from *key*,
+    :data:`DENY_OVERRIDE_KEY_SHOWN_AS` is set too.
+    """
+    fields = {DENY_OVERRIDE_META_KEY: shown or "?"}
+    if fields[DENY_OVERRIDE_META_KEY] != key:
+        fields[DENY_OVERRIDE_KEY_SHOWN_AS] = "1"
+    return fields
+
+
 #: Slot origins (``SlotOrigin``) no person at the dashboard created: an app, a
 #: cron job or the gateway itself. An untagged slot (``""``) and ``"user"`` remain.
 _NOT_A_PERSON_ORIGINS = frozenset({"app", "cron", "system"})
