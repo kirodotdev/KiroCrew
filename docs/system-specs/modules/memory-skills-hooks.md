@@ -8189,8 +8189,9 @@ keeps retired items; with `write`, put, idempotent put, the verbatim round-trip,
 timestamps and kept origin (each when the provider claims it) and delete (a read-only
 provider must refuse `put`). A failed read row's `detail` is the error's message as
 raised, the text the `connect` row records (`created_at must be Unix time in seconds`,
-`context timed out after 3s`), and its code when the error carries no message; nothing is
-put before it, so the route's redaction scans a JSON message as a document. Write checks
+`context timed out after 3s`), and its code when the error carries no message or a
+provider message was cut to `MAX_REASON` (a cut JSON document no longer decodes); nothing
+is put before it, so the route's redaction scans a JSON message as a document. Write checks
 run only on a provider that can `delete`, use
 a kind it advertises (`Capabilities.kind_for`), and ask the provider to delete every probe
 a `put` answered as inserted whichever check fails (after a first `put` that raised

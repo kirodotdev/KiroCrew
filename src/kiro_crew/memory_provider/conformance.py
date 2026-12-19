@@ -80,7 +80,7 @@ async def run(provider: MemoryProvider, *, write: bool = False) -> dict[str, Any
         caps = await asyncio.to_thread(connect if callable(connect) else provider.capabilities)
         record("connect", True, f"egress={caps.egress} ingest={caps.ingest}", started)
     except ProviderError as exc:
-        record("connect", False, exc.message, started)
+        record("connect", False, _reason(exc), started)
         return {"provider": provider.provider_id, "passed": False, "checks": checks}
 
     started = time.monotonic()
@@ -144,8 +144,11 @@ def _reason(exc: ProviderError) -> str:
     its code as the message. It is the text the ``connect`` row records, with nothing put
     before it, so a provider's message that is a JSON document reaches the route's
     redaction as one, and the redaction scans the decoded document.
+
+    A message ``error_from_wire`` cut reads as the error's code instead: a cut JSON
+    document no longer decodes, so the redaction could only scan it as plain text.
     """
-    return exc.message
+    return exc.code if exc.truncated else exc.message
 
 
 #: ``list`` must end within this many pages of the conformance store.

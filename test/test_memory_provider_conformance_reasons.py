@@ -24,6 +24,7 @@ from memory_provider_helpers import fixture_provider
 from kiro_crew.dashboard.handlers import memory_provider as handlers
 from kiro_crew.memory_provider import conformance
 from kiro_crew.memory_provider.contract import (
+    MAX_REASON,
     BlockingProvider,
     Capabilities,
     Health,
@@ -168,6 +169,23 @@ async def test_a_json_message_comes_back_from_the_route_scrubbed_as_the_connect_
     assert connect["ok"] is False and context["ok"] is False
     assert context["detail"] == connect["detail"] != message
     assert token[4:] not in context["detail"]
+
+
+@pytest.mark.parametrize("op", ["connect", "context"])
+@pytest.mark.parametrize("extra", [1, 400])
+def test_a_message_cut_to_max_reason_reads_as_its_code(op: str, extra: int) -> None:
+    # A cut JSON document no longer decodes, so the route could only scan it as text.
+    message = json.dumps({"detail": "x" * (MAX_REASON + extra)})
+    error = error_from_wire({"code": "refused", "message": message})
+    rows = _rows(asyncio.run(conformance.run(_Stub(op, error))))
+    assert rows[op] == {**rows[op], "ok": False, "detail": "refused"}
+
+
+def test_a_message_exactly_max_reason_long_is_kept_whole() -> None:
+    message = "y" * MAX_REASON
+    error = error_from_wire({"code": "refused", "message": message})
+    rows = _rows(asyncio.run(conformance.run(_Stub("context", error))))
+    assert rows["context"]["detail"] == message
 
 
 @pytest.mark.parametrize(
