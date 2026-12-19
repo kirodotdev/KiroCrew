@@ -80,6 +80,12 @@ class TestWhoGetsIt:
         assert "zz-slack" in rows
         assert not any(row.startswith("kirocrew-") for row in rows)
 
+    def test_past_the_row_cap_the_rest_are_counted(self, builder, agents_dir, monkeypatch):
+        monkeypatch.setattr(_owner(), "ROW_CAP", 2)
+        _write_worker(agents_dir, {n: {"command": "s"} for n in ("a", "b", "c", "d")})
+
+        assert _fenced(_block(builder)) == ["a", "b", "(and 2 more)"]
+
 
 class TestRefresh:
 

@@ -11,10 +11,14 @@ import pytest
 from kiro_crew.acp.chat_runtime_sharing import (
     ChatRuntimeKey,
     chat_runtime_cap,
+    chat_sharing_ineligible_reason,
+    eligible_for_chat_sharing,
 )
 from kiro_crew.acp_backends import (
+    ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
+    ACP_BACKENDS_CHAT_RUNTIME_SHARING,
 )
 
 #: The arguments that make a start shareable on the backend axis: KAS with its own
@@ -67,6 +71,41 @@ def a_key(**overrides) -> ChatRuntimeKey:
 
 
 # ── Who may share ──
+
+
+class TestChatSharingEligibility:
+    """Only a dashboard chat slot in persistent memory mode may share."""
+
+    def test_a_codex_chat_shares_with_no_engine_gate(self):
+        """codex is a member on its own measurement, not through subagent sharing.
+
+        Its chat teardown is ``session/close``, which keeps the rollout ``session/load``
+        replays, and its turns run in parallel: both are measured on the real adapter
+        in ``test_codex_chat_runtime_sharing_real.py``. The KAS engine gate is KAS's
+        own and is not asked of a codex start.
+        """
+        assert ACP_BACKEND_CODEX in ACP_BACKENDS_CHAT_RUNTIME_SHARING
+        args = dict(
+            session_key="dashboard:chat-12-1790000000",
+            memory_mode="persistent",
+            sharing_enabled=True,
+            backend=ACP_BACKEND_CODEX,
+            member_context=False,
+            harness_enabled=True,
+        )
+        assert chat_sharing_ineligible_reason(**args) == ""
+        assert eligible_for_chat_sharing(**args)
+        # Its own switch off (the default) refuses it.
+        assert chat_sharing_ineligible_reason(**{**args, "harness_enabled": False}) == (
+            "harness_switched_off"
+        )
+        # Every other rule still applies to it.
+        assert chat_sharing_ineligible_reason(**{**args, "memory_mode": "incognito"}) == (
+            "memory_mode_not_shareable"
+        )
+        assert chat_sharing_ineligible_reason(**{**args, "session_key": "cron:nightly"}) == (
+            "origin_not_dashboard"
+        )
 
 
 class TestTheCapIsGovernedByTheSwitch:

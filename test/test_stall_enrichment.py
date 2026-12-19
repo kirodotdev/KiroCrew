@@ -166,7 +166,7 @@ def test_loop_thread_capture_shows_a_python_callback_frame() -> None:
         finally:
             gate.release()
 
-    assert [line for line in lines if not line.startswith("  from (")] == [lines[0]]
+    assert lines == [lines[0]]
     assert lines[0].startswith(f"loop thread {thread_id:#x} is at (")
     assert "test_stall_enrichment.py:" in lines[0]
     assert lines[0].endswith("):hold")
