@@ -7885,8 +7885,16 @@ resolved `member` selection on the conductor into the worker's record shape (a
 `template` selection on `kirocrew-mate-worker`; member, store, memory mode and
 app kept), the shape a hand-off and a scheduled turn give it. Answered from the
 record alone, so it reads no file on the loop. The run is never looked up by
-name (`_validate_agent` is unchanged, so neither the conductor nor the worker
-can be spawned as `agent=`); the run turn publishes the session as the
+name (`_validate_agent` is unchanged, so the conductor cannot be spawned as
+`agent=`). A spawn that names `kirocrew-mate-worker` where the omitted agent
+resolves to that Bot's worker is the omitted spawn: `resolve_spawn_agent`
+(`gate_execution`) drops the name and takes the omitted spawn's execution, and
+anywhere else the name is refused `agent_not_found` as before. That decision is
+made once, from the parent's execution: a gate re-entry carries the child record
+the first pass wrote, which a kept name already rewrote into the worker's shape,
+so it keeps the name (`/api/spawn` marks the execution it hands over as the
+parent's, `_execution_is_parent`). The run turn
+publishes the session as the
 Bot's worker (`note_worker_session`), so its backend selection and kit
 follow the Bot, and refuses a worker whose backend cannot carry its kit
 (`worker_kit_backend_refusal` over `crewmate_worker_backend`, or the spawn's own

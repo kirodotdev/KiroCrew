@@ -1031,6 +1031,8 @@ async def api_spawn(request: web.Request) -> web.Response:
             **({"app": app_token} if (app_token := _app_token_caller(request)) else {}),
             _memory_mode=admitted_mode,
             _execution_context=admitted_execution.to_record(),
+            # The parent's execution, not a child record an earlier pass wrote.
+            _execution_is_parent=True,
             _parent_spawn_policy=parent_spawn_policy,
             _parent_project_dirs=parent_dirs,
             **({"_preassigned_id": run_id} if run_id else {}),
