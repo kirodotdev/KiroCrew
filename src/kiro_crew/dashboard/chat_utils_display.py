@@ -132,12 +132,28 @@ def variant_from_row(
     *shown_turn_stats* are the stats the page drew under the row when it has none
     of its own (``hidden_reply.reply_turn_stats``): a policy-block turn's stats sit
     on the hidden steering note after it, which the Regenerate swap removes. The
-    row's own stats win; a row whose ``meta`` is not a dict carries none.
-    *shown_subagents* is the engine sub-agent record stamped on that same hidden
-    row, kept the same way when the row has no record of its own.
+    row's own stats win. A row whose ``meta`` is missing or not a dict has no stats
+    of its own, so it keeps the shown ones. *shown_subagents* is the engine
+    sub-agent record stamped on that same hidden row, kept the same way when the
+    row has no record of its own.
     """
+    from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
+
     entry = {"content": row.get("content", ""), "ts": row.get("ts", "")}
     meta = row.get("meta")
+    stats = meta.get("turn_stats") if isinstance(meta, dict) else None
+    if not isinstance(stats, dict):
+        stats = shown_turn_stats
+    if isinstance(stats, dict):
+        # Redacted as the row's meta is when it is saved: the list is saved too.
+        entry["turn_stats"] = _redact_value(stats)
+    # The record of the KAS engine sub-agents this reply's turn ran is that
+    # reply's own, already bounded and redacted where it was put on the row.
+    record = meta.get(RECORD_META_KEY) if isinstance(meta, dict) else None
+    if not isinstance(record, dict):
+        record = shown_subagents
+    if isinstance(record, dict):
+        entry[RECORD_META_KEY] = record
     if isinstance(meta, dict):
         mid = meta.get("mid")
         if isinstance(mid, str) and mid and not row.get("variants"):
@@ -148,21 +164,6 @@ def variant_from_row(
             records = bound(meta.get(key))
             if records:
                 entry[key] = records
-        stats = meta.get("turn_stats")
-        if not isinstance(stats, dict):
-            stats = shown_turn_stats
-        if isinstance(stats, dict):
-            # Redacted as the row's meta is when it is saved: the list is saved too.
-            entry["turn_stats"] = _redact_value(stats)
-        # The record of the KAS engine sub-agents this reply's turn ran is that
-        # reply's own, already bounded and redacted where it was put on the row.
-        from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
-
-        record = meta.get(RECORD_META_KEY)
-        if not isinstance(record, dict):
-            record = shown_subagents
-        if isinstance(record, dict):
-            entry[RECORD_META_KEY] = record
         # An older build's suspicious-URL placeholder keeps the records that hold its
         # address, so the stashed text can still be shown as that address.
         if _LEGACY_PLACEHOLDER in str(entry["content"]):

@@ -21,6 +21,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
 from kiro_crew.dashboard.chat_turn.agent_started import AGENT_ORIGIN_META_KEY, AGENT_STARTED_ACTOR
+from kiro_crew.dashboard.chat_utils import variant_from_row
 from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
 from kiro_crew.dashboard.state_parts.injected_turns import REFUSAL_INBAND_RECOVERY_PREFIX
 
@@ -133,6 +134,72 @@ async def test_the_kept_reply_carries_the_notes_sub_agent_record(state):
     assert status == 200, body
     assert variants[0]["turn_stats"] == _NOTE_STATS
     assert variants[0][RECORD_META_KEY] == record
+
+
+@pytest.mark.asyncio
+async def test_a_reply_with_no_meta_keeps_the_notes_stats_and_record(state):
+    # A transcript line read back without a ``meta`` dict restores a reply with no
+    # ``meta`` key; the note's stats and record must still go with the kept version.
+    slot = state.get_or_create_slot("s1")
+    shown = _s1_stamped(slot)
+    record = {"runs": [{"id": "sub-1"}]}
+    slot.messages[-1]["meta"][RECORD_META_KEY] = record
+    shown.pop("meta", None)
+    slot.drain()
+
+    status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert [v["content"] for v in variants] == [_REPLY]
+    assert variants[0]["turn_stats"] == _NOTE_STATS
+    assert variants[0][RECORD_META_KEY] == record
+    assert "meta" not in shown
+
+
+_SHOWN_RECORD = {"runs": [{"id": "sub-shown"}]}
+_OWN_RECORD = {"runs": [{"id": "sub-own"}]}
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"role": "assistant", "content": _REPLY},
+        {"role": "assistant", "content": _REPLY, "meta": []},
+    ],
+    ids=["no_meta", "list_meta"],
+)
+def test_a_row_without_a_meta_dict_keeps_the_shown_stats_and_record(row: dict) -> None:
+    entry = variant_from_row(
+        row, shown_turn_stats=dict(_NOTE_STATS), shown_subagents=dict(_SHOWN_RECORD)
+    )
+
+    assert entry["turn_stats"] == _NOTE_STATS
+    assert entry[RECORD_META_KEY] == _SHOWN_RECORD
+    assert "mid" not in entry
+
+
+def test_a_rows_own_stats_and_record_win_over_the_shown_ones() -> None:
+    row = {
+        "role": "assistant",
+        "content": _REPLY,
+        "meta": {"turn_stats": dict(_OWN_STATS), RECORD_META_KEY: dict(_OWN_RECORD)},
+    }
+
+    entry = variant_from_row(
+        row, shown_turn_stats=dict(_NOTE_STATS), shown_subagents=dict(_SHOWN_RECORD)
+    )
+
+    assert entry["turn_stats"] == _OWN_STATS
+    assert entry[RECORD_META_KEY] == _OWN_RECORD
+
+
+def test_a_row_without_a_meta_dict_takes_no_non_dict_shown_values() -> None:
+    entry = variant_from_row(
+        {"role": "assistant", "content": _REPLY}, shown_turn_stats=[1], shown_subagents="runs"
+    )
+
+    assert "turn_stats" not in entry
+    assert RECORD_META_KEY not in entry
 
 
 @pytest.mark.asyncio
