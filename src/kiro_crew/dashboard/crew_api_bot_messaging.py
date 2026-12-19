@@ -87,17 +87,23 @@ def _chat() -> Any:
     if chat is None:
         raise _Refused(503, "instance_unavailable", bot_messaging.not_running_message())
     if not chat.running():
-        message = chat.install.error or "bot messaging is starting"
+        # A start that failed (the child exited before it listened) says so, as
+        # the status route does; only a start still under way reads as starting.
+        message = chat.install.error or chat.start_error() or "bot messaging is starting"
         raise _Refused(503, "instance_unavailable", message)
     return chat
 
 
 async def _call(tool: str, args: dict[str, Any]) -> dict[str, Any]:
-    from kiro_crew.channel_host.mcp_http import ChannelServerError
+    from kiro_crew.channel_host.mcp_http import ChannelServerError, ChannelServerUnreachable
 
     chat = _chat()
     try:
         return dict(await chat.call(tool, args))
+    except ChannelServerUnreachable as exc:
+        # No answer (a restart broke the request): unavailable, never a refusal
+        # of what was asked.
+        raise _Refused(503, "instance_unavailable", str(exc)) from None
     except ChannelServerError as exc:
         text = str(exc)
         if text.startswith("no ") or "is not a member" in text:

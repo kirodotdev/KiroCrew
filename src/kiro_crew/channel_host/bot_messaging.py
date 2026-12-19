@@ -531,6 +531,13 @@ class BotMessaging:
         server = self.host.server(SERVER) if self.host is not None else None
         return bool(server is not None and server.ready.is_set())
 
+    def start_error(self) -> str | None:
+        """Why the server's last start failed while it is not ready, or None."""
+        server = self.host.server(SERVER) if self.host is not None else None
+        if server is None or server.ready.is_set():
+            return None
+        return server.last_error
+
     async def call(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
         if self.host is None:
             raise OSError("bot messaging is not running")
