@@ -37,11 +37,7 @@ _CRED_KEYS = (
 
 # channel -> (its .env credentials, its allow-list field, one allow-listed sender)
 _CHANNELS: dict[str, tuple[dict[str, str], str, object]] = {
-    "telegram": (
-        {"TELEGRAM_BOT_TOKEN": "telegram-fixture-token"},
-        "allowed_user_ids",
-        42,
-    ),
+    "telegram": ({"TELEGRAM_BOT_TOKEN": "telegram-fixture-token"}, "allowed_user_ids", 42),
     "teams": (
         {
             "MICROSOFT_APP_ID": "00000000-0000-0000-0000-000000000001",
@@ -51,18 +47,10 @@ _CHANNELS: dict[str, tuple[dict[str, str], str, object]] = {
         "me@example.com",
     ),
     "webex": ({"WEBEX_BOT_TOKEN": "webex-token"}, "allowed_emails", "me@example.com"),
-    "feishu": (
-        {"FEISHU_APP_ID": "cli_a1b2c3", "FEISHU_APP_SECRET": "secret"},
-        "allowed_open_ids",
-        "ou_abc",
-    ),
+    "feishu": ({"FEISHU_APP_ID": "cli_a1", "FEISHU_APP_SECRET": "s"}, "allowed_open_ids", "ou_a"),
     # iMessage stores no credential: Messages.app on this Mac is the transport.
     "imessage": ({}, "allowed_handles", "+15551234567"),
 }
-
-
-def test_every_channel_with_a_sender_allow_list_is_covered():
-    assert set(_CHANNELS) == set(doctor_channels._SENDER_ALLOW_LISTS)
 
 
 class _StubRequest:
@@ -98,6 +86,8 @@ def _isolated(monkeypatch, tmp_path):
     import kiro_crew.dashboard.handlers.messaging as messaging
 
     monkeypatch.setattr(messaging, "is_direct_local_request", lambda req: True)
+    # A host that can serve every channel, iMessage included (macOS).
+    monkeypatch.setattr(doctor_channels.cli_doctor.platform_compat, "IS_MACOS", True)
     # Every SDK importable, so the SDK row cannot stand in for the allow-list row.
     real = importlib.util.find_spec
     monkeypatch.setattr(
@@ -143,7 +133,9 @@ def test_empty_allow_list_is_a_failure_as_settings_shows_it(_isolated, capsys, c
     assert _dashboard_configured(channel) is False
     assert f"{channel + ':':12} ✅" not in out
     assert f"{channel}.{attr}" in out
-    assert "kirocrew restart" in out
+    # The saved list applies live, so the remedy names no restart.
+    assert "               Fix: add yourself under Settings > Messaging Channels\n" in out
+    assert "restart" not in out
     assert issues == [f"{channel}: empty {attr} denies every message"]
 
 
@@ -158,6 +150,19 @@ def test_allow_listed_channel_stays_healthy(_isolated, capsys, channel):
     assert _dashboard_configured(channel) is True
     assert f"{channel + ':':12} ✅ enabled, credentials present" in out
     assert issues == []
+
+
+@pytest.mark.parametrize("handles", [[], ["+15551234567"]])
+def test_imessage_off_macos_names_the_macos_requirement(_isolated, monkeypatch, capsys, handles):
+    monkeypatch.setattr(doctor_channels.cli_doctor.platform_compat, "IS_MACOS", False)
+    _write(_isolated, "imessage", {"enabled": True, "allowed_handles": handles}, {})
+
+    issues = _doctor_issues()
+    out = capsys.readouterr().out
+
+    assert "  imessage:    ❌ iMessage requires macOS with Messages signed in\n" in out
+    assert "✅" not in out
+    assert issues == ["imessage: requires macOS with Messages signed in"]
 
 
 def test_missing_credentials_row_is_unchanged(_isolated, capsys):

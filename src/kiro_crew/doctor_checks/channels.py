@@ -444,14 +444,15 @@ def _doctor_other_channels(
             _print_sdk_fix(command)
             issues.append(f"{name}: {package} not installed")
         if row.ready:
-            if installed and _sender_allow_list_empty(cfg, name):
+            if name == "imessage" and not cli_doctor.platform_compat.IS_MACOS:
+                print("  imessage:    ❌ iMessage requires macOS with Messages signed in")
+                issues.append("imessage: requires macOS with Messages signed in")
+            elif installed and _sender_allow_list_empty(cfg, name):
                 attr = _SENDER_ALLOW_LISTS[name]
                 print(f"  {name + ':':12} ❌ enabled, but {name}.{attr} is empty,")
                 print("               so EVERY message is denied")
-                print(
-                    "               Fix: add yourself under Settings > Messaging Channels,"
-                    " then `kirocrew restart`"
-                )
+                # No restart: the channel's dispatcher applies a saved list live.
+                print("               Fix: add yourself under Settings > Messaging Channels")
                 issues.append(f"{name}: empty {attr} denies every message")
             elif installed:
                 print(f"  {name + ':':12} ✅ enabled, credentials present")
