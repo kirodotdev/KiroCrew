@@ -6,7 +6,8 @@ routes when the body (or, for the read, the query) carries ``crew``. Each call i
 mapped to the peer route RFC §1 names, all under ``api/chat``:
 
 ==========  ==========================================================
-create      ``POST api/chat/slots``, then ``PATCH api/chat/slots/{s}/title``
+create      ``POST api/chat/slots``; with a work item the title rides it,
+            otherwise ``PATCH api/chat/slots/{s}/title`` follows
 send        ``POST api/chat?ws=1`` ``{message, slot}``
 read        ``GET api/chat/slots/{s}?limit=N``
 stop        ``POST api/chat/slots/{s}/stop``
@@ -793,6 +794,12 @@ async def _create(
         # and echoes the id; this hub records the pair once it did.
         from kiro_crew.dashboard.handlers import remote_ingest
 
+        # A bound create may carry the title: the crew pins it before the birth line
+        # that brings the worker back. Cut to the crew's 200 characters, as nothing
+        # here caps a title and the crew's create body caps at 64 KiB.
+        title = _outbound(fields["title"]).strip()[:200]
+        if title:
+            create["title"] = title
         slot, payload, bound = await remote_ingest.create_bound(
             state, mgr, board, instance_id, body.get("work_item"), create
         )
@@ -839,7 +846,10 @@ async def _create(
         for name in ("patrol", "patrol_reason", "patrol_note"):
             if isinstance(payload, dict) and isinstance(payload.get(name), str):
                 result[name] = payload[name]
-    if fields["title"]:
+    # A plain create gets no birth line on the crew. In a private memory mode this
+    # rename's write is the session's first line, and that line keeps the mode when a
+    # send after a crew restart brings the session back.
+    if fields["title"] and not work_item_id:
         # The session exists from here on: a failed rename is reported beside its
         # key, never as a refusal that would hide a session the caller must close.
         try:
