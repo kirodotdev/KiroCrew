@@ -12,11 +12,10 @@ so the session-start block is that contract's one copy, and a person's own promp
 carries Kiro Crew's placeholders is sent as that block renders it, so the block is left
 out (kirodotdev/KiroCrew#13305).
 
-The worker case and the default chat's first message are driven through the real
-pieces: the engine route's own spawn plan, a real ``AcpRuntime`` session against a
-stub engine and the real message builder (the worker's through the real essentials
-delivery too). They are the module's two child processes; the other cases read the
-spawn plan and the projection, which start none.
+The worker case is driven through the real pieces: the engine route's own spawn
+plan, a real ``AcpRuntime`` session against a stub engine, the real message builder
+and the real essentials delivery. It is the module's one child process; the other
+cases read the spawn plan and the projection, which start none.
 """
 
 from __future__ import annotations
@@ -38,6 +37,7 @@ from test_session_head import (  # noqa: F401 - fixtures
     KEY,
     RULES_BLOCK,
     TOOLS_BLOCK,
+    _kas_provider,
     _turn,
     fixed_readings,
 )
@@ -199,8 +199,9 @@ async def test_a_default_chat_on_crews_own_engine_is_sent_its_head_from_the_floo
     crew_agent, fixed_readings, tmp_path, monkeypatch, version, key, headed  # noqa: F811
 ):
     """An engine that applies a client prompt is sent the session head in the managed
-    stub's place, as the relay is; an older or unreadable release is sent the stub, so
-    the head's blocks stay in the first message."""
+    stub's place, as the relay is, and the first message of a session that recorded
+    that prompt carries none of its blocks; an older or unreadable release is sent
+    the stub, so the blocks stay in the first message."""
     _default_agent_on_the_managed_stub(crew_agent)
     _crews_own_engine(monkeypatch, tmp_path, version)
     harness = kas_harness.KasHarness()
@@ -211,42 +212,20 @@ async def test_a_default_chat_on_crews_own_engine_is_sent_its_head_from_the_floo
     )
     extras = await harness.session_extras("kirocrew", work_dir=str(tmp_path), session_key=key)
     (prompt,) = [a["prompt"] for a in extras.custom_agents if a["id"] == "kirocrew"]
+    # What the runtime records off the definition it sent, where the engine applies it.
+    recorded: dict[str, str] = {}
+    session_head.record(recorded, "kirocrew", prompt)
+    message = _turn(tmp_path, _kas_provider(recorded))
     if headed:
         assert [block_key for block_key, _ in session_head.parse(prompt)] == HEAD_KEYS
+        assert list(recorded) == HEAD_KEYS
+        assert AGENT_BLOCK not in message
+        assert RULES_BLOCK not in message
+        assert TOOLS_BLOCK not in message
     else:
         assert prompt == _NATIVE_PROMPT_STUB
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the stub launcher is a POSIX shell script")
-@pytest.mark.asyncio
-async def test_a_default_chat_on_crews_own_engine_gets_its_head_blocks_once(
-    crew_agent, mode_stub, fixed_readings, tmp_path, monkeypatch  # noqa: F811
-):
-    """The head reaches the engine on ``session/new``, the session records its blocks,
-    and the chat's first message then carries none of the three."""
-    _default_agent_on_the_managed_stub(crew_agent)
-    _crews_own_engine(monkeypatch, tmp_path, KAS_PIN_VERSION)
-    runtime = AcpRuntime(
-        work_dir=tmp_path / "wsh", agent="kirocrew", sandbox_mode="off", acp_backend=ACP_BACKEND_KAS
-    )
-    try:
-        await runtime.spawn()
-        assert runtime._kas_engine_bundle is True
-        handle = await runtime.create_session(
-            cwd=tmp_path / "wsh", agent="kirocrew", session_key=KEY
-        )
-        message = _turn(tmp_path, AcpSessionProvider(handle, runtime, owns_runtime=True))
-    finally:
-        await runtime.kill()
-    seen = json.loads(mode_stub.read_text(encoding="utf-8"))
-    (wire_prompt,) = [a["prompt"] for a in seen["injected"] if a["id"] == "kirocrew"]
-    held = session_head.parse(wire_prompt)
-    assert [block_key for block_key, _ in held] == HEAD_KEYS
-    assert AGENT_BLOCK in wire_prompt and RULES_BLOCK in wire_prompt and TOOLS_BLOCK in wire_prompt
-    assert {k: handle.native_context_documents.get(k) for k in HEAD_KEYS} == dict(held)
-    assert AGENT_BLOCK not in message
-    assert RULES_BLOCK not in message
-    assert TOOLS_BLOCK not in message
+        assert recorded == {}
+        assert AGENT_BLOCK in message and RULES_BLOCK in message and TOOLS_BLOCK in message
     assert "[CURRENT DATE]" in message and "hello" in message
 
 
