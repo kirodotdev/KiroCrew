@@ -139,6 +139,8 @@ async def _cron_run_sequence(
     # The step key whose session a backoff last released for its re-run, which the
     # run's ``finally`` ends when no re-run claimed it.
     _seq_released_key: str | None = None
+    # The deny-rule refusals this run has not told the owner about yet.
+    _deny_hits: list[tuple[str, str, bool]] = []
     try:
         # Resolve once per fire so the pre-loop comparison and dispatch
         # use one runtime identity. Keep a list parallel to ``agents``:
@@ -162,7 +164,8 @@ async def _cron_run_sequence(
                     job, agent, live.snapshot() or getattr(self, "_cfg", None)
                 ),
             )
-            _seq_cwd = await asyncio.to_thread(cron_session_cwd, job, _seq_cwd)
+            # The directory of the captured job version, which its waivers are for.
+            _seq_cwd = await asyncio.to_thread(cron_session_cwd, cap.deny_view or job, _seq_cwd)
             steps.append(
                 _SequenceStep(
                     alias=agent,
@@ -198,11 +201,12 @@ async def _cron_run_sequence(
                 job, step.session_key, step.dispatch_agent
             )
             if _live_agent is not None:
-                logger.info(
-                    "Cron '%s': sequence step %r session retained under agent %r "
+                logger.warning(
+                    "Cron '%s' (%s): sequence step %r session retained under agent %r "
                     "but this fire resolves it to %r; deferring the whole sequence "
                     "rather than reusing its runtime",
                     job.name,
+                    job.id,
                     step.alias,
                     _live_agent,
                     step.dispatch_agent,
@@ -229,6 +233,11 @@ async def _cron_run_sequence(
         # note under the job's key, recorded only once the result is stored, so
         # a step that raises or a superseded run delivers none.
         _seq_step_notes: list[tuple[str, str]] = []
+        # The MCP servers every step called, recorded once the result is stored.
+        from kiro_crew.cron_service.mcp_check import listed_server_aliases
+
+        _seq_listed_at_start = await listed_server_aliases()
+        _seq_servers_called: set[str] = set()
         # Run-scoped for the same reason: a refused person-only directive.
         _seq_directive_refusals: list[str] = []
         _seq_downgraded = False
@@ -237,6 +246,16 @@ async def _cron_run_sequence(
         # Run-scoped: a sequence where one agent got a tool through has
         # done work, even if a later agent was blocked outright.
         _gate = _GateTally()
+        _gate.deny_hits = _deny_hits
+        # The deny rules the owner allowed for this job, for every step of this run.
+        from kiro_crew.dashboard import cron_deny_allow
+
+        # The bell is told as each refusal is recorded; the calls after the run
+        # tell the whole set again (the same keyed note) and post the channel line.
+        _gate.on_deny_hit_noted = lambda hit: cron_deny_allow.tell_refused_later(
+            self, job, [hit], channel=False
+        )
+        _deny_waivers = await asyncio.to_thread(cron_deny_allow.run_waivers, cap.deny_view)
         # The run's result is the last agent's reply: whether that reply was empty
         # (for the duplicate check, as on the single-agent site), the session and
         # client that wrote it, which deliver it, and that session's MCP report,
@@ -335,6 +354,10 @@ async def _cron_run_sequence(
                         replace_execution=True,
                     )
                     _seq_downgraded = _seq_downgraded or _downgraded
+                    # Whether this step's session runs in its asked-for cwd and environment.
+                    _seq_cwd_ok = await asyncio.to_thread(
+                        cron_deny_allow.session_launch_ok, client, step.cwd, job, bool(is_new)
+                    )
                     _acq = True
                     _seq_failing_provider = client
                     # As on the single-agent site: a backoff re-run on the session this
@@ -354,7 +377,7 @@ async def _cron_run_sequence(
                     async def _seq_reclaim(
                         _step: Any = step, _execution: Any = _seq_execution
                     ) -> tuple[tuple[Any, bool, bool], Any]:
-                        nonlocal _seq_downgraded, _seq_failing_provider
+                        nonlocal _seq_downgraded, _seq_failing_provider, _seq_cwd_ok
                         got, fresh, resumed, downgraded, tok = (
                             await self._acquire_with_model_fallback(
                                 job,
@@ -369,6 +392,10 @@ async def _cron_run_sequence(
                         )
                         _seq_downgraded = _seq_downgraded or downgraded
                         _seq_failing_provider = got
+                        # The waiver follows the runtime the step runs on: the reclaimed one.
+                        _seq_cwd_ok = await asyncio.to_thread(
+                            cron_deny_allow.session_launch_ok, got, _step.cwd, job, bool(fresh)
+                        )
                         return (got, fresh, resumed), tok.entry
 
                     # Past the sweep a step never defers, or the steps before it would
@@ -498,6 +525,7 @@ async def _cron_run_sequence(
                         job_name=job.name,
                         directive_refusals=_seq_directive_refusals,
                         directives_completed=_seq_directives,
+                        mcp_servers_called=_seq_servers_called,
                         on_resume=lambda: settle_turn(self.sessions, agent_session_key),
                         # The gate resolves this session's governance profile, as it
                         # does for a chat turn, and refuses when it cannot evaluate.
@@ -541,6 +569,12 @@ async def _cron_run_sequence(
                         on_compaction=_seq_note_compaction,
                         fallback_models=configured_fallback_chain(),
                         spec_hooks=_seq_hooks,
+                        deny_waivers=(
+                            cron_deny_allow.turn_waivers(_deny_waivers, cap.deny_view, job)
+                            if _seq_cwd_ok
+                            else frozenset()
+                        ),
+                        on_deny_hit=_gate.note_deny_hit,
                     )
                     # The prompt reached the model and the turn completed, so
                     # the finally must NOT restore the re-injection flag --
@@ -623,8 +657,15 @@ async def _cron_run_sequence(
                     if _seq_stopped:
                         _seq_stopped = f"Sequence step {agent!r}: {_seq_stopped}"
                 except Exception as _seq_exc:
-                    if _seq_reload_cause is None and _cron_turn_reloads(
-                        _seq_exc, prompt_dispatched=_seq_dispatched
+                    # As on the single-agent site, a step whose run the reaper or a
+                    # Cancel took is not run again: their kill is what made it raise.
+                    _seq_torn_down = self.cron_svc is not None and self.cron_svc.run_teardown(
+                        job.id
+                    ) in ("cancelled", "reaped")
+                    if (
+                        not _seq_torn_down
+                        and _seq_reload_cause is None
+                        and _cron_turn_reloads(_seq_exc, prompt_dispatched=_seq_dispatched)
                     ):
                         if acp_error_after_tool_activity(_seq_exc):
                             # Unlike the single-agent site, which re-runs on the
@@ -649,7 +690,9 @@ async def _cron_run_sequence(
                         )
                     # A re-run backs off too, as the single-agent site's re-entered
                     # turn does, while its own prompt has not gone out.
-                    elif _cron_turn_backs_off(job, _seq_exc, prompt_dispatched=_seq_dispatched):
+                    elif not _seq_torn_down and _cron_turn_backs_off(
+                        job, _seq_exc, prompt_dispatched=_seq_dispatched
+                    ):
                         job._transient_attempts = getattr(job, "_transient_attempts", 0) + 1  # type: ignore[attr-defined]
                         _seq_retry = "backoff"
                         logger.warning(
@@ -865,6 +908,9 @@ async def _cron_run_sequence(
         rh = _result_hash(_dedup_text(_seq_dedup, _gate, empty_reply=_seq_empty_reply))
         job.set_run_result(result_text)
         declared_mcp_note_change(f"cron:{job.id}", _seq_note)
+        from kiro_crew.cron_service.mcp_check import after_agent_run
+
+        await after_agent_run(self, job, _seq_servers_called, listed_at_start=_seq_listed_at_start)
         # This path owns the same verdict as the single-agent one, so a
         # multi-agent job's failure counter moves in both directions —
         # which is what keeps auto-pause both reachable and clearable.
@@ -873,6 +919,8 @@ async def _cron_run_sequence(
             await self._alert_cron_failure(job, job.last_error or _seq_stopped)
         else:
             _seq_gate_counted = _apply_gate_verdict(job, _gate)
+        # Its own task, so a deadline or Cancel from here on cannot lose it.
+        cron_deny_allow.tell_refused_later(self, job, _gate.deny_hits)
         # The result reaches the job's tab, the bell, Slack and a channel as a
         # single-agent run's does, from the session of the agent that wrote it. No
         # context meter or turn footer goes with it: the tab runs on the job's own
@@ -934,6 +982,12 @@ async def _cron_run_sequence(
         )
         raise
     finally:
+        # An allow-once the owner gave this run ends with it; a run cut short
+        # (deadline, cancel, failure) still tells the owner what was refused.
+        from kiro_crew.dashboard import cron_deny_allow as _cron_deny_allow
+
+        _cron_deny_allow.end_run(job.id)
+        _cron_deny_allow.tell_refused_later(self, job, _deny_hits)
         # As the single-agent finally does: a step's backoff released its session for a
         # re-run that never claimed it (the deadline landed in the backoff, the re-run's
         # claim failed, or the run stopped before it), so the run ends that session.

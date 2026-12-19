@@ -105,8 +105,9 @@ _NOT_INSTALLED_TEXT = (
 _URL_GATE_TEXT = (
     "Error: the browser tool only opens public http(s) URLs, plus local origins "
     "the user listed under Settings -> Browser -> Local preview origins "
-    "(dashboard.browser_local_origins, exact host:port such as localhost:5173, or a "
-    "dev name such as myapp.test:80). "
+    "(dashboard.browser_local_origins, exact host:port such as localhost:5173, a "
+    "dev name such as myapp.test:80, or a private-network IPv4 address such as "
+    "10.0.0.1:80 for a router or NAS). "
     "A localhost, loopback, private or link-local address is refused otherwise. Do "
     "not edit the setting yourself; if the user wants it opened, ask them to add "
     "the origin there (or run `kirocrew config set dashboard.browser_local_origins "
@@ -789,6 +790,8 @@ _ASK_REFUSAL_HINT = {
     "bad_summary": f"confirm needs summary: what the click does, one line (<= "
     f"{qa.SUMMARY_MAX} chars).",
     "busy": "another ask is still open in this session: wait for its outcome first.",
+    "no_asker": "this turn was started by a background job in a Bot's chat, and such a "
+    "turn asks nobody: say in your reply what you need from the user instead.",
     "no_live_view": "there is no live card to answer on (live view is off, or this tab is "
     "another chat's): tell the user in chat what you need instead.",
     "not_web_page": "the page is not an http(s) page: navigate to a public one first. If the "

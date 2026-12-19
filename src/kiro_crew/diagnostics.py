@@ -1141,16 +1141,19 @@ def _kiro_cli_version() -> str:
     argv0 would be re-resolved inside ``exec`` against a ``PATH`` that can lead
     with an agent-writable directory. No pin means no spawn.
 
-    Three answers, because a maintainer reads this line first: the version, a
+    Distinct answers, because a maintainer reads this line first: the version, a
     plain ``unavailable`` when no backend is installed or the probe failed, and
     a distinct line when kiro-cli exists only through ``PATH`` — that one names
     the operator's fix rather than misreporting a working install as absent.
+    Where nothing runs kiro-cli (``crewmate_harness.kiro_cli_outside_installation``)
+    an installed copy is named and not run: ``kas_engine:`` holds the version.
     Everything is contained: diagnostics must work precisely when the rest of
     the system is broken, so a raising lookup degrades like a failed spawn.
     """
     # Deferred: the bundle module brings the agent-SDK pin with it, which this
     # module -- imported on the dashboard's boot path -- does not need until a
     # bundle is collected.
+    from kiro_crew import crewmate_harness
     from kiro_crew.agent_sdk import kas_bundle
 
     try:
@@ -1164,6 +1167,8 @@ def _kiro_cli_version() -> str:
                 # ``unavailable`` would read as the gap it is on the relay route.
                 return "unavailable (not used: KAS runs Kiro Crew's own engine bundle)"
             return "unavailable"
+        if crewmate_harness.kiro_cli_outside_installation():
+            return "installed, not run (nothing here runs kiro-cli; see kas_engine)"
         out = subprocess.run(
             [binary, "--version"],
             capture_output=True,

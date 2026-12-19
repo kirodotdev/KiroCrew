@@ -946,13 +946,13 @@ describe("first-download installer design contract", () => {
       false,
       "KiroEnsureAppInstallDir must not call the plugin-backed ${isUpdated} at include time"
     );
-    // The fresh-install protection the guard sits in front of must stay: a first
-    // install still may not adopt a directory it did not create, because the
+    // A first install reuses only a product-name folder proven ours by a non-empty
+    // executable name, and nests past any other existing directory, because the
     // generated uninstaller removes $INSTDIR recursively.
     assert.match(
       ensureInstallDir,
-      /KiroFreshInstallDirExists:\nStrCpy \$KiroInstallDir "\$KiroInstallDir\\\$\{APP_FILENAME\}"/,
-      "a fresh install must still nest past a directory it does not own"
+      /KiroCheckFreshInstallDir:\n(?:;.*\n)*\$\{If\} \$KiroAppExeName != ""\n\$\{AndIf\} \$\{FileExists\} "\$KiroInstallDir\\\$KiroAppExeName"\nGoto KiroFreshInstallDirReady\n\$\{EndIf\}\n[\s\S]*?KiroFreshInstallDirExists:\nStrCpy \$KiroInstallDir "\$KiroInstallDir\\\$\{APP_FILENAME\}"/,
+      "a fresh install must reuse only a product-name folder holding our executable and nest past any other"
     );
   });
 

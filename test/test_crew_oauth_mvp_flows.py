@@ -244,6 +244,66 @@ async def test_disconnect_deletes_an_entry_it_cannot_read(tmp_path):
     assert not store.present("github")
 
 
+def _seal_under_another_key(tmp_path, name: str) -> None:
+    """Put *name* into the vault at *tmp_path* as another install's vault sealed it."""
+    SecretVault(tmp_path / "other").set_sync(name, Tokens("a1", "r1", None, "").to_json())
+    theirs = json.loads((tmp_path / "other" / ".vault" / "secrets.enc").read_text())
+    path = tmp_path / ".vault" / "secrets.enc"
+    ours = json.loads(path.read_text())
+    ours["entries"][name] = theirs["entries"][name]
+    path.write_text(json.dumps(ours))
+
+
+@pytest.mark.asyncio
+async def test_a_pair_that_does_not_decrypt_asks_for_a_reconnect_and_disconnect_removes_it(
+    tmp_path,
+):
+    """An entry sealed under another key reads as not connected; the rest of the vault opens."""
+    vault = SecretVault(tmp_path)
+    vault.set_sync("OTHER_SECRET", "opens")
+    _seal_under_another_key(tmp_path, crew_oauth.token_entry_name("github"))
+    store = TokenStore(vault)
+    with pytest.raises(Exception) as err:
+        await crew_oauth.access_token("github", store=store)
+    assert isinstance(err.value, CrewOAuthError) and err.value.code == "needs_auth"
+    result = await crew_oauth.disconnect("github", store=store)
+    assert result == {"removed": True, "revoked": False}
+    assert not store.present("github")
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_pair_asks_for_a_reconnect_and_disconnect_removes_it(tmp_path):
+    """A pair whose nonce is not hex reads as not connected; the rest of the vault opens."""
+    vault = SecretVault(tmp_path)
+    vault.set_sync("OTHER_SECRET", "opens")
+    store = TokenStore(vault)
+    store.replace("github", Tokens("a1", "r1", None, ""))
+    path = tmp_path / ".vault" / "secrets.enc"
+    doc = json.loads(path.read_text())
+    doc["entries"][crew_oauth.token_entry_name("github")]["nonce"] = "not hex"
+    path.write_text(json.dumps(doc))
+    with pytest.raises(Exception) as err:
+        await crew_oauth.access_token("github", store=store)
+    assert isinstance(err.value, CrewOAuthError) and err.value.code == "needs_auth"
+    result = await crew_oauth.disconnect("github", store=store)
+    assert result == {"removed": True, "revoked": False}
+    assert not store.present("github")
+    assert vault.get("OTHER_SECRET").reveal() == "opens"
+
+
+@pytest.mark.asyncio
+async def test_a_vault_key_that_opens_no_entry_keeps_the_pair_and_raises(tmp_path):
+    """A wrong key is one fix (restore it) for every entry, never a reason to drop a pair."""
+    store = TokenStore(SecretVault(tmp_path))
+    store.replace("github", Tokens("a1", "r1", None, ""))
+    (tmp_path / ".vault" / ".vault_key").write_bytes(b"\x07" * 32)
+    for call in (crew_oauth.access_token, crew_oauth.disconnect):
+        with pytest.raises(Exception) as err:
+            await call("github", store=store)
+        assert isinstance(err.value, ValueError) and "Restore the original" in str(err.value)
+    assert store.present("github")
+
+
 @pytest.mark.asyncio
 async def test_a_failed_revoke_still_deletes_the_pair(tmp_path, monkeypatch):
     seen: list = []
@@ -386,6 +446,30 @@ async def test_a_busy_callback_port_fails_the_row(monkeypatch, github_on_port_ze
     await crew_oauth.start_mint_row("github")
     assert mint._mints["github"]["state"] == "failed"
     assert mint._mints["github"]["reason"] == "crew_oauth_callback_port_busy"
+
+
+@pytest.mark.asyncio
+async def test_a_busy_callback_port_names_its_port_to_the_card(monkeypatch, github_on_port_zero):
+    from kiro_crew.connections import registry
+    from kiro_crew.dashboard.handlers import connections
+
+    mint = github_on_port_zero
+    registry.get_provider("github")["auth"]["redirect_port"] = 49680
+
+    async def _held(self):
+        raise OSError(10048, "address in use")
+
+    monkeypatch.setattr(web.TCPSite, "start", _held)
+    await crew_oauth.start_mint_row("github")
+    assert mint._mints["github"].get("port") == 49680
+
+    app = web.Application()
+    app.router.add_get("/api/connections/mint", connections.api_connections_mint_state)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/api/connections/mint", params={"slug": "github"})
+        body = await resp.json()
+    assert body["reason"] == "crew_oauth_callback_port_busy"
+    assert body.get("port") == 49680
 
 
 @pytest.mark.asyncio

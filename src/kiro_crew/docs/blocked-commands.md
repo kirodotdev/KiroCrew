@@ -56,10 +56,16 @@ nobody to ask (a scheduled run, for example) gets no AWS access. If your setup
 does not resolve, for example because a sign-in ran out, the agent is told to
 report the step you take in your own terminal.
 
+For an AWS project (a profile you made with `aws login`), that step is
+`aws login` again. The agent is told to hand you the command to run yourself,
+with `--remote` on a computer that has no browser, and never to ask for the
+sign-in code in a chat: you type the code into your own terminal. See
+[AWS project login](configuration.md#an-aws-profile-per-project).
+
 On a host with an enterprise governance policy, or where such a policy raises
 the sandbox tier, Kiro Crew does not hand out AWS credentials, and no sign-in
 changes that. The agent is told so, and asks you which way to AWS that host's
-administrator set up.
+administrator set up. You get no AWS confirm card for it.
 
 Each chat is also told this once, before any refusal, in an `[AWS ACCESS]` note
 on its first turn and again after a compaction. A Bot's own chat is told that
@@ -84,10 +90,11 @@ pins it.
 | Class | Examples | Why |
 |---|---|---|
 | Credential files | `~/.aws`, `~/.ssh`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.config/gcloud`, `~/.azure`, `~/.docker/config.json`, `~/.kube/config` | The bytes are a bearer credential. An agent that can read them can act as you anywhere they are accepted. |
+| Desktop app session | the desktop app's cookie jar, `Network` under its app-data folder | It holds the dashboard session cookie. The app's `logs` folder beside it stays readable. |
 | Enterprise SSO session | the SSO cookie store on a corporate host | A live session token. Fenced for reading as well as writing, so it cannot be copied into a cookie jar either. |
 | The governance trust root | `security_policy.json`, `profiles/`, `admission_policy.json`, `denied_commands.json` | This is the ceiling the agent is governed by. File tools and the tool gate refuse these files, and the OS sandbox makes them read-only to agent code, so the agent cannot write (and so cannot disable) its own ceiling. Reading them is allowed by design. |
 | Exfiltration shapes | `curl -d @file`, `wget --post-file`, `/dev/tcp/` redirects | Reading a local file into an outbound request body is indistinguishable from exfiltration, whatever the destination. |
-| Destructive operations | `rm -rf /`, `terraform destroy`, `TRUNCATE TABLE`, `aws … delete-*` | Irreversible. These rules are off until you turn them on (see below). The SQL rules match the statement's text anywhere on the line, so a heredoc or `printf` that merely writes the words is refused too — see **Statement text, not just statements** below. |
+| Destructive operations | `rm -rf /opt/build`, `terraform destroy`, `TRUNCATE TABLE`, `aws … delete-*` | Irreversible. These rules are off until you turn them on (see below). One part is always on: deleting the filesystem root or your home directory itself (`rm -rf /`, `rm -rf ~`, in any spelling, `sudo` included) is refused with no switch and no override; paths under them follow the rules' switches. The SQL rules match the statement's text anywhere on the line, so a heredoc or `printf` that merely writes the words is refused too — see **Statement text, not just statements** below. |
 | Self-protection | minting a dashboard token, killing the gateway, an inline interpreter that imports Kiro Crew | Prevents the agent from escalating its own access or shutting down its supervisor. |
 | ssh to this machine | `ssh` to `localhost`, `scp`/`sftp`/`rsync` to a loopback address or one of this host's own names; `git` or `tar` over an ssh transport to the same targets (`git clone localhost:repo`, `git fetch ssh://127.0.0.1/repo`, `tar -cf localhost:out.tar dir`, or a `GIT_SSH_COMMAND`/`core.sshCommand`/`ext::`/`--rsh-command` value that dials this host) | sshd runs outside the agent sandbox, so a connection back to this host is an unsandboxed login shell. A target not yet classified as remote is refused too. A loopback port you listed as a tunnel to another machine is allowed (see below). Local `git` work, a clone of a local path or an http(s) URL, a fetch from another host and a local `tar` archive are not affected. |
 | Very deep nesting | a command with more than 32 `$( )`, `<( )` or `>( )` substitutions open inside each other | Each rule re-reads every nested body, so the cost grows with the depth; past 32 no rule can read the command in bounded time. The refusal says `substitution nesting deeper than 32` and asks for a flatter command. No session override waives it. Backticks and plain `( )` groups do not count. |
@@ -354,11 +361,25 @@ third compares the file's hash with the manifest's.
 ## Adjusting the rules
 
 Every built-in rule ships off. **Settings → Security** lets you turn individual
-built-in rules on and off, turn them all off at once, and add, edit and sort your
+built-in rules on and off, move them all with **Set all rules**, and add, edit and sort your
 own patterns; your own patterns apply as soon as you add them. You can also turn
 a built-in rule on by hand: add its id to the `enabled_ids` list in
 `denied_commands.json` in your data home. An id in that file's `disabled_ids`
-list, or `"disable_all": true`, keeps a rule off even when `enabled_ids` names it. When you add your own rule, fill
+list, or `"disable_all": true`, keeps a rule off even when `enabled_ids` names it.
+Settings has no switch that sets `disable_all`; when an older setup left it on,
+the section says so and offers a button that turns it off.
+A rule with an override card has a **scope stop** instead of a switch: Off,
+Normal, Approve for me, Trust or YOLO. It applies, and its card shows, in every
+chat mode from Normal up to the stop (Reads counts as Normal), and a mode above
+the stop answers it. A rule you turn on stops at Trust; **Set all rules** moves
+every rule that is on and has a stop at once; a rule left off stays off unless you pick Off. In the file, the stops are the `scope` map
+(`{"<rule id>": "normal"}`); a rule that is on with no entry stops at Trust. YOLO
+approves every rule not set to the YOLO stop; the always-on floors still refuse.
+Your organization's security policy can set a lowest stop for a rule, or for
+every rule (`deny_rule_min_stop`). The slider then shows a lock line, a lower stop
+snaps up to it, and **Set all rules** raises each rule to it. Off still turns the
+rule off.
+See [Security model](security-model.md#denied-command-rules). When you add your own rule, fill
 in the **note** field: that note is what the agent is shown when your rule fires,
 instead of a raw regex it has to guess the intent of.
 
@@ -426,16 +447,21 @@ project, terminating an instance, releasing an address, and similar commands for
 
 - In Normal and Trust modes the call waits on a card that says it is high risk
   and cannot be undone. **Allow once** runs this one call. **Reject** refuses it.
-  **Always allow** (on your own dashboard chat only) stops asking about that
-  command in every chat.
-- YOLO never asks.
+  **Always allow** (on your own dashboard chat only) stops asking in every chat,
+  at the reach you pick: **this exact command**, **this command with any arguments**
+  (shown as its root, for example `gcloud compute instances delete`), or **all of these commands** (the
+  whole rule). Global options such as `--region` do not change what an allow
+  matches.
+- YOLO never asks. Turning YOLO on while such a card waits answers it with
+  **Allow once**.
 - A run with nobody to ask (a cron job, the task runner, a workflow step, a
   background sub-agent) runs the command as before and records it in the
   security log.
 - Reads (`describe`, `get`, `list`, `show`) never ask.
 
 Manage the list in **Settings > Security > Irreversible cloud commands**: the
-rows you turned off are listed first, and turning one back on makes it ask again.
+single commands you allowed are listed first, each with **Remove**, then the
+rows you turned off, and turning one back on makes it ask again.
 **Turn all off** stops every row from asking at once, after a confirm step;
 you can still turn single rows back on, and **Turn all on** makes every row ask
 again.

@@ -51,12 +51,10 @@ import { i18nT } from '../../i18n/t'
 import { useProvider } from '../../providers'
 import { useModelsAuthRequired, useModelsDegradedReason } from '../../providers/modelListHealth'
 import { KiroCliSignInButton, useKiroCliCanRunHere, useKiroCliSignInInTerminal } from '../../components/KiroCliSignInInTerminal'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import { useUIMode } from '../../hooks/useUIMode'
 import { SessionColorsSettings } from './SessionColorsSettings'
 import { parseWholeNumber } from '../../utils/wholeNumber'
-import { useAppSelector } from '../../store'
-import { GuideTrustRootProvider } from '../../guide/trustRoot'
 import { saveFailureText } from '../../api/apiError'
 
 export type { LinkPatternRule, LinkPatternsDraft } from './ChatPanelLinkPatternsEditor'
@@ -66,15 +64,6 @@ export { LinkPatternsEditor } from './ChatPanelLinkPatternsEditor'
  *  under it, or the lead alone when that error carries no text. */
 const loadFailure = (lead: string, reason: string | undefined) =>
   reason ? { title: lead, message: reason, messagePlacement: 'below' as const } : { message: lead }
-
-/** `dashboard.default_approval_mode`'s values, in the picker's order, and their picker names. */
-const DEFAULT_APPROVAL_MODE_OPTIONS = ['normal', 'trust_reads', 'trust'] as const
-type DefaultApprovalMode = typeof DEFAULT_APPROVAL_MODE_OPTIONS[number]
-const defaultApprovalModeLabel = (mode: DefaultApprovalMode) => i18nT(
-  mode === 'trust' ? 'components.approvalModePicker.trust_label'
-    : mode === 'trust_reads' ? 'components.approvalModePicker.reads_label'
-      : 'components.approvalModePicker.normal_label',
-)
 
 export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   const qc = useQueryClient()
@@ -380,12 +369,6 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
     })
   }, [])
 
-  // The start modes the `approval_modes` policy allows; Normal always is. With only
-  // Normal left the start-mode row is disabled.
-  const disabledApprovalModes = useAppSelector(s => s.dashboard.status?.disabled_approval_modes)
-  const offeredStartModes = DEFAULT_APPROVAL_MODE_OPTIONS.filter(m => m === 'normal' || !(disabledApprovalModes ?? []).includes(m))
-  const startModesDenied = offeredStartModes.length < DEFAULT_APPROVAL_MODE_OPTIONS.length
-  const storedStartMode = offeredStartModes.find(m => m === dashCfg.default_approval_mode) ?? 'normal'
   const setDash = (patch: Partial<DashboardConfig>) => {
     dashMut.mutate(patch)
   }
@@ -436,6 +419,13 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
       ? i18nT('pages.settings.chatPanel.failed_to_load_config_kiro_signed_out')
       : i18nT('pages.settings.chatPanel.failed_to_load_config_kiro_signed_out_copy')
     : i18nT('pages.settings.chatPanel.failed_to_load_config')
+  // Each load notice's lines, also given to the Retry beside it (HiddenWhileWaiting).
+  const dashFailure = loadFailure(i18nT('pages.settings.chatPanel.failed_to_load_dashboard_config'), dashQ.error?.message)
+  const configFailure = loadFailure(
+    i18nT('pages.settings.chatPanel.failed_to_load_config'),
+    [mcQ, agentsQ, resolvedQ, optimizerResolvedQ].map(q => q.error?.message).find(Boolean),
+  )
+  const modelsFailure = loadFailure(configLoadMessage, kiroSignInRequired ? '' : modelsDegradedReason)
   const banner = (
     <>
       {/* No hand-off: `localRoleOther`, `localBudget` and `localKeepChars` are
@@ -459,9 +449,9 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               cannot clear still says why. */}
           <ErrorNotice
             className="flex-1 min-w-[16rem]"
-            {...loadFailure(i18nT('pages.settings.chatPanel.failed_to_load_dashboard_config'), dashQ.error?.message)}
+            {...dashFailure}
           />
-          <Btn onClick={() => dashQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn>
+          <HiddenWhileWaiting message={dashFailure.message}><Btn onClick={() => dashQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn></HiddenWhileWaiting>
         </div>
       )}
       {(mcQ.isError || agentsQ.isError || resolvedQ.isError || optimizerResolvedQ.isError) && (
@@ -476,21 +466,20 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               their own. Under it, the first failed read's own error. */}
           <ErrorNotice
             className="flex-1 min-w-[16rem]"
-            {...loadFailure(
-              i18nT('pages.settings.chatPanel.failed_to_load_config'),
-              [mcQ, agentsQ, resolvedQ, optimizerResolvedQ].map(q => q.error?.message).find(Boolean),
-            )}
+            {...configFailure}
           />
-          <Btn
-            onClick={() => {
-              if (mcQ.isError) mcQ.refetch()
-              if (agentsQ.isError) agentsQ.refetch()
-              if (resolvedQ.isError) resolvedQ.refetch()
-              if (optimizerResolvedQ.isError) optimizerResolvedQ.refetch()
-            }}
-          >
-            {i18nT('pages.settings.chatPanel.retry')}
-          </Btn>
+          <HiddenWhileWaiting message={configFailure.message}>
+            <Btn
+              onClick={() => {
+                if (mcQ.isError) mcQ.refetch()
+                if (agentsQ.isError) agentsQ.refetch()
+                if (resolvedQ.isError) resolvedQ.refetch()
+                if (optimizerResolvedQ.isError) optimizerResolvedQ.refetch()
+              }}
+            >
+              {i18nT('pages.settings.chatPanel.retry')}
+            </Btn>
+          </HiddenWhileWaiting>
         </div>
       )}
       {(availableModelsQ.isError || availableModelsQ.isDegraded) && (
@@ -503,11 +492,11 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
               the failed fetch's own error under the generic lead. */}
           <ErrorNotice
             className="flex-1 min-w-[16rem]"
-            {...loadFailure(configLoadMessage, kiroSignInRequired ? '' : modelsDegradedReason)}
+            {...modelsFailure}
           />
           {kiroSignInRequired && <KiroCliSignInButton signIn={{ run: kiroCliSignIn.askToSignIn, command: kiroCliSignIn.command, canRun: kiroCliCanRun }} />}
           {kiroCliSignIn.dialog}
-          <Btn onClick={() => availableModelsQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn>
+          <HiddenWhileWaiting message={modelsFailure.message}><Btn onClick={() => availableModelsQ.refetch()}>{i18nT('pages.settings.chatPanel.retry')}</Btn></HiddenWhileWaiting>
         </div>
       )}
     </>
@@ -1136,6 +1125,8 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
         <SettingsSection title={i18nT('pages.settings.chatPanel.group_steps')}>
         <SettingsCard index={1}>
           <SettingsToggle label={i18nT('pages.settings.chatPanel.show_thinking_inline')} hint={i18nT('pages.settings.chatPanel.show_intermediate_reasoning_text_between_tool_ca')} checked={!chatCfg.collapseAllSteps} onChange={v => setChat('collapseAllSteps', !v)} />
+          {/* no-config-key: browser-local, like the toggles around it */}
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.show_section_markers')} hint={i18nT('pages.settings.chatPanel.show_section_markers_desc')} checked={chatCfg.showSectionMarkers} onChange={v => setChat('showSectionMarkers', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.pin_last_prompt')} hint={i18nT('pages.settings.chatPanel.pin_last_prompt_desc')} checked={chatCfg.pinLastPrompt} onChange={v => setChat('pinLastPrompt', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.simplified_tool_call_names')} hint={i18nT('pages.settings.chatPanel.when_enabled_inline_tool_pills_show_simplified_t')} checked={chatCfg.simplifiedToolNames} onChange={v => setChat('simplifiedToolNames', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.tool_calls_start_expanded')} hint={i18nT('pages.settings.chatPanel.tool_calls_start_expanded_desc')} checked={chatCfg.toolCallsStartExpanded} onChange={v => setChat('toolCallsStartExpanded', v)} />
@@ -1297,32 +1288,6 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             disabled={dashDisabled || defaultModeMut.isPending}
             configKey="dashboard.default_memory_mode"
           />
-          {/* The mode the owner's plain New chat opens on: Normal, Reads or Trust
-              (rfc-default-approval-mode, phase 4). A mode the policy denies is not
-              offered and the line says so; with only Normal left the row is
-              disabled and its line says what Normal does. A trust
-              root like the composer picker: no guide points at it or at its
-              portalled choices (the row itself is excluded by id, SENSITIVE_IDS). */}
-          <GuideTrustRootProvider>
-            <SettingsSelect
-              label={i18nT('pages.settings.chatPanel.default_approval_mode')}
-              description={i18nT(offeredStartModes.length === 1
-                ? 'pages.settings.chatPanel.default_approval_mode_all_denied'
-                : startModesDenied
-                  ? 'pages.settings.chatPanel.default_approval_mode_some_denied'
-                  : 'pages.settings.chatPanel.default_approval_mode_modes')}
-              hint={i18nT('pages.settings.chatPanel.default_approval_mode_hint')}
-              value={storedStartMode}
-              options={offeredStartModes}
-              optionLabels={offeredStartModes.map(defaultApprovalModeLabel)}
-              onChange={v => setDash({ default_approval_mode: offeredStartModes.find(m => m === v) ?? 'normal' })}
-              disabled={dashDisabled || offeredStartModes.length === 1}
-              // One save at a time: a pick made while an earlier one is still on
-              // its way could land first and leave the older choice stored.
-              busy={dashMut.isPending}
-              configKey="dashboard.default_approval_mode"
-            />
-          </GuideTrustRootProvider>
           {crewModeOffered && (
             <SettingsToggle label={i18nT('pages.settings.chatPanel.new_chat_crew_mode')} hint={i18nT('pages.settings.chatPanel.new_chat_crew_mode_hint')} configKey="dashboard.new_chat_crew_mode" checked={dashCfg.new_chat_crew_mode ?? false} onChange={v => setDash({ new_chat_crew_mode: v })} disabled={dashDisabled} />
           )}

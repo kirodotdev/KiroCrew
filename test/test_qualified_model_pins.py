@@ -18,7 +18,9 @@ These run the real ``PATCH /api/config/kirocrew`` handler against a temp
 
 from __future__ import annotations
 
+import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -343,11 +345,20 @@ async def test_the_extraction_pin_saves_what_its_picker_offers_on_any_harness(co
 
 
 @pytest.mark.asyncio
-async def test_the_wake_judge_pin_refuses_an_id_its_gate_would_scrub(config_file):
+@pytest.mark.parametrize(
+    "model",
+    [
+        "example-provider/example-model",
+        # The 1M-window suffix a Claude session advertises; the judge picker lists it.
+        "example-model[1m]",
+        "-example-model",
+        ".example-model",
+    ],
+)
+async def test_the_wake_judge_pin_refuses_an_id_its_gate_would_scrub(config_file, model):
     """Settings must not show a saved wake-judge pin the judge never runs on."""
     from kiro_crew.decisions.types import is_model_id
 
-    model = "example-provider/example-model"
     assert not is_model_id(model)
     async with TestClient(TestServer(_app())) as client:
         resp = await _patch(client, _WAKE_JUDGE_PIN, model)
@@ -366,3 +377,134 @@ async def test_the_wake_judge_pin_still_saves_a_bare_id(config_file):
         resp = await _patch(client, _WAKE_JUDGE_PIN, model)
         assert resp.status == 200, await resp.text()
     assert _stored(config_file, _WAKE_JUDGE_PIN) == model
+
+
+@pytest.mark.asyncio
+async def test_the_wake_judge_pin_still_saves_the_inherit_value(config_file):
+    """The empty value keeps the judge on the model its agent already resolves."""
+    async with TestClient(TestServer(_app())) as client:
+        resp = await _patch(client, _WAKE_JUDGE_PIN, "")
+        assert resp.status == 200, await resp.text()
+    assert _stored(config_file, _WAKE_JUDGE_PIN) == ""
+
+
+#: Ids a model list may name, and those of them the wake judge's pin refuses at save.
+_LISTED_IDS = [
+    "example-model",
+    "example-model[1m]",
+    "example-provider/example-model",
+    "-example-model",
+    "m" * 65,
+]
+_JUDGE_REFUSED_IDS = set(_LISTED_IDS) - {"example-model"}
+
+
+def _assert_marked_as_the_save_refuses(body: list[dict]) -> None:
+    assert {row["model_name"] for row in body if row.get("judge_pinnable") is False} == (
+        _JUDGE_REFUSED_IDS
+    )
+    # Marked, not dropped: the chat, tier and role pickers list these rows as before.
+    assert [row["model_name"] for row in body] == ["auto", *_LISTED_IDS]
+    assert all(
+        "judge_pinnable" not in row for row in body if row["model_name"] not in _JUDGE_REFUSED_IDS
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_model_list_marks_each_id_the_wake_judge_pin_refuses(config_file, monkeypatch):
+    """The Decisions card's judge picker leaves out each ``GET /api/models`` row marked
+    ``judge_pinnable: false``, so a row is marked exactly when this pin's save refuses its
+    id. A Claude session advertises a ``[1m]`` window variant beside a bare id."""
+    from kiro_crew.dashboard.handlers import agents
+
+    refused = set()
+    async with TestClient(TestServer(_app())) as client:
+        for model in _LISTED_IDS:
+            if (await _patch(client, _WAKE_JUDGE_PIN, model)).status != 200:
+                refused.add(model)
+    assert refused == _JUDGE_REFUSED_IDS
+
+    rows = [{"model_name": "auto"}, *({"model_name": model} for model in _LISTED_IDS)]
+    monkeypatch.setattr(agents, "_cc_models", lambda _request, configured_default="": rows)
+    monkeypatch.setattr(
+        agents.KiroCrewConfig,
+        "load",
+        staticmethod(lambda: SimpleNamespace(agent=SimpleNamespace(acp_backend="", model=""))),
+    )
+    app = web.Application()
+    app.router.add_get("/api/models", agents.api_models)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/api/models", params={"backend": "claude"})
+        assert resp.status == 200, await resp.text()
+        body = await resp.json()
+
+    _assert_marked_as_the_save_refuses(body)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["advertised", "cached catalog", "cold catalog"])
+async def test_every_model_list_return_marks_the_same_rows(source, monkeypatch):
+    """Not only Claude's list: an advertised-selection harness's list, and kiro-cli's
+    catalog served from the cache or from the fetch a cold request waits for, each mark
+    the rows the wake judge's pin refuses."""
+    from kiro_crew.dashboard.handlers import agents
+
+    rows = [{"model_name": "auto"}, *({"model_name": model} for model in _LISTED_IDS)]
+    monkeypatch.setattr(
+        agents.KiroCrewConfig,
+        "load",
+        staticmethod(lambda: SimpleNamespace(agent=SimpleNamespace(acp_backend="", model=""))),
+    )
+    if source == "advertised":
+        backend = "codex"
+        monkeypatch.setattr(
+            agents,
+            "_advertised_backend_models",
+            lambda _request, _backend, configured_default="": rows,
+        )
+    else:
+        backend = "kiro"
+
+        async def _ready(_request) -> bool:
+            return True
+
+        async def _no_block(_request) -> None:
+            return None
+
+        async def _all_entitled(_request, models: list[dict]) -> list[dict]:
+            return models
+
+        def _fetched(*_args, **_kwargs) -> "asyncio.Future[list[dict]]":
+            # The shared catalog fetch, already landed: no kiro-cli spawn.
+            fetched: asyncio.Future[list[dict]] = asyncio.get_running_loop().create_future()
+            fetched.set_result([dict(row) for row in rows])
+            return fetched
+
+        monkeypatch.setattr(agents, "kiro_latched_ready", _ready)
+        monkeypatch.setattr(agents, "reject_if_kiro_unverified", _no_block)
+        monkeypatch.setattr(agents, "_entitled_kiro_models", _all_entitled)
+        monkeypatch.setattr(agents, "_shared_catalog_fetch", _fetched)
+        monkeypatch.setattr(agents._catalog_cache, "failure", None)
+        monkeypatch.setattr(agents._catalog_cache, "task", None)
+        # A stale cached catalog is still served at once (its refresh runs behind the reply).
+        monkeypatch.setattr(agents._catalog_cache, "fetched_at", 0.0)
+        monkeypatch.setattr(
+            agents._catalog_cache, "models", rows if source == "cached catalog" else None
+        )
+    app = web.Application()
+    app["state"] = SimpleNamespace(sessions=SimpleNamespace(active_providers=lambda: []))
+    app.router.add_get("/api/models", agents.api_models)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/api/models", params={"backend": backend})
+        assert resp.status == 200, await resp.text()
+        body = await resp.json()
+
+    _assert_marked_as_the_save_refuses(body)
+
+
+def test_a_kas_picker_row_carries_the_same_mark():
+    """The KAS lists build each row through ``_picker_row``, so the mark is made there."""
+    from kiro_crew.dashboard.handlers.models_kas_bundle import _picker_row
+
+    assert _picker_row({"model_name": "example-model[1m]"}).get("judge_pinnable") is False
+    assert "judge_pinnable" not in _picker_row({"model_name": "example-model"})

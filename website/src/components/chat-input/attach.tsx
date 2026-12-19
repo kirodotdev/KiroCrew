@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObjec
 import { OverlayPortal } from '../overlayRoot'
 import { Crop, FileText, PenLine, Plus } from 'lucide-react'
 import { useAnchorRemeasure } from '../../hooks/useAnchorRemeasure'
+import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { usePressActivation } from '../../hooks/usePressActivation'
 import { isScreenSnipSupported } from '../../hooks/useScreenSnip'
 import { i18nT } from '../../i18n/t'
@@ -163,7 +164,16 @@ export function isUploadFileChord(e: React.KeyboardEvent, ime: { isComposing: (e
   return !!chord && !ime.isComposing(e) && chordMatchesEvent(e, chord, platform)
 }
 
-export function AttachMenu({ plus, onUploadFiles, directFilePicker, fileInputId, openPicker, isMac, touchInput, onScreenshot, collapseMenuRow, typedCommandMenus, onFileSelect, optimizeRow = null, appActionRows = null, stashMenuRows }: {
+/** Bottom fade for the "+" menu while rows sit below the fold, the cue
+ *  `MORE_BELOW_MASK` paints on the model and skill lists. Taller than that one:
+ *  under the last row sit the row's own padding and the scroller's, so a 20px
+ *  fade dims only empty space and the capped menu still reads as complete.
+ *  48px reaches into the last visible row's text. Same floor, a third of full
+ *  opacity: a row faded to nothing reads as no row at all. */
+export const PLUS_MENU_MORE_BELOW_MASK =
+  '[mask-image:linear-gradient(to_bottom,black_calc(100%-48px),color-mix(in_srgb,black_35%,transparent))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-48px),color-mix(in_srgb,black_35%,transparent))]'
+
+export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker, isMac, touchInput, onScreenshot, collapseMenuRow, typedCommandMenus, onFileSelect, optimizeRow = null, appActionRows = null, stashMenuRows }: {
   /** App composer actions (`composerActions.tsx`), a group of their own after
    *  the host's shortcuts so an app's row never sits among the host's. */
   appActionRows?: ReactNode
@@ -172,11 +182,14 @@ export function AttachMenu({ plus, onUploadFiles, directFilePicker, fileInputId,
   optimizeRow?: ReactNode
   plus: ReturnType<typeof usePlusMenu>
   onUploadFiles?: (files: File[]) => void
-  directFilePicker: boolean
-  fileInputId: string
+  /** An upload is in flight: Sketch, which attaches through the same
+   *  `onUploadFiles`, waits for it (the host's flag is one shared boolean). */
+  uploading?: boolean
   openPicker: (imageOnly: boolean) => void
   isMac: boolean
-  /** A phone or a touch screen: no Screenshot tile, which needs a desktop. */
+  /** A phone or a touch screen: no Screenshot tile, which needs a desktop,
+   *  and the upload tile is named for the phone's own picker (photos, camera,
+   *  files). */
   touchInput: boolean
   onScreenshot?: () => void
   /** The collapse row the "+" menu hosts (null when the host did not opt in). */
@@ -192,157 +205,153 @@ export function AttachMenu({ plus, onUploadFiles, directFilePicker, fileInputId,
   // trigger's wrapper, so a press on it while open is a toggle. The menu moves
   // no focus on open, so the trigger takes focus as usual (no keepFocusOffTrigger).
   const bindPlusPress = usePressActivation()
+  // The menu's height is capped by the room above "+", and idle scrollbars are
+  // hidden, so a capped menu that stops on a row edge reads as complete. The
+  // bottom fades while rows sit below the fold.
+  const [attachMenuScroller, menuEdges] = useScrollEdgesY<HTMLDivElement>()
   return (
     <>
       {onUploadFiles && (
         <div className="relative shrink-0" ref={plusWrapRef}>
-          {directFilePicker ? (
-            <label
-              htmlFor={fileInputId}
-              className="w-8 h-8 rounded-lg flex items-center justify-center transition-all bg-transparent cursor-pointer text-muted hover:text-text hover:bg-bg-hover"
-              aria-label={i18nT('components.chatInput.attach_files')}
-              title={i18nT('components.chatInput.attach_files')}
-              {...uiLocation('composer.attach-files')}
-            >
-              <Plus size={18} />
-            </label>
-          ) : (
-            <button
-              className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-all bg-transparent border-none ${plusOpen ? 'text-text bg-bg-hover' : 'text-muted hover:text-text hover:bg-bg-hover'}`}
-              {...bindPlusPress<HTMLButtonElement>(togglePlus)}
-              aria-haspopup="menu"
-              aria-expanded={plusOpen}
-              aria-label={i18nT('components.chatInput.add_files_options')}
-              title={i18nT('components.chatInput.add_files_options')}
-              {...uiLocation('composer.add-menu', plusBtnRef)}
-            >
-              <Plus size={18} className={`transition-transform ${plusOpen ? 'rotate-45' : ''}`} />
-            </button>
-          )}
+          <button
+            className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-all bg-transparent border-none ${plusOpen ? 'text-text bg-bg-hover' : 'text-muted hover:text-text hover:bg-bg-hover'}`}
+            {...bindPlusPress<HTMLButtonElement>(togglePlus)}
+            aria-haspopup="menu"
+            aria-expanded={plusOpen}
+            aria-label={i18nT('components.chatInput.add_files_options')}
+            title={i18nT('components.chatInput.add_files_options')}
+            {...uiLocation('composer.add-menu', plusBtnRef)}
+          >
+            <Plus size={18} className={`transition-transform ${plusOpen ? 'rotate-45' : ''}`} />
+          </button>
           {/* The drop-up's scope owner, outside its own open conditional. */}
-          <GuideRevealScope id="menu:composer.add-menu" open={!directFilePicker && plusOpen}>
-          {!directFilePicker && plusOpen && plusRect && <OverlayPortal>
+          <GuideRevealScope id="menu:composer.add-menu" open={plusOpen}>
+          {plusOpen && plusRect && <OverlayPortal>
             <div
               ref={plusMenuRef}
-              className="fixed w-[260px] rounded-xl bg-bg-elevated border border-border shadow-xl p-2 animate-slide-up z-[60]"
-              style={{ left: Math.max(8, Math.min(plusRect.left, window.innerWidth - 260 - 8)), bottom: window.innerHeight - plusRect.top + 8 }}
+              className="fixed w-[260px] flex flex-col rounded-xl bg-bg-elevated border border-border shadow-xl overflow-hidden animate-slide-up z-[60]"
+              style={{ left: Math.max(8, Math.min(plusRect.left, window.innerWidth - 260 - 8)), bottom: window.innerHeight - plusRect.top + 8, maxHeight: Math.max(0, plusRect.top - 16) }}
             >
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => openPicker(false)}
-                  title={i18nT(IS_MAC ? 'components.chatInput.upload_file_title_mac' : 'components.chatInput.upload_file_title')}
-                  {...uiLocation('composer.add-menu.upload')}
-                  className="flex-1 flex flex-col items-center gap-1.5 px-2 py-3 rounded-lg border border-border bg-transparent hover:bg-bg-hover hover:border-border-strong transition-all cursor-pointer"
-                >
-                  <FileText size={18} className="text-muted" />
-                  <span className="text-[12px] font-medium text-text">{i18nT('components.chatInput.upload_file')}</span>
-                </button>
-                {(isScreenSnipSupported() || isMac) && !touchInput && onScreenshot && (
+              {/* The fade sits on this inner scroller, not on the box above: a
+                  mask clips everything outside the masked element, so on the
+                  box it would also erase the border and the shadow. */}
+              <div
+                ref={attachMenuScroller}
+                data-testid="composer-add-menu-scroller"
+                className={`min-h-0 p-2 overflow-y-auto overscroll-contain ${menuEdges.bottom ? PLUS_MENU_MORE_BELOW_MASK : ''}`}
+              >
+                <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => { setPlusOpen(false); onScreenshot() }}
-                    {...uiLocation('composer.add-menu.screenshot')}
+                    onClick={() => openPicker(false)}
+                    title={i18nT(IS_MAC ? 'components.chatInput.upload_file_title_mac' : 'components.chatInput.upload_file_title')}
+                    {...uiLocation('composer.add-menu.upload')}
                     className="flex-1 flex flex-col items-center gap-1.5 px-2 py-3 rounded-lg border border-border bg-transparent hover:bg-bg-hover hover:border-border-strong transition-all cursor-pointer"
                   >
-                    <Crop size={18} className="text-muted" />
-                    <span className="text-[12px] font-medium text-text">{i18nT('components.chatInput.screenshot')}</span>
+                    <FileText size={18} className="text-muted" />
+                    <span className="text-[12px] font-medium text-text">{i18nT(touchInput ? 'components.chatInput.upload_photo_or_file' : 'components.chatInput.upload_file')}</span>
                   </button>
-                )}
-              </div>
-              {/* Sketch is a full-width menu ROW, not a third tile: the
-                  tile group above is capped at two peer actions by the
-                  max-two-buttons-per-row rule, and wrapping a third onto
-                  a second grid line is the remedy that rule explicitly
-                  rejects. A stacked row (the same shape as the trigger
-                  shortcuts below) is its own row by construction. */}
-              <div className="mt-2 flex flex-col gap-0.5">
-                <button
-                  type="button"
-                  onClick={() => { setPlusOpen(false); setSketchOpen(true) }}
-                  {...uiLocation('composer.add-menu.sketch')}
-                  className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg bg-transparent hover:bg-bg-hover transition-colors cursor-pointer text-left"
-                >
-                  <PenLine size={14} className="w-4 shrink-0 text-muted lucide-inline" />
-                  <div className="min-w-0">
-                    <div className="text-[12px] font-medium text-text">{i18nT('components.chatInput.sketch')}</div>
-                    <div className="text-[11px] text-muted leading-snug">{i18nT('components.chatInput.sketch_desc')}</div>
-                  </div>
-                </button>
-                {/* Collapse for reading, a menu ROW for the same reason Sketch
-                    is one: the tile group above and the bottom action row are
-                    both capped at two peer actions, and this is a third
-                    action either way. A stacked row is its own row by
-                    construction.
-
-                    It also has to NOT be an icon-only control down in that
-                    action row. It was, and review caught what the frames
-                    show plainly: an unaccompanied chevron immediately after
-                    ApprovalModePicker — which renders "Normal" with no caret
-                    of its own (it imports no chevron icon) — reads as that
-                    picker's dropdown arrow, so the entry point for this
-                    whole feature parsed as a mode menu. Here it carries its
-                    own name and a description instead.
-
-                    One definition, shared with the touch overflow — see
-                    `collapseMenuRowElement` (chat-input/collapse.tsx), which
-                    also explains why touch needs a second host at all. */}
-                {collapseMenuRow}
-                {optimizeRow}
-              </div>
-              {/* In-input trigger shortcuts: clicking inserts the sigil
-               *  and opens the matching picker (same as typing /, @, $). */}
-              <div className="mt-2 pt-2 border-t border-border flex flex-col gap-0.5">
-                {typedCommandMenus && <button
-                  type="button"
-                  onClick={() => openTrigger('/')}
-                  title={i18nT('components.chatInput.slash_commands')}
-                  {...uiLocation('composer.add-menu.slash')}
-                  className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg bg-transparent hover:bg-bg-hover transition-colors cursor-pointer text-left"
-                >
-                  <span className="w-4 text-center text-[14px] font-mono leading-none text-muted shrink-0">/</span>
-                  <div className="min-w-0">
-                    <div className="text-[12px] font-medium text-text">{i18nT('components.chatInput.command')}</div>
-                  </div>
-                </button>}
-                {onFileSelect && (
+                  {(isScreenSnipSupported() || isMac) && !touchInput && onScreenshot && (
+                    <button
+                      type="button"
+                      onClick={() => { setPlusOpen(false); onScreenshot() }}
+                      {...uiLocation('composer.add-menu.screenshot')}
+                      className="flex-1 flex flex-col items-center gap-1.5 px-2 py-3 rounded-lg border border-border bg-transparent hover:bg-bg-hover hover:border-border-strong transition-all cursor-pointer"
+                    >
+                      <Crop size={18} className="text-muted" />
+                      <span className="text-[12px] font-medium text-text">{i18nT('components.chatInput.screenshot')}</span>
+                    </button>
+                  )}
+                </div>
+                {/* Sketch is a full-width menu ROW, not a third tile: the
+                    tile group above is capped at two peer actions by the
+                    max-two-buttons-per-row rule, and wrapping a third onto
+                    a second grid line is the remedy that rule explicitly
+                    rejects. A stacked row (the same shape as the trigger
+                    shortcuts below) is its own row by construction. */}
+                <div className="mt-2 flex flex-col gap-0.5">
                   <button
                     type="button"
-                    onClick={() => openTrigger('@')}
-                    {...uiLocation('composer.add-menu.reference-file')}
-                    className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg bg-transparent hover:bg-bg-hover transition-colors cursor-pointer text-left"
+                    disabled={uploading}
+                    onClick={() => { setPlusOpen(false); setSketchOpen(true) }}
+                    {...uiLocation('composer.add-menu.sketch')}
+                    className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg bg-transparent hover:bg-bg-hover transition-colors cursor-pointer text-left disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"
                   >
-                    <span className="w-4 text-center text-[14px] font-mono leading-none text-muted shrink-0">@</span>
+                    <PenLine size={14} className="w-4 shrink-0 text-muted lucide-inline" />
                     <div className="min-w-0">
-                      <div className="text-[12px] font-medium text-text">{i18nT('components.chatInput.reference_a_file')}</div>
+                      <div className="text-[12px] font-medium text-text">{i18nT('components.chatInput.sketch')}</div>
+                      <div className="text-[11px] text-muted leading-snug">{i18nT('components.chatInput.sketch_desc')}</div>
                     </div>
                   </button>
-                )}
-                {typedCommandMenus && <button
-                  type="button"
-                  onClick={() => openTrigger('$')}
-                  {...uiLocation('composer.add-menu.skill')}
-                  className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg bg-transparent hover:bg-bg-hover transition-colors cursor-pointer text-left"
-                >
-                  <span className="w-4 text-center text-[14px] font-mono leading-none text-muted shrink-0">$</span>
-                  <div className="min-w-0">
-                    <div className="text-[12px] font-medium text-text">{i18nT('components.chatInput.use_a_skill')}</div>
-                  </div>
-                </button>}
+                  {/* Collapse for reading, a menu ROW for the same reason Sketch
+                      is one: the tile group above and the bottom action row are
+                      both capped at two peer actions, and this is a third
+                      action either way. A stacked row is its own row by
+                      construction.
+
+                      It also has to NOT be an icon-only control down in that
+                      action row. It was, and review caught what the frames
+                      show plainly: an unaccompanied chevron immediately after
+                      ApprovalModePicker — which renders "Normal" with no caret
+                      of its own (it imports no chevron icon) — reads as that
+                      picker's dropdown arrow, so the entry point for this
+                      whole feature parsed as a mode menu. Here it carries its
+                      own name and a description instead.
+
+                      One definition, shared with the touch overflow — see
+                      `collapseMenuRowElement` (chat-input/collapse.tsx), which
+                      also explains why touch needs a second host at all. */}
+                  {collapseMenuRow}
+                  {optimizeRow}
+                </div>
+                {/* In-input trigger shortcuts: clicking inserts the sigil
+                 *  and opens the matching picker (same as typing /, @, $). */}
+                <div className="mt-2 pt-2 border-t border-border flex flex-col gap-0.5">
+                  {typedCommandMenus && <button
+                    type="button"
+                    onClick={() => openTrigger('/')}
+                    title={i18nT('components.chatInput.slash_commands')}
+                    {...uiLocation('composer.add-menu.slash')}
+                    className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg bg-transparent hover:bg-bg-hover transition-colors cursor-pointer text-left"
+                  >
+                    <span className="w-4 text-center text-[14px] font-mono leading-none text-muted shrink-0">/</span>
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-medium text-text">{i18nT('components.chatInput.command')}</div>
+                    </div>
+                  </button>}
+                  {onFileSelect && (
+                    <button
+                      type="button"
+                      onClick={() => openTrigger('@')}
+                      {...uiLocation('composer.add-menu.reference-file')}
+                      className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg bg-transparent hover:bg-bg-hover transition-colors cursor-pointer text-left"
+                    >
+                      <span className="w-4 text-center text-[14px] font-mono leading-none text-muted shrink-0">@</span>
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-medium text-text">{i18nT('components.chatInput.reference_a_file')}</div>
+                      </div>
+                    </button>
+                  )}
+                  {typedCommandMenus && <button
+                    type="button"
+                    onClick={() => openTrigger('$')}
+                    {...uiLocation('composer.add-menu.skill')}
+                    className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg bg-transparent hover:bg-bg-hover transition-colors cursor-pointer text-left"
+                  >
+                    <span className="w-4 text-center text-[14px] font-mono leading-none text-muted shrink-0">$</span>
+                    <div className="min-w-0">
+                      <div className="text-[12px] font-medium text-text">{i18nT('components.chatInput.use_a_skill')}</div>
+                    </div>
+                  </button>}
+                </div>
+                {stashMenuRows}
+                {appActionRows}
               </div>
-              {stashMenuRows}
-              {appActionRows}
             </div>
           </OverlayPortal>}
           </GuideRevealScope>
         </div>
       )}
-      {/* Touch path: `directFilePicker` (touch AND a collapsible host, see
-          ChatInput) replaces the "+" drop-up with a bare file-input label,
-          so the menu's Sketch and collapse rows never mount there. They hang
-          off the touch overflow instead (ChatInput's `composer-more-trigger`),
-          which keeps the row at two controls under max-two-buttons-per-row.
-          Every other touch host keeps the "+" menu, with Sketch a row in it. */}
     </>
   )
 }

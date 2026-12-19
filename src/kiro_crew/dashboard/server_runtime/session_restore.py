@@ -61,6 +61,30 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
         # from here on a mode change is recorded as it happens.
         held_modes = await asyncio.to_thread(chat_trust_restart.arm, state)
         chat_trust_restart.start_prompt_writer(state)
+        from kiro_crew.dashboard import chat_yolo
+
+        # Each chat's own YOLO comes back before the chats do, so a restored turn
+        # that resumes under it finds it on.
+        await asyncio.to_thread(chat_yolo.restore_at_boot)
+        # Re-derive the stored policies after each per-chat YOLO change, and watch
+        # expiry. ``chat_yolo`` calls back from any thread, often under its lock:
+        # the resync is scheduled on this loop, never run there. The watch task
+        # ends a lapsed grant the moment nobody reads it (``chat_yolo.sweep``).
+        from kiro_crew.dashboard.chat_handlers import sync_session_policies
+
+        _loop = asyncio.get_running_loop()
+
+        def _resync() -> None:
+            sync_session_policies(state)
+            state.push_slots_update()
+
+        def _yolo_changed() -> None:
+            _loop.call_soon_threadsafe(_resync)
+
+        chat_yolo.set_change_callback(_yolo_changed)
+        _yolo_watch = asyncio.create_task(chat_yolo.watch(), name="chat-yolo-watch")
+        state._background_tasks.add(_yolo_watch)
+        _yolo_watch.add_done_callback(state._background_tasks.discard)
         # Session restores spawn a kiro-cli process per restored tab — the last
         # large group of the startup battery, so it too gets a cautious-boot window.
         await cautious_boot.pause_before("session restore")
@@ -87,9 +111,22 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
             # the restore builds exist (``shared_crew.host_hooks``).
             mark_sessions_restored(state)
 
+        # An unstarted chat's greeting is not persisted (``agent_welcome``): read it
+        # again in the background: a read stalled on a project's mount must not hold the boot.
+        from kiro_crew.dashboard.agent_welcome import refresh_restored_welcome_previews
+
+        _greet = asyncio.create_task(refresh_restored_welcome_previews(state), name="welcome-reads")
+        state._background_tasks.add(_greet)
+        _greet.add_done_callback(state._background_tasks.discard)
+
         # Give the kept ones their mode back, and tell the owner which came back
         # without it.
         await chat_trust_restart.restore_or_report(state, held_modes)
+        from kiro_crew.dashboard import yolo_migration
+
+        # An old YOLO the YOLO restore moved to Trust on all chats, once the chats
+        # are back (whichever of the two finishes last applies it).
+        await yolo_migration.apply_pending(state)
 
         from kiro_crew.dashboard.member_slot_retry import schedule_member_slot_retry
         from kiro_crew.dashboard.slot_queue_repository import drain_restored_parked_sends

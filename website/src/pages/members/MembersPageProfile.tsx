@@ -30,6 +30,7 @@ import { api, type MemberRosterRow } from '../../api/client'
 import { isNotFoundError } from '../../api/apiError'
 import { CREW_BOARD_POLL_MS, crewBoardQueryKey } from '../../api/crewBoard'
 import { timedPoll, usePollRule } from '../../lib/pollRule'
+import { cancelReclickPanelToggle } from '../../lib/reclickPanelToggle'
 import { retryPolicy } from '../../api/queryClient'
 import { crewDisplayName } from '../../components/AgentSelector'
 import { AUTONUDGE_LOOPS_QUERY_KEY } from '../../components/autoNudgeLoop'
@@ -50,6 +51,7 @@ import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
 import CrewNotesTab from './CrewNotesTab'
 import MateSessionsList from './MateSessionsList'
 import BotSessionListSwitches from './BotSessionListSwitches'
+import BotChannelsSection from './BotChannelsSection'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import CrewWakeSection from '../../components/CrewWakeSection'
 import { crewWakeQueryKey, wakesCrew } from '../../components/crew/wakesCrew'
@@ -225,6 +227,9 @@ export function useMembersPageProfile({ layout, activeName, profile, setProfile 
     window.addEventListener('toggle-activity-panel', onToggle)
     return () => window.removeEventListener('toggle-activity-panel', onToggle)
   }, [togglePanel])
+  // A roster re-click's toggle still waiting is the open Bot's: another Bot,
+  // or leaving the page, drops it (as ChatPage does on a chat switch).
+  useEffect(() => () => cancelReclickPanelToggle(), [activeName])
 
   return {
     pillFaceRef, cardFaceRef, flightFromRef, openProfile, schedGuardRef, schedAtStakeRef, requestCloseProfile,
@@ -803,6 +808,10 @@ export function MembersPageProfileCard({
       faceRef={cardFaceRef}
       faceHidden={!!faceFlight}
       settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} onStartersDraftChange={onStartersDraftChange} /></Suspense>}
+      // The owner's only, as Pause is; a Bot this gateway does not hold has no entry here.
+      channelsBody={pauseOpen && activeSlug && activeMemberName && !activeCollision
+        ? <BotChannelsSection slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} />
+        : null}
       onClose={requestCloseProfile}
       onRequestBack={requestProfileBack}
       onExportDraftChange={onExportDraftChange}

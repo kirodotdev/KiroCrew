@@ -76,6 +76,7 @@ from typing import Any, Final
 
 from kiro_crew import memory_kind_routing as _caps
 from kiro_crew import memory_shadow_trace as _trace
+from kiro_crew import platform_compat
 from kiro_crew.config.paths import data_home
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener_for
 
@@ -83,18 +84,19 @@ logger = logging.getLogger(__name__)
 
 LESSONS: Final = "lessons"
 FINDINGS: Final = "findings"
-#: The per-message lessons ``memory.inject_lessons_per_turn`` adds to a follow-up.
+#: The per-message lessons ``memory.inject_lessons_per_turn`` adds to a message.
 TURN_LESSONS: Final = "turn_lessons"
 #: ``memory.rule_authority_order``: the rule-block ids its order would add or drop.
 RULE_AUTHORITY_ORDER: Final = "rule_authority_order"
 #: ``memory.lesson_fold``: the rule-block ids it would fold, as ``[leader, folded]`` pairs.
 LESSON_FOLD: Final = "lesson_fold"
 #: ``memory.inject_lessons_per_turn`` under ``shadow``: the per-message lessons
-#: ``enforce`` would add to a follow-up (``would_add``), the block's ``chars`` and
-#: each lesson's ``tier``, ``source`` and ``created_at`` (``lessons``).
+#: ``enforce`` would add to a message, the first included (``would_add``), the
+#: block's ``chars`` and each lesson's ``tier``, ``source`` and ``created_at``
+#: (``lessons``).
 INJECT_LESSONS_PER_TURN: Final = "inject_lessons_per_turn"
 #: Bump when what an :data:`INJECT_LESSONS_PER_TURN` field means changes.
-INJECT_LESSONS_PER_TURN_POLICY: Final = 1
+INJECT_LESSONS_PER_TURN_POLICY: Final = 2
 #: ``memory.lesson_topic_index`` under ``shadow``: the index ``enforce`` would add
 #: after the rule block, as its ``chars`` and its ``topics`` (each topic's ``id``,
 #: rule ``count`` and hashed ``members``, :func:`kiro_crew.memory_lesson_topic_index.member_tag`).
@@ -767,7 +769,17 @@ def write_line(line: dict[str, Any]) -> None:
         if not path.parent.exists():
             mkdirs_owner_only(path.parent)
         text = json.dumps(line, ensure_ascii=False, separators=(",", ":"))
-        with open(path, "a", encoding="utf-8", opener=owner_only_opener_for(path)) as fh:
+        # The Windows C runtime emulates append with a seek then a write, so two
+        # turns can write over each other's line; an append-only handle has the
+        # filesystem place each write at end-of-file.
+        if platform_compat.IS_POSIX:
+            shard = open(path, "a", encoding="utf-8", opener=owner_only_opener_for(path))
+        else:
+            fd = platform_compat.win_open_no_reparse(
+                path, directory=False, links_only=True, append=True
+            )
+            shard = open(fd, "a", encoding="utf-8")
+        with shard as fh:
             fh.write(text + "\n")
     except Exception:  # noqa: BLE001 -- an observation must never fail the turn
         logger.warning(

@@ -70,7 +70,8 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     derived flags among them, with no events, acceptance or batch. A compact or
     ``item_id`` read carries the goal's first line alone (:func:`_goal_line`). The route does
     not size the reply: the MCP tool that carries it to a model fits it to that
-    runtime's cut (``mcp_work._fit_ledger``), measured on the text it delivers.
+    runtime's cut (``mcp_work._fit_ledger``), measured on the text it delivers. For a
+    caller on KAS the answer carries ``read_budget``, a bound under that engine's cut.
     """
     key, refusal = await _caller_key(request, "work_ledger_read")
     if refusal is not None:
@@ -187,11 +188,20 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     if len(shown) == len(items):
         # The whole board: its health goes on the turn reading it (patrol counts).
         trace_work.note_board_health(getattr(state, "sessions", None), key, flagged)
+    # KAS saves a tool result of 30,000 characters or more to a file and shows the
+    # model only its first and last 500, so a caller on KAS is told that engine's
+    # smaller bound, and the MCP tool fits the reply to it.
+    from kiro_crew.skills_body_reads import kas_read_budget
+
+    budget = kas_read_budget(
+        getattr(state, "sessions", None), request.headers.get("X-Session-Key", "")
+    )
     if published_only:
         return web.json_response(
             _published_payload(
                 record, [(item, bool(row.get("stale"))) for item, row in zip(shown, rows)]
             )
+            | budget
         )
     # ``goal_items_used`` is derived, never stored: the goal's item count, read
     # off the header. The compact read carries it so a round report can state
@@ -210,7 +220,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         # recognise it; the whole goal stays on the plain read. ``goal_id`` and
         # ``goal_version`` still say whether it changed since that read.
         conductor["goal"] = _goal_line(record.goal)
-    payload: dict[str, Any] = {"conductor": conductor, "items": rows}
+    payload: dict[str, Any] = {"conductor": conductor, "items": rows, **budget}
     if compact:
         payload["compact"] = True
     else:
@@ -275,21 +285,19 @@ async def api_work_ledger_accept_eval(request: web.Request) -> web.Response:
         if dirty is not None:
             return dirty
         items = await asyncio.to_thread(work_ledger.list_work_items, key)
-    from kiro_crew import mcp_work
+    from kiro_crew import mcp_work, work_verify
 
     batch = work_ledger.accept_batch(items)
-    # The gateway's working directory is not the channel's worktree, so a done
-    # item whose bar leans on one (a PR with no repo, a relative file path) is
-    # skipped with that reason rather than judged against the wrong directory.
-    placed = [entry for entry in batch["items"] if _bar_is_placed(entry.get("accept"))]
-    unplaced = [
-        entry["id"]
-        for entry in batch["items"]
-        if entry not in placed and entry.get("status") == "done"
-    ]
+    rows = [item.to_dict() for item in items]
+    # The gateway's working directory is not the channel's worktree, so an item the
+    # selection hands the evaluator whose bar leans on one (a PR with no repo, a
+    # relative file path) is skipped with that reason rather than judged against the
+    # wrong directory.
+    chosen, _ = work_verify.select_done({"items": rows, "accept_batch": batch}, item_id)
+    unplaced = [entry["id"] for entry in chosen if not _bar_is_placed(entry.get("accept"))]
     board = {
-        "items": [item.to_dict() for item in items if item.item_id not in unplaced],
-        "accept_batch": {"items": placed},
+        "items": [row for row in rows if row.get("item_id") not in unplaced],
+        "accept_batch": {"items": [e for e in batch["items"] if e["id"] not in unplaced]},
     }
     args = {} if item_id is None else {"item_id": item_id}
     if item_id is not None and item_id in unplaced:

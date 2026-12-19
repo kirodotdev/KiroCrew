@@ -1052,6 +1052,7 @@ class BedrockKBConnector(BaseConnector):
                         "score": score,
                         "match_type": "remote",
                         "source_type": "bedrock_kb",
+                        "source_id": str(source.get("id") or ""),
                         "source_name": source_name,
                         "source_uri": url,
                         "kb_id": kb_id,

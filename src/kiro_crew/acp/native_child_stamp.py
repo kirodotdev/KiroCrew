@@ -1,8 +1,9 @@
 """The Agent-call stamp claude-agent-acp puts on a native sub-agent's frames.
 
 One reader for ``_meta.claudeCode.parentToolUseId``, shared by the native-child
-reading (``client_native_children``) and the batch window feed
-(``client_tool_events``), which must agree on which frames are a child's.
+reading (``client_native_children``) and the batch window feeds
+(``client_tool_events``, ``session_handle_updates``), which must agree on which
+frames are a child's.
 """
 
 from __future__ import annotations

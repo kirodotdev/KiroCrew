@@ -122,17 +122,16 @@ def _fixture_git_env() -> dict[str, str]:
 
 def _git(cwd: str, *args: str) -> str:
     """Run a git command in cwd with the scrubbed fixture env; raise on failure."""
+    # Bytes, decoded here: text mode turns a CR inside a -z name into a newline.
     proc = subprocess.run(
         ["git", *args],
         cwd=cwd,
         capture_output=True,
-        text=True,
-        encoding="utf-8",
         check=True,
         env=_fixture_git_env(),
         timeout=_SUBPROCESS_TIMEOUT_S,
     )
-    return proc.stdout.strip()
+    return proc.stdout.decode("utf-8").strip()
 
 
 @pytest.fixture(scope="session")
@@ -224,9 +223,10 @@ def _bless(clone_dir: str, since: str = "refs/remotes/origin/main") -> None:
     For tests whose subject is another check, on commits made with plain git:
     this is the record ``--commit`` would have left for HEAD.
     """
-    paths = _git(clone_dir, "diff-tree", "-r", "--name-only", "--no-renames", since, "HEAD")
+    # `-z`: a whitespace split would cut a name holding a space in two.
+    paths = _git(clone_dir, "diff-tree", "-r", "-z", "--name-only", "--no-renames", since, "HEAD")
     git_dir = _git(clone_dir, "rev-parse", "--absolute-git-dir")
-    _PG.record_built(git_dir, _rev(clone_dir, "HEAD"), {p.encode() for p in paths.split()})
+    _PG.record_built(git_dir, _rev(clone_dir, "HEAD"), {p.encode() for p in paths.split("\0") if p})
 
 
 def _land_on_main(clone_dir: str, files: dict[str, str | None], message: str) -> None:

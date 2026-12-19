@@ -24,6 +24,7 @@ from kiro_crew.dashboard.handlers import agent_plugins_list
 from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
 from kiro_crew.dashboard.handlers import redaction as redaction_handlers
 from kiro_crew.dashboard.handlers import restart_gate as restart_gate_handlers
+from kiro_crew.dashboard.handlers.deny_scope_route import api_denied_commands_scope
 from kiro_crew.dashboard.handlers.remote_control import (
     api_remote_control_get,
     api_remote_control_put,
@@ -31,6 +32,7 @@ from kiro_crew.dashboard.handlers.remote_control import (
 from kiro_crew.dashboard.handlers.sel_failures import api_sel_recurring_failures
 from kiro_crew.dashboard.handlers.soft_confirm_rows import (
     api_soft_confirm_all,
+    api_soft_confirm_allows,
     api_soft_confirm_list,
     api_soft_confirm_toggle,
 )
@@ -140,6 +142,7 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/tasks/{task_id}", handlers.api_task_action)
     app.router.add_post("/api/tasks/{task_id}/cancel", handlers.api_task_cancel)
     app.router.add_get("/api/usage/kiro", handlers.api_kiro_usage)
+    app.router.add_get("/api/usage/wrapped", handlers.api_usage_wrapped)
     app.router.add_get("/api/usage", handlers.api_usage)
     app.router.add_get("/api/usage/series", handlers.api_usage_series)
     app.router.add_get("/api/telemetry/startup", handlers.api_telemetry_startup)
@@ -196,12 +199,14 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/security/soft-confirm", api_soft_confirm_list)
     app.router.add_patch("/api/security/soft-confirm/{id}", api_soft_confirm_toggle)
     app.router.add_patch("/api/security/soft-confirm-all", api_soft_confirm_all)
+    app.router.add_patch("/api/security/soft-confirm-allows", api_soft_confirm_allows)
     app.router.add_patch(
         "/api/security/denied-commands/disable-all", handlers.api_denied_commands_disable_all
     )
     app.router.add_patch(
         "/api/security/denied-commands/builtins/{id}", handlers.api_denied_command_builtin_toggle
     )
+    app.router.add_patch("/api/security/denied-commands/scope", api_denied_commands_scope)
     app.router.add_post("/api/security/denied-commands/user", handlers.api_denied_command_user_add)
     app.router.add_patch(
         "/api/security/denied-commands/user/{id}", handlers.api_denied_command_user_toggle
@@ -248,6 +253,33 @@ def register(app: web.Application) -> None:
     # The setup document behind the first-use dialog: same trust model, owner only.
     app.router.add_get("/api/computer-use/setup", handlers.api_computer_use_setup_get)
     app.router.add_post("/api/computer-use/setup", handlers.api_computer_use_setup_post)
+    # The owner's live stream of the window the agent drives: the machine owner's
+    # alone, refused to teammates by path (``handlers/computer_use_live.py``). The hub
+    # sends only to host-owner sockets and stops with the app.
+    app.router.add_post(
+        "/api/computer-use/live/visibility", handlers.api_computer_use_live_visibility
+    )
+    app.router.add_post("/api/computer-use/live/ack", handlers.api_computer_use_live_ack)
+    handlers.bind_computer_use_live_hub(app)
+    # The owner's desktop agent panel (macOS): the machine owner's own session only,
+    # refused to teammates by path and 404 off macOS
+    # (``handlers/computer_use_desktop_agent.py``).
+    app.router.add_get("/api/computer-use/desktop-agent", handlers.api_desktop_agent_read)
+    app.router.add_post("/api/computer-use/desktop-agent/summon", handlers.api_desktop_agent_summon)
+    app.router.add_post("/api/computer-use/desktop-agent/ask", handlers.api_desktop_agent_ask)
+    app.router.add_post("/api/computer-use/desktop-agent/stop", handlers.api_desktop_agent_stop)
+    app.router.add_post("/api/computer-use/desktop-agent/pause", handlers.api_desktop_agent_pause)
+    app.router.add_post("/api/computer-use/desktop-agent/resume", handlers.api_desktop_agent_resume)
+    app.router.add_post(
+        "/api/computer-use/desktop-agent/panel-input", handlers.api_desktop_agent_panel_input
+    )
+    # System Settings' window frame for the permission guide, under the same gate
+    # (``handlers/computer_use_settings_window.py``).
+    app.router.add_get(
+        "/api/computer-use/desktop-agent/settings-window",
+        handlers.api_desktop_agent_settings_window,
+    )
+    handlers.bind_desktop_agent(app)
 
     # Paid-AWS-service consent (Settings > Voice). Browser-called and
     # cookie-authed like the computer-use pair above, and for the same reason:

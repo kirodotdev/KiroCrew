@@ -197,7 +197,7 @@ describe('refused presses render the notice above the composer', () => {
     expect(notice.textContent).toContain('stop in progress')
     expect(switchVariant).toHaveBeenCalledWith('slot-a', 0)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    fireEvent.click(within(notice).getByRole('button', { name: 'Dismiss' }))
     await waitFor(() => expect(screen.queryByTestId('refused-press-error')).toBeNull())
   })
 

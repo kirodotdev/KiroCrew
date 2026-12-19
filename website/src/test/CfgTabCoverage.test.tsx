@@ -12,6 +12,7 @@ import { screen, waitFor, fireEvent, within, act } from '@testing-library/react'
 import KiroCrewCfgTab, { AgentRunSettings } from '../pages/overview/KiroCrewCfgTab'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
+import { ApiError } from '../api/apiError'
 import { AGENT_SANDBOX_HIGHLIGHT_ANCHOR } from '../hooks/useSettingHighlight'
 import { AGENT_SANDBOX_PATH } from '../pages/overview/agentSandboxLink'
 import { i18next } from '../i18n/all'
@@ -80,7 +81,6 @@ const CFG = {
     model: 'claude-opus',
     approval_mode: 'auto',
     sandbox: 'auto',
-    subagent_max_turns: 100,
     max_subagents: 3,
     subagent_auto_max: 16,
     tool_search: true,
@@ -362,6 +362,13 @@ describe('KiroCrewCfgTab — numeric rows', () => {
 })
 
 // ── CfgSelect + CfgToggle ────────────────────────────────────────────────
+/** What a config.json save is answered when the file can't be read: the gateway's
+ *  English line, with the code the page maps to its own sentence. */
+const unreadableConfig = () => new ApiError(500, 'failed to read config file', JSON.stringify({
+  error: 'failed to read config file', code: 'config_unreadable',
+}))
+const UNREADABLE_TEXT = "Failed to save. config.json can't be read."
+
 describe('KiroCrewCfgTab — select and toggle rows', () => {
   it('patches the selected option for the row that owns it', async () => {
     const updated = clone()
@@ -645,6 +652,23 @@ describe('KiroCrewCfgTab — select and toggle rows', () => {
     await waitFor(() => expect(m.kirocrewConfig).toHaveBeenCalledTimes(2))
   })
 
+  it.each([
+    ['the config table', async () => { await renderTab(); fireEvent.click(toggleFor('MCP Tool Search')) }],
+    ['the warm pool card', async () => {
+      await renderRun()
+      fireEvent.change(num('Kept Ready'), { target: { value: '4' } })
+      fireEvent.blur(num('Kept Ready'))
+    }],
+  ])('names an unreadable config.json in an alert in %s and links its note', async (_where, trigger) => {
+    vi.mocked(api).patchConfig = vi.fn().mockRejectedValue(unreadableConfig())
+
+    await trigger()
+
+    expect((await screen.findByText(UNREADABLE_TEXT)).closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(screen.queryByText('failed to read config file')).toBeNull()
+  })
+
   it('applies defaults for the keys an older config file omits', async () => {
     const sparse = clone() as Cfg
     const agent = sparse.agent as Record<string, unknown>
@@ -691,12 +715,12 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     await renderRun()
     expect(saveBtn()).toBeDisabled()
     // The card's tip says it waits for Save, unlike the cards that save on change.
-    expect(screen.getByTitle('Sets how many subagents can run at once and how many tool calls each one gets. Press Save. Changes apply to the next subagent.')).toBeInTheDocument()
+    expect(screen.getByTitle('Sets how many subagents can run at once. Press Save. Changes apply to the next subagent.')).toBeInTheDocument()
 
-    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '120' } })
+    fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '5' } })
     expect(saveBtn()).toBeEnabled()
 
-    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '100' } })
+    fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '3' } })
     expect(saveBtn()).toBeDisabled()
   })
 
@@ -707,7 +731,7 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     expect(atStake).toBe(false)
     expect(guard()).toBe(true)
 
-    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '120' } })
+    fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '5' } })
     ;[guard, atStake] = leaveGuard.mock.calls.at(-1) as [() => boolean, boolean]
     expect(atStake).toBe(true)
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
@@ -720,13 +744,12 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     const m = vi.mocked(api)
     await renderRun()
 
-    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '150' } })
+    fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '5' } })
     fireEvent.click(saveBtn())
 
     expect(await screen.findByText('Saved')).toBeInTheDocument()
     expect(m.saveKirocrewConfig).toHaveBeenCalledWith({
-      subagent_max_turns: 150,
-      max_subagents: 3,
+      max_subagents: 5,
       subagent_auto_max: 16,
     })
     // onSaved invalidates the config query.
@@ -738,7 +761,7 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     m.saveKirocrewConfig = vi.fn().mockResolvedValue({ error: 'value out of range' })
 
     await renderRun()
-    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '7' } })
+    fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '4' } })
     fireEvent.click(saveBtn())
 
     expect(await screen.findByText('value out of range')).toBeInTheDocument()
@@ -758,12 +781,28 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     expect(saveBtn()).toBeEnabled()
   })
 
+  it('names an unreadable config.json in an alert and links its note', async () => {
+    const m = vi.mocked(api)
+    m.saveKirocrewConfig = vi.fn().mockRejectedValue(unreadableConfig())
+
+    await renderRun()
+    fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '6' } })
+    fireEvent.click(saveBtn())
+
+    // An alert, so a screen reader announces the failed save.
+    expect((await screen.findByText(UNREADABLE_TEXT)).closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' }))
+      .toHaveAttribute('href', '/notifications?note_key=config-syntax-error')
+    expect(screen.queryByText('failed to read config file')).toBeNull()
+    expect(saveBtn()).toBeEnabled()
+  })
+
   it('stringifies a non-Error thrown by the save call', async () => {
     const m = vi.mocked(api)
     m.saveKirocrewConfig = vi.fn().mockRejectedValue('gateway went away')
 
     await renderRun()
-    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '9' } })
+    fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '7' } })
     fireEvent.click(saveBtn())
 
     expect(await screen.findByText('gateway went away')).toBeInTheDocument()
@@ -784,10 +823,6 @@ describe('KiroCrewCfgTab — subagent settings', () => {
   it('clamps every numeric input to its own bounds', async () => {
     await renderRun()
 
-    // A blank max-turns collapses to the minimum rather than NaN.
-    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '' } })
-    expect(num('Max Turns per Subagent').value).toBe('1')
-
     // Negative concurrency floors at 0, which means auto.
     fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '-3' } })
     expect(num('Max Concurrent Subagents').value).toBe('0')
@@ -804,17 +839,17 @@ describe('KiroCrewCfgTab — subagent settings', () => {
 
   it('resyncs local edits when a fresh config arrives', async () => {
     const updated = clone()
-    updated.agent.subagent_max_turns = 42
+    updated.agent.max_subagents = 6
     seed(CFG, updated)
 
     await renderBoth()
-    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '150' } })
-    expect(num('Max Turns per Subagent').value).toBe('150')
+    fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '5' } })
+    expect(num('Max Concurrent Subagents').value).toBe('5')
 
     // A patch elsewhere on the page replaces the cached config; the subagent
-    // block must follow the server, discarding the uncommitted 150.
+    // block must follow the server, discarding the uncommitted 5.
     fireEvent.click(toggleFor('Update overnight'))
-    await waitFor(() => expect(num('Max Turns per Subagent').value).toBe('42'))
+    await waitFor(() => expect(num('Max Concurrent Subagents').value).toBe('6'))
     expect(saveBtn()).toBeDisabled()
   })
 
@@ -826,28 +861,45 @@ describe('KiroCrewCfgTab — subagent settings', () => {
     seed(CFG, updated)
 
     const { container } = await renderBoth()
-    fireEvent.change(num('Max Turns per Subagent'), { target: { value: '150' } })
+    fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '5' } })
     fireEvent.click(toggleFor('Update overnight'))
     await waitFor(() => expect(vi.mocked(api).patchConfig).toHaveBeenCalledWith('overnight_update', false))
     // useDirtyTrack ticks once the saved config is back in the cache, i.e. the
     // same render that hands both cards the new config object.
     await waitFor(() => expect(container.querySelector('.text-ok')).not.toBeNull())
-    expect(num('Max Turns per Subagent').value).toBe('150')
+    expect(num('Max Concurrent Subagents').value).toBe('5')
     expect(saveBtn()).toBeEnabled()
   })
 
   it('falls back to built-in subagent defaults when the block is absent', async () => {
     const sparse = clone() as Cfg
     const agent = sparse.agent as Record<string, unknown>
-    delete agent.subagent_max_turns
     delete agent.max_subagents
     delete agent.subagent_auto_max
     seed(sparse)
 
     await renderRun()
-    expect(num('Max Turns per Subagent').value).toBe('100')
     expect(num('Max Concurrent Subagents').value).toBe('3')
     expect(saveBtn()).toBeDisabled()
+  })
+
+  it('has no turn limit row and saves without a turn limit field', async () => {
+    const m = vi.mocked(api)
+    // A config an older build wrote may still carry the retired key; the card ignores it.
+    const stored = clone() as Cfg
+    ;(stored.agent as Record<string, unknown>).subagent_max_turns = 200
+    seed(stored)
+    await renderRun()
+
+    expect(screen.queryByRole('spinbutton', { name: 'Max Turns per Subagent' })).toBeNull()
+    expect(document.querySelector('[data-setting-id="agent.max-turns-per-subagent"]')).toBeNull()
+
+    fireEvent.change(num('Max Concurrent Subagents'), { target: { value: '4' } })
+    fireEvent.click(saveBtn())
+    expect(await screen.findByText('Saved')).toBeInTheDocument()
+    const payload = m.saveKirocrewConfig.mock.calls[0][0] as Record<string, unknown>
+    expect(payload).toEqual({ max_subagents: 4, subagent_auto_max: 16 })
+    expect(payload).not.toHaveProperty('subagent_max_turns')
   })
 })
 

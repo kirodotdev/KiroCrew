@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.directives import _report_unclaimed_directives
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _on_kiro_agent
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import (
         _cancel_mirror_stream_renewal,
         _stop_mirror_stream_renewal,
@@ -296,16 +297,49 @@ def _a_completion_is_queued(slot: "_ChatSlot") -> bool:
 
 
 def _session_runs_in_slot_project(state: DashboardState, slot: _ChatSlot, key: str) -> bool:
-    """Whether the live session under *key* runs in *slot*'s project; False when unknown."""
+    """Whether the live Kiro Agent session under *key* runs in *slot*'s project.
+
+    False when unknown, and for a session on any other harness: only a Kiro Agent
+    session can hold a Kiro Workflows run the teardown would stop, so every other
+    harness tears down on a project change as it always did.
+    """
     project = slot.project
     if not project:
         return False
     try:
         provider = state.sessions.get_provider(key)
-        cwd = provider.cwd if provider is not None else ""
+        if provider is None or not _on_kiro_agent(provider):
+            return False
+        cwd = provider.cwd
     except Exception:  # noqa: BLE001 -- an unreadable session keeps the reset owed
         return False
     return isinstance(cwd, str) and cwd == project
+
+
+def _owed_teardown_stops_session(state: DashboardState, slot: _ChatSlot) -> bool:
+    """Whether a teardown *slot*'s live session owes would stop it when it lands.
+
+    The teardowns a chat owes until a turn boundary or the retry lands them: the
+    Kiro account check's retirement, a conversation discard, a model pick not yet
+    landed (a picker's pick deferred from a running turn, or a session-control
+    pick), which lands by a session reset where the session cannot switch in
+    place, and the session reset, except one that only project changes armed
+    while the session under its key already runs in the chat's project, which
+    :func:`_consume_pending_reset` spends with no teardown.
+    """
+    if state.sessions.is_retiring(effective_session_key(slot)) is True:
+        return True
+    if slot._pending_discard_conversation_key:
+        return True
+    if slot._deferred_model_switch_key or slot._pending_model_pick is not None:
+        return True
+    pending_key = slot._pending_reset_history_key
+    if not pending_key:
+        return False
+    return not (
+        getattr(slot, "_pending_reset_project_only", False)
+        and _session_runs_in_slot_project(state, slot, pending_key)
+    )
 
 
 async def _consume_pending_reset(

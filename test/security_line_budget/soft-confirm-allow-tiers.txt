@@ -1,0 +1,2 @@
++218
+security/soft_confirm.py: the narrower Always allow tiers of a soft-confirm card (one exact command, one root command with any arguments): the hit's compared words, the stored allow entries and their labels, and the held check that reads them.

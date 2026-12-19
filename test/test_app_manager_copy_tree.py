@@ -1106,13 +1106,13 @@ class TestCopyAppTree:
         real_atomic_write = manager_mod.atomic_write
         manifest_writes = 0
 
-        def _fail_manifest_once(path, data):
+        def _fail_manifest_once(path, data, **kwargs):
             nonlocal manifest_writes
             if Path(path).name == APP_MANIFEST_FILENAME:
                 manifest_writes += 1
                 if manifest_writes == 1:
                     raise OSError("manifest write failed")
-            real_atomic_write(path, data)
+            real_atomic_write(path, data, **kwargs)
 
         monkeypatch.setattr(manager_mod, "atomic_write", _fail_manifest_once)
         result = register_external_app(

@@ -7,7 +7,7 @@ import type { SlotTurnTimeout } from '../api/client/chatSlotSettings'
 import { fmtDuration } from '../i18n/format'
 import ErrorNotice, { ErrorNoticeMenuItem, type ErrorNoticeMenuItemComponent } from './ErrorNotice'
 import { OfflineReasonRow, REASON_ROW_WIDTH } from './OfflineMenuReason'
-import { useConnected } from '../hooks/useConnected'
+import { useConnected, useGatewayConnecting } from '../hooks/useConnected'
 import { offlineProps } from '../utils/offline'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem,
@@ -71,7 +71,7 @@ type RadioItemComponent = ComponentType<{
  * the agent hand-off is a sibling `ErrorNoticeMenuItem` (the menu's roving
  * focus skips a button nested in a notice), described by the notice's id.
  */
-function TurnLimitChoices({ slotKey, RadioGroup, RadioItem, Item, offline = false }: {
+function TurnLimitChoices({ slotKey, RadioGroup, RadioItem, Item, offline = false, connecting = false }: {
   slotKey: string
   RadioGroup: RadioGroupComponent
   RadioItem: RadioItemComponent
@@ -81,6 +81,8 @@ function TurnLimitChoices({ slotKey, RadioGroup, RadioItem, Item, offline = fals
    * in the timeout settings card, which this change never declared as gated.
    */
   offline?: boolean
+  /** With `offline`: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
 }) {
   const { t: i18nT } = useTranslation()
   const queryClient = useQueryClient()
@@ -141,7 +143,7 @@ function TurnLimitChoices({ slotKey, RadioGroup, RadioItem, Item, offline = fals
   // Online this would spread `aria-disabled: false` over Radix's own value and
   // announce a row disabled by an in-flight pick as enabled.
   const rowOffline = offline
-    ? { ...offlineProps(false, i18nT('utils.offline.change_turn_limits')), className: 'opacity-40 text-muted' }
+    ? { ...offlineProps(false, i18nT('utils.offline.change_turn_limits'), undefined, connecting), className: 'opacity-40 text-muted' }
     : {}
   const mark = (checked: boolean) => (checked
     ? <Check size={13} className="ml-auto shrink-0 text-accent" aria-hidden="true" />
@@ -190,6 +192,7 @@ export function SessionTurnLimitSubmenu({ slotKey, variant }: {
 }) {
   const { t: i18nT } = useTranslation()
   const connected = useConnected()
+  const connecting = useGatewayConnecting()
   const Sub = variant === 'context' ? ContextMenuSub : DropdownMenuSub
   const SubTrigger = variant === 'context' ? ContextMenuSubTrigger : DropdownMenuSubTrigger
   const SubContent = variant === 'context' ? ContextMenuSubContent : DropdownMenuSubContent
@@ -199,7 +202,7 @@ export function SessionTurnLimitSubmenu({ slotKey, variant }: {
       <SubTrigger
         title={i18nT('components.sessionTurnLimit.hint')}
         data-testid="session-turn-limit-submenu"
-        {...offlineProps(connected, i18nT('utils.offline.change_turn_limits'))}
+        {...offlineProps(connected, i18nT('utils.offline.change_turn_limits'), undefined, connecting)}
         className={connected ? undefined : 'opacity-40 text-muted'}
       >
         <Timer size={13} className="shrink-0 text-muted" />
@@ -215,8 +218,9 @@ export function SessionTurnLimitSubmenu({ slotKey, variant }: {
           RadioItem={variant === 'context' ? ContextMenuRadioItem : DropdownMenuRadioItem}
           Item={variant === 'context' ? ContextMenuItem : DropdownMenuItem}
           offline={!connected}
+          connecting={connecting}
         />
-        {!connected && <OfflineReasonRow testId="turn-limit-offline-reason" className={`${REASON_ROW_WIDTH} px-2 py-1`} message={i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.change_turn_limits') })} />}
+        {!connected && <OfflineReasonRow testId="turn-limit-offline-reason" className={`${REASON_ROW_WIDTH} px-2 py-1`} message={connecting ? i18nT('app.gateway_connecting') : i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.change_turn_limits') })} />}
       </SubContent>
     </Sub>
   )

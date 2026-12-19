@@ -613,9 +613,10 @@ class TestARunCannotDoubleStart:
         # effect, and a real loop would need a repository.
         monkeypatch.setattr(runner_mod.threading, "Thread", _NeverStarts)
         first = sup.start({"clone": "/tmp/x"})
-        assert first.get("run_id"), "the first start did not take"
+        second: dict = {}
         try:
-            sup.start({"clone": "/tmp/x"})
+            assert first.get("run_id"), "the first start did not take"
+            second = sup.start({"clone": "/tmp/x"})
         except RuntimeError as exc:
             assert "already active" in str(exc)
         else:
@@ -623,6 +624,9 @@ class TestARunCannotDoubleStart:
                 "a second run started while the first was assigned but not yet scheduled — "
                 "two workers would mutate the same clone"
             )
+        finally:
+            for started in (first, second):
+                _forget_the_run_that_never_ran(runner_mod, started.get("run_id", ""))
 
     def test_calibrate_is_refused_while_a_start_is_in_flight(self, monkeypatch) -> None:
         from kiro_crew.apps.builtins.auto_improvement.backend import runner as runner_mod
@@ -630,13 +634,24 @@ class TestARunCannotDoubleStart:
         sup = runner_mod.RunSupervisor()
         monkeypatch.setattr(sup, "_build_driver", lambda _c: object())
         monkeypatch.setattr(runner_mod.threading, "Thread", _NeverStarts)
-        sup.start({"clone": "/tmp/x"})
+        first = sup.start({"clone": "/tmp/x"})
         try:
             sup.calibrate({"clone": "/tmp/x"})
         except RuntimeError as exc:
             assert "already active" in str(exc)
         else:
             raise AssertionError("calibration began while a run start was in flight")
+        finally:
+            _forget_the_run_that_never_ran(runner_mod, first.get("run_id", ""))
+
+
+def _forget_the_run_that_never_ran(runner_mod, run_id: str) -> None:
+    """Take a run whose `_NeverStarts` thread never ran out of the process-wide `_LIVE_RUNS`.
+
+    Only the run's own thread discards it, so without this the id stays registered for the
+    rest of the pytest worker. Run ids are `run-<epoch second>`, so a later test that starts a
+    run in the same second gets the same id and finds it still registered after its run ends."""
+    runner_mod._LIVE_RUNS.discard(run_id)
 
 
 class _NeverStarts:

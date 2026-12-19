@@ -40,6 +40,8 @@ export interface AgentPluginRecord {
   legacy_power: boolean
   loaded: boolean
   version: string | null
+  /** The 1.1.0 `displayName`, or null when there is none to show. */
+  display_name: string | null
   description: string | null
   servers: { name: string; type: string; command?: string; url?: string }[]
   skills: { name: string; description: string }[]
@@ -151,6 +153,12 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
      *  `inject: false` reduces the skill to a one-line pointer on a match. */
     setSkillInjectOnTrigger: (name: string, inject: boolean) =>
       post('/api/skills/-/inject-on-trigger', { name, inject }).then(j),
+    /** Shipped skills the user deleted. They stay deleted across gateway
+     *  restarts and updates until restored. */
+    uninstalledBuiltinSkills: () =>
+      get('/api/skills/-/uninstalled').then(j) as Promise<{ uninstalled: string[] }>,
+    /** Reinstall a deleted shipped skill. Throws ApiError 404 `not_uninstalled`. */
+    restoreBuiltinSkill: (name: string) => post('/api/skills/-/restore-builtin', { name }).then(j),
     /** Context budget: cost data for the skill control plane. */
     skillsBudget: () => get('/api/skills/-/budget').then(j) as Promise<import('../../types').SkillBudgetResponse>,
     /** Multi-provider skill discovery (skills.sh, etc.). An empty query with
@@ -160,9 +168,10 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
     /** Preview a skill's description, full SKILL.md, and bundle manifest before installing */
     previewDiscoveredSkill: (provider: string, id: string) =>
       get(`/api/skills/-/discover/preview?provider=${encodeURIComponent(provider)}&id=${encodeURIComponent(id)}`).then(j) as Promise<import('../../types').DiscoverSkillPreview>,
-    /** Install a skill from a provider by ID. Throws ApiError(409) when already installed and overwrite is not set. */
-    installDiscoveredSkill: (provider: string, skillId: string, opts?: { name?: string; overwrite?: boolean }) =>
-      post('/api/skills/-/discover/install', { provider, skill_id: skillId, name: opts?.name, overwrite: opts?.overwrite }).then(j) as Promise<import('../../types').DiscoverInstallResult>,
+    /** Install a skill from a provider by ID. Throws ApiError(409) `exists` when already installed and
+     *  overwrite is not set, and 409 `bundle_changed` when `bundleSha256` (the preview's) no longer matches. */
+    installDiscoveredSkill: (provider: string, skillId: string, opts?: { name?: string; overwrite?: boolean; bundleSha256?: string }) =>
+      post('/api/skills/-/discover/install', { provider, skill_id: skillId, name: opts?.name, overwrite: opts?.overwrite, bundle_sha256: opts?.bundleSha256 }).then(j) as Promise<import('../../types').DiscoverInstallResult>,
   }
 
   return { library, curation }

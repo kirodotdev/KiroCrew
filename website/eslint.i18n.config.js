@@ -111,6 +111,14 @@ export default [
       // reported. Its consumer and the section around it stay fully covered.
       'src/pages/settings/approvalFlow/isoKit.ts',
       'src/pages/settings/approvalFlow/machine.ts',
+      // The language registry: BCP-47 codes and each language's own endonym
+      // (`Türkçe`, `日本語`), which the picker shows the same in every UI
+      // language and which therefore never enters a catalog (`languages.ts` says
+      // why). Every string here is either a code or a deliberately untranslated
+      // name, so none is copy a catalog could hold. Stated as a false-negative
+      // class: copy added to this module will not be reported. Keep it
+      // registry-only; a sentence about languages belongs in the catalogs.
+      'src/i18n/languages.ts',
       // Pierre's shared render configuration: injected stylesheet text
       // (`unsafeCSS` templates of selectors, lengths and `var(--…)` references),
       // theme ids the library matches on, and an extension→grammar map. None of
@@ -492,6 +500,13 @@ export default [
               // Exact capability-retention wire sentinel, never input copy.
               // Translating it would turn a retained credential into a new value.
               String.raw`^\[REDACTED\]$`,
+
+              // The open prefix every server redaction mark starts with (`[REDACTED: credential]`
+              // and the like), matched with `startsWith`/`includes` to tell a masked text from
+              // a plain one, e.g. `REDACTION_MARK` in store/chat/crewApiItems.ts. Never shown:
+              // a translated prefix would stop matching the gateway's marks and let an unmasked
+              // text replace a masked one.
+              String.raw`^\[REDACTED$`,
 
               // The same sentinel standing in for a URL QUERY, e.g. `?token=<redacted>`
               // and `?<query>` — the two values `safePaneUrl` substitutes for a query it
@@ -1562,6 +1577,18 @@ export default [
   // gate. See the module's own header.
   {
     files: ['src/pages/hookEventWireValues.ts'],
+    rules: {
+      'i18next/no-literal-string': 'off',
+    },
+  },
+
+  // SLACK APP MANIFEST ONLY: the scopes, events and settings Slack reads from the
+  // Bots page's "Create the Slack app" link, matched by value on Slack's side, so a
+  // translated one makes Slack refuse the manifest. Its lists are pinned against
+  // the Slack server by test/channel_slack/test_app_manifest_scopes.py. See the
+  // module's own header.
+  {
+    files: ['src/pages/members/slackChannelManifest.ts'],
     rules: {
       'i18next/no-literal-string': 'off',
     },

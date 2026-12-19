@@ -12,8 +12,13 @@
  * out. Writes never wait here. A read holds its place until its answer's body has
  * arrived, because the connection is busy until then.
  *
- * A read a person is waiting on goes to the front of the line. One caller uses
- * it: opening a chat reads that chat's page inside `asFrontRead`. Opening the
+ * A read a person is waiting on goes to the front of the line. Opening a chat
+ * reads that chat's page inside `asFrontRead`, an older-history page is read
+ * inside it (both older-page thunks in `store/chatSlice.ts`), an ↑ held for the
+ * chat's sent prompts reads them inside it (`loadPromptHistory`), since nothing
+ * reads them on open, and a Bot's dashboard reads its first page inside it
+ * (`CrewDynamicDashboard`, a member target), since it shows only its skeleton
+ * until that read lands. Opening the
  * dashboard queues about thirty reads at once, and the chat named in the URL is
  * read only once the session list has answered, so in line order its page would
  * go out behind the fifteen or so reads still waiting by then. A front read

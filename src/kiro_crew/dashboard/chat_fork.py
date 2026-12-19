@@ -23,6 +23,7 @@ from kiro_crew.dashboard.chat_persistence import (
     save_slot_off_loop,
     session_delete_witness,
 )
+from kiro_crew.dashboard.chat_regenerate import opens_turn_without_person
 from kiro_crew.dashboard.chat_title import (
     _TITLE_ORIGIN_AUTO,
     _TITLE_ORIGIN_USER,
@@ -71,6 +72,7 @@ from kiro_crew.history_projection import drop_persisted_tail_prefix as _drop_per
 from kiro_crew.preview_text import hidden_invisible_assistant_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.session_directive import SECTION_MARKER_ROLE, default_row_cls
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
@@ -85,6 +87,10 @@ _FORK_DIRECTION_TAIL = "tail"
 _FORK_DIRECTIONS = (_FORK_DIRECTION_HEAD, _FORK_DIRECTION_TAIL)
 _MAX_MESSAGE_ID_CHARS = 256
 
+# Roles a fork COPIES. Wider than the visible index space above on purpose: a
+# section marker is a boundary between turns, so dropping it moves the boundary.
+_FORKED_ROLES = ("user", "assistant", SECTION_MARKER_ROLE)
+
 
 def drop_persisted_tail_prefix(full_disk: list[dict], tail: list[dict]) -> list[dict]:
     """Re-exported from ``history_projection`` (defined in ``history_projection_contract``,
@@ -94,6 +100,11 @@ def drop_persisted_tail_prefix(full_disk: list[dict], tail: list[dict]) -> list[
     where callers and tests reach for it.
     """
     return _drop_persisted_tail_prefix(full_disk, tail)
+
+
+def _fork_copies(row: dict) -> bool:
+    """Whether an ordinary fork copies *row*: a message, or a row that opened a turn."""
+    return row.get("role") in ("user", "assistant") or opens_turn_without_person(row)
 
 
 def _fork_execution_context(
@@ -337,6 +348,7 @@ class ForkResult:
     slot: "_ChatSlot"
     messages: int
     direction: str
+    openers_omitted: int
 
 
 async def resolve_fork_source(
@@ -696,6 +708,8 @@ async def api_chat_slot_fork(
             "key": result.slot.key,
             "title": result.slot.title,
             "messages": result.messages,
+            # Turn openers left out, the oldest first, so the child fits the row cap.
+            "openers_omitted": result.openers_omitted,
             "prompt": prompt,
             "folder_id": result.slot.folder_id or None,
             "pinned": result.slot.pinned,
@@ -1287,9 +1301,14 @@ async def fork_slot(
         # behind. Only genuinely transient streaming rows (never persisted) are
         # excluded. Promotion forces an empty body above, so there is no fork
         # point to select among these rows.
-        visible = [m for m in all_messages if m.get("role") not in _TRANSIENT_ROLES]
+        visible = copied = [m for m in all_messages if m.get("role") not in _TRANSIENT_ROLES]
     else:
-        visible = [m for m in all_messages if m.get("role") in ("user", "assistant")]
+        # A fork point is counted and cut among the user and assistant rows only.
+        # A section marker is copied too, but never enters that index space.
+        copied = [
+            m for m in all_messages if _fork_copies(m) or m.get("role") == SECTION_MARKER_ROLE
+        ]
+        visible = [m for m in copied if m.get("role") in ("user", "assistant")]
     if not visible:
         return web.json_response(
             {"error": "no messages to fork", "code": "no_messages_to_fork"},
@@ -1371,10 +1390,26 @@ async def fork_slot(
             )
     elif at_index is not None:
         visible = visible[: at_index + 1]
+    if at_index is not None:
+        # A turn opener before the cut row goes with the head, one after it with the tail.
+        cut = next(i for i, m in enumerate(copied) if m is fork_point_row) + 1
+        # A section marker closes the section its turn ended, so it stays with that turn.
+        while cut < len(copied) and copied[cut].get("role") == SECTION_MARKER_ROLE:
+            cut += 1
+        copied = copied[cut:] if direction == _FORK_DIRECTION_TAIL else copied[:cut]
 
+    openers_omitted = 0
+    openers = [m for m in copied if m.get("role") not in _FORKED_ROLES]
+    if not _promote_from_ephemeral and len(copied) - len(openers) <= _MAX_SLOT_MESSAGES < len(
+        copied
+    ):
+        # A fork main allows is not refused for its turn openers: the oldest give way.
+        gone = {id(m) for m in openers[: len(copied) - _MAX_SLOT_MESSAGES]}
+        copied = [m for m in copied if id(m) not in gone]
+        openers_omitted = len(gone)
     # The destination's append trims from the FRONT at capacity, and nothing has
     # reached disk during the copy, so those evicted rows are unrecoverable.
-    if len(visible) > _MAX_SLOT_MESSAGES:
+    if len(copied) > _MAX_SLOT_MESSAGES:
         return web.json_response(
             {
                 # No count and no ceiling: a row number is not an affordance in a
@@ -1524,17 +1559,22 @@ async def fork_slot(
             raise
 
     try:
-        for m in visible:
+        for m in copied:
             role = m.get("role", "assistant")
             content = m.get("content", "")
+            # Only a marker is coerced: a corrupted marker row must not reach the
+            # redactor's regex and 500 the copy. Other roles keep base behaviour.
+            if role == SECTION_MARKER_ROLE and not isinstance(content, str):
+                content = ""
             if role != "user":
                 content, _ = redact_exfiltration_urls(content)
                 content, _ = redact_credentials(content)
             # A promotion copies system rows, whose stored ``cls`` must survive
-            # or they render as assistant text; an ordinary fork copies only
-            # user/assistant rows and derives ``cls`` from the role.
-            stored_cls = m.get("cls") if _promote_from_ephemeral else None
-            cls = stored_cls or ("msg msg-u" if role == "user" else "msg msg-a")
+            # or they render as assistant text; a fork's turn opener keeps its own (a
+            # cron card's label), and a user or assistant row's comes from its role.
+            keep_cls = _promote_from_ephemeral or role not in ("user", "assistant")
+            stored_cls = m.get("cls") if keep_cls else None
+            cls = stored_cls or default_row_cls(role)
             meta = m.get("meta")
             if isinstance(meta, dict) and "noteSession" in meta:
                 # The child's save keeps a note row only when its stamp names the
@@ -1687,6 +1727,7 @@ async def fork_slot(
             f"at_index={at_index if at_index is not None else 'last'},"
             f"direction={direction},"
             f"head_count={len(head_messages)},"
+            f"openers_omitted={openers_omitted},"
             f"prompt_len={len(prompt)},mode={new_slot.mode},"
             f"memory_mode={new_slot.memory_mode}"
             + (f",promoted_from={slot.memory_mode}" if _promote_from_ephemeral else "")
@@ -1713,7 +1754,9 @@ async def fork_slot(
             )
     _sync_dashboard_slots(state)
     state.push_slots_update()
-    return ForkResult(slot=new_slot, messages=len(visible), direction=direction)
+    return ForkResult(
+        slot=new_slot, messages=len(visible), direction=direction, openers_omitted=openers_omitted
+    )
 
 
 async def api_chat_slot_promote(request: web.Request) -> web.Response:

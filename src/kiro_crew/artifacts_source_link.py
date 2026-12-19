@@ -13,7 +13,9 @@ Instance fields written: none.
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -201,11 +203,24 @@ def _try_write_source_path(
     authorizes reads authorizes the write-back, so an edit to a linked
     project file lands in the project rather than being silently dropped.
     """
+    return _source_write_outcome(self, source_path, content, source_root) == "ok"
+
+
+def _source_write_outcome(
+    store: ArtifactStore, source_path: str, content: str, source_root: str = "", stamp: str = ""
+) -> str:
+    """The write-back behind :meth:`_try_write_source_path`, with its outcome.
+
+    Returns ``"ok"``, ``"busy"`` (another program held the file open; nothing
+    was written and a later attempt may succeed) or ``"refused"``. With *stamp*,
+    it writes only over the bytes the file holds at that stamp.
+    """
     try:
         # Same canonicalization as the read side — `.resolve()` prevents
         # symlink-based bypass of is_sensitive_path. Writing through a
         # symlink to a sensitive file is arguably worse than reading.
         from kiro_crew.platform_compat import (
+            file_held_open_elsewhere,
             names_a_verbatim_only_file,
             strip_extended_length_prefix,
         )
@@ -214,16 +229,16 @@ def _try_write_source_path(
         # Written through the folded path, so a verbatim-only name is refused
         # as on the read side.
         if names_a_verbatim_only_file(resolved):
-            return False
+            return "refused"
         p = strip_extended_length_prefix(resolved)
         if not p.is_absolute():
-            return False
+            return "refused"
         if is_sensitive_path(str(p)):
-            return False
+            return "refused"
         # Root-confinement re-check (same set as _try_read_source_path, via
         # the single producer): a symlink swap after relocate must not allow
         # writes outside the allowed roots.
-        allowed = self.allowed_source_roots(source_root)
+        allowed = store.allowed_source_roots(source_root)
         # Comparison stays INLINE — see allowed_source_roots() on why the
         # CodeQL sanitizer cannot be factored out.
         containing = next((r for r in allowed if p == r or p.is_relative_to(r)), None)
@@ -233,11 +248,11 @@ def _try_write_source_path(
                 "source_path %r resolved outside allowed roots; refusing write",
                 source_path,
             )
-            return False
+            return "refused"
         # Never create the file: the 'Add to artifacts' flow always links an
         # existing one.
         if not p.exists():
-            return False
+            return "refused"
         # Write through the descriptor-pinned helper, not by name. The
         # containment check above is on a RESOLVED path, so a symlink
         # swapped into the final component -- or into an ancestor directory
@@ -246,15 +261,146 @@ def _try_write_source_path(
         # worse than reading through one, so the same fd-pinned gate the
         # read side uses applies here: O_NOFOLLOW open first, then hardlink
         # / regular-file / real-path / sensitive checks on that descriptor.
-        if not hooks.safe_write_file_nolink(str(p), content, within_root=str(containing)):
+        # The engine, not its bool wrapper, so a file another program holds
+        # open answers "busy" instead of reading as a refusal.
+        base_hash, max_bytes = None, None
+        if stamp:
+            # A pending save's retry is a compare-and-swap on the bytes found at
+            # the stamp, so a save the holder makes during the write wins.
+            found = hooks.safe_read_file_bytes_nolink(
+                str(p), within_root=str(containing), max_bytes=MAX_CONTENT_BYTES
+            )
+            if found is None:
+                return "busy" if file_held_open_elsewhere(p) else "refused"
+            if _file_stamp(source_path) != stamp:
+                return "refused"
+            base_hash, max_bytes = hashlib.sha256(found).hexdigest(), MAX_CONTENT_BYTES
+        outcome = hooks._pinned_replace(
+            str(p), content, within_root=str(containing), base_hash=base_hash, max_bytes=max_bytes
+        )
+        if outcome == "busy":
+            logger.info("source_path %r is open in another program; not written yet", source_path)
+            return "busy"
+        if outcome != "ok":
             logger.warning(
                 "source_path %r refused by the descriptor-pinned write gate", source_path
             )
-            return False
-        return True
-    except (OSError, ValueError) as exc:
+            return "refused"
+        return "ok"
+    except (OSError, ValueError, hooks.FileTooLargeError) as exc:
+        # FileTooLargeError: a pending retry reads the file under
+        # MAX_CONTENT_BYTES, and a file past it is not an OSError.
         logger.warning("failed to write source_path %r: %s", source_path, exc)
-        return False
+        return "refused"
+
+
+def mirror_to_source(
+    store: ArtifactStore, art: Artifact, content: str, prior: str | None = None
+) -> None:
+    """Write *content* back to linked artifact *art*'s file and record the outcome.
+
+    The caller holds the store lock and persists *art*. A busy file keeps the
+    link and records its stamp in ``source_mirror_pending``; a file edited
+    while the save was pending is never written over: the artifact demotes.
+    """
+    pending = art.source_mirror_pending
+    # Taken BEFORE the attempt, so a holder's save during it moves the stamp.
+    stamp = _file_stamp(art.source_path)
+    if pending and stamp != pending:
+        # The stamp moved, but the file may hold this save or the *prior* one
+        # it replaces: a retry that wrote it, then failed to persist the stamp.
+        found = store._try_read_source_path(art.source_path, art.source_root)
+        if found not in (content, content if prior is None else prior):
+            logger.warning("artifact %s: %s changed while a save waited", art.slug, art.source_path)
+            _demote_to_copy(art)
+            return
+        pending = stamp  # still a compare-and-swap, on the bytes at this stamp
+    outcome = _source_write_outcome(store, art.source_path, content, art.source_root, pending)
+    if outcome == "ok":
+        art.source_mirror_pending = ""
+        return
+    if outcome == "busy":
+        art.source_mirror_pending = pending or stamp
+        return
+    _demote_to_copy(art)
+
+
+def _file_stamp(source_path: str) -> str:
+    """``mtime_ns:size`` of *source_path*, or ``"unknown"`` when it cannot be read.
+
+    A stat needs no open handle, so it answers while another program holds the
+    file. ``"unknown"`` never equals a later stamp, so a pending save whose file
+    could not be stamped is never written over it.
+    """
+    try:
+        st = os.stat(Path(source_path).expanduser())
+    except (OSError, ValueError):
+        return "unknown"
+    return f"{st.st_mtime_ns}:{st.st_size}"
+
+
+def pending_save_text(store: ArtifactStore, art: Artifact) -> str:
+    """The save held in ``current.html``, exactly as the caller gave it.
+
+    The store writes it as given, and a text-mode read would fold its ``\\r\\n``. A record
+    still holding a save an earlier store wrote has no as-given mark, and its bytes keep
+    that store's form, each ``\\n`` as ``os.linesep`` (see :func:`write_save_text`): undo that.
+    """
+    raw = store._read_bytes(store._artifact_dir(art.slug) / "current.html").decode("utf-8")
+    return raw if art.source_mirror_pending_as_given else raw.replace(os.linesep, "\n")
+
+
+def write_save_text(store: ArtifactStore, art: Artifact, text: str) -> bool:
+    """Write the save *text* to ``current.html`` in the form :func:`pending_save_text` reads.
+
+    While *art* holds a save an earlier store wrote (a stamp with no as-given mark), *text*
+    is stored that store's way, each ``\\n`` as ``os.linesep``, and the mark stays unset:
+    whichever later write fails, the record on disk names the form of these bytes. Any
+    other record gets *text* as given and the mark. Returns True for the earlier form.
+    """
+    old_form = holds_old_form(art)
+    store._write_text(
+        store._artifact_dir(art.slug) / "current.html",
+        text.replace("\n", os.linesep) if old_form else text,
+    )
+    if not old_form:
+        art.source_mirror_pending_as_given = True
+    return old_form
+
+
+def holds_old_form(art: Artifact) -> bool:
+    """True while *art* holds a save an earlier store wrote: a stamp with no as-given mark."""
+    return bool(art.source_mirror_pending) and not art.source_mirror_pending_as_given
+
+
+def rewrite_ended_hold(store: ArtifactStore, art: Artifact, text: str) -> None:
+    """Write the save *text* to ``current.html`` as given once its earlier-form hold ended.
+
+    Call it only after the record without the stamp is written. Until then the bytes keep
+    the earlier form that the markless stamp names. Does nothing while *art* is still held.
+    A failed write is logged: the copy keeps the earlier form, as that store left it.
+    """
+    if art.source_mirror_pending:
+        return
+    try:
+        store._write_text(store._artifact_dir(art.slug) / "current.html", text)
+    except OSError:
+        logger.warning("artifact %s: could not rewrite its copy as given", art.slug, exc_info=True)
+
+
+def _demote_to_copy(art: Artifact) -> None:
+    # The mirror was REFUSED (read-only file, a concurrent save, a path outside
+    # its root...). A live pointer would serve the file's old text back and
+    # hide the edit in current.html, so the artifact owns its copy and keeps
+    # source_path as provenance; the caller persists it across restarts.
+    logger.warning(
+        "artifact %s could not mirror to %s; keeping the artifact's own "
+        "copy authoritative (source_copy_only)",
+        art.slug,
+        art.source_path,
+    )
+    art.source_copy_only = True
+    art.source_mirror_pending = ""
 
 
 def relocate(self: ArtifactStore, slug: str, source_path: str, source_root: str = "") -> Artifact:
@@ -287,10 +433,15 @@ def relocate(self: ArtifactStore, slug: str, source_path: str, source_root: str 
                 "a dashboard package is store-owned: kind='dashboard' takes no "
                 "source_path, so it cannot be relocated onto a file"
             )
+        # Clearing the stamp ends the hold: read an earlier-form save while the stamp names it.
+        held = pending_save_text(self, art) if holds_old_form(art) else None
         art.source_path = source_path
         art.source_root = source_root
         # Relocate is an explicit "track THIS file" act, so it promotes a copy
         # into a live pointer; otherwise reads and edits would ignore the file.
         art.source_copy_only = False
+        art.source_mirror_pending = ""
         self._write_meta(art)
+        if held is not None:
+            rewrite_ended_hold(self, art, held)
         return art

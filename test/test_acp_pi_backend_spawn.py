@@ -194,6 +194,38 @@ def test_only_a_bots_worker_and_own_chat_and_a_conductor_keep_pi_own_mcp_config_
     }
 
 
+def test_on_windows_pi_starts_in_the_drive_spelling_of_a_network_folder(
+    monkeypatch, tmp_path
+) -> None:
+    """cmd.exe, which runs the launcher, cannot stay in a network (UNC) folder. A drive
+    letter already linked to its share names the same folder, so the read-back and the
+    child both start pi there; with no such letter, or off a share, nothing is set and
+    an inherited value is dropped."""
+    from kiro_crew.dashboard import chat_folders_paths
+
+    monkeypatch.setattr(acp_client.platform_compat, "IS_WINDOWS", True)
+    drives = {"Z:": "\\\\srv\\share"}
+    monkeypatch.setattr(chat_folders_paths, "_mapped_drives", lambda: drives, raising=False)
+    seen = {}
+    for name, folder in (
+        ("mapped", "\\\\srv\\share\\proj"),
+        ("unmapped", "\\\\other\\share\\proj"),
+        ("local", "C:\\work\\proj"),
+    ):
+        (tmp_path / name).mkdir()
+        rig = _PiLaunchRig(monkeypatch, tmp_path / name)
+        rig.client._spawn_work_dir = folder
+        rig.run()
+        env = {"KIROCREW_PI_LAUNCH_DIR": "Y:\\stale"}
+        rig.adapter.apply_spawn_env(env)
+        seen[name] = (rig.args_of("verify")[5], env.get("KIROCREW_PI_LAUNCH_DIR"))
+    assert seen == {
+        "mapped": ("Z:\\proj", "Z:\\proj"),
+        "unmapped": ("", None),
+        "local": ("", None),
+    }
+
+
 def test_no_launcher_is_named_before_the_gate_is_verified() -> None:
     """An adapter that never resolved a plan sets nothing: no launcher, no nonce."""
     env: dict[str, str] = {"PATH": "/opt/bin"}

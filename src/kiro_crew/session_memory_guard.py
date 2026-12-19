@@ -280,7 +280,7 @@ def scan_host(
     walked: the tree below it is not Crew's.
 
     BLOCKING: the Linux view reads every ``/proc/<pid>/stat`` on the host, so it is
-    built here, on the maintenance executor, never on the loop.
+    built here, on a worker thread, never on the loop.
     """
     view = host_view()
     if view is None:
@@ -326,7 +326,7 @@ def _is_mcp(cmdline: bytes) -> bool:
 def scan(runtimes: dict[int, str], protected: frozenset[int], view: ProcessView) -> list[Candidate]:
     """Every tier-1 and tier-2 tree under *runtimes* (pid -> owning session key).
 
-    BLOCKING: run on the maintenance executor, never the loop.
+    BLOCKING: run on a worker thread, never the loop.
     """
     out: list[Candidate] = []
     for runtime, key in runtimes.items():
@@ -658,7 +658,7 @@ def bound_items(
 def stop(candidate: Candidate, protected: frozenset[int]) -> tuple[int, str]:
     """Stop *candidate* leaf first; ``(processes ended, "TERM" | "KILL")``. Linux only.
 
-    BLOCKING: run on the maintenance executor. ``terminate_pids_pinned`` waits the
+    BLOCKING: run on a worker thread. ``terminate_pids_pinned`` waits the
     whole grace only when a target outlived SIGTERM, so the label is inferred from the
     elapsed time: ``KILL`` means the grace ran out and SIGKILL was sent to any
     survivor. shortcut: a thread descheduled for the whole grace reads ``KILL`` for a
@@ -830,7 +830,7 @@ def _psi_field(trigger: str) -> str:
 
 
 async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> None:
-    from kiro_crew.executors import maintenance_executor
+    from kiro_crew.executors import guard_executor
 
     state: MemoryGuardState = manager._memory_guard
     loop = asyncio.get_running_loop()
@@ -844,7 +844,7 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     # share (the chat-runtime-sharing preview) the root's ACP session id names the
     # one that started it, when it carries one (:func:`owners`).
     runtimes, protected = inputs.runtimes, inputs.protected
-    executor = maintenance_executor()
+    executor = guard_executor()
     candidates = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
     if candidates is None:
         if not state.unsupported_warned:

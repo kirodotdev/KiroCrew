@@ -2,7 +2,8 @@
 
 Covers ``GET /api/artifacts/{slug}`` (the content, a 404, a JSON 500 for an artifact the store
 cannot read, and the ``referenced`` breadcrumb an agent read records and audits while a browser
-or restricted read records nothing),
+or restricted read records nothing, and the content redaction it shares with the version
+read and the update kept off the event loop),
 delete (restricted sessions refused, the published copy withdrawn before the local delete,
 and the destination states that refuse or allow it), the publish reprobe notice, and the
 version list and lookups. MagicMock requests and a real store from
@@ -27,6 +28,7 @@ from kiro_crew.dashboard.handlers.artifacts import (
     api_artifact_detail,
     api_artifact_events,
     api_artifact_reprobe_notice,
+    api_artifact_update,
     api_artifact_version_detail,
     api_artifact_versions,
 )
@@ -240,6 +242,39 @@ class TestDetail:
             pytest.fail("the read failure escaped the handler, so aiohttp answers a plain-text 500")
         assert resp.status == 500
         assert _json_body(resp) == {"error": "cannot read /x/current.html"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("handler", "match", "body"),
+        [
+            (api_artifact_detail, {"slug": "x"}, None),
+            (api_artifact_version_detail, {"slug": "x", "version": "1"}, None),
+            (api_artifact_update, {"slug": "x"}, {"content": "<p>v2</p>"}),
+        ],
+    )
+    async def test_the_content_redaction_runs_off_the_event_loop(
+        self, isolated_store, patch_restricted, monkeypatch, handler, match, body
+    ) -> None:
+        """Redacting a page of a few MB takes seconds, and every chat, cron run and
+        heartbeat waits while it holds the loop."""
+        import threading
+
+        from kiro_crew.dashboard.handlers.artifacts_parts import record_serialization
+
+        isolated_store.create(name="x", content="<p>v1</p>", slug="x")
+        content_threads: list[int] = []
+        real_redact = record_serialization.redact_credentials
+
+        def _recording_redact(text, *args, **kwargs):
+            if text.startswith("<p>"):
+                content_threads.append(threading.get_ident())
+            return real_redact(text, *args, **kwargs)
+
+        monkeypatch.setattr(record_serialization, "redact_credentials", _recording_redact)
+        resp = await handler(_request(match=match, body=body))
+        assert resp.status == 200
+        assert content_threads, "the content was never redacted"
+        assert threading.get_ident() not in content_threads
 
 
 class TestDelete:

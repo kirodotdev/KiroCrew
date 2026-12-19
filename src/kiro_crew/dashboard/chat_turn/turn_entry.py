@@ -14,7 +14,13 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
+from kiro_crew.dashboard.background_tasks import (
+    bot_wake_session,
+    is_kas_wake_slot,
+    wake_follows_chat_mode,
+)
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
+from kiro_crew.dashboard.deny_override import note_turn_opener
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
@@ -355,6 +361,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # the depth-1 re-entry runs inside the same turn and must keep a narrowing
         # the turn already took.
         slot._turn_channel_narrowed = False
+        slot._turn_run_from_channel = False
+        slot._turn_foreign_steered = False
         slot._turn_channel_origin = bool(_directive_channel_origin)
         slot._turn_user_sent = bool(_directive_user_origin) and not _directive_channel_origin
         # A retry or continuation the runner queued carries user origin but is
@@ -369,9 +377,21 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # `_turn_owner_sent` is overwritten here. Adopted only for a turn the
         # person sent.
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
+        # Whether this turn's deny-rule refusals follow the chat's mode, and whether
+        # it marks the chat for its later background turns (``deny_override``).
+        _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
+        note_turn_opener(slot, _crew_log_actor, slot._turn_owner_sent, background=_kas_wake_turn)
+        if _kas_wake_turn and not wake_follows_chat_mode(slot):
+            # A job's wake follows the chat's mode only where its approvals do (never
+            # in a Bot's chat), so no deny-rule override is answered by YOLO or Trust.
+            slot._turn_mode_opener = False
         # The assistant rows this turn writes say the agent started it
         # (`_segment_row_meta`); every outermost turn sets it, so no turn inherits it.
         slot._turn_agent_started = turn._agent_started
+        # A Bot's job turn is marked from its open, before its admission stores what
+        # its sub-agents inherit; every other turn as before (``_note_kas_wake``).
+        slot._turn_kas_wake_sid = bot_wake_session(state, slot) if _kas_wake_turn else ""
+        slot._kas_typed_mark = None  # the last typed turn's; this one marks its own
         slot._turn_wrote_text = False
         # A new turn means the slot has moved past any approval that timed out
         # in an earlier one: no prompt is open now. End a loop's approval hold
@@ -576,6 +596,14 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # object must hold it before the cut is published on the slot. Nothing touches it
     # between here and the flag block.
     turn._produced_visible_output = False
+    # Set after the session claim when this turn reads a turn KAS started on its
+    # own (kiro_crew.kas_workflows.router.observe_from_turn); read after the stream.
+    turn._kas_observe = False
+    # Set when this agent-started turn is one KAS began for a background job
+    # (``dashboard.background_tasks``); read by the approval gate.
+    turn._kas_wake = False
+    # A typed turn's mark of the wakes already taken, in a Bot's chat only.
+    turn._kas_wake_mark = None
     # Continues the slot's counter rather than starting at 0: seqs are ordered
     # across turns so a client floor from an earlier turn sits below every
     # chunk of this one (see _ChatSlot._chunk_seq).
@@ -736,6 +764,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # tool_call_id -> what the call's PostToolUse SPEC hooks match on
     # (``spec_hooks.PostToolIdentity``), only where Crew fires them.
     turn._pending_tool_ids = {}
+    # tool_call_id -> the call's PostToolUse ``tool_input``: what its PreToolUse got
+    # (``hooks.hook_tool_input``), from its tool_call frame or permission request.
+    turn._pending_tool_inputs = {}
     # The `ts` of every row ALREADY in this slot when the turn began, so a row
     # this turn appended can be told from one that predates it.
     #
@@ -1246,6 +1277,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     slot._steer_segment_cut = None
     slot._notice_segment_cut = None
     slot._compact_command_turn = False
+    slot._kas_observing = False
     # Same lifecycle for the child-fidelity opt-in latched at turn start:
     # it is THIS consumer's promise to render the low-fidelity downgrade
     # card. Leaving it set would let a later, fidelity-UNAWARE consumer of

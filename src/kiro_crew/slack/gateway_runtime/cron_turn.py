@@ -161,6 +161,9 @@ async def _cron_run_single(
     # Whether its context is in the conversation, which a capped turn also
     # counts as (``reinjection_landed``); the re-arms read it.
     _reinjection_landed = False
+    # Whether the prompt itself landed, which settles the context it carried; a wake
+    # turn's failure after it is the run's verdict, not the prompt's.
+    _context_landed = False
     # Whether this run's stream returned. Once it has, a re-run's later error (its
     # delivery) is its own, and the frame that re-ran it charges it as such.
     _turn_returned = False
@@ -179,6 +182,18 @@ async def _cron_run_single(
         if getattr(ev, "text", "") == "completed":
             _box["completed"] = True
 
+    # The deny-rule refusals this run has not told the owner about yet.
+    _deny_hits: list[tuple[str, str, bool]] = []
+    # KAS background jobs: this run reads its own (``agent_sdk.background_settle``).
+    from kiro_crew.agent_sdk import background_settle as _jobs_settle
+    from kiro_crew.cron_service import held_fires as _held_fires
+
+    _jobs_admitted = False
+    # Whether the landed prompt's Stop hook already fired, before its jobs were read.
+    _stop_hook_fired = False
+    # What the run's turns before its last wake turn used, which that turn's start zeroes.
+    _jobs_usage: Any = None
+    _jobs_stats: Any = None  # the stats object the last wake turn found, before it began
     try:
         assert self.sessions is not None
         assert self.ctx_builder is not None
@@ -197,7 +212,8 @@ async def _cron_run_single(
         # a job without one keeps the cwd resolved above.
         from kiro_crew.cron_service.fields import cron_session_cwd
 
-        _single_cwd = await asyncio.to_thread(cron_session_cwd, job, _single_cwd)
+        # The directory of the job version the fire captured, which its waivers are for.
+        _single_cwd = await asyncio.to_thread(cron_session_cwd, cap.deny_view or job, _single_cwd)
         _dispatch_agent = _single_kagent or cron_agent or None
         # ── Missing-agent guard ──
         # A template name that resolves to no agent (renamed or uninstalled)
@@ -260,10 +276,11 @@ async def _cron_run_single(
         # agent-less cron. `session.agent` stores the `agent` kwarg verbatim.
         _live_agent = self._retained_session_agent_mismatch(job, session_key, _dispatch_agent)
         if _live_agent is not None:
-            logger.info(
-                "Cron '%s': session retained under agent %r but this fire "
+            logger.warning(
+                "Cron '%s' (%s): session retained under agent %r but this fire "
                 "dispatches %r; deferring rather than reusing its runtime",
                 job.name,
+                job.id,
                 _live_agent,
                 _dispatch_agent or "",
             )
@@ -316,6 +333,9 @@ async def _cron_run_single(
             )
 
         _single_mode = _fire_mode()
+        # Before the session starts, so its start states background jobs on.
+        _jobs_settle.admit(session_key)
+        _jobs_admitted = True
         (
             client,
             is_new,
@@ -326,6 +346,13 @@ async def _cron_run_single(
             job, cron_execution, session_key, _dispatch_agent, _single_cwd, _single_crew
         )
         _acquired = True
+        # Read before the first-turn adjustment below: whether this acquire made
+        # the session, so a waiver reaches only a session launched as asked for.
+        from kiro_crew.dashboard import cron_deny_allow as _deny_allow
+
+        _waiver_cwd_ok = await asyncio.to_thread(
+            _deny_allow.session_launch_ok, client, _single_cwd, job, bool(is_new)
+        )
         # A backoff re-run on the session a transient error released before its
         # prompt went out still sends that session's first turn.
         is_new, _resumed = _cron_reclaimed_first_turn(job, session_key, is_new, _resumed)
@@ -345,12 +372,16 @@ async def _cron_run_single(
         )
 
         async def _reclaim() -> tuple[tuple[Any, bool, bool], Any]:
-            nonlocal _model_downgraded, _run_provider
+            nonlocal _model_downgraded, _run_provider, _waiver_cwd_ok
             got, fresh, resumed, downgraded, tok = await self._acquire_with_model_fallback(
                 job, cron_execution, session_key, _dispatch_agent, _single_cwd, _single_crew
             )
             _model_downgraded = _model_downgraded or downgraded
             _run_provider = got
+            # The waiver follows the runtime the turn runs on: the reclaimed one.
+            _waiver_cwd_ok = await asyncio.to_thread(
+                _deny_allow.session_launch_ok, got, _single_cwd, job, bool(fresh)
+            )
             return (got, fresh, resumed), tok.entry
 
         # A batch a person's turn projected with folder hooks is re-projected for
@@ -459,15 +490,30 @@ async def _cron_run_single(
         # ``cron_turn_sequence.py``. acp reports no duration, so this is the row's fallback.
         _turn_t0 = time.monotonic()
         _gate = _GateTally()
+        _gate.deny_hits = _deny_hits
+        # The deny rules the owner allowed for this job, and an allow-once (used up here).
+        from kiro_crew.dashboard import cron_deny_allow
+
+        # The bell is told as each refusal is recorded; the calls after the run
+        # tell the whole set again (the same keyed note) and post the channel line.
+        _gate.on_deny_hit_noted = lambda hit: cron_deny_allow.tell_refused_later(
+            self, job, [hit], channel=False
+        )
+        _deny_waivers = await asyncio.to_thread(cron_deny_allow.run_waivers, cap.deny_view)
         _directive_refusals: list[str] = []
         _directives: set[str] = set()
+        from kiro_crew.cron_service.mcp_check import listed_server_aliases
+
+        _listed_at_start = await listed_server_aliases()
+        _servers_called: set[str] = set()
         _prompt_dispatched = True
-        result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
-            client,
-            full_message,
+        # This run's session reads the turns its jobs start once its turn ends.
+        _jobs_on = _jobs_settle.track(session_key, client)
+        _turn_kwargs: dict[str, Any] = dict(
             job_name=job.name,
             directive_refusals=_directive_refusals,
             directives_completed=_directives,
+            mcp_servers_called=_servers_called,
             on_resume=lambda: settle_turn(self.sessions, session_key),
             # The gate resolves this session's governance profile, as it does
             # for a chat turn, and refuses when it cannot evaluate. The agent is
@@ -515,14 +561,134 @@ async def _cron_run_single(
             on_compaction=_note_compaction,
             fallback_models=configured_fallback_chain(),
             spec_hooks=_hook_turn,
+            deny_waivers=(
+                cron_deny_allow.turn_waivers(_deny_waivers, cap.deny_view, job)
+                if _waiver_cwd_ok
+                else frozenset()
+            ),
+            on_deny_hit=_gate.note_deny_hit,
         )
+        result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
+            client, full_message, **_turn_kwargs
+        )
+        _prompt_stop = _turn_stop["reason"]
+        # Settled for the prompt now: a cancel during the wait keeps what it delivered.
+        _reinjection_landed = reinjection_landed(_prompt_stop)
+        _context_landed = stop_reason_landed(_prompt_stop)
+        # Only a prompt that landed waits for its jobs: one that failed ends the run as a
+        # failure, and the run's end stops its jobs (``background_settle.release``).
+        if (
+            _jobs_on
+            and stop_reason_landed(_turn_stop["reason"])
+            and _jobs_settle.has_work(session_key, client)
+        ):
+            # The run ends only once no job runs and the last turn a job's end started
+            # has ended, each read through this turn's own gate and approvals, by the
+            # run's own deadline; its text and any stop are this run's result.
+            # The prompt landed: its Stop hook fires for it now, and its attempt keeps
+            # what it received inline and ends here, so a wake turn after it is an
+            # attempt of its own.
+            note_turn_landed(self.sessions, session_key)
+            settle_turn(self.sessions, session_key)
+            await _hook_turn.stop(result_text)
+            _stop_hook_fired = True
+            # The text a failed wake turn streamed: the run's verdict is the failure,
+            # and its text stays in the result.
+            _failed_wake: list[str] = []
+            # Each landed wake's reply, empty ones too: its Stop hook fires after the wait.
+            _landed_wakes: list[str] = []
+
+            async def _read_wake() -> str:
+                nonlocal _carried_credits, _jobs_usage, _jobs_stats
+                from kiro_crew.llm_helpers_parts.turn_usage import _billing_stats, _sum_usage
+
+                # Billed with the run's row: the wake's own start zeroes the counters.
+                _before = provider_last_turn_usage(client)
+                _jobs_stats = _billing_stats(client)
+                _jobs_usage = _before if _jobs_usage is None else _sum_usage(_jobs_usage, _before)
+                # Until it ends well, a turn that fails, raises or is cut at the
+                # deadline is the run's verdict: a failure, never a success.
+                _turn_stop["reason"] = _jobs_settle.WAKE_UNFINISHED
+                try:
+                    text, more = await _cron_stream_with_posttoken_resume(
+                        client, "", agent_started=True, **_turn_kwargs
+                    )
+                except (Exception, asyncio.CancelledError) as _wake_exc:
+                    # What a timed-out or cut turn streamed first stays in the result,
+                    # and a cut continuation's earlier prompts stay billed.
+                    _failed_wake.append(str(getattr(_wake_exc, "partial_output", "") or ""))
+                    _cut_credits = getattr(_wake_exc, "carried_credits", None)
+                    if isinstance(_cut_credits, (int, float)) and _cut_credits:
+                        _carried_credits = (_carried_credits or 0.0) + _cut_credits
+                    raise
+                if more:
+                    _carried_credits = (_carried_credits or 0.0) + more
+                if not stop_reason_landed(_turn_stop["reason"]):
+                    # This failure is the run's verdict: no later turn reads over it.
+                    _failed_wake.append(text)
+                    raise RuntimeError(f"the turn ended {_turn_stop['reason'] or 'early'}")
+                # A landed wake keeps what it received inline; the next is its own.
+                # Its Stop hook fires once the wait is over, outside its cutoff.
+                _landed_wakes.append(text)
+                note_turn_landed(self.sessions, session_key)
+                settle_turn(self.sessions, session_key)
+                return text
+
+            def _unsettled() -> None:
+                # Jobs stopped or a turn left unread: the run did not finish. A wake's
+                # own failure (its stop reason) is kept as the reason; a cancel no
+                # teardown owns would read as a clean run, so it is unfinished too.
+                _teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc else ""
+                if stop_reason_landed(_turn_stop["reason"]) or (
+                    not _teardown and not _cron_stopped_early(_turn_stop["reason"])
+                ):
+                    _turn_stop["reason"] = _jobs_settle.WAKE_UNFINISHED
+
+            _until, _margin = _held_fires.background_jobs_until(job)
+            _wake_texts, _jobs_stopped = await _jobs_settle.read_wakes(
+                session_key,
+                client,
+                _until,
+                _read_wake,
+                max_wakes=_jobs_settle.MAX_RUN_WAKES,
+                stop_secs=_margin / 2,
+                on_unsettled=_unsettled,
+            )
+
+            async def _wake_stop_hooks() -> None:
+                for _wake_text in _landed_wakes:
+                    await _hook_turn.stop(_wake_text)
+
+            try:
+                # Within the half of the margin kept for the run's own report.
+                if _landed_wakes:
+                    # On the awake clock, as the wake reads: a host sleep spends none of it.
+                    await _jobs_settle.awake_bounded(
+                        _wake_stop_hooks(), max(0.0, _until + _margin / 2 - _jobs_settle.awake())
+                    )
+            except asyncio.TimeoutError:
+                logger.warning("Cron '%s': a wake turn's Stop hook ran out of time", job.name)
+            result_text = "\n\n".join(
+                part for part in (result_text, *_wake_texts, *_failed_wake, _jobs_stopped) if part
+            )
+        elif _jobs_on:
+            # Nothing to wait for; a job whose engine stopped is still named, and the
+            # run, its outcome unknown, did not finish (a failure already known stays).
+            _lost = _jobs_settle.lost_note(session_key, client)
+            if _lost and stop_reason_landed(_turn_stop["reason"]):
+                # The prompt itself landed: its Stop hook fires for its reply, and it
+                # keeps what it received inline.
+                note_turn_landed(self.sessions, session_key)
+                await _hook_turn.stop(result_text)
+                _stop_hook_fired = True
+                _turn_stop["reason"] = _jobs_settle.WAKE_UNFINISHED
+            result_text = "\n\n".join(p for p in (result_text, _lost) if p)
         _turn_returned = True
 
         # The prompt reached the model and the turn completed, so the
         # finally must NOT restore the re-injection flag -- only for a
         # succeeded stop reason.
         _turn_landed = stop_reason_landed(_turn_stop["reason"])
-        _reinjection_landed = reinjection_landed(_turn_stop["reason"])
         # A turn the engine stopped early returns its text as an answer; the run
         # failed. Its text stays the result, after the reason.
         _stopped_early = _cron_stopped_early(
@@ -535,7 +701,8 @@ async def _cron_run_single(
             note_turn_landed(self.sessions, session_key)
             # Per-interaction telemetry, as every landed-turn engine reports it.
             record_interaction_event(client, session_key, "cron")
-            await _hook_turn.stop(result_text)
+            if not _stop_hook_fired:
+                await _hook_turn.stop(result_text)
 
         # Recorded, not inferred from the text: the dedup hash below
         # swaps the placeholder for its count-free twin only when the
@@ -574,6 +741,11 @@ async def _cron_run_single(
             result_text = f"{_notices}\n\n{result_text}"
 
         job.set_run_result(result_text)
+        # After the result is set: recording awaits a read, and a reap that lands
+        # in that wait must still find the run's result.
+        from kiro_crew.cron_service.mcp_check import after_agent_run
+
+        await after_agent_run(self, job, _servers_called, listed_at_start=_listed_at_start)
 
         # Context-meter reading for the dashboard slot, captured NOW:
         # the finally block below resets this session, so the open
@@ -588,7 +760,16 @@ async def _cron_run_single(
         try:
 
             _used, _window = read_context_tokens(client)
-            _turn_usage = provider_last_turn_usage(client)
+            if _jobs_usage is None:
+                _turn_usage = provider_last_turn_usage(client)
+            else:
+                # The turns before the last wake turn (their calls, context and credits),
+                # then the last one's own figures only if it began billing: else they are
+                # still the turn already summed.
+                from kiro_crew.llm_helpers_parts.turn_usage import _sum_usage
+
+                _last = provider_last_turn_usage(client, since=_jobs_stats)
+                _turn_usage = _sum_usage(_jobs_usage, _last)
             if _carried_credits:
                 # See the sequence's site in ``cron_turn_sequence.py``: bill the interrupted
                 # prompt's snapshotted credits alongside the
@@ -646,6 +827,8 @@ async def _cron_run_single(
             await self._alert_cron_failure(job, job.last_error or _stopped_early)
         else:
             _gate_counted = _apply_gate_verdict(job, _gate)
+        # Its own task, so a deadline or Cancel from here on cannot lose it.
+        cron_deny_allow.tell_refused_later(self, job, _gate.deny_hits)
 
         # Session cleanup happens in finally block
         stored_result = await self._deliver_cron_agent_result(
@@ -675,6 +858,12 @@ async def _cron_run_single(
             )
             _defer_cron_before_dispatch(job, "gateway admission is closed")
             return None
+        # A run the reaper or a Cancel took is theirs to end: their kill is what
+        # made the turn raise, so neither retry below runs the job again.
+        _torn_down = self.cron_svc is not None and self.cron_svc.run_teardown(job.id) in (
+            "cancelled",
+            "reaped",
+        )
         # Attempt one retry for ACP process death before any dedup / alert.
         # Set once the ACP retry below enters its attempt. If that
         # attempt fails it may have dispatched, so the transient ladder
@@ -687,7 +876,8 @@ async def _cron_run_single(
             # A live backend that lost the session under the mapped id keeps
             # its session-map entry through the reset below, so the retry's
             # claim re-loads the SAME id on a fresh runtime.
-            _cron_turn_reloads(exc, prompt_dispatched=_prompt_dispatched)
+            not _torn_down
+            and _cron_turn_reloads(exc, prompt_dispatched=_prompt_dispatched)
             and not getattr(job, "_acp_retried", False)
             and self.sessions is not None
         ):
@@ -771,8 +961,10 @@ async def _cron_run_single(
         # of the outermost invocation only, and the recursive call
         # re-enters the full callback so a retry that succeeds runs
         # the complete delivery path.
-        if not _acp_retry_attempted and _cron_turn_backs_off(
-            job, exc, prompt_dispatched=_prompt_dispatched
+        if (
+            not _acp_retry_attempted
+            and not _torn_down
+            and _cron_turn_backs_off(job, exc, prompt_dispatched=_prompt_dispatched)
         ):
             _t_attempt = getattr(job, "_transient_attempts", 0)
             job._transient_attempts = _t_attempt + 1  # type: ignore[attr-defined]
@@ -827,7 +1019,7 @@ async def _cron_run_single(
             # is lost for that run. Roll back so the retry re-injects
             # full bodies, and hand the settle to the retry (the
             # finally below would otherwise settle a second time).
-            rollback_skill_bodies(self.ctx_builder, session_key, landed=_turn_landed)
+            rollback_skill_bodies(self.ctx_builder, session_key, landed=_context_landed)
             _needs_reinjection = False
             await asyncio.sleep(_delay)
             # On this run's own key, as the ACP arm above.
@@ -873,7 +1065,15 @@ async def _cron_run_single(
             raise _rerun_returned_exc
         raise
     finally:
+        # An allow-once the owner gave this run ends with it; a run cut short
+        # (deadline, cancel, failure) still tells the owner what was refused.
+        from kiro_crew.dashboard import cron_deny_allow as _cron_deny_allow
+
+        _cron_deny_allow.end_run(job.id)
+        _cron_deny_allow.tell_refused_later(self, job, _deny_hits)
         running_bot_turns.end(_bot_turn)  # first, so nothing below can skip it; never raises
+        if _jobs_admitted:
+            _jobs_settle.release(session_key)
         assert self.sessions is not None
         # Before the reset below: a turn that consumed the post-compaction
         # flag but never landed, or whose backend compacted the session,
@@ -886,7 +1086,7 @@ async def _cron_run_single(
             landed=_reinjection_landed,
             compacted=_turn_compaction["completed"],
         )
-        rollback_skill_bodies(self.ctx_builder, session_key, landed=_turn_landed)
+        rollback_skill_bodies(self.ctx_builder, session_key, landed=_context_landed)
         if _acquired:
             # The run is done with its key: the last sub-agent's cleanup may
             # retire it before the run's claim is released.

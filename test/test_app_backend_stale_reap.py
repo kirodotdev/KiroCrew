@@ -852,3 +852,110 @@ class TestDeadLeaderOrphanedGroup:
             "port": 9100,
             "spawn_instance": "inst-a",
         }
+
+
+class TestLiveLeaderThatExitsOnSigterm:
+    """A live leader that dies on the SIGTERM can leave its group running.
+
+    On Linux the recorded leader is the sandbox launcher's parent, which has no SIGTERM
+    handler, while the server it forked may ignore the signal and keep the app's port.
+    The leader being gone after the SIGTERM is then the dead-leader state, and the row
+    is the surviving server's only handle.
+    """
+
+    LEADER = 4321
+    MEMBER = 555
+
+    def _launcher_leader(self, monkeypatch, *, member_survives_sigkill):
+        """Model the launcher shape: the leader ends on SIGTERM, its member does not."""
+        state = {"leader": True, "member": True}
+        calls: list[tuple[int, object]] = []
+        monkeypatch.setattr(
+            backend_mod.platform_compat,
+            "pid_liveness",
+            lambda _pid: backend_mod.platform_compat.PID_ALIVE,
+        )
+        monkeypatch.setattr(backend_mod, "_proc_start_time", lambda _pid: "ST-1")
+
+        def _pinned(pid, expected, sig, **_k):
+            state["leader"] = False  # the launcher parent has no SIGTERM handler
+            return True
+
+        monkeypatch.setattr(backend_mod.platform_compat, "kill_process_tree_pinned", _pinned)
+        monkeypatch.setattr(
+            backend_mod,
+            "_pid_alive",
+            lambda pid: state["leader"] if pid == self.LEADER else state["member"],
+        )
+        monkeypatch.setattr(backend_mod, "group_vouching_available", lambda: True)
+        monkeypatch.setattr(
+            backend_mod.platform_compat, "pgroup_exists", lambda _pgid: state["member"]
+        )
+
+        def _signal(pgid, sig, instance, *, expected=None):
+            assert pgid == self.LEADER and instance == "inst-a"
+            calls.append((sig, expected))
+            members = {self.MEMBER: "s555"}
+            if sig == backend_mod.platform_compat.SIGTERM:
+                return members, members  # the server ignores it
+            if not member_survives_sigkill:
+                state["member"] = False
+                return members, members
+            return members, {}
+
+        monkeypatch.setattr(backend_mod, "signal_orphaned_spawn_group", _signal)
+        monkeypatch.setattr(backend_mod, "sel", lambda: None)
+        monkeypatch.setattr(backend_mod, "_REAP_SIGTERM_GRACE", 0.02)
+        monkeypatch.setattr(backend_mod, "_REAP_POLL_INTERVAL", 0.01)
+        return state, calls
+
+    def test_a_member_that_survives_keeps_the_row(self, pidfile, monkeypatch):
+        backend_mod._write_pidfile(
+            {"app": {"pid": 4321, "start_time": "ST-1", "port": 9100, "spawn_instance": "inst-a"}}
+        )
+        state, calls = self._launcher_leader(monkeypatch, member_survives_sigkill=True)
+
+        assert backend_mod._reap_stale_app_backends() == 1
+
+        assert [c[0] for c in calls] == [
+            backend_mod.platform_compat.SIGTERM,
+            backend_mod.platform_compat.SIGKILL,
+        ], "the surviving group must be escalated through the vouched helper"
+        assert calls[1][1] == {self.MEMBER: "s555"}
+        assert state["member"]
+        assert "app" in backend_mod._read_pidfile(), (
+            "a live member still holds the port, so its only handle must be kept"
+        )
+
+    def test_a_member_killed_by_the_escalation_drops_the_row(self, pidfile, monkeypatch):
+        backend_mod._write_pidfile(
+            {"app": {"pid": 4321, "start_time": "ST-1", "port": 9100, "spawn_instance": "inst-a"}}
+        )
+        state, calls = self._launcher_leader(monkeypatch, member_survives_sigkill=False)
+
+        assert backend_mod._reap_stale_app_backends() == 1
+
+        assert [c[0] for c in calls][-1] == backend_mod.platform_compat.SIGKILL
+        assert not state["member"]
+        assert backend_mod._read_pidfile() == {}
+
+    def test_a_row_without_an_instance_gets_no_signal_past_the_first(self, pidfile, monkeypatch):
+        backend_mod._write_pidfile({"app": {"pid": 4321, "start_time": "ST-1", "port": 9100}})
+        _state, calls = self._launcher_leader(monkeypatch, member_survives_sigkill=True)
+
+        assert backend_mod._reap_stale_app_backends() == 1
+
+        assert calls == [], "with no instance token nothing past the leader may be signalled"
+        assert backend_mod._read_pidfile() == {}
+
+    def test_a_host_that_cannot_vouch_drops_the_row_as_before(self, pidfile, monkeypatch):
+        backend_mod._write_pidfile(
+            {"app": {"pid": 4321, "start_time": "ST-1", "port": 9100, "spawn_instance": "inst-a"}}
+        )
+        _state, calls = self._launcher_leader(monkeypatch, member_survives_sigkill=True)
+        monkeypatch.setattr(backend_mod, "group_vouching_available", lambda: False)
+
+        assert backend_mod._reap_stale_app_backends() == 1
+
+        assert calls == []
+        assert backend_mod._read_pidfile() == {}

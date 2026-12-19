@@ -49,7 +49,7 @@ def _state(*slots: _ChatSlot, folders: list[dict[str, Any]] | None = None) -> Da
     state._folders = _folders() if folders is None else folders
     state._slots = {s.key: s for s in slots}
     state.push_slots_update = MagicMock()
-    # No archive by default: _folder_history_counts returns {} early on a falsy
+    # No archive by default: archived_folder_counts returns ({}, True) early on a falsy
     # conversation_log, which is what an app's delete consults for emptiness. A
     # bare MagicMock here would be iterated instead and raise.
     state.conversation_log = None

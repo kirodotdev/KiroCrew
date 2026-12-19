@@ -42,7 +42,6 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import Any
 
 from kiro_crew.recovery.policy import LayerPolicy, RecoveryPolicy
@@ -360,6 +359,12 @@ class ScopeSchedule:
     #: Bumped by each ``waiting -> probe`` move in :meth:`DependencyCoordinator.tick`.
     wave: int = 0
 
+    def deadline_start(self) -> float:
+        """When the wall-clock budget starts: the first report, or a stated quota reset."""
+        if self.last_kind == KIND_QUOTA_EXHAUSTED and self.server_retry_at is not None:
+            return max(self.since, self.server_retry_at)  # down until then, by its own word
+        return self.since
+
     def public(self) -> dict[str, Any]:
         return {
             "scope": self.scope,
@@ -382,6 +387,7 @@ class ScopeSchedule:
             server_retry_at=self.server_retry_at,
             attempts=self.attempts,
             phase=self.phase,
+            deadline_start=self.deadline_start(),
         )
 
 
@@ -401,6 +407,7 @@ class ScopeInstant:
     server_retry_at: float | None
     attempts: int
     phase: str
+    deadline_start: float = 0.0  # ScopeSchedule.deadline_start at the snapshot
 
 
 @dataclass(frozen=True)
@@ -588,8 +595,9 @@ class DependencyCoordinator:
         the answer needs the loop. So the refusal lands HERE, one tick later, on a
         waiter its own caller already popped: without the requeue the row is never
         woken and no schedule holds it, so the live run sits on a resume event that
-        nothing will set until its deadline cancels it. Requeueing is the same
-        answer the inline arm reaches by testing the boolean, one tick later.
+        nothing will set until its deadline cancels it. The inline arm needs no
+        requeue: it tests the boolean in the same tick, and a ``False`` takes the
+        row path in :meth:`_wake_one` or the drop in :meth:`_wake_rowless`.
         """
         try:
             if bool(self._wake_through(task_id, generation)):  # type: ignore[misc]
@@ -721,7 +729,7 @@ class DependencyCoordinator:
         before :meth:`rebuild` runs, not the normal path.
         """
         if self._wait_deadline > 0:
-            return sched.since + self._wait_deadline
+            return sched.deadline_start + self._wait_deadline
         return sched.retry_at + self.backoff_max_secs
 
     # -- reporting -----------------------------------------------------------
@@ -906,7 +914,7 @@ class DependencyCoordinator:
         return now + self.backoff_delay(sched.attempts)
 
     def _deadline_passed(self, sched: ScopeSchedule, now: float) -> bool:
-        return self._wait_deadline > 0 and (now - sched.since) > self._wait_deadline
+        return self._wait_deadline > 0 and (now - sched.deadline_start()) > self._wait_deadline
 
     def _attempts_exhausted(self, sched: ScopeSchedule) -> bool:
         """The probe-count cap; our own infrastructure scopes have none.
@@ -977,7 +985,13 @@ class DependencyCoordinator:
         """
         if self._store is None:
             return WAIT_STATE  # store-less by construction: the schedule is the record
-        deadline_at = sched.since + self._wait_deadline if self._wait_deadline > 0 else None
+        # A quota wait's reset can move out with a later report, which rewrites only
+        # that reporter's row: its row keeps no deadline, and the scope's own
+        # (``_deadline_passed``, from the latest reset) bounds every waiter at once.
+        quota = sched.deadline_start != sched.since
+        deadline_at = (
+            sched.since + self._wait_deadline if self._wait_deadline > 0 and not quota else None
+        )
         record = WaitRecord.dependency(
             sched.scope,
             since=sched.since,
@@ -1171,28 +1185,28 @@ class DependencyCoordinator:
         reason = f"dependency {sched.scope} retry ({sched.phase}, attempt {sched.attempts})"
         if self._wake_through is not None:
             delegated = False
-            if callbacks is not None:
-                if (task_id, generation) in live_waiters:
-                    from functools import partial
-
-                    # The deferred seam cannot answer here, so its refusal is
-                    # handled where it arrives: the caller already popped this
-                    # waiter, and a `False` (the manager does not own the run, or
-                    # the resume was refused) or a raise would otherwise leave the
-                    # row unwoken with nobody holding it -- the run then waits on
-                    # a resume event until its deadline cancels it. `_requeue_waiter`
-                    # is what the INLINE arm gets for free by testing the boolean.
-                    callbacks.append(
-                        partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
-                    )
-                    delegated = True
-            else:
+            if callbacks is None:
                 try:
                     delegated = bool(self._wake_through(task_id, generation))
                 except Exception:  # noqa: BLE001 - a broken seam falls back to the row path
                     logger.debug(
                         "dependency wake_through seam failed for %s", task_id, exc_info=True
                     )
+            elif (task_id, generation) in live_waiters:
+                from functools import partial
+
+                # The deferred seam cannot answer here, so its refusal is
+                # handled where it arrives: the caller already popped this
+                # waiter, and a `False` (the manager does not own the run, or
+                # the resume was refused) or a raise would otherwise leave the
+                # row unwoken with nobody holding it -- the run then waits on
+                # a resume event until its deadline cancels it. The INLINE arm
+                # needs no requeue: a `False` or a raise there falls through to
+                # the row path below in the same tick.
+                callbacks.append(
+                    partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
+                )
+                delegated = True
             if delegated:
                 # A live run owns this wake: admission writes ``wake_wait``
                 # under the run's generation when the lane slot is granted,
@@ -1275,15 +1289,7 @@ class DependencyCoordinator:
         """:meth:`_wake_one` for a waiter no row holds: its live run takes the wake,
         or nobody does (an ended run drops it). Nothing is written either way."""
         if self._wake_through is not None:
-            if callbacks is not None:
-                if (task_id, generation) in live_waiters:
-                    from functools import partial
-
-                    callbacks.append(
-                        partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
-                    )
-                    return True
-            else:
+            if callbacks is None:
                 try:
                     if bool(self._wake_through(task_id, generation)):
                         return True
@@ -1291,6 +1297,13 @@ class DependencyCoordinator:
                     logger.debug(
                         "dependency wake_through seam failed for %s", task_id, exc_info=True
                     )
+            elif (task_id, generation) in live_waiters:
+                from functools import partial
+
+                callbacks.append(
+                    partial(self._wake_through_or_requeue, task_id, generation, sched.scope)
+                )
+                return True
         logger.info("dependency coordinator: %s has no row or live run; dropped", task_id)
         self._drop_waiter(task_id, sched.scope)
         return False
@@ -1514,37 +1527,8 @@ def shared_retry_at(scope: str) -> float | None:
     return None if sched is None else float(sched.retry_at)
 
 
-def coordinator_from_config(
-    store: TaskStore | None,
-    agent_config: Any,
-    *,
-    capacity: Callable[[], int] | None = None,
-    on_wake: Callable[[str], None] | None = None,
-    wake_through: Callable[[str, int | None], bool] | None = None,
-    on_fail: Callable[[str, str], None] | None = None,
-    clock: Callable[[], float] = time.time,
-) -> DependencyCoordinator:
-    """Build a coordinator from an ``AgentConfig``: the ``dependency_*`` keys and
-    the shared ``recovery_backoff_*`` schedule."""
-
-    def _get(name: str, default: Any) -> Any:
-        return getattr(agent_config, name, default)
-
-    schedule = RecoveryPolicy.from_config(SimpleNamespace(agent=agent_config))
-    return DependencyCoordinator(
-        store,
-        clock=clock,
-        backoff=dependency_backoff(schedule),
-        max_attempts=_get("dependency_max_attempts", DEFAULT_MAX_ATTEMPTS),
-        wait_deadline_secs=_get("dependency_wait_deadline_secs", DEFAULT_WAIT_DEADLINE_SECS),
-        wake_per_tick=_get("dependency_wake_per_tick", DEFAULT_WAKE_PER_TICK),
-        wake_spacing_secs=_get("dependency_wake_spacing_secs", DEFAULT_WAKE_SPACING_SECS),
-        capacity=capacity,
-        on_wake=on_wake,
-        wake_through=wake_through,
-        on_fail=on_fail,
-    )
-
+# The config reader lives beside this module; bound here, its import path.
+from .dependency_config import coordinator_from_config  # noqa: E402
 
 __all__ = [
     "AUTH_STATE",

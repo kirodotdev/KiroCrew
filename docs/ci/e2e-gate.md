@@ -122,6 +122,7 @@ Config facts worth knowing before you touch a spec:
 | `workers` | 1 under `CI` | The harness sets `CI=1`, so the browser leg is serial. Specs rely on being the only worker against their gateway, so CI shortens the suite with more gateways, not more workers ([shards](#the-suite-runs-as-shards-each-with-its-own-gateway)). |
 | `retries` | 2 under `CI` | A detector, not a fix. A spec that passes only on a retry is counted under `flaky` in the JSON report (the HTML report lists it too), and `MAX_FLAKY_SPECS` then fails the run: fix the spec, never raise `retries`. |
 | `timeout` | 30s per test | Assertion (`expect`/`poll`) timeout stays at Playwright's 5s default so a genuine slowdown surfaces instead of passing inside a wide window. |
+| `captureGitInfo` | `{ diff: false }` | On a GitHub Actions pull request run (`GITHUB_ACTIONS` set, a `pull_request` event), Playwright's default diff capture runs `git fetch origin <PR base>` before any test, and the run waits for that fetch to end, past its own 3 s timeout. A hung fetch therefore delays the `setup` project. In [#55540](https://github.com/kirodotdev/KiroCrew/issues/55540) it held the run about 300 s. Counted from when the harness's sign-in link was minted, that is past the 5 minutes the link is accepted, so the setup failed with "Token required". The commit capture reads only the local checkout and stays on. |
 | `grepInvert` | excludes `@needs-agent` unless `PLAYWRIGHT_RUN_AGENT_SPECS` | The default run is the credential-less green set. The harness wires the fake backend, so it opts the agent specs back in. `@needs-live-agent` stays excluded either way and currently tags nothing. `@shared-crew` (two verified principals) is excluded unless `PLAYWRIGHT_RUN_SHARED_CREW`, and `@memory-evidence` unless `PLAYWRIGHT_RUN_MEMORY_EVIDENCE` ([below](#memory-embedding-states-one-dedicated-gateway-per-state)). |
 | browser | Playwright's own bundled Chromium | This fork vends no browser binary; CI installs it with `npx playwright install chromium`, restored from an `actions/cache` entry keyed on the exact `@playwright/test` version. `--with-deps` is deliberately NOT used — see [what CI does](#what-ci-does-around-the-command). |
 
@@ -519,6 +520,15 @@ scenario costs about three minutes; the CI helper enforces a 12-minute ceiling
 for the dedicated UI lane, without imposing that ceiling on the shared suite.
 `harness_environment()` is unit-tested in `test/test_harness.py`: the default
 skip, the drop, and that `KIROCREW_HOME`/`KIRO_HOME` stay pinned either way.
+It pins `KIROCREW_WORKSPACE` to `<home>-workspace`, a sibling folder removed with
+the home, over any inherited value: a fresh home has no saved workspace root, so
+without the pin `workspace_root()` falls back to `~/workplace/kirocrew-workspace`
+under the real HOME and the gateway's chat and task folders land there. It is not
+inside the home, because the essential-context guard refuses every path under
+`KIROCREW_HOME` outside a memory workspace as managed state.
+`test/test_e2e_smoke.py::test_a_chat_turn_writes_nothing_under_the_real_home`
+runs a chat turn on a real harness gateway with HOME pointed at a test folder and
+checks that no `workplace` folder appears under it.
 It also pins `KIROCREW_SKIP_APP_STORE_FETCH=1`, which no caller can drop: the
 app store answers from the bundled seed, so `GET /api/apps/registry` never pays
 the live catalog's uncached HTTPS round trip (bounded by `FETCH_TIMEOUT`, the
@@ -835,6 +845,19 @@ difference is named in `test/e2e/crew_api_contract_differences.py`.
 The fake backend answers the turns, so the cases hold the gateway's side of
 `POST /v1/responses` (what it accepts, refuses and the shape it answers in), not
 what a signed-in engine says.
+
+The same step runs `test/e2e/test_crew_api_openai_client.py`. It boots one
+`kirocrew gateway --headless` (`spawn_feature_gateway(headless=True)`) and calls
+it with the unmodified `openai` package, built with only `base_url`, `api_key`, a
+bounded timeout and no retries: the client lists the models, parses a streamed
+and a plain response to completion, turns a wrong key into its
+`AuthenticationError`, and the gateway serves no dashboard page and listens on
+loopback only. `openai` is a test-only pin in the dev dependency group.
+
+A harness gateway never inherits the variables a running gateway exports to its
+sessions (its port, checkout, interpreter and data home;
+`harness._RUNNING_INSTANCE_ENV`), so a test started from inside a Kiro Crew
+session boots against its own checkout and nothing else.
 
 ## Real-`kiro-cli` opt-in smoke
 

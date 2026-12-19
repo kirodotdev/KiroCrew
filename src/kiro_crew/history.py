@@ -128,8 +128,10 @@ from kiro_crew.history_listing_index import SessionListingIndex
 from kiro_crew.history_locks import (  # noqa: F401 - facade re-exports
     _FLOCK_ACQUIRE_TIMEOUT_S,
     _FLOCK_POLL_INTERVAL_S,
+    HistoryLockBusy,
     HistoryLockTimeout,
 )
+from kiro_crew.history_marker import ConsolidationRows  # noqa: F401 - facade re-export
 from kiro_crew.history_metadata_line import METADATA_READ_ATTEMPTS, METADATA_READ_RETRY_SECS
 from kiro_crew.history_offload import (  # noqa: F401 - facade re-exports
     _ON_LOOP_FALSY,
@@ -321,8 +323,10 @@ def __getattr__(name: str) -> Any:
 
 
 AttemptedSpan.__module__ = __name__
+ConsolidationRows.__module__ = __name__
 ThreadStoreUnreadable.__module__ = __name__
 HistoryLockTimeout.__module__ = __name__
+HistoryLockBusy.__module__ = __name__
 OnLoopPersistError.__module__ = __name__
 TranscriptWithheld.__module__ = __name__
 TranscriptBusy.__module__ = __name__
@@ -1206,6 +1210,8 @@ class ConversationLog:
     )
     _read_messages_with_rotated_head = _history_derivation._read_messages_with_rotated_head
     _derive_settled_chain_rows = _history_derivation._derive_settled_chain_rows
+    _settled_chain_hold = _history_derivation._settled_chain_hold
+    derive_within_chain = _history_derivation.derive_within_chain
     derive_recent = _history_derivation.derive_recent
 
     # -- Reply-thread sidecar (``history_threads``).

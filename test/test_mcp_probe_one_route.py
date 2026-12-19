@@ -84,3 +84,52 @@ async def test_a_non_owner_app_is_refused(monkeypatch):
         assert resp.status == 403
 
     await _with_client(run, monkeypatch, [_server("alpha")])
+
+
+async def _probe(client, path: str) -> tuple[int, dict]:
+    resp = await client.post(f"/api/mcp/probe/{path}", headers={"X-Test-Auth": "owner"})
+    return resp.status, json.loads(await resp.text())
+
+
+@pytest.mark.asyncio
+async def test_a_raw_slash_key_probes_the_row_it_is_listed_as(monkeypatch):
+    import kiro_crew.mcp_discovery as disc
+
+    # The list shows these keys under their aliases; the file holds the raw keys.
+    keys = {"rf-t4/slash": {}, "rf-t4 odd/名字.x": {}, "rf-t4-plain": {}}
+    monkeypatch.setattr(disc, "_load_mcp_json", lambda: keys)
+
+    async def run(client):
+        for path, row in [
+            ("rf-t4%2Fslash", "rf-t4-slash"),
+            ("rf-t4-slash", "rf-t4-slash"),
+            ("rf-t4%20odd%2F%E5%90%8D%E5%AD%97.x", "rf-t4-odd---.x"),
+            ("rf-t4-plain", "rf-t4-plain"),
+        ]:
+            status, body = await _probe(client, path)
+            assert (status, body["name"]) == (200, row), path
+        # A slash spelling no file holds is unknown, even when its alias is a row.
+        for path in ("rf-t4%2Fplain", "rf-t4%2Fnope"):
+            status, body = await _probe(client, path)
+            assert (status, body["code"]) == (404, "unknown_mcp_server"), path
+
+    servers = [_server("rf-t4-slash"), _server("rf-t4-odd---.x"), _server("rf-t4-plain")]
+    await _with_client(run, monkeypatch, servers)
+
+
+@pytest.mark.asyncio
+async def test_a_raw_key_of_a_row_that_folds_several_keys_is_refused(monkeypatch):
+    import kiro_crew.mcp_discovery as disc
+
+    # Both keys alias to ``team-foo`` and the list folds them into one row.
+    keys = {"team/foo": {}, "other:team/foo": {}}
+    monkeypatch.setattr(disc, "_load_mcp_json", lambda: keys)
+
+    async def run(client):
+        for path in ("team%2Ffoo", "other:team%2Ffoo"):
+            status, body = await _probe(client, path)
+            assert (status, body["code"]) == (409, "mcp_server_name_ambiguous"), path
+        status, body = await _probe(client, "team-foo")
+        assert (status, body["name"]) == (200, "team-foo")
+
+    await _with_client(run, monkeypatch, [_server("team-foo")])

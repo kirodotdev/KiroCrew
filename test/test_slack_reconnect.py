@@ -160,7 +160,9 @@ def seams(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             orch.slack = None
 
     monkeypatch.setattr(slack_events, "init_socket_mode", _init)
-    monkeypatch.setattr(slack_client_mod, "RealSlackClient", lambda token: f"client:{token}")
+    monkeypatch.setattr(
+        slack_client_mod, "RealSlackClient", lambda token, proxy=None: f"client:{token}"
+    )
     monkeypatch.setattr(slack_handler, "set_owner_id", seen.owner_ids.append)
     monkeypatch.setattr(slack_handler, "set_allowed_users", seen.allowed.append)
     return seen
@@ -321,6 +323,22 @@ def test_missing_tokens_disable_slack_without_a_handshake(seams) -> None:
     assert seams.init_calls == []
     orch.old_socket.close.assert_awaited_once()
     assert orch.dashboard_state.slack_client is None
+
+
+def test_a_reconnect_that_fails_forgets_the_workspace_it_left(seams, monkeypatch) -> None:
+    """A channel server's owner check matches against the built-in Slack's
+    workspace, so a connection that is closed names none."""
+    from kiro_crew.slack import enterprise
+
+    monkeypatch.setattr(enterprise, "_validated_team_id", "T0SAME")
+    monkeypatch.setattr(enterprise, "_validated_enterprise_id", "E0ORG")
+    monkeypatch.setattr(enterprise, "_workspace_connected", True)
+    assert enterprise.validated_workspace() == "E0ORG"
+    seams.creds = {"KIROCREW_OWNER_ID": "U0NEWOWNER"}
+    orch = _Orch()
+
+    assert _run(orch) == {"connected": False, "connect_error": rc.TOKENS_MISSING}
+    assert enterprise.validated_workspace() == ""
 
 
 def test_missing_owner_is_named(seams) -> None:
@@ -517,7 +535,7 @@ def _code_channel_turn_across_a_reconnect(
 
     old, new = _StatusClient(), _StatusClient()
     orch.slack = old
-    monkeypatch.setattr(slack_client_mod, "RealSlackClient", lambda token: new)
+    monkeypatch.setattr(slack_client_mod, "RealSlackClient", lambda token, proxy=None: new)
     monkeypatch.setattr(cc_status, "_gate", lambda: True)
     monkeypatch.setattr(cc_status, "_slack_provider", lambda: orch.slack)
 

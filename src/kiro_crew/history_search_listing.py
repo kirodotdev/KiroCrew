@@ -24,7 +24,7 @@ import os
 import threading
 from collections.abc import Callable
 from datetime import datetime
-from typing import IO, TYPE_CHECKING, NamedTuple
+from typing import IO, TYPE_CHECKING, Literal, NamedTuple
 
 from kiro_crew.history_search_query import logger
 from kiro_crew.mrkdwn_title import (
@@ -70,7 +70,7 @@ def _catalog_title(key: str, title: str, *, cut: bool) -> str:
     return title[:_FALLBACK_TITLE_CHARS] if cut else title
 
 
-#: Session files whose stat failed with something other than ENOENT, already
+#: Session files whose stat or read failed with an I/O error other than ENOENT, already
 #: warned about. One such file marks every listing incomplete, which keeps the
 #: dashboard's unread drain held for the process lifetime, so the warning must
 #: be visible; the listing runs every few seconds, so it is also logged only
@@ -116,16 +116,22 @@ def _project_crew_fields(meta: dict, line: dict) -> None:
             meta[field] = value
 
 
-def _warn_unreadable_session_file(path: str, error: OSError) -> None:
+def _warn_unreadable_session_file(
+    path: str, error: OSError | None, *, failed: Literal["stat'd", "read"] = "stat'd"
+) -> None:
+    """Warn once per path that *path* cannot be stat'd or, with ``failed="read"``, that a
+    read of it failed with an I/O error. *error* is None when that read reported no
+    exception (a head read by path). Only the path and the error are logged."""
     with _unreadable_session_files_lock:
         if path in _unreadable_session_files_warned:
             return
         _unreadable_session_files_warned.add(path)
     logger.warning(
-        "Session file %s cannot be stat'd (%s); the session list is reported "
+        "Session file %s cannot be %s (%s); the session list is reported "
         "incomplete and unread dots stay held until it is readable or removed",
         path,
-        error,
+        failed,
+        "I/O error" if error is None else error,
     )
 
 
@@ -327,6 +333,8 @@ def listing_row(
                 except Exception as exc:
                     reusable = False
                     volatile = isinstance(exc, OSError)
+                    if isinstance(exc, OSError):
+                        _warn_unreadable_session_file(path, exc, failed="read")
                 if "title" not in meta:
                     cached_head = _cached_head(log, key, identity, stat)
                     if cached_head is None:
@@ -336,6 +344,9 @@ def listing_row(
                 log._publish_if_current(
                     log._meta_cache, key, (identity, gen, fill), key=key, gen=gen
                 )
+        except FileNotFoundError:
+            # Gone since its stat: skipped as the stat above skips a missing file.
+            return ListingRow("gone", None, False, None, None, True)
         except Exception as exc:
             # Any failure keeps the scan's listing out of its memo. Only an I/O error
             # is retried by the next indexed listing: a line that does not parse reads
@@ -343,6 +354,8 @@ def listing_row(
             # this process, its generation.
             reusable = False
             volatile = volatile or isinstance(exc, OSError)
+            if isinstance(exc, OSError):
+                _warn_unreadable_session_file(path, exc, failed="read")
     meta.setdefault("memory_mode", "persistent")
     if (
         "title" in meta
@@ -366,11 +379,22 @@ def listing_row(
             title, has_messages = cached_head
         else:
             title, has_messages = head if head is not None else scan_head(path)
+            if title is _UNREADABLE and head is None:
+                # The read by path raised: a file removed since its stat is gone, as the
+                # stat above skips it; any other failure is a failed read, below.
+                try:
+                    os.stat(path)
+                except FileNotFoundError:
+                    return ListingRow("gone", None, False, None, None, True)
+                except OSError:
+                    pass
             if title is _UNREADABLE or title is _MALFORMED:
                 # As for the metadata read above: kept out of the scan's memo, and
                 # retried by the next indexed listing only after an I/O error.
                 reusable = False
                 volatile = volatile or title is _UNREADABLE
+                if title is _UNREADABLE:
+                    _warn_unreadable_session_file(path, None, failed="read")
                 title = None
             else:
                 # Guarded like the metadata fill above.

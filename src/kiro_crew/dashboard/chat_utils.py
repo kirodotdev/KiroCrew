@@ -762,9 +762,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         AUTOMATION_NOTICE_KIND,
         AUTOMATION_STEER_META,
         AUTOMATION_STEER_WIRE_KEY,
+        CARRIED_USER_SEGMENT_META_KEY,
         COMPOSER_SEND_META,
         CONTEXT_OVERFLOW_KIND,
         CRON_NOTIFICATION_KIND,
+        DRAINS_ALONE_META,
         EMPTY_TURN_NOTICE_KIND,
         FALSE_TOOL_BLOCKER_REPLAY_KIND,
         GATEWAY_PROMPT_INJECT_KINDS,
@@ -814,6 +816,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         payload_for_replay,
         persons_send,
         project_hook_files_notice_meta,
+        released_by_hold,
         releases_past_subagent_hold,
         resource_inject_row,
         signout_gate,
@@ -856,6 +859,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _owe_listing_refresh,
         _pay_listing_refresh,
         _published_keys_of,
+        _published_tab_names,
         _resettle_restricted_key,
         _sync_dashboard_slots,
         apply_pending_slot_memory_mode,
@@ -945,6 +949,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import crew_pause  # noqa: F401
     from kiro_crew.dashboard import display_verdicts as _display_verdicts  # noqa: F401
     from kiro_crew.dashboard.display_battery import (  # noqa: F401
         display_battery,

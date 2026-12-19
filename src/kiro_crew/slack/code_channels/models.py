@@ -140,10 +140,10 @@ class ChannelInfo:
     name: str = ""
     origin_channel_id: str = ""
     origin_ts: str = ""
-    #: Whether the channel is shared beyond this workspace (Slack Connect, an
-    #: org-wide share, or a pending external share): ``True`` when any share
-    #: flag is set, ``False`` only when Slack positively reported the flags
-    #: unset, ``None`` when the answer did not carry them.
+    #: Whether the channel is shared with another organisation (Slack Connect or
+    #: a pending invitation to it): ``True`` when such a flag is set, ``False``
+    #: only when Slack positively reported it unshared or shared only inside this
+    #: Enterprise org, ``None`` when the answer cannot tell (``client._shared``).
     shared: bool | None = None
     #: Whether Slack reports the channel archived (``is_archived``); ``None`` when
     #: the answer did not carry it.

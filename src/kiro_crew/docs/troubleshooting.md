@@ -54,12 +54,14 @@ too.
 
 Codex can reply in chat even when shell commands fail. Look for this notice:
 
-> Shell commands, git included, cannot run inside Codex's own sandbox in this codex chat: this codex-acp does not offer the external-sandbox mode Kiro Crew's sandbox needs.
+> Shell commands, git included, cannot run inside Codex's own sandbox in this codex chat: Kiro Crew keeps Codex in its read-only mode, whose own sandbox cannot start inside Kiro Crew's sandbox.
 
 A command may report `bwrap: Failed to make / …: Operation not permitted`
 when Codex tries to start its own sandbox inside Crew's Linux sandbox. Codex
 may then ask to run the command outside its own sandbox; Crew asks you first,
-and the command still runs inside Crew's sandbox.
+and the command still runs inside Crew's sandbox. A command you approve can read
+every file Codex reads, including `~/.codex/auth.json`, so avoid Trust mode in
+Codex chats.
 
 Run `kirocrew doctor` in the Ubuntu environment where the gateway runs. Check
 the `codex-acp:` row for the adapter Crew actually finds. Crew checks
@@ -67,7 +69,7 @@ the `codex-acp:` row for the adapter Crew actually finds. Crew checks
 `command -v codex-acp` checks only `PATH` and can report a different copy.
 
 If the row points under `/mnt/c/`, Crew may be picking up the Windows npm
-installation. Run `npm i -g @agentclientprotocol/codex-acp` in Ubuntu, then
+installation. Run `npm i -g @agentclientprotocol/codex-acp@2` in Ubuntu, then
 run `kirocrew doctor` again and verify that the row shows a Linux path.
 
 If the Linux adapter still shows the notice, keep Crew's sandbox enabled
@@ -114,7 +116,7 @@ installation with Kiro Pro. It does not establish the
 underlying root cause and may not resolve every model
 entitlement issue.
 
-### The default kiro-cli backend is not on PATH
+### kiro-cli is not on PATH
 
 `agent.provider` is fixed to ACP, while `agent.acp_backend` selects the ACP
 harness. With the default blank backend, the gateway runs the KAS harness
@@ -335,7 +337,9 @@ not found on this computer is dropped at the rebuild; the gateway log names it
 where the gateway already searches, start a new chat: the next default-agent
 session start rebuilds the spec with the server. A program found only through the
 server's own `env.PATH`, or under a Node version installed after the gateway
-started, needs a gateway restart. The agent's `diagnose_settings` check names a
+started, needs a gateway restart. A scheduled job whose runs used such a server
+names it on its row on the Schedule page, in the answer when the job is changed,
+and in one bell note after an update. The agent's `diagnose_settings` check names a
 server dropped this way, so you can ask the agent why a server is missing. A
 server whose command is `npx`, `npm` or `node` needs Node.js: install Node.js
 22.12 or later, then restart the gateway.
@@ -416,6 +420,24 @@ the agent's servers before their first prompt, because such a run may have only
 one turn. On an agent harness that reports no server states, the agent is told
 nothing about them.
 
+### An MCP tool says a path under `$KIROCREW_SCRATCH` does not exist
+
+A chat stages a file or folder in its scratch directory (`$KIROCREW_SCRATCH`)
+and passes that path to a tool of an MCP server you added, which the MCP
+gateway shares across chats. The tool answers that the path does not exist or
+is not a directory, while the same call on a copy outside the scratch directory
+works.
+
+On Linux and macOS this is by design. Each session's scratch is private: the
+sandbox hides the whole scratch root and opens only that session's own folder
+inside it. A shared server runs once for every chat, in a sandbox of its own
+with no such folder, so it cannot see any session's scratch. Kiro Crew's own
+tools are not affected.
+
+Copy the file or folder into a new folder under `~/.kiro/crew/workspace/`, pass
+that path to the tool, and delete the copy when you are done with it. The
+agent's instructions say to do this.
+
 ### MCP tools missing on an enterprise (work) account
 
 If the probe above reports every server healthy but the tools are still absent in
@@ -448,7 +470,13 @@ not start or check that server itself.
 
 Kiro Crew passes the pointer on to every Kiro CLI session unchanged. To see
 whether it connected, run `kiro-cli mcp list`, or ask an agent to use one of its
-tools. Sessions on the Claude or KAS backends do not load registry servers.
+tools. Sessions on the Claude backend do not load registry servers. On the KAS
+backend the engine starts the server once your organization's registry lists
+it, but only for an agent that loads it. The `kirocrew` agent does. Any other
+agent needs the server in its own `mcpServers` or `"includeMcpJson": true` in
+its file (or `"useLegacyMcpJson": true` if it has that key; never both), and
+`tools` that reach it. Details: "Your own MCP servers in registry mode" in
+`docs/guides/enterprise-mcp-governance.md`.
 
 ### A remote MCP server shows "Not verified"
 

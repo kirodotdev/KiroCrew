@@ -147,12 +147,14 @@ pointer file, which is not an image, and is recorded as unobtainable (the card
 falls back to the name-seeded gradient). Keep art as plain committed files under
 the size caps: an art file over 8 MiB is never served, so its card falls back to
 the gradient, and an owner-tier row prewarms only the first 12 paths of each
-screenshots field. This limitation applies only to pre-install store art: the install
-and update paths are not masked and check out LFS content as usual, from the host
-the app is cloned from only: every registry git command pins `lfs.url` to the
+screenshots field. No fetch made before an install resolves Git LFS content: the
+registry index, `app.json` and the store-page files arrive as pointer files, so
+commit them as plain files too. The install and update paths are not masked and
+check out LFS content as usual. Every registry git command pins `lfs.url` to the
 endpoint Git LFS derives from the clone URL, so a committed `.lfsconfig` that sets
-`lfs.url` or `remote.<name>.lfsurl` is overridden. Keep LFS objects on the same
-forge as the repository.
+`lfs.url` or `remote.<name>.lfsurl` is overridden. The pin covers the LFS API
+request only: Git LFS downloads each object from the URL that request's answer
+names. Keep LFS objects on the same forge as the repository.
 
 ## 5. Setup and lifecycle scripts
 
@@ -622,7 +624,10 @@ The store's Install button (`POST /api/apps/registry/install`, or the SSE varian
    `pip install -r requirements.txt` for a Python source tree. A missing
    `npm` is a logged skip, and so is a gateway interpreter with no `pip`
    module; when pip is present the step runs on the gateway's own interpreter
-   and a failed run fails the install. **An official-catalog entry does
+   and a failed run fails the install. That pip run takes the version ranges
+   the gateway's own dependencies declare as constraints, so an app dependency
+   that needs a release outside them fails the install instead of replacing
+   the gateway's copy. **An official-catalog entry does
    not clone a branch**: it fetches exactly the commit the published catalog
    pins and hard-fails on any mismatch, never reuses a pre-existing checkout
    (the old one is set aside and restored if the install fails), and clones
@@ -686,8 +691,9 @@ installed one.
   schema, MCP tool interface).
 - Set `minKiroCrewVersion` to the lowest stable Kiro Crew release whose App Kit
   level covers every seam you use, never lower. `src/kiro_crew/apps/app_sdk_level.py`
-  in the Kiro Crew repo says what each level adds, and its `APP_SDK_LEVEL` at a
-  stable release's tag (`vX.Y.Z`) is the level that release provides. The
+  in the Kiro Crew repo describes the levels that have no file of their own, and each level from 91 up is one
+  file in `src/kiro_crew/apps/sdk_levels/`. The highest `<N>.txt` there at a stable
+  release's tag (`vX.Y.Z`) is the level that release provides. The
   official registry lists a version only once that stable release has shipped.
 - `minKiroCrewVersion` is checked on install and update, by the gateway that serves
   the request; a too-old gateway refuses with its own version and says to update

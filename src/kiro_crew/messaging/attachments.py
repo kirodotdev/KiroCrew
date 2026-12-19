@@ -47,9 +47,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from kiro_crew import transcribe
+from kiro_crew.context_assembly.markers import neutralize_attachment_frame
 from kiro_crew.doc_parser import extract_text, is_parseable_document
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime
 from kiro_crew.messaging.split import close_open_fence
+from kiro_crew.platform_compat_native import IS_WINDOWS
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
 
@@ -361,6 +363,24 @@ def _make_temp(suffix: str) -> str:
     return dest
 
 
+def _mark_from_internet(path: str) -> None:
+    """Give a kept file the Windows internet-zone stream (blocking; call offloaded).
+
+    ``Zone.Identifier`` with ``ZoneId=3`` is the mark a browser download carries;
+    Explorer, SmartScreen and Office read it to warn before opening the file or
+    to open it in Protected View. Best-effort: a volume without alternate
+    streams (FAT, exFAT, some shares) refuses the write, and the file is still
+    handed over. This module's own readers open the main stream only.
+    """
+    if not IS_WINDOWS:
+        return
+    try:
+        with open(f"{path}:Zone.Identifier", "w", encoding="ascii", newline="") as fh:
+            fh.write("[ZoneTransfer]\r\nZoneId=3\r\n")
+    except OSError:
+        logger.debug("could not write Zone.Identifier on %s", path, exc_info=True)
+
+
 async def _fetch(download: DownloadFn, url: str, suffix: str) -> str:
     """Download to a fresh temp file and return its path. Raises on failure."""
     # Offloaded: this runs on the gateway event loop, and TMPDIR is not
@@ -408,14 +428,15 @@ def _truncate(content: str, limit: int) -> tuple[str, str]:
 
 def _clean_text(content: str, limit: int) -> tuple[str, str]:
     """Redact then truncate. Redaction runs FIRST so a secret cannot survive by
-    sitting past the truncation point.
+    sitting past the truncation point. The shown part then loses any look-alike
+    frame closer, so the text cannot end the frame it is placed in.
 
     Returns the prompt text and, when it was cut, the whole redacted text for
     :func:`_hand_over_whole_text` (``""`` when nothing was cut)."""
     content, _ = redact_exfiltration_urls(content)
     content, _ = redact_credentials(content)
     body, tail = _truncate(content, limit)
-    return body + tail, content if tail else ""
+    return neutralize_attachment_frame(body) + tail, content if tail else ""
 
 
 def _write_whole_text(text: str) -> str:
@@ -508,12 +529,17 @@ async def ingest_attachments(
     try:
         for att in attachments[: lim.max_attachments]:
             kind = classify(att.mimetype, att.name, audio_mimetypes, att.suffix_hint)
+            # Name and type as the prompt shows them: one line, no frame closer.
+            shown_name = neutralize_attachment_frame(" ".join(att.name.splitlines()))
+            shown_type = neutralize_attachment_frame(
+                " ".join((att.mimetype or "unknown").splitlines())
+            )
 
             if kind == AUDIO and not handle_audio:
                 continue  # transcribed upstream
 
             if not att.url:
-                out.rejections.append(f"[Attachment {att.name} — no download URL]")
+                out.rejections.append(f"[Attachment {shown_name} — no download URL]")
                 _audit(source, f"{source}.attachment_skip", "skipped", att.name, "no url")
                 continue
 
@@ -532,7 +558,7 @@ async def ingest_attachments(
             # below is the one that actually holds.
             if att.size and att.size > cap:
                 out.rejections.append(
-                    f"[Attachment {att.name} ({att.size} bytes) — too large, limit {cap}]"
+                    f"[Attachment {shown_name} ({att.size} bytes) — too large, limit {cap}]"
                 )
                 _audit(
                     source,
@@ -563,12 +589,12 @@ async def ingest_attachments(
                 # responsible for keeping URLs and tokens out of it.
                 reason = str(exc).strip() or "download failed"
                 logger.warning("%s: refused attachment %s: %s", source, att.name, reason)
-                out.rejections.append(f"[Attachment {att.name} — {reason}]")
+                out.rejections.append(f"[Attachment {shown_name} — {reason}]")
                 _audit(source, f"{source}.attachment_download", "error", att.name, reason)
                 continue
             except Exception:
                 logger.exception("%s: failed to download attachment %s", source, att.name)
-                out.rejections.append(f"[Attachment {att.name} — download failed]")
+                out.rejections.append(f"[Attachment {shown_name} — download failed]")
                 _audit(
                     source, f"{source}.attachment_download", "error", att.name, "download_failed"
                 )
@@ -579,7 +605,7 @@ async def ingest_attachments(
                 actual = await asyncio.to_thread(os.path.getsize, dest)
                 if actual > cap:
                     out.rejections.append(
-                        f"[Attachment {att.name} ({actual} bytes) — too large, limit {cap}]"
+                        f"[Attachment {shown_name} ({actual} bytes) — too large, limit {cap}]"
                     )
                     _audit(
                         source,
@@ -598,8 +624,8 @@ async def ingest_attachments(
                     actual_mime = await asyncio.to_thread(sniff_image_mime, dest)
                     if actual_mime is None:
                         out.rejections.append(
-                            f"[Attachment {att.name} — not a readable image "
-                            f"(declared {att.mimetype or 'unknown'})]"
+                            f"[Attachment {shown_name} — not a readable image "
+                            f"(declared {shown_type})]"
                         )
                         _audit(
                             source,
@@ -644,7 +670,7 @@ async def ingest_attachments(
                         except OSError:
                             logger.debug("%s: could not retype %s", source, dest, exc_info=True)
                             out.rejections.append(
-                                f"[Attachment {att.name} — could not be stored safely]"
+                                f"[Attachment {shown_name} — could not be stored safely]"
                             )
                             _audit(
                                 source,
@@ -655,10 +681,15 @@ async def ingest_attachments(
                             )
                             continue
                         dest = neutral
+                    # Kept under the sender's own extension, so Windows must know
+                    # it came from outside. Offloaded: it opens a file.
+                    await asyncio.to_thread(_mark_from_internet, dest)
                     out.file_paths.append(dest)
+                    # Scrubbed whole: its own ] can complete a closer the name left open.
+                    header = neutralize_attachment_frame(f"[Attached file: {shown_name}]")
                     out.text_blocks.append(
-                        f"[Attached file: {att.name}]\n"
-                        f"Type: {att.mimetype or 'unknown'}\n"
+                        f"{header}\n"
+                        f"Type: {shown_type}\n"
                         f"Size: {actual} bytes\n"
                         "[End of attached file]"
                     )
@@ -674,7 +705,8 @@ async def ingest_attachments(
                         _read_text_file, dest, lim.max_text_inject
                     )
                     body = await _hand_over_whole_text(out, body, whole)
-                    out.text_blocks.append(f"[File: {att.name}]\n{body}\n[End of file]")
+                    header = neutralize_attachment_frame(f"[File: {shown_name}]")
+                    out.text_blocks.append(f"{header}\n{body}\n[End of file]")
                     _audit(source, f"{source}.attachment_download", "success", att.name)
 
                 else:  # DOCUMENT
@@ -694,7 +726,7 @@ async def ingest_attachments(
                     )
                     if not raw:
                         out.rejections.append(
-                            f"[Attached document: {att.name} — could not extract text]"
+                            f"[Attached document: {shown_name} — could not extract text]"
                         )
                         _audit(
                             source,
@@ -708,11 +740,12 @@ async def ingest_attachments(
                     # redacted in a worker thread, as the TEXT branch's is.
                     body, whole = await asyncio.to_thread(_clean_text, raw, lim.max_text_inject)
                     body = await _hand_over_whole_text(out, body, whole)
-                    out.text_blocks.append(f"[Document: {att.name}]\n{body}\n[End of document]")
+                    header = neutralize_attachment_frame(f"[Document: {shown_name}]")
+                    out.text_blocks.append(f"{header}\n{body}\n[End of document]")
                     _audit(source, f"{source}.attachment_download", "success", att.name)
             except Exception:
                 logger.exception("%s: failed to process attachment %s", source, att.name)
-                out.rejections.append(f"[Attachment {att.name} — could not be processed]")
+                out.rejections.append(f"[Attachment {shown_name} — could not be processed]")
                 _audit(source, f"{source}.attachment_parse", "error", att.name, "process_failed")
             finally:
                 # Anything not handed to the caller is deleted here.

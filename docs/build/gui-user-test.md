@@ -46,7 +46,9 @@ need no display and never call Bedrock.
    test job does) so the gateway's sandbox can actually run the fake backend -- without
    it every chat turn renders a sandbox error, and the tester reports that as the UI.
 2. `boot.sh` starts Xvfb `:99` at 1600x1000, seeds a throwaway `KIROCREW_HOME`, starts
-   the gateway with `KIROCREW_KIRO_BIN` pointed at
+   the gateway with its workspace root (`KIROCREW_WORKSPACE`) inside that home, so a
+   local run never writes chat or task folders into the operator's own workspace, and
+   with `KIROCREW_KIRO_BIN` pointed at
    `kiro_crew.testing.fake_acp_backend` (so chat replies without kiro-cli or a
    login; spawned as the KAS relay -- which is how crew-member DMs run by default --
    the fake also reports every managed MCP server `connected`, since the KAS
@@ -145,7 +147,7 @@ answered from any run page without opening the YAML.
 - `feature` is a slug from the closed registry `scenarios.FEATURES`, one per product
   area, in report order: `chat`, `side-panel`, `terminal`, `sidebar`, `navigation`,
   `topbar`, `search`, `members`, `capabilities`, `connections`, `memory`, `knowledge`,
-  `artifacts`, `files`, `browser-panel`, `apps`, `task-runner`, `dev-fleet`,
+  `artifacts`, `files`, `browser-panel`, `apps`, `task-runner`,
   `schedule`, `api`, `webhooks`, `channels`, `voice`, `notifications`, `computer-use`,
   `instances`, `remote-instances`, `popout`, `auth`, `onboarding`, `settings`, `themes`,
   `security`, `developer`. A closed list, not a free-form slug, so a typo cannot split
@@ -382,7 +384,7 @@ logged, or fail with none.
   or through a lane-scoped role that trusts the branch.
 - **On a PR**: not yet -- see the note at the top and phase 2 of the tracking issue.
 - **Nightly** (paused: the `schedule:` block in the workflow is commented out): `20 9 * * *`
-  UTC on `main`, full tier (currently 33 smoke plus 11 nightly-only scenarios). A non-PASS night opens or updates the single open
+  UTC on `main`, full tier (currently 32 smoke plus 11 nightly-only scenarios). A non-PASS night opens or updates the single open
   issue labelled `gui-test-report`.
 
 ### Locally

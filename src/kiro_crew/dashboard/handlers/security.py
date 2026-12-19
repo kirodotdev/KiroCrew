@@ -12,13 +12,21 @@ file root IS the state object:
       "disable_all": false,
       "disabled_ids": ["<builtin-rule-id>", ...],
       "user_added": [{"id": "user-xxxx", "pattern": "rm -rf /tmp/mine",
-                      "enabled": true, "note": "use a scoped path instead"}]
+                      "enabled": true, "note": "use a scoped path instead"}],
+      "scope": {"<rule id>": "normal" | "approve_for_me" | "trust" | "yolo"}
     }
+
+``scope`` holds each rule's scope stop (``security.deny_scope``; set through
+``deny_scope_route``): how far up the chat modes the rule's override card
+shows. A rule that is on with no entry stops at its default.
 
 ``note`` is optional operator prose surfaced in the refusal when the rule fires,
 so the caller reads remediation instead of a raw regex. It is metadata only: it
 never participates in matching. The PATCH edits ``pattern`` and ``note`` through
-the add's own checks, so an edit cannot store what an add refuses.
+the add's own checks, so an edit cannot store what an add refuses. Each
+``user_added`` row of the snapshot also carries ``capped``, computed and never
+stored: true when the matcher checks that pattern only within the first 2,000
+characters of a command.
 
 Mutations run under the shared config lock, write atomically (owner-only
 before the payload is published), and emit a SEL audit entry (``ok`` on
@@ -161,6 +169,7 @@ def _denied_state(data: dict) -> dict:
     *data* is the file root (the opt-out object itself), not a config wrapper.
     """
     from kiro_crew.hooks import _coerce_bool
+    from kiro_crew.security.deny_scope import scope_map
 
     denied = data if isinstance(data, dict) else {}
     disabled_ids = denied.get("disabled_ids", [])
@@ -175,6 +184,8 @@ def _denied_state(data: dict) -> dict:
         "disable_all": _coerce_bool(denied.get("disable_all", False), default=False),
         "disabled_ids": [i for i in disabled_ids if isinstance(i, str) and i],
         "user_added": list(user_added) if isinstance(user_added, list) else [],
+        # Each rule's scope stop (security.deny_scope), well-formed entries only.
+        "scope": scope_map(denied),
         # This function REBUILDS the object rather than passing it through, so an
         # unlisted key is invisible to every consumer downstream. A new key must
         # be added here or it silently does nothing.
@@ -268,6 +279,7 @@ def build_denied_commands_snapshot() -> dict:
     pin, ceiling or profile.
     """
     from kiro_crew.security import (
+        _DenyMatcher,
         builtin_denied_rules,
         floor_enforced_builtin_command_ids,
         pinned_builtin_command_ids,
@@ -361,9 +373,16 @@ def build_denied_commands_snapshot() -> dict:
                 # key absent here is stored on disk but invisible to every
                 # endpoint, so the Settings row could never render the note.
                 "note": str(entry.get("note", "") or ""),
+                # The matcher's own engine choice, built uncached: a capped rule
+                # matches only within the first 2,000 characters of a command, so
+                # the row must not read as enforcing over the whole of it.
+                "capped": _DenyMatcher(str(entry.get("pattern", "")))._bounded,
             }
         )
 
+    from kiro_crew.dashboard.handlers.deny_scope_route import add_scope_fields
+
+    add_scope_fields(builtins, user_added, state)
     effective_count = sum(1 for b in builtins if b["enabled"]) + sum(
         1 for u in user_added if u["enabled"]
     )
@@ -420,7 +439,7 @@ async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dic
     replace) runs in a thread executor so it never stalls the gateway event
     loop; the async config lock still serializes concurrent mutations.
     """
-    from kiro_crew.atomic_write import atomic_write, text_bytes
+    from kiro_crew.atomic_write import atomic_write, fsync_dir, text_bytes
 
     path: Path = denied_commands_path()
 
@@ -454,11 +473,17 @@ async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dic
             # atomic_write(..., restrict_to_owner=True) refuses a linked parent
             # before it mkdir's, then locks the temp. A mkdir here would walk
             # through a planted link and create dirs under its target first.
-            atomic_write(path, payload, restrict_to_owner=True)
-        # The gate's fallback for a read that raises must reflect this save.
+            atomic_write(path, payload, restrict_to_owner=True, fsync=True)
+        # The gate's fallback for a read that raises must reflect this save, which
+        # is in place now, before the directory sync can raise.
         from kiro_crew import hooks as hooks_mod
 
         hooks_mod.record_denied_state_save(path, json.dumps(denied))
+        # Durable before the gate reloads it and the change is answered (the name
+        # too). The file is already in place and in force, so a sync the disk
+        # refused is logged, not raised: the answer never reports a failure for a
+        # change the gate already follows.
+        fsync_dir(path.parent, best_effort=True)
         return denied
 
     async with _get_config_lock():
@@ -469,13 +494,14 @@ async def _write_denied_state(mutate, *, resolving_pending: bool = False) -> dic
 def _reload_live_hooks(request: web.Request, denied_state: dict) -> None:
     """Hot-reload the running HookManager so the opt-out takes effect NOW.
 
-    The PreToolUse gate reads ``HookManager._config`` (built once at gateway
-    boot); without this refresh a Settings>Security change would not enforce
-    until the gateway restarted — a newly-added user deny would provide no
-    protection, and an opt-out would stay enforced. The live manager's existing
-    flat hook keys are preserved; only the denied-command opt-out fields are
-    replaced from *denied_state* (the keystone file's new content). Best-effort:
-    a missing context builder (e.g. in a unit test harness) is a no-op.
+    The PreToolUse gate reads ``HookManager._config`` (built at gateway boot). The
+    manager that watches config reads the file again itself at its next deny-set
+    read (``HookManager._follow_denied_file``); this refresh applies a
+    Settings>Security change at once, on whichever manager the dashboard holds.
+    The live manager's existing flat hook keys are preserved; only the
+    denied-command opt-out fields are replaced from *denied_state* (the keystone
+    file's new content). Best-effort: a missing context builder (e.g. in a unit
+    test harness) is a no-op.
     """
     from kiro_crew.hooks import HooksConfig, splice_denied_commands
 
@@ -713,10 +739,19 @@ def _user_pattern_problem(pattern: object) -> tuple[str, str] | None:
     from kiro_crew.security import (
         _DANGEROUS_AWS_FLAG_RUN,
         _LINEARIZED_AWS_FLAG_RUN,
+        _has_top_level_alternation,
+        _redos_prone,
         is_safe_user_regex,
     )
 
     if not is_safe_user_regex(pattern):
+        # ``is_safe_user_regex`` also refuses a top-level alternation, which has no
+        # backtracking risk: name that cause and the remedy its docstring gives.
+        if _has_top_level_alternation(pattern) and not _redos_prone(pattern):
+            return "top_level_alternation", (
+                "pattern rejected: a top-level alternation such as a|b is not"
+                " accepted; add each alternative as its own rule"
+            )
         error = "pattern rejected: unsafe (catastrophic-backtracking) regex"
         # A user who copies a built-in pattern and tweaks it embeds the dangerous
         # flag-run fragment verbatim and hits a dead end: the fragment is exempt
@@ -844,6 +879,13 @@ def denied_edit_problem(endorsed: dict, edited: dict) -> str | None:
         return "a rule enforced by an always-on security floor cannot be disabled"
     if newly & pinned_builtin_command_ids_for_snapshot():
         return "a rule enforced by governance policy cannot be disabled"
+    from kiro_crew.security.deny_scope import ON_STOPS
+
+    scope = edited.get("scope", {})
+    if not isinstance(scope, dict) or not all(
+        isinstance(k, str) and k and isinstance(v, str) and v in ON_STOPS for k, v in scope.items()
+    ):
+        return "scope must map rule ids to " + ", ".join(sorted(ON_STOPS))
     rules = edited.get("user_added", [])
     if not isinstance(rules, list):
         return "user_added must be a list of rules"
@@ -1116,6 +1158,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         read_config_text,
         read_endorsed_config_text,
         update_config_locked,
+    )
+    from kiro_crew.edition_locks import (  # noqa: F401
+        POLICY_ONLY_SCOPES,
     )
     from kiro_crew.executors import (  # noqa: F401
         governance_executor,

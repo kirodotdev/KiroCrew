@@ -70,10 +70,10 @@ def _count_lesson_reads(memory: VectorMemoryStore, monkeypatch: pytest.MonkeyPat
     reads: list[int] = []
     real = memory._ineligible_ids
 
-    def counting(record_ids=None):
+    def counting(record_ids=None, written=None):
         if record_ids and any(r.startswith("key:lesson.") for r in record_ids):
             reads.append(len(record_ids))
-        return real(record_ids)
+        return real(record_ids, written)
 
     monkeypatch.setattr(memory, "_ineligible_ids", counting)
     return reads

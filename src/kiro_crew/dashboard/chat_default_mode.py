@@ -1,7 +1,10 @@
 """The start mode of a plain chat the owner opens from the dashboard.
 
-``dashboard.default_approval_mode`` (``normal``, ``trust_reads`` or ``trust``) is the mode the
-owner chose ahead of time for the plain chats they start with New chat. The create
+``dashboard.default_approval_mode`` (``normal``, ``trust_reads``, ``approve_for_me`` or
+``trust``) is the mode the owner chose ahead of time for the plain chats they start with New
+chat: the chat picker's All chats mode (``chat_api.mode_scope``). Approve for me is turned on
+only where the new chat can hold it (a KAS session the owner drives, permitted by policy);
+elsewhere the chat starts on Normal. The create
 route (``chat_api/slot_create.py``) calls :func:`seed_new_chat` once, on a slot it
 just minted, before the slot's first frame, and only when the create asks for it
 (``start_mode_default: true``): the browser sends that from the person's own New
@@ -20,6 +23,11 @@ an agent's internal call, a crewmate's chat (its Profile seeds it at the first t
 and a seed never replaces a posture the slot already holds) and every create the
 route reports as not plain keep how they start today. See
 ``docs/request-for-change/rfc-default-approval-mode.md`` section 3.2.
+
+A create may also name its own start mode (``start_mode``: ``trust_reads`` or ``trust``),
+which ``kirocrew chat --headless --approval-mode trust`` sends. It takes the same gate, clamp
+and seed in place of the stored mode, and, being the caller's choice for this one chat,
+it also reaches a crewmate's chat.
 """
 
 from __future__ import annotations
@@ -54,26 +62,33 @@ def _owner_browser_request(request: Any) -> bool:
     )
 
 
-async def seed_new_chat(state: Any, request: Any, slot: Any, cfg: Any, execution: Any) -> str:
+async def seed_new_chat(
+    state: Any, request: Any, slot: Any, cfg: Any, execution: Any, requested: Any = None
+) -> str:
     """Put the owner's just-created plain chat *slot* on the stored start mode.
 
-    *execution* is the selection the create just recorded. Returns ``"policy"`` when
-    the ``approval_modes`` ceiling holds the chat below the stored mode, else ``""``.
-    Never raises: a failed seed leaves the chat on Normal and the create stands.
+    *execution* is the selection the create just recorded. *requested* is the create's
+    own ``start_mode`` as sent; when set it replaces the stored mode, and a value that
+    is not ``trust_reads`` or ``trust`` seeds nothing. Returns ``"policy"`` when the
+    ``approval_modes`` ceiling holds the chat below the mode, else ``""``. Never
+    raises: a failed seed leaves the chat on Normal and the create stands.
     """
-    mode = configured_mode(cfg)
-    if mode == "normal" or not _owner_browser_request(request):
+    mode = requested if requested else configured_mode(cfg)
+    if not requested and mode == "approve_for_me" and _owner_browser_request(request):
+        return await _seed_approve_for_me(state, request, slot, cfg, execution)
+    if mode not in ("trust_reads", "trust") or not _owner_browser_request(request):
         return ""
     from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
 
-    if mode == "trust" and relayed_by_pane(request):
+    if relayed_by_pane(request) and (requested or mode == "trust"):
         # A pane relayed for a capability holder may give no standing grant
-        # (instance_pane_marker), and a Trust start is one: the chat stays on Normal.
+        # (instance_pane_marker), and a Trust start is one; nor does a pane ever name a
+        # start mode of its own (it cannot pick one): the chat stays on Normal.
         return ""
     try:
         from kiro_crew.dashboard.crewmate_approval import crewmate_name_for
 
-        if crewmate_name_for(cfg, execution):
+        if not requested and crewmate_name_for(cfg, execution):
             return ""
         from kiro_crew.approval_mode_policy import (
             clamp_session_mode,
@@ -95,4 +110,43 @@ async def seed_new_chat(state: Any, request: Any, slot: Any, cfg: Any, execution
         seed_slot_approval(state, slot, mode, caller=SEED_CALLER, owner_set=True)
     except Exception:
         logger.warning("Could not seed the start mode of new chat %s", slot.key, exc_info=True)
+    return ""
+
+
+async def _seed_approve_for_me(
+    state: Any, request: Any, slot: Any, cfg: Any, execution: Any
+) -> str:
+    """Start the owner's new plain chat with Approve for me on, where it can hold it."""
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    if relayed_by_pane(request):
+        return ""
+    try:
+        from kiro_crew.approval_mode_policy import session_mode_permitted
+        from kiro_crew.dashboard.crewmate_approval import crewmate_name_for
+        from kiro_crew.dashboard.mode_scope import (
+            Pick,
+            approve_for_me_eligible,
+            approve_for_me_on,
+            save_widening,
+        )
+
+        if crewmate_name_for(cfg, execution):
+            return ""
+        if not session_mode_permitted("approve_for_me"):
+            return "policy"
+        if not await approve_for_me_eligible(state, slot):
+            return ""
+        saved = Pick(lambda: None, lambda: True, None)
+        # Saved before it takes effect: a record the disk refused leaves it on Normal.
+        if not await save_widening(
+            state, [slot], "approve_for_me", owner_set=True, pick=saved, own_pick=False
+        ):
+            return ""
+        try:
+            await approve_for_me_on(state, slot)
+        finally:
+            saved.release()
+    except Exception:
+        logger.warning("Could not start new chat %s on Approve for me", slot.key, exc_info=True)
     return ""

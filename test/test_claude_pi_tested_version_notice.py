@@ -17,6 +17,7 @@ from kiro_crew.acp.client_turn_control import (
     CLAUDE_ACP_TESTED_VERSION,
     PI_ACP_TESTED_RANGE,
     PI_ACP_TESTED_VERSION,
+    _tested_range_label,
     untested_version_issue,
 )
 from kiro_crew.agent_sdk import backends as sdk_backends
@@ -33,14 +34,14 @@ LANE_PACKAGE_JSON = REPO / "real_adapters" / "package.json"
 CASES = {
     CLAUDE: (
         CLAUDE_ACP_TESTED_VERSION,
-        "0.113.x",
-        ["0.112.9", "0.107.0", "0.114.0", "1.0.0"],
-        ["0.113.0", "0.113.7"],
+        "0.115.x",
+        ["0.114.9", "0.113.0", "0.116.0", "1.0.0"],
+        ["0.115.0", "0.115.7"],
     ),
     PI: (
         PI_ACP_TESTED_VERSION,
         "0.0.35",
-        ["0.0.34", "0.0.36", "0.1.0", "1.7.0"],
+        ["0.0.34", "0.0.36", "0.1.0", "1.8.0"],
         ["0.0.35", "0.0.35+build.1"],
     ),
 }
@@ -96,3 +97,19 @@ def test_a_new_session_outside_the_range_gets_one_notice_row(backend, monkeypatc
     assert len(rows) == 1
     assert rows[0][2] == "notice"
     assert "9.9.9" in rows[0][3] and CASES[backend][1] in rows[0][3]
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "label"),
+    [
+        pytest.param((2, 0, 0), (3, 0, 0), "2.x", id="whole-major"),
+        pytest.param((0, 0, 35), (0, 0, 36), "0.0.35", id="one-release"),
+        pytest.param((2, 27, 0), (4, 0, 0), "2.27.0 to 3.x", id="to-a-majors-end"),
+        pytest.param((0, 115, 0), (0, 116, 0), "0.115.x", id="minor-line"),
+        pytest.param((0, 117, 1), (0, 118, 0), "0.117.1 to 0.117.x", id="past-a-minors-first"),
+    ],
+)
+def test_each_range_shape_has_its_label(low, high, label):
+    """A floor past a minor line's first release is named, so 0.117.0 is not
+    told it is outside a range that reads as including it."""
+    assert _tested_range_label(low, high) == label

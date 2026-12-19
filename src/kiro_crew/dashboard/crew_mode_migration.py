@@ -49,14 +49,15 @@ _pending: set[str] = set()
 _failed: dict[str, str] = {}
 
 #: Refusals that clear on their own once the root is idle again: a turn, attached
-#: subagents (a conductor between turns), a binding that moved mid-switch, a
-#: metadata write that failed.
+#: subagents (a conductor between turns), a background job still running (the move's
+#: reset would stop it), a binding that moved mid-switch, a metadata write that failed.
 #: ``crew_mode_locked`` too: the configured name moved on while this pass ran, so
 #: the task that owns the new name moves the root, and no notice is owed.
 RETRYABLE: frozenset[str] = frozenset(
     {
         "turn_in_flight",
         "slot_subagents_running",
+        "background_jobs_running",
         "session_rebound",
         "history_unavailable",
         "crew_mode_locked",

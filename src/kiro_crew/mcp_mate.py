@@ -8,7 +8,9 @@ tiers that follow who owns the field:
   and draws one row in the crewmate's chat with an **Undo** the user can press;
   nothing waits on a card. Only when the user has just asked for the change:
   the tool description says so, and the gateway admits only a turn the user
-  sent (:mod:`kiro_crew.dashboard.handlers.member_self`).
+  sent (:mod:`kiro_crew.dashboard.handlers.member_self`). Its answer names each
+  control character, joiner or bidi control taken out of the name or the
+  description, as ``key_result_progress`` does for a reading (:func:`_cleaning_warnings`).
 * **Catalog** -- ``find_capabilities`` reads what the crewmate's worker has and
   what it could be given (:mod:`kiro_crew.dashboard.handlers.member_capability_catalog`);
   a read, admitted on any turn in the crewmate's own thread.
@@ -36,7 +38,8 @@ tiers that follow who owns the field:
   the ask; the gateway fixes the kind and the member. The outcome reaches the
   crewmate on its next turn, the way every card outcome does. They need a turn
   the user sent, except that the gateway's own Monthly review of this crewmate
-  may raise ``set_goal`` and ``set_key_results``.
+  may raise ``set_goal`` and ``set_key_results``. Their answer names what the card's
+  cleaning took out of a goal or a key result, as ``update_self``'s does.
 
 Why its own server
 ------------------
@@ -154,6 +157,49 @@ def _render(result: dict[str, Any], *, indent: int | None = 2) -> str:
     return redact(json.dumps(result, ensure_ascii=False, indent=indent, default=str))
 
 
+#: The text a crewmate's own save cleans, by tool and argument, as its answer names it.
+_CLEANED_ARGS: dict[str, tuple[tuple[str, str], ...]] = {
+    "update_self": (("display_name", "display name"), ("description", "description")),
+    "key_result_progress": (("current", "reading"),),
+    "set_goal": (("long_term", "goal"),),
+}
+
+
+def _cleaning_warnings(name: str, raw_args: dict[str, Any]) -> tuple[str, ...]:
+    """Each control, joiner or bidi control taken out of the Bot's text, by code point.
+
+    Read from the arguments as the Bot wrote them: the argument pass
+    (:func:`_validate_args`) drops most of these before the gateway sees the text,
+    and the save drops the rest, so neither alone could name them all. A
+    ``set_key_results`` item reaches the card as written, since that pass cleans no
+    text inside a list, so only the card's cleaning takes anything out of it.
+    """
+    # Lazy, as every first-call import of a chat helper is (the helper-memory budget).
+    from kiro_crew.control_chars import _named_dropped
+
+    found = [
+        (f"the {label}", _named_dropped(raw_args[key], tool_args=True))
+        for key, label in _CLEANED_ARGS.get(name, ())
+        if isinstance(raw_args.get(key), str)
+    ]
+    items = raw_args.get("items") if name == "set_key_results" else None
+    found += [
+        (
+            f"key result {place}",
+            _named_dropped(
+                " ".join(v for v in (i.get("text"), i.get("target")) if isinstance(v, str))
+            ),
+        )
+        for place, i in enumerate(items if isinstance(items, list) else [], start=1)
+        if isinstance(i, dict)
+    ]
+    return tuple(f"{what} was kept without {', '.join(named)}" for what, named in found if named)
+
+
+def _with_warnings(d: dict[str, Any], warnings: tuple[str, ...]) -> dict[str, Any]:
+    return {**d, "warnings": list(warnings)} if warnings else d
+
+
 def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
     schema = MCP_MATE_SCHEMAS.get(name)
     if schema is None:
@@ -176,7 +222,7 @@ _PROPOSALS = {
 }
 
 
-def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
+def _goal_call(name: str, args: dict[str, Any], sk: str, warnings: tuple[str, ...] = ()) -> str:
     """``goal_read`` / ``key_result_progress`` / ``save_goal_report``: direct, no card."""
     if name == "goal_read":
         d = _post("/api/member/self/goals/read", {}, session_key=sk)
@@ -202,7 +248,9 @@ def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
         )
         if refused:
             return refused
-        return _render({**d, "next": "Saved; it shows on your Goals tab."})
+        return _render(
+            {**_with_warnings(d, warnings), "next": "Saved; it shows on your Goals tab."}
+        )
     if name == "save_goal_report":
         d = _post(
             "/api/member/self/goals/report",
@@ -228,7 +276,7 @@ def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
     return f"Error: unknown tool '{name}'"
 
 
-def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
+def _call_tool_inner(name: str, args: dict[str, Any], *, warnings: tuple[str, ...] = ()) -> str:
     if name not in _TOOL_NAMES:
         return f"Error: unknown tool '{name}'"
     sk, err = _strict_session_key()
@@ -240,7 +288,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         "key_result_progress",
         "save_goal_report",
     ):
-        return _goal_call(name, args, sk)
+        return _goal_call(name, args, sk, warnings)
 
     if name == "save_notes":
         if not isinstance(args.get("text"), str):
@@ -288,7 +336,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             return refused
         changed = d.get("changed") or []
         if not changed:
-            return _render({**d, "next": "Those were already your values; nothing changed."})
+            return _render(
+                {
+                    **_with_warnings(d, warnings),
+                    "next": "Those were already your values; nothing changed.",
+                }
+            )
         short_name = str(d.get("member") or "").strip()
         shown = {
             "display_name": "Your name now shows as "
@@ -302,7 +355,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         }
         return _render(
             {
-                **d,
+                **_with_warnings(d, warnings),
                 "next": " ".join(shown[k] for k in changed if k in shown)
                 + " The user sees one line about it in this chat with an Undo; say what "
                 "changed in one sentence and do not offer to undo it yourself.",
@@ -328,20 +381,21 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         )
     return _render(
         {
-            **d,
-            "next": "The card is in this chat above your reply. Refer to its button "
-            "once and end your turn; nothing changes until the user presses it.",
+            **_with_warnings(d, warnings),
+            "next": "The card is in this chat above your reply. Say in one short line "
+            "what you proposed on it, and end your turn.",
         }
     )
 
 
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
     """Guarded entry point — schema validation and SEL audit live in the wrapper."""
+    warnings = _cleaning_warnings(name, raw_args)
     return call_tool_with_logging(
         name,
         raw_args,
         _validate_args,
-        _call_tool_inner,
+        lambda tool, args: _call_tool_inner(tool, args, warnings=warnings),
         session_key=_resolve_session_key() or SERVER_NAME,
         downstream_service=SERVER_NAME,
     )

@@ -88,7 +88,7 @@ _FORGE_REF_WEIGHT = 4.0
 # than shrinking as the spelling sets grew: a query naming three references
 # ("compare #1 #2 #3") is legitimate, and the scans it costs are not the
 # expensive part of a search. A fourth forge-shaped token degrades to a plain
-# needle.
+# needle, and a bare number's ranking hint gets only a slot the references leave.
 _SEARCH_MAX_FORGE_REFS = 3
 # ALTERNATIVE spellings ONE resolver answer may contribute for a single token.
 # The collector returns the FIRST plugin to recognize the token, for every token
@@ -528,7 +528,8 @@ def _forge_type_suffix(lead: tuple[str, ...]) -> tuple[str, ...]:
 def _parse_forge_ref(token: str, lead: tuple[str, ...]) -> _ForgeRef | None:
     """Parse *token* as a forge reference, or return ``None``.
 
-    *token* is one casefolded whitespace-separated term; *lead* is the run of
+    *token* is one casefolded term, a whitespace-separated word or a same-script run
+    of one (see :func:`parse_search_query`); *lead* is the run of
     type-naming words before it (:func:`_forge_lead_in`), which is what makes
     the two-token form ("pr 4411", "merge request 12") a reference rather than a
     bare number, and which names the family when the token itself does not. A
@@ -938,7 +939,8 @@ def parse_search_query(
     """Return ``(needles, phrase, adjacency_floor)`` for a search *query*, casefolded.
 
     ``phrase`` is the whole normalized query. ``needles`` are derived from the
-    DISTINCT whitespace-separated terms in first-seen order; every caller that
+    DISTINCT whitespace-separated terms in first-seen order (a term mixing scripts
+    is read as its script runs, below); every caller that
     matches (:meth:`ConversationLog.search_sessions`) or locates
     (:func:`snippet_needles` for the snippet builders) query text derives from
     this one parse so the halves of a query cannot drift apart.
@@ -991,7 +993,10 @@ def parse_search_query(
     the literal term (see :func:`_parse_forge_ref`). A hash-prefixed ``4411``, ``pr 4411``,
     ``pull/4411``, a full PR URL and ``owner/repo#4411`` therefore all find the
     same sessions, whichever form each transcript happens to use, and the
-    spellings are digit-bounded so ``pull/4411`` never matches ``pull/44110``. A naming
+    spellings are digit-bounded so ``pull/4411`` never matches ``pull/44110``.
+    Chinese and Japanese are written without spaces, so a reference glued to
+    such a run ("合并#12", "修复PR 12") is read as its own term, as the spaced
+    "合并 #12" is; Hangul is written with spaces and is not split off. A naming
     word that introduces a number ("pr 4411") is dropped from the gate: it is
     not part of the reference, and requiring the letters "pr" would disqualify a
     transcript that names the pull request only by URL. When the query spelled
@@ -1042,11 +1047,29 @@ def parse_search_query(
         if operators
         else QueryOperators(tuple(query.split()), (), (), tuple(query.split()))
     )
-    # One part per word, so the operator split's word indices are the parts'
-    # indices too. A fold can add whitespace inside a word (NFKC turns ``´`` into a
-    # space and a combining acute), which stays inside its part.
-    parts = [fold_text(word) for word in split.words]
-    word_run_starts = set(split.word_run_starts)
+    # One part per word, or per same-script run of a word mixing Chinese or Japanese
+    # with other text: those scripts go unspaced, so a reference glued to them
+    # ("合并#12", "修复PR 12") reads as if a space set it apart. The needle loop splits
+    # such a word into these runs anyway; only the reference parse reads them anew.
+    # A word it reads whole (a built-in shape, which needs a lead-in only when all
+    # digits, or a provider's id) stays one part, so a link keeps its Chinese anchor;
+    # over the budget it degrades like any word. Word indices map onto each word's
+    # first part; whitespace a fold adds (NFKC: ``´``) stays inside its run.
+    parts: list[str] = []
+    first_part: list[int] = []
+    for word in split.words:
+        first_part.append(len(parts))
+        folded = fold_text(word)
+        runs = [run for run, _is_cjk in _script_runs(folded)]
+        if (
+            len(runs) > 1
+            and _parse_forge_ref(folded, ()) is None
+            and _provider_search_ref(folded) is None
+        ):
+            parts.extend(runs)
+        else:
+            parts.append(folded)
+    word_run_starts = {first_part[at] for at in split.word_run_starts}
     quoted_texts = list(dict.fromkeys(fold_text(text) for text in split.phrases))
     if not parts and not quoted_texts:
         return ([], "", False)
@@ -1071,12 +1094,16 @@ def parse_search_query(
     cjk_words = _cjk_words(han_runs) if han_runs else {}
     forge_budget = _SEARCH_MAX_FORGE_REFS
     # One ledger keyed by the item's canonical spelling, so a slot is charged per
-    # ITEM rather than per needle. "pr4411 4411" names one pull request twice — as
-    # a required reference and as a bare number's ranking hint — and charging
-    # both spent a phantom slot that could push a later distinct reference past
-    # the cap. Keyed rather than counted so the order the two forms appear in
+    # ITEM rather than per needle ("#1 #1 #2 #3" names three items). A bare
+    # number's ranking hint only scores while a reference gates, so the hints are
+    # charged after the loop from what the references leave: charged in word
+    # order, "502 503 504 #12" would spend every slot on hints and gate on the
+    # literal "#12", which a transcript naming the item by its link lacks. A
+    # number the query also names as a reference ("pr4411 4411") is gated
+    # already and charges nothing more, so the order the two forms appear in
     # cannot change the outcome.
     charged: set[str] = set()
+    hint_numbers: dict[str, None] = {}
     run_floor = 0
     for index, part in enumerate(parts):
         if index in word_run_starts:
@@ -1182,31 +1209,11 @@ def parse_search_query(
                 ranking.setdefault(ref.repo, SearchNeedle(ref.repo, 1.0, False, repo_slug=True))
             continue
         if part.isdigit() and len(part) <= 9:
-            gh_text, gh_alts = _forge_spellings(_ForgeRef(part, False, None))
-            # Charged against the shared ledger, so a number already gated as a
-            # reference does not spend a second slot on a hint the dedup below
-            # will discard anyway. This branch deliberately does NOT `continue` —
-            # the plain digit needle added below is what keeps numeric content
-            # search working, and it belongs in the gate whether or not the hint
-            # fits in the budget.
-            if gh_text not in charged and forge_budget:
-                charged.add(gh_text)
-                forge_budget -= 1
-                mr_text, mr_alts = _forge_spellings(_ForgeRef(part, True, None))
-                # Every sigil spelling of the number, both families: these only
-                # score, so a wrong-family hit costs a little rank rather than
-                # admitting a wrong object into the results.
-                spellings = tuple(
-                    dict.fromkeys(s for s in (gh_text, *gh_alts, mr_text, *mr_alts) if s != part)
-                )
-                ranking[gh_text] = SearchNeedle(
-                    spellings[0],
-                    _FORGE_REF_WEIGHT,
-                    False,
-                    spellings[1:],
-                    True,
-                    saturate_body=_saturates(spellings),
-                )
+            # Its ranking hint is added after the loop (see `charged`). This branch
+            # deliberately does NOT `continue` — the plain digit needle added below
+            # is what keeps numeric content search working, and it belongs in the
+            # gate whether or not the hint fits in the budget.
+            hint_numbers.setdefault(part)
         for run, is_cjk in _script_runs(part):
             if not is_cjk:
                 # Short ASCII terms gate and title-score at full strength but
@@ -1231,13 +1238,34 @@ def parse_search_query(
             for i in range(len(run) - 1):
                 bigram = run[i : i + 2]
                 extras.setdefault(bigram, SearchNeedle(bigram, 1.0, False, adjacency=True))
-    # A spelling that is already REQUIRED must not also score as a ranking hint:
-    # a query naming the same item twice — the bare number and then its GitHub
-    # sigil form — would count its hits twice over. The by-key sweep catches the
-    # SAME-FAMILY repeat, where the hint's own key is the required spelling.
-    for text in [t for t in ranking if t in required]:
-        del ranking[text]
-    # A CROSS-FAMILY repeat ("4411 !4411") slips past that sweep: the sigil
+    # The bare numbers' ranking hints take the slots the references left, in the
+    # order typed (see `charged`). A spelling that is already REQUIRED must not
+    # also score as a ranking hint: a query naming the same item twice — the bare
+    # number and its GitHub sigil form — would count its hits twice over, so a
+    # number whose hint key is required (the SAME-FAMILY repeat) gets no hint.
+    for number in hint_numbers:
+        gh_text, gh_alts = _forge_spellings(_ForgeRef(number, False, None))
+        if gh_text in required:
+            continue
+        if not forge_budget:
+            break
+        forge_budget -= 1
+        mr_text, mr_alts = _forge_spellings(_ForgeRef(number, True, None))
+        # Every sigil spelling of the number, both families: these only
+        # score, so a wrong-family hit costs a little rank rather than
+        # admitting a wrong object into the results.
+        spellings = tuple(
+            dict.fromkeys(s for s in (gh_text, *gh_alts, mr_text, *mr_alts) if s != number)
+        )
+        ranking[gh_text] = SearchNeedle(
+            spellings[0],
+            _FORGE_REF_WEIGHT,
+            False,
+            spellings[1:],
+            True,
+            saturate_body=_saturates(spellings),
+        )
+    # A CROSS-FAMILY repeat ("4411 !4411") slips past that check: the sigil
     # gates the GitLab spelling while the bare number's hint stays keyed on the
     # GitHub form, so the required spelling survives inside the hint's ALTS and
     # one mention would be scored by the required needle AND the hint. Required
@@ -1245,9 +1273,10 @@ def parse_search_query(
     # the purge covers those too, not only the keys. A hint whose every
     # spelling is already required contributes nothing and is dropped whole —
     # built-in spellings alone cannot get there (the hint's canonical form is
-    # only ever a required KEY, which the by-key sweep already handled), but a
+    # only ever a required KEY, which that check already handled), but a
     # provider's alts can blanket the rest. A hint that keeps any spelling
-    # still ranks on what survives.
+    # still ranks on what survives, and a repo slug the query also types as a
+    # term is dropped the same way.
     required_spellings = {s for n in required.values() for s in (n.text, *n.alts)}
     for key, needle in list(ranking.items()):
         spellings = tuple(s for s in (needle.text, *needle.alts) if s not in required_spellings)

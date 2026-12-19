@@ -465,6 +465,28 @@ def test_the_child_never_inherits_a_permission_source() -> None:
     )
 
 
+def test_windows_drops_every_spelling_of_a_permission_source(monkeypatch) -> None:
+    """Windows env names are case-insensitive, so the child reads any spelling."""
+    monkeypatch.setattr(copilot_mod.platform_compat, "IS_WINDOWS", True)
+    env = {
+        "copilot_allow_all": "x",
+        "Copilot_Assisted_Approval": "x",
+        "git_dir": "x",
+        "COPILOT_CLI_DIST_DIR": "x",
+        "KEEP": "k",
+    }
+    copilot_mod.CopilotLaunch().apply_spawn_env(env)
+    assert env == {"KEEP": "k"}
+
+
+def test_posix_drops_only_the_exact_spelling(monkeypatch) -> None:
+    """``PATH`` and ``Path`` are different variables on POSIX; keep the match exact."""
+    monkeypatch.setattr(copilot_mod.platform_compat, "IS_WINDOWS", False)
+    env = {"copilot_allow_all": "x", "COPILOT_ALLOW_ALL": "x"}
+    copilot_mod.CopilotLaunch().apply_spawn_env(env)
+    assert env == {"copilot_allow_all": "x"}
+
+
 # ── repository configuration Copilot CLI would run unasked ───────────────────
 
 

@@ -17,26 +17,35 @@ from typing import TYPE_CHECKING
 from kiro_crew import model_registry
 from kiro_crew.acp_backends import resolve_selected_backend
 from kiro_crew.appearance_packs import safe_pack_id as _safe_pack_id
-from kiro_crew.config.fields import _safe_color
+from kiro_crew.config.fields import _meta, _safe_color
 from kiro_crew.config.sections_defaults import DEFAULT_MODEL
 from kiro_crew.effort import is_valid_effort
 from kiro_crew.terminal_safe import _is_invisible
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.config.sections_session import KiroCrewAgentConfig
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
-#: The load-path warnings this module logged since the last disk read of the config,
-#: keyed on the logged text. Every ``KiroCrewConfig.load()`` rebuilds the ``agent``
-#: section, cached document or not, and a gateway loads config many times a minute, so
-#: a cached load does not repeat them. The loader clears it on each disk read, as it
-#: clears ``_REPORTED_CLAMPS``, so a file read again warns once again.
+#: The load-path warnings logged since the last disk read of the config, keyed on the
+#: logged text: this module's ``agent`` coercers', and those of every other config
+#: reader that logs through :func:`_warn_agent_field_once`. Every
+#: ``KiroCrewConfig.load()`` rebuilds every section, cached document or not, and a
+#: gateway loads config many times a minute, so a cached load does not repeat them. The
+#: loader clears it on each disk read, as it clears ``_REPORTED_CLAMPS``, so a file read
+#: again warns once again.
 _WARNED_AGENT_FIELDS: dict[str, object] = {}
 
 
-def _warn_agent_field_once(msg: str, *args: object) -> None:
-    """``logger.warning(msg, *args)``, unless that text was logged since the last disk read."""
+def _warn_agent_field_once(
+    msg: str, *args: object, log: Callable[..., object] | None = None
+) -> None:
+    """``log(msg, *args)``, unless that text was logged since the last disk read.
+
+    *log* is ``logger.warning`` unless a caller passes its own logger's method.
+    """
     try:
         seen = msg % args if args else msg
     except (TypeError, ValueError):
@@ -45,7 +54,7 @@ def _warn_agent_field_once(msg: str, *args: object) -> None:
     # One setdefault is atomic for a str key, so two loads at once log the text once.
     if _WARNED_AGENT_FIELDS.setdefault(seen, marker) is not marker:
         return
-    logger.warning(msg, *args)
+    (log or logger.warning)(msg, *args)
 
 
 #: Where ``kirocrew kas install`` looks by default. The bucket the Kiro Crew
@@ -75,6 +84,60 @@ KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP = (
     "starts."
 )
 
+#: ``agent.kas_workflows`` help text, kept here for the same line budget.
+KAS_WORKFLOWS_HELP = (
+    "Developer opt-in to Kiro Agent's (KAS) own workflow engine, off by default. When "
+    "on, a dashboard chat's model can start Kiro Agent workflow runs, the dashboard can "
+    "start, follow and answer them, and the gateway reconnects a chat's interrupted runs "
+    "when it starts. No effect unless the backend is Kiro Agent."
+)
+
+
+#: ``agent.codex_external_sandbox`` help text, kept here for the same line budget.
+CODEX_EXTERNAL_SANDBOX_HELP = (
+    "When true, a codex chat whose codex-acp offers the external-sandbox mode "
+    "runs in it: commands run inside Kiro Crew's sandbox under Codex's "
+    "'untrusted' approvals, so a command Codex counts as safe (such as a plain "
+    "file read) runs without asking Kiro Crew. When false (the default), Kiro "
+    "Crew keeps Codex in its read-only mode even when the adapter offers "
+    "external-sandbox, so each command that leaves Codex's own sandbox asks "
+    "Kiro Crew's gate first. Either way, a command that runs can read every "
+    "file Codex reads, including ~/.codex/auth.json. Applies to sessions "
+    "started after the change."
+)
+
+
+#: ``agent.strands_providers``'s field metadata; the list's rules live in
+#: ``config.strands_providers``.
+PROVIDER_LIST_META = _meta(
+    "Strands providers",
+    (
+        "Your own model providers for the Strands harness ('strands' backend), each a "
+        "vendor with its own key, base URL and models, set up under Settings > Agent "
+        "Harness > Strands > Your providers. Each entry has 'id' (a lowercase slug, not a "
+        "built-in provider name), 'preset', 'wire' (openai-responses, openai-chat, "
+        "anthropic, bedrock, bedrock-mantle or google), 'base_url' (https, or http to this "
+        "machine; only for the first three wires), 'key' (a 'secret://<vault name>' "
+        "reference; empty only for a server on this machine), 'models' (model ids), "
+        "'region' (the two Bedrock wires only) and 'headers' (up to 8 extra request "
+        "headers, name to 'secret://<vault name>', for the first three wires). A chat picks '<id>/<model>' in its model "
+        "picker; that launch hands the harness only this entry's settings, never "
+        "agent.strands_env. A chat on a removed entry is refused at its next start. "
+        "Ignored by every other backend."
+    ),
+)
+
+
+def _chat_runtime_sharing_harness_defaults() -> dict:
+    """``{harness: default}`` for ``agent.chat_runtime_sharing_harnesses``.
+
+    Imported here rather than at module level so this owner binds no new imported
+    name the sections facade would have to bind too.
+    """
+    from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
+
+    return dict(CHAT_RUNTIME_SHARING_HARNESSES)
+
 
 #: ``agent.kas_auth``: who gives the bundled engine its credential. ``acp-callback``
 #: asks Crew over ACP, which answers from its own sign-in. ``machine`` has the
@@ -87,6 +150,41 @@ KAS_AUTH_MODES = (KAS_AUTH_CALLBACK, KAS_AUTH_MACHINE)
 #: ``agent.kas_token_path``'s default: unset. The host that issues machine tokens
 #: names the file; only the engine opens it.
 KAS_MACHINE_TOKEN_PATH_DEFAULT = ""
+
+#: Help for the two ``KIRO_API_KEY`` sign-in keys, kept here so the ``agent`` section
+#: DTO stays under its line budget.
+KAS_API_KEY_HELP = {
+    "kas_api_key_sign_in": (
+        "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in "
+        "with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the "
+        "key set in the gateway's environment or in the data home's .env is "
+        "handed to the engine, as kiro-cli's relay is handed it. For hosts that "
+        "cannot finish a browser sign-in, such as CI and test machines. A "
+        "stored Kiro Crew sign-in, even an expired one, still wins over the key "
+        "(remove it with 'kirocrew kas logout') unless agent.kas_api_key_first "
+        "is on, and with false a key in the "
+        "environment has no effect on this route. The agent's own commands can "
+        "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
+        "and the dashboard's sign-in card name the key as the sign-in in use, the "
+        "model picker lists the models the key is served once a chat has started, "
+        "and credit usage shows the balance of the key's account when Kiro "
+        "answers for the key (otherwise it says Kiro Crew is running on a key and "
+        "shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and "
+        "names the key. Sign out does not turn the key off: set "
+        "this to false and restart to stop using it, or use Remove key on "
+        "Settings > Kiro account, which also takes a key saved there out of the "
+        "data home's .env."
+    ),
+    "kas_api_key_first": (
+        "When true, with agent.kas_api_key_sign_in on and KIRO_API_KEY set, Kiro "
+        "Crew's own engine signs in with the key even when a Kiro Crew sign-in is "
+        "stored. The stored sign-in is kept, and turning this off uses it again. "
+        "A workload identity still wins over the key. The dashboard's 'Use a Kiro "
+        "API key' form sets this with its 'Use this key instead of my sign-in' "
+        "box."
+    ),
+}
+
 
 #: Help for the machine-mode keys, kept here so the ``agent`` section DTO stays
 #: under its line budget.
@@ -162,7 +260,36 @@ def normalize_agent_model(model: object) -> str:
 # ``subagent_light`` is the tier a spawn marked ``light`` takes while
 # ``agent.subagent_light_tier`` is on. ``optimizer`` is what Optimize prompt runs
 # on; unset, it follows the background role.
-ROLE_MODEL_KEYS: tuple[str, ...] = ("background", "subagent", "subagent_light", "optimizer")
+#
+# The kinds of work a caller may name on a spawn (``spawn_run`` / ``POST /api/spawn``
+# ``task_kind``). Each kind is a sub-agent role of its own, ``subagent_<kind>``, so
+# the owner pins what a kind runs on in the same two maps as every other role, and a
+# spawn that names one takes it the way a ``light`` spawn takes ``subagent_light``.
+# The list is CLOSED for the same reason the roles are: a key no caller can name is a
+# pin that routes nothing while reading as configured. The caller names only a kind;
+# the owner's pin says what that kind runs on, so a spawn cannot reach a model or
+# effort the owner never set.
+TASK_KINDS: tuple[str, ...] = ("coding", "research", "writing", "review")
+ROLE_MODEL_KEYS: tuple[str, ...] = (
+    "background",
+    "subagent",
+    "subagent_light",
+    *(f"subagent_{_kind}" for _kind in TASK_KINDS),
+    "optimizer",
+)
+
+
+# The effort a turn in a Bot's own chat runs at when no person sent it (a worker
+# report, a work-ledger wake, a heartbeat), as ``agent.role_efforts.bot_background``.
+# Effort-only and its own key, not ``background``: a level set for the background
+# worker agents must not reach a Bot's chat, so unset leaves every Bot as on main.
+BOT_BACKGROUND_ROLE = "bot_background"
+
+
+def task_kind_role(task_kind: object) -> str:
+    """The role a spawn naming *task_kind* takes (``subagent_<kind>``), or ``""``."""
+    return f"subagent_{task_kind}" if task_kind in TASK_KINDS else ""
+
 
 # The kiro agents that run the "background" role: auto-titles, memory
 # consolidation, heartbeat polls. Named here rather than inline at the one place
@@ -194,7 +321,9 @@ def coerce_role_models(raw: object) -> dict[str, str]:
 def coerce_role_efforts(raw: object) -> dict[str, str]:
     """Normalize the per-role reasoning-effort map (agent.role_efforts).
 
-    Same role keys as :data:`ROLE_MODEL_KEYS`. Each value must be a concrete,
+    The role keys of :data:`ROLE_MODEL_KEYS`, plus :data:`BOT_BACKGROUND_ROLE`,
+    which has no model row: a Bot's chat runs on the Bot's model, and only its
+    effort changes by turn. Each value must be a concrete,
     valid effort level; ``""`` / an invalid / non-string entry is dropped so the
     stored map carries only real pins — an absent role and an empty one both
     mean "inherit the chat default effort, then the provider/model default".
@@ -202,7 +331,7 @@ def coerce_role_efforts(raw: object) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     out: dict[str, str] = {}
-    for role in ROLE_MODEL_KEYS:
+    for role in (*ROLE_MODEL_KEYS, BOT_BACKGROUND_ROLE):
         val = raw.get(role)
         if isinstance(val, str) and val.strip() and is_valid_effort(val.strip()):
             out[role] = val.strip()
@@ -372,7 +501,8 @@ def coerce_refusal_fallback_model(raw: object) -> str:
     (off), never to a silently-enabled value. ``"auto"`` means "retry on the
     model the provider's refusal envelope recommends, when it names one"; a
     concrete id is normalized through :func:`model_registry.to_provider_id`
-    for the ``acp`` provider.
+    for the ``acp`` provider, except a Claude Code family alias, kept as written
+    and sent as written only where a chat lists it.
     """
     if raw is None or not isinstance(raw, str):
         return ""
@@ -381,6 +511,8 @@ def coerce_refusal_fallback_model(raw: object) -> str:
         return ""
     if s.lower() == "auto":
         return "auto"
+    if s in model_registry.CLAUDE_CODE_PASSTHROUGH_ALIASES:
+        return s
     return model_registry.to_provider_id(s, "acp") or ""
 
 

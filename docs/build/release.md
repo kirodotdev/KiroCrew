@@ -354,6 +354,10 @@ concurrency group, and their version derivation.
 | `publish-docker.yml` | reusable publish | Multi-arch (`linux/amd64,linux/arm64`) image built from the same wheel, pushed to `ghcr.io/<owner>/kirocrew`. A stable release also moves `:insider` when the insider guard advances. |
 | `publish-installer.yml` | independent publish | Publishes `cli.sh` to the distribution bucket root. Triggered by a push to `main` touching `cli.sh` (path-filtered), plus manual dispatch. **Not** part of a channel release. |
 | `publish-helm.yml` | independent publish | Packages `deploy/helm/kiro-crew` and pushes it to `oci://ghcr.io/<owner>/charts/kiro-crew` under its own `Chart.yaml` version, attests the digest and checks an anonymous pull. Manual dispatch from `main`, or a GitHub Release a person publishes. A chart version already in the registry is never pushed again. **Not** part of a channel release: the chart is versioned separately and pins its Kiro Crew image by digest. |
+| `publish-crew-sdk-ts.yml` | independent publish | Builds `packages/crew-sdk/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew` with npm trusted publishing (`npm` environment, no stored token, with provenance). Triggered by a pushed `kiro-crew-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
+| `publish-crew-ui-ts.yml` | independent publish | Builds `packages/crew-ui/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew-ui` the same way, in its own file because npm's trusted publisher names one workflow file. Triggered by a pushed `kiro-crew-ui-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
+| `publish-client-py.yml` | independent publish | Builds `packages/kirocrew-client-py` and uploads it to PyPI as `kirocrew-client` with Trusted Publishing (`pypi` environment, no stored token). Triggered by a pushed `kirocrew-client-v<version>` tag that matches the package's `pyproject.toml` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
+| `publish-crew-sdk-rs.yml` | independent publish | Tests and packages `packages/crew-sdk/rust`, checks the `.crate` and publishes it to crates.io as `kiro-crew` with crates.io trusted publishing (`crates-io` environment, no stored token). Triggered by a pushed `kiro-crew-rs-v<version>` tag that matches the crate's `Cargo.toml` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 
 Release-adjacent, deliberately outside the release path:
 
@@ -602,10 +606,88 @@ Windows is carved out here exactly as it is on the page -- absent from both
 `needs` and the condition, since a soft-failed result reports `success` regardless
 and this job downloads no artifacts to race.
 
-### There is no PyPI publish
+### The `@aws/kiro-crew` package is on npm
 
-Nothing in the repository publishes to PyPI, and `pip install kirocrew` from
-PyPI is not a supported path. `publish-cli.yml` builds a **private static PEP 503
+The TypeScript Crew API client in `packages/crew-sdk/typescript/` is published
+to npm as `@aws/kiro-crew` by `publish-crew-sdk-ts.yml`. A maintainer releases it
+by pushing a `kiro-crew-ts-v<version>` tag; the run fails unless the tag version
+equals the `version` in `packages/crew-sdk/typescript/package.json`. The `build`
+job, which holds only `contents: read`, runs the offline tests, copies the
+repository's `LICENSE` and `NOTICE` into the package, packs it, and fails unless
+the tarball holds only `package.json`, `README.md`, `LICENSE`, `NOTICE` and the
+built `dist/src` files, with `LICENSE` and `NOTICE` byte for byte the
+repository's own and no source maps. The `publish` job holds only
+`id-token: write`, runs in the `npm` environment, never checks out code, and
+publishes that tarball with `--provenance`. npm keeps the README that the
+package page shows only from a publish to `latest`; a publish to another
+dist-tag, or a later `npm dist-tag add`, leaves the page without one. So while
+npm has no stable version of the package, every version, a prerelease
+(`1.0.0-preview.0`) included, goes to `latest`. Once a stable version exists, a
+version with a prerelease part goes to the `preview` dist-tag, so `latest` does
+not move. The `publish` job reads the published versions from the registry
+right before it publishes, after the environment approval, and fails when it
+cannot read them. A `workflow_dispatch` run on the same tag retries a failed
+publish.
+
+npm lets a trusted publisher be added only to a package that already exists,
+so the first version goes out by hand from the tarball this workflow checked.
+Setup, once:
+
+1. A repository admin creates the `npm` environment, limits its deployments to
+   tags matching `kiro-crew-ts-v*`, and adds required reviewers, so a tag push
+   alone does not publish.
+2. A maintainer pushes the first tag, `kiro-crew-ts-v1.0.0-preview.0`. The
+   `build` job passes and uploads the `kiro-crew-ts-tarball` artifact. The
+   `publish` job has no trusted publisher to use yet, so the reviewer rejects
+   its deployment (or lets it fail).
+3. An npm account that may publish to the `@aws` scope downloads that artifact
+   and publishes it with two-factor authentication:
+   `npm publish ./aws-kiro-crew-1.0.0-preview.0.tgz --access public --tag latest`.
+   This first version has no provenance.
+4. On npmjs.com, under the package's Settings, Trusted publishing, that account
+   adds a GitHub Actions publisher: organization `kirodotdev`, repository
+   `KiroCrew`, workflow `publish-crew-sdk-ts.yml`, environment `npm`, with
+   `npm publish` allowed (a new configuration allows only `npm stage publish`
+   unless that box is ticked).
+5. npm drops a configuration that has no successful publish within 2 days, so
+   the next version is tagged within 2 days, or the configuration is created
+   again before that tag. From then on every version goes out from the
+   workflow, with provenance.
+6. Optional, once trusted publishing has worked: under Publishing access, set
+   "Require two-factor authentication and disallow tokens".
+
+### The `@aws/kiro-crew-ui` package is on npm
+
+The React hooks and components in `packages/crew-ui/typescript/` are published
+to npm as `@aws/kiro-crew-ui` by `publish-crew-ui-ts.yml`, which works the same
+way as `publish-crew-sdk-ts.yml` above. A maintainer releases it by pushing a
+`kiro-crew-ui-ts-v<version>` tag; the run fails unless the tag version equals
+the `version` in `packages/crew-ui/typescript/package.json`. The `build` job
+also type-checks and builds the package, and its tarball may hold only
+`package.json`, `README.md`, `LICENSE`, `NOTICE`, the built `dist/*.js` and
+`dist/*.d.ts` files and `dist/styles.css`. The example app in `example/` is
+not in the tarball. The dist-tag rule is the same: `latest` while npm has no
+stable version, `preview` for a prerelease after that.
+
+The `npm` environment accepts deployments from tags matching
+`kiro-crew-ui-ts-v*`, and the `release-tags-admin-only` ruleset covers those
+tags, as it does the client's. The first version goes out by hand, with the
+same steps as above and these names:
+
+1. A maintainer pushes `kiro-crew-ui-ts-v1.0.0-preview.0`, and the reviewer
+   rejects the `publish` deployment.
+2. The `kirocrew` npm account, which may publish to the `@aws` scope,
+   downloads the `kiro-crew-ui-ts-tarball` artifact and runs
+   `npm publish ./aws-kiro-crew-ui-1.0.0-preview.0.tgz --access public --tag latest`
+   with two-factor authentication.
+3. That account adds the trusted publisher: organization `kirodotdev`,
+   repository `KiroCrew`, workflow `publish-crew-ui-ts.yml`, environment `npm`,
+   with `npm publish` allowed. The next version is tagged within 2 days.
+
+### The `kirocrew` CLI is not on PyPI
+
+Nothing in the repository publishes `kirocrew` to PyPI, and `pip install
+kirocrew` from PyPI is not a supported path. `publish-cli.yml` builds a **private static PEP 503
 index** per channel under `feed/<channel>/simple/`. The channel index carries
 only `kirocrew`, so an install still needs PyPI for the dependencies, and a
 different project named `kirocrew` is on PyPI. pip pools candidates across every
@@ -644,6 +726,80 @@ tag runs the workflow from its own commit. A release branch whose merge still ke
 only bare links would publish a page holding just its own link and drop the
 channel's whole version history. So a release branch cut before links carried
 attributes takes the attribute-keeping merge pattern before its next tag.
+
+### The `kirocrew-client` package is on PyPI
+
+The standalone Python client in `packages/kirocrew-client-py/` is the one
+package this repository publishes to PyPI from a tag, as `kirocrew-client`.
+The install lines in the docs pin the version (`kirocrew-client==<version>`),
+so a release bumps them with `pyproject.toml`;
+`packages/kirocrew-client-py/tests/test_packaging.py` checks they match.
+`publish-client-py.yml` runs on a pushed `kirocrew-client-v<version>` tag, and
+fails unless the tag version equals the `version` in
+`packages/kirocrew-client-py/pyproject.toml`. It copies the repository's
+`LICENSE` and `NOTICE` into the package, builds the sdist and the wheel, fails
+unless both carry those two files unchanged, runs `twine check --strict`, and uploads them with PyPI Trusted
+Publishing from the `pypi` environment. No API token is stored. To retry a
+failed upload, a maintainer uses "Re-run failed jobs" on the original run, which
+reuses the files the `build` job checked. The upload sets `skip-existing`, so a
+rerun skips the files already on PyPI and uploads the rest.
+
+A tag push runs the workflow file from the tagged commit, so no check inside the
+workflow can stop a tag on an unmerged commit. Setup, once, before the first
+`kirocrew-client-v*` tag, in this order:
+
+1. A repository admin extends the tag ruleset `release-tags-admin-only` to
+   `refs/tags/kirocrew-client-v*`, so only admins can create such a tag.
+2. A repository admin creates the `pypi` environment, limits its deployments to
+   tags matching `kirocrew-client-v*`, and adds required reviewers.
+3. Only then, the Trusted Publisher for `kirocrew-client` is added on PyPI:
+   owner `kirodotdev`, repository `KiroCrew`, workflow `publish-client-py.yml`,
+   environment `pypi`.
+
+Done the other way round, there is a window in which PyPI trusts this workflow
+while any user with push access can still push such a tag, and so publish a
+version of `kirocrew-client`.
+
+### The `kiro-crew` crate is on crates.io
+
+The Rust Crew API client in `packages/crew-sdk/rust/` is published to
+crates.io as `kiro-crew` by `publish-crew-sdk-rs.yml`. A maintainer releases it
+by pushing a `kiro-crew-rs-v<version>` tag; the run fails unless the tag version
+equals the `version` in `packages/crew-sdk/rust/Cargo.toml`. The `build` job,
+which holds only `contents: read`, runs the offline tests, copies the
+repository's `LICENSE` and `NOTICE` into the crate, fails unless those two are
+the only uncommitted files and the crate holds only the library sources, the
+spec stamp and the top-level files, packages it (which also builds the packaged
+copy), and records the `.crate`'s SHA-256. The `publish` job runs in the
+`crates-io` environment with `id-token: write`. It packages the same commit
+again with `--no-verify`, so no build script runs, fails unless the SHA-256
+matches, and only then trades its OIDC token for a 30-minute crates.io token
+through `rust-lang/crates-io-auth-action` and runs `cargo publish`. The action
+revokes the token when the job ends. crates.io refuses a version it already
+has, so a `workflow_dispatch` run on the same tag retries only a publish that
+failed.
+
+crates.io lets a trusted publisher be added only to a crate that already
+exists; `kiro-crew` 0.0.0 holds the name. Setup, once, before the first
+`kiro-crew-rs-v*` tag, in this order:
+
+1. A repository admin extends the tag ruleset `release-tags-admin-only` to
+   `refs/tags/kiro-crew-rs-v*`, so only admins can create such a tag.
+2. A repository admin creates the `crates-io` environment, limits its
+   deployments to tags matching `kiro-crew-rs-v*`, and adds required reviewers.
+3. Only then, an owner of `kiro-crew` on crates.io opens the crate's Settings,
+   Trusted Publishing, adds a GitHub publisher: repository owner `kirodotdev`,
+   repository name `KiroCrew`, workflow filename `publish-crew-sdk-rs.yml`,
+   environment `crates-io`.
+4. A maintainer pushes the first tag, `kiro-crew-rs-v1.0.0-preview.0`, on the
+   merged commit, and a reviewer approves the `crates-io` deployment.
+5. Optional, once trusted publishing has worked: on the same page, tick
+   "Require trusted publishing for all new versions", so an API token can no
+   longer publish the crate.
+
+Done the other way round, there is a window in which crates.io trusts this
+workflow while any user with push access can still push such a tag, and so
+publish a version of `kiro-crew`.
 
 ### Platform wheels carry the KAS engine
 
@@ -1021,9 +1177,14 @@ What each consumer does with it:
   GHCR: the prompt then shows the `docker pull` command for that image.
   Before the image is published the container shows nothing, because a floor
   with nothing to pull asks for what nobody can do. The signature check runs
-  the system `openssl`, looked up in the system folders only. A plain Windows
-  host has none there, so a Windows desktop app drops the feed floor like any
-  unverified one; the policy floor does not depend on it.
+  `openssl` from fixed folders only: on Windows, which has none in its system
+  folders, first the copy Git for Windows installs in its default Program
+  Files folder, then the system folders; elsewhere the system folders. Any
+  other Windows host drops the feed floor like any unverified one; the policy
+  floor does not depend on it. The upgrade command `kirocrew update` prints for
+  a plain `pip` install checks the same document itself and does not use the
+  Git for Windows copy yet, so on Windows it gives the manual install steps
+  instead of a pinned command.
 - **The installer** verifies the field's format and otherwise ignores it — it
   always installs the signed version, which is exactly how a floored install
   gets satisfied.
@@ -1221,8 +1382,8 @@ nightly and insider stamp is a semver prerelease and would otherwise be
 invisible to its own channel). The library still refuses an equal version before
 the `allowDowngrade` branch, which is what prevents a self-reinstall loop.
 
-**Desktop updates download automatically by default, and install overnight or on
-the next quit.** The gateway's `overnight_update` (read from
+**Desktop updates download automatically once Update overnight is on (it is off
+by default), and install overnight or on the next quit.** The gateway's `overnight_update` (read from
 `GET /api/update/auto` with `overnight_update_tz`; Settings → About → Update
 overnight) decides whether the `update-available` handler calls
 `startDownload()` itself; the old `autoDownloadUpdates` store key is no longer
@@ -1232,7 +1393,13 @@ to 20 minutes, at most once a night, never a version that did not come in
 before, which Settings > About then names: `overnight.failedVersion`), it installs the staged build through the lane's Restart now path, which
 stops the gateway with `userStop=false` (so YOLO and chat trust survive) and
 lets the gateway's graceful stop record the chats it cuts, which the first boot
-of the new build resumes. It does not wait for idle. It runs on macOS, Windows
+of the new build resumes. It does not wait for idle. With nothing staged, the
+night's first look is the lane's full check; every 15 minutes after it until
+06:00 it looks again with `check({ installedOnly: true })` (`overnight.RECHECK_MS`),
+so a build an install manager installs later that night still comes in that
+night. A managed `checkCommand` that honours `KIROCREW_UPDATE_CHECK_SCOPE`
+makes no remote lookup for these looks; one that ignores it runs its full check,
+and the feed lane skips them. It runs on macOS, Windows
 and a Linux AppImage (`overnight.installsUnattended`); a .deb or .rpm asks for a
 password, so it installs on the person's quit. On Windows the NSIS installer
 asks nothing but shows its own progress window for the update (an update's `/S`

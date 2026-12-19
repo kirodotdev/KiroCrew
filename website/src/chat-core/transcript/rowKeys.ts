@@ -53,6 +53,15 @@ export function leadMessage(it: DisplayItem): ChatMessage | null {
   return first ? leadOf(first) : null
 }
 
+/** The last message display row `it` draws, or null for an empty row. */
+export function tailMessage(it: DisplayItem): ChatMessage | null {
+  const tailOf = (t: TurnItem): ChatMessage | null =>
+    t.kind === 'single' ? t.msg : (t.msgs[t.msgs.length - 1] ?? null)
+  if (it.kind !== 'turn') return tailOf(it)
+  const last = it.items[it.items.length - 1]
+  return last ? tailOf(last) : null
+}
+
 /** Does display row `it` draw a message that passes `test`? */
 function rowDraws(it: DisplayItem, test: (m: ChatMessage) => boolean): boolean {
   const draws = (t: TurnItem): boolean => (t.kind === 'single' ? test(t.msg) : t.msgs.some(test))
@@ -116,15 +125,7 @@ export function stableAnchorIdFor(
   index: number,
   msgKey: (m: ChatMessage) => string,
 ): string {
-  const tailOf = (t: TurnItem): ChatMessage | null =>
-    t.kind === 'single' ? t.msg : (t.msgs[t.msgs.length - 1] ?? null)
-  let tail: ChatMessage | null = null
-  if (it.kind === 'turn') {
-    const last = it.items[it.items.length - 1]
-    tail = last ? tailOf(last) : null
-  } else {
-    tail = tailOf(it)
-  }
+  const tail = tailMessage(it)
   if (!tail) return `anchor-empty-${index}`
   return `a-${msgIdentityKey(tail, msgKey)}`
 }

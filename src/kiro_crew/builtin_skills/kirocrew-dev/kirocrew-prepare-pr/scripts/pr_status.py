@@ -375,6 +375,12 @@ def run(args):
     if refused:
         return refused
     try:
+        if "-z" in args:
+            # Bytes, and stdout unstripped: text mode turns a CR inside a name into a
+            # newline, and a strip drops a space the first name starts with.
+            raw = subprocess.run(argv, capture_output=True)
+            out = raw.stdout.decode("utf-8", "replace")
+            return raw.returncode, out, raw.stderr.decode("utf-8", "replace").strip()
         p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
         return p.returncode, p.stdout.strip(), p.stderr.strip()
     except OSError as exc:

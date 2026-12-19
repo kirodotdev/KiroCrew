@@ -100,7 +100,10 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
     )
     from kiro_crew.dashboard.chat_turn.builtin_tools_notice import _notice_unapplied_builtin_tools
-    from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
+    from kiro_crew.dashboard.chat_turn.deny_chokepoints import (
+        _credential_tool_hint_for,
+        _redact_display_text,
+    )
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
     from kiro_crew.dashboard.chat_turn.recipient import (
@@ -115,7 +118,6 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _SPEC_HOOKS_UNREADABLE_BLOCK,
-        _credential_tool_hint_for,
         _owed_refusal_reasons,
         _project_hook_files_unreadable_block,
         _spec_confirm_hooks_notice,
@@ -348,7 +350,7 @@ async def _prepare_spec_hooks(
         logger.debug("user hook files could not be merged; none added", exc_info=True)
     if is_new and lost:
         text = _redact_display_text(_spec_keys_notice(agent, lost))
-        if _session_notice_is_new(slot, text):
+        if text and _session_notice_is_new(slot, text):
             append_and_surface(
                 state,
                 slot,
@@ -488,6 +490,12 @@ _PROJECT_HOOK_WHEN = {
     HOOK_EVENT_PRE_TOOL_USE: "before a tool runs",
     HOOK_EVENT_POST_TOOL_USE: "after a tool runs",
     HOOK_EVENT_STOP: "when a turn ends",
+    # Claude Code's own hook events, which a folder's .claude settings name.
+    "SessionStart": "when a session starts",
+    "SessionEnd": "when a session ends",
+    "SubagentStop": "when a sub-agent finishes",
+    "Notification": "when Claude Code sends a notification",
+    "PreCompact": "before the chat is shortened to fit",
 }
 
 
@@ -931,7 +939,7 @@ async def _notice_tools_settings_applied_nowhere(
         return
     if unapplied:
         text = _redact_display_text(_spec_keys_notice(agent, unapplied))
-        if _session_notice_is_new(slot, text):
+        if text and _session_notice_is_new(slot, text):
             append_and_surface(
                 state,
                 slot,
@@ -1189,6 +1197,7 @@ async def _fire(
             extra_hooks=turn._spec_hooks,
             extra_hooks_cwd=turn._spec_hooks_cwd,
             extra_hooks_tool_names=_spec_tool_names,
+            extra_hooks_tool_id=tool_id or None,
             tool_match_names=_match_names,
             acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
             session_model=_model,

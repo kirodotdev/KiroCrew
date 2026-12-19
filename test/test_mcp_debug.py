@@ -1098,6 +1098,64 @@ class TestTheRouteAuthorizationMatrix:
             mod._sel_files = original  # type: ignore[assignment]
         assert got["refusals"] == []
 
+    def test_a_batch_guard_refusal_is_listed_once_with_its_reason(self) -> None:
+        """The guard's own row names the session and keeps its reason in its metadata;
+        the consumer's row for the same refusal carries none. The refusal is listed
+        once, from the guard's row, as a retryable ``batch_guard`` refusal."""
+        import json
+        import tempfile
+
+        from kiro_crew.acp.batch_guard import (
+            AUDIT_MECHANISM,
+            AUDIT_SOURCE,
+            OUTCOME_REJECTED_BATCH_GUARD,
+        )
+        from kiro_crew.dashboard.handlers import debug as mod
+
+        reason = (
+            "Blocked by the batch guard: this write-class call cites `1f69e7c13c1b`, which "
+            "no call had returned when it was sent. Nothing ran."
+        )
+
+        def row(source: str, metadata: dict[str, str]) -> str:
+            return json.dumps(
+                {
+                    "event_type": "tool_invocation",
+                    "source": source,
+                    "operation": "Edit site.css",
+                    "outcome": OUTCOME_REJECTED_BATCH_GUARD,
+                    "caller_identity": self.OWNER,
+                    "timestamp": "2026-01-01T00:00:00Z",
+                    "metadata": metadata,
+                }
+            )
+
+        cause = {"mechanism": AUDIT_MECHANISM, "cause": "batch_read_write"}
+        with tempfile.TemporaryDirectory() as tmp:
+            log = self._sel_log(
+                tmp, [row(AUDIT_SOURCE, {"reason": reason, **cause}), row("dashboard", cause)]
+            )
+            original = mod._sel_files
+            mod._sel_files = lambda: [log]  # type: ignore[assignment]
+            try:
+                got = mod._read_refusals(keys={self.OWNER}, since_ts=None, limit=50)
+            finally:
+                mod._sel_files = original  # type: ignore[assignment]
+
+        assert len(got["refusals"]) == 1, got["refusals"]
+        entry = got["refusals"][0]
+        assert entry["session"] == self.OWNER
+        assert entry["class"] == "batch_guard"
+        assert entry["retryable"] is True
+        assert "1f69e7c13c1b" in entry["reason"]
+        assert "NOT a policy refusal" in entry["action"]
+        # The reader's literals are the guard's own labels.
+        assert (mod.GUARD_SOURCE, mod.GUARD_OUTCOME, mod.GUARD_MECHANISM) == (
+            AUDIT_SOURCE,
+            OUTCOME_REJECTED_BATCH_GUARD,
+            AUDIT_MECHANISM,
+        )
+
     def test_the_remaining_refusal_classes_are_each_reachable(self) -> None:
         from kiro_crew.dashboard.handlers.debug import _classify_refusal
         from kiro_crew.security.diagnostics import REFUSAL_DIAGNOSTIC_PREFIX

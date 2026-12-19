@@ -65,7 +65,7 @@ def _stub_resolvers(
     kiro="/usr/local/bin/kiro-cli",
     adapter=(["node", "/n/acp.js"], "/usr/bin"),
     claude_cli="/usr/local/bin/claude",
-    codex=(None, "/usr/bin"),
+    codex=None,
     pi_acp=(["node", "/n/pi-acp.js"], "/usr/bin"),
     pi_cli=("/usr/local/bin/pi", "/usr/bin"),
     codex_acp=(["node", "/n/codex-acp.js"], "/usr/bin"),
@@ -94,6 +94,12 @@ def _stub_resolvers(
     # HAS the codex adapter installed the real resolver answers ``installed`` and the
     # test fails for a property of the machine rather than of the code.
     monkeypatch.setattr(client, "_resolve_codex_acp_bin", lambda: codex_acp)
+    # The host's own ``codex``, which the codex row looks up when its adapter is
+    # absent: ``mise`` and a PATH walk on the real host would make the row's
+    # ``present_components`` a property of the machine.
+    from kiro_crew.acp.harness import codex as codex_harness
+
+    monkeypatch.setattr(codex_harness, "_resolve_host_codex", lambda: codex)
     monkeypatch.setattr(
         probe.acp_driver,
         "antigravity_components_resolve",
@@ -401,6 +407,8 @@ class TestPiVerdicts:
         assert state.installed == probe.MISSING
         assert state.missing_components == (probe.COMPONENT_PI_ACP_ADAPTER,)
         assert state.install_command == driver.pi_install_command()
+        # The agent the adapter would spawn IS here, so the card asks for the adapter.
+        assert state.present_components == (probe.COMPONENT_PI_CLI,)
 
     def test_an_absent_agent_names_the_agent(self, monkeypatch):
         """The half the adapter would spawn, missing on its own: a distinct verdict."""
@@ -409,11 +417,13 @@ class TestPiVerdicts:
         assert state.installed == probe.MISSING
         assert state.missing_components == (probe.COMPONENT_PI_CLI,)
         assert state.install_command.startswith("npm i -g ")
+        assert state.present_components == ()
 
     def test_both_absent_names_both(self, monkeypatch):
         _stub_resolvers(monkeypatch, pi_acp=(None, "/usr/bin"), pi_cli=(None, "/usr/bin"))
         state = probe.probe_backend(ACP_BACKEND_PI)
         assert state.missing_components == (probe.COMPONENT_PI_ACP_ADAPTER, probe.COMPONENT_PI_CLI)
+        assert state.present_components == ()
 
     def test_a_cached_miss_on_either_component_reports_restart_required(self, monkeypatch):
         from kiro_crew.acp import client
@@ -509,14 +519,15 @@ class TestCodexDriverSeams:
 
         A global install of the SCOPED package puts the UNSCOPED binary on PATH,
         which is what the ladder looks for -- so the command is built from the same
-        constant rather than restated, and cannot drift from what satisfies it.
+        constant rather than restated, and cannot drift from what satisfies it. It is
+        the tested-range notice's own command, so it installs the tested major.
         """
         from kiro_crew.acp.client import CODEX_ACP_NPM_PKG
+        from kiro_crew.acp.client_turn_control import CODEX_ACP_TESTED_RANGE
         from kiro_crew.agent_sdk.drivers import acp as driver
 
         command = driver.codex_adapter_install_command()
-        assert command == f"npm i -g {CODEX_ACP_NPM_PKG}"
-        assert CODEX_ACP_NPM_PKG in command
+        assert command == f"npm i -g {CODEX_ACP_NPM_PKG}@{CODEX_ACP_TESTED_RANGE[0][0]}"
 
 
 # ── Per-backend verdicts ──
@@ -561,6 +572,8 @@ class TestMissingVerdicts:
         state = probe.probe_backend(ACP_BACKEND_CLAUDE)
         assert state.installed == probe.MISSING
         assert state.missing_components == (probe.COMPONENT_CLAUDE_ACP_ADAPTER,)
+        # Named as present, so the card asks for the adapter and not for Claude Code.
+        assert state.present_components == (probe.COMPONENT_CLAUDE_CODE_CLI,)
 
     def test_claude_missing_cli_names_only_the_cli_and_suggests_no_command(self, monkeypatch):
         """The mirror half-install, and the reason ``install_command`` can be "".
@@ -574,6 +587,7 @@ class TestMissingVerdicts:
         assert state.installed == probe.MISSING
         assert state.missing_components == (probe.COMPONENT_CLAUDE_CODE_CLI,)
         assert state.install_command == ""
+        assert state.present_components == ()
 
     def test_claude_missing_both_names_both_and_suggests_the_adapter_install(self, monkeypatch):
         _stub_resolvers(monkeypatch, adapter=(None, "/usr/bin"), claude_cli=None)
@@ -584,19 +598,23 @@ class TestMissingVerdicts:
             probe.COMPONENT_CLAUDE_CODE_CLI,
         )
         assert state.install_command.startswith("npm i -g ")
+        assert state.present_components == ()
 
     def test_the_suggested_command_names_the_package_the_resolver_documents(self, monkeypatch):
         """Pinned against the resolver's own constant, not a literal here.
 
         A hardcoded package name in the test would let the two drift apart and
         still stay green, which is how an operator ends up running an install
-        that produces nothing the resolver looks for.
+        that produces nothing the resolver looks for. The release is the one the
+        tested-range notice names.
         """
         from kiro_crew.acp.client import CLAUDE_ACP_NPM_PKG
+        from kiro_crew.acp.client_claude_session import CLAUDE_ACP_TESTED_INSTALL
 
         _stub_resolvers(monkeypatch, adapter=(None, "/usr/bin"))
         state = probe.probe_backend(ACP_BACKEND_CLAUDE)
-        assert state.install_command == f"npm i -g {CLAUDE_ACP_NPM_PKG}"
+        assert state.install_command == CLAUDE_ACP_TESTED_INSTALL
+        assert state.install_command.startswith(f"npm i -g {CLAUDE_ACP_NPM_PKG}@")
 
 
 class TestKasTracksKiro:
@@ -1056,6 +1074,8 @@ class TestEndpointPayloadShape:
                 "install_instructions",
                 # Non-empty only on a wrong-release MISSING verdict (Copilot's pin).
                 "found_version",
+                # The harness's own CLI beside a missing ACP adapter; MISSING-only.
+                "present_components",
                 "restart_required",
                 "sandbox_refusal",
                 "auth",
@@ -1110,6 +1130,7 @@ class TestEndpointPayloadShape:
             "install_command": "",
             "install_instructions": "",
             "found_version": "",
+            "present_components": [],
             "restart_required": False,
             # Kiro CLI is not an enforced harness, so no host refuses it.
             "sandbox_refusal": "",

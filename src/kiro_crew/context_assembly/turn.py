@@ -171,7 +171,7 @@ def post_compaction_parts(
             blocks.charge_held(_rules)
     # The tool-name rule went with the session start too, and the contract just
     # restored names the tools bare again. Minimal turns carried it as well.
-    _tool_names_part = _tool_names.tool_names_block(provider_type)
+    _tool_names_part = _tool_names.tool_names_block(provider_type, agent)
     if _tool_names_part:
         blocks.append_required(_tool_names_part)
     from kiro_crew.config import load_memo
@@ -223,7 +223,13 @@ def post_compaction_parts(
         )
         caps = ctx._resolve_caps(model_window)
         required_skills, skills_ctx = _inclusion.skill_parts(
-            builder, globs=_globs, project=project, caps=caps, lazy_skills=lazy_skills
+            builder,
+            globs=_globs,
+            project=project,
+            caps=caps,
+            lazy_skills=lazy_skills,
+            provider_type=provider_type,
+            agent=agent,
         )
         skills_ctx = "".join(required_skills) + skills_ctx
         if skills_ctx:
@@ -646,6 +652,8 @@ def steering_parts(
         steering_off=steering_off,
         loads_project_memory=context_provider is not None
         and bool(context_provider.loads_project_memory),
+        # A provider with no record (one that predates it) leaves the folder to decide.
+        local_memory_held=getattr(context_provider, "local_memory_held", None),
     )
     if _steering_ctx:
         parts.append(
@@ -1175,12 +1183,12 @@ def interactive_guidance(
                 _grill = guidance_for(agent, current_config)
                 if _grill:
                     _interactive_guidance.append(_grill)
-                # The worker guidance this chat allows, for a conductor to pick from:
-                # only while the ``conductor_worker_guidance`` preview is on and the
-                # person allowed at least one file. Off, nothing is read or added.
+                # The worker guidance files a conductor may pick from: only while
+                # the ``conductor_worker_guidance`` preview is on and at least one
+                # file is usable. Off, nothing is read or added.
                 from kiro_crew.worker_guidance import conductor_note
 
-                _worker_guidance = conductor_note(agent, session_key, project)
+                _worker_guidance = conductor_note(agent, project)
                 if _worker_guidance:
                     _interactive_guidance.append(_worker_guidance)
             _interactive_guidance.append(

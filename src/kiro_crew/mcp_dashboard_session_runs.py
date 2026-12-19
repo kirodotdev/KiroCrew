@@ -874,9 +874,9 @@ def _run_session_close(args: dict[str, Any], ctx: ToolContext) -> str:
             session_key=ctx.caller_key,
         )
     except DashboardError as refused:
-        if refused.body.get("transport_error"):
-            # The teardown can outlast the client's wait and still finish, and a
-            # repeat then finds no open session, so this is no refusal.
+        if refused.body.get("transport_error") or refused.body.get("server_fault"):
+            # The teardown can outlast the client's wait, or the route can raise
+            # after it, and still finish; a repeat then finds no open session.
             return lost_reply_error(
                 "close",
                 CLOSE_MAY_STILL_LAND,
@@ -886,9 +886,12 @@ def _run_session_close(args: dict[str, Any], ctx: ToolContext) -> str:
             )
         return f"Error: could not close that session: {refused.error}"
     target = resp.get("target", args["target"])
+    from kiro_crew.mcp_session_crew import jobs_stopped
+
+    jobs = jobs_stopped(resp)
     return (
         f"\U0001f5d1\ufe0f Closed `{target}` — the tab is dismissed and the "
-        "conversation archived to history (it can be reopened later)."
+        f"conversation archived to history (it can be reopened later).{jobs}"
     )
 
 
@@ -1370,6 +1373,7 @@ def _activity_suffix(row: dict[str, Any]) -> str:
         "synthesis": "synthesis",
         "preparing": "preparation",
         "compaction": "compaction",
+        "background_job": "background job",
         "automation": "automation",
         "unknown": "unknown work",
     }
@@ -1526,8 +1530,11 @@ _WORK_RECORD_ROUTE = "/api/work-ledger/record"
 
 
 def _dispatch_outcome(refused: DashboardError) -> tuple[str, str]:
-    """``(outcome, code)`` of a failed step: a lost reply is never a refusal."""
-    if refused.body.get("transport_error"):
+    """``(outcome, code)`` of a failed step: a lost reply is never a refusal.
+
+    Nor is a route that raised (``server_fault``): it may have acted first.
+    """
+    if refused.body.get("transport_error") or refused.body.get("server_fault"):
         return "outcome_unknown", ""
     return "refused", refused.code
 

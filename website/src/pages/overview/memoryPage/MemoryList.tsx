@@ -17,7 +17,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { PanelLeftLight } from '../../../components/icons/panels'
 import { savePrefExplicitly } from '../../../lib/uiPrefs'
 import { safeGetItem } from '../../../utils/safeStorage'
-import ErrorNotice from '../../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../../components/ErrorNotice'
 import type { MemoryJump } from './memoryJump'
 import { FilterRail, RAIL_MAX, RAIL_MIN } from './MemoryRail'
 import { DateRangeButton } from './MemoryDateRange'
@@ -365,16 +365,17 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
     <ActiveFilters range={view.range} rangeField={dateField} onClearRange={stable.clearRange} filters={shownFilters} onToggle={stable.toggle} onRange={stable.clearConfidence} onClear={stable.clear} onClearRefs={stable.clearRefs} />
   </div>
 
+  const recordsNotice = errorText(records.error)
   const list = <div className="space-y-3">
     {copy.status}
     {feedback && <div role="status" className="flex items-center gap-2 rounded-lg bg-ok-subtle px-3 py-2 text-[13px] text-ok-text">{feedback}<IconButton aria-label={t('components.errorNotice.dismiss')} className="ml-auto flex h-8 w-8 items-center justify-center" onClick={() => setFeedback('')}><X className="lucide-inline" aria-hidden="true" /></IconButton></div>}
     {/* No hand-off: cross-page selection and editing drafts must stay attached to this store. */}
-    <ErrorNotice title={t(meaningUnavailable ? 'memoryPage.meaning_unavailable' : 'memoryPage.read_failed', { store: storeName })} message={errorText(records.error)} />
+    <ErrorNotice title={t(meaningUnavailable ? 'memoryPage.meaning_unavailable' : 'memoryPage.read_failed', { store: storeName })} message={recordsNotice} />
     {/* The list can stand without its counts: say they failed and offer to read them again. */}
     {!records.error && <ErrorNotice impact="partial" title={t('memoryPage.counts_failed')} message={errorText(counts.error)} askAgent={false}
       actions={queryReadFailed(counts) ? <button type="button" aria-disabled={counts.isFetching || undefined} onClick={() => { if (!counts.isFetching) void counts.refetch() }}>{t('memoryV2.retry_read')}</button> : undefined} />}
     {meaningUnavailable && <Btn className="min-h-11 w-fit" onClick={() => setMode('words')}>{t('memoryPage.search_words_instead')}</Btn>}
-    {queryReadFailed(records) && <div className="flex flex-wrap gap-2"><Btn className="min-h-11 aria-disabled:cursor-default aria-disabled:opacity-30" aria-disabled={records.isFetching || undefined} onClick={() => { if (!records.isFetching) void records.refetch() }}>{t('memoryV2.retry_read')}</Btn>{onRecovery && <Btn className="min-h-11" onClick={onRecovery}>{t('memoryPage.open_recovery')}</Btn>}</div>}
+    {queryReadFailed(records) && <div className="flex flex-wrap gap-2"><HiddenWhileWaiting message={recordsNotice}><Btn className="min-h-11 aria-disabled:cursor-default aria-disabled:opacity-30" aria-disabled={records.isFetching || undefined} onClick={() => { if (!records.isFetching) void records.refetch() }}>{t('memoryV2.retry_read')}</Btn></HiddenWhileWaiting>{onRecovery && <Btn className="min-h-11" onClick={onRecovery}>{t('memoryPage.open_recovery')}</Btn>}</div>}
     {!listed.searching && !records.error && !listed.rows.length && !weaker && <Card className="mb-0 py-6">
       <EmptyState icon={<Search className="lucide-inline" />} title={narrowed ? t('memoryV2.no_matches') : t('memoryV2.store_empty_title')} subtitle={narrowed ? t('memoryV2.no_matches_hint') : t(privateMemory ? 'memoryV2.empty_body' : 'memoryV2.store_empty_body')} />
       <div className="mt-3 flex flex-wrap justify-center gap-2">{narrowed ? <>{view.q && <Btn className="min-h-11" onClick={clearSearch}>{t('memoryV2.clear_search')}</Btn>}{(activeFilterCount(view.filters) > 0 || !!view.range) && <Btn className="min-h-11" onClick={clearFilters}>{t('memoryPage.clear_all')}</Btn>}</> : emptyActions}</div>

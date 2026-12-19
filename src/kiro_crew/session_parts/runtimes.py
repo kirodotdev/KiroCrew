@@ -62,6 +62,11 @@ def _configured_bg_backend_raw(self: SessionManager) -> str | None:
     return self._background_runtime._configured_bg_backend_raw()
 
 
+def _bg_backend_override(self: SessionManager) -> str | None:
+    """Return the ``backend_override`` a factory-built background session carries."""
+    return self._background_runtime._bg_backend_override()
+
+
 def _configured_bg_backend(self: SessionManager) -> str:
     """Return the backend background runtimes should use."""
     return self._background_runtime._configured_bg_backend()
@@ -98,6 +103,11 @@ async def _displace_bg_runtime_locked(
 async def _retire_stale_backend_bg_runtime(self: SessionManager) -> None:
     """Delegate stale-backend runtime retirement."""
     await self._background_runtime._retire_stale_backend_bg_runtime()
+
+
+def peek_background_runtime(self: SessionManager) -> Any:
+    """The live multiplexed background runtime, or ``None``; never starts one."""
+    return self._background_runtime.peek_runtime()
 
 
 async def _reap_idle_stale_bg_runtime(self: SessionManager) -> bool:

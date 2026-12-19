@@ -33,8 +33,10 @@ from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
 from kiro_crew.config import live
+from kiro_crew.config.fields import _safe_nonnegative_int
 from kiro_crew.config.loader import read_merged_config_files
 from kiro_crew.config.paths import config_dir
+from kiro_crew.config.section_builders import coerce_extraction_pool_size
 from kiro_crew.effort import (
     EFFORT_LEVELS,
     is_valid_effort,
@@ -598,17 +600,13 @@ def _knowledge_spec_model() -> str | None:
 def _get_idle_ttl(config: Optional[dict] = None) -> float:
     """Seconds the pool may sit fully idle before scaling to zero.
 
-    Reads ``knowledge.pool_idle_ttl_secs`` (default 300). ``0`` disables the
-    reaper (workers stay warm indefinitely). A bool, negative, or typed-wrong
-    value falls back to the default rather than silently disabling the reaper.
+    Reads ``knowledge.pool_idle_ttl_secs`` (default 300) with the config layer's
+    coercion, so the TTL is ``cfg.knowledge.pool_idle_ttl_secs``. ``0`` disables
+    the reaper (workers stay warm indefinitely).
     """
     data = _read_config() if config is None else config
-    value = _section(data, "knowledge").get("pool_idle_ttl_secs", DEFAULT_IDLE_TTL_SECS)
-    if isinstance(value, bool):
-        return DEFAULT_IDLE_TTL_SECS
-    if isinstance(value, (int, float)) and value >= 0:
-        return float(value)
-    return DEFAULT_IDLE_TTL_SECS
+    value = _section(data, "knowledge").get("pool_idle_ttl_secs")
+    return float(_safe_nonnegative_int(value, int(DEFAULT_IDLE_TTL_SECS)))
 
 
 def _get_workload_effort(
@@ -650,15 +648,12 @@ def _get_workload_effort(
 def _get_pool_size(config: Optional[dict] = None) -> int:
     """Configured extraction pool size; defaults to ``DEFAULT_POOL_SIZE``.
 
-    Reads ``knowledge.extraction_pool_size`` (default 3, clamped 1–10).
+    Reads ``knowledge.extraction_pool_size`` (default 3, clamped 1–10) with the
+    config layer's coercion, so the width is ``cfg.knowledge.extraction_pool_size``.
     """
     data = _read_config() if config is None else config
     value = _section(data, "knowledge").get("extraction_pool_size", DEFAULT_POOL_SIZE)
-    if isinstance(value, bool):
-        return DEFAULT_POOL_SIZE
-    if isinstance(value, int) and 1 <= value <= 10:
-        return value
-    return DEFAULT_POOL_SIZE
+    return coerce_extraction_pool_size(value, DEFAULT_POOL_SIZE)
 
 
 def _normalize_effort(value: object) -> Optional[str]:

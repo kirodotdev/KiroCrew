@@ -78,6 +78,10 @@ class _CronCapture(NamedTuple):
     # of a capture that selected a member, read before a crewmate's worker swap.
     # "" for any other capture.
     bot_member_id: str = ""
+    # The job's work and allowed deny rules as this fire captured them
+    # (``cron_deny_allow.run_view``): an edit while the run awaits cannot lend
+    # it another version's waivers. None: no waiver applies.
+    deny_view: Any = None
 
 
 def _cron_extra_env(job: CronJob) -> dict[str, str] | None:
@@ -159,10 +163,9 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                     )
                 await self._alert_cron_failure(job, gate_reason, denied=True)
                 return None
-            if await _awaits_host_sign_in(job):
+            if await _awaits_host_sign_in(job, quiet=True):
                 # A tick that woke no one writes no row, and a waiting tick woke
                 # no one. Its owner hears it from the notice.
-                job.quiet_run = True
                 return None
             if is_stale_wake:
                 outcome = await stale_wake.fire(self.dashboard_state, self.cron_svc)
@@ -176,6 +179,53 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             # read as a success that said nothing, silent job or not.
             job.set_run_result(redact(outcome))
             return outcome
+
+        # A Crew API schedule runs as that API's own turn, for the caller it was made
+        # for (``dashboard.crew_api_schedule_runs``), after the same gates as above.
+        from kiro_crew.dashboard import crew_api_schedule_runs
+
+        if crew_api_schedule_runs.is_schedule_job(job):
+            gate_reason, gate_starved = await _await_cron_fire_time_gate(
+                job, tool_name="cron_message_dispatch", tool_kind="cron_message"
+            )
+            if gate_starved:
+                return None
+            if gate_reason:
+                # No response: fire() never took a manual run's promised id, and the
+                # route's settle keeps the failed Response under that id later.
+                crew_api_schedule_runs.set_outcome(job, "", ok=False)
+                job.last_status = "error"
+                job.last_error = redact(gate_reason)
+                job.fire_time_denied = True
+                try:
+                    sel().log_tool_invocation(
+                        session_key=f"cron:{job.id}",
+                        tool_name="cron_message_dispatch",
+                        tool_kind="cron_message",
+                        outcome="denied",
+                    )
+                except Exception:
+                    logger.debug(
+                        "SEL logging failed in Crew API schedule fire-time deny path",
+                        exc_info=True,
+                    )
+                await self._alert_cron_failure(job, gate_reason, denied=True)
+                return None
+            if await _awaits_host_sign_in(job):
+                return None
+            from kiro_crew import bot_pause
+
+            if await _skips_for_paused_bot(job, live.snapshot() or getattr(self, "_cfg", None)):
+                job.fire_time_denied = True
+                job.run_skipped = True
+                job.set_run_result(bot_pause.PAUSED_SKIP)
+                return bot_pause.PAUSED_SKIP
+            ran = await crew_api_schedule_runs.fire(self.dashboard_state, job, self.cron_svc)
+            if ran is None and job.failure_recorded:
+                # A turn that ran and failed tells its owner, as every other job's does;
+                # a skip, a stop or a refusal counted no failure.
+                await self._alert_cron_failure(job, job.last_error or "")
+            return None if ran is None else redact(ran)
 
         cap = await self._cron_capture(job)
 
@@ -353,7 +403,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
 
         return await admitted_cron_dispatch(job, _held(dispatch))
 
-    async def _awaits_host_sign_in(job: CronJob) -> bool:
+    async def _awaits_host_sign_in(job: CronJob, *, quiet: bool = False) -> bool:
         # ── The host's own sign-in ──
         # An edition whose tools sign in with the host's own credential says when
         # it has expired (IdentityProvider.credential_freshness). A scheduled
@@ -365,6 +415,10 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         from kiro_crew.preflight import expired_host_credential
 
         if self.cron_svc is not None and self.cron_svc.run_trigger(job.id) == "manual":
+            return False
+        # The job's own choice (CronJob.wait_for_host_sign_in): one that calls no
+        # tool needing the sign-in starts, as before the hold.
+        if job.wait_for_host_sign_in is False:
             return False
         # Retained for the whole await, as at the fire-time gate: a wake deadline
         # that cancels it must not consume a one-shot that never dispatched. A
@@ -380,14 +434,17 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         job.run_never_started = False
         if expired is None:
             return False
-        logger.info("Cron '%s': the host sign-in expired; not starting this run", job.name)
         _defer_cron_before_dispatch(job, expired.remedy)
+        job.last_error_kind = "host_sign_in_held"
         told = await self._alert_cron_failure(job, expired.remedy, awaiting_sign_in=True)
         # A one-shot is retried on every timer pass while it waits, so only the
         # pass that opened the wait writes a history row (it told its owner, or
         # told nobody because the owner turned the notice off). A recurring job writes
         # one for each slot it was held at, as a run at that slot would.
-        job.quiet_run = job.schedule.kind == "at" and not told
+        job.quiet_run = quiet or (job.schedule.kind == "at" and not told)
+        # A held run with a history row also shows at the gateway's default log level.
+        log = logger.info if job.quiet_run else logger.warning
+        log("Cron '%s' (%s): the host sign-in expired; not starting this run", job.name, job.id)
         return True
 
     async def _held(dispatch: Any) -> Any:
@@ -534,6 +591,10 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
     # helper picks stable vs ephemeral session key; a persistent job's previous
     # result is carried separately, framed as data, ahead of the request.
     session_key, msg = build_cron_session_context(job)
+    from kiro_crew.dashboard.cron_deny_allow import run_view
+
+    # Taken with the prompt, before any await, so the waivers match what runs.
+    deny_view = run_view(job)
     # A single-agent retry runs on the key of the run it retries (``_cron_run_single``).
     retry_key = getattr(job, "_cron_retry_session_key", None)
     if isinstance(retry_key, str) and retry_key:
@@ -752,6 +813,11 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
         else:
             cron_agent = _default_agent
             _default_substituted = True
+    from kiro_crew.dashboard.cron_deny_allow import same_work
+
+    # The capture awaited above: a job edited meanwhile runs with no waiver.
+    if not same_work(deny_view, job):
+        deny_view = None
     return _CronCapture(
         session_key,
         msg,
@@ -763,6 +829,7 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
         prior_result,
         _gate_alias or cron_agent,
         _bot_member_id,
+        deny_view,
     )
 
 
@@ -1254,7 +1321,9 @@ async def _cron_batch_kind_defers(
         return False
     if not reprojected and not await self._cron_key_work_pending(key):
         return False
-    logger.info("Cron '%s': %s runs a person's batch; deferring this fire", job.name, key)
+    logger.warning(
+        "Cron '%s' (%s): %s runs a person's batch; deferring this fire", job.name, job.id, key
+    )
     _defer_cron_before_dispatch(
         job, "the session runs a batch a person's turn projected and cannot be re-projected yet"
     )

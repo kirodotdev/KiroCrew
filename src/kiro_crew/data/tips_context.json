@@ -1,0 +1,21 @@
+{
+  "_comment": "Contextual tips (dashboard.tips_contextual): which curated or exploratory tip fits which moment. Keyed by tip id, so the tip schema is untouched. 'when' is a closed list: first_use:<feature> (that Explore feature was first used in the last 24 hours), not_used:<feature> (usage data is on and the feature was never counted), rate_limited (Kiro is rate-limiting this user now) and turn_draft (the composer holds text while the agent runs; the Thinking row only). <feature> is a feature_days counted feature. A not_used tip about a feature that has an Explore row is held back while that row is open. Entries naming an unknown tip id or token are dropped at load. steer-or-queue (card) is not mapped: the card has no typing signal.",
+  "tips": {
+    "zero-token-cron": {"when": ["first_use:schedule_create"]},
+    "artifacts-library": {"when": ["first_use:artifact_create"]},
+    "system-monitor": {"when": ["first_use:parallel_chats"]},
+    "role-models": {"when": ["rate_limited"]},
+    "e03-steer-or-queue": {"when": ["turn_draft"]},
+    "auto-skills": {"when": ["not_used:skill_custom"]},
+    "reusable-skill": {"when": ["not_used:skill_custom"]},
+    "reusable-workflow": {"when": ["not_used:workflow_run"]},
+    "remember-preference": {"when": ["not_used:lesson"]},
+    "app-store": {"when": ["not_used:app_install"]},
+    "interfaces": {"when": ["not_used:channel_message"]},
+    "always-on-service": {"when": ["not_used:channel_message"]},
+    "schedule-repeated-work": {"when": ["not_used:schedule_create"]},
+    "delegate-independent-work": {"when": ["not_used:parallel_chats"]},
+    "monitor-change": {"when": ["not_used:monitor_loop"]},
+    "interactive-widget": {"when": ["not_used:artifact_create"]}
+  }
+}

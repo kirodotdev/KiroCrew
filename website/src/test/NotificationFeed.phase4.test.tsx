@@ -89,6 +89,13 @@ describe('NotificationFeed Phase 4: inline approval actions', () => {
     expect(screen.queryByRole('button', { name: /Reject/ })).toBeNull()
   })
 
+  it("a sub-agent's override card note offers no Approve or Reject: only its session's override choices answer it", () => {
+    renderFeed([mkN({ ...approval, slot: 'root', deny_override: true, title: 'chmod needs approval' })])
+    expect(screen.getByText('chmod needs approval')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Reject/ })).toBeNull()
+  })
+
   it('acked approval rows show no inline buttons', () => {
     renderFeed([mkN({ ...approval, acked: true })])
     expect(screen.queryByRole('button', { name: /Approve/ })).toBeNull()

@@ -779,6 +779,11 @@ class GovernanceCeiling:
     # this key. Read through ``context_assembly.budget.skill_allowances``.
     skill_index_budget_chars: int = 0
     skill_project_always_budget_chars: int = 0
+    # Policy-only minimum deny-rule stop (top-level ``deny_rule_min_stop``): a
+    # built-in rule id, or ``*`` for every rule, to the lowest stop a rule that is
+    # on may sit at. Empty = no minimum. A profile cannot carry this key. Read
+    # through ``security.deny_scope.policy_min_stop``.
+    deny_rule_min_stop: Mapping[str, str] = field(default_factory=dict)
     # Which precedence tier produced this ceiling (one of the ``TIER_*`` names, or
     # "" for a ceiling parsed outside the loader).  Its one consumer is the tier
     # audit in ``compose_tier_ladder``, which names authority and subordinate in the

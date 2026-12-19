@@ -46,6 +46,7 @@ import owner_import_scan
 import pytest
 import source_corpus
 from test_discord import _dispatcher, _drop_live_config_snapshot  # noqa: F401
+from transport_dispatch_class_only_scan import _class_only_constructs
 
 import kiro_crew.discord.transport_dispatch as td
 from kiro_crew.discord.client import DiscordInteraction
@@ -431,8 +432,8 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
         "function",
         True,
         (
-            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any') "
-            "-> 'None'"
+            "(self, channel_id: 'str', scope_id: 'str', session_key: 'str', provider: 'Any', "
+            "*, gen: 'int') -> 'None'"
         ),
     ),
     "_model_choices": (
@@ -688,22 +689,6 @@ def test_every_owner_function_taking_self_is_a_bound_member() -> None:
         assert sorted(fn.name for fn in _self_functions(source)) == sorted(
             MOVED_MEMBERS.get(stem, ())
         ), stem
-
-
-def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
-    """What breaks when a method body leaves its class: ``super()`` with no arguments, the
-    ``__class__`` cell, and a name-mangled ``__attr`` (``__x`` without a trailing ``__``)."""
-    found: list[str] = []
-    for node in ast.walk(fn):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id == "super" and not node.args:
-                found.append("super()")
-        if isinstance(node, ast.Name) and node.id == "__class__":
-            found.append("__class__")
-        spelled = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", None)
-        if isinstance(spelled, str) and spelled.startswith("__") and not spelled.endswith("__"):
-            found.append(spelled)
-    return found
 
 
 def test_the_class_only_scan_can_fail() -> None:

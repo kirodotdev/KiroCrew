@@ -7,12 +7,13 @@ window-local frames), so the renderer and the dispatcher treat them like a real 
 They are models, not recordings: no screen was read to build them, and every title
 and value is invented.
 
-The windows are TextEdit, both Calculators, Notepad, both Settings apps, and two
+The windows are TextEdit, both Calculators, Notepad, both Settings apps, a window on
+each platform whose content is drawn (only its frame is listed), and two
 Chromium-like pages, each at 508 nodes and at the 1200-node default budget: one
 whose rows run near 86 chars and one whose rows run near 42, the two ends of what
-a web row might cost. Windows records come out breadth first with elided levels
-still counted in their depth, because that is what ``snapshot_windows`` emits
-today.
+a web row might cost. Windows records come out in containment order, with a depth
+that counts only the containers listed, because that is what ``snapshot_windows``
+emits.
 
 :class:`ModeledWindowBackend` serves one model through the backend seam, so a test
 measures the text ``tools.dispatch_tool`` really returns. It applies the request's
@@ -28,7 +29,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping
 
-from kiro_crew.computer_use import floors
+from kiro_crew.computer_use import capture_macos, floors, walk_stop
 from kiro_crew.computer_use.types import (
     AX_PRESS_ACTION,
     AX_SHOW_MENU_ACTION,
@@ -58,7 +59,8 @@ from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
 Frame = tuple[float, float, float, float]
 
 # macOS action names as the Accessibility API reports them. The renderer prints
-# them verbatim, so their length is part of what the pin measures.
+# them verbatim, all but AXShowMenu and AXScrollToVisible, so their length is part
+# of what the pin measures.
 _RAISE = "AXRaise"
 _CONFIRM = "AXConfirm"
 _CANCEL = "AXCancel"
@@ -115,10 +117,15 @@ class WindowModel:
     spool: str = field(default=_MAC_SPOOL)
 
     def image_size(self, max_px: int) -> tuple[int, int]:
-        """The capture's pixel size at a *max_px* long edge, as the encoder scales it."""
+        """The capture's pixel size at a *max_px* long edge, as the driver and encoder size it.
+
+        The macOS and Windows drivers shorten the edge to keep the frame inside the
+        pixel budget, and every model is one of their windows.
+        """
         width = self.bounds[2] * self.density
         height = self.bounds[3] * self.density
-        scale = min(1.0, max_px / max(width, height))
+        edge = capture_macos.budget_long_edge(self.bounds, max_px)
+        scale = min(1.0, edge / max(width, height))
         return round(width * scale), round(height * scale)
 
     @property
@@ -172,14 +179,22 @@ class _Rows:
         return tuple(self._recs)
 
 
-def _breadth_first(recs: tuple[ElementRec, ...]) -> tuple[ElementRec, ...]:
-    """Reorder a pre-order walk level by level, as the Windows walk emits it.
+def _listed(recs: tuple[ElementRec, ...]) -> tuple[ElementRec, ...]:
+    """Give each row the depth the Windows listing does: one below its container.
 
-    A stable sort on depth keeps each level in left-to-right order, which is the
-    order a breadth-first walk visits it in.
+    The models give a row the depth of the walk, which also counts the levels of the
+    wrappers the snapshot elides. The rows are in containment order, so a row's
+    container is the nearest earlier row that is shallower.
     """
-    ordered = sorted(recs, key=lambda rec: rec.depth)
-    return tuple(replace(rec, index=i) for i, rec in enumerate(ordered))
+    listed: list[ElementRec] = []
+    above: list[tuple[int, int]] = []
+    for rec in recs:
+        while above and above[-1][0] >= rec.depth:
+            above.pop()
+        depth = above[-1][1] + 1 if above else rec.depth
+        listed.append(replace(rec, depth=depth))
+        above.append((rec.depth, depth))
+    return tuple(listed)
 
 
 def _index_of(recs: tuple[ElementRec, ...], role: str, label: "str | None" = None) -> int:
@@ -504,7 +519,7 @@ def _notepad_rows(document: str) -> tuple[ElementRec, ...]:
     )
     for i, text in enumerate(status):
         rows.add(4, "Text", text, (12 + 150 * i, 774, 140, 20))
-    return _breadth_first(rows.done())
+    return _listed(rows.done())
 
 
 def _notepad() -> WindowModel:
@@ -604,7 +619,7 @@ def _win_calculator_rows(display: str) -> tuple[ElementRec, ...]:
             )
     rows.add(2, "Button", "History", (4, 470, 60, 28), actions=_WIN_PRESS)
     rows.add(2, "Button", "Memory", (68, 470, 60, 28), actions=_WIN_PRESS)
-    return _breadth_first(rows.done())
+    return _listed(rows.done())
 
 
 def _win_calculator() -> WindowModel:
@@ -703,7 +718,7 @@ def _win_settings_rows(night_light: str) -> tuple[ElementRec, ...]:
     rows.add(3, "ScrollBar", "Vertical", (1088, 48, 12, 712))
     for i, name in enumerate(("Line up", "Page up", "Page down", "Line down")):
         rows.add(4, "Button", name, (1088, 48 + 178 * i, 12, 12), actions=_WIN_PRESS)
-    return _breadth_first(rows.done())
+    return _listed(rows.done())
 
 
 def _win_settings() -> WindowModel:
@@ -770,12 +785,12 @@ def _chrome_toolbar(rows: _Rows, page: str, url: str) -> None:
 
 
 def _docs_rows(nodes: int, query: str) -> tuple[ElementRec, ...]:
-    """A documentation page on macOS: the row style near 86 chars a row.
+    """A documentation page on macOS: rows near 56 chars, 86 with both web actions.
 
     Every node advertises AXShowMenu and AXScrollToVisible, and a link AXPress
-    before them, so no wrapper group is elided and each one costs a row. Whether
-    a real Chromium page does this is unverified, which is why this page has a
-    short-row partner in :func:`_schedule_rows`.
+    before them, so no wrapper group is elided and each one costs a row; the rows
+    leave the two names out. Whether a real Chromium page does this is unverified,
+    which is why this page has a short-row partner in :func:`_schedule_rows`.
     """
     rows = _Rows()
     _chrome_toolbar(rows, "Docs - Example", "example.com/docs/getting-started")
@@ -892,14 +907,81 @@ def _web(nodes: int, style: str) -> WindowModel:
     )
 
 
+def _mac_canvas_rows() -> tuple[ElementRec, ...]:
+    """A window whose content is one drawn view: the macOS walk lists only its frame."""
+    rows = _Rows()
+    rows.add(0, "AXWindow", "Canvas", (0, 0, 320, 232), actions=(_RAISE,))
+    rows.add(1, "AXButton", frame=(8, 8, 16, 16), actions=_PRESS, subrole="AXCloseButton")
+    rows.add(1, "AXButton", frame=(54, 8, 16, 16), actions=_PRESS, subrole="AXZoomButton")
+    rows.add(2, "AXGroup", frame=(55, 9, 14, 14))
+    rows.add(1, "AXButton", frame=(31, 8, 16, 16), actions=_PRESS, subrole="AXMinimizeButton")
+    rows.add(1, "AXStaticText", value="Canvas", frame=(82, 8, 96, 16))
+    return rows.done()
+
+
+def _mac_canvas() -> WindowModel:
+    rows = _mac_canvas_rows()
+    return WindowModel(
+        name="mac-canvas",
+        app=AppRef(
+            name="Canvas",
+            pid=4190,
+            bundle_id="dev.example.canvas",
+            window_id=402,
+            window_title="Canvas",
+        ),
+        bounds=(200, 485, 320, 232),
+        density=2.0,
+        before=rows,
+        after=rows,
+        tool=TOOL_CLICK,
+        args={"x": 300, "y": 590},
+        detail="left click at (300, 590) in 'Canvas' (app_post)",
+    )
+
+
+def _win_canvas_rows() -> tuple[ElementRec, ...]:
+    """A Win32 window that paints its own client area: the walk lists its title bar."""
+    rows = _Rows()
+    rows.add(1, "TitleBar", "Canvas", (24, 3, 600, 28))
+    rows.add(2, "MenuBar", "System", (8, 8, 22, 22))
+    rows.add(3, "MenuItem", "System", (8, 8, 22, 22), actions=_WIN_MENU)
+    _win_caption(rows, 2, 640)
+    return _listed(rows.done())
+
+
+def _win_canvas() -> WindowModel:
+    rows = _win_canvas_rows()
+    return WindowModel(
+        name="win-canvas",
+        app=AppRef(
+            name="canvas",
+            pid=6120,
+            bundle_id="canvas.exe",
+            window_id=0x3C0A12,
+            window_title="Canvas",
+        ),
+        bounds=(320, 140, 640, 480),
+        density=1.0,
+        before=rows,
+        after=rows,
+        tool=TOOL_CLICK,
+        args={"x": 600, "y": 380},
+        detail="left-clicked (600, 380) in canvas.exe 1x",
+        spool=_WIN_SPOOL,
+    )
+
+
 def _all() -> dict[str, WindowModel]:
     models = (
         _textedit(),
         _mac_calculator(),
         _mac_settings(),
+        _mac_canvas(),
         _notepad(),
         _win_calculator(),
         _win_settings(),
+        _win_canvas(),
         _web(508, "r42"),
         _web(508, "r86"),
         _web(DEFAULT_MAX_TREE_NODES, "r42"),
@@ -951,6 +1033,8 @@ class ModeledWindowBackend(FakeComputerUseBackend):
             captured_at=time.monotonic(),
             truncated=truncated,
             depth_truncated=depth_truncated,
+            # The macOS and Windows walks say a full budget stopped them.
+            walk_stop=walk_stop.NODES if truncated else "",
             window_bounds=model.bounds,
         )
         if req.want_image and floors.screenshot_permitted(snap):

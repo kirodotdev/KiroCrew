@@ -48,6 +48,7 @@ DOMAIN_MODULES: tuple[str, ...] = (
     "resources",
     "aws_access",
     "app_store",
+    "permissions",
     # Last: the tools installed apps declare. A core name always wins over an app's.
     "app_tools",
 )

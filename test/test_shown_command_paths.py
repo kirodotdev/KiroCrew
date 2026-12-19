@@ -12,17 +12,15 @@ import re
 import shlex
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 import pytest
-from test_dev_fleet_release_worktree import _FakeGit, _install, _set_agent_tier
 
 from kiro_crew import constants, platform_compat
 from kiro_crew.apps.builtins.auto_improvement.profiles.github_repo import profile
-from kiro_crew.apps.builtins.dev_fleet import release_worktree, repository
 from kiro_crew.platform import bootstrap
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
+from kiro_crew.testing.wait import default_timeout
 
 #: A folder name holding each character a shell reads as syntax or a word break here.
 _AWKWARD = "my (copy) $HOME's +x"
@@ -56,24 +54,6 @@ def _assert_one_word(command: str, path: str) -> None:
         **UTF8_TEXT,
     )
     assert parsed.returncode == 0, parsed.stderr
-
-
-@pytest.fixture(autouse=True)
-def _default_agent_tier(_floor_monkeypatch):
-    _set_agent_tier(_floor_monkeypatch, "standard")
-
-
-@pytest.fixture
-def awkward_repo(tmp_path: Path, monkeypatch) -> str:
-    checkout = tmp_path / _AWKWARD / "checkout"
-    checkout.mkdir(parents=True)
-    monkeypatch.setattr(repository, "_repo", lambda: str(checkout))
-
-    async def _remote() -> str:
-        return "origin"
-
-    monkeypatch.setattr(repository, "_upstream_remote", _remote)
-    return str(checkout)
 
 
 @pytest.mark.parametrize("path", [_AWKWARD, f"/x/{_AWKWARD}/y", "/plain/path"])
@@ -147,38 +127,6 @@ def test_the_agent_test_hint_runs_from_a_worktree_with_awkward_folder_names(tmp_
     command = hint.replace("<test_path>", "tests/test_x.py")
     _assert_one_word(command, str(worktree))
     assert sys.executable in shlex.split(command)
-
-
-@posix_shell
-def test_the_left_tree_note_names_the_tree_as_one_word(tmp_path) -> None:
-    dest = str(tmp_path / _AWKWARD / "release-channel-stable")
-    note = release_worktree._left_note(dest)
-    _assert_one_word(_backticked(note, "git worktree remove"), dest)
-
-
-@posix_shell
-@pytest.mark.asyncio
-async def test_the_timeout_remedy_names_the_tree_as_one_word(awkward_repo, monkeypatch) -> None:
-    fake = _FakeGit(
-        add_exc=subprocess.TimeoutExpired(cmd="git worktree add", timeout=FALLBACK_TIMEOUT_SECS)
-    )
-    _install(monkeypatch, fake)
-    got = await release_worktree.create_release_worktree()
-    dest = release_worktree.worktree_path(awkward_repo)
-    assert got["code"] == "git_failed"
-    _assert_one_word(_backticked(got["error"], "git worktree remove"), dest)
-
-
-@posix_shell
-@pytest.mark.asyncio
-async def test_the_unlock_remedy_names_a_locked_record_as_one_word(
-    awkward_repo, monkeypatch
-) -> None:
-    dest = release_worktree.worktree_path(awkward_repo)
-    _install(monkeypatch, _FakeGit(worktrees=(dest,), locked=(dest,)))
-    got = await release_worktree.create_release_worktree()
-    assert got["code"] == "name_taken"
-    _assert_one_word(_backticked(got["error"], "git worktree unlock"), dest)
 
 
 @posix_shell

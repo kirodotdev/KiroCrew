@@ -240,8 +240,9 @@ class TestTheBuiltInWindowsDriver:
         fake.launchable = (installed,)
         keystone(allowed=("msedge",))
         launch = _call(TOOL_LAUNCH_APP, {"app": "msedge"})
-        assert "was NOT launched again" in launch
-        assert _NOT_INSTALLED in _call(TOOL_GET_STATE, {"app": "msedge"})
+        # That window is refused, so the launch gets the refusal any verb gives for it.
+        assert launch == _call(TOOL_GET_STATE, {"app": "msedge"})
+        assert _NOT_INSTALLED in launch
         fake.apps = (copy, installed)
         assert _NOT_INSTALLED in _call(TOOL_GET_STATE, {"app": "msedge"})
         assert not any(name == "snapshot" for name, _ in fake.calls)

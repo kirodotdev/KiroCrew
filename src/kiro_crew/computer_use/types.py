@@ -202,8 +202,7 @@ ERR_LAUNCH_AMBIGUOUS = (
     "launching the wrong application is not something you can undo"
 )
 ERR_LAUNCH_ALREADY_RUNNING = (
-    "'{app}' already has a window on screen ('{title}'), so it was NOT launched "
-    "again. Call {tool} to read it"
+    "'{app}' already has a window on screen ('{title}'), so it was NOT launched again."
 )
 ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
 # A denied launch TARGET deliberately has no string of its own: it reuses
@@ -221,19 +220,22 @@ ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
 POST_ACTION_SETTLE_SECS = 0.15
 
 # ── Observation channels ──
-# Was the ``computer_use.observations`` scope's item vocabulary; that scope is gone
-# and ``gate.permitted_observation_channels`` now returns all of these
-# unconditionally. Retained as the shared names the renderers and the screenshot
-# relay agree on, and as the seam an edition would narrow.
-# ``gate.apply_observation_ceiling`` is a pass-through today.
+# Was the ``computer_use.observations`` scope's item vocabulary; that scope is gone.
+# ``gate.permitted_observation_channels`` returns all of these, less
+# ``OBS_SCREENSHOT`` for a desktop agent session while the keystone
+# ``desktop_agent_screenshots`` leaf is not literally ``true``, and
+# ``gate.apply_observation_ceiling`` drops a screenshot only in that case. Nothing
+# else is narrowed. Retained as the shared names the renderers and the screenshot
+# relay agree on.
 OBS_A11Y_TREE = "a11y_tree"
 OBS_SCREENSHOT = "screenshot"
 OBS_OCR = "ocr"
 OBS_WINDOW_TITLES = "window_titles"
 OBS_FILE_PATHS = "file_paths"
 OBS_ELEMENT_VALUES = "element_values"
-# Every channel name; what ``permitted_observation_channels`` returns and what
-# the Settings snapshot enumerates.
+# Every channel name; what ``permitted_observation_channels`` returns for every
+# session but a desktop agent one with its screenshots off, and what the Settings
+# snapshot enumerates.
 ALL_OBSERVATION_CHANNELS: tuple[str, ...] = (
     OBS_A11Y_TREE,
     OBS_SCREENSHOT,
@@ -243,15 +245,21 @@ ALL_OBSERVATION_CHANNELS: tuple[str, ...] = (
     OBS_ELEMENT_VALUES,
 )
 
-# Seam text, unreachable today: ``permitted_observation_channels`` returns every
-# channel, so no screenshot is suppressed and this note is never emitted. Kept so
-# an edition that narrows observations again announces the omission (a model
-# that asked for pixels and got none retries in a loop unless told why).
+# The note a ``computer_get_state`` that asked for pixels carries when the
+# ``screenshot`` channel is withheld, so the model stops asking (a model that asked
+# for pixels and got none retries in a loop unless told why). ``permitted_observation_
+# channels`` withholds it for one reason today, the desktop agent's screenshot switch
+# being off, which has its own note below; this one is the seam for an edition that
+# narrows observations again.
 OBS_SUPPRESSED_KEY = "screenshot_suppressed_by"
 OBS_SUPPRESSED_BY_POLICY = "policy"
 OBS_SUPPRESSED_NOTE = (
     "Screenshot suppressed: your organization's security policy does not permit "
     "screen capture. The accessibility tree above is the full available detail."
+)
+OBS_SUPPRESSED_DESKTOP_NOTE = (
+    "Screenshot not taken: screenshots are off for the desktop agent. The "
+    "accessibility tree above is the full available detail."
 )
 GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 
@@ -276,6 +284,13 @@ STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 #: because on macOS and Windows the hold also keeps the screen saver and the
 #: screen lock that follows it from starting.
 STATE_KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
+#: Run a private desktop on a Linux gateway with no desktop session. Owner-only and
+#: default off: only the Start and Stop setup actions write it, because the apps
+#: Computer Use opens there run outside the agent's sandbox.
+STATE_KEY_VIRTUAL_DESKTOP = "virtual_desktop"
+#: Let the desktop agent's ``computer_*`` results carry screenshots. Owner-only and
+#: default off: only a literal JSON ``true`` turns it on (``enable_state``).
+STATE_KEY_DESKTOP_AGENT_SCREENSHOTS = "desktop_agent_screenshots"
 
 # ── Snapshot index lifecycle ──
 # Element indices address a LIVE UI, so a cached snapshot is only usable for a
@@ -286,9 +301,9 @@ SNAPSHOT_TTL_SECS = 90
 MAX_INDEXED_APPS = 8
 
 # ── Screenshot ──
-# Computer use does NOT inherit browse's 1920/q70: the accessibility tree is
-# the primary channel and the image is corroboration, so 1280/q55 (measured
-# fully legible, ~8.3k tokens vs ~41k for a raw PNG) is the right trade.
+# Computer use does NOT inherit browse's 1920/q70: the tree is the primary
+# channel and the image corroboration, so 1280/q55 (fully legible; ~1k vision
+# tokens, ~8.3k as base64 text) is the trade. Read, it stays in the history.
 DEFAULT_ATTACH_SCREENSHOT = True
 DEFAULT_SCREENSHOT_MAX_PX = 1280
 DEFAULT_SCREENSHOT_JPEG_QUALITY = 55
@@ -440,39 +455,23 @@ SECURE_PLACEHOLDER = "<secure>"
 TREE_INDENT = "  "
 TRUNCATED_NOTE = "[tree truncated at {count} nodes]"
 DEPTH_NOTE = "[subtree elided below depth {depth}]"
-#: The image is DOWNSCALED (a 1280px long edge by default), and saying so is not
-#: decoration: the window's own size is printed by ``WINDOW_ORIGIN_NOTE`` immediately
-#: above, so a reader who assumes the two match reads an image pixel as a window
-#: pixel. Measured on real windows, that mistake lands 374-383px off on a 1938x1158
-#: or 1923x1143 window — far enough to hit a different pane. Element frames are the
-#: coordinate source; the image is corroboration.
+#: The screenshot line. ``{scale}`` and ``{conversion}`` are
+#: ``SCREENSHOT_SCALE`` and ``SCREENSHOT_SCALE_NOTE`` when the scale is known, else
+#: empty. The scale is printed because the window size the origin line prints just
+#: above is not the image's: read as window pixels, an image pixel landed 374 to 383
+#: px off on a 1938x1158 window. Element frames are the coordinate source, and a
+#: canvas, map or chart, with no frame for a point inside it, gets the conversion.
 SCREENSHOT_NOTE = (
     "Screenshot: {path}\n"
-    "  ({width}x{height} jpeg, {size}) — DOWNSCALED from the window size printed "
-    "above, so image pixels are not window coordinates. Take coordinates from an "
-    "element's own frame. Read the file with the fs_read tool only if the tree is "
-    "insufficient."
+    "  ({width}x{height} jpeg, {size}{scale}) Open it only if the tree is not enough. "
+    "Take coordinates from an element's frame{conversion}."
 )
-#: The CONVERSION, appended after ``SCREENSHOT_NOTE`` when the scale is known.
-#:
-#: "Take coordinates from an element's own frame" is the right instruction and it is
-#: unusable for the one surface that most needs pixels: a drawing canvas, a map or a
-#: chart is a single element (or none at all), so there is no frame naming the point
-#: the model wants to click INSIDE it. Without a conversion the honest answer to
-#: "click the middle of this shape" is that it cannot be expressed, which is what made
-#: drawing impossible rather than merely awkward.
-#:
-#: Stated as an explicit arithmetic recipe rather than a bare ratio: a model handed
-#: "scale 0.66" still has to be told which direction to apply it in and that the
-#: window origin is added afterwards, and getting either backwards puts the click on
-#: the wrong half of the screen. The divisor is printed to three decimals because a
-#: rounded 0.66 against a 1920px window is a ~7px error at the far edge.
+SCREENSHOT_SCALE = ", {scale:.3f}x the window's {win_width}x{win_height}"
+#: An arithmetic recipe rather than a bare ratio, so its direction and the added
+#: origin are stated; three decimals keep a 1920 px window within a pixel.
 SCREENSHOT_SCALE_NOTE = (
-    "  Image-pixel to screen-point conversion: screen_x = {x} + image_x / {scale:.3f}, "
-    "screen_y = {y} + image_y / {scale:.3f} (the image is {scale:.3f}x the window's "
-    "{win_width}x{win_height} pixels). Use this ONLY for a surface with no addressable "
-    "element — a canvas, a map, a chart. An element's own frame is exact; this is a "
-    "measurement off a downscaled image and carries its rounding."
+    "; on a canvas, map or chart: screen_x = {x} + image_x / {scale:.3f}, "
+    "screen_y = {y} + image_y / {scale:.3f}"
 )
 SECURE_WINDOW_NOTE = (
     "Screenshot suppressed: this window contains a secure (password) field, so "
@@ -641,6 +640,20 @@ REFUSAL_CLICK_TARGET_AMBIGUOUS = (
 REFUSAL_CLICK_TARGET_MISSING = (
     "give either element_index (from computer_get_state) or both x and y screen coordinates"
 )
+# The validator's own words for an argument the schema requires and the call left out,
+# and what the refusal adds to them, so the model fixes the call instead of sending it
+# unchanged. Both name only the tool and the schema's field.
+VALIDATION_REQUIRED = "required"
+REFUSAL_RESEND_MISSING = "Send {tool} again with {field}, as its input schema describes it."
+
+
+def with_resend_note(tool: str, field: str, message: str) -> str:
+    """*message*, and how to resend the call when it left out a required argument."""
+    if not message.startswith(VALIDATION_REQUIRED):
+        return message
+    return f"{message}. " + REFUSAL_RESEND_MISSING.format(tool=tool, field=field)
+
+
 # Every pointer-moving action is audited by METHOD, on the allow path as well as
 # the deny path: the whole point of gating this one path separately is that the
 # operator can later answer "did the agent ever take control of my mouse?".
@@ -649,12 +662,9 @@ AUDIT_POINTER_ITEM = "click_method={method}"
 # be filtered to this feature with one glob.
 AUDIT_TOOL_PREFIX = "computer_use:"
 ERR_NO_STATE = "no state for '{app}'. Call {tool} first."
-ERR_STALE_STATE = "state for '{app}' is {age}s old. Call {tool} again."
+ERR_STALE_STATE = "state for '{app}' is {age}s old."
 ERR_UNKNOWN_INDEX = "element_index {index} is not in the last state for '{app}' ({count} elements)."
-ERR_INDEX_DRIFT = (
-    "element_index {index} changed since the last {tool} (was {before}, now "
-    "{after}). Call {tool} again."
-)
+ERR_INDEX_DRIFT = "element_index {index} changed since the last {tool} (was {before}, now {after})."
 ERR_APP_NOT_FOUND = (
     "no application with an on-screen window matches '{query}'. Call {tool} to "
     "see what is available."
@@ -1079,6 +1089,11 @@ class ElementRec:
     #: True when this record is the app's focused element (``AXFocusedUIElement``).
     #: At most one record per snapshot carries it.
     focused: bool = False
+    #: Windows: where the breadth-first walk reached this element, wrappers counted.
+    #: The element lookup walks to it. -1 for a record no Windows walk made.
+    walk_position: int = -1
+    #: Windows: the indices of the listed containers above this element, nearest first.
+    containers: tuple[int, ...] = ()
 
     @property
     def short_role(self) -> str:
@@ -1108,6 +1123,10 @@ class Snapshot:
     captured_at: float = 0.0
     truncated: bool = False
     depth_truncated: bool = False
+    #: Why a truncated walk stopped: a ``walk_stop`` code, or ``""`` when unknown.
+    walk_stop: str = ""
+    #: Branches of the tree a walk stopped by its time limit had not read.
+    walk_pending: int = 0
     has_secure: bool = False
     image_jpeg: bytes = b""
     image_path: str = ""
@@ -1234,15 +1253,15 @@ class BackendStatus:
 class PermissionProbe:
     """ADVISORY macOS permission hints for the Settings UI.
 
-    Never a gate. ``responsible_hint`` names the process a user should actually
-    grant, because macOS attributes a TCC grant to the responsible parent of
-    the process tree (the packaged app, or the terminal that launched a dev
-    gateway) rather than to the sidecar that asks.
+    Never a gate. The app a user should actually grant is not part of a driver's
+    answer: macOS attributes a TCC grant to the process it holds responsible for the
+    tree (the packaged app, or the terminal that launched a dev gateway) rather than
+    to the sidecar that asks, and
+    :func:`~kiro_crew.computer_use.permissions.responsible_app` reads that.
     """
 
     accessibility: str = PERMISSION_UNKNOWN
     screen_recording: str = PERMISSION_UNKNOWN
-    responsible_hint: str = ""
 
 
 @dataclass(frozen=True)

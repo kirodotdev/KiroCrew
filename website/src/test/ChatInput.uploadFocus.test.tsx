@@ -17,7 +17,7 @@ const mockApi = vi.hoisted(() => ({
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
 
-// Touch swaps the "+" menu for a bare file label (directFilePicker).
+// Touch names the upload tile "Photo or file".
 const touchEnv = vi.hoisted(() => ({ touch: false }))
 vi.mock('../utils/isTouchDevice', () => ({ isTouchDevice: () => touchEnv.touch }))
 
@@ -78,7 +78,7 @@ const trigger = () => screen.getByRole('button', { name: 'Add files & options' }
  *  until the menu unmounts, then <body>. */
 async function openPicker() {
   fireEvent.click(trigger())
-  const item = (await screen.findByText('Upload file')).closest('button') as HTMLButtonElement
+  const item = (await screen.findByText(touchEnv.touch ? 'Photo or file' : 'Upload file')).closest('button') as HTMLButtonElement
   item.focus()
   fireEvent.click(item)
 }
@@ -165,21 +165,11 @@ describe('ChatInput focus after the upload file picker', () => {
     expect(document.activeElement).toBe(elsewhere)
   })
 
-  it('does not focus the composer on touch, where it would raise the soft keyboard', () => {
+  // Focusing either would raise the soft keyboard. "+" opens its menu on
+  // every host, the collapsible main chat included.
+  it.each([[false], [true]])('does not focus the composer or the "+" trigger on touch (collapsible: %s)', async (collapsible) => {
     touchEnv.touch = true
-    // The collapsible host: the one where touch opens the picker from "+" directly.
-    renderWithProviders(<Host collapsible />)
-    expect(screen.queryByRole('button', { name: 'Add files & options' })).not.toBeInTheDocument()
-    chooseFile()
-    expect(document.activeElement).not.toBe(composer())
-    fireEvent(fileInput(), new Event('cancel'))
-    expect(document.activeElement).not.toBe(composer())
-  })
-
-  it('does not focus the composer or the "+" trigger on touch when "+" still opens its menu', async () => {
-    touchEnv.touch = true
-    // A non-collapsible host (Crewmates DM, split pane, side chat): touch keeps the menu.
-    renderWithProviders(<Host />)
+    renderWithProviders(<Host collapsible={collapsible} />)
     // Cancelled pick first, so the cancel half is checked with focus still parked.
     await openPicker()
     expect(document.activeElement).toBe(document.body)

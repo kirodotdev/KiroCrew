@@ -44,6 +44,7 @@ def store(request, tmp_path, monkeypatch):
         tier.init()
     # Recall here is about which rows are eligible, not about vector dedup.
     tier._faiss_index = None
+    tier._dedup_threshold = 1.01  # no cosine exceeds it, so no write is a near-duplicate
     tier.embed_fn = lambda _query: [1, 0]
     yield tier
     tier.close()
@@ -410,6 +411,35 @@ def test_the_tool_schema_lists_the_optional_filters_and_open():
     assert "required" not in schema
     assert learn.memory_recall("memory_recall", {}).startswith("Error: query must")
     assert learn.memory_recall("memory_recall", {"mode": "open"}).startswith("Error: open needs")
+
+
+def test_exact_takes_the_id_from_id_when_query_is_empty(seen):
+    for args in (
+        {"mode": "exact", "id": "f3a9c1"},
+        {"mode": "exact", "query": " ", "id": "f3a9c1"},
+    ):
+        learn.memory_recall("memory_recall", args)
+    assert seen == ["/api/memory/recall?q=f3a9c1&mode=exact"] * 2
+
+
+def test_exact_fallback_enforces_the_id_length_limit(seen):
+    for overlength in ("x" * 513, "x" * 512 + " ", " " + "x" * 512):
+        refused = learn.memory_recall("memory_recall", {"mode": "exact", "id": overlength})
+        assert refused == "Error: exact id must contain 1–512 characters"
+    assert seen == []
+
+    learn.memory_recall("memory_recall", {"mode": "exact", "id": "x" * 512})
+    assert seen == [f"/api/memory/recall?q={'x' * 512}&mode=exact"]
+
+
+def test_exact_prefers_query_over_id_and_refuses_neither(seen):
+    learn.memory_recall("memory_recall", {"mode": "exact", "query": "abc123", "id": "f3a9c1"})
+    assert seen == ["/api/memory/recall?q=abc123&mode=exact"]
+    refused = learn.memory_recall("memory_recall", {"mode": "exact"})
+    assert refused == "Error: exact needs an id, in query or id"
+    assert learn.memory_recall("memory_recall", {"mode": "words", "id": "f3a9c1"}).startswith(
+        "Error: query must"
+    )
 
 
 @pytest.mark.asyncio

@@ -21,12 +21,12 @@ import kiro_crew.config.resolution as _resolution
 from kiro_crew.config.loader import (
     MAX_SUBAGENTS_FIXED_FLOOR,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     KiroCrewConfig,
 )
 from kiro_crew.dashboard.handlers._shared import (
     body_not_object_error,
     require_owner_dashboard_request,
+    require_owner_for_dashboard_caller,
 )
 from kiro_crew.dashboard.handlers.core_security import _sel
 from kiro_crew.external_text import redact_external_text as _redact_external
@@ -225,6 +225,22 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
 
     _walk(masked, JSON_SCHEMA)
 
+    # ``agent.strands_providers[].key`` and each ``headers`` value hold a
+    # ``secret://`` reference, which the card reads to show the value as saved. A
+    # hand-edited plain-text value is masked: the list is not a sensitive field as a
+    # whole, because its URLs, models and header names are not.
+    for entry in (masked.get("agent") or {}).get("strands_providers") or []:
+        if not isinstance(entry, dict):
+            continue
+        key = entry.get("key")
+        if isinstance(key, str) and key and not key.startswith("secret://"):
+            entry["key"] = _SENSITIVE_MASK
+        headers = entry.get("headers")
+        if isinstance(headers, dict):
+            for name, value in list(headers.items()):
+                if not (isinstance(value, str) and value.startswith("secret://")):
+                    headers[name] = _SENSITIVE_MASK
+
     # ``hooks`` is a free-form dict outside the schema, so the walk above cannot
     # see the legacy bearer token kept there. Masked the same way. No write path
     # of this endpoint can echo the mask back: the PATCH allowlist names no
@@ -279,8 +295,8 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
 
 
 # ── Kiro Crew Config API ──
-# The security-relevant ceilings (SUBAGENT_AUTO_MAX_CEILING,
-# SUBAGENT_MAX_TURNS_CEILING) are imported from ``config.loader`` — the single
+# The security-relevant ceiling (SUBAGENT_AUTO_MAX_CEILING) is imported from
+# ``config.loader`` — the single
 # source of truth shared by this API-write gate and the loader's load-time
 # clamp, so the two cannot drift apart. subagent_auto_max is the security cap
 # that bounds max_subagents, so it needs its own hard upper bound to stop a
@@ -391,18 +407,7 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
             # "was changed" — see the no-op-save comments in messaging.py.
             before = dict(agent)
 
-            limits = {"subagent_max_turns": SUBAGENT_MAX_TURNS_CEILING}
             applied: list[str] = []
-            for key, upper in limits.items():
-                if key in agent_settings:
-                    val = agent_settings[key]
-                    if isinstance(val, bool) or not isinstance(val, int) or val < 1 or val > upper:
-                        _validation_error.append(
-                            (f"{key} must be an integer between 1 and {upper}", 400)
-                        )
-                        return None
-                    agent[key] = val
-                    applied.append(key)
 
             # Capture the hard cap from the *persisted* config BEFORE applying any
             # subagent_auto_max from this request — deny-by-default prevents a
@@ -478,17 +483,6 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
                     await asyncio.to_thread(
                         update_config_locked, cfg_path, mutate=_mutate_config_put
                     )
-                except ConfigReadError:
-                    _sel().log_api_access(
-                        caller=caller,
-                        operation="config.update",
-                        outcome="error",
-                        error="config.json is corrupt",
-                    )
-                    return web.json_response(
-                        {"error": "config.json is corrupt", "code": "config_corrupt"},
-                        status=500,
-                    )
                 except ConfigWriteRefused as exc:
                     # The publish floor refused the document this write would land
                     # (a plaintext ``agent.deepseek_env`` value the write introduces
@@ -508,6 +502,33 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
                     outcome="ok",
                     resources=",".join(applied),
                 )
+        except ConfigReadError:
+            # config.json can't be read as one settings object (it does not parse,
+            # is not one object or not UTF-8, or can't be opened): nothing was
+            # written. Answered with the PATCH route's code, and the note rung,
+            # once the config lock is released.
+            _sel().log_api_access(
+                caller=caller,
+                operation="config.update",
+                outcome="error",
+                error="config_unreadable",
+            )
+            from kiro_crew.config.syntax_report import config_unreadable_fields
+            from kiro_crew.notifications.config_syntax_note import ring_for_refused_save
+
+            await ring_for_refused_save(request.app.get("state"))
+            where = await asyncio.to_thread(config_unreadable_fields)
+            return web.json_response(
+                {
+                    "error": "failed to read config file",
+                    "code": "config_unreadable",
+                    "path": where["path"],
+                    "line": where.get("line"),
+                    "column": where.get("column"),
+                    "reason": where.get("reason"),
+                },
+                status=500,
+            )
         except OSError:
             _sel().log_api_access(
                 caller=caller,
@@ -524,6 +545,9 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
         await _hot_apply_after_write()
         return web.json_response({"ok": True, "restart_required": restart_required})
 
+    denied = await require_owner_for_dashboard_caller(request, "config.read")
+    if denied is not None:
+        return denied
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     return web.json_response(_config_body(cfg, await _kas_in_use(cfg)))
 

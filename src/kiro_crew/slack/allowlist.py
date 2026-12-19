@@ -31,7 +31,11 @@ from kiro_crew.dashboard.origin import (
 )
 from kiro_crew.dashboard.token_auth import LINK_WINDOW_SECS, MAX_SESSION_TTL_SECS, generate_token
 from kiro_crew.dashboard.token_auth_tokens import owner_mint_extra
-from kiro_crew.dashboard.urls import slack_tunnel_opt_in, tunnel_origin_if_opted_in
+from kiro_crew.dashboard.urls import (
+    login_link_host,
+    slack_tunnel_opt_in,
+    tunnel_origin_if_opted_in,
+)
 from kiro_crew.sel import sel
 from kiro_crew.slack.handler import is_allowed_user, is_owner, is_tracked_channel
 from kiro_crew.tunnel import get_tunnel_url, publish_disabled
@@ -216,6 +220,8 @@ async def send_dashboard_link(
     configured_host, port = parse_dashboard_url(cfg.dashboard.url)
     local_only = is_local_only(configured_host, True)
     host = resolve_dashboard_host(local_only, configured_host)
+    if not configured_host:
+        host = login_link_host(host, port)
 
     # The owner's own link carries the owner-mint claim, so the session can be
     # told to sign in again once the owner id changes. Ownership is the owner id

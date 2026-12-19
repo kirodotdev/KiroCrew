@@ -2,10 +2,11 @@ import { memo, useState, type ReactNode } from 'react'
 import { KiroSignInStrip, requestIdOf } from '../../components/KiroSignInDialog'
 import KiroCliSignInRow from './KiroCliSignInRow'
 import { useMutation } from '@tanstack/react-query'
-import { ChevronRight, ExternalLink, Loader2, MessageSquarePlus, RotateCw, Settings, ShieldCheck, SlidersHorizontal, Wand2 } from 'lucide-react'
+import { ChevronRight, ExternalLink, FileText, Loader2, MessageSquarePlus, RotateCw, Settings, ShieldCheck, SlidersHorizontal, Wand2 } from 'lucide-react'
 
 import { ApiError, apiErrorCode } from '../../api/apiError'
 import ErrorNotice from '../../components/ErrorNotice'
+import { Btn } from '../../components/ui'
 import { reportForError } from '../../utils/errorReport'
 // The shared two-step restart control. Its module holds only the About panel's
 // update actions (shared components and the api client), not the Settings page.
@@ -125,13 +126,25 @@ export const limitResetTime = (meta: ChatMessage['meta']): string | undefined =>
 const limitResetIso = (meta: ChatMessage['meta']): string | undefined =>
   limitResetAt(meta) === undefined ? undefined : String((meta as { reset_at?: unknown }).reset_at)
 
+/** The reset line in the words of the row's `meta.window`, the Kiro window that ran
+ *  out. The backend stamps it only while the `usage_limit_windows` preview is on;
+ *  absent or unknown, the line is the one it always was. */
+function limitResetText(meta: ChatMessage['meta'], time: string): string {
+  switch ((meta as { window?: unknown } | undefined)?.window) {
+    case 'five_hour': return i18nT('pages.chat.errorCard.limit_resets_at_five_hour', { time })
+    case 'weekly': return i18nT('pages.chat.errorCard.limit_resets_at_weekly', { time })
+    case 'monthly': return i18nT('pages.chat.errorCard.limit_resets_at_monthly', { time })
+    default: return i18nT('pages.chat.errorCard.limit_resets_at', { time })
+  }
+}
+
 /** The one read-only line a usage-limit card adds under the provider's sentence. */
 function LimitResetLine({ meta }: { meta: ChatMessage['meta'] }) {
   const time = limitResetTime(meta)
   if (!time) return null
   return (
     <div className="text-[12px] leading-5 text-muted mt-1" data-testid="error-card-limit-reset">
-      {i18nT('pages.chat.errorCard.limit_resets_at', { time })}
+      {limitResetText(meta, time)}
     </div>
   )
 }
@@ -415,6 +428,12 @@ export interface ErrorCardProps {
    * (embed, popout) and for a code whose fix is outside the dashboard.
    */
   onOpenCapabilities?: () => void
+  /**
+   * For a `private_template_shadowed` row: open the project agent file that
+   * hides the member's own one, in the side panel. Omitted when no absolute
+   * path can be built from the row or the surface opens no files.
+   */
+  onOpenFile?: () => void
   /**
    * The fix affordance for a `turn_timeout` row: open Settings → Chat →
    * Advanced on the Turn Time Limit field, the setting that decides how long
@@ -758,6 +777,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
     installRemovedRestart = false,
     onRestartGateway,
     onOpenCapabilities,
+    onOpenFile,
     onOpenTurnLimit,
     turnLimitSlot,
     onFreshSession,
@@ -871,6 +891,20 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
                 ? i18nT('pages.chat.errorCard.open_crewmate', { name: refusalVars.name })
                 : i18nT('pages.chat.errorCard.open_capabilities')}
             </button>
+          </div>
+        )}
+        {onOpenFile && refusal.code === 'private_template_shadowed' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Btn
+              primary
+              type="button"
+              onClick={onOpenFile}
+              className={ACTION_BTN}
+              data-testid="error-card-open-file"
+            >
+              <FileText size={12} className="lucide-inline shrink-0" aria-hidden="true" />
+              {i18nT('components.openFileChips.open_file')}
+            </Btn>
           </div>
         )}
       </div>

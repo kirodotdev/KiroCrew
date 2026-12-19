@@ -164,11 +164,13 @@ LOCK_FILENAME = "gateway.lock"
 LIVE_HOLDER_EXIT_CODE = 78
 
 # How many times ``acquire`` re-opens the lock path and re-takes the home
-# anchor. It bounds two transient causes: the inode
-# ``acquire`` locked differing from the inode the path names, and the home
+# anchor. It bounds three transient causes: the inode
+# ``acquire`` locked differing from the inode the path names; the home
 # anchor being held for the two syscalls :func:`_home_is_anchored` needs for
-# its non-destructive probe. Either clearing takes microseconds, while a real
-# incumbent holds the anchor for its whole lifetime and fails every attempt, so
+# its non-destructive probe; and the lock file held by a holder not shown to be
+# alive (a dying POSIX gateway, or on Windows, where the held byte hides the
+# stamp, a probe's brief hold). Each clears within the ceiling, while a real
+# incumbent holds the lock for its whole lifetime and fails every attempt, so
 # the ceiling is small and the refusal is loud. Each retry costs one open, one
 # flock and one short wait.
 _IDENTITY_ATTEMPTS = 3
@@ -569,18 +571,23 @@ class GatewayLock:
                 recorded = _read_pid(fd)
                 held = _fstat_or_none(fd)
                 os.close(fd)
-                if (
-                    not platform_compat.IS_WINDOWS
-                    and attempt + 1 < _IDENTITY_ATTEMPTS
-                    and recorded is not None
-                    and platform_compat.pid_liveness(recorded) == platform_compat.PID_DEAD
+                if attempt + 1 < _IDENTITY_ATTEMPTS and (
+                    (platform_compat.IS_WINDOWS and recorded is None)
+                    or (
+                        recorded is not None
+                        and platform_compat.pid_liveness(recorded) == platform_compat.PID_DEAD
+                    )
                 ):
                     # POSIX releases flock when the final inherited descriptor
                     # closes, but a desktop relaunch can race that teardown.
-                    # Retry only when the stamp's process is confirmed dead: a
-                    # live incumbent must still be refused immediately. A true
-                    # orphaned-flock wedge remains held through every bounded
-                    # attempt and receives the existing diagnosis below.
+                    # There retry only when the stamp's process is confirmed
+                    # dead: a live incumbent is refused immediately. Windows'
+                    # mandatory byte lock hides the stamp while it is held, so
+                    # there an unreadable stamp takes the retry too: a probe's
+                    # brief hold clears within it, and a live gateway is
+                    # refused after it. A true orphaned-flock wedge remains
+                    # held through every bounded attempt and receives the
+                    # existing diagnosis below.
                     continue
                 holder, diagnosis, live = self._diagnose(recorded, held)
                 raise GatewayLockError(self._home, holder, diagnosis, live_holder=live)

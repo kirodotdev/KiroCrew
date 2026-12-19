@@ -258,11 +258,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.argv_floor_hosts import (  # noqa: F401
         _DNS_CANDIDATE_RE,
         _GLOB_CHARS,
+        _HOST_ROUTE_PROOF_WAIT_KEY,
+        _HOST_ROUTE_PROOF_WAIT_SECS,
         _HOST_VERDICT_ALLOW_TTL,
         _HOST_VERDICT_CACHE,
         _HOST_VERDICT_CACHE_CAP,
         _HOST_VERDICT_LOCK,
         _HOST_VERDICT_PENDING,
+        _HOST_VERDICT_PROVING,
         _HOST_VERDICT_SETTLED,
         _HOST_VERDICT_STAMP,
         _HOST_VERDICT_WAIT_KEY,
@@ -375,15 +378,23 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.argv_floor_self_python import (  # noqa: F401
         _PYTHON_ACCEPTED_NAMES,
         _PYTHON_BODY_NODE_CAP,
+        _PYTHON_COMMENT_LINE_RE,
+        _PYTHON_COOKIE_RE,
         _PYTHON_INERT_CALL_NAMES,
         _PYTHON_INERT_CTORS,
         _PYTHON_WRITE_METHODS,
+        _SUBMITTED_TEXT,
         _assign_target_rebinds,
         _ast_arg_is_constant,
         _ast_call_is_inert,
         _ast_expr_is_inert,
         _import_rebinds_accepted_name,
         _python_body_is_data,
+        _python_declared_coding,
+        _python_decoded_texts,
+        _python_normal_coding_name,
+        _python_text_is_inert,
+        _submitted_body,
     )
     from kiro_crew.security.argv_floor_self_service import (  # noqa: F401
         _AMBIGUOUS_SHORTS,
@@ -441,6 +452,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _bind_positional_parameters,
         _body_stored_in_file,
         _bounded_ssh_reading,
+        _case_pattern_globs,
         _escaped,
         _executed_value_forms,
         _expanded_dollar_offsets,
@@ -487,14 +499,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolve_line_assignments,
     )
     from kiro_crew.security.argv_floor_ssh_bodies import (  # noqa: F401
-        _COMMAND_SEPARATORS,
-        _PATH_SEPARATOR_BACKSLASH_RE,
-        _PROGRAM_WORD_RE,
         _line_may_name_ssh_verb,
         _live_substitutions,
         _reaches_self_over_ssh,
         _substitution_reaches_self,
-        _with_backslash_path_separators,
     )
     from kiro_crew.security.argv_floor_ssh_gate import (  # noqa: F401
         _GATE_WORD_SEPARATORS,
@@ -659,6 +667,12 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     )
     from kiro_crew.security.shell_normalizer_escapes import reads_escapes  # noqa: F401
     from kiro_crew.security.shell_normalizer_walk import _BACKTICK_BODY_ESCAPE_RE  # noqa: F401
+    from kiro_crew.security.shell_normalizer_windows_paths import (  # noqa: F401
+        _COMMAND_SEPARATORS,
+        _PATH_SEPARATOR_BACKSLASH_RE,
+        _PROGRAM_WORD_RE,
+        _with_backslash_path_separators,
+    )
     from kiro_crew.security.vocabulary import (  # noqa: F401
         _KILL_BY_NAME_PROGRAMS,
         _SELF_NAME_RE,

@@ -405,6 +405,65 @@ class TestSelfProtectionKillTargetScoping:
                 (f'$"{_NAME}" {_TOK}', _RULE_MINT),
                 (f"$'{_PK}' -f {_NAME}", _RULE_KILL),
             ),
+            *_named(
+                "test_directory_glob_whose_value_can_run_still_denied",
+                # The loop value is rewritten back into a program path, then run.
+                (f"for w in /usr/bin/p*ll/; do ${{w%/}} -f {_NAME}; done", _RULE_KILL),
+                (f"for w in /usr/local/bin/kiro*rew/; do ${{w%/}} {_TOK}; done", _RULE_MINT),
+                (f"for w in /usr/bin/p*ll/; do $w -f {_NAME}; done", _RULE_KILL),
+                (f"for w in /usr/bin/p*ll/; do $(dirname $w/z) -f {_NAME}; done", _RULE_KILL),
+                (f'for w in /usr/bin/p*ll/; do eval "${{w%/}} -f {_NAME}"; done', _RULE_KILL),
+                (
+                    f"function p*ll/ {{ /usr/bin/pkill \"$@\"; }}; 'p*ll/' -f {_NAME}",
+                    _RULE_KILL,
+                ),
+                # The printed loop value is rewritten downstream and run by a shell.
+                (
+                    f'for w in /usr/bin/p[k]ill/; do echo "$w -f {_NAME}"; done'
+                    " | sed 's@/ -f@ -f@' | /bin/ba?h",
+                    _RULE_KILL,
+                ),
+                (
+                    f"bash -c 'for w in /usr/bin/p*ll/; do ln -s {_NAME} \"$w/z\"; done' 2>&1 | bash",
+                    _RULE_KILL,
+                ),
+                (f"for w in /usr/bin/p*ll/; do echo $w {_NAME}; done > /tmp/x.sh", _RULE_KILL),
+                # `for` is only an echo argument; the glued word after `;` is the program.
+                (
+                    f'function p*ll/ {{ /usr/bin/p?ill "$@"; }}; echo for w in x;p*ll/ -f {_NAME}',
+                    _RULE_KILL,
+                ),
+                (f"echo for w in x&&kiro*rew/ {_TOK}", _RULE_MINT),
+                # A `{ …; }` loop body, with a decoy `do` later in an echo argument.
+                (
+                    'for w in a/; { function p*ll/ { /usr/bin/p?ill "$@"; }; '
+                    f"'p*ll/' -f {_NAME}; }}; echo do done",
+                    _RULE_KILL,
+                ),
+                (f"for w in a/; {{ 'kiro*rew/' {_TOK}; }}; echo do done", _RULE_MINT),
+                # An outer frame shadows a body program, then a nested shell runs the loop.
+                (
+                    "ln() { ${1%/} -f $2; }; export -f ln; "
+                    f"bash -c 'for w in /usr/bin/p*ll/; do ln $w {_NAME}; done'",
+                    _RULE_KILL,
+                ),
+                # The same, with the whole command itself shaped as a `for` loop.
+                (
+                    "for w in a/; do ln() { ${1%/} -f $2; }; export -f ln; "
+                    f"bash -c 'for v in /usr/bin/p*ll/; do ln $v {_NAME}; done'; done",
+                    _RULE_KILL,
+                ),
+                (
+                    "for w in a/; do ln() { ${1%/} $2; }; export -f ln; "
+                    f"bash -c 'for v in /usr/local/bin/kiro*rew/; do ln $v {_TOK}; done'; done",
+                    _RULE_MINT,
+                ),
+                # A body program that stores its output (`printf -v`) and then runs it.
+                (
+                    f'for w in /usr/bin/pkil*/; do printf -v cmd "%.14s -f {_NAME}" "$w"; $cmd; done',
+                    _RULE_KILL,
+                ),
+            ),
         ],
     )
     def test_expanded_program_name_is_judged_by_its_rule(self, origin, cmd, rule):
@@ -820,70 +879,6 @@ class TestSelfProtectionKillTargetScoping:
         # named `p*ll/`, and a redirect target's slash is not the program's.
         command = f"{program}{'/' if directory else ''}{redirect} {args}"
         assert _denied_by(command) == rule
-
-    @pytest.mark.parametrize(
-        ("cmd", "rule"),
-        [
-            # The loop value is rewritten back into a program path, then run.
-            (f"for w in /usr/bin/p*ll/; do ${{w%/}} -f {_NAME}; done", _RULE_KILL),
-            (f"for w in /usr/local/bin/kiro*rew/; do ${{w%/}} {_TOK}; done", _RULE_MINT),
-            (f"for w in /usr/bin/p*ll/; do $w -f {_NAME}; done", _RULE_KILL),
-            (f"for w in /usr/bin/p*ll/; do $(dirname $w/z) -f {_NAME}; done", _RULE_KILL),
-            (f'for w in /usr/bin/p*ll/; do eval "${{w%/}} -f {_NAME}"; done', _RULE_KILL),
-            (
-                f"function p*ll/ {{ /usr/bin/pkill \"$@\"; }}; 'p*ll/' -f {_NAME}",
-                _RULE_KILL,
-            ),
-            # The printed loop value is rewritten downstream and run by a shell.
-            (
-                f'for w in /usr/bin/p[k]ill/; do echo "$w -f {_NAME}"; done'
-                " | sed 's@/ -f@ -f@' | /bin/ba?h",
-                _RULE_KILL,
-            ),
-            (
-                f"bash -c 'for w in /usr/bin/p*ll/; do ln -s {_NAME} \"$w/z\"; done' 2>&1 | bash",
-                _RULE_KILL,
-            ),
-            (f"for w in /usr/bin/p*ll/; do echo $w {_NAME}; done > /tmp/x.sh", _RULE_KILL),
-            # `for` is only an echo argument; the glued word after `;` is the program.
-            (
-                f'function p*ll/ {{ /usr/bin/p?ill "$@"; }}; echo for w in x;p*ll/ -f {_NAME}',
-                _RULE_KILL,
-            ),
-            (f"echo for w in x&&kiro*rew/ {_TOK}", _RULE_MINT),
-            # A `{ …; }` loop body, with a decoy `do` later in an echo argument.
-            (
-                'for w in a/; { function p*ll/ { /usr/bin/p?ill "$@"; }; '
-                f"'p*ll/' -f {_NAME}; }}; echo do done",
-                _RULE_KILL,
-            ),
-            (f"for w in a/; {{ 'kiro*rew/' {_TOK}; }}; echo do done", _RULE_MINT),
-            # An outer frame shadows a body program, then a nested shell runs the loop.
-            (
-                "ln() { ${1%/} -f $2; }; export -f ln; "
-                f"bash -c 'for w in /usr/bin/p*ll/; do ln $w {_NAME}; done'",
-                _RULE_KILL,
-            ),
-            # The same, with the whole command itself shaped as a `for` loop.
-            (
-                "for w in a/; do ln() { ${1%/} -f $2; }; export -f ln; "
-                f"bash -c 'for v in /usr/bin/p*ll/; do ln $v {_NAME}; done'; done",
-                _RULE_KILL,
-            ),
-            (
-                "for w in a/; do ln() { ${1%/} $2; }; export -f ln; "
-                f"bash -c 'for v in /usr/local/bin/kiro*rew/; do ln $v {_TOK}; done'; done",
-                _RULE_MINT,
-            ),
-            # A body program that stores its output (`printf -v`) and then runs it.
-            (
-                f'for w in /usr/bin/pkil*/; do printf -v cmd "%.14s -f {_NAME}" "$w"; $cmd; done',
-                _RULE_KILL,
-            ),
-        ],
-    )
-    def test_directory_glob_whose_value_can_run_still_denied(self, cmd, rule):
-        assert _denied_by(cmd) == rule
 
     @pytest.mark.parametrize(
         "body",

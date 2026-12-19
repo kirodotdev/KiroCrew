@@ -78,9 +78,8 @@ def test_launch_refuses_a_second_copy_of_a_program_its_entry_calls_by_a_link(
     result = desk.backend.launch_app("gvim")
     assert (result.ok, result.text) == (
         False,
-        ERR_LAUNCH_ALREADY_RUNNING.format(
-            app="GVim", title="[No Name] - GVIM", tool="computer_get_state"
-        ),
+        f"{ERR_LAUNCH_ALREADY_RUNNING.format(app='GVim', title='[No Name] - GVIM')} "
+        "Call computer_get_state to read it",
     )
     assert spawned == []
 

@@ -260,6 +260,7 @@ _CRON_FIELD_JSON_TYPES = {
     "timeout_secs": "a whole number of seconds",
     "strict_schedule": "a boolean",
     "auto_pause_after_failures": "a whole number of failed runs",
+    "alert_after_failures": "a whole number of failed runs",
 }
 
 #: Refusal for a manifest that schedules ``crons`` without the ``permissions.cron``
@@ -768,14 +769,14 @@ class AppManifest:
             if not overlay.id:
                 errors.append("ui overlay missing required field: id")
                 continue
-            if not _OVERLAY_SLUG_RE.match(overlay.id):
+            if not _OVERLAY_SLUG_RE.fullmatch(overlay.id):
                 errors.append(f"ui overlay id must be kebab-case: {overlay.id!r}")
             if overlay.id in seen_overlay_ids:
                 errors.append(f"ui overlay duplicate id: {overlay.id!r}")
             seen_overlay_ids.add(overlay.id)
             if not overlay.replaces:
                 errors.append(f"ui overlay {overlay.id!r} missing required field: replaces")
-            elif not _OVERLAY_SLUG_RE.match(overlay.replaces):
+            elif not _OVERLAY_SLUG_RE.fullmatch(overlay.replaces):
                 errors.append(
                     f"ui overlay {overlay.id!r}: replaces must be kebab-case: "
                     f"{overlay.replaces!r}"
@@ -828,7 +829,10 @@ class AppManifest:
             from kiro_crew.cron import is_valid_skip_date, is_valid_timezone
             from kiro_crew.cron_reserved_env import CRON_RESERVED_ENV_KEYS
             from kiro_crew.cron_service.fields import validate_create_timeouts
-            from kiro_crew.cron_service.model import validate_auto_pause_after_failures
+            from kiro_crew.cron_service.model import (
+                validate_alert_after_failures,
+                validate_auto_pause_after_failures,
+            )
         for cron in self.crons:
             if not cron.name:
                 errors.append("cron entry missing required field: name")
@@ -887,6 +891,11 @@ class AppManifest:
             if cron.auto_pause_after_failures is not None:
                 try:
                     validate_auto_pause_after_failures(cron.auto_pause_after_failures)
+                except ValueError as exc:
+                    errors.append(f"cron entry {cron.name!r}: {exc}")
+            if cron.alert_after_failures is not None:
+                try:
+                    validate_alert_after_failures(cron.alert_after_failures)
                 except ValueError as exc:
                     errors.append(f"cron entry {cron.name!r}: {exc}")
             if cron.enabled_type_invalid:

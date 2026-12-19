@@ -171,6 +171,24 @@ def run_parks_one_shot(job: CronJob) -> bool:
     return not job.run_never_started or job.refusal_cannot_clear
 
 
+def one_shot_consume_owed(record: CronJob, listed: CronJob | None) -> bool:
+    """Whether the run ``record`` closes deletes its ``delete_after_run`` one-shot.
+
+    The one copy of the rule, for the finalizer's early queue and the merge's
+    consume. No consume for a fire-time DENIED run (an at-job must resume when
+    policy loosens) or a run that never STARTED (the job stays enabled and
+    retries). A failed run is parked, not consumed: its auto-pause rides the held
+    run record. Nor for a ``listed`` row another writer gave a new schedule since
+    the fire: the consume was the fired schedule's, as its park is.
+    """
+    return (
+        record.delete_after_run
+        and record.last_status != "error"
+        and not (record.fire_time_denied or record.run_never_started)
+        and (listed is None or listed.schedule == record.schedule)
+    )
+
+
 def auto_pause_failed_one_shot(job: CronJob, last_status: str | None) -> None:
     """Auto-pause ``job`` when this run is a failed ``delete_after_run`` one-shot.
 
@@ -352,8 +370,15 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # reload unless copied here explicitly. A cancelled run never
     # reached the stamp in `_execute`, so on it these still hold the
     # last completed run's values and the copy changes nothing.
+    target.limit_hold_until = run.limit_hold_until
+    # A Crew API schedule's last ``resp_`` id, which only its run path writes.
+    target.crew_api_response = run.crew_api_response
+    target.crew_api_run_at = run.crew_api_run_at
+    target.crew_api_status = run.crew_api_status
     target.last_retry_count = run.last_retry_count
     target.last_retry_run_ts = run.last_retry_run_ts
+    # The servers the run's agent called (``mcp_check.after_agent_run``).
+    target.mcp_servers_used = dict(run.mcp_servers_used)
 
 
 def pause_at_current_limit(target: CronJob, run: CronJob) -> None:

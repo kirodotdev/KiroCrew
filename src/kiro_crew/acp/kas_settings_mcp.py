@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mcp_cleanup
+from kiro_crew.acp.default_crew_servers import kas_server_exclusion
 from kiro_crew.acp.kas_tool_limits import kas_globs, unmatched_disabled_globs
 from kiro_crew.mcp_cleanup import (  # noqa: F401 - include_mcp_json is re-exported
     KIROCREW_BIN_MCP_SERVERS,
@@ -262,6 +263,11 @@ def _with_timeout(entry: Any, default_ms: int) -> Any:
     return out
 
 
+def _is_number(value: Any) -> bool:
+    """Whether *value* is an int or float, not a bool."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _is_short_timeout(timeout: Any) -> bool:
     """Whether *timeout* is a number below :data:`MIN_MCP_TIMEOUT_MS`."""
     return (
@@ -275,15 +281,24 @@ def _without_short_timeouts(agent: dict[str, Any]) -> dict[str, Any]:
     """*agent*, an entry with no settings stamp, with its short ``timeout`` values replaced.
 
     Such an entry is a sub-agent target, whose block reaches KAS as written. Only a
-    server with a ``timeout`` below :data:`MIN_MCP_TIMEOUT_MS` changes, as
-    :func:`_with_timeout` changes it, with kiro-cli's 120 s as the default. *agent*
-    itself is returned when no server has one.
+    server with a ``timeout``, or a ``timeoutMs`` alias, below :data:`MIN_MCP_TIMEOUT_MS`
+    changes (the alias only when ``timeout`` is not a number), as :func:`_with_timeout` changes it,
+    with kiro-cli's 120 s as the default.
+    *agent* itself is returned when no server has one.
     """
     block = agent.get("mcpServers")
     if not isinstance(block, dict):
         return agent
     short = {
-        n for n, e in block.items() if isinstance(e, dict) and _is_short_timeout(e.get("timeout"))
+        n
+        for n, e in block.items()
+        if isinstance(e, dict)
+        and (
+            _is_short_timeout(e.get("timeout"))
+            # The alias counts only when ``timeout`` is not a number; a numeric one is
+            # used as written.
+            or (not _is_number(e.get("timeout")) and _is_short_timeout(e.get("timeoutMs")))
+        )
     }
     if not short:
         return agent
@@ -421,7 +436,7 @@ def finish_settings_mcp(agent: dict[str, Any]) -> dict[str, Any]:
     those names exactly; a ``{a,b}`` glob is expanded per branch, and a glob
     KAS cannot match is carried as written (the session-start notice names it).
     An entry without a stamp is returned as is, unless a server in its block has
-    a ``timeout`` below a second (:func:`_without_short_timeouts`).
+    a ``timeout`` or ``timeoutMs`` below a second (:func:`_without_short_timeouts`).
 
     Every user server the block keeps gets the ``timeout`` here. A server the
     hoist moves to the session-level array carries a ``_meta.kiro.timeout``
@@ -438,7 +453,8 @@ def finish_settings_mcp(agent: dict[str, Any]) -> dict[str, Any]:
         out["mcpServers"] = {n: _with_timeout(e, stamp["timeout"]) for n, e in block.items()}
     own = _declared_names(agent)
     whole = excluded_whole(agent)
-    exclusions = [f"@{name}" for name in stamp["fileServers"] if name in whole]
+    # Not a bare ``@mcp`` for a server named ``mcp``: KAS reads that as every MCP tool.
+    exclusions = [kas_server_exclusion(name) for name in stamp["fileServers"] if name in whole]
     for name, globs in stamp["fileServers"].items():
         if name in own or name in whole:
             continue

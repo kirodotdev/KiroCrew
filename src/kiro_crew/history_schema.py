@@ -321,6 +321,13 @@ def first_run_provenance_marks(*, person_sent: bool, channel_origin: bool) -> di
     return marks
 
 
+#: ``meta`` key marking a ``user`` row the session importer wrote from a bundle
+#: message marked ``injected`` (``session_transfer_install._build_redacted_rows``):
+#: a turn a cron, an app or the gateway opened. The exporter sends such a row as an
+#: injected turn again, so the next import withholds the person's authority too.
+#: Only the literal ``True`` counts: a planted one can only take that authority away.
+IMPORTED_INJECTED_TURN_META_KEY = "importedInjected"
+
 #: ``meta.steerState`` of a steer the person took back before the turn read it
 #: (``dashboard/steer_retract.py``).
 STEER_STATE_RETRACTED = "retracted"

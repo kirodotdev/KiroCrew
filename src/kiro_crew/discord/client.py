@@ -1006,7 +1006,8 @@ class DiscordClient:
         async with session.get(
             url,
             proxy=self._proxy_for(url),
-            timeout=aiohttp.ClientTimeout(total=30),
+            # A silent peer is cut at 30 s; 600 s in all fits a 50 MiB file at ~0.7 Mbit/s.
+            timeout=aiohttp.ClientTimeout(total=600, sock_connect=30, sock_read=30),
             allow_redirects=False,
         ) as resp:
             if 300 <= resp.status < 400:

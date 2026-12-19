@@ -114,6 +114,19 @@ MARKDOWN_FILE_SUFFIX = ".kcsession.md"
 #: role name this module did not expect.
 _ROLE_LABELS = {"user": "User", "assistant": "Assistant"}
 
+#: Heading for a ``user`` message the bundle marks ``injected`` (a prompt the
+#: gateway sent on someone else's behalf, ``session_transfer._assemble_bundle``),
+#: so a cron's message does not read as one the person typed. A kind not listed
+#: gets the generic label.
+_INJECTED_LABELS = {
+    "cron": "Cron",
+    "mcp_app": "App",
+    "workflow": "Workflow",
+    "subagent": "Sub-agent",
+    "nudge": "Wake",
+}
+_INJECTED_LABEL = "Injected"
+
 #: Provenance rows, in display order: the bundle/``source`` key and its label. A
 #: field the source gateway could not read is absent from ``source`` rather than
 #: empty (``session_transfer.build_source_record``), so an absent row means "not
@@ -373,7 +386,8 @@ def _fenced(content: str) -> str:
 
 
 def _message_heading(message: dict[str, Any]) -> str:
-    """``## User`` / ``## Assistant``, with the message's timestamp when it has one.
+    """``## User`` / ``## Assistant`` (an ``injected`` message's sender instead), with the
+    message's timestamp when it has one.
 
     The timestamp is printed as the transcript recorded it — an ISO 8601 instant
     with its offset — rather than reformatted for a locale: this file is read on
@@ -390,9 +404,12 @@ def _message_heading(message: dict[str, Any]) -> str:
     text — so neither is this module's to trust.
     """
     role = str(message.get("role", "") or "")
-    label = html.escape(
-        _single_line(_ROLE_LABELS.get(role, role.title() or "Message")), quote=False
-    )
+    injected = message.get("injected")
+    if injected:
+        text = _INJECTED_LABELS.get(str(injected), _INJECTED_LABEL)
+    else:
+        text = _ROLE_LABELS.get(role, role.title() or "Message")
+    label = html.escape(_single_line(text), quote=False)
     ts = html.escape(_single_line(str(message.get("ts", "") or "")), quote=False)
     return f"## {label} — {ts}\n" if ts else f"## {label}\n"
 

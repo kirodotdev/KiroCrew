@@ -338,6 +338,39 @@ def test_chat_send_receives_reply(acp_gateway):
     assert "pong from the fake ACP backend" in json.dumps(reply)
 
 
+def test_a_chat_turn_writes_nothing_under_the_real_home(tmp_path, monkeypatch):
+    """A harness gateway's chat folders land beside its own home, never under HOME.
+
+    The suite's floor exports a per-test ``KIROCREW_WORKSPACE``; a harness used
+    outside it (a module-scoped gateway, a real-gateway check script) has none,
+    so it is cleared here, and HOME points at a folder this test owns.
+    """
+    from kiro_crew.testing import fake_acp_backend
+    from kiro_crew.testing.harness import harness_workspace_root, spawn_feature_gateway
+
+    os_home = tmp_path / "os-home"
+    os_home.mkdir()
+    monkeypatch.setenv("HOME", str(os_home))
+    monkeypatch.setenv("USERPROFILE", str(os_home))
+    monkeypatch.delenv("KIROCREW_WORKSPACE", raising=False)
+    monkeypatch.setenv("KIROCREW_KIRO_BIN", str(fake_acp_backend.__file__))
+    with spawn_feature_gateway(fixture="minimal", approval="reads") as handle:
+        created = _api_post(handle, "/api/chat/slots", {})
+        slot = created["key"]
+        _api_post(
+            handle,
+            "/api/chat?ws=1",
+            {"message": "ping", "slot": slot, "agent": created["agent"]},
+        )
+        _await_assistant_reply(handle, slot)
+        # The gateway creates its workspace root as it resolves it at boot.
+        made_beside = harness_workspace_root(handle.home).is_dir()
+    # Only the workspace root: the sign-in staging folder is anchored to HOME on
+    # purpose (``kiro_prerequisite_identity_store``).
+    assert not (os_home / "workplace").exists()
+    assert made_beside
+
+
 def test_chat_tool_call_renders(acp_gateway):
     """A ``[[TOOL]]`` prompt drives the fake's tool-call path end-to-end.
 
@@ -697,6 +730,63 @@ def test_headless_cli_keep_open_then_continue_slot(acp_gateway, tmp_path):
         r["role"] == "assistant" and str(r.get("content", "")).strip()
         for r in turns[users[-1] + 1 :]
     )
+
+
+def test_headless_cli_files_and_names_its_chat(acp_gateway, tmp_path):
+    """``--folder PATH --title TEXT`` file and name the new chat; an unknown folder opens none.
+
+    Run 1 (``--folder Bots/Slack --title "thread 42" --keep-open``) ends ``done`` and its
+    chat is listed in that folder under that title. Run 2 names a folder that does not
+    exist: it exits 1 before any chat opens, and the folder is not created.
+    """
+    import subprocess
+    import sys
+
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    env = dict(
+        os.environ,
+        KIROCREW_HOME=str(acp_gateway.home),
+        KIROCREW_PORT=str(acp_gateway.port),
+        KIROCREW_HEADLESS_POLL_SECS="1",
+    )
+
+    def _rows():
+        rows = _api_get(acp_gateway, "/api/chat/slots?crew=all")
+        return {r["key"]: r for r in (rows.get("slots", []) if isinstance(rows, dict) else rows)}
+
+    def _run(*flags: str) -> subprocess.CompletedProcess:
+        argv = [sys.executable, "-m", "kiro_crew", "chat", "--headless", "-m", "ping", *flags]
+        return subprocess.run(
+            [*argv, "--timeout", "240", "--json"],
+            env=env,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+
+    parent = _api_post(acp_gateway, "/api/chat/folders", {"name": "Bots"})
+    child = _api_post(
+        acp_gateway, "/api/chat/folders", {"name": "Slack", "parent_id": parent["id"]}
+    )
+    _await_identity_record(acp_gateway)
+
+    done = _run("--folder", "Bots/Slack", "--title", "thread 42", "--keep-open")
+    assert done.returncode == 0, f"{done.stdout[-2000:]}\n{done.stderr[-2000:]}"
+    result = json.loads(done.stdout.strip().splitlines()[-1])
+    row = _rows()[result["slot"]]
+    assert (row.get("folder_id"), row.get("title")) == (child["id"], "thread 42")
+
+    before = set(_rows())
+    folders_before = len(_api_get(acp_gateway, "/api/chat/folders"))
+    refused = _run("--folder", "Bots/Nope")
+    assert refused.returncode == 1, f"{refused.stdout[-2000:]}\n{refused.stderr[-2000:]}"
+    result = json.loads(refused.stdout.strip().splitlines()[-1])
+    assert result["error"].startswith("--folder: folder not found") and result["slot"] == ""
+    assert set(_rows()) == before
+    assert len(_api_get(acp_gateway, "/api/chat/folders")) == folders_before
 
 
 def test_a_typed_headless_marker_is_defanged(acp_gateway):
