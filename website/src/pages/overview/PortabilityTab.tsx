@@ -239,11 +239,13 @@ export function keptSettingsFiles(raw: unknown): string[] {
 /**
  * The summary's `security_settings_kept`: the config keys the import held at this
  * install's value because the archive's would loosen them
- * (`archive_security_holdback.HELD_KEYS`, 23 keys). The cap keeps a malformed
- * response from growing the line.
+ * (`archive_security_holdback.HELD_KEYS`; a backend test pins that this cap is
+ * above its length). The cap keeps a malformed response from growing the line.
  */
+export const KEPT_SECURITY_SETTINGS_CAP = 64
+
 export function keptSecuritySettings(raw: unknown): string[] {
-  return distinctNames(raw).slice(0, 23)
+  return distinctNames(raw).slice(0, KEPT_SECURITY_SETTINGS_CAP)
 }
 
 /**

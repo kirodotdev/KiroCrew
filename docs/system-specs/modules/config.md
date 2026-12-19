@@ -1992,7 +1992,11 @@ governance sandbox scale (`auto` read as `standard`), `DEFAULT_APPROVAL_MODES`,
 this install's value is outside the order, any change keeps it. An absent flag reads
 as the loader reads it (`agent.sandbox_allow_unsandboxed_exec` as
 `unsandboxed_exec_platform_default()`, on on Windows), and only a real `true` counts
-as this install's flag being on. Each key is judged on the EFFECTIVE documents (`config.json` deep-merged with
+as this install's flag being on; a value never loosens itself. Permission skipping is
+one setting under its three spellings (`dangerously_skip_permissions`,
+`dangerouslySkipPermissions`, `yolo`), judged as the loader reads them and named once.
+A kept value the archive leaves absent, or masks with a non-object parent, is written
+into the installed layer the loader reads last. Each key is judged on the EFFECTIVE documents (`config.json` deep-merged with
 `config.local.json`, `config/resolution._deep_merge`) this mode installs against this
 install's effective value, and held in whichever installed file sets it; a same or
 tighter value applies. The import names the keys in `security_settings_kept` and one

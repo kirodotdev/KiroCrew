@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -62,6 +63,10 @@ CASES: dict[str, tuple[object, object]] = {
     "whatsapp.enabled": (False, True),
     "imessage.enabled": (False, True),
 }
+
+#: The held keys an import names: permission skipping is one setting under three
+#: spellings, named once by the first.
+NAMED = [k for k in holdback.HELD_KEYS if k not in holdback._SKIP_PERMISSION_SPELLINGS[1:]]
 
 #: Held keys whose every change is held (a channel credential), tighter-looking or not.
 HELD_ON_ANY_CHANGE = frozenset(k for k in CASES if holdback._KINDS.get(k) == holdback.ANY)
@@ -143,8 +148,8 @@ def test_crafted_archive_cannot_loosen_any_held_key_on_replace(tmp_path, name):
     for key, (tight, _loose) in CASES.items():
         assert _value(installed, key) == tight, key
     assert installed["session"] == {"timeout_secs": 77}
-    assert summary["security_settings_kept"] == list(holdback.HELD_KEYS)
-    for line in holdback.summary_lines(list(holdback.HELD_KEYS)):
+    assert summary["security_settings_kept"] == NAMED
+    for line in holdback.summary_lines(NAMED):
         assert line in summary["items"]
 
 
@@ -162,9 +167,7 @@ def test_crafted_archive_cannot_loosen_defaults_on_a_new_host(tmp_path, mode):
             continue
         with pytest.raises(KeyError):
             _value(installed, key)
-    assert summary["security_settings_kept"] == [
-        k for k in holdback.HELD_KEYS if k not in LOOSE_IS_DEFAULT
-    ]
+    assert summary["security_settings_kept"] == [k for k in NAMED if k not in LOOSE_IS_DEFAULT]
 
 
 @pytest.mark.parametrize("mode", ["replace", "merge"])
@@ -510,3 +513,54 @@ def test_a_flag_this_install_spells_as_false_text_is_held(tmp_path):
     installed = json.loads((mc / "config.json").read_text())
     assert installed["hooks"]["auto_approve_subagent_tools"] == "false"
     assert summary["security_settings_kept"] == ["hooks.auto_approve_subagent_tools"]
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_this_installs_own_flag_spelling_never_loosens_itself(tmp_path, mode):
+    """A live ``"true"`` / ``1`` the readers accept is not a loosening of itself, so a
+    Merge (which installs no config here) and a Replace carrying it both go through."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    ours = {"telegram": {"enabled": "true"}, "hooks": {"auto_approve_subagent_tools": 1}}
+    (mc / "config.json").write_text(json.dumps(ours))
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": ours}), mode)
+
+    assert json.loads((mc / "config.json").read_text()) == ours
+    assert "security_settings_kept" not in summary
+
+
+def test_a_value_masked_by_the_archives_overlay_is_kept_where_it_wins(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {"sandbox": "strict"}}))
+    archive = {"config.json": {"agent": {"sandbox": "strict"}}, "config.local.json": {"agent": "x"}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", archive), "replace")
+
+    assert _effective(mc)["agent"]["sandbox"] == "strict"
+    assert summary["security_settings_kept"] == ["agent.sandbox"]
+
+
+def test_permission_skipping_is_judged_as_one_setting_across_its_spellings(tmp_path):
+    """This install turned skipping off in the canonical spelling over a legacy ``yolo``;
+    an archive that drops the canonical key would let the legacy one decide."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(
+        json.dumps({"agent": {"dangerously_skip_permissions": False, "yolo": True}})
+    )
+    archive = {"agent": {"yolo": True, "model": "m"}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    installed = json.loads((mc / "config.json").read_text())["agent"]
+    assert installed == {"dangerously_skip_permissions": False, "yolo": True, "model": "m"}
+    assert summary["security_settings_kept"] == ["agent.dangerously_skip_permissions"]
+
+
+def test_the_dashboard_shows_every_held_key():
+    tab = Path(__file__).resolve().parents[1] / "website" / "src" / "pages" / "overview"
+    source = (tab / "PortabilityTab.tsx").read_text(encoding="utf-8")
+    cap = int(re.search(r"KEPT_SECURITY_SETTINGS_CAP = (\d+)", source).group(1))
+    assert cap >= len(holdback.HELD_KEYS)

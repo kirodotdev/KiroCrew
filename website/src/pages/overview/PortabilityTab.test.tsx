@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 
-import PortabilityTab, { IMPORT_RESULT_KEY, agentsFolderHeader, chatImportLines, importedItemCount, keptSecuritySettings, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
+import PortabilityTab, { IMPORT_RESULT_KEY, KEPT_SECURITY_SETTINGS_CAP, agentsFolderHeader, chatImportLines, importedItemCount, keptSecuritySettings, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
 import { __resetUiPrefsSyncForTests, resumeUiPrefsSync } from '../../lib/uiPrefs'
 import { i18nT } from '../../i18n/t'
 import { confirmAction } from '../../test/confirmAction'
@@ -511,7 +511,8 @@ describe('PortabilityTab restoring browser settings', () => {
 describe('keptSecuritySettings', () => {
   it('keeps distinct strings only, bounded', () => {
     expect(keptSecuritySettings(['agent.sandbox', 3, '', 'agent.sandbox'])).toEqual(['agent.sandbox'])
-    expect(keptSecuritySettings(Array.from({ length: 30 }, (_, i) => `k${i}`))).toHaveLength(23)
+    expect(keptSecuritySettings(Array.from({ length: 40 }, (_, i) => `k${i}`))).toHaveLength(40)
+    expect(keptSecuritySettings(Array.from({ length: 100 }, (_, i) => `k${i}`))).toHaveLength(KEPT_SECURITY_SETTINGS_CAP)
     expect(keptSecuritySettings(undefined)).toEqual([])
   })
 })

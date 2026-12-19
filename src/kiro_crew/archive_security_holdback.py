@@ -187,6 +187,9 @@ def _flag_is_off(key: str, value: Any) -> bool:
 
 
 def _looser(key: str, incoming: Any, current: Any) -> bool:
+    if _canon(incoming) == _canon(current):
+        # This install's own value, whatever its spelling, never loosens itself.
+        return False
     if key in _RANKED:
         inc, cur = _ranked_value(key, incoming), _ranked_value(key, current)
         cur_rank = _rank(key, cur)
@@ -235,21 +238,66 @@ def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
             docs.get(_JSON, live.get(_JSON, {})), docs.get(_LOCAL, live.get(_LOCAL, {}))
         )
 
+    if not installed:
+        return []
     ours_doc = _deep_merge(live.get(_JSON, {}), live.get(_LOCAL, {}))
-    held: list[str] = []
-    for key in HELD_KEYS:
-        path = key.split(".")
-        ours = _get(ours_doc, path)
-        if not _looser(key, _get(effective(installed), path), ours):
-            continue
+    # The layer the loader reads last: a value written there cannot be masked.
+    winning = installed[_LOCAL] if _LOCAL in installed else installed[_JSON]
+
+    def keep_ours(path: list[str], ours: Any) -> None:
         for doc in installed.values():
             if _get(doc, path) is not _ABSENT:
                 _set(doc, path, ours)
-        if _looser(key, _get(effective(installed), path), ours):
-            # The loose value is an absent key reading as a looser default: write ours.
-            _set(installed[_JSON] if _JSON in installed else installed[_LOCAL], path, ours)
+        if _canon(_get(effective(installed), path)) != _canon(ours):
+            # Absent, or masked by a non-object parent in the overlay: write ours where
+            # it wins.
+            _set(winning, path, ours)
+
+    held: list[str] = []
+    skip_held = False
+    for key in HELD_KEYS:
+        path = key.split(".")
+        if key in _SKIP_PERMISSION_SPELLINGS:
+            # One setting under three spellings: judged once, as the loader reads it.
+            incoming_on = _skips(effective(installed), non_bool_is_on=True)
+            if not skip_held and incoming_on and not _skips(ours_doc, non_bool_is_on=False):
+                skip_held = True
+                for spelling in _SKIP_PERMISSION_SPELLINGS:
+                    keep_ours(spelling.split("."), _get(ours_doc, spelling.split(".")))
+                # Named once, by the spelling the loader reads first.
+                held.append(_SKIP_PERMISSION_SPELLINGS[0])
+            continue
+        ours = _get(ours_doc, path)
+        if not _looser(key, _get(effective(installed), path), ours):
+            continue
+        keep_ours(path, ours)
         held.append(key)
-    return held
+    return [k for k in HELD_KEYS if k in held]
+
+
+#: The spellings the loader reads standing permission skipping under, most specific
+#: first (``config.sections_agent._read_skip_permissions``).
+_SKIP_PERMISSION_SPELLINGS = (
+    "agent.dangerously_skip_permissions",
+    "agent.dangerouslySkipPermissions",
+    "agent.yolo",
+)
+
+
+def _skips(doc: dict, *, non_bool_is_on: bool) -> bool:
+    """Whether *doc* skips permissions as the loader reads it: the first spelling
+    holding a real bool decides. The loader skips a non-bool; for the archive's side
+    *non_bool_is_on* counts it as on instead, so an archive's ``"true"`` is never let
+    through on a reading this module does not share."""
+    for key in _SKIP_PERMISSION_SPELLINGS:
+        value = _get(doc, key.split("."))
+        if value is _ABSENT:
+            continue
+        if isinstance(value, bool):
+            return value
+        if non_bool_is_on:
+            return True
+    return False
 
 
 def summary_lines(held: list[str]) -> list[str]:
