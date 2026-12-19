@@ -318,8 +318,8 @@ class _Recovery:
         self.noticed_sign_out = False
         #: the parked worker sent ahead to test the sign-in, if one is out
         self.canary = ""
-        #: polls the canary was seen not started: it is waited for one poll only
-        self.canary_polls = 0
+        #: polls the canary was waited for, and its chat's chunk count at the send
+        self.canary_polls, self.canary_seq = 0, 0
         self.next_start = 0.0
         self.kick = asyncio.Event()
         self.task: asyncio.Task[Any] | None = None
@@ -407,13 +407,15 @@ class _Recovery:
 
     def _canary_out(self) -> bool:
         """Whether to wait one more poll for the canary: its turn has not started (its
-        resume is still to be sent, queued, or admitted but not running), at most one poll."""
+        resume is still to be sent, queued, or admitted but not running), at most one poll,
+        or it runs with no reply streamed yet, at most six polls in all: a respawn's
+        initialize (240 s) and session/new (90 s) come before the sign-in's answer."""
         slot = getattr(self.state, "_slots", {}).get(self.canary)
         if self.canary in self.due or (
-            slot and not slot.turn_running and (slot.running or slot._queue)
+            slot and slot._chunk_seq == self.canary_seq and (slot.running or slot._queue)
         ):
             self.canary_polls += 1
-            return self.canary_polls <= 1
+            return self.canary_polls <= (6 if slot and slot.turn_running else 1)
         return False
 
     # -- the loop -----------------------------------------------------------------
@@ -454,6 +456,8 @@ class _Recovery:
                         # One worker tries the real engine; a signed-out answer parks
                         # it again (``takes_dead_turn``) and the rest keep waiting.
                         self.canary, self.canary_polls = sorted(self.signed_out)[0], 0
+                        slot = getattr(self.state, "_slots", {}).get(self.canary)
+                        self.canary_seq = getattr(slot, "_chunk_seq", 0)
                         await self._paced(self._send_signed_out(self.canary))
                         self.signed_out.discard(self.canary)  # a send that raised stays parked
                 except Exception:

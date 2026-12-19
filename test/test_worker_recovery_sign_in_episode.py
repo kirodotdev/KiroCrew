@@ -187,14 +187,19 @@ def test_a_canary_whose_chat_closed_ends_the_sign_out(monkeypatch) -> None:
 
 
 class _TimedSlot:
-    """A canary's slot whose turn starts at once and runs *polls* sign-in polls."""
+    """A canary's slot whose turn starts at once and runs *polls* sign-in polls. With
+    *answers* the turn streams a reply at once (``_chunk_seq`` moves past the send's)."""
 
-    def __init__(self, key: str, clock: _Clock, polls: int) -> None:
-        self.key, self.clock, self.polls = key, clock, polls
+    def __init__(self, key: str, clock: _Clock, polls: float, answers: bool = True) -> None:
+        self.key, self.clock, self.polls, self.answers = key, clock, polls, answers
         self.messages: list[dict] = []
         self._queue: list[Any] = []
         self._last_turn_auth_required = False
         self.started_at: float | None = None
+
+    @property
+    def _chunk_seq(self) -> int:
+        return int(self.answers and self.started_at is not None)
 
     @property
     def turn_running(self) -> bool:
@@ -226,9 +231,8 @@ def _lift_times(monkeypatch, polls: int) -> tuple[float, dict[str, float]]:
 
 
 def test_the_others_go_on_one_poll_after_the_canarys_turn_started(monkeypatch) -> None:
-    """A canary whose turn runs three polls: the other parked workers do not wait for its
-    whole turn. One poll after it started without a refusal, they go on, as they did
-    before the canary's answer was waited for."""
+    """A canary whose turn answers and runs three polls: the other parked workers do not
+    wait for its whole turn. One poll after it answered, they go on."""
     _sent_at, after = _lift_times(monkeypatch, polls=3)
     assert max(after.values()) < 2 * wr.SIGN_IN_POLL_SECS, after
 
@@ -261,3 +265,79 @@ def test_a_canary_that_never_starts_holds_the_others_one_poll_only(monkeypatch) 
     after = {n: at.get(n, float("inf")) - at["a"] for n in ("b", "c")}
     assert max(after.values()) < 3 * wr.SIGN_IN_POLL_SECS, after
     assert rung == ["chat_stopped_signed_out"]
+
+
+def _probe_run(
+    monkeypatch, polls: float, *, ends: str, answers: bool = False
+) -> tuple[list[tuple[str, float]], list[str]]:
+    """The canary ``a``'s first turn starts at its send and runs *polls* polls (streaming a
+    reply with *answers*), then ends: ``signed_out`` parks it again, ``fine`` ends well,
+    ``never`` runs on. The sign-in is out until that first turn ends (with *answers*, it
+    is back at the send): any other resume sent while it is out is refused signed out. Each send with its time after ``a``'s
+    first send, and the bells."""
+    sent: list[tuple[str, float]] = []
+    box: dict[str, float] = {}
+
+    def engine(rec: Any, clock: _Clock, name: str) -> None:
+        box.setdefault("t0", clock.mono)
+        sent.append((name, clock.mono - box["t0"]))
+        slot = rec.state._slots[name]
+        if name == "a" and slot.started_at is None and "end" not in box:
+            slot.started_at = clock.mono
+            box["end"] = clock.mono + polls * wr.SIGN_IN_POLL_SECS
+        elif ends == "never" or (not answers and clock.mono < box.get("end", 0.0)):
+            _sign_out(rec, name)  # the sign-in is still out: refused at once
+
+    rec, clock, rung, _sent = _harness(monkeypatch, ["a", "b", "c"], engine)
+    slot = rec.state._slots["a"] = _TimedSlot("a", clock, polls, answers)
+    for name in ("a", "b", "c"):
+        _sign_out(rec, name)
+    wait_for = wr.asyncio.wait_for
+
+    async def waited(aw: Any, timeout: float) -> None:
+        try:
+            await wait_for(aw, timeout)
+        finally:
+            if slot.started_at is not None and clock.mono >= box["end"] and ends != "never":
+                slot.started_at = None  # the turn ended
+                if ends == "signed_out":
+                    _sign_out(rec, "a")
+            if clock.mono > 1000.0 + 20 * wr.SIGN_IN_POLL_SECS:  # a wait without end: stop
+                rec.signed_out.clear()
+                rec.canary = ""
+
+    monkeypatch.setattr(wr.asyncio, "wait_for", waited, raising=False)
+    _run(rec)
+    return sent, rung
+
+
+def test_a_running_probe_turn_with_no_answer_holds_the_others(monkeypatch) -> None:
+    """(a) The poll fires while the probe's turn runs with no answer yet: nobody is sent."""
+    sent, _rung = _probe_run(monkeypatch, 2.5, ends="signed_out")
+    before_end = [name for name, at in sent if at < 2.5 * wr.SIGN_IN_POLL_SECS]
+    assert before_end == ["a"], sent
+
+
+def test_a_probe_turn_that_then_fails_signed_out_rings_no_second_bell(monkeypatch) -> None:
+    """(b) That turn then fails signed out: the probe parks again and is sent again alone,
+    the rest stay parked until it is back, and the outage rings one bell."""
+    sent, rung = _probe_run(monkeypatch, 2.5, ends="signed_out")
+    assert [name for name, _at in sent] == ["a", "a", "b", "c"], sent
+    assert rung == ["chat_stopped_signed_out"]
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_probe_turn_that_ends_well_sends_everyone_once(monkeypatch, answers: bool) -> None:
+    """(c) The probe's turn answers, or ends with no signed-out failure: everyone is sent
+    once, and the outage rang one bell."""
+    sent, rung = _probe_run(monkeypatch, 1.5, ends="fine", answers=answers)
+    assert sorted(name for name, _at in sent) == ["a", "b", "c"], sent
+    assert rung == ["chat_stopped_signed_out"]
+
+
+def test_a_silent_probe_turn_holds_the_others_only_to_the_bound(monkeypatch) -> None:
+    """(d) A probe whose turn stays silent: the others wait for its first answer up to the
+    bound (six polls), then go on."""
+    sent, _rung = _probe_run(monkeypatch, 100.0, ends="never")
+    first = min(at for name, at in sent if name != "a")
+    assert 6 * wr.SIGN_IN_POLL_SECS <= first <= 8 * wr.SIGN_IN_POLL_SECS, sent
