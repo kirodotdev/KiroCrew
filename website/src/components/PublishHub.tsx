@@ -371,7 +371,13 @@ export function PublishHub({
     // mean the publication changed; either way, show the one that exists now.
     // Not returned: a returned promise would hold the withdrawal pending until every
     // refetch (and its retries) finished, long after the DELETE answered.
-    onSettled: () => { void invalidatePublicationViews(artifact.slug) },
+    onSettled: (_data, _error, confirmed) => {
+      void invalidatePublicationViews(artifact.slug)
+      // The remote viewer caches the withdrawn copy under its own keys, which never go
+      // stale on their own; refresh them so a revisit asks the destination again.
+      void queryClient.invalidateQueries({ queryKey: ['remote-artifact', confirmed.provider, confirmed.artifact_id] })
+      void queryClient.invalidateQueries({ queryKey: ['remote-artifact-comments', confirmed.provider, confirmed.artifact_id] })
+    },
   })
   // Filtered by slug here, not in `filters`: useMutationState re-reads on a cache
   // change only, so a filter naming the previous artifact would stick after the
