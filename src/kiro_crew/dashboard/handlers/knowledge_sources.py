@@ -172,17 +172,31 @@ def _folder_source_row(store, spellings: list[str]) -> dict | None:
     return next((dict(r) for r in rows if normcase(r["uri"]) in wanted), None)
 
 
-def _set_file_state(store, source_id: str, file_path: str, status: str) -> None:
+def _set_file_state(store, source_id: str, file_path: str, status: str) -> bool:
     """Reset one scanned file to *status* and clear its error, in one off-loop take.
 
     One take per logical write, for the reason ``_set_sync_status`` documents.
+    A ``scanning`` row is left alone and answers ``False``: the read owns it
+    until its terminal write, which would overwrite this one.
     """
-    store.db.execute(
-        "UPDATE folder_file_state SET status = ?, error_message = NULL "
-        "WHERE source_id = ? AND file_path = ?",
-        (status, source_id, file_path),
-    )
-    store.db.commit()
+    store.db.execute("BEGIN IMMEDIATE")
+    try:
+        row = store.db.execute(
+            "SELECT status FROM folder_file_state WHERE source_id = ? AND file_path = ?",
+            (source_id, file_path),
+        ).fetchone()
+        written = row is None or row["status"] != "scanning"
+        if written:
+            store.db.execute(
+                "UPDATE folder_file_state SET status = ?, error_message = NULL "
+                "WHERE source_id = ? AND file_path = ?",
+                (status, source_id, file_path),
+            )
+        store.db.execute("COMMIT")
+    except BaseException:
+        store.db.execute("ROLLBACK")
+        raise
+    return written
 
 
 def _resolved_filter(uri_filter: str) -> str:
@@ -1400,6 +1414,33 @@ async def list_source_files(request: web.Request) -> web.Response:
     )
 
 
+async def _write_file_state(
+    store, source_id: str, file_path: str, status: str, event: str
+) -> web.Response:
+    """``_set_file_state`` and its audit line in one worker take, as ``_audited_write`` does.
+
+    A refused write audits ``<event>_refused`` and answers 409 ``file_being_read``.
+    """
+
+    def _write_and_audit() -> bool:
+        written = _set_file_state(store, source_id, file_path, status)
+        if written:
+            _sel_log(event, source_id=source_id)
+        else:
+            _sel_log(f"{event}_refused", source_id=source_id, reason="file_being_read")
+        return written
+
+    if await asyncio.to_thread(_write_and_audit):
+        return web.json_response({"status": status})
+    return web.json_response(
+        {
+            "error": "This file is being read now. Try again once the read ends.",
+            "code": "file_being_read",
+        },
+        status=409,
+    )
+
+
 async def retry_file(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/files/retry -- reset file to pending."""
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.file_retry")
@@ -1427,12 +1468,7 @@ async def retry_file(request: web.Request) -> web.Response:
     if restricted:
         _sel_log("source.file.retry_denied", source_id=source_id, reason="sensitive_path")
         return web.json_response({"error": "path is restricted"}, status=403)
-    await _audited_write(
-        partial(_set_file_state, store, source_id, file_path, "pending"),
-        event="source.file.retry",
-        fields={"source_id": source_id},
-    )
-    return web.json_response({"status": "pending"})
+    return await _write_file_state(store, source_id, file_path, "pending", "source.file.retry")
 
 
 async def skip_file(request: web.Request) -> web.Response:
@@ -1458,12 +1494,7 @@ async def skip_file(request: web.Request) -> web.Response:
     if restricted:
         _sel_log("source.file.skip_denied", source_id=source_id, reason="sensitive_path")
         return web.json_response({"error": "path is restricted"}, status=403)
-    await _audited_write(
-        partial(_set_file_state, store, source_id, file_path, "skipped"),
-        event="source.file.skip",
-        fields={"source_id": source_id},
-    )
-    return web.json_response({"status": "skipped"})
+    return await _write_file_state(store, source_id, file_path, "skipped", "source.file.skip")
 
 
 # ---------- Config ----------
