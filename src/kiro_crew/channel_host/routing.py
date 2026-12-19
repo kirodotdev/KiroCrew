@@ -550,12 +550,24 @@ class Delivery:
             joined = [*moving, *self.queues.get(new, [])]
             held = {k: v for k, v in self.moving.items() if k != new}
             queues = {**self.queues, old: [], new: joined}
+            # The skipped count moves with the backlog, in the same write: *new*
+            # tells it once the backlog is delivered, never ahead of it, and the
+            # old key, now empty, has nothing to tell.
+            skipped = dict(self.skipped)
+            if old in skipped:
+                was = skipped.pop(old)
+                have = skipped.get(new)
+                skipped[new] = {**was, "count": was["count"] + (have["count"] if have else 0)}
             await asyncio.to_thread(
-                atomic_write, self.path, self._file(queues, held), restrict_to_owner=True
+                atomic_write,
+                self.path,
+                self._file(queues, held, skipped=skipped),
+                restrict_to_owner=True,
             )
             del self.queues.setdefault(old, [])[: len(moving)]
             self.queues.setdefault(new, [])[:0] = moving
             self.moving = held
+            self.skipped = skipped
         if start:
             self.wake(new)
 

@@ -950,6 +950,36 @@ class TestRouting:
         await delivery.stop()
 
     @pytest.mark.asyncio
+    async def test_a_replaced_session_tells_its_skipped_count_after_the_backlog(
+        self, tmp_path: Path
+    ) -> None:
+        from kiro_crew.channel_host import routing
+
+        got: list[tuple[str, str]] = []
+
+        async def deliver(bot: str, session: str, event: dict[str, Any]) -> bool:
+            got.append((session, event["data"]["text"]))
+            return True
+
+        delivery = Delivery(tmp_path / "q.json", deliver)
+        delivery.queues["dashboard:old"] = [
+            {"bot": "momo", "event": _event("a", n), "queued_at": 1.0} for n in (1, 2)
+        ]
+        delivery.skipped["dashboard:old"] = {"bot": "momo", "count": 3, "event": _event("a", 3)}
+        await delivery.move("dashboard:old", "dashboard:new")
+        await await_until(delivery._running["dashboard:new"], what="the drain")
+        # The backlog first, then the notice, all to the new session.
+        assert [s for s, _t in got] == ["dashboard:new"] * 3
+        assert "3 messages arrived" in got[-1][1]
+        assert "dashboard:old" not in delivery.skipped
+        on_disk = json.loads((tmp_path / "q.json").read_text())
+        assert (
+            routing.SKIPPED_KEY not in on_disk
+            or "dashboard:old" not in on_disk[routing.SKIPPED_KEY]
+        )
+        await delivery.stop()
+
+    @pytest.mark.asyncio
     async def test_a_resumed_skipped_note_is_written_again_after_a_failed_write(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1352,6 +1382,33 @@ async def test_a_bot_whose_add_failed_is_added_on_the_next_try(
     assert added == ["scout"] and chat.bots["scout"] == "Scout"
     await chat.ensure_bot("scout", "Scout")  # known now: no second add
     assert added == ["scout"]
+
+
+def test_bots_that_share_an_id_join_no_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew import members as members_mod
+
+    slugs = {"Twin A": "twin", "Twin B": "twin", "Solo": "solo"}
+    monkeypatch.setattr(members_mod, "member_slug", lambda name, cfg: slugs[name])
+    cfg = SimpleNamespace(
+        agents={name: SimpleNamespace(memory_store=f"s-{name}") for name in slugs}
+    )
+    # Neither twin: the roster and the Bot page could each pick another one.
+    assert bot_messaging.bots_of(cfg) == {"solo": "Solo"}
+
+
+@pytest.mark.asyncio
+async def test_a_chat_opened_for_another_bot_is_not_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import members as members_mod
+    from kiro_crew.dashboard.handlers import members as members_handlers
+
+    async def opened(state: Any, slug: str, **k: Any) -> web.Response:
+        return web.json_response({"slot_key": "chat-9", "slug": slug, "member": "Other"})
+
+    monkeypatch.setattr(members_mod, "member_slug", lambda name, cfg: "momo")
+    monkeypatch.setattr(members_handlers, "open_member_thread", opened)
+    assert await bot_messaging.open_bot_chat(SimpleNamespace(), SimpleNamespace(), "Momo") is None
 
 
 def test_an_owner_named_only_by_the_machine_gets_no_english_name(

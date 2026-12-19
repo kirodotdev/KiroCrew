@@ -221,6 +221,7 @@ def bots_of(cfg: Any) -> dict[str, str]:
     from kiro_crew import members as members_mod
 
     out: dict[str, str] = {}
+    shared: set[str] = set()
     for name, record in cfg.agents.items():
         if not getattr(record, "memory_store", ""):
             continue
@@ -230,7 +231,15 @@ def bots_of(cfg: Any) -> dict[str, str]:
             continue
         # ``owner`` is the owner's own id here: a Bot under it would post as the owner.
         if valid_bot_id(slug) and slug != OWNER:
+            if slug in out:
+                shared.add(slug)
             out[slug] = name
+    # A slug two Bots share names neither for sure (the roster and the Bot page
+    # can each pick a different one), so neither joins: a message for one never
+    # reaches the other's chat, rules and workspace.
+    for slug in shared:
+        logger.warning("bot messaging: Bots share the id %r; neither joins channels", slug)
+        del out[slug]
     return out
 
 
@@ -454,6 +463,11 @@ async def open_bot_chat(state: Any, cfg: Any, crew_bot: str) -> str | None:
         state, slug, caller="bot-messaging", origin=request_slot_origin("")
     )
     body = json.loads(answer.body) if isinstance(answer.body, bytes) else {}
+    # The chat opened must be this Bot's: a slug resolves to one Bot, and a
+    # channel's session takes its caller's rules and workspace.
+    if body.get("member") not in (None, crew_bot):
+        logger.warning("bot messaging: %s's slug opened %s's chat", crew_bot, body.get("member"))
+        return None
     if answer.status != 200 or not body.get("slot_key"):
         logger.warning(
             "bot messaging: could not open %s's chat (%s %s)",
