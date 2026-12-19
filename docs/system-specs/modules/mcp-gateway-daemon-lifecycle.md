@@ -355,7 +355,14 @@ per-chat copy's end): `close()` sets the session's `ended` event, which
 with idle streams open takes as long as one with none
 (`test_mcp_http_front_stop.py`). An event the close and the queue wake in the same
 tick is still written before the stream ends; one still queued after that is
-dropped, as before. A listener that
+dropped, as before. A session has one GET stream: a newer GET for the same session ends the older one
+(`http_front_stream._handle_get`). It cancels the older stream's pending queue wait
+before it attaches, so the older handler (often one whose client is gone, which
+aiohttp does not cancel) takes no further event and a queued event stays queued for
+the newer stream. An event the older stream had already taken stays with it: it is
+written on the older response, and refused to its server if that write fails. A client
+that keeps two GET streams open on one session gets events on the newest only
+(`test_mcp_http_get_replaced.py`). A listener that
 cannot start is logged and the daemon serves stubs as before: the gateway's grant
 is then refused and its sessions keep their stub elements. The listener, its
 grants and every virtual connection end with the daemon, so a restart or a stand-down
