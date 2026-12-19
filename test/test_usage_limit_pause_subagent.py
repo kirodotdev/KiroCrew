@@ -30,8 +30,11 @@ from usage_limit_fakes import kas_402_error
 from kiro_crew import usage_limit_pause
 from kiro_crew.acp.client import AcpError, _raise_acp_error
 from kiro_crew.acp.types import STOP_REASON_END_TURN
+from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.subagent_manager import usage_limit_park
 from kiro_crew.subagent_manager.usage_limit_park import resend_after_usage_limit
 from kiro_crew.taskq import WAITING_DEPENDENCY
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
@@ -146,11 +149,15 @@ def _park_args(**overrides: Any) -> dict[str, Any]:
     coordinator = overrides.pop("coordinator", object())
     manager = MagicMock()
     manager._shutting_down = False
+    # The wake resets activity through the manager's own path, so that one is real.
+    manager._touch_activity = SubagentManager(
+        sessions=MagicMock(), ctx_builder=MagicMock()
+    )._touch_activity
     manager._yield_for_dependency = AsyncMock(return_value=True)
     manager.dependency_coordinator_async = AsyncMock(return_value=coordinator)
     args: dict[str, Any] = dict(
         run=MagicMock(_manager=manager),
-        info=MagicMock(id="run-1", tool_count=0, _exec_timeout=None, timeout_secs=0),
+        info=SubagentInfo(id="run-1", task="work"),
         exc=_limit_error(),
         client=MagicMock(),
         output="",
@@ -201,8 +208,6 @@ async def test_the_wait_is_outside_both_execution_budgets(monkeypatch):
     its old value plus the time the wait took. One fake clock drives both."""
     from types import SimpleNamespace
 
-    from kiro_crew.subagent_manager import usage_limit_park
-
     now = [1_000.0]
     monkeypatch.setattr(
         usage_limit_park,
@@ -227,7 +232,7 @@ async def test_the_wait_is_outside_both_execution_budgets(monkeypatch):
 
     _preview(monkeypatch, True)
     deadline = _Deadline(now[0] + 600.0)
-    info = MagicMock(id="run-1", tool_count=0)
+    info = SubagentInfo(id="run-1", task="work")
     info._exec_timeout = deadline
     info.timeout_secs = 10_800
     during: list[tuple[object, int]] = []
@@ -247,6 +252,26 @@ async def test_the_wait_is_outside_both_execution_budgets(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_pause_accounting_accumulates_normal_and_interrupted_waits(monkeypatch):
+    clock = ManualClock(start=10_000, monotonic_start=4_000)
+    clock.install(monkeypatch, usage_limit_park)
+    info = SubagentInfo(id="parked", task="work")
+    with usage_limit_park._execution_budget_paused(info):
+        assert info._exec_pause_started_mono == clock.monotonic()
+        clock.advance(12.5)
+    assert info._exec_pause_started_mono is None
+    assert info._exec_paused_secs == 12.5
+    clock.advance(42)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with usage_limit_park._execution_budget_paused(info):
+            assert info._exec_pause_started_mono == clock.monotonic()
+            clock.advance(3.25)
+            raise RuntimeError("interrupted")
+    assert info._exec_pause_started_mono is None
+    assert info._exec_paused_secs == 15.75
+
+
+@pytest.mark.asyncio
 async def test_a_queued_follow_up_outlives_a_long_usage_limit_wait(monkeypatch):
     """The follow-up watcher reads the run's deadline each poll, so a park that moved
     ``timeout_secs`` out does not drop the parent's queued correction at the old one."""
@@ -255,7 +280,6 @@ async def test_a_queued_follow_up_outlives_a_long_usage_limit_wait(monkeypatch):
     from test_spawn_followup import _manager, _patch_continue
 
     import kiro_crew.subagent as subagent_module
-    from kiro_crew.subagent import SubagentInfo
 
     mgr = _manager()
     info = SubagentInfo(
@@ -327,3 +351,20 @@ async def test_the_park_marks_the_wait_and_restarts_idle_time(monkeypatch):
     assert seen == [True]
     assert args["info"]._usage_limit_wait is False
     assert args["info"].last_activity > 0.0
+
+
+@pytest.mark.asyncio
+async def test_the_wake_ends_a_stall_flagged_before_the_wait(monkeypatch):
+    """A stall and its owed notice describe the silence before the wait. The wake ends
+    both, so a silence after it is flagged and told on a fresh liveness reading."""
+    _preview(monkeypatch, True)
+    args = _park_args()
+    info = args["info"]
+    info.stalled = True
+    info._stall_suspect_at = 5.0
+    info._stall_notice_owed = ("dead", 5.0)
+    with patch("kiro_crew.acp_failover_chain.runtime_hop_verdict", return_value=None):
+        await resend_after_usage_limit(*args.values())
+    assert info.stalled is False
+    assert info._stall_suspect_at == 0.0
+    assert info._stall_notice_owed is None

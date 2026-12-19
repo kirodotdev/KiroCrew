@@ -160,6 +160,7 @@ from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
     _close_agent_turn_stream,
     _send_owed_agent_cancel,
+    agent_origin_meta,
     is_agent_started_row,
 )
 from kiro_crew.dashboard.chat_turn.app_agent_binding import app_agent_binding_applies  # noqa: F401
@@ -1223,11 +1224,18 @@ async def _run_chat(
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.
     _timed = _prompt_depth == 0 and not _synthetic_payload and not _agent_started
-    if _timed:
-        turn_timing.ensure(slot.key, "runner")
+    # ``turn_timing``'s record, which a slow preparation's warning is cut from,
+    # also covers a monitor wake: a structured one runs at depth 1 in its own task
+    # (``nudge_dashboard_fire``), so no outer turn times its preparation. The
+    # depth-1 turn left out is a nested ``/prompts get`` turn.
+    _recorded = _timed or (
+        monitor_completion is not None and not _synthetic_payload and not _agent_started
+    )
+    if _recorded:
+        turn_timing.ensure(slot.key, "monitor" if monitor_completion is not None else "runner")
     _flow = await _turn_open(turn)
     if _flow is _Flow.END:
-        if _timed:
+        if _recorded:
             turn_timing.emit("ended_at_open")
         return
 
@@ -1237,7 +1245,7 @@ async def _run_chat(
     session_key = turn.session_key
     _flow = await _turn_slash_gate(turn)
     if _flow is _Flow.END:
-        if _timed:
+        if _recorded:
             turn_timing.emit("ended_at_slash_gate")
         return
     is_slash = turn.is_slash
@@ -1282,9 +1290,9 @@ async def _run_chat(
     # A turn that is not timed (a nested ``/prompts get`` turn shares its outer
     # turn's task and context) hides the open record from every gate and phase
     # it reaches, and gives it back on the way out.
-    _timing_hidden = None if _timed else turn_timing.suspend()
+    _timing_hidden = None if _recorded else turn_timing.suspend()
     try:
-        if _timed:
+        if _recorded:
             turn_timing.mark("admit_start")
         _flow = await _turn_admit(turn)
         if _flow is _Flow.END:
@@ -1294,9 +1302,11 @@ async def _run_chat(
         is_new = turn.is_new
         resumed = turn.resumed
         await _turn_dispatch_prep(turn)
+        if _recorded:
+            turn_timing.mark("dispatch_prep_done")
         await _turn_build_prompt(turn)
         message = turn.message
-        if _timed:
+        if _recorded:
             turn_timing.mark("prompt_built")
 
         # No await from here to the stream loop: begin_turn (in _turn_dispatch_gates) and the
@@ -1363,8 +1373,13 @@ async def _run_chat(
             ):
                 prompt_trace.expect(client, prompt, turn._crew_log_sid, turn._crew_log_turn_no)
             event_stream = client.stream(prompt)
-        if _timed:
+        if _recorded:
             turn_timing.mark("stream_open")
+        else:
+            # A nested ``/prompts get`` turn streams its outer turn's reply, so its
+            # stream opening ends the outer turn's preparation as well.
+            turn_timing.mark_hidden(_timing_hidden, "stream_open")
+        if _timed:
             # The stream's own wait: stream open to its first event of any kind,
             # stored beside ``ttft_ms``, whose clock starts before admission.
             turn._first_event = _FirstVisibleClock(time.monotonic())
@@ -1376,7 +1391,7 @@ async def _run_chat(
         # cannot delay it from here on: this is the mark they wait for.
         prompt_handed_off(slot)
         async for event in event_stream:
-            if _timed:
+            if _recorded:
                 turn_timing.mark("first_event")
             turn._first_event.mark("event")
             if is_visible_output(event):
@@ -1427,12 +1442,14 @@ async def _run_chat(
             # First visible model output for this user prompt — emit TTFT once.
             if _ttft_t0 is not None and event.kind in (EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK):
                 _emit_ttft_metric(_ttft_t0, session_key, is_new=is_new, resumed=resumed)
-                if _timed:
-                    turn_timing.mark("first_visible")
-                    turn_timing.note(is_new=bool(is_new), resumed=bool(resumed), kind=event.kind)
-                    turn_timing.emit("visible")
                 _ttft_t0 = None
                 turn._ttft_t0 = _ttft_t0
+            if _recorded and event.kind in (EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK):
+                # A monitor wake has no TTFT clock. Once per record: ``emit``
+                # closes it, so a later chunk's calls do nothing.
+                turn_timing.mark("first_visible")
+                turn_timing.note(is_new=bool(is_new), resumed=bool(resumed), kind=event.kind)
+                turn_timing.emit("visible")
 
             # Security: tool_call_id originates from LLM — redact before any use
             if hasattr(event, "tool_call_id") and event.tool_call_id:
@@ -1731,7 +1748,7 @@ async def _run_chat(
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
         _cancel_tool_risk_badges(turn)  # never raises, never awaits
-        if _timed:
+        if _recorded:
             # A turn with no visible output (error, stop, tool-only, cancel)
             # still reports where its time went; emit is once per record.
             turn_timing.emit("no_visible")

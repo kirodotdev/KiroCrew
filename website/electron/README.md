@@ -107,8 +107,9 @@ and each facade composes cohesive owners under `runtime/<area>/`:
 Three rules keep this layout safe to change:
 
 - Consumers require only the facades, except the update owners `main.js`
-  (`gateway-probe.js`, `install-splash.js`) and `ipc-registrar.js`
-  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `overnight.js`) require directly,
+  (`gateway-probe.js`, `install-splash.js`), `ipc-registrar.js`
+  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `overnight.js`) and
+  `gateway-supervisor.js` (`overnight.js`, for the spawn environment) require directly,
   and `runtime/desktop-agent/index.js` and `runtime/permission-guide/index.js`, which
   `main.js` composes as each area's own facade (see [Desktop agent](#desktop-agent)
   and [Permission guide](#permission-guide)). Their export names, factory options,

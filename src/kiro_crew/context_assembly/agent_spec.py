@@ -50,6 +50,22 @@ logger = logging.getLogger("kiro_crew.context")
 _WIDGET_TOKEN = "{{WIDGET_BLOCK}}"
 
 
+def agent_prompt_not_held(agent_prompt: str, native_prompt: str) -> str:
+    """Return the part of *agent_prompt* absent from the harness's native prompt.
+
+    Harness records normalize the prompt they carry. Compare the same normalized
+    text, and remove a held prefix only at a line boundary so an appended contract
+    section still reaches the model.
+    """
+    prompt = agent_prompt.strip()
+    held = native_prompt.strip()
+    if held and prompt.startswith(held):
+        rest = prompt[len(held) :]
+        if not rest or rest.startswith("\n"):
+            return rest.strip()
+    return agent_prompt
+
+
 def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool:
     r"""Admission gate for a steering document's RESOLVED path.
 

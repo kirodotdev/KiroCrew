@@ -25,6 +25,7 @@ const { createCloseHideWiring } = require("./close-hide-notice");
 const { getTrayIcon, setTrayIcon } = require("./tray-icon");
 const { createMinimizeToTray } = require("./minimize-to-tray");
 const { attachHtmlFullScreen } = require("./html-fullscreen");
+const { onResizeSettled } = require("./runtime/window/resize-settle");
 const { menuBarCanOverlap } = require("./fullscreen-top-reserve");
 const {
   watchFullScreenTransitions,
@@ -402,6 +403,7 @@ function createWindowLifecycle(options) {
       get DISPLAY_SETTLE_MS() { return DISPLAY_SETTLE_MS; },
       get downloadExpectations() { return downloadExpectations; },
       get FULLSCREEN_SETTLE_MS() { return FULLSCREEN_SETTLE_MS; },
+      get onResizeSettled() { return onResizeSettled; },
       get getRemoteHostDefaultNameForUrl() { return getRemoteHostDefaultNameForUrl; },
       get glog() { return glog; },
       get injectLinuxCaptionControls() { return injectLinuxCaptionControls; },

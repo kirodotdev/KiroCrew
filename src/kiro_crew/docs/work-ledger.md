@@ -25,8 +25,8 @@ hold:
 1. **Independent** — it does not consume another item's output. Two pieces that
    hand off to each other are one item.
 2. **Assertable** — you can name its completion condition before it starts.
-3. **Long-running** — judged for each line: long enough that you would
-   plausibly want to watch it.
+3. **Long-running** — judged for each line: long enough that a worker of
+   its own pays off.
 
 A goal of one line is one item, so one long session is the better shape, and
 a conductor would only add overhead.

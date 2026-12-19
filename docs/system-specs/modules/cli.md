@@ -1946,11 +1946,14 @@ ignores at startup, so the program a handover execs would inherit both ignored
 sets both back to their defaults inline, since its source must stay standard
 library only. The stub fallback, `kas_env_shim` and `managed_env/mint_and_attach`
 call `inherited_signal_ignores.default_interpreter_ignores()` as the last step
-before the exec. SIGINT, SIGHUP and SIGTERM are left as they are. The Linux
-namespace launcher is itself a Python process and `exec_agent` does not reset
-them, so a program started through it still starts with both ignored. A test that runs one of
+before the exec. SIGINT, SIGHUP and SIGTERM are left as they are. A test that runs one of
 these in the pytest process requests `keep_interpreter_signals`, which makes the
-call a no-op.
+call a no-op. The spawn shim and the Linux namespace launcher's `exec_agent` are
+Python processes that also run standard library only, so each sets both back
+inline right before its exec, and ignores them again when the exec fails so that
+its own failure report cannot die of SIGPIPE. The shim's terminal path resets
+every ignored signal instead, as login does.
+`test_startup_signal_ignores.py` pins both.
 
 ### Data home owned by another account
 
@@ -2533,7 +2536,18 @@ else in an update route calls `dep_sync.sync_or_reinstall` or
    The shadow tree is installed with every optional extra the running tree has
    (each `kiro_crew.extras.REQUIREMENTS` entry whose distributions are all
    installed, as `<wheel>[extra,...]` in the one pip command); a carried extra
-   that cannot be installed fails the update. Once the tree is promoted,
+   that cannot be installed fails the update. An update that finds its release
+   already promoted (the unattended update built it earlier, before an extra
+   reached the running tree) and that tree lacking a package a carried extra
+   needs, or holding it at a version outside its pin
+   (`wheel_engine_extras.missing_from_tree`, read off that tree's own pins)
+   rebuilds that release like any update, with the carried extras in the one pip
+   command, after pointing the stable link back at the running tree before
+   anything else that update does, so a failed update leaves the running tree as
+   the restart target and
+   `wheel_apply.run_wheel_apply` drops the staged note (`update_restart_ready`
+   `staged`) once `wheel_apply.restart_reaches` is false for its version.
+   Once the tree is promoted,
    `release_apply._apply_wheel` names, as a `Note:` progress line and a log
    warning, every top-level distribution of the running tree the new one lacks
    (`kiro_crew.extras.uncarried_note`), with a `pip install` command for the

@@ -93,6 +93,9 @@ class _Store:
         #: after one puts nothing back (:func:`restore_at_boot`).
         self.offs = 0
         self.on_change: Callable[[], None] | None = None
+        #: Whether a chat's own Trust also writes its stored ``"auto"`` (the dashboard's
+        #: read, :func:`set_trust_reader`); with none installed, no Trust is counted.
+        self.trust_of: Callable[[str], bool] | None = None
         #: Whether the last record write kept what memory holds.
         self.saved = True
         #: Serialises the record writes, which run outside :attr:`lock` so a slow
@@ -775,6 +778,8 @@ def refuses_auto(session: str) -> bool:
     ``"auto"`` (``approval_mode_policy.stored_auto_permitted``), so a spawn inside
     an install's resolve is not auto-approved on it even when the incoming ceiling
     still permits ``trust``; a resolved deny ends the grant, which keeps it refused.
+    False while the chat's own Trust, which the policy permits now, also writes that
+    ``"auto"`` (:func:`set_trust_reader`): masking the YOLO does not hide the Trust.
     A memory read; safe on the loop.
     """
     if not session:
@@ -785,7 +790,32 @@ def refuses_auto(session: str) -> bool:
         held = session in _store.grants or session in _store.unsynced
         if live(session):
             return False
-        return held or session in _store.grants or session in _store.unsynced
+        refused = held or session in _store.grants or session in _store.unsynced
+        trust_of = _store.trust_of
+    if not refused or trust_of is None:
+        return refused
+    from kiro_crew.approval_mode_policy import session_mode_permitted
+
+    try:
+        return not (session_mode_permitted("trust") and trust_of(session))
+    except Exception:  # a reader that fails keeps the refusal (fail closed)
+        logger.debug("Could not read the chat's own Trust", exc_info=True)
+        return True
+
+
+def held(session: str) -> bool:
+    """:func:`live` without the policy check: *session*'s grant, live or masked.
+
+    The stored-policy re-derive's read (``effective_mode.chat_yolo_reaches``): a
+    ceiling install's mask is not a withdrawal, so the ``"auto"`` such a grant wrote
+    stays, and :func:`refuses_auto` refuses it until the grant reads live again. A
+    resolved deny reads held too until its end runs, whose re-derive then writes
+    ``""``. A lapsed grant is ended by this read.
+    """
+    if not session or not _store.available:
+        return False
+    with _store.lock:
+        return _live_grant(session) is not None
 
 
 def take_unsynced() -> set[str]:
@@ -981,6 +1011,15 @@ async def watch() -> None:
 def set_change_callback(callback: Callable[[], None] | None) -> None:
     """Call *callback* after every change (the dashboard pushes its slot list)."""
     _store.on_change = callback
+
+
+def set_trust_reader(reader: Callable[[str], bool] | None) -> None:
+    """Install *reader*: whether a chat's own Trust writes its stored ``"auto"`` now.
+
+    The dashboard installs it at boot (``approval_posture.session_trust_writes_auto``)
+    for :func:`refuses_auto`. Called outside the store lock.
+    """
+    _store.trust_of = reader
 
 
 #: Also called after every change, from any thread and maybe under the lock

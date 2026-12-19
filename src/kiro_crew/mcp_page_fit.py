@@ -45,6 +45,9 @@ def fit_page_reply(
     limit = MAX_READ_REPLY_CHARS if budget is None else min(budget, MAX_READ_REPLY_CHARS)
 
     def kept(count: int) -> str:
+        if count == len(rows):
+            # Every row stays: the page's own pagination fields are still true.
+            return render(page)
         return render(
             {**page, "entries": rows[:count], "has_more": True, "next_offset": offset + count}
         )

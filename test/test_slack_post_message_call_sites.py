@@ -198,6 +198,10 @@ BASELINE: dict[str, tuple[int, str]] = {
         5,
         "hook reply, stats, ping, transport error text and the shared-user refusal",
     ),
+    "slack/wake_turns.py": (
+        1,
+        "_post_notice: the job-end turn's fixed notices (wake cap, turn ceiling, resend)",
+    ),
 }
 
 

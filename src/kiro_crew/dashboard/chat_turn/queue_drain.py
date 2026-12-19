@@ -65,7 +65,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
     source_channels_of,
 )
 from kiro_crew.dashboard.state import CRON_NOTIFY_RE, SUBAGENT_COMPLETION_PREFIXES
-from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.history_schema import DELAYED_DELIVERY_META_KEY, HUMAN_TURN_META_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -104,6 +104,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.steer_queue import (
         _actor_for_queue_items,
         _drop_stale_admissions,
+        _drop_stale_health_notices,
         _drop_stale_resource_wakes,
     )
     from kiro_crew.dashboard.chat_turn.superseded_steer import (
@@ -807,8 +808,10 @@ async def _start_next_queued_turn(
         return False
 
     # A subscription removal or pause can commit during any await since the first
-    # sweep, so this last synchronous point before the dequeue checks the wakes again.
+    # sweep, so this last synchronous point before the dequeue checks the wakes again,
+    # and with them a health notice whose child ended or resumed while it waited.
     _drop_stale_resource_wakes(state, slot)
+    _drop_stale_health_notices(state, slot)
     if not slot._queue:
         return False
 
@@ -1569,6 +1572,8 @@ async def _start_next_queued_turn(
         _drained_meta[RESTORED_TURN_META_KEY] = True
     current_row = responsive_chat.reusable_row(slot, consumed, next_msg)
     if current_row is None:
+        if row_role == "user" and "relay" in _drained_meta:
+            _drained_meta[DELAYED_DELIVERY_META_KEY] = True
         if is_automation_steer:
             current_row = append_and_surface(
                 state, slot, row_role, next_msg, row_cls, meta=_drained_meta or None

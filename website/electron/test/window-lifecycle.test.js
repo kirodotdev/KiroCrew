@@ -625,6 +625,8 @@ describe("dashboard window wiring order", () => {
       "view.on:did-fail-load",
       "win.on:closed",
       "win.on:resize",
+      // The resize settle's timers are cleared at teardown.
+      "win.on:closed",
       "win.on:closed",
       "win.on:enter-full-screen",
       "win.on:leave-full-screen",

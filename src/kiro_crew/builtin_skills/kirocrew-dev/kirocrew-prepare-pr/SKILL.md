@@ -126,10 +126,11 @@ bullets. A security-class rebuttal argues *not a defect*. Read
 ### Overriding a false positive or over-engineering
 
 A **writer** of the repository may record `/ai-review override <lane> <head-sha>
-<class>: <reason>`, which turns one lane green for one head. Never for a
-security, data-loss or corruption finding, a crash or a removed guard: a real
-one gets fixed. Read `references/overrides.md` before you post or propose one,
-and report every override (lane, span, SHA, reason) in the Phase 4 report.
+<class>: <reason>`, which turns one lane green for one head. A real security,
+data-loss or corruption defect, a crash or a removed guard gets fixed, never
+overridden. Read `references/overrides.md` before you post or propose one, or
+sign a `Sensitive Change Review` record: both can need a labelled agent
+sign-off. Report each (lane, span, SHA, reason) in the Phase 4 report.
 
 ## Scripts — decisions come from exit codes
 
@@ -308,7 +309,7 @@ identical tree. Read `references/rerun-red.md` first.
 
 1. **Push only the reviewed commit.** Require a clean index/worktree and fail closed unless `[ "$(git rev-parse HEAD)" = "$REVIEWED_SHA" ]`; any intervening mutation returns to Phase 2. Run the post-squash guard (`single_commit` only): `python3 $SKILL_DIR/scripts/push_guard.py --base <base> --require-single-on-base` — **0** safe, **40** do NOT push (read each diff; name yours after `--`; it also checks `prepare-pr-sweep.md`, read stderr), **41** follow the remedy, **2** env. A base that moved on while the commit was reviewed is not a refusal: the guard checks the commit still merges into the fresh base, so push it as reviewed, with no rebase and no new review round; only a conflict refuses, or a git older than 2.38, which cannot run that check and names the rebase that clears it.
 
-   **SHA-pinned force-with-lease.** Record `LEASE_SHA=$(git rev-parse origin/<branch>)` at iteration start, BEFORE Phase 1's fetch. **First push (no `origin/<branch>`): skip the clobber check and `git push origin <branch>`.** Otherwise check the pre-squash HEAD: `git merge-base --is-ancestor origin/<branch> HEAD` — if it fails, a maintainer commit is on the remote that local history never had; STOP, re-sync, re-include it. Do not re-run that check after the squash. Then `git push --force-with-lease=<branch>:$LEASE_SHA origin <branch>`.
+   **SHA-pinned force-with-lease.** Record `<lease_sha>` (`git rev-parse origin/<branch>`) at iteration start, BEFORE Phase 1's fetch. **First push (no `origin/<branch>`): skip the clobber check and `git push origin <branch>`.** Otherwise check the pre-squash HEAD: `git merge-base --is-ancestor origin/<branch> HEAD` — if it fails, the remote has a maintainer commit local history lacks; STOP, re-sync, re-include it. Do not re-run that check after the squash. Then `git push --force-with-lease=<branch>:<lease_sha> origin <branch>`.
 
 2. **Create/update the PR** from Phase 1 step 5's checked body file, as
    `references/body.md` (*create or update the PR*) says; verify the body landed.

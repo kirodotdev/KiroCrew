@@ -72,6 +72,8 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "delete_owner_bot_key_result", id: "deleteOwnerBotKeyResult", spec_id: "delete_v1_crew_owner_bots_slug_goals_key_results_kr_id", method: "DELETE", path: "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "cancel_owner_bot_key_result_removal", id: "cancelOwnerBotKeyResultRemoval", spec_id: "post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore", method: "POST", path: "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_owner_bot_goal", id: "updateOwnerBotGoal", spec_id: "put_v1_crew_owner_bots_slug_goals_long_term", method: "PUT", path: "/v1/crew/owner/bots/{slug}/goals/long-term", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "list_owner_cards", id: "listOwnerCards", spec_id: "get_v1_crew_owner_cards", method: "GET", path: "/v1/crew/owner/cards", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "decide_owner_card", id: "decideOwnerCard", spec_id: "post_v1_crew_owner_cards_card_id_decision", method: "POST", path: "/v1/crew/owner/cards/{card_id}/decision", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_grant_requests", id: "listOwnerGrantRequests", spec_id: "get_v1_crew_owner_grant_requests", method: "GET", path: "/v1/crew/owner/grant-requests", tier: "owner", phase: "1a", status: "available", stream_event: None },
     Operation { name: "get_owner_grant_request", id: "getOwnerGrantRequest", spec_id: "get_v1_crew_owner_grant_requests_request_id", method: "GET", path: "/v1/crew/owner/grant-requests/{request_id}", tier: "owner", phase: "1a", status: "available", stream_event: None },
     Operation { name: "decide_owner_grant_request", id: "decideOwnerGrantRequest", spec_id: "post_v1_crew_owner_grant_requests_request_id_decision", method: "POST", path: "/v1/crew/owner/grant-requests/{request_id}/decision", tier: "owner", phase: "1a", status: "available", stream_event: None },
@@ -1166,6 +1168,48 @@ pub struct UpdateOwnerBotGoalParams {
 /// Proposed amendment, 2026-12-16. Adds a goal (no goal_id) or replaces the text of goal goal_id (an empty text removes it); expected makes it a compare-and-set, 409 changed_meanwhile when the shown text is no longer the stored one. It returns the same body as PUT /api/members/{slug}/goals/long-term, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
 pub async fn update_owner_bot_goal(crew: &Crew, slug: &str, body: &types::OwnerGoalWrite, params: &UpdateOwnerBotGoalParams) -> Result<types::OwnerBotGoals, Error> {
     let mut call = Call::new("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`list_owner_cards`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListOwnerCardsParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Only the cards raised in this chat (its slot key), at most 256 characters.
+    pub slot: Option<String>,
+}
+
+/// List the change cards that wait for the owner, and those finished in the last 24 hours
+///
+/// `GET /v1/crew/owner/cards`.
+///
+/// Proposed amendment, 2026-12-18. A Bot proposes a change to itself (its goal, key results, check-ins, model, approval mode, capabilities, memory, a page) as a change card, which waits for the owner. This returns the same body as GET /api/cards/pending, from the same handler: the cards that wait and those finished in the last 24 hours, each with its kind, its preview (title, risk, changes) and its plan (the apply steps and, once applied, the undo steps). A gateway with no dashboard answers them with POST /v1/crew/owner/cards/{card_id}/decision. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read.
+pub async fn list_owner_cards(crew: &Crew, params: &ListOwnerCardsParams) -> Result<types::OwnerCardList, Error> {
+    let mut call = Call::new("GET", "/v1/crew/owner/cards", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.slot { call.query.push(("slot", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`decide_owner_card`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DecideOwnerCardParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Apply, undo or dismiss one change card
+///
+/// `POST /v1/crew/owner/cards/{card_id}/decision`.
+///
+/// Proposed amendment, 2026-12-18. apply runs the card's apply plan and undo its undo plan, each step through the settings route it names and through the same check the dashboard's own steps pass: the step must be the plan's step, what the card changes is read again before the first write and compared with what it showed, the step is saved before it writes, and the undo plan is made from what the write returned. A run that stopped part way goes on from the step it stopped at. dismiss declines a card that waits (the Bot that raised it is told) and hides a finished one. revision, when sent, must be the card's revision; without it the card's own revision is used. A step that needs a value only a person types or a sign-in the dashboard waits for is refused 422 capability_unavailable before any step runs. A refused step answers with that step's own status and code, and the card records the failure as the dashboard would. Each step writes an SEL row that names the caller, the card, its kind and the route, and marks a card that loosens trust (risk widen or code_exec). The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the card is read.
+pub async fn decide_owner_card(crew: &Crew, card_id: &str, body: &types::OwnerCardDecision, params: &DecideOwnerCardParams) -> Result<types::OwnerCard, Error> {
+    let mut call = Call::new("POST", "/v1/crew/owner/cards/{card_id}/decision", vec![("card_id", card_id.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
     let expect = Expect::Json(&[200]);

@@ -5,11 +5,13 @@ Each route but ``/v1/crew/grant`` is served through
 The Bot roster wraps the handler of an existing ``/api/*`` route, whose twin stays
 registered for the clients that still call it. So do the artifact library, an artifact's
 version list and its comments, for the machine owner alone (``crew_api_owner_artifacts``),
-and a Bot's goals and their writes (``crew_api_owner_goals``).
+and a Bot's goals and their writes (``crew_api_owner_goals``), and the list of change
+cards (``crew_api_owner_cards``).
 The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
-own routes do not have (``crew_api_approvals``).
+own routes do not have (``crew_api_approvals``). Nor has a change card's decision: it runs
+the card's plan through the routes the plan names (``crew_api_owner_cards``).
 
 ``test/fixtures/crew_api_owner_openapi.json`` describes every Owner route registered
 here, and ``test_crew_api_owner.py`` fails when a route and its description
@@ -127,6 +129,12 @@ from kiro_crew.dashboard.crew_api_memory import api_memory_recall
 from kiro_crew.dashboard.crew_api_models import api_models
 from kiro_crew.dashboard.crew_api_notifications import api_notification_send
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_owner_cards import (
+    DECIDE_OPERATION,
+    api_owner_card_decision,
+    owner_cards_list_route,
+    owner_cards_route,
+)
 from kiro_crew.dashboard.crew_api_owner_goals import owner_goals_route
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
@@ -250,6 +258,13 @@ def register(app: web.Application) -> None:
         owner_goals_route(
             "crew_api.owner_bots.key_results.restore", "api_member_goals_key_result_restore"
         ),
+    )
+    # Twin of GET /api/cards/pending, and the owner's answer to one change card, for the
+    # machine owner alone (crew_api_owner_cards).
+    app.router.add_get("/v1/crew/owner/cards", owner_cards_list_route())
+    app.router.add_post(
+        "/v1/crew/owner/cards/{card_id}/decision",
+        owner_cards_route(api_owner_card_decision, DECIDE_OPERATION),
     )
     app.router.add_get("/v1/models", api_models)
     # One store for the Idempotency-Key of every Public POST that reads it.

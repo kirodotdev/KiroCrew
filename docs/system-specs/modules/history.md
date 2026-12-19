@@ -1275,7 +1275,13 @@ side is the irreversible false positive, which nothing undoes.
   `guard` refuses is kept (False). For a create withdrawing the record line it wrote
   (`dashboard/app_chat_launch_resume._roll_back`, app-kit-platform §44), which a
   plain delete could not tell from a conversation another writer started on the file
-  meanwhile; that rollback holds the key's `delete_in_flight_window` around it.
+  meanwhile; that rollback holds the key's `delete_in_flight_window` around it. Its
+  False is also what a delete the platform refused answers (a Windows sharing
+  violation), so a writer removing its own line calls
+  `session_line_delete.delete_own_metadata_line(log, key, guard)`, which tries again,
+  up to three times 0.25 s apart, only while the file is still the one line `guard`
+  accepts. Its callers are that rollback and a reclaimed sub-agent run's inherited
+  record (`memory_provider.resolver.forget_inherited_snapshot`, subagent.md).
 - `delete_in_flight_window(key)` / `delete_in_flight(key)` — process-local
   marker for a permanent delete in progress, keyed by store directory and
   transcript lock stem (every spelling of one session shares it). Non-blocking,
@@ -1823,7 +1829,7 @@ no longer destroy older turns.
   older than the chat's newest `session.file_changes_keep_turns` rows carrying
   `meta.file_changes` (default `0`, which turns the bound off and keeps every
   row's copies) loses each entry's `before`/`after`
-  text and keeps everything else, with `content_omitted: true` and
+  text and its `before_blob`/`after_blob` snapshot-store ids, and keeps everything else, with `content_omitted: true` and
   `omitted_reason: "older_turn"`, which the card renders as "File only" plus one
   sentence. Rows in the in-memory window count towards the newest N and are
   never changed. The changed rows' original lines are written to the session
@@ -3370,7 +3376,18 @@ writer:
   it cannot handle (no row after line 0, a line 0 that is not UTF-8 or holds
   another line boundary, rows with a `\r` not followed by `\n` or with bytes that
   are not UTF-8) writes nothing there and takes the whole-file path. A line 0
-  ending in `\r\n` is read as ending in `\n`. The full save's frozen-prefix and
+  ending in `\r\n` is read as ending in `\n`. A non-durable merge whose new line 0
+  is byte-equal to the stored line re-serialized (the bytes a rewrite would
+  publish) has its callback return `history_rewrite.KEEP_HEAD`: the rows are read
+  through the same checks the copy makes, without writing them, and a body the
+  copy would refuse takes the whole-file path, which raises on it as a rewrite
+  does. Otherwise the merge writes nothing at all and returns True, so `require_write` callers and
+  `after_commit_under_lock` still see the fields as committed: opening a Bot chat
+  and admitting a turn merge fields that are usually there already, and a copy of
+  a long transcript under the session lock otherwise costs seconds per merge. A
+  durable merge still rewrites, because the line it read may not be synced yet;
+  a value JSON tells apart from the stored one (`1` against `true`) is a change.
+  Pinned by `test/test_history_metadata_noop_skip.py`. The full save's frozen-prefix and
   rewrite-archive reads split the file the same way, and its frozen prefix takes
   the rows after an undecodable first line by position, so the rows older than
   the in-memory window survive the heal. The first `append` likewise creates a

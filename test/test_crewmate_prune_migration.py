@@ -1466,6 +1466,7 @@ class TestTheGate:
         app.router.add_get("/api/members", _write)
         app.router.add_get("/api/members/{slug}/activity", _write)
         app.router.add_get("/api/membersx", _write)
+        app.router.add_post("/v1/crew/owner/cards/{card_id}/decision", _write)
         server_mod._register_crewmate_prune_gate(app, state)
         return app, state, hits
 
@@ -1548,6 +1549,29 @@ class TestTheGate:
             resp = await client.post("/api/chat/slots/s1/agent")
             assert resp.status == 503
             assert (await resp.json())["code"] == "prune_in_progress"
+        assert hits == []
+
+    @pytest.mark.asyncio
+    async def test_a_card_decision_held_past_the_budget_answers_the_crew_api_shape(
+        self, monkeypatch
+    ):
+        from aiohttp.test_utils import TestClient, TestServer
+
+        from kiro_crew.dashboard import server as server_mod
+
+        monkeypatch.setattr(
+            server_mod,
+            "_CREWMATE_PRUNE_GATE_TIMEOUT_S",
+            0.05,  # flake-ok: the prune never settles here, so the budget always expires
+        )
+        app, _state, hits = self._app()
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post("/v1/crew/owner/cards/cc_x/decision")
+            assert resp.status == 503
+            body = await resp.json()
+            assert body["error"]["code"] == "prune_in_progress"
+            assert body["error"]["type"] == "server_error"
+            assert resp.headers["X-Request-Id"] == body["error"]["request_id"]
         assert hits == []
 
     @pytest.mark.asyncio

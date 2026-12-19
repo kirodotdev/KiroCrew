@@ -36,6 +36,8 @@ function harness() {
     anchorModelBtn: vi.fn(),
     setModelDropdown: vi.fn(),
     modelPickerReturnsFocusRef: { current: true },
+    anchorProjectBtn: vi.fn(),
+    setProjectPickerOpen: vi.fn(),
     showRefusedPress: vi.fn(),
   }
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

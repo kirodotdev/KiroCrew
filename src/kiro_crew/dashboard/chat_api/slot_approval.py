@@ -936,11 +936,17 @@ def sync_session_policies(state: DashboardState) -> None:
     if state.sessions is None:
         return
     from kiro_crew.dashboard import chat_yolo
+    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
     ended = chat_yolo.take_unsynced()
     for slot in list(state._slots.values()):
-        # A chat's own YOLO reaches its sub-agents too (``chat_yolo``).
-        yolo = state.is_yolo_active() and state.yolo_reaches(slot)
+        # A chat's own YOLO reaches its sub-agents too (``chat_yolo``), also while a
+        # ceiling install masks it: the mask is no withdrawal, and a "" here would
+        # stamp a revocation the unmask never clears. Every reader refuses that
+        # "auto" until the grant reads live again (``chat_yolo.refuses_auto``).
+        yolo = (state.is_yolo_active() and state.yolo_reaches(slot)) or chat_yolo_reaches(
+            slot, held=True
+        )
         policy = "auto" if trust_reaches_subagents(slot) or yolo else ""
         state.sessions.set_approval_policy(effective_session_key(slot), policy)
     chat_yolo.mark_synced(ended)
