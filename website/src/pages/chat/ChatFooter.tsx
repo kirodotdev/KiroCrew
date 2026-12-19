@@ -496,7 +496,7 @@ const ChatFooter = memo(function ChatFooter({ running, stopping, state, lastRole
               {/* A visible border and a trailing chevron: the row reads as a press
                   that goes to the card, not as a prompt that approves. */}
               {attentionGlyph('approval', 14)}
-              {i18nT('pages.chat.chatFooter.waiting_for_approval')}
+              {i18nT('pages.chat.toolDetails.waiting_for_approval')}
               <ChevronRight size={14} aria-hidden="true" />
             </Btn>
           </div>

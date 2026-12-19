@@ -10329,8 +10329,7 @@
         "stall_elapsed": "In silenzio da {{elapsed}}",
         "stalled": "Nessun nuovo output da un po’. Continua ad aspettare o fermalo se sembra bloccato.",
         "stopping": "Arresto in corso…",
-        "thinking": "Riflessione…",
-        "waiting_for_approval": "In attesa di approvazione"
+        "thinking": "Riflessione…"
       },
       "chatNavPanel": {
         "link": "Link",

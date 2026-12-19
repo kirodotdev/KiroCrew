@@ -10134,8 +10134,7 @@
         "stall_elapsed": "Seit {{elapsed}} ruhig",
         "stalled": "Seit einer Weile keine neue Ausgabe. Warte weiter oder stoppe es, falls es hängt.",
         "stopping": "Wird gestoppt…",
-        "thinking": "Denkt nach…",
-        "waiting_for_approval": "Warten auf Genehmigung"
+        "thinking": "Denkt nach…"
       },
       "chatNavPanel": {
         "link": "Link",

@@ -10329,8 +10329,7 @@
         "stall_elapsed": "Em silêncio há {{elapsed}}",
         "stalled": "Nenhuma saída nova há algum tempo. Continue esperando ou pare se parecer travado.",
         "stopping": "Parando…",
-        "thinking": "Pensando…",
-        "waiting_for_approval": "Aguardando aprovação"
+        "thinking": "Pensando…"
       },
       "chatNavPanel": {
         "link": "Link",
