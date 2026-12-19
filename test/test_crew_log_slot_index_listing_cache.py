@@ -512,6 +512,7 @@ def _forget_the_map() -> None:
     store_units._PROVED_ROWS[0] = None
 
 
+# With the runtime fabric off: main's own test, as main has it.
 def test_callers_that_miss_the_cache_together_share_one_scan(
     listings: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
