@@ -41,6 +41,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import weakref
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -437,6 +438,10 @@ def _manager(state: "DashboardState") -> Any:
 CREW_PEER_INCOMPATIBLE = "crew_peer_incompatible"
 #: The last version each crew reported, for :func:`incompatible_error`.
 _PEER_VERSIONS: dict[str, str] = {}
+#: When :func:`check_version` last read each crew's version (``time.monotonic``).
+_PEER_VERSION_READ_AT: dict[str, float] = {}
+#: How long a ``crew=`` read, stop, close or plain create reuses a known version.
+VERSION_REUSE_SECS = 60.0
 #: ``(crew, version)`` pairs already warned about: one log line per pair, not per call.
 _SKEW_WARNED: set[tuple[str, str]] = set()
 
@@ -448,6 +453,7 @@ async def check_version(mgr: Any, instance_id: str) -> str:
     version, and the call goes ahead: whether a route works is decided by calling
     it, and a reply that shows the crew lacks it is :func:`incompatible_error`.
     A crew that is down, or whose version cannot be read, is still refused.
+    :func:`handle_crew_call` skips this read when :func:`_version_fresh` holds.
     """
     try:
         ok, payload = await mgr.peer_capability(instance_id, "/api/version")
@@ -463,6 +469,7 @@ async def check_version(mgr: Any, instance_id: str) -> str:
     peer = payload.get("version") if isinstance(payload, dict) else ""
     peer = known_version(redact_peer_text(peer)[:64]) if isinstance(peer, str) else ""
     _PEER_VERSIONS[instance_id] = peer
+    _PEER_VERSION_READ_AT[instance_id] = time.monotonic()
     if not versions_compatible(kiro_crew.__version__, peer) and (
         (instance_id, peer) not in _SKEW_WARNED
     ):
@@ -476,6 +483,23 @@ async def check_version(mgr: Any, instance_id: str) -> str:
             CREW_PEER_INCOMPATIBLE,
         )
     return peer
+
+
+def _version_fresh(instance_id: str, verb: str, body: dict[str, Any]) -> bool:
+    """Whether a ``crew=`` call may reuse the crew's known version instead of reading it.
+
+    Only read, stop, close and a create with neither ``requires`` nor ``work_item``:
+    their own peer call refuses a down crew, and nothing changes before it. A send
+    always reads: its turn-origin floor must see the version the crew runs now.
+    """
+    if verb == "send" or body.get("requires") is not None or body.get("work_item") is not None:
+        return False
+    read_at = _PEER_VERSION_READ_AT.get(instance_id)
+    return (
+        bool(_PEER_VERSIONS.get(instance_id))
+        and read_at is not None
+        and time.monotonic() - read_at < VERSION_REUSE_SECS
+    )
 
 
 def skewed_reply(status: int, payload: Any) -> bool:
@@ -1216,7 +1240,8 @@ async def handle_crew_call(request: web.Request, verb: str, body: dict[str, Any]
             slot = await _fenced_target_or_item(
                 state, caller, board, instance_id, body.get("target"), verb
             )
-        await check_version(mgr, instance_id)
+        if not _version_fresh(instance_id, verb, body):
+            await check_version(mgr, instance_id)
         if verb == "create" and body.get("requires") is not None:
             from kiro_crew.dashboard.handlers import remote_placement
 
