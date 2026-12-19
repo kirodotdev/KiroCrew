@@ -331,6 +331,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   const progress = card.progress
   const statusText = progress?.waiting ? i18nT('components.changeCards.status_waiting_signin')
     : running === 'undo' || progress?.op === 'undo' ? i18nT('components.changeCards.status_undoing')
+    // A stranded apply is not running: its line says where it stopped, beside Continue.
+    : stranded && progress ? i18nT('components.changeCards.status_stopped_step', { step: Math.min(progress.done + 1, progress.total), total: progress.total })
     : running === 'apply' || card.status === 'applying'
       ? (progress && progress.total > 1
         ? i18nT('components.changeCards.status_applying_step', { done: Math.min(progress.done + 1, progress.total), total: progress.total })

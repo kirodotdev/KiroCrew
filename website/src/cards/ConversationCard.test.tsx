@@ -1068,6 +1068,8 @@ describe('change card', () => {
     const go = await screen.findByTestId('change-card-apply') as HTMLButtonElement
     expect(go.textContent).toBe(L('continue_apply'))
     expect(go.disabled).toBe(false)
+    // Stopped, not running: the line says so beside Continue.
+    expect(screen.getByTestId('change-card-status').textContent).toBe(L('status_stopped_step', { step: 2, total: 2 }))
     fireEvent.click(go)
     await waitFor(() => expect(stepCalls()).toHaveLength(1))
     const sent = stepCalls()[0]

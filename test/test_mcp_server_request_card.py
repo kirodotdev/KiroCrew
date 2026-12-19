@@ -581,6 +581,21 @@ def test_a_request_that_cannot_apply_is_refused_with_its_reason(env, tmp_path, b
     assert out["code"] == code
 
 
+def test_a_plan_step_the_hook_does_not_record_raises_no_card(env, tmp_path, monkeypatch):
+    # With the restart step unhooked, the card would run that step, record nothing
+    # and stay applying.
+    unhooked = catalog.HOOKED_ROUTES - {("POST", "/api/sessions/restart")}
+    monkeypatch.setattr(catalog, "HOOKED_ROUTES", unhooked)
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        return await _ask(c, ADD)
+
+    status, out = _run(store, env, go)
+    assert (status, out.get("code")) == (400, "step_not_recorded"), out
+    assert store.pending(None) == []
+
+
 @pytest.mark.parametrize(
     "entry, reason",
     [
