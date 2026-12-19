@@ -34,6 +34,8 @@ async def _next_event(session: Any) -> Optional[dict[str, Any]]:
         ended.cancel()
         if not get.done():
             get.cancel()
+        if session.getter is get:  # a finished get holds its frame; a newer one stays
+            session.getter = None
     if get.done() and not get.cancelled():
         return get.result()
     return None

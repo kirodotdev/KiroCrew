@@ -167,8 +167,9 @@ def _session() -> Any:
 
 
 def _retire(session: Any) -> None:
-    """What a newer GET does to the older stream before it attaches (``_handle_get``)."""
-    session.getter.cancel()
+    """What a newer GET does to the older stream when it attaches (``_handle_get``)."""
+    if session.getter is not None:
+        session.getter.cancel()
 
 
 def _note(n: int) -> dict[str, Any]:
@@ -205,7 +206,8 @@ async def test_an_event_taken_before_the_retire_stays_with_the_older_stream_once
     stale = await _stale_waiting(session)
     session.events.put_nowait(_note(1))
     await async_wait_until(lambda: stale.done())  # dequeued: no wait is pending now
-    _retire(session)  # cancels a done get: a no-op
+    assert session.getter is None  # the finished get, and its frame, are not kept
+    _retire(session)  # no pending get: nothing to cancel
     assert stale.result() == _note(1)  # the older stream writes it, on its own response
     session.events.put_nowait(_note(2))
     assert await finished(http_front._next_event(session), "the live read") == _note(2)
@@ -247,3 +249,16 @@ async def test_a_head_request_is_refused(daemon):
     async with aiohttp.ClientSession() as http:
         async with http.head(daemon.url, headers=headers) as resp:  # type: ignore[attr-defined]
             assert resp.status == 405
+
+
+@pytest.mark.asyncio
+async def test_a_finished_wait_leaves_no_get_on_the_session() -> None:
+    session = _session()
+    session.events.put_nowait(_note(1))
+    assert await finished(http_front._next_event(session), "the wait") == _note(1)
+    assert session.getter is None
+    stale = await _stale_waiting(session)  # a later wait is still the one a newer GET ends
+    older = session.getter
+    _retire(session)
+    assert await finished(stale, "the retired wait") is None and older.cancelled()
+    assert session.getter is None
