@@ -153,6 +153,7 @@ async def test_a_mapped_agent_keeps_a_default_tree_skill_its_own_policy_allows(h
     entry = await _entry("managed", checkout)
 
     assert _kas_offers(kiro, entry) == {"alpha", "beta", "global-1"}
+    assert _v2_skills("managed", checkout) == _kas_offers(kiro, entry)
 
 
 @pytest.mark.asyncio

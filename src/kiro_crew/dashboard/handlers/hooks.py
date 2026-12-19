@@ -964,10 +964,10 @@ async def _run_hook_inner(
             interactive=False,
             agent=agent,
             resumed=resumed,
-            # Fallback label only: with the session's provider passed below,
-            # build_message builds on the SERVED harness label (`kas` on KAS),
-            # the same rule chat, cron, task and subagent turns follow, so the
-            # skill directory matches what skill_search can load.
+            # Fallback label only. With the session's provider passed below,
+            # build_message builds on the SERVED harness label (`kas` on KAS), as
+            # chat, cron, task and subagent turns do. The skill directory and the
+            # skill_search scope are then the ones a chat on that harness gets.
             provider_type=KiroCrewConfig.load().agent.provider,
             memory_store=memory_store,
             execution_context=execution,

@@ -210,8 +210,10 @@ def skill_search(name: str, args: dict[str, Any]) -> str:
     if not matches and scoped:
         return (
             f"No skills matched '{query}'. Search covers only this agent's skill:// "
-            "resources, so an installed skill outside them is not found; "
-            "browse action='list' to see the mapped set."
+            "resources, plus, for a custom agent, the skills in ~/.kiro/skills and a "
+            "trusted workspace's .kiro/skills that its permissions allow by name, so "
+            "another installed skill is not found; browse action='list' to see this "
+            "agent's set."
         )
     if not matches:
         return (
