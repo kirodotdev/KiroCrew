@@ -7,7 +7,7 @@
  * Bot list and no request to its routes. Channels sit in the Bot list on
  * /members above the Bots, Slack style; a channel opens over the main chat column.
  */
-import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
@@ -123,6 +123,9 @@ function union(a: Msg[], b: Msg[]): Msg[] {
 export function useTimeline(channelId: string, latest: Msg[] | undefined) {
   const [state, setState] = useState<OlderPages>(() => fresh(channelId))
   const mine = state.ch === channelId ? state : fresh(channelId)
+  // The latest page as it is now, for an older page that answers after a refresh.
+  const latestNow = useRef(latest)
+  latestNow.current = latest
   useEffect(() => {
     if (!latest || latest.length === 0) return
     setState(p => {
@@ -144,9 +147,16 @@ export function useTimeline(channelId: string, latest: Msg[] | undefined) {
     setState(p => ({ ...(p.ch === channelId ? p : fresh(channelId)), loading: true, failed: false }))
     try {
       const page = await botMessagingApi.listMessages(channelId, oldest.id)
-      setState(p => (p.ch !== channelId ? p : {
-        ...p, rows: union(page, union(p.rows, latest ?? [])), fetched: true, more: page.length >= TIMELINE_PAGE, loading: false,
-      }))
+      setState(p => {
+        if (p.ch !== channelId) return p
+        // Joined to the rows held when it was asked for, then to the latest page as
+        // it is now: a refresh that moved past them while it was out leaves a gap,
+        // so it starts over from that page rather than show the rows around it.
+        const held = union(page, union(p.rows, latest ?? []))
+        const now = latestNow.current ?? []
+        if (now.length > 0 && held.length > 0 && now[0].id > held[held.length - 1].id) return fresh(channelId)
+        return { ...p, rows: union(held, now), fetched: true, more: page.length >= TIMELINE_PAGE, loading: false }
+      })
     } catch {
       setState(p => (p.ch !== channelId ? p : { ...p, loading: false, failed: true }))
     }

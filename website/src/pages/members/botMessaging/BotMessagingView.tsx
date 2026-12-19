@@ -46,8 +46,16 @@ function useTitle(c: Channel, bot: string | null): string {
 // must find no icon, never an inherited property.
 // PartyPopper, not Sparkles, for tada: a sparkle reads as "the AI does something" here.
 const REACTION_ICONS: ReadonlyMap<string, LucideIcon> = new Map<string, LucideIcon>([['thumbs-up', ThumbsUp], ['eyes', Eye], ['tada', PartyPopper], ['thanks', HandHeart]])
-/** The emoji a reaction name stands for, which its label shows instead of the name. */
-const REACTION_GLYPHS: ReadonlyMap<string, string> = new Map([['thumbs-up', '👍'], ['eyes', '👀'], ['tada', '🎉'], ['thanks', '🙏']])
+/** A quick reaction's name in the reader's language, which its label shows instead
+ *  of the stored key ("party popper", never "tada"). */
+function reactionName(name: string, t: (key: string) => string): string {
+  switch (name) {
+    case 'thumbs-up': return t('pages.botMessaging.reaction_thumbs_up')
+    case 'eyes': return t('pages.botMessaging.reaction_eyes')
+    case 'tada': return t('pages.botMessaging.reaction_tada')
+    default: return name
+  }
+}
 const QUICK_REACTIONS = ['thumbs-up', 'eyes', 'tada']
 function ReactionGlyph({ name }: { name: string }) {
   const Icon = REACTION_ICONS.get(name)
@@ -205,7 +213,7 @@ function MessageRow({ m, channelId, run }: { m: Msg; channelId: string; run: (p:
         <ReactionMenu
           label={t('pages.botMessaging.add_reaction')}
           trigger={<><SmilePlus className="lucide-inline" aria-hidden="true" /><span>{t('pages.botMessaging.add_reaction')}</span></>}
-          items={QUICK_REACTIONS.map(emoji => ({ emoji, text: t('pages.botMessaging.react_quick', { emoji: REACTION_GLYPHS.get(emoji) ?? emoji }) }))}
+          items={QUICK_REACTIONS.map(emoji => ({ emoji, text: t('pages.botMessaging.react_quick', { emoji: reactionName(emoji, t) }) }))}
           onPick={toggle}
         />
       </div>

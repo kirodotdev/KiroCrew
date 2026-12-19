@@ -58,13 +58,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const GLYPH: Record<string, string> = { 'thumbs-up': '👍', eyes: '👀', tada: '🎉' }
+const LABEL: Record<string, string> = { 'thumbs-up': 'thumbs up', eyes: 'eyes', tada: 'party popper' }
 
 /** Open the message's reaction picker and pick *name* from it. */
 async function react(name: string) {
   const trigger = screen.getByRole('button', { name: 'React' })
   await act(async () => { fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
-  const item = await screen.findByRole('menuitem', { name: `React with ${GLYPH[name] ?? name}` })
+  const item = await screen.findByRole('menuitem', { name: `React with ${LABEL[name] ?? name}` })
   await act(async () => { fireEvent.click(item) })
 }
 
@@ -555,6 +555,27 @@ describe('Bot messaging channel pane', () => {
     expect(screen.getByTestId('bot-messaging-show-older')).toBeInTheDocument()
   })
 
+  it('an older page that answers after the latest page skipped ahead is not joined across the gap', async () => {
+    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
+    let latest = rows(101, 300)
+    let answer: (page: Msg[]) => void = () => {}
+    vi.spyOn(botMessagingApi, 'listMessages').mockImplementation((_id, before) => (
+      before ? new Promise<Msg[]>(r => { answer = r }) : Promise.resolve(latest)
+    ))
+    let live: () => void = () => {}
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => { live = cb; return () => {} })
+    renderPane()
+    await screen.findByText('m300')
+    await act(async () => { fireEvent.click(screen.getByTestId('bot-messaging-show-older')) })
+    // While it is out, more than a page arrives: row 301 is in neither read.
+    latest = rows(302, 501)
+    await act(async () => { live() })
+    await screen.findByText('m501')
+    await act(async () => { answer(rows(1, 100)) })
+    expect(screen.queryByText('m50')).toBeNull()
+    expect(screen.getByTestId('bot-messaging-show-older')).toBeInTheDocument()
+  })
+
   it('a page still loading for one channel does not hold another channel\'s control', async () => {
     const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([TEAM, OPS])
@@ -695,9 +716,9 @@ describe('Bot messaging channel pane', () => {
     expect(picker).toHaveFocus()
     // Each reaction in it is named beside its glyph.
     await act(async () => { fireEvent.pointerDown(picker, { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
-    // By the emoji itself, not its name: "React with 🎉", never "React with tada".
-    for (const glyph of ['👍', '👀', '🎉']) {
-      expect(await screen.findByRole('menuitem', { name: `React with ${glyph}` })).toBeInTheDocument()
+    // By a name a person says, not the stored key: "React with party popper", never "tada".
+    for (const label of ['thumbs up', 'eyes', 'party popper']) {
+      expect(await screen.findByRole('menuitem', { name: `React with ${label}` })).toBeInTheDocument()
     }
   })
 
