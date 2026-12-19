@@ -19,6 +19,7 @@ const { STORE_FILE_MODE, tightenStoreFileMode } = require("../store-file-mode");
 const { openLocalImage } = require("../app-local-files");
 const { sessionCookieHeader } = require("../mochi-session-token");
 const { linkTokenIsStale } = require("../link-token-age");
+const { tunnelOrigin } = require("../app-window-gateways");
 const {
   MOCHI_APP,
   parseMochiEnabled,
@@ -309,7 +310,7 @@ async function remoteMochiEnabled(instanceId, localPort, token) {
 
   const enabled = await new Promise((resolve) => {
     const req = http.request(
-      `http://localhost:${localPort}/api/apps?token=${encodeURIComponent(token)}`,
+      `${tunnelOrigin(localPort)}/api/apps?token=${encodeURIComponent(token)}`,
       { method: "GET", timeout: 8000 },
       (res) => {
         if (res.statusCode !== 200) { res.resume(); return resolve(null); }
@@ -553,12 +554,12 @@ async function resolveMochiTarget(choice) {
     return self;
   }
   mochiInstanceLog(`petInstance "${choice}" resolved to port ${conn.localPort}`);
-  // localhost, not 127.0.0.1: the shell addresses every gateway this way, and the
-  // auth cookie is named per-port (mc_token_<port>) precisely because browser
-  // cookies are not isolated by port — so a consistent host keeps the local and
-  // remote cookies from being confused for one another.
+  // 127.0.0.1, the only address the tunnel holds: `localhost` can reach a ::1
+  // listener on the same port first (see tunnelOrigin). The auth cookie stays
+  // named per port (mc_token_<port>), so it is not confused with this
+  // computer's own gateway cookie.
   return {
-    baseUrl: `http://localhost:${conn.localPort}`,
+    baseUrl: tunnelOrigin(conn.localPort),
     token: conn.token,
     instanceId: choice,
   };
