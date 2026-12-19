@@ -45,9 +45,10 @@ def _opencode_repo(root: Path, *, plugin: bytes = b"export const X = async () =>
 # -- which backends the gate holds -----------------------------------------
 
 
-def test_only_opencode_and_mimocode_are_gated():
+def test_only_opencode_mimocode_and_codex_are_gated():
     assert gate.is_gated_backend("opencode")
     assert gate.is_gated_backend("mimocode")
+    assert gate.is_gated_backend("codex")
     assert not gate.is_gated_backend("kas")
     assert not gate.is_gated_backend("claude")
     assert not gate.is_gated_backend(None)
@@ -162,7 +163,7 @@ def test_a_foreign_backend_key_makes_the_record_unreadable(store, tmp_path):
         json.dumps(
             {
                 "folders": {key: "on"},
-                "harness_project_fingerprints": {key: {"codex": "a" * 64}},
+                "harness_project_fingerprints": {key: {"goose": "a" * 64}},
             }
         ),
         encoding="utf-8",

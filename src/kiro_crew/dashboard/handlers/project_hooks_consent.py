@@ -159,7 +159,7 @@ def _folder_state(
             # harness tier (its blocked config surfaces as the 409 on Turn on), so both
             # read False here.
             from kiro_crew.agent_sdk.project_config_gate import (
-                DISABLE_ENV_VAR,
+                GATED_BACKENDS,
                 is_gated_backend,
                 project_config_held,
             )
@@ -168,7 +168,7 @@ def _folder_state(
             if backend is not None and is_gated_backend(backend):
                 enabled = not project_config_held(folder, backend)
             else:
-                enabled = not any(project_config_held(folder, b) for b in DISABLE_ENV_VAR)
+                enabled = not any(project_config_held(folder, b) for b in GATED_BACKENDS)
             blocked = False
             record_blocked = False
         else:

@@ -1,4 +1,4 @@
-"""The chat notice for a folder's own opencode / MiMo Code project config a session held.
+"""The chat notice for a folder's own opencode / MiMo Code / Codex project config a session held.
 
 An opencode or MiMo Code session leaves out the checkout's own ``opencode.json(c)`` /
 ``.opencode`` (or the MiMo equivalents) until the owner turns the folder on for that
@@ -30,10 +30,10 @@ _ROW_COMMAND_CHARS = 500
 
 
 async def surface_harness_project_config(state: Any, slot: Any, client: Any) -> None:
-    """One notice row per folder on a new opencode / MiMo Code session that holds its config.
+    """One notice row per folder on a new opencode / MiMo Code / Codex session that holds its config.
 
     Best-effort: a failed check renders nothing rather than failing the turn. Only for
-    a gated harness (opencode / MiMo Code); every other backend returns at once.
+    a gated harness (opencode / MiMo Code / Codex); every other backend returns at once.
     """
     from kiro_crew.agent_sdk.capabilities import capabilities_of
     from kiro_crew.agent_sdk.project_config_gate import is_gated_backend

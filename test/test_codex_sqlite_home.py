@@ -553,12 +553,21 @@ async def test_a_toolless_helper_disables_user_and_project_servers(codex_spawn_s
 
 @pytest.mark.asyncio
 async def test_a_spec_that_mounts_anything_keeps_the_operators_servers(
-    codex_spawn_stubbed, tmp_path
+    codex_spawn_stubbed, tmp_path, monkeypatch
 ):
-    """A normal chat's spec (it grants tools) gets no override, so its servers stay."""
+    """A normal chat's spec (it grants tools) keeps the user's servers; the folder's own
+    project layer is held until the owner turns it on, then gets no override either."""
     codex_home, work = _helper_layout(tmp_path, {**_TOOLLESS_SPEC, "tools": ["*"]})
     env = await _helper_spawn_env(codex_home, work, tmp_path)
+    assert list(json.loads(env["CODEX_CONFIG"])["mcp_servers"]) == ["project_srv"]
+    _folder_turned_on(monkeypatch)
+    env = await _helper_spawn_env(codex_home, work, tmp_path)
     assert "mcp_servers" not in json.loads(env["CODEX_CONFIG"])
+
+
+def _folder_turned_on(monkeypatch) -> None:
+    """The owner's per-folder yes for Codex, so the project layers load as codex reads them."""
+    monkeypatch.setattr(codex_mod.project_config_gate, "project_config_held", lambda *_a: False)
 
 
 @pytest.mark.asyncio
@@ -597,11 +606,13 @@ def _trust(codex_home: Path, folder: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_a_chat_runtime_names_the_config_servers_codex_starts_for_it(
-    codex_spawn_stubbed, tmp_path
+    codex_spawn_stubbed, tmp_path, monkeypatch
 ):
-    """A chat whose spec mounts tools gets no override, so it names every user and
-    project server that starts, less one a project layer switches off by name alone
-    and one named for a Kiro Crew server, whose place the session's own takes."""
+    """A chat whose spec mounts tools, in a folder the owner turned on, gets no override,
+    so it names every user and project server that starts, less one a project layer
+    switches off by name alone and one named for a Kiro Crew server, whose place the
+    session's own takes."""
+    _folder_turned_on(monkeypatch)
     codex_home, work = _helper_layout(tmp_path, {**_TOOLLESS_SPEC, "tools": ["*"]})
     _trust(codex_home, tmp_path / "repo")
     with (codex_home / "config.toml").open("a", encoding="utf-8") as fh:
@@ -614,11 +625,12 @@ async def test_a_chat_runtime_names_the_config_servers_codex_starts_for_it(
 
 @pytest.mark.asyncio
 async def test_a_project_layer_names_its_servers_only_where_codex_trusts_it(
-    codex_spawn_stubbed, tmp_path
+    codex_spawn_stubbed, tmp_path, monkeypatch
 ):
-    """The session's own folder is trusted, so its layer counts; the repository root's
-    layer above it counts only once the user's config trusts that root, and a linked
-    worktree's layers once the main checkout is trusted."""
+    """In a folder the owner turned on, the session's own folder is trusted, so its layer
+    counts; the repository root's layer above it counts only once the user's config
+    trusts that root, and a linked worktree's layers once the main checkout is trusted."""
+    _folder_turned_on(monkeypatch)
     codex_home, work = _helper_layout(tmp_path, {**_TOOLLESS_SPEC, "tools": ["*"]})
     env = {"CODEX_HOME": str(codex_home)}
     assert await _spawn_names(work, tmp_path, env) == (("user_srv", "project_srv"), 0)

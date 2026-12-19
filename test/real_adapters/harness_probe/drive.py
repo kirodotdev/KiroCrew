@@ -492,11 +492,11 @@ def main() -> None:
     seed_providers(stub_model.start())
     if os.environ.get("PROBE_CLAUDE_CLI"):
         wrap_claude_code(os.environ["PROBE_CLAUDE_CLI"])
-    # opencode / MiMo Code hold a cloned folder's own project config until the owner
-    # turns the folder on; the probe measures a folder the owner WANTS its project
+    # opencode / MiMo Code / Codex hold a cloned folder's own project config until the
+    # owner turns the folder on; the probe measures a folder the owner WANTS its project
     # config from, so turn WORK on for those backends (records the decoy's bytes).
     # Other backends ignore this record. See kiro_crew.agent_sdk.project_config_gate.
-    if BACKEND in ("opencode", "mimocode"):
+    if BACKEND in ("opencode", "mimocode", "codex"):
         from kiro_crew import project_hooks_consent
 
         project_hooks_consent.set_choice(WORK, True)

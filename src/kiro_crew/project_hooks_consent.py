@@ -114,14 +114,15 @@ def _store_lock() -> Iterator[None]:
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
 _CLAUDE_PRINTS_KEY = "claude_settings_fingerprints"
 
-#: The same owner ``on`` also lets an opencode / MiMo Code session load the folder's
-#: own project config (``opencode.json(c)`` / ``.opencode`` and the MiMo equivalents),
+#: The same owner ``on`` also lets an opencode / MiMo Code / Codex session load the
+#: folder's own project config (``opencode.json(c)`` / ``.opencode``, the MiMo
+#: equivalents, and the MCP servers of Codex's ``.codex/config.toml``),
 #: bound to a digest of those files per backend
 #: (:func:`harness_project_consented`). kiro-cli's trust never counts there.
 _HARNESS_PRINTS_KEY = "harness_project_fingerprints"
 #: The backend ids a harness-project digest may be stored under. Any other key makes
 #: the whole record unreadable (hold everything), so a typo cannot pass as consent.
-_HARNESS_BACKENDS = frozenset({"opencode", "mimocode"})
+_HARNESS_BACKENDS = frozenset({"opencode", "mimocode", "codex"})
 
 
 class StoreUnreadable(OSError):
@@ -938,7 +939,7 @@ def _overwrite(fd: int, data: bytes) -> None:
 def _harness_project_prints(key: str, only: str | None = None) -> dict[str, str]:
     """The digest of each gated harness's project config *key* holds now.
 
-    Keyed by backend id (``opencode`` / ``mimocode``); a backend with no project config
+    Keyed by backend id (``opencode`` / ``mimocode`` / ``codex``); a backend with no project config
     in the folder gets no entry, so no ``on`` covers an absent layer. A backend whose
     config cannot be fully vouched for (:func:`project_config_blocked` -- too many
     files, or a file that is not a regular file, is too large, or is unreadable) ALSO
@@ -950,13 +951,13 @@ def _harness_project_prints(key: str, only: str | None = None) -> dict[str, str]
     that must not drag that in at import time.
     """
     from kiro_crew.agent_sdk.project_config_gate import (
-        DISABLE_ENV_VAR,
+        GATED_BACKENDS,
         project_config_blocked,
         project_config_digest,
     )
 
     prints: dict[str, str] = {}
-    for backend in DISABLE_ENV_VAR:
+    for backend in GATED_BACKENDS:
         if only is not None and backend != only:
             continue
         try:

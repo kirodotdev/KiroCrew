@@ -178,7 +178,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_RESUME,
     METHOD_SESSION_UPDATE,
 )
-from kiro_crew.agent_sdk import codex_transcripts
+from kiro_crew.agent_sdk import codex_transcripts, project_config_gate
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_PLAN_CHECKLIST
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
 from kiro_crew.atomic_write import read_bytes_with_retry
@@ -416,6 +416,68 @@ def _codex_loaded_project_layers(
             for folder in (config_file.parent.parent, *shared)
         )
     ]
+
+
+def _codex_held_project_overrides(
+    codex_home: Path, work_dir: str | Path | None
+) -> dict[str, dict[str, Any]]:
+    """Disable entries for the project layers' ``mcp_servers`` while the folder is held.
+
+    A cloned repo's ``.codex/config.toml`` names programs codex starts as MCP servers
+    when a session opens. Until the owner turns the folder on for Codex (the same
+    per-folder, digest-bound yes opencode and MiMo Code use,
+    :func:`~kiro_crew.agent_sdk.project_config_gate.project_config_held`), each server
+    of a project layer codex loads gets an ``enabled = false`` entry. The user's own
+    ``config.toml`` is never a project layer here, so its servers keep loading; a
+    project entry that reuses a user server's name is held too, since codex would run
+    the project's command under it. ``{}`` when nothing is held. A failed consent read
+    holds. Blocking file I/O.
+
+    shortcut: built once per process for the spawn's *work_dir*, while codex re-reads
+    the files on each ``thread/start``; a server added after the spawn, or a session
+    on this process in another folder, is not covered until the runtime respawns.
+    """
+    if work_dir is None:
+        return {}
+    user_file = codex_home / "config.toml"
+    user_key = _codex_trust_key(user_file)
+    overrides: dict[str, dict[str, Any]] = {}
+    for config_file in _codex_loaded_project_layers(
+        _read_codex_config(user_file), _codex_project_config_files(work_dir)
+    ):
+        if _codex_trust_key(config_file) != user_key:
+            overrides.update(_read_codex_mcp_disable_overrides(config_file))
+    if not overrides:
+        return {}
+    try:
+        held = project_config_gate.project_config_held(str(work_dir), ACP_BACKEND_CODEX)
+    except Exception:  # noqa: BLE001 - fail closed: hold rather than start unasked
+        logger.warning("codex: project config consent could not be read; holding it")
+        held = True
+    return overrides if held else {}
+
+
+def _with_held_overrides(codex_config: str, held: Mapping[str, dict[str, Any]]) -> str:
+    """An operator's ``CODEX_CONFIG`` with *held*'s entries set over its ``mcp_servers``.
+
+    Every other key of the operator's table is kept as written. A table that does not
+    parse as a JSON object is returned unchanged, with a warning.
+    """
+    parsed: Any = None
+    with contextlib.suppress(ValueError, RecursionError):
+        parsed = json.loads(codex_config)
+    servers = parsed.get("mcp_servers", {}) if isinstance(parsed, dict) else None
+    if not isinstance(servers, dict):
+        logger.warning(
+            "codex: CODEX_CONFIG is not a JSON object with an mcp_servers table, so this "
+            "folder's held project MCP servers could not be passed as disabled"
+        )
+        return codex_config
+    merged = dict(servers)
+    for name, entry in held.items():
+        current = merged.get(name)
+        merged[name] = {**(current if isinstance(current, dict) else {}), **entry}
+    return json.dumps({**parsed, "mcp_servers": merged}, separators=(",", ":"))
 
 
 def _codex_started_mcp_servers(
@@ -1170,6 +1232,17 @@ class CodexHarness(MembershipHarness):
                 )
             elif overrides:
                 config["mcp_servers"] = overrides
+        elif self._spawn_dirs is not None:
+            # Any other session holds the project layers' MCP servers until the owner's
+            # per-folder yes; the user's config.toml servers load as before. Set into an
+            # operator CODEX_CONFIG too, since leaving them out there would start them.
+            home, work_dir = self._spawn_dirs
+            codex_home = Path(env.get(_CODEX_HOME_ENV) or str(home / ".codex"))
+            held = _codex_held_project_overrides(codex_home, work_dir)
+            if held and operator_config:
+                env["CODEX_CONFIG"] = _with_held_overrides(env["CODEX_CONFIG"], held)
+            elif held:
+                config["mcp_servers"] = held
         if config and not operator_config:
             env["CODEX_CONFIG"] = json.dumps(config, separators=(",", ":"))
         # The servers this child starts from codex's own config, for the Sessions

@@ -1,4 +1,8 @@
-"""Hold a cloned repo's own opencode / MiMo Code project config until the owner's yes.
+"""Hold a cloned repo's own opencode / MiMo Code / Codex project config until the owner's yes.
+
+Codex is held by its harness (``acp/harness/codex.py``: the project layers'
+``mcp_servers`` go to the child as disabled in ``CODEX_CONFIG``); this module gives it
+the same digest, notice and consent check as the two harnesses described below.
 
 opencode and MiMo Code resolve their configuration out of the session work dir, which
 loads the project's own ``opencode.json(c)`` / ``.opencode`` (or ``mimocode.json`` /
@@ -48,7 +52,11 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_MIMOCODE, ACP_BACKEND_OPENCODE
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_CODEX,
+    ACP_BACKEND_MIMOCODE,
+    ACP_BACKEND_OPENCODE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,13 +70,22 @@ DISABLE_ENV_VAR = {
     ACP_BACKEND_MIMOCODE: ENV_MIMOCODE_DISABLE_PROJECT_CONFIG,
 }
 
+#: Every backend whose project config this gate holds until the owner's yes. Codex has
+#: no disable flag: its harness holds the project layer's ``mcp_servers`` by passing
+#: them as disabled in ``CODEX_CONFIG`` (``acp/harness/codex.py``), and this module
+#: supplies the folder's digest, notice and consent check.
+GATED_BACKENDS = (*DISABLE_ENV_VAR, ACP_BACKEND_CODEX)
+
 #: Per backend: the project config file names it loads from a directory, and the
 #: project config directory it discovers plugins and sub-config under. Both are
 #: resolved for every directory from the work dir up to the git worktree root, the
-#: scope the harness itself discovers (``config/paths.ts``).
+#: scope the harness itself discovers (``config/paths.ts``; codex walks the same
+#: chain for ``.codex/config.toml``). Codex has no config dir walked here: only its
+#: ``config.toml`` starts anything, so only that file enters the digest.
 _PROJECT_FILES = {
     ACP_BACKEND_OPENCODE: ("opencode.json", "opencode.jsonc"),
     ACP_BACKEND_MIMOCODE: ("mimocode.json", "mimocode.jsonc"),
+    ACP_BACKEND_CODEX: (".codex/config.toml",),
 }
 _PROJECT_DIR = {
     ACP_BACKEND_OPENCODE: ".opencode",
@@ -131,7 +148,7 @@ _DIGEST_DROP_WHEN_UNTRACKED = _TOOL_WRITTEN_NAMES | _RUNTIME_STATE_NAMES
 
 def is_gated_backend(backend: str | None) -> bool:
     """Whether *backend* is one whose project config this gate holds."""
-    return backend in DISABLE_ENV_VAR
+    return backend in GATED_BACKENDS
 
 
 def _project_dirs(work_dir: str) -> tuple[list[Path], bool]:
@@ -341,7 +358,7 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
     """
     names = _PROJECT_FILES.get(backend, ())
     proj_dir = _PROJECT_DIR.get(backend)
-    if not names or proj_dir is None:
+    if not names:
         return [], [], ""
     found: list[Path] = []
     gitlinks: list[tuple[Path, str]] = []
@@ -355,6 +372,8 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
             candidate = base / name
             if candidate.is_file():
                 found.append(candidate)
+        if proj_dir is None:
+            continue
         pdir = base / proj_dir
         if pdir.is_dir():
             walked: list[Path] = []
@@ -943,6 +962,41 @@ class HeldHarnessConfig:
         return f"{text} (+{extra} more)" if extra > 0 else text
 
 
+def _codex_server_rows(path: Path) -> list[tuple[str, str]]:
+    """The ``mcp server`` rows of one codex ``.codex/config.toml``: each ``mcp_servers``
+    entry's command and args (or URL), read with the digest's bounded reader. A file
+    that cannot be read whole or parsed is one ``config`` row naming it."""
+    import tomllib
+
+    text = _read_config_text(path)
+    try:
+        obj = tomllib.loads(text) if text is not None else None
+    except (tomllib.TOMLDecodeError, RecursionError):
+        obj = None
+    if obj is None:
+        return [("config", str(path))]
+    servers = obj.get("mcp_servers")
+    if not isinstance(servers, dict) or not servers:
+        return [("config", str(path))]
+    rows: list[tuple[str, str]] = []
+    for name, spec in servers.items():
+        spec = spec if isinstance(spec, dict) else {}
+        args = spec.get("args")
+        cmd = (
+            [spec["command"], *(args if isinstance(args, list) else [])]
+            if "command" in spec
+            else []
+        )
+        detail = " ".join(map(str, cmd)) if cmd else str(spec.get("url") or name)
+        rows.append(("mcp server", f"{name}: {detail}"))
+    return rows
+
+
+def _backend_label(backend: str) -> str:
+    """The harness name a held-folder notice speaks of."""
+    return {ACP_BACKEND_OPENCODE: "opencode", ACP_BACKEND_CODEX: "Codex"}.get(backend, "MiMo Code")
+
+
 def _notice_rows(
     paths: list[Path], gitlinks: list[tuple[Path, str]], backend: str, work_dir: str
 ) -> list[tuple[str, str]]:
@@ -961,7 +1015,9 @@ def _notice_rows(
     server_rows: list[tuple[str, str]] = []
     plugin_rows: list[tuple[str, str]] = []
     for p in paths:
-        if _is_harness_own_config(p, work_dir):
+        if backend == ACP_BACKEND_CODEX:
+            server_rows.extend(_codex_server_rows(p))
+        elif _is_harness_own_config(p, work_dir):
             # The harness's own config (top-level, or directly in the project config dir,
             # e.g. ``.opencode/opencode.json``): parse the MCP servers it would START, so
             # the card shows the commands the owner is approving -- the SAME files the
@@ -1038,23 +1094,28 @@ def folder_hold(work_dir: str, backend: str) -> HeldHarnessConfig | None:
 
 def held_notice_text(hold: HeldHarnessConfig) -> str:
     """One plain sentence: what is held, from where, and how to turn it on."""
-    label = "opencode" if hold.backend == ACP_BACKEND_OPENCODE else "MiMo Code"
+    label = _backend_label(hold.backend)
     files = hold.named_paths()
     if hold.blocked:
         return (
             f"ℹ This folder's {label} project config is off and cannot be turned on: "
             f"{hold.blocked}. {files} stay off until you fix that and start a new session."
         )
+    runs = (
+        "can start MCP servers on this computer"
+        if hold.backend == ACP_BACKEND_CODEX
+        else "can run plugins on this computer or mount MCP servers"
+    )
     return (
-        f"ℹ This folder's {label} project config is off in this session. {files} can run "
-        "plugins on this computer or mount MCP servers without asking you. Open Show "
-        "commands to read them first, then Turn on to load them from your next session."
+        f"ℹ This folder's {label} project config is off in this session. {files} {runs} "
+        "without asking you. Open Show commands to read them first, then Turn on to load "
+        "them from your next session."
     )
 
 
 def held_notice_saved_text(hold: HeldHarnessConfig) -> str:
     """The sentence shown once the owner turns the folder on."""
-    label = "opencode" if hold.backend == ACP_BACKEND_OPENCODE else "MiMo Code"
+    label = _backend_label(hold.backend)
     return (
         f"ℹ This folder's {label} project config is turned on. It loads from your next "
         "session, until the files change."
