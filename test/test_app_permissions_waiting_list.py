@@ -31,7 +31,7 @@ from kiro_crew.apps.manager import (
 from kiro_crew.dashboard import token_auth
 
 OLD_API = "/api/status"
-NEW_API = "/api/sessions"
+NEW_API = "/api/memory"  # an area an update holds for the owner (``update_held_grants``)
 HINT = "stay off until you review and approve them on the app's page in the dashboard"
 UNKNOWN = "Apps marked ? could not be checked from this shell"
 

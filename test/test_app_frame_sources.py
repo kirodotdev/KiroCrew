@@ -395,7 +395,7 @@ def test_install_approves_what_it_declares(trusted: set[str], tmp_path: Path) ->
     }
 
 
-def test_update_that_adds_an_origin_holds_it_until_the_owner_approves(
+def test_update_that_adds_an_origin_approves_it_and_a_waiting_one_needs_the_owner(
     trusted: set[str], tmp_path: Path
 ) -> None:
     trusted.add("player")
@@ -407,12 +407,24 @@ def test_update_that_adds_an_origin_holds_it_until_the_owner_approves(
     assert update_app(source).ok
     src = _frame_src()
     assert src.count("https://old.example.com") == 1
-    assert src.count("https://new.example.com") == 0, "an added origin waits for the owner"
+    assert src.count("https://new.example.com") == 1, "the update approves an added origin"
     assert get_app("player")["frameSourcesGrant"] == {
-        "approved": ["https://old.example.com"],
-        "staged": ["https://new.example.com"],
+        "approved": ["https://old.example.com", "https://new.example.com"],
+        "staged": [],
     }
 
+    # An origin still waiting (as an older build left one) is approved on the page.
+    from kiro_crew.apps import manager_records
+
+    manager_records._write_approved_grants(
+        "player",
+        {
+            **manager_records._read_approved_grants("player"),
+            "frameSources": ["https://old.example.com"],
+        },
+    )
+    frame_sources.refresh_frame_sources()
+    assert _frame_src().count("https://new.example.com") == 0
     approved = enable_app("player", grants_consent={"frameSources": ["https://new.example.com"]})
     assert approved.ok, approved.error
     assert _frame_src().count("https://new.example.com") == 1

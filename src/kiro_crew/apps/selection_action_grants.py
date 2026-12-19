@@ -9,9 +9,8 @@ beside ``permissions.api`` / ``permissions.events``:
     ``<id>:<sources>:<minLength>-<maxLength>:<effects>``
 
 with ``sources`` and ``effects`` sorted and comma-joined. Any change to an item is
-a new entry, so an update that adds a source, raises ``maxLength`` or adds an
-effect is held back until the owner approves it (``manager_records``), and the
-item keeps no grant until then. Dropping an item needs nothing: it simply stops
+a new entry, which an update approves (``apps.update_held_grants``); an entry still
+waiting for the owner keeps no grant until approved. Dropping an item needs nothing: it simply stops
 being declared.
 """
 

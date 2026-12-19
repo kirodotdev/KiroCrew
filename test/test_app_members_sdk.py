@@ -405,10 +405,13 @@ def installs(monkeypatch) -> None:
     monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda n: True)
 
 
-def test_an_update_that_adds_the_grant_waits_for_the_owner(tmp_path, installs) -> None:
-    # The grant is an approved-grants family: an update that adds it is held back, and
-    # the seam refuses until the owner approves it on the app's page.
-    from kiro_crew.apps import members_grant
+def test_an_update_that_adds_the_grant_approves_it_and_a_waiting_one_is_refused(
+    tmp_path, installs
+) -> None:
+    # The bots are the app's own, so an update that adds the grant approves it
+    # (``update_held_grants``). One still waiting, as an older build left it, is
+    # refused by the seam until the owner approves it on the app's page.
+    from kiro_crew.apps import manager_records, members_grant
     from kiro_crew.apps.manager import enable_app, get_app, install_app, update_app
 
     installed = install_app(_app_source(tmp_path, "v1", version="1.0.0", members=False))
@@ -417,6 +420,12 @@ def test_an_update_that_adds_the_grant_waits_for_the_owner(tmp_path, installs) -
     assert members_sdk.grant_refusal(APP) == members_sdk.NOT_DECLARED
     updated = update_app(_app_source(tmp_path, "v2", version="2.0.0", members=True))
     assert updated.ok, updated.error
+    assert get_app(APP)["membersGrant"] == {"approved": True, "staged": False}
+    assert members_sdk.grant_refusal(APP) == ""
+
+    manager_records._write_approved_grants(
+        APP, {**manager_records._read_approved_grants(APP), members_grant.GRANT_FAMILY: []}
+    )
     row = get_app(APP)
     assert row is not None and row["membersGrant"] == {"approved": False, "staged": True}
     assert members_sdk.grant_refusal(APP) == members_sdk.NOT_APPROVED

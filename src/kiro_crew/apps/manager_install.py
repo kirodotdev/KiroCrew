@@ -36,6 +36,7 @@ from kiro_crew.apps.manager_records import (
     InstalledApp,
     InstalledRecordShapeError,
     _approved_grants_after_manifest_change,
+    _approved_grants_after_update,
     _approved_grants_snapshot,
     _card_approved_agent_tools,
     _consented_grant_entries,
@@ -823,16 +824,32 @@ def update_app(
     session_control_widening = _session_control_widening(old_permissions, manifest.permissions)
     widened_session_approval = session_control_widening is not None
     # ``permissions.api`` / ``permissions.events`` are read live too. An added
-    # entry is held back instead of disabling the app: it keeps running on the
-    # set the owner approved until they approve the new one.
-    approved_grants = _approved_grants_after_manifest_change(
-        existing_approved=(
-            baseline.approved
-            if baseline is not None
-            else _effective_approved_grants(name, existing)
-        ),
-        old_permissions=baseline.grants if baseline is not None else grant_source(old_manifest),
-        new_permissions=grant_source(manifest),
+    # entry the update does not approve itself (``update_held_grants``) is held back
+    # instead of disabling the app: it keeps running on the set the owner approved
+    # until they approve the new one. An adoption and an automatic update have no
+    # owner step, so they approve nothing new: the automatic update's refusal below
+    # then sees every added entry as a widening.
+    from kiro_crew.apps import update_consent
+
+    approved_grants = (
+        _approved_grants_after_manifest_change(
+            existing_approved=(
+                baseline.approved
+                if baseline is not None
+                else _effective_approved_grants(name, existing)
+            ),
+            old_permissions=(
+                baseline.grants if baseline is not None else grant_source(old_manifest)
+            ),
+            new_permissions=grant_source(manifest),
+        )
+        if _adoption is not None or update_consent.permission_widening_refused()
+        else _approved_grants_after_update(
+            name,
+            existing_approved=_effective_approved_grants(name, existing),
+            old_permissions=grant_source(old_manifest),
+            new_permissions=grant_source(manifest),
+        )
     )
     grant_widening = _widening_entries(name, approved_grants, grant_source(manifest))
     widened_grants = any(grant_widening.values())
@@ -869,8 +886,6 @@ def update_app(
     # against the manifest that would actually run, before a file moves. The
     # registry pipeline checks its prefetched manifest earlier to skip the clone;
     # this is the check that binds.
-    from kiro_crew.apps import update_consent
-
     if update_consent.permission_widening_refused():
         from kiro_crew.apps.registry_pipeline.catalog import _version_newer
 

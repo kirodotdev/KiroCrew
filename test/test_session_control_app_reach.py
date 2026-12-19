@@ -304,23 +304,26 @@ def test_the_targets_own_containment_still_refuses(tmp_path):
 # ── the owner's approval on install and update ──────────────────────────────
 
 
-def test_an_update_that_first_declares_it_waits_for_the_owner(tmp_path):
+def test_an_update_that_first_declares_it_approves_it(tmp_path):
+    """The owner's chats reaching the app's sessions gives the app nothing, so the update
+    approves it itself (``update_held_grants``)."""
     _install(tmp_path, None)
     _update(tmp_path, ["read"])
     state, caller, target = _pair(tmp_path)
 
-    assert get_app(APP)["userSessionReachGrant"] == {"approved": [], "staged": ["read"]}
-    assert _refusal(state, caller) == "app_scoped_target"
-
-    approved = enable_app(APP, grants_consent={usr.GRANT_FAMILY: ["read"]})
-    assert approved.ok, approved.error
     assert get_app(APP)["userSessionReachGrant"] == {"approved": ["read"], "staged": []}
     assert _authorize(state, caller) is target
 
 
-def test_an_update_that_widens_it_holds_back_only_the_new_verb(tmp_path):
+def test_a_verb_still_waiting_needs_the_owner(tmp_path):
+    """A verb waiting as an older build left it is refused until the owner approves it."""
+    from kiro_crew.apps import manager_records
+
     _install(tmp_path, ["read"])
     _update(tmp_path, ["read", "send"])
+    manager_records._write_approved_grants(
+        APP, {**manager_records._read_approved_grants(APP), usr.GRANT_FAMILY: ["read"]}
+    )
     state, caller, target = _pair(tmp_path)
 
     assert get_app(APP)["userSessionReachGrant"] == {"approved": ["read"], "staged": ["send"]}

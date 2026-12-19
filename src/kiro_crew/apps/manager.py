@@ -183,6 +183,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SessionControlWidening,
         _approved_grants,
         _approved_grants_after_manifest_change,
+        _approved_grants_after_update,
         _approved_grants_path,
         _approved_grants_row,
         _approved_grants_snapshot,

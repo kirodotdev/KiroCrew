@@ -13,8 +13,8 @@ No other session tool is offered. Stop, close and the rest stay refused, because
 end or change work the app started and still tracks.
 
 Each verb is an entry of the :data:`GRANT_FAMILY` family in the app's approved-grants
-set. An install approves what it declares. An update that adds a verb holds it back
-until the owner approves it on the app's page, like a new API path. The family is
+set. An install approves what it declares, and so does an update that adds a verb,
+since the reach is the owner's chats into the app's sessions (``apps.update_held_grants``). The family is
 registered explicit-only (``point_grants``): a stored set written before this host knew
 the key reads as approving no verb, though the manifest may declare one, because the
 owner was never shown it. The approval, the update and the re-registration writers all

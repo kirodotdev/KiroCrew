@@ -27,7 +27,7 @@ from kiro_crew.apps.manager_records import (
     INSTALLED_META_FILENAME,
     AppResult,
     InstalledApp,
-    _approved_grants_after_manifest_change,
+    _approved_grants_after_update,
     _approved_grants_snapshot,
     _card_approved_agent_tools,
     _consented_grant_entries,
@@ -351,7 +351,8 @@ def register_external_app(
         # The sealed store, not the agent-writable app.json, says none came before.
         approved_grants = _consented_grant_entries(new_permissions)
     elif existing:
-        approved_grants = _approved_grants_after_manifest_change(
+        approved_grants = _approved_grants_after_update(
+            name,
             existing_approved=prior_grants,
             old_permissions=grant_source(prior_manifest),
             new_permissions=new_permissions,

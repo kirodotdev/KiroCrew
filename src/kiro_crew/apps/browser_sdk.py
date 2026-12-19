@@ -10,8 +10,9 @@ An app names what it uses in ``permissions.browser`` (step 1a of
 Each verb is an entry of the :data:`GRANT_FAMILY` family in the app's approved-grants
 set (``member-records/app-grants/<app>.json``), so an app cannot approve itself. An
 install approves no verb: the family is one of ``manager_records._OWNER_APPROVED_FAMILIES``
-and the owner approves verbs on the app's page. An update that adds a verb holds that
-verb back and keeps the ones already approved (``_approved_grants_after_manifest_change``).
+and the owner approves verbs on the app's page. An update that adds a verb approves it
+itself, since a verb reaches only the app's own slots, and keeps the ones already approved
+(``manager_records._approved_grants_after_update``, ``apps.update_held_grants``).
 The family is registered explicit-only (``point_grants``): a stored set written before
 this host knew the key approves no verb.
 

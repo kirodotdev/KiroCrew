@@ -1,8 +1,8 @@
-"""``permissions.members`` as an approved grant: shown at install, held back on an update.
+"""``permissions.members`` as an approved grant: shown at install, approved on an update.
 
 The trust prompt shows the grant before an install, so an install approves it with the
-rest of what it shows. An update or a re-registration that ADDS it is held back until the
-owner approves it on the app's page, like a new API path: it is a grant family of the
+rest of what it shows. An update or a re-registration that ADDS it approves it too, since
+the bots are the app's own (``apps.update_held_grants``): it is a grant family of the
 app's approved-grants file (:data:`GRANT_FAMILY`), registered explicit-only, so a stored
 set from before the family existed approves none of it. ``ctx.members`` reads the
 approval on every call (:func:`members_approved`, from ``app_members_sdk.grant_refusal``).
