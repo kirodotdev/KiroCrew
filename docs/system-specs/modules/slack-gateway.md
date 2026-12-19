@@ -677,7 +677,11 @@ possible on a `cli.sh` managed-venv install; a git checkout (`git reset`) and a
 policy `apply_command` rewrite the tree the process serves from, so
 `update_capability.auto_update_effect()` derives `notify` for them (`manual_only`,
 the route kept so a person's Update works), and the coordinator only publishes the
-verdict and lights the badge (`push_refresh("update_available")`). A policy
+verdict and lights the badge (`push_refresh("update_available")`). Its
+"Update overnight is on, but ...; notifying instead" line is logged only where
+`update_overnight.applies()` is False: where the night restarts onto the update (an
+edition's `overnight_target()`, a headless Windows desktop install), no line says a
+person applies it. A policy
 `min_version` floor stages the same way on a managed venv, and notifies elsewhere.
 The removed update prompts' `dashboard.update_nudge` record is not read.
 
@@ -738,7 +742,10 @@ task, so the check, a staging build and the restart never overlap:
 - guards: a version other than the running one; at most one restart a night
   (`overnight_update.json` in the data home; `settle_last_night` at the
   coordinator's first cycle marks a restart that came back on the old version and
-  posts the one bell entry, and the next night tries that version again); a
+  posts the one bell entry, and the next night tries that version again), read
+  before what waits, so a spent night returns `done_tonight`, or `restarted onto
+  <version> tonight` when the record's `to` is the running version (the first run
+  after the night's restart), and does not look again; a
   `restart_refusal()` or a `_resolve_restart_target` refusal ends the night.
 - looking again: a night whose `run_night` found nothing to restart onto
   (`nothing`, or `changed`: `update_overnight.look_again_tonight`) runs it again
