@@ -811,6 +811,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and only the credential family that lent the link (mobile_link_status.py).
     # Reads whether that link has been opened; mints and writes nothing.
     ("POST", "/api/auth/mobile-link/status"): RouteAccess("mobile_link.status", UNSTABLE),
+    # Owner dashboard only, gated like the other /api/source reads
+    # (handlers/source_providers.py). Reads one change or issue title for a chip
+    # hover; writes nothing.
+    ("POST", "/api/source/title"): RouteAccess("source.title.read", UNSTABLE),
 }
 
 

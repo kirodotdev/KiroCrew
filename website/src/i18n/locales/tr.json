@@ -5841,6 +5841,8 @@
       "narrow_table": "Tabloyu daralt",
       "open_path_chip_name": "Aç: {{path}}",
       "refused_link_destination": "Bağlantı etkin değil: hedefi burada açılamıyor.",
+      "source_title_tip": "{{label}}: {{title}}",
+      "source_title_failed": "Bu bağlantının başlığı yüklenemedi.",
       "remote_audio_click_to_load": "Harici ses engellendi — yüklemek için tıklayın",
       "remote_image_click_to_load": "Harici görsel engellendi — yüklemek için tıklayın",
       "remote_media_gateway_refused": "Medya yüklenmedi: adresi bu panonun kendi sunucusundan geçiyor, bu yüzden ulaşacağı site gösterilemiyor.",

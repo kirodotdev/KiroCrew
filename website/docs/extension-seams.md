@@ -862,12 +862,13 @@ method that reads its own response calls, and `withJournaledDeadline` (a
 deadline that also records a timed-out read in the error journal). The
 route-specific parsers (`jInstancesDisabled`, `jCrewBoard`, `jSlotEnvironment`,
 `jRemoteBrowse`, `jSharedCrewPreview`, `jMembers`, `jApps`, `jRelayViewer`, `jConfigPending`,
-`jKasLoginRead`, `jCrewPeerFolders`, `jInstanceChatSlots` and `jMobileLinkStatus`)
+`jKasLoginRead`, `jCrewPeerFolders`, `jSourceTitle`, `jInstanceChatSlots` and
+`jMobileLinkStatus`)
 are core-only and deliberately absent from `ApiTransport` above: each opts one
 specific benign denial on one core route out of the error journal (a disabled
 instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, a
 remote-artifact provider's 400 `scope_unsupported` for a browse scope it does not list, and
-the slot-environment, Shared Crew preview, members roster, config-pending and Kiro sign-in reads' 403 `owner_only`
+the slot-environment, Shared Crew preview, members roster, config-pending, Kiro sign-in and source title reads' 403 `owner_only`
 for a caller that is not the dashboard owner, the app list's 403
 `relay_apps_teammate` for a teammate reaching the Crew through the relay, the
 relay viewer's routine refusals of `GET /api/relay-viewer/crews`, and the 503

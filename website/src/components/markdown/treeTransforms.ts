@@ -143,8 +143,8 @@ export function namesSessionRef(el: HastElement): boolean {
  * since the HTML parser lowercases), so no message can make a reference print
  * text it does not end with.
  */
-/** Whether a paragraph holds a session reference anywhere under it: the one
- *  case `MdParagraph` draws a notice slot after itself. */
+/** Whether a paragraph holds a session reference anywhere under it: one of
+ *  the two cases `MdParagraph` draws a notice slot after itself. */
 export function holdsSessionRef(node: HastElement | undefined): boolean {
   if (!node?.children) return false
   return node.children.some(c => c.type === 'element' && (namesSessionRef(c) || holdsSessionRef(c)))
