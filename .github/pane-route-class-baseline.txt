@@ -313,6 +313,7 @@ GET /v1/responses/{response_id}
 GET /v1/responses/{response_id}/input_items
 PATCH /api/artifacts/{slug}/relocate
 PATCH /api/chat/slots/{slot}/mode
+PATCH /api/chat/slots/{slot}/snooze
 PATCH /api/chat/slots/{slot}/work-item
 PATCH /api/knowledge/items/{id}
 PATCH /api/knowledge/sources/{id}

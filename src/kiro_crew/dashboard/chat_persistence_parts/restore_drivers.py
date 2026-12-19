@@ -48,12 +48,16 @@ if TYPE_CHECKING:
         effective_session_key,
         first_row_time,
         foreground_slot_keys,
+        kept_like_pinned,
+        kept_only_by_snooze,
         live_loop_slot_keys,
         logger,
         notify_left_in_history,
+        recent_enough,
         redact_display_content,
         slot_closed_since,
         slot_transcript_key,
+        snooze_room,
         stored_loop_slot_keys,
     )
 
@@ -369,10 +373,11 @@ def _over_restore_budget(state: DashboardState, key: str, looped: set[str] | Non
     return state.live_slot_count() >= RESTORE_SLOT_BUDGET
 
 
-def _kept_past_budget(conv_log: ConversationLog, key: str) -> bool:
+def _kept_past_budget(conv_log: ConversationLog, key: str, *, room: bool = True) -> bool:
     """Whether slot *key* takes the normal path past the budget. BLOCKING.
 
-    True for a pinned tab, for a tab in a folder (the recent-sessions restore
+    True for a pinned tab, for a snoozed tab while *room*
+    (``channel_slots.snooze_room``), for a tab in a folder (the recent-sessions restore
     and the channel reconciler rebuild every foldered tab whatever its age, so
     leaving one out here would neither hold the budget nor keep it in History),
     for a crew worker tab bound to an open work item (the wake gate reads a
@@ -383,7 +388,9 @@ def _kept_past_budget(conv_log: ConversationLog, key: str) -> bool:
     remote authority restore) or goes.
     """
     meta, readable = conv_log.get_metadata_status(slot_transcript_key(key))
-    if not readable or not meta or bool(meta.get("pinned")) or bool(meta.get("folder_id")):
+    if not readable or not meta or bool(meta.get("folder_id")):
+        return True
+    if kept_like_pinned(meta.get("pinned"), meta.get("snoozed_until"), snooze_room=room):
         return True
     return crew_bound_on_disk(key)
 
@@ -462,7 +469,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
             # be unreadable.
             if _over_restore_budget(state, key, looped):
                 try:
-                    pinned = _kept_past_budget(state.conversation_log, key)
+                    pinned = _kept_past_budget(state.conversation_log, key, room=snooze_room(state))
                 except Exception:
                     logger.debug("restore_open_slots: pin read failed for %s", key, exc_info=True)
                     pinned = True
@@ -773,9 +780,12 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                 if key is None or key in state._slots:
                     continue
                 # Same budget as the inline driver, with the pin read off the loop.
-                if _over_restore_budget(state, key, looped):
+                over_budget = _over_restore_budget(state, key, looped)
+                if over_budget:
                     try:
-                        pinned = await asyncio.to_thread(_kept_past_budget, conv_log, key)
+                        pinned = await asyncio.to_thread(
+                            _kept_past_budget, conv_log, key, room=snooze_room(state)
+                        )
                     except Exception:
                         logger.debug(
                             "restore_open_slots: pin read failed for %s", key, exc_info=True
@@ -810,6 +820,19 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                         if meta and not meta.get("created_at")
                         else ""
                     )
+                    # The room read before the prefetch can be gone: a session
+                    # created during these awaits may hold the last place. A tab
+                    # past the budget that only its snooze keeps is skipped then,
+                    # as an over-budget tab. A work-bound worker is kept anyway.
+                    if (
+                        over_budget
+                        and not snooze_room(state)
+                        and kept_only_by_snooze(meta or {}, recent=False)
+                        and not await asyncio.to_thread(crew_bound_on_disk, key)
+                    ):
+                        skipped += 1
+                        await asyncio.sleep(0)
+                        continue
                     restored += _apply_restored_open_slot(
                         state,
                         key,
@@ -930,7 +953,12 @@ def _restore_recent_sessions_steps(
         if slot_name is None or slot_name in state._slots:
             continue
         meta, messages, _member_id, agent, effort_marker, _tail = _prefetch_recent_session(
-            conv_log, key, s, folders_only=folders_only, cutoff=cutoff
+            conv_log,
+            key,
+            s,
+            folders_only=folders_only,
+            cutoff=cutoff,
+            snooze_room=snooze_room(state),
         )
         if meta is None or messages is None:
             continue
@@ -1031,6 +1059,7 @@ async def restore_recent_sessions_async(
                 # A tab a loop drives keeps its window (the next fire reads it),
                 # and so does every tab while which ones a loop drives is unknown.
                 row_tail=None if looped is None or slot_name in looped else _recent_row_tail,
+                snooze_room=snooze_room(state),
             )
             if meta is None or (messages is None and tail is None):
                 continue
@@ -1056,6 +1085,17 @@ async def restore_recent_sessions_async(
             if slot_closed_since(state, slot_name, started):
                 logger.info(
                     "Restore abandoned: session %s was closed while its " "transcript loaded",
+                    slot_name,
+                )
+                continue
+            #   * a session created during the read may hold the last place, and
+            #     a tab only its snooze keeps is built only while one is left.
+            if kept_only_by_snooze(
+                meta, recent=recent_enough(s, cutoff, folders_only=folders_only)
+            ) and not snooze_room(state):
+                logger.info(
+                    "Restore skipped: no room left for snoozed session %s while its "
+                    "transcript loaded",
                     slot_name,
                 )
                 continue

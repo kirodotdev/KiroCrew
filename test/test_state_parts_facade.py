@@ -821,6 +821,8 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "memory_mode": ("value", "'persistent'"),
     "mode": ("value", "''"),
     "muted": ("value", "False"),
+    "snoozed_until": ("value", "None"),
+    "snooze_woke_at": ("value", "None"),
     "mutes_opened": ("value", "False"),
     "pinned": ("value", "False"),
     "remote_slot": ("value", "''"),

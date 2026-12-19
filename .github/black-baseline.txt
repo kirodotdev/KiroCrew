@@ -197,7 +197,6 @@ test/test_channel_fixtures.py
 test/test_channel_model_inheritance.py
 test/test_channel_registry.py
 test/test_channel_resolver.py
-test/test_channel_slots.py
 test/test_chat_backfill.py
 test/test_chat_folder_app_isolation.py
 test/test_chat_nav.py

@@ -32,6 +32,7 @@ from kiro_crew.dashboard.slot_buffers import (
     union_deferred_notes,
 )
 from kiro_crew.dashboard.slot_queue_repository import queue_persist_signature
+from kiro_crew.dashboard.snooze_values import snooze_epoch
 from kiro_crew.dashboard.state import _MAX_DISMISSED_SOURCE_LINKS
 from kiro_crew.execution_context import (
     EXECUTION_CONTEXT_KEY,
@@ -482,6 +483,7 @@ def merge_empty_window(
     mutes_opened_override: bool | None = None,
     muted_override: bool | None = None,
     source_links_off_override: bool | None = None,
+    snooze_override: tuple[float | None, float | None] | None = None,
     after_commit_under_lock: Callable[[], None] | None = None,
     queue_deferred_under_lock: Callable[[dict], bool] | None = None,
     turn_timeout_override: tuple[int | None] | None = None,
@@ -619,6 +621,7 @@ def merge_empty_window(
             mutes_opened=mutes_opened_override,
             muted=muted_override,
             source_links_off=source_links_off_fold(slot, source_links_off_override, meta),
+            snooze=snooze_fold(snooze_override, meta),
             # The turn-time-limit and threshold endpoints' staged values, the same way.
             turn_timeout_secs=turn_timeout_fold(
                 slot, turn_timeout_override, meta, routed_binding, history_key
@@ -774,6 +777,26 @@ def source_links_off_fold(slot: _ChatSlot, override: bool | None, on_disk: dict)
     return bool(on_disk.get("source_links_off"))
 
 
+def snooze_fold(
+    override: tuple[float | None, float | None] | None, on_disk: dict
+) -> tuple[float | None, float | None] | None:
+    """The ``(snoozed_until, snooze_woke_at)`` pair a save writes, or ``None`` for the live slot's.
+
+    The snooze route and the wake stage their pair, and it wins. Every other save
+    (a flush, a pin, a rename) carries the pair on the line it replaces. A snooze
+    reaches a live slot only through a staged save that commits first, or from the
+    line itself, so the line is never behind the slot. A sibling tab on the same
+    transcript, minted before the snooze and still holding the unset pair, would
+    otherwise write that pair over it. With no stored line there is nothing to
+    carry, and the live slot's pair is written.
+    """
+    if override is not None:
+        return override
+    if not on_disk:
+        return None
+    return snooze_epoch(on_disk.get("snoozed_until")), snooze_epoch(on_disk.get("snooze_woke_at"))
+
+
 def _stamp_delivered_merge_cards(entries: Iterable[dict], window_note_ids: set[str]) -> list[dict]:
     """Mark held merge cards whose rows commit in the saved window."""
     return [
@@ -857,6 +880,7 @@ def build_full_line(
     mutes_opened_override: bool | None = None,
     muted_override: bool | None = None,
     source_links_off_override: bool | None = None,
+    snooze_override: tuple[float | None, float | None] | None = None,
     turn_timeout_override: tuple[int | None] | None = None,
     autocompact_override: tuple[float | None] | None = None,
 ) -> tuple[dict, str, list[dict], set[str], str | None]:
@@ -1058,6 +1082,7 @@ def build_full_line(
             mutes_opened=mutes_opened_override,
             muted=muted_override,
             source_links_off=source_links_off_fold(slot, source_links_off_override, existing_meta),
+            snooze=snooze_fold(snooze_override, existing_meta),
             turn_timeout_secs=turn_timeout_override,
             autocompact_pct=autocompact_override,
         ),

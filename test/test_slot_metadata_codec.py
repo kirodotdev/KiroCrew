@@ -88,6 +88,8 @@ _POPULATED: dict = {
     "mutes_opened": True,
     "muted": True,
     "source_links_off": True,
+    "snoozed_until": 1_900_000_000.5,
+    "snooze_woke_at": 1_800_000_000.25,
     "color_index": 3,
     "color_hex": "#abcdef",
     "color_theme": "dark",
@@ -527,6 +529,8 @@ def test_the_full_save_clears_by_absence_and_the_merge_by_a_falsy_value(tmp_path
         "turn_in_flight_generation": 0,
         "turn_in_flight_prompt": None,
         "deferred_notes": [],
+        "snoozed_until": None,
+        "snooze_woke_at": None,
     }
     assert {key: merge[key] for key in cleared} == cleared
     assert not set(cleared) & set(line)

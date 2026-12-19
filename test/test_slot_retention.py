@@ -938,3 +938,64 @@ def test_foldered_tab_past_the_budget_is_built_and_not_counted(tmp_path, monkeyp
     assert restore_open_slots(state) == 2
     assert "chat-2-foldered" in state._slots
     _assert_one_history_notice(state, "moved_to_history_startup", count=1, limit=1)
+
+
+# ── A snoozed tab is kept as a pinned one is ──
+
+_SNOOZE_DUE = (_NOW + timedelta(days=3)).timestamp()
+
+
+@pytest.mark.asyncio
+async def test_selection_and_recheck_keep_a_snoozed_slot(tmp_path, monkeypatch):
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    assert "idle" in _select(state) and not _recheck_keeps(state, "idle")
+    state._slots["idle"].snoozed_until = _SNOOZE_DUE
+    assert "idle" not in _select(state)
+    assert _recheck_keeps(state, "idle")
+    never_done.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_snoozed_slot_is_kept_past_its_folders_chat_expiry_time(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.chat_handlers import SlotCloseError
+
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    state._folders = [{"id": "f1", "chat_expiry_hours": 1}]
+    slot = state._slots["idle"]
+    slot.folder_id = "f1"
+    now = _NOW.timestamp()
+    assert slot_retention.folder_expiry_cutoffs(state, state._folders, now) == {"idle": now - 3600}
+
+    def _kept() -> bool:
+        check = slot_retention._still_idle_check(
+            state, slot, "idle", None, subscribed=set(), folder_id="f1", now=now
+        )
+        try:
+            check()
+        except SlotCloseError:
+            return True
+        return False
+
+    assert not _kept()
+    slot.snoozed_until = _SNOOZE_DUE
+    assert _kept()
+    assert "idle" not in _select(state)
+    never_done.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_woken_slot_is_not_idle_until_its_wake_is_older_than_the_cutoff(
+    tmp_path, monkeypatch
+):
+    """The wake clears the keep, so its time is the floor of the slot's activity."""
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    slot = state._slots["idle"]
+    messages_at = slot_retention.slot_last_activity(slot)
+    assert messages_at < _CUTOFF
+    slot.snooze_woke_at = _CUTOFF + 60
+    assert slot_retention.slot_last_activity(slot) == _CUTOFF + 60
+    assert "idle" not in _select(state) and _recheck_keeps(state, "idle")
+    slot.snooze_woke_at = _CUTOFF - 60
+    assert slot_retention.slot_last_activity(slot) == max(messages_at, _CUTOFF - 60)
+    assert "idle" in _select(state) and not _recheck_keeps(state, "idle")
+    never_done.cancel()

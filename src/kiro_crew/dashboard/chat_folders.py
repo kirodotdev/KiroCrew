@@ -20,6 +20,7 @@ import time
 import unicodedata
 import uuid
 import weakref
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -27,7 +28,7 @@ from aiohttp import web
 
 import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import pinned_fs
-from kiro_crew.dashboard import pinned_session_order
+from kiro_crew.dashboard import pinned_session_order, snooze_values
 from kiro_crew.dashboard.chat_folders_records import (
     _agent_in_channel_reachable_session,
     _audit_origin,
@@ -53,6 +54,7 @@ from kiro_crew.dashboard.slot_ownership import (
     slot_not_found,
 )
 from kiro_crew.dashboard.slot_read_state import load_read_state_after_listen
+from kiro_crew.dashboard.snooze_siblings import PAIR_FIELDS, sync_snooze_siblings
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.token_auth import (
     KNOWN_INTERNAL_CALLERS,
@@ -598,12 +600,150 @@ async def api_chat_slot_source_links_off(request: web.Request) -> web.Response:
     return await _toggle_slot_user_flag(request, "source_links_off")
 
 
+async def api_chat_slot_snooze(request: web.Request) -> web.Response:
+    """PATCH /api/chat/slots/{slot}/snooze — set THIS session aside until a time.
+
+    Body ``{"until": <epoch seconds>}`` snoozes the session; ``{"until": null}``
+    wakes it early. The instant must be a finite number from 60 seconds to 366
+    days ahead (``snooze_values.parse_until``), else 400 ``snooze_until_invalid``.
+    The gateway wakes the session at that time (``session_snooze``).
+
+    Same contract as :func:`api_chat_slot_muted`: user-only (403
+    ``snooze_user_only``), the same ownership fences, and persist-before-publish.
+    An early wake keeps ``snooze_woke_at`` as it was and raises no notification.
+    """
+    operation = "chat.slot_snooze"
+    name = request.match_info["slot"]
+    target = _user_setting_target(request, operation, "snooze")
+    if isinstance(target, web.Response):
+        return target
+    state, slot, request_app, authorized_history_key = target
+    body, body_err = await read_bounded_json(request)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    # A missing key is refused like a bad value: only an explicit null wakes.
+    raw_until = body.get("until", snooze_values.INVALID)
+    until = snooze_values.parse_until(raw_until, now=snooze_values.clock())
+    if isinstance(until, snooze_values.InvalidUntil):
+        return web.json_response(
+            {
+                "error": "until must be null or epoch seconds from 60 s to 366 days ahead",
+                "code": "snooze_until_invalid",
+            },
+            status=400,
+        )
+    expected_created = str(body.get("expected_created") or "")
+    async with _slot_meta_txn_lock(state):
+        if not _still_authorized(
+            state, name, slot, authorized_history_key, expected_created, request_app
+        ):
+            return _session_gone(request, operation, name)
+        changed = slot.snoozed_until != until
+        siblings: list[str] = []
+        if changed:
+            woke_at = slot.snooze_woke_at
+
+            def _commit_live_snooze() -> None:
+                slot.snoozed_until = until
+
+            refusal = await _commit_user_setting(
+                request,
+                state,
+                slot,
+                operation=operation,
+                field="snooze",
+                authorized_history_key=authorized_history_key,
+                overrides={"snooze_override": (until, woke_at)},
+                apply=_commit_live_snooze,
+            )
+            if refusal is not None:
+                return refusal
+            # Other live tabs on this transcript hold the old pair in memory; the
+            # line now holds the new one, so they take it and never wake on the old.
+            siblings = sync_snooze_siblings(state, slot)
+    if changed:
+        state.push_slot_patch(slot.key, ("snoozed_until",))
+        for sibling_key in siblings:
+            state.push_slot_patch(sibling_key, PAIR_FIELDS)
+    _audit_allowed(request, operation, name)
+    return web.json_response({"ok": True, "snoozed_until": slot.snoozed_until, "changed": changed})
+
+
 async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Response:
     """The shared body of the user-owned per-session toggles (``mutes_opened``,
-    ``muted`` and ``source_links_off``). Each comment below that names
-    ``mutes_opened`` applies to all three."""
+    ``muted`` and ``source_links_off``). Its fences and its commit are the ones the
+    snooze route uses too (:func:`_user_setting_target`, :func:`_commit_user_setting`)."""
 
     operation = f"chat.slot_{field}"
+    name = request.match_info["slot"]
+    target = _user_setting_target(request, operation, field)
+    if isinstance(target, web.Response):
+        return target
+    state, slot, request_app, authorized_history_key = target
+    # Shared parse-and-shape guard: a body that is valid JSON but not an object
+    # (a list, string or number) answers 400 body_not_object instead of letting
+    # the .get() below turn a client mistake into a 500. The body is a fixed set
+    # of control fields, so the shared default byte cap applies.
+    body, body_err = await read_bounded_json(request)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    expected_created = str(body.get("expected_created") or "")
+    async with _slot_meta_txn_lock(state):
+        if not _still_authorized(
+            state, name, slot, authorized_history_key, expected_created, request_app
+        ):
+            return _session_gone(request, operation, name)
+        prior = getattr(slot, field)
+        new_value = body.get(field, False)
+        # JSON strings such as "false" are truthy; validate the type like pin.
+        if not isinstance(new_value, bool):
+            return web.json_response(
+                {"error": f"{field} must be a boolean", "code": f"{field}_not_bool"},
+                status=400,
+            )
+        changed = prior != new_value
+        if changed:
+
+            def _commit_live_flag() -> None:
+                setattr(slot, field, new_value)
+                if field == "source_links_off":
+                    # The live value is now the one on disk, so a binder's
+                    # restore still reading an older line must not apply it.
+                    slot._source_links_off_hydrated = True
+
+            refusal = await _commit_user_setting(
+                request,
+                state,
+                slot,
+                operation=operation,
+                field=field,
+                authorized_history_key=authorized_history_key,
+                overrides={f"{field}_override": new_value},
+                apply=_commit_live_flag,
+            )
+            if refusal is not None:
+                return refusal
+    if field == "source_links_off":
+        # The chips themselves change with this flag, and ``source_links`` is a
+        # per-audience field a one-row patch cannot carry (``_SLOT_PATCH_FIELDS``).
+        state.push_slots_update()
+    else:
+        state.push_slot_patch(slot.key, (field,))
+    _audit_allowed(request, operation, name)
+    return web.json_response({"ok": True, field: getattr(slot, field), "changed": changed})
+
+
+def _user_setting_target(
+    request: web.Request, operation: str, field: str
+) -> tuple[DashboardState, Any, str, str] | web.Response:
+    """The slot a user-only per-session setting names, or the refusal to send.
+
+    Returns ``(state, slot, request_app, authorized_history_key)`` once the
+    ownership fences pass and the caller is a dashboard user; *field* names the
+    ``<field>_user_only`` refusal code. Shared by the toggles and the snooze route.
+    """
     state: DashboardState = request.app["state"]
     name = request.match_info["slot"]
     slot = state._slots.get(name)
@@ -639,14 +779,11 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
     # switch is the person's choice for their own sidebar, so it is held to the
     # same rule.
     if not (request.get("is_dashboard_user") is True and request.get("internal_auth") is not True):
-        source, caller = _audit_origin(request)
-        sel().log_api_access(
-            caller=caller,
-            operation=operation,
-            outcome="denied",
-            source=source,
-            resources=name,
-            error="this toggle is a dashboard-user action; app and agent callers are refused",
+        _audit_denied(
+            request,
+            operation,
+            name,
+            "this toggle is a dashboard-user action; app and agent callers are refused",
         )
         return web.json_response(
             {
@@ -655,186 +792,51 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
             },
             status=403,
         )
-    # Shared parse-and-shape guard: a body that is valid JSON but not an object
-    # (a list, string or number) answers 400 body_not_object instead of letting
-    # the .get() below turn a client mistake into a 500. The body is a fixed set
-    # of control fields, so the shared default byte cap applies.
-    body, body_err = await read_bounded_json(request)
-    if body_err is not None:
-        return body_err
-    assert body is not None  # read_bounded_json returns (dict, None) on success
-    expected_created = str(body.get("expected_created") or "")
-    async with _slot_meta_txn_lock(state):
-        if (
-            state._slots.get(name) is not slot
-            or slot_history_key(slot) != authorized_history_key
-            or (expected_created and slot.created_at != expected_created)
-            or not app_owns_transcript(state._slots, request_app, authorized_history_key)
-        ):
-            source, caller = _audit_origin(request)
-            sel().log_api_access(
-                caller=caller,
-                operation=operation,
-                outcome="denied",
-                source=source,
-                resources=name,
-                error="session was deleted or rebound",
-            )
-            return web.json_response(
-                {"error": "session was deleted or rebound", "code": "session_gone"}, status=409
-            )
-        prior = getattr(slot, field)
-        new_value = body.get(field, False)
-        # JSON strings such as "false" are truthy; validate the type like pin.
-        if not isinstance(new_value, bool):
-            return web.json_response(
-                {"error": f"{field} must be a boolean", "code": f"{field}_not_bool"},
-                status=400,
-            )
-        changed = prior != new_value
-        if changed:
-            # Persist-before-you-publish, done under the lock. The live
-            # ``slot.mutes_opened`` is LEFT at ``prior`` across the whole save:
-            # the NEW value is persisted as a STAGED override that both save
-            # paths honor (the full ``build_full_line`` AND the empty-window
-            # ``merge_empty_window`` branch a message-less newborn takes; if
-            # either ignored the staged value, the stale live flag would reach
-            # disk).
-            #
-            # Because the live flag does not change until the write commits, a
-            # concurrent ``/api/chat/slots`` GET or a worker-completion
-            # ``push_slots_update`` DURING the save window reads the committed
-            # ``prior`` value -- never the provisional one -- so a failed save
-            # leaves nothing to correct and publishes nothing.
-            #
-            # The live flag is flipped by ``after_commit_under_lock``, which the
-            # save invokes right after its ``atomic_write`` (or the merge's
-            # commit) while STILL HOLDING the transcript ``_locked``. A
-            # concurrent dirty-slot flush needs that same lock to serialize the
-            # slot, so it cannot interleave between the commit and the flip and
-            # resurrect ``prior``. On a non-raising refuse
-            # or a raising failure the write never commits, so the callback never
-            # runs and the live flag stays ``prior``.
-            #
-            # best_effort=False so a lock timeout / disk-full PROPAGATES rather
-            # than being swallowed and acknowledged as a durable change.
-            #
-            # COMMIT WITNESS: ``save_slot_off_loop`` can return True WITHOUT the
-            # write committing -- the empty-window merge of a line-less tab (a
-            # new incognito session with no metadata line yet) is a by-design
-            # SKIP: its guard runs, sees an empty record, and refuses to
-            # materialize a line, so ``after_commit_under_lock`` never fires yet
-            # the save still reports True. ``committed`` is set INSIDE the hook,
-            # so it is True only if the write genuinely committed. A True save
-            # with ``committed`` still False means the value never reached disk,
-            # which we must not acknowledge as a durable change.
-            committed = False
+    return state, slot, request_app, authorized_history_key
 
-            def _commit_live_flag() -> None:
-                nonlocal committed
-                committed = True
-                setattr(slot, field, new_value)
-                if field == "source_links_off":
-                    # The live value is now the one on disk, so a binder's
-                    # restore still reading an older line must not apply it.
-                    slot._source_links_off_hydrated = True
 
-            try:
-                saved = await save_slot_off_loop(
-                    state,
-                    slot,
-                    force=True,
-                    best_effort=False,
-                    expected_history_key=authorized_history_key,
-                    mutes_opened_override=new_value if field == "mutes_opened" else None,
-                    muted_override=new_value if field == "muted" else None,
-                    source_links_off_override=(new_value if field == "source_links_off" else None),
-                    after_commit_under_lock=_commit_live_flag,
-                )
-            except Exception:
-                # The write did not commit, the live flag was never touched, and
-                # nothing provisional was ever published -- so there is no
-                # corrective frame to send. Mark the slot dirty only so an
-                # unrelated flush re-converges the (unchanged) durable record,
-                # and answer 503 so the client retries.
-                slot._dirty = True
-                source, caller = _audit_origin(request)
-                sel().log_api_access(
-                    caller=caller,
-                    operation=operation,
-                    outcome="denied",
-                    source=source,
-                    resources=name,
-                    error="could not persist the setting",
-                )
-                logger.warning(
-                    "%s: durable save of slot=%s failed; " "live flag untouched, nothing published",
-                    operation,
-                    slot.key,
-                    exc_info=True,
-                )
-                return web.json_response(
-                    {
-                        "error": "could not persist the setting; please retry",
-                        "code": f"{field}_save_failed",
-                    },
-                    status=503,
-                )
-            if not saved:
-                # A non-raising refuse (the slot was deleted or rebound under the
-                # write). The write never committed, the live flag was never
-                # touched, and nothing provisional was published -- no corrective
-                # frame is owed.
-                source, caller = _audit_origin(request)
-                sel().log_api_access(
-                    caller=caller,
-                    operation=operation,
-                    outcome="denied",
-                    source=source,
-                    resources=name,
-                    error="session was deleted or rebound",
-                )
-                return web.json_response(
-                    {"error": "session was deleted or rebound", "code": "session_gone"}, status=409
-                )
-            if not committed:
-                # The save reported success WITHOUT the write committing: the
-                # empty-window merge of a line-less tab (a new incognito session
-                # with no metadata line yet) refused to materialize a line, so
-                # ``after_commit_under_lock`` never ran. The value never reached
-                # disk, the live flag was never flipped, and nothing provisional
-                # was published -- so there is nothing to correct. Answer 409 so
-                # the client knows the setting cannot be saved yet (it takes once
-                # the session has written its first line) rather than reporting a
-                # change that never persisted.
-                source, caller = _audit_origin(request)
-                sel().log_api_access(
-                    caller=caller,
-                    operation=operation,
-                    outcome="denied",
-                    source=source,
-                    resources=name,
-                    error="session has no durable record yet",
-                )
-                logger.info(
-                    "%s: slot=%s has no metadata line yet; "
-                    "flag not persisted, live flag untouched, nothing published",
-                    operation,
-                    slot.key,
-                )
-                return web.json_response(
-                    {
-                        "error": "this session cannot be saved yet; try again after it has started",
-                        "code": "session_gone",
-                    },
-                    status=409,
-                )
-    if field == "source_links_off":
-        # The chips themselves change with this flag, and ``source_links`` is a
-        # per-audience field a one-row patch cannot carry (``_SLOT_PATCH_FIELDS``).
-        state.push_slots_update()
-    else:
-        state.push_slot_patch(slot.key, (field,))
+def _still_authorized(
+    state: DashboardState,
+    name: str,
+    slot: Any,
+    authorized_history_key: str,
+    expected_created: str,
+    request_app: str,
+) -> bool:
+    """Whether *name* still holds *slot* on the transcript the fences authorized.
+
+    Asked again under ``_slot_meta_txn_lock``, because the body read awaits:
+    a delete, a rebind or an app's loss of the transcript can land in between.
+    """
+    return (
+        state._slots.get(name) is slot
+        and slot_history_key(slot) == authorized_history_key
+        and not (expected_created and slot.created_at != expected_created)
+        and app_owns_transcript(state._slots, request_app, authorized_history_key)
+    )
+
+
+def _session_gone(request: web.Request, operation: str, name: str) -> web.Response:
+    """The audited 409 for a session deleted or rebound under a user setting."""
+    _audit_denied(request, operation, name, "session was deleted or rebound")
+    return web.json_response(
+        {"error": "session was deleted or rebound", "code": "session_gone"}, status=409
+    )
+
+
+def _audit_denied(request: web.Request, operation: str, name: str, error: str) -> None:
+    source, caller = _audit_origin(request)
+    sel().log_api_access(
+        caller=caller,
+        operation=operation,
+        outcome="denied",
+        source=source,
+        resources=name,
+        error=error,
+    )
+
+
+def _audit_allowed(request: web.Request, operation: str, name: str) -> None:
     source, caller = _audit_origin(request)
     sel().log_api_access(
         caller=caller,
@@ -843,7 +845,144 @@ async def _toggle_slot_user_flag(request: web.Request, field: str) -> web.Respon
         source=source,
         resources=name,
     )
-    return web.json_response({"ok": True, field: getattr(slot, field), "changed": changed})
+
+
+async def persist_user_setting(
+    state: DashboardState,
+    slot: Any,
+    *,
+    authorized_history_key: str,
+    overrides: dict[str, Any],
+    apply: Callable[[], None],
+) -> tuple[bool, bool]:
+    """Save a staged user setting, then run *apply* under the transcript lock.
+
+    Returns ``(saved, committed)`` and raises what the save raises. The snooze
+    route (through :func:`_commit_user_setting`) and the snooze wake
+    (``session_snooze._wake``) share this one forced save.
+
+    COMMIT WITNESS: ``save_slot_off_loop`` can return True WITHOUT the write
+    committing -- the empty-window merge of a line-less tab (a new incognito
+    session with no metadata line yet) is a by-design SKIP: its guard runs,
+    sees an empty record, and refuses to materialize a line, so
+    ``after_commit_under_lock`` never fires yet the save still reports True.
+    ``committed`` is set INSIDE the hook, so it is True only if the write
+    genuinely committed.
+    """
+    committed = False
+
+    def _commit_live() -> None:
+        nonlocal committed
+        committed = True
+        apply()
+
+    saved = await save_slot_off_loop(
+        state,
+        slot,
+        force=True,
+        best_effort=False,
+        expected_history_key=authorized_history_key,
+        after_commit_under_lock=_commit_live,
+        **overrides,
+    )
+    return saved, committed
+
+
+async def _commit_user_setting(
+    request: web.Request,
+    state: DashboardState,
+    slot: Any,
+    *,
+    operation: str,
+    field: str,
+    authorized_history_key: str,
+    overrides: dict[str, Any],
+    apply: Callable[[], None],
+) -> web.Response | None:
+    """Persist a user setting, then change the live slot; ``None`` once committed.
+
+    *overrides* are the staged ``save_slot_off_loop`` keywords that carry the
+    new value, and *apply* changes the live slot to it. Otherwise returns the
+    refusal to send: 503 ``<field>_save_failed`` for a save that raised, and 409
+    ``session_gone`` for a refused or uncommitted save. Called under
+    ``_slot_meta_txn_lock``.
+    """
+    name = request.match_info["slot"]
+    # Persist-before-you-publish. The live slot is LEFT at its prior value
+    # across the whole save: the NEW value is persisted as a STAGED override
+    # that both save paths honor (the full ``build_full_line`` AND the
+    # empty-window ``merge_empty_window`` branch a message-less newborn takes;
+    # if either ignored the staged value, the stale live value would reach disk).
+    #
+    # Because the live value does not change until the write commits, a
+    # concurrent ``/api/chat/slots`` GET or a worker-completion
+    # ``push_slots_update`` DURING the save window reads the committed prior
+    # value -- never the provisional one -- so a failed save leaves nothing to
+    # correct and publishes nothing.
+    #
+    # *apply* runs as ``after_commit_under_lock``, which the save invokes right
+    # after its ``atomic_write`` (or the merge's commit) while STILL HOLDING the
+    # transcript ``_locked``. A concurrent dirty-slot flush needs that same lock
+    # to serialize the slot, so it cannot interleave between the commit and the
+    # change and resurrect the prior value. On a non-raising refuse or a raising
+    # failure the write never commits, so the callback never runs.
+    #
+    # best_effort=False so a lock timeout / disk-full PROPAGATES rather than
+    # being swallowed and acknowledged as a durable change.
+    #
+    try:
+        saved, committed = await persist_user_setting(
+            state,
+            slot,
+            authorized_history_key=authorized_history_key,
+            overrides=overrides,
+            apply=apply,
+        )
+    except Exception:
+        # The write did not commit, the live slot was never touched, and nothing
+        # provisional was ever published -- so there is no corrective frame to
+        # send. Mark the slot dirty only so an unrelated flush re-converges the
+        # (unchanged) durable record, and answer 503 so the client retries.
+        slot._dirty = True
+        _audit_denied(request, operation, name, "could not persist the setting")
+        logger.warning(
+            "%s: durable save of slot=%s failed; live value untouched, nothing published",
+            operation,
+            slot.key,
+            exc_info=True,
+        )
+        return web.json_response(
+            {
+                "error": "could not persist the setting; please retry",
+                "code": f"{field}_save_failed",
+            },
+            status=503,
+        )
+    if not saved:
+        # A non-raising refuse (the slot was deleted or rebound under the write).
+        # Nothing committed and nothing provisional was published.
+        return _session_gone(request, operation, name)
+    if not committed:
+        # The save reported success WITHOUT the write committing: the empty-window
+        # merge of a line-less tab refused to materialize a line. Answer 409 so
+        # the client knows the setting cannot be saved yet (it takes once the
+        # session has written its first line) rather than reporting a change that
+        # never persisted.
+        _audit_denied(request, operation, name, "session has no durable record yet")
+        logger.info(
+            "%s: slot=%s has no metadata line yet; "
+            "setting not persisted, live value untouched, nothing published",
+            operation,
+            slot.key,
+        )
+        return web.json_response(
+            {
+                "error": "this session cannot be saved yet; try again after it has started",
+                "code": "session_gone",
+            },
+            status=409,
+        )
+    return None
 
 
 async def ensure_pinned_order_loaded(state: DashboardState) -> bool:
