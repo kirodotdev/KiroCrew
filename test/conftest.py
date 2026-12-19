@@ -511,6 +511,7 @@ from conftest_resets_diag import (  # noqa: E402,F401 -- bound for pytest and im
 from conftest_resets_discord import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_discord_component_registries,
     _forget_discord_intent_answers,
+    _reset_discord_thread_titles,
 )
 from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for pytest
     _forget_retained_essential_receipts,
