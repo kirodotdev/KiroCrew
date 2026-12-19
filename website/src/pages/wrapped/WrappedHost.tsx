@@ -196,6 +196,8 @@ function Story({ d, billing, totals, onClose, onShare, sheetOpen, shareEnabled, 
   )
 }
 
+class SitesUnavailable extends Error {}
+
 function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: WrappedData; billing: Billing; totals: ReadState; init: SheetState; onClose: () => void; onHandoff: () => void }) {
   const { t } = useTranslation()
   const [mode, setMode] = useState<Mode>(init.mode)
@@ -205,6 +207,8 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   const [menu, setMenu] = useState(false)
   const [toast, setToast] = useState('')
   const [error, setError] = useState('')
+  // A failed site read is kept apart from `error`: its line depends on whether the menu is open.
+  const [sitesFailed, setSitesFailed] = useState(false)
   const [policy, setPolicy] = useState<Awaited<ReturnType<typeof readShareSites>> | null>(null)
   const livePolicy = useSharePolicy()
   const liveSites = livePolicy.sites?.join(',')
@@ -222,7 +226,7 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
     setPolicy(read)
     if (read.failed) {
       setMenu(true)
-      throw new Error(i18nT('pages.chat.share.sites_unavailable'))
+      throw new SitesUnavailable()
     }
     return read.sites
   }
@@ -256,8 +260,9 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
   const run = async (f: () => Promise<string>) => {
     setBusy(true)
     setError('')
+    setSitesFailed(false)
     setToast('')
-    try { setToast(await f()) } catch (e) { setError(i18nT('pages.wrapped.toast_failed', { reason: e instanceof Error ? e.message : String(e) })) } finally { setBusy(false) }
+    try { setToast(await f()) } catch (e) { if (e instanceof SitesUnavailable) setSitesFailed(true); else setError(i18nT('pages.wrapped.toast_failed', { reason: e instanceof Error ? e.message : String(e) })) } finally { setBusy(false) }
   }
   const rowName = `kiro-crew-wrapped-${d.year}-row.png`
   const zipName = `kiro-crew-wrapped-${d.year}.zip`
@@ -453,7 +458,8 @@ function ShareSheet({ d, billing, totals, init, onClose, onHandoff }: { d: Wrapp
             </div>
           </>
         )}
-        <ErrorNotice message={error} askAgent onHandoff={onHandoff} />
+        {/* On "All 5 cards" a failed read opens no menu (see menuOpen), so there is none to close. */}
+        <ErrorNotice message={error || (sitesFailed ? i18nT(menuOpen ? 'pages.wrapped.share_sites_unavailable' : 'pages.wrapped.share_sites_unavailable_all') : '')} askAgent onHandoff={onHandoff} />
         {held && <ReadError error={billing.error} onRetry={billing.retry} onHandoff={onHandoff} />}
         <ReadError error={totals.error} onRetry={totals.retry} onHandoff={onHandoff} />
       </div>

@@ -461,6 +461,18 @@ describe('ShareMessageModal', () => {
     expect(screen.getByTestId('share-download')).not.toBeDisabled()
   })
 
+  it('reads the site list again on Retry and draws the sites it returns', async () => {
+    dashCfgMock.mockRejectedValueOnce(new Error('offline'))
+    await renderModal()
+    const retry = await screen.findByTestId('share-sites-retry')
+    expect(dashCfgMock).toHaveBeenCalledTimes(1)
+    fireEvent.click(retry)
+    expect(await screen.findByTestId('share-x')).toBeInTheDocument()
+    expect(dashCfgMock).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId('share-sites-error')).toBeNull()
+    expect(screen.queryByTestId('share-sites-retry')).toBeNull()
+  })
+
   it('re-reads the site list before navigating and stops when the site was withdrawn', async () => {
     vi.stubGlobal('ClipboardItem', class { constructor(_items: unknown) {} })
     stubClipboard({ write: vi.fn().mockResolvedValue(undefined) })

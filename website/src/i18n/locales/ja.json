@@ -10949,7 +10949,7 @@
         "sensitive_in_card": "共有前にご確認ください — カードに次が含まれています：{{kinds}}",
         "sensitive_in_caption": "共有前にご確認ください — 投稿テキストに次が含まれています：{{kinds}}",
         "withdrawn_by_policy": "ポリシーにより共有が無効になりました。テキストを残したい場合は今コピーしてください — このダイアログを閉じると保存されません。",
-        "sites_unavailable": "共有できるサイトを確認できなかったため、表示していません。後でもう一度お試しください。",
+        "sites_unavailable": "共有先のサイト一覧を読み込めませんでした。「再試行」を押してください。",
         "copy_text_only": "テキストをコピー",
         "copied_text": "コピーしました",
         "copy_text_failed": "コピーできませんでした",
@@ -20880,6 +20880,8 @@
       "toast_site_saved_other": "保存しました。{{site}} を開いたので、投稿に画像を追加してください。",
       "toast_failed": "画像を作成できませんでした：{{reason}}",
       "usage_title": "{{year}} 年の年間まとめ",
+      "share_sites_unavailable": "共有先のサイト一覧を読み込めませんでした。このメニューを閉じてから、もう一度「共有」を押してください。",
+      "share_sites_unavailable_all": "共有先のサイト一覧を読み込めませんでした。もう一度「共有」を押してください。",
       "share_text_plain": "{{productName}} と過ごした私の {{year}} 年。あなたもクルーをつくろう：{{url}}",
       "usage_open": "開く",
       "load_failed": "{{productName}} 年間まとめを開けませんでした。"
