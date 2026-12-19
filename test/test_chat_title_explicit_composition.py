@@ -53,6 +53,11 @@ _EXPLICIT_SURFACE: dict[str, tuple[bool, str]] = {
         "(state: 'DashboardState', slot: '_ChatSlot', title: 'str', *, "
         "still_current: 'Callable[[], bool] | None' = None) -> 'bool'",
     ),
+    "save_regenerated_title": (
+        True,
+        "(state: 'DashboardState', slot: '_ChatSlot', title: 'str', *, "
+        "still_current: 'Callable[[], bool] | None' = None) -> 'tuple[bool, int]'",
+    ),
     "api_chat_slot_generate_title": (True, "(request: 'web.Request') -> 'web.Response'"),
     "apply_manual_title": (
         True,

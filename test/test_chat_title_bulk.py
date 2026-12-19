@@ -39,7 +39,20 @@ def _slot(key: str, *, said: bool = True, origin: str = "auto", running: bool = 
 
 
 def _state(*slots: _ChatSlot) -> SimpleNamespace:
-    return SimpleNamespace(_slots={s.key: s for s in slots}, _background_tasks=set())
+    return SimpleNamespace(
+        _slots={s.key: s for s in slots},
+        _background_tasks=set(),
+        push_slot_title=lambda key, title, **kw: None,
+    )
+
+
+def _saving(apply):
+    async def save(state, slot, title, *, still_current=None):
+        slot._title_epoch += 1
+        epoch = slot._title_epoch
+        return await apply(state, slot, title, still_current=still_current), epoch
+
+    return save
 
 
 class _Recorder:
@@ -83,13 +96,14 @@ def audit(monkeypatch) -> list[dict]:
 def recorder(monkeypatch) -> _Recorder:
     rec = _Recorder()
     monkeypatch.setattr(chat_title_bulk, "_model_manual_title", rec.generate)
-    monkeypatch.setattr(chat_title_bulk, "apply_regenerated_title", rec.apply)
+    monkeypatch.setattr(chat_title_bulk, "save_regenerated_title", _saving(rec.apply))
     return rec
 
 
-def _app(state, *, caller: str | None = "") -> web.Application:
+def _app(state, *, caller: str | None = "", user: str = "local-app") -> web.Application:
     @web.middleware
     async def as_caller(request, handler):
+        request["user"] = user
         if caller is not None:
             request["app"] = caller
         return await handler(request)
@@ -203,7 +217,7 @@ class TestRun:
 
         monkeypatch.setattr(chat_title, "_title_ticket_prefix_enabled", lambda: True)
         monkeypatch.setattr(chat_title, "_generate_title_via_kiro", generate)
-        monkeypatch.setattr(chat_title_bulk, "apply_regenerated_title", apply)
+        monkeypatch.setattr(chat_title_bulk, "save_regenerated_title", _saving(apply))
         marker = chat_title.FORK_TITLE_MARKER
         fork = _slot("fork")
         fork.title = f"{marker}OPS-4411: Canary deploy plan"
@@ -230,7 +244,7 @@ class TestRun:
 
         monkeypatch.setattr(chat_title, "_title_ticket_prefix_enabled", lambda: True)
         monkeypatch.setattr(chat_title, "_generate_title_via_kiro", generate)
-        monkeypatch.setattr(chat_title_bulk, "apply_regenerated_title", apply)
+        monkeypatch.setattr(chat_title_bulk, "save_regenerated_title", _saving(apply))
         fork = _slot("fork")
         fork.title = f"{chat_title.FORK_TITLE_MARKER}OPS-4411: Canary deploy plan"
         fresh = _slot("fresh")
@@ -253,7 +267,7 @@ class TestRun:
 
         monkeypatch.setattr(chat_title, "_title_ticket_prefix_enabled", lambda: True)
         monkeypatch.setattr(chat_title, "_generate_title_via_kiro", generate)
-        monkeypatch.setattr(chat_title_bulk, "apply_regenerated_title", apply)
+        monkeypatch.setattr(chat_title_bulk, "save_regenerated_title", _saving(apply))
         marker = chat_title.FORK_TITLE_MARKER
         fork = _slot("fork")
         fork.title = f"{marker}Fork of Canary deploy plan"
@@ -274,7 +288,7 @@ class TestRun:
             return True
 
         monkeypatch.setattr(chat_title, "_generate_title_via_kiro", generate)
-        monkeypatch.setattr(chat_title_bulk, "apply_regenerated_title", apply)
+        monkeypatch.setattr(chat_title_bulk, "save_regenerated_title", _saving(apply))
         current = f"{chat_title.FORK_TITLE_MARKER}Fork of Canary deploy plan"
         fork = _slot("fork")
         fork.title = current
@@ -393,7 +407,7 @@ class TestRun:
 
         monkeypatch.setattr(chat_title, "_generate_title_via_kiro", model_down)
         monkeypatch.setattr(chat_title, "_ticket_key_if_enabled", no_key)
-        monkeypatch.setattr(chat_title_bulk, "apply_regenerated_title", apply)
+        monkeypatch.setattr(chat_title_bulk, "save_regenerated_title", _saving(apply))
         slot = _slot("s")
         slot.title = "Old name"
         state = _state(slot)
@@ -778,7 +792,7 @@ class TestProgress:
         async def unsaved(state, slot, title, *, still_current=None):
             return False
 
-        monkeypatch.setattr(chat_title_bulk, "apply_regenerated_title", unsaved)
+        monkeypatch.setattr(chat_title_bulk, "save_regenerated_title", _saving(unsaved))
         state = _state(_slot("s"))
         async with TestClient(TestServer(_app(state))) as client:
             await client.post("/api/chat/generate-titles", json={})
@@ -796,12 +810,10 @@ class TestProgress:
         async def unsaved(state, slot, title, *, still_current=None):
             slot.title = title
             slot._title_origin = "auto"
-            slot._title_epoch += 1
-            state.push_slot_title(slot.key, title)
             return False
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
-        monkeypatch.setattr(chat_title_bulk, "apply_regenerated_title", unsaved)
+        monkeypatch.setattr(chat_title_bulk, "save_regenerated_title", _saving(unsaved))
         slot = _slot("s")
         slot.title = "Old title"
         state = _state(slot)
@@ -813,7 +825,7 @@ class TestProgress:
 
         assert slot.title == "Old title"
         assert slot._title_origin == "auto"
-        assert pushed == [("s", "Unsaved title"), ("s", "Old title")]
+        assert pushed == [("s", "Old title")]
 
     @pytest.mark.asyncio
     async def test_an_unsaved_title_overtaken_by_a_rename_is_left_alone(self, monkeypatch):
@@ -821,15 +833,13 @@ class TestProgress:
             return "Unsaved title"
 
         async def unsaved(state, slot, title, *, still_current=None):
-            slot.title = title
-            slot._title_epoch += 1
             slot.title = "Renamed"
             slot._title_origin = "user"
             slot._title_epoch += 1
             return False
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
-        monkeypatch.setattr(chat_title_bulk, "apply_regenerated_title", unsaved)
+        monkeypatch.setattr(chat_title_bulk, "save_regenerated_title", _saving(unsaved))
         slot = _slot("s")
         slot.title = "Old title"
         state = _state(slot)
@@ -838,10 +848,16 @@ class TestProgress:
         async with TestClient(TestServer(_app(state))) as client:
             await client.post("/api/chat/generate-titles", json={})
             await _drain(state)
+            status = await (await client.get("/api/chat/generate-titles")).json()
 
         assert slot.title == "Renamed"
         assert slot._title_origin == "user"
         assert pushed == []
+        assert (status["run"]["retitled"], status["run"]["unchanged"], status["run"]["failed"]) == (
+            0,
+            1,
+            0,
+        )
 
     @pytest.mark.asyncio
     async def test_a_session_closed_during_the_save_counts_as_unchanged(self, monkeypatch):
@@ -853,7 +869,7 @@ class TestProgress:
             return False
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
-        monkeypatch.setattr(chat_title_bulk, "apply_regenerated_title", closed)
+        monkeypatch.setattr(chat_title_bulk, "save_regenerated_title", _saving(closed))
         slots = [_slot("s")]
         state = _state(*slots)
         run = chat_title_bulk._BulkTitleRun(id=1, total=1)
@@ -883,8 +899,137 @@ class TestProgress:
         await run_bulk_titles(state, [slot], include_renamed=True, run=run)
 
         assert (slot.title, slot._title_origin) == ("Old title", "user")
-        assert pushed == [("s", "Unsaved title"), ("s", "Old title")]
+        assert pushed == [("s", "Old title")]
         assert run.failed == 1
+
+    @pytest.mark.asyncio
+    async def test_a_saved_title_is_shown_once_after_its_save(self, monkeypatch):
+        events: list[tuple[str, str]] = []
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def saved(state, slot, *, still_current=None):
+            events.append(("saved", slot.title))
+            return True
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", saved)
+        slot = _slot("s")
+        slot.title = "Old title"
+        state = _state(slot)
+        state.push_slot_title = lambda key, title, **kw: events.append(("pushed", title))
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert events == [("saved", "New title"), ("pushed", "New title")]
+        assert run.retitled == 1
+
+    @pytest.mark.asyncio
+    async def test_a_rename_during_a_successful_save_is_not_counted_or_shown(self, monkeypatch):
+        pushed: list[str] = []
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def renamed_mid_save(state, slot, *, still_current=None):
+            slot.title = "Renamed"
+            slot._title_origin = "user"
+            slot._title_epoch += 1
+            return True
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", renamed_mid_save)
+        slot = _slot("s")
+        state = _state(slot)
+        state.push_slot_title = lambda key, title, **kw: pushed.append(title)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert (slot.title, slot._title_origin) == ("Renamed", "user")
+        assert pushed == []
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_save_that_raises_puts_the_previous_title_back(self, monkeypatch):
+        pushed: list[str] = []
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def broken(state, slot, *, still_current=None):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", broken)
+        slot = _slot("s", origin="user")
+        slot.title = "Old title"
+        slot._titled = True
+        state = _state(slot)
+        state.push_slot_title = lambda key, title, **kw: pushed.append(title)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=True, run=run)
+
+        assert (slot.title, slot._title_origin, slot._titled) == ("Old title", "user", True)
+        assert pushed == ["Old title"]
+        assert (run.retitled, run.unchanged, run.failed) == (0, 0, 1)
+        assert run.failed_sessions == [{"key": "s", "title": "Old title"}]
+
+    @pytest.mark.asyncio
+    async def test_a_save_that_raises_after_a_rename_keeps_the_rename(self, monkeypatch):
+        pushed: list[str] = []
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def renamed_then_broken(state, slot, *, still_current=None):
+            slot.title = "Renamed"
+            slot._title_origin = "user"
+            slot._title_epoch += 1
+            raise OSError("disk full")
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", renamed_then_broken)
+        slot = _slot("s")
+        state = _state(slot)
+        state.push_slot_title = lambda key, title, **kw: pushed.append(title)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert (slot.title, slot._title_origin) == ("Renamed", "user")
+        assert pushed == []
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_the_configured_owner_may_call_both_routes(self, recorder):
+        state = _state(_slot("a"))
+        state.owner_id = "U0WNER"
+        async with TestClient(TestServer(_app(state, user="U0WNER"))) as client:
+            preview = await client.post("/api/chat/generate-titles", json={"dry_run": True})
+            plan = await preview.json()
+            status = await client.get("/api/chat/generate-titles")
+
+        assert (preview.status, status.status) == (200, 200)
+        assert plan["queued"] == ["a"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["POST", "GET"])
+    async def test_a_non_owner_dashboard_session_is_refused(self, recorder, method):
+        state = _state(_slot("a"))
+        state.owner_id = "U0WNER"
+        async with TestClient(TestServer(_app(state, user="U0THER"))) as client:
+            resp = await client.request(method, "/api/chat/generate-titles", json={})
+            body = await resp.json()
+
+        assert resp.status == 403
+        assert body["code"] == "owner_only"
+        assert has_create_budget(GENERATE_TITLE, "a")
+        assert state._background_tasks == set()
+        assert chat_title_bulk._current_run(state) is None
 
     @pytest.mark.asyncio
     async def test_a_started_run_writes_one_audit_row(self, recorder, audit):

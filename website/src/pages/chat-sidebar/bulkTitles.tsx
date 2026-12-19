@@ -1,14 +1,26 @@
 import { useEffect, useId, useState } from 'react'
 import { Sparkles } from 'lucide-react'
-import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ErrorNotice from '../../components/ErrorNotice'
 import { api } from '../../api/client'
+import type { BulkTitleRun } from '../../api/client/chatSlotSettings'
+import { ApiError, apiErrorCode } from '../../api/apiError'
 import { Btn } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import { switchSlot } from '../../store/chatSlice'
 import type { SidebarScope } from './scope'
 
 const BULK_TITLES_POLL_MS = 1_000
+
+function conflictRun(e: unknown): BulkTitleRun | null {
+  if (!(e instanceof ApiError) || apiErrorCode(e) !== 'bulk_titles_in_progress') return null
+  try {
+    const run = (JSON.parse(e.body) as { run?: BulkTitleRun }).run
+    return run && typeof run.id === 'number' && typeof run.total === 'number' && Array.isArray(run.failed_sessions) ? run : null
+  } catch {
+    return null
+  }
+}
 
 export function useBulkTitles() {
   const [bulkTitlesOpen, setBulkTitlesOpen] = useState(false)
@@ -18,6 +30,7 @@ export function useBulkTitles() {
   const [appliedAt, setAppliedAt] = useState(0)
   const [runLost, setRunLost] = useState(false)
   const includeRenamedLabelId = useId()
+  const queryClient = useQueryClient()
   const status = useQuery({
     queryKey: ['bulk-titles-status'],
     queryFn: () => api.chatSlotsGenerateTitlesStatus(),
@@ -66,7 +79,14 @@ export function useBulkTitles() {
       setAppliedAt(Date.now())
       void status.refetch()
     },
-    onError: () => {
+    onError: (e) => {
+      const active = conflictRun(e)
+      if (active) {
+        queryClient.setQueryData(['bulk-titles-status'], { ok: true, run: active })
+        setStarted(active.total)
+        setRunId(active.id)
+        setAppliedAt(Date.now())
+      }
       void status.refetch()
     },
   })
@@ -91,11 +111,10 @@ export function renderBulkTitlesPanel(shell: SidebarScope): React.ReactNode {
   return (
     <div data-testid="bulk-titles-panel" className="mx-2 mb-2 p-3 rounded-lg bg-bg border border-border shadow-md text-sm animate-rise">
       <div className="font-medium text-text-strong mb-2"><Sparkles size={14} className="lucide-inline" /> {i18nT('pages.chatSidebar.regenerate_all_titles')}</div>
-      <div className="text-muted text-[12px] mb-2">{i18nT('pages.chatSidebar.bulk_titles_description')}</div>
       <ErrorNotice message={statusFailed ? i18nT('pages.chatSidebar.bulk_titles_status_failed') : ''} askAgent actionPlacement="below" className="mb-2" testId="bulk-titles-status-error" />
       {inProgress ? (
         <div data-testid="bulk-titles-started" role="status" className="text-[12px] text-muted mb-2 space-y-0.5">
-          <div>{i18nT('pages.chatSidebar.bulk_titles_started', { count: run?.total ?? started ?? 0 })}</div>
+          {!run?.finished && <div>{i18nT('pages.chatSidebar.bulk_titles_started', { count: run?.total ?? started ?? 0 })}</div>}
           {run && !run.finished && (
             <div data-testid="bulk-titles-progress">{i18nT('pages.chatSidebar.bulk_titles_progress', { done: run.done, total: run.total })}</div>
           )}
