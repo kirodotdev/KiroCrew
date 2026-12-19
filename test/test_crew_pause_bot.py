@@ -629,3 +629,185 @@ def test_the_worker_list_says_when_a_resume_released_the_root_with_a_worker_held
     assert view is not None and view["stopped"] == ["w1"] and view["root_released"] is True
     # The Schedules tab reads what the cron and check-in gates read.
     assert not crew_pause.root_paused(BOT) and BOT not in crew_pause.paused_roots()
+
+
+@pytest.mark.asyncio
+async def test_pause_all_stops_a_bots_job_wake_and_resume_does_not_continue_it(routes):
+    rows = _bot_tree()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in rows}
+    slots[BOT] = _bot_slot()
+    slots[BOT].linked_session_key = ""
+    # The Bot's thread is streaming a job's wake when Pause all is pressed.
+    slots[BOT]._turn_kas_wake_sid = "sid-bot"
+    resp = await routes.handler.api_crew_pause(_req(_state(rows, slots), BOT))
+    assert resp.status == 200, resp.text
+    # Stopped, like the workers, but owed nothing: Resume all continues only w1, w2.
+    assert sorted(k for k, _ in routes.calls["stop"]) == [BOT, "w1", "w2"]
+    assert crew_pause.record(BOT)["stopped"] == ["w1", "w2"]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_read_a_wake_while_pause_was_written_is_not_continued(
+    routes, monkeypatch
+):
+    from kiro_crew.dashboard import chat_handlers
+
+    rows = _bot_tree()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in rows}
+    slots[BOT] = _bot_slot()
+    slots[BOT].linked_session_key = ""
+    slots[BOT]._turn_kas_wake_sid = ""
+    real_stop = chat_handlers.stop_slot_turn
+
+    async def _stop_after_wake(state, slot, **kw):
+        if slot.key == BOT:
+            slot._turn_kas_wake_sid = "sid-bot"  # it took a queued wake meanwhile
+        return await real_stop(state, slot, **kw)
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _stop_after_wake)
+    resp = await routes.handler.api_crew_pause(_req(_state(rows, slots), BOT))
+    assert resp.status == 200, resp.text
+    assert BOT not in crew_pause.record(BOT)["stopped"]
+
+
+@pytest.mark.asyncio
+async def test_a_typed_turn_after_the_wake_is_continued_by_resume(routes, monkeypatch):
+    from kiro_crew.dashboard import chat_handlers
+
+    rows = _bot_tree()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in rows}
+    slots[BOT] = _bot_slot()
+    slots[BOT].linked_session_key = ""
+    slots[BOT]._turn_kas_wake_sid = "sid-bot"
+    real_stop = chat_handlers.stop_slot_turn
+
+    async def _stop_typed_successor(state, slot, **kw):
+        if slot.key == BOT:
+            slot._turn_kas_wake_sid = ""  # the wake ended and a queued message started
+        return await real_stop(state, slot, **kw)
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _stop_typed_successor)
+    resp = await routes.handler.api_crew_pause(_req(_state(rows, slots), BOT))
+    assert resp.status == 200, resp.text
+    assert BOT in crew_pause.record(BOT)["stopped"]
+
+
+def test_a_resume_all_running_counts_as_in_flight_for_its_root():
+    assert crew_pause.resume_in_flight(BOT) is False
+    with crew_pause.resuming_root(BOT):
+        assert crew_pause.resume_in_flight(BOT) is True
+    assert crew_pause.resume_in_flight(BOT) is False
+
+
+@pytest.mark.asyncio
+async def test_a_resume_of_an_unpaused_bot_marks_nothing_in_flight(routes, monkeypatch):
+    seen: list[bool] = []
+    from kiro_crew.dashboard.handlers import crew_pause as handler_mod
+
+    real = handler_mod._resume
+
+    async def _spy(request):
+        seen.append(crew_pause.resume_in_flight(BOT))
+        return await real(request)
+
+    monkeypatch.setattr(handler_mod, "_resume", _spy)
+    rows = [_row(BOT, mode="member", agent="ada")]
+    resp = await routes.handler.api_crew_resume(_req(_state(rows, {BOT: _bot_slot()}), BOT))
+    assert resp.status == 409
+    assert seen == [False]
+
+
+@pytest.mark.asyncio
+async def test_a_wake_that_opens_after_the_stop_leaves_the_typed_turn_owed(routes, monkeypatch):
+    # The typed turn stops, then a job's wake opens on the slot before the dispatch
+    # gate cancels it: its mark is not the stopped turn's, so Resume all still
+    # continues the typed request.
+    from kiro_crew.dashboard import chat_handlers
+
+    rows = _bot_tree()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in rows}
+    slots[BOT] = _bot_slot()
+    slots[BOT].linked_session_key = ""
+    slots[BOT]._turn_kas_wake_sid = ""
+    slots[BOT]._turn_generation = 1
+    real_stop = chat_handlers.stop_slot_turn
+
+    async def _stop_then_wake(state, slot, **kw):
+        out = await real_stop(state, slot, **kw)
+        if slot.key == BOT:
+            slot._turn_generation = 2  # a new turn opened: the job's wake
+            slot._turn_kas_wake_sid = "sid-bot"
+        return out
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _stop_then_wake)
+    resp = await routes.handler.api_crew_pause(_req(_state(rows, slots), BOT))
+    assert resp.status == 200, resp.text
+    assert BOT in crew_pause.record(BOT)["stopped"]
+
+
+@pytest.mark.asyncio
+async def test_a_bot_turn_is_recorded_only_once_its_stop_shows_it_typed(routes, monkeypatch):
+    # The first record holds no Bot turn: a write that fails after the stop (or a
+    # restart before it) can then leave no Continue for a wake. A typed turn whose
+    # write fails is not continued, and the pause says its file was not saved.
+    from kiro_crew.dashboard import chat_handlers
+
+    rows = _bot_tree()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in rows}
+    slots[BOT] = _bot_slot()
+    slots[BOT].linked_session_key = ""
+    slots[BOT]._turn_kas_wake_sid = ""
+    real_stop = chat_handlers.stop_slot_turn
+    first: list[list[str]] = []
+
+    def _refuse(*_a, **_k):
+        raise OSError("disk full")
+
+    async def _stop_then_refuse(state, slot, **kw):
+        if slot.key == BOT:
+            first.append(list(crew_pause.record(BOT)["stopped"]))
+            monkeypatch.setattr(crew_pause, "_commit", _refuse)
+        return await real_stop(state, slot, **kw)
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _stop_then_refuse)
+    resp = await routes.handler.api_crew_pause(_req(_state(rows, slots), BOT))
+    assert first == [["w1", "w2"]]
+    assert resp.status == 500, resp.text
+    assert json.loads(resp.text)["code"] == "pause_file_unsaved"
+    assert BOT not in crew_pause.record(BOT)["stopped"]
+
+
+@pytest.mark.asyncio
+async def test_a_bot_on_a_session_with_jobs_off_is_recorded_before_its_stop(routes, monkeypatch):
+    # No job can wake it, so its stop is recorded first as before: a later failed
+    # write or a restart keeps its Continue.
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard import chat_handlers
+
+    rows = _bot_tree()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in rows}
+    slots[BOT] = _bot_slot()
+    slots[BOT].linked_session_key = ""
+    slots[BOT]._turn_kas_wake_sid = ""
+    state = _state(rows, slots)
+    state.sessions = SimpleNamespace(get_provider=lambda _key: object())
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-bot", bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _p: False)
+    real_stop = chat_handlers.stop_slot_turn
+    first: list[list[str]] = []
+
+    async def _stop_seeing_record(state, slot, **kw):
+        if slot.key == BOT:
+            first.append(list(crew_pause.record(BOT)["stopped"]))
+        return await real_stop(state, slot, **kw)
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _stop_seeing_record)
+    resp = await routes.handler.api_crew_pause(_req(state, BOT))
+    assert resp.status == 200, resp.text
+    assert first == [[BOT, "w1", "w2"]]
+    assert BOT in crew_pause.record(BOT)["stopped"]
+    # On a session with jobs on, the same turn waits for its stop to be recorded.
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _p: True)
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    assert dash_bt.may_wake(state, slots[BOT]) is True

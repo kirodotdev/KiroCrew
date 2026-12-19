@@ -163,13 +163,23 @@ def test_the_job_text_says_what_still_holds():
         ("kirocrew", "cron:nightly"),
         ("kirocrew", "subagent:abc"),
         ("kirocrew", "slack:C:T"),
+        # A Bot still on a shared agent, and an app's turn for a Bot; the Bot's own
+        # thread on its conductor gets jobs (below).
         ("kirocrew", "dashboard:member-ada"),
+        ("kirocrew-mate-conductor", "dashboard:member-ada.memory-ada-g1.app-planner"),
     ],
 )
 def test_preview_on_every_chat_that_gets_no_jobs_keeps_todays_contract(setting, agent, key):
     setting(True)
     assert _start(key, agent) is False
     assert _render(PROVIDER_LABEL_KAS, agent, key) == _today(agent, key)
+
+
+def test_preview_on_a_bots_own_thread_states_jobs_and_says_how_they_behave(setting):
+    setting(True)
+    agent = "kirocrew-mate-conductor"
+    assert _start("dashboard:member-ada", agent) is True
+    assert _has_job_text(_render(PROVIDER_LABEL_KAS, agent, "dashboard:member-ada"))
 
 
 def test_preview_on_a_conductor_gets_the_job_text(setting, monkeypatch):

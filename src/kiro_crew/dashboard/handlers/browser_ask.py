@@ -108,11 +108,18 @@ def _refused(code: str) -> dict[str, Any]:
 
 
 async def run_ask(
-    hub: LiveHub, key: str, args: dict[str, Any], *, own_origins: tuple[str, ...] = ()
+    hub: LiveHub,
+    key: str,
+    args: dict[str, Any],
+    *,
+    own_origins: tuple[str, ...] = (),
+    asks_nobody: bool = False,
 ) -> dict[str, Any]:
     """The ``ask`` op's result: ``{ok, ask_id, expires_at}``, or ``{ok, outcome: refused, code}``.
 
     *own_origins* is the gateway's live ``allowed_origins``, for the page and frame gate.
+    *asks_nobody*: the caller's turn is a Bot's job wake (``browser_card_ask.asks_nobody``),
+    which puts nothing on a card.
     """
     from kiro_crew.dashboard.handlers.browser_ops import committed_url_allowed
 
@@ -120,6 +127,8 @@ async def run_ask(
         spec = qa.parse_ask(args)
     except qa.AskError as exc:
         return _refused(exc.code)
+    if asks_nobody:
+        return _refused("no_asker")
     sess = hub.get(key)
     if sess is not None and sess.ask is not None:
         # Pending, or answered but not yet read by its parked poll: replacing it

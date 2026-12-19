@@ -898,11 +898,14 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
 def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
     import kiro_crew.shared_crew.preview as shared
 
+    def chat(others_wrote: bool) -> SimpleNamespace:
+        return SimpleNamespace(key="chat-1", linked_session_key="", _others_wrote=others_wrote)
+
     monkeypatch.setattr(shared, "preview_enabled", lambda: False)
-    assert dash_bt.wake_follows_chat_mode(SimpleNamespace(_others_wrote=False)) is True
-    assert dash_bt.wake_follows_chat_mode(SimpleNamespace(_others_wrote=True)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(False)) is True
+    assert dash_bt.wake_follows_chat_mode(chat(True)) is False
     monkeypatch.setattr(shared, "preview_enabled", lambda: True)
-    assert dash_bt.wake_follows_chat_mode(SimpleNamespace(_others_wrote=False)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(False)) is False
 
 
 def test_rss_relief_stops_the_oldest_job_when_no_job_could_be_measured(monkeypatch, _fresh_store):

@@ -14,7 +14,11 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
-from kiro_crew.dashboard.background_tasks import is_kas_wake_slot
+from kiro_crew.dashboard.background_tasks import (
+    bot_wake_session,
+    is_kas_wake_slot,
+    wake_follows_chat_mode,
+)
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
 from kiro_crew.dashboard.deny_override import note_turn_opener
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
@@ -375,16 +379,19 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
-        note_turn_opener(
-            slot,
-            _crew_log_actor,
-            slot._turn_owner_sent,
-            background=turn._agent_started and is_kas_wake_slot(state, slot),
-        )
+        _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
+        note_turn_opener(slot, _crew_log_actor, slot._turn_owner_sent, background=_kas_wake_turn)
+        if _kas_wake_turn and not wake_follows_chat_mode(slot):
+            # A job's wake follows the chat's mode only where its approvals do (never
+            # in a Bot's chat), so no deny-rule override is answered by YOLO or Trust.
+            slot._turn_mode_opener = False
         # The assistant rows this turn writes say the agent started it
         # (`_segment_row_meta`); every outermost turn sets it, so no turn inherits it.
         slot._turn_agent_started = turn._agent_started
-        slot._turn_kas_wake_sid = ""
+        # A Bot's job turn is marked from its open, before its admission stores what
+        # its sub-agents inherit; every other turn as before (``_note_kas_wake``).
+        slot._turn_kas_wake_sid = bot_wake_session(state, slot) if _kas_wake_turn else ""
+        slot._kas_typed_mark = None  # the last typed turn's; this one marks its own
         slot._turn_wrote_text = False
         # A new turn means the slot has moved past any approval that timed out
         # in an earlier one: no prompt is open now. End a loop's approval hold
@@ -595,6 +602,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # Set when this agent-started turn is one KAS began for a background job
     # (``dashboard.background_tasks``); read by the approval gate.
     turn._kas_wake = False
+    # A typed turn's mark of the wakes already taken, in a Bot's chat only.
+    turn._kas_wake_mark = None
     # Continues the slot's counter rather than starting at 0: seqs are ordered
     # across turns so a client floor from an earlier turn sits below every
     # chunk of this one (see _ChatSlot._chunk_seq).
