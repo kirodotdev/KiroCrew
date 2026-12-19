@@ -42,6 +42,7 @@ from kiro_crew.acp.harness_tool_names import (
     CLAUDE_READ_ONLY_BUILTINS,
     GOOSE_READ_ONLY_BUILTINS,
     GOOSE_TOOL_IDS_BY_KIRO_TOOL,
+    MIMOCODE_READ_ONLY_BUILTINS,
     qualified_harness_tool_id,
 )
 from kiro_crew.acp.types import (
@@ -57,6 +58,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
+    ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
 )
@@ -70,6 +72,82 @@ logger = logging.getLogger("kiro_crew.acp._dispatch")
 
 #: The workspace tool arguments that name a guest path (``cwd`` is ``run_command``'s).
 _WORKSPACE_PATH_ARGUMENTS = ("path", "cwd")
+
+
+def mimocode_search_roots(
+    msg: JsonRpcMessage,
+    *,
+    raw_params_cache: dict | None,
+    harness_tool_name_cache: dict | None,
+    cache_scope: str = "",
+) -> tuple[str, ...]:
+    """The root a MiMo Code ``grep`` or ``glob`` request's trusted target names.
+
+    Read from the same caches :func:`build_permission_event` reads it from, so the
+    root proven is the one judged. Empty for any other call. No I/O: the proof of the
+    root (:func:`mimocode_clear_search_roots`) resolves paths and runs off the loop.
+    """
+    params = msg.params if isinstance(msg.params, dict) else {}
+    tool_call = params.get("toolCall")
+    call_id = tool_call.get("toolCallId") if isinstance(tool_call, dict) else None
+    if not isinstance(call_id, str) or not call_id:
+        return ()
+    key = scoped_tool_cache_key(cache_scope, call_id)
+    entry = MIMOCODE_READ_ONLY_BUILTINS.get((harness_tool_name_cache or {}).get(key, ""))
+    if entry is None or entry[0] not in ("grep", "glob"):
+        return ()
+    cached = (raw_params_cache or {}).get(key)
+    target = cached.get(entry[1]) if isinstance(cached, dict) else None
+    return (target,) if isinstance(target, str) and os.path.isabs(target) else ()
+
+
+def mimocode_clear_search_roots(roots: Iterable[str]) -> frozenset[str]:
+    """The *roots* with no sensitive location below them.
+
+    ``security.path_contains_sensitive`` asks the path resolver and counts a stall as
+    a sensitive location, so this blocks: call it on a worker thread, never on the
+    event loop.
+    """
+    from kiro_crew.security import path_contains_sensitive
+
+    return frozenset(root for root in roots if not path_contains_sensitive(root))
+
+
+def _mimocode_search_stays_clear(
+    builtin: str, target: str, params: dict | None, clear_roots: frozenset[str] = frozenset()
+) -> bool:
+    """Whether a MiMo Code Side Chat read reaches only what its target names.
+
+    Every target, a file read's included, must name one path for the harness and for
+    the gate. It is absolute as written: MiMo Code resolves a relative one against
+    the session's directory, and no ``~`` expansion was measured on it. And it is
+    anchored by kiro-cli's own search proof (``tool_identity._search_root_anchored``):
+    no ``$VAR`` the gate expands, a drive on Windows. The gate judges the expanded
+    spelling while the harness opens the literal one, so a workspace entry named
+    ``$HOME`` that links to ``../..`` would otherwise reach ``~/.ssh`` under a name
+    the gate reads as a path that does not exist.
+
+    A ``grep`` or ``glob`` also walks every folder below its root, hidden ones
+    included, so the root must be one of *clear_roots*: the roots the caller proved,
+    off the event loop, to hold no sensitive location
+    (:func:`mimocode_clear_search_roots`). A root nobody proved names no built-in.
+    A ``glob`` pattern must not leave that root either
+    (``tool_identity._glob_pattern_leaves_root``): the harness joins it onto it.
+    """
+    # ``kiro_crew.hooks`` is the one import path and patch surface of its owners.
+    from kiro_crew import hooks
+
+    if not os.path.isabs(target) or not hooks._search_root_anchored(target):
+        return False
+    if builtin not in ("grep", "glob"):
+        return True
+    if target not in clear_roots:
+        return False
+    if builtin == "glob":
+        pattern = params.get("pattern") if isinstance(params, dict) else None
+        if not isinstance(pattern, str) or hooks._glob_pattern_leaves_root(pattern):
+            return False
+    return True
 
 
 def _anchored_in_workspace(params: dict | None, root: str) -> dict | None:
@@ -903,6 +981,7 @@ def build_permission_event(
     deepseek_read_only_issue: str = "the harness composition was not read back",
     remote_workspace_server: str = "",
     remote_workspace_root: str = "",
+    mimocode_clear_search_roots: frozenset[str] = frozenset(),
 ) -> tuple[AcpEvent | None, dict[str, str] | None]:
     """Build an ``EVENT_PERMISSION_REQUEST`` from a ``session/request_permission``.
 
@@ -921,12 +1000,16 @@ def build_permission_event(
     and ``harness_backend`` give a backend that states no ``_meta.kiro.toolId`` a
     ``harness_tool_id`` anyway: the tool name its preceding ``tool_call`` frame
     stated, qualified by the backend (``goose#shell``). Only a backend with a name
-    table (:mod:`kiro_crew.acp.harness_tool_names`) gets one. On a claude or goose
-    Side Chat session (``side_read_only``) the same cache also gives
+    table (:mod:`kiro_crew.acp.harness_tool_names`) gets one. On a claude, goose or
+    MiMo Code Side Chat session (``side_read_only``) the same cache also gives
     ``harness_builtin_tool``: the kiro-cli read built-in the call stands
     for (:data:`~kiro_crew.acp.harness_tool_names.CLAUDE_READ_ONLY_BUILTINS`,
-    :data:`~kiro_crew.acp.harness_tool_names.GOOSE_READ_ONLY_BUILTINS`). Every
-    other session's event is built exactly as before.
+    :data:`~kiro_crew.acp.harness_tool_names.GOOSE_READ_ONLY_BUILTINS`,
+    :data:`~kiro_crew.acp.harness_tool_names.MIMOCODE_READ_ONLY_BUILTINS`, the last
+    only for a call naming its target as an absolute path, and for a ``grep`` or
+    ``glob`` only on a root in ``mimocode_clear_search_roots``, which the caller
+    proved off the event loop). Every other session's event is built exactly as
+    before.
     ``harness_mcp_servers`` are the server names
     Crew placed on the session, so an opencode MCP tool's fused name is split and a
     claude MCP call names its server (:func:`claude_mcp_identity`).
@@ -1550,6 +1633,43 @@ def build_permission_event(
             # pair is the read, so that placeholder is read as ``read``; any kind
             # goose does state is kept, and a non-read one still refuses the call.
             if tool_kind in ("", "other"):
+                tool_kind = "read"
+    # MiMo Code names its own tool only as the title of the call's first tool_call
+    # frame, and names no ``_meta``; a side session mounts no MCP server and its seed
+    # hides every writer, so that name is read as the built-in only for the read tools
+    # (``MIMOCODE_READ_ONLY_BUILTINS``), and only when the call names its target as an
+    # ABSOLUTE path the gate reads as written (no ``$VAR`` it expands), since the
+    # harness resolves a missing or relative one against the session's directory and
+    # the gate's path checks against the gateway's, and opens a ``$VAR`` literally
+    # where the gate judges its expansion. A grep or glob also walks every folder below
+    # its root, hidden ones included, so its root must hold no sensitive location and a
+    # glob pattern must stay under that root. ``_mimocode_search_stays_clear`` holds
+    # all of it, through kiro-cli's own search-proof helpers. Side Chat only.
+    elif (
+        side_read_only
+        and harness_backend == ACP_BACKEND_MIMOCODE
+        and harness_tool_name_cache is not None
+        and tool_call_id
+        and not _mcp_server_name
+    ):
+        entry = MIMOCODE_READ_ONLY_BUILTINS.get(harness_tool_name_cache.get(_ck, ""))
+        target = (
+            _resolved_raw_params.get(entry[1])
+            if entry is not None and isinstance(_resolved_raw_params, dict)
+            else None
+        )
+        if (
+            entry is not None
+            and _raw_params_trusted
+            and isinstance(target, str)
+            and _mimocode_search_stays_clear(
+                entry[0], target, _resolved_raw_params, mimocode_clear_search_roots
+            )
+        ):
+            _harness_builtin_tool = entry[0]
+            # MiMo Code states ``search`` for grep and glob (captured live, 0.1.15),
+            # a kind the READ_ONLY gate does not take; the name proves the search.
+            if _harness_builtin_tool in ("grep", "glob") and tool_kind == "search":
                 tool_kind = "read"
     # goose's own file writes (``write``, ``edit``) state no ACP kind either, and
     # the identity channel reports their ``developer`` pair with no server, as it

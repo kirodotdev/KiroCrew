@@ -489,6 +489,29 @@ def test_an_mcp_control_lets_a_session_with_no_server_start(
     assert rig.client._unasked_shell_tripwire is True
 
 
+def test_an_mcp_control_lets_a_side_session_start_with_its_empty_array(
+    governed_host, monkeypatch, tmp_path
+) -> None:
+    """A Side Chat session sends an empty array whatever the spec resolves, so the
+    control has no Crew server to refuse it for."""
+    from kiro_crew.acp.harness_tool_names import MIMOCODE_SIDE_DENIED_TOOLS
+
+    governed_host.install(_MCP_CEILING)
+    denies = ("docs_search", *MIMOCODE_SIDE_DENIED_TOOLS)
+    rig = _MimoCodeLaunchRig(
+        monkeypatch,
+        tmp_path,
+        readback_stdout=mimocode_mod._mimocode_routing_config(ACP_BACKEND_MIMOCODE, denies),
+    )
+    rig.client._side_read_only = True
+    rig.client._session_harness_deny_rules = ("docs_search",)
+    rig.client._session_mcp_cache = [{"name": "kirocrew-core"}]
+    rig.run()
+    assert rig.client._mimocode_session_mcp_servers() == []
+    assert mimocode_mod._mimocode_mounted_mcp_servers(rig.client) == ()
+    assert rig.client._unasked_shell_tripwire is True
+
+
 def test_without_an_mcp_control_a_mounting_session_starts(
     governed_host, monkeypatch, tmp_path
 ) -> None:
@@ -625,3 +648,29 @@ def test_a_profile_s_mcp_control_counts_without_a_ceiling(governed_host) -> None
         # An unresolved store cannot confirm that no profile constrains: governed.
         mp.setattr(gp._STORE, "resolved", lambda: False)
         assert mcp_scope_governed_now() is True
+
+
+def test_a_member_mount_appended_after_the_mirror_reaches_mimo_as_a_local_server(monkeypatch):
+    """``kirocrew-dashboard`` is appended to the array after the MiMo mirror ran, by the
+    one writer of the member element shape, tagged ``type: "stdio"``. MiMo Code reads
+    a tagged element as remote, so the array a session sends carries it untagged; an
+    ``http`` element keeps its tag, which is what makes it remote."""
+    import kiro_crew.agent as agent_mod
+    from kiro_crew.acp.client_mcp_array import _mimocode_session_mcp_servers
+    from kiro_crew.members_parts.member_sessions import _member_session_element
+
+    monkeypatch.setattr(
+        agent_mod, "_kirocrew_mcp_invocation", lambda invocation: ("kirocrew", [invocation])
+    )
+    member = _member_session_element("kirocrew-dashboard", "mcp-dashboard", "dm:k", "tok")
+    assert member is not None and member["type"] == "stdio"
+    remote = {"name": "docs", "type": "http", "url": "https://example.invalid/mcp"}
+    mirrored = {"name": "kirocrew-core", "command": "kirocrew", "args": [], "env": []}
+    client = SimpleNamespace(
+        _side_read_only=False, _session_mcp_servers=lambda: [mirrored, member, remote]
+    )
+    sent = _mimocode_session_mcp_servers(client)
+    assert [e["name"] for e in sent] == ["kirocrew-core", "kirocrew-dashboard", "docs"]
+    assert "type" not in sent[1] and sent[1]["command"] == "kirocrew"
+    assert sent[2]["type"] == "http"
+    assert member["type"] == "stdio"
