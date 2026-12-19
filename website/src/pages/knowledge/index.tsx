@@ -21,7 +21,7 @@ import type { KnowledgeItem, Entity, Source, NamespaceInfo, IngestionJob } from 
 import { displaySyncStatus } from './knowledgeUtils'
 import { fmtNumber } from '../../i18n/format'
 import { itemTypeLabel } from './helpers'
-import { AUDIENCE_PARAM, AudiencePicker, sourceInAudience, useAudienceBots } from './audience'
+import { AUDIENCE_PARAM, AudiencePicker, itemInAudience, sourceInAudience, useAudienceBots } from './audience'
 
 /**
  * Visible label per knowledge status. FULL literal keys, resolved at render —
@@ -784,7 +784,14 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pb-3 min-w-0">
             <span className="text-muted text-[12px]">{i18nT('pages.knowledge.audience.show_documents_for')}</span>
             <AudiencePicker value={audience} bots={audienceBots}
-              onChange={v => { setAudience(v); setPage(1); setSelectedItems(new Set()); setSelectedId(null) }} />
+              onChange={v => {
+                setAudience(v); setPage(1); setSelectedItems(new Set())
+                // Keep an open document the new filter still shows, so an
+                // unsaved tag edit in it survives; close one it hides, or one
+                // not loaded yet, or any while the sources are not loaded.
+                const open = selectedId ? queryClient.getQueryData<KnowledgeItem>(['knowledge-item', selectedId]) : undefined
+                if (!open || (v && !sources.length) || !itemInAudience(open, sources, v)) setSelectedId(null)
+              }} />
           </div>
         )}
         {audienceFilters && audienceBotsError ? (

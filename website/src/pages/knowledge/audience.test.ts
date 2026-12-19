@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { GLOBAL_VIEW, addAudienceBot, sourceInAudience } from './audience'
+import { GLOBAL_VIEW, addAudienceBot, itemInAudience, sourceInAudience } from './audience'
 
 const globalSource = { audience: null, audience_bot: null }
 const forAda = { audience: 'member-a', audience_bot: 'ada' }
@@ -30,5 +30,23 @@ describe('the audience picker', () => {
     expect(addAudienceBot('global')).toBe('global')
     expect(sourceInAudience({ audience: 'member-g', audience_bot: 'global' }, 'global')).toBe(true)
     expect(sourceInAudience({ audience: null, audience_bot: null }, 'global')).toBe(false)
+  })
+})
+
+describe('a document and the audience picker (audience.py hidden_item_sql)', () => {
+  const sources = [{ id: 'g', ...globalSource }, { id: 'a', ...forAda }]
+  const at = (...ids: string[]) => ids.map(source_id => ({ item_id: 'i', source_id }))
+
+  it('follows its owner, and stays when any holder is shown', () => {
+    expect(itemInAudience({ source_id: 'a', source_locations: at('a') }, sources, GLOBAL_VIEW)).toBe(false)
+    expect(itemInAudience({ source_id: 'a', source_locations: at('a', 'g') }, sources, GLOBAL_VIEW)).toBe(true)
+    expect(itemInAudience({ source_id: 'g', source_locations: [] }, sources, GLOBAL_VIEW)).toBe(true)
+    expect(itemInAudience({ source_id: 'a', source_locations: at('a') }, sources, '')).toBe(true)
+  })
+
+  it('reads an unknown owner as none, and an unknown holder as shown', () => {
+    expect(itemInAudience({ source_id: 'gone', source_locations: [] }, sources, GLOBAL_VIEW)).toBe(true)
+    expect(itemInAudience({ source_id: 'gone', source_locations: at('a') }, sources, GLOBAL_VIEW)).toBe(false)
+    expect(itemInAudience({ source_id: 'a', source_locations: at('gone') }, sources, GLOBAL_VIEW)).toBe(true)
   })
 })
