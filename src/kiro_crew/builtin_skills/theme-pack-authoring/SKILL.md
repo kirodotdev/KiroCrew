@@ -215,11 +215,12 @@ of `persona.md`. A `branding.botName` (Level 1) is truncated to 48 characters.
 **Install IS the validator.** Two ways to run it:
 
 - **Agent:** propose the `theme.install` change card with
-  `source = {"type": "local", "path": "/path/to/pack"}` and `select: false`.
+  `source = {"type": "local", "path": "/path/to/pack"}`, the only parameter.
   Preview reads only `theme.json`, labels the card **Install** or **Update**, and
-  marks a declared Level 2 pack as code execution risk. The person's press
-  re-reads the slug, level and install-or-update label, then runs Settings' own local-folder install as it
-  exists at press time. Settings performs the full validation and may refuse the
+  marks a declared Level 2 pack as code execution risk. The person's press runs
+  Settings' own local-folder install as it exists at press time; the install
+  refuses with `changed_since_preview` if the staged pack or its destination no
+  longer matches the card, so do not edit `theme.json` after proposing. Settings performs the full validation and may refuse the
   pack with details; the agent receives fixed status only. The card never changes
   the selected theme.
 - **Person:** Settings → Display → Appearance → Install Theme supports a local

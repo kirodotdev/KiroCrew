@@ -721,8 +721,8 @@ def _sync_read_state(
     p = params
     ev0 = evidence[0] if evidence else {}
     if kind == catalog.KIND_THEME_INSTALL:
-        # The preview facts live in the card context. Press re-reads the
-        # manifest identity before the Settings install route runs.
+        # The preview facts live in the card context. The Settings install
+        # route checks its staged copy and destination against them at press.
         return {}
     if kind == catalog.KIND_SETTING_CHANGE:
         target = resolve_setting(p)

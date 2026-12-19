@@ -326,13 +326,19 @@ Settings-only sources.
   carries a short **May run script** row. A refused proposal returns fixed
   `invalid_theme` text and exposes no validator or manifest detail to the agent.
 - **Apply.** The owner's press runs the existing `POST /api/themes/install` route
-  under the card hook's exact-plan check. It first re-reads `theme.json` the same
-  pinned way and returns `409 changed_since_preview` if the slug, the declared level,
-  or install-versus-update differs (so a card shown as a new install never replaces
-  a pack that appeared after the preview). It then calls Settings' local-folder install path unchanged, as that path
-  exists at press time. Updates therefore use Settings' normal stage, validation,
-  `_swap_onto` and replacement behavior; the card has no private stage, digest,
-  copy, lock or rename path.
+  under the card hook's exact-plan check, through Settings' local-folder install
+  path (`_do_install`) with the card's preview passed in. The install checks its
+  staged, validated copy against the previewed slug, level, name and emoji, and,
+  under the destination's slug lock right before the swap, that the destination
+  is still the previewed slot in the previewed state (empty for install, occupied
+  for update). Any mismatch returns `409 changed_since_preview` and removes the
+  stage, so a card shown as a new install never replaces a pack that appeared
+  after the preview, and the agent cannot swap the manifest after the check. The
+  preview and the install share one destination rule, so a legacy `custom` pack
+  is previewed as an update of `custom`. Settings installs pass no preview and
+  behave as before. Updates use Settings' normal stage, validation, `_swap_onto`
+  and replacement behavior; the card has no private stage, digest, copy, lock or
+  rename path.
 - **After apply.** The browser refreshes the custom-theme catalog. Installing does
   not change the selected theme.
 - **Undo.** None; the card has no identity-checked delete step.

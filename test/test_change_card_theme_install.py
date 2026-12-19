@@ -74,7 +74,7 @@ def test_preview_shape_labels_install_and_declared_level_two_as_code_exec():
     assert rows == {
         "Theme": "LCARS (lcars)",
         "Action": "Install new theme",
-        "Source": "local folder: /packs/lcars",
+        "Source": f"local folder: {Path('/packs/lcars')}",
         "Level": "L2",
         "Variables": "Checked by Settings during install",
         "May run script": "Level 2",
@@ -302,8 +302,13 @@ def test_owner_press_runs_the_settings_install_route(tmp_path, monkeypatch):
     _run(state, go, monkeypatch, tmp_path)
 
 
-@pytest.mark.parametrize("field,value", [("slug", "changed"), ("level", 2)])
-def test_press_refuses_a_changed_slug_or_level(tmp_path, monkeypatch, field, value):
+@pytest.mark.parametrize(
+    "field,value",
+    [("slug", "changed"), ("level", 2), ("name", "Renamed"), ("emoji", "🛸")],
+)
+def test_press_refuses_a_changed_manifest_fact(tmp_path, monkeypatch, field, value):
+    # The press has no separate read of the source folder: this 409 comes from
+    # the install comparing its STAGED, validated copy with the card.
     pack = _make_theme(tmp_path / "source", name="Card Pack")
     state = _State()
 
@@ -351,7 +356,7 @@ def test_press_refuses_when_a_pack_appeared_after_an_install_preview(tmp_path, m
     _run(state, go, monkeypatch, tmp_path)
 
 
-def test_press_binds_only_slug_and_level_then_settings_reads_current_pack(tmp_path, monkeypatch):
+def test_press_binds_manifest_facts_and_installs_current_variables(tmp_path, monkeypatch):
     pack = _make_theme(tmp_path / "source", name="Card Pack")
     state = _State()
 
@@ -375,6 +380,77 @@ def test_press_binds_only_slug_and_level_then_settings_reads_current_pack(tmp_pa
         assert installed["dark"]["--accent"] == "#ff0000"
 
     _run(state, go, monkeypatch, tmp_path)
+
+
+_LEGACY_NAME = "\u4e3b\u9898"  # all non-ASCII: such a pack sits at the constant `custom`
+
+
+def _legacy_pack(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    _write(
+        root / "theme.json", {"name": _LEGACY_NAME, "emoji": "x", "level": 0, "formatVersion": 1}
+    )
+    _write(root / "variables.json", _VALID_VARS)
+    return root
+
+
+def test_legacy_custom_pack_is_previewed_and_pressed_as_its_update(tmp_path, monkeypatch):
+    pack = _legacy_pack(tmp_path / "source" / "pack")
+    state = _State()
+
+    async def go(client: TestClient):
+        _legacy_pack(tmp_path / "themes" / "custom")
+        card = await (await _propose(client, pack)).json()
+        assert card["title"] == f"Update theme “{_LEGACY_NAME}”"
+
+        pressed = await client.post(
+            "/api/themes/install", json={"source": _source(pack)}, headers=_step(card)
+        )
+        assert pressed.status == 200, await pressed.text()
+        assert (await pressed.json())["slug"] == "custom"
+        assert sorted(p.name for p in (tmp_path / "themes").iterdir()) == ["custom"]
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_press_refuses_when_the_legacy_destination_appeared_after_preview(tmp_path, monkeypatch):
+    pack = _legacy_pack(tmp_path / "source" / "pack")
+    state = _State()
+
+    async def go(client: TestClient):
+        card = await (await _propose(client, pack)).json()
+        assert card["title"] == f"Install theme “{_LEGACY_NAME}”"
+        legacy = _legacy_pack(tmp_path / "themes" / "custom")
+        before = (legacy / "theme.json").read_bytes()
+
+        pressed = await client.post(
+            "/api/themes/install", json={"source": _source(pack)}, headers=_step(card)
+        )
+        assert pressed.status == 409, await pressed.text()
+        assert (await pressed.json())["code"] == "changed_since_preview"
+        assert (legacy / "theme.json").read_bytes() == before
+        assert sorted(p.name for p in (tmp_path / "themes").iterdir()) == ["custom"]
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_local_source_refuses_unknown_home_and_unreadable_folder(tmp_path, monkeypatch):
+    assert theme_handlers._resolve_local_source("~kirocrew-no-such-user-q7/pack")[0] is None
+
+    locked = tmp_path / "locked-pack"
+    locked.mkdir()
+    real_is_dir = Path.is_dir
+
+    def is_dir(self: Path, *args: Any, **kwargs: Any) -> bool:
+        if self.name == "locked-pack":
+            raise PermissionError(13, "Permission denied")
+        return real_is_dir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    assert theme_handlers._resolve_local_source(str(locked)) == (
+        None,
+        f"not a directory: {locked}",
+    )
 
 
 def test_existing_pack_is_labelled_and_updated(tmp_path, monkeypatch):

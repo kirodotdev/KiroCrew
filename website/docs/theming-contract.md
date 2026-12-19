@@ -646,8 +646,9 @@ marks every declared Level 2 pack `code_exec`. It does not walk, copy or digest
 the pack. Invalid proposals return fixed status without validator or manifest
 detail. The card never changes the selected theme.
 
-The person's press re-reads the manifest and answers `409 changed_since_preview`
-if its slug, declared level, or install-or-update label changed. It then runs Settings' local-folder install
-route as it exists at press time, including its full validation, staging,
-replacement and update behavior. The card adds no private copy, stage, rename or
+The person's press runs Settings' local-folder install route as it exists at
+press time, including its full validation, staging, replacement and update
+behavior. The install checks its staged, validated copy and the destination
+under the slug lock, and answers `409 changed_since_preview` if the slug,
+declared level, name, emoji or install-or-update label no longer match the card. The card adds no private copy, stage, rename or
 lock path. After success the browser refreshes the theme catalog.
