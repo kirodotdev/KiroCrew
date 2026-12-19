@@ -130,6 +130,19 @@ later, press **Change Kiro profile** on the **Kiro account** tab: no new sign-in
 is needed, and a chat on this sign-in starts a new agent on the new profile
 before its next turn.
 
+**Signing in with a Kiro API key.** The machine owner can press **Use a Kiro API
+key** on the **Kiro account** tab instead of signing in. **Save key** writes it as
+`KIRO_API_KEY` to the data home's `.env` and turns on `agent.kas_bundle`,
+`agent.kas_api_key_sign_in` and the Kiro Agent harness; the key is never shown
+again. While you are signed in, the form's **Use this key instead of my sign-in**
+box (`agent.kas_api_key_first`) puts the key ahead of your sign-in, which is kept
+for later, and **Use my sign-in instead** turns that back. A saved key shows
+**Replace key** and **Remove key**, even while unused; **Remove key** takes it
+out of `.env` and turns both key settings off. A key set in the gateway's own
+environment cannot be replaced or removed here: it shows only **Stop using key**,
+while the engine uses it. Running agents restart on the new sign-in once their
+running chats finish. A teammate and a relayed remote pane do not see the form.
+
 **Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
 holds one Kiro account at a time, and every chat, sub-agent and cron job on the
 Kiro Agent that uses Kiro Crew's sign-in uses that account. **Switch account**
