@@ -2707,7 +2707,12 @@ measures, never above.
   `start_new_session=True` + `os.killpg` on POSIX, `CREATE_NEW_PROCESS_GROUP` +
   `taskkill /T /F` on Windows. `test/installer_test_helpers.run_bounded` is the
   cross-platform reference and `verify_finding.reap` the stdlib-only one. Reap on EVERY
-  exit path, not only the timeout.
+  exit path, not only the timeout. A raw `os.killpg` in a test's reap catches
+  `PermissionError` beside `ProcessLookupError`: macOS answers EPERM, not ESRCH, when
+  every member of the group is a zombie (an exited leader not yet reaped), so a
+  teardown that catches only ESRCH errors on macOS alone. The reap still waits for the
+  leader's exit, so a leader that really lives on fails there, not at the signal.
+  `platform_compat_kill._killpg` reads the same EPERM for `src/`.
 
 - **A walker rooted at the REPO ROOT must prune `.worktrees/`.** It is gitignored and
   holds other branches' entire checkouts, so a corpus or ratchet gate that descends it
