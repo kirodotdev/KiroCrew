@@ -33,7 +33,8 @@ the owner's enable for any app: by an app's own gate through
 ``ctx.lifecycle.host_exec_granted`` (Dev Fleet's pod gate among them), the app-token
 exchange and scope check (``dashboard/token_auth_tokens.py``,
 ``dashboard/token_auth_app_scope.py``) and the core-route grant seam
-(``apps/core_route_grants.py``).
+(``apps/core_route_grants.py``). The exchange's refusal audit
+(``dashboard/app_token_denials.py``) counts every name without one under one key.
 """
 
 from __future__ import annotations

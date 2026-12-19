@@ -1306,7 +1306,9 @@ async def api_app_token(request: web.Request) -> web.Response:
     at install time) via the ``X-App-Secret`` header.  On success, returns
     an HMAC token with ``app=<name>`` in the payload so downstream
     middleware can extract the verified app identity, and ``expires_in``,
-    the seconds a caller can present it before it must exchange again.
+    the seconds a caller can present it before it must exchange again. A
+    refusal of the secret repeated within a window is counted and answered 429
+    (``app_token_denials``).
 
     With the ``installed_app_crew_api`` preview on, a body ``{"audience": "crew-api"}``
     asks instead for a Crew API access token of the App's installed grant
@@ -1315,8 +1317,9 @@ async def api_app_token(request: web.Request) -> web.Response:
     """
     from kiro_crew import edition_locks
     from kiro_crew.apps.crew_api_grant import PREVIEW_NAME, install_digest
+    from kiro_crew.apps.host_exec_grants import host_exec_granted
     from kiro_crew.apps.manager import app_token_iat_floor
-    from kiro_crew.dashboard import app_crew_api_token
+    from kiro_crew.dashboard import app_crew_api_token, app_token_denials
     from kiro_crew.dashboard.token_auth import generate_token, validate_app_secret  # noqa: F811
     from kiro_crew.dashboard.token_auth_tokens import LINK_WINDOW_SECS
     from kiro_crew.sel import sel
@@ -1324,35 +1327,29 @@ async def api_app_token(request: web.Request) -> web.Response:
     app_name = request.match_info["name"]
     provided_secret = request.headers.get("X-App-Secret", "")
     if not provided_secret:
-        sel().log_api_access(
-            caller=app_name,
-            operation="app_token_exchange",
-            outcome="denied",
-            source="app_auth",
-            error="missing X-App-Secret header",
+        return app_token_denials.refuse(
+            request,
+            app_name,
+            "missing X-App-Secret header",
+            "missing_secret",
+            # Off the loop like the secret check: the grant is a file on disk.
+            enabled=await asyncio.to_thread(host_exec_granted, app_name),
         )
-        return web.json_response({"error": "missing X-App-Secret header"}, status=403)
 
     # Off the loop: the check reads sealed records from disk.
     if not await asyncio.to_thread(validate_app_secret, app_name, provided_secret):
-        sel().log_api_access(
-            caller=app_name,
-            operation="app_token_exchange",
-            outcome="denied",
-            source="app_auth",
-            error="invalid secret",
-        )
-        return web.json_response(
-            {
-                "error": "invalid secret",
-                # One message for every refusal reason, so it tells a caller nothing
-                # about which check failed. The second sentence is the upgrade path.
-                "hint": (
-                    "The app must be enabled by the owner. An app installed before "
-                    "this version must be turned off and on once in the App Store."
-                ),
-            },
-            status=403,
+        return app_token_denials.refuse(
+            request,
+            app_name,
+            "invalid secret",
+            "invalid_secret",
+            # One message for every refusal reason, so it tells a caller nothing
+            # about which check failed. The second sentence is the upgrade path.
+            hint=(
+                "The app must be enabled by the owner. An app installed before "
+                "this version must be turned off and on once in the App Store."
+            ),
+            enabled=await asyncio.to_thread(host_exec_granted, app_name),
         )
 
     if edition_locks.preview_on(PREVIEW_NAME):
@@ -1388,6 +1385,9 @@ async def api_app_token(request: web.Request) -> web.Response:
     # reads the install record.
     iat_floor = await asyncio.to_thread(app_token_iat_floor, app_name)
     token = generate_token(app_name, app=app_name, iat_floor=iat_floor)
+    # A token is minted, so the name's refusal streaks end here, and their counts are
+    # written before the grant's row. A refusal after the secret check ends none.
+    app_token_denials.release(app_name)
     sel().log_api_access(
         caller=app_name,
         operation="app_token_exchange",

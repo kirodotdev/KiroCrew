@@ -1009,6 +1009,7 @@ class SecurityEventLog:
         critical: bool = False,
         forwarded: bool | None = None,
         app: str = "",
+        metadata: dict | None = None,
     ) -> None:
         """Convenience: log a dashboard/API access event.
 
@@ -1020,9 +1021,10 @@ class SecurityEventLog:
         ``None`` takes the verdict the deny-audit boundary bound for the live request
         (``sel_request_provenance``); outside one no key is written, which means
         "not recorded", never "made directly". ``caller_identity`` stays as passed.
-
         ``app``, the request's app claim (``request["app"]``), lands as ``metadata["app"]``,
         redacted and clipped like ``resources``; an empty one writes no key.
+
+        ``metadata`` adds the caller's keys beside those two and cannot set either.
 
         ``outcome`` is redacted and clipped like ``resources`` and ``error``,
         even though it reads as a constrained vocabulary. It is not one at this
@@ -1038,9 +1040,11 @@ class SecurityEventLog:
         """
         if forwarded is None:
             forwarded = current_request_forwarded()
-        metadata: dict = {} if forwarded is None else {"forwarded": bool(forwarded)}
+        row: dict = {k: v for k, v in (metadata or {}).items() if k not in ("forwarded", "app")}
+        if forwarded is not None:
+            row["forwarded"] = bool(forwarded)
         if app:
-            metadata["app"] = _redact_and_clip(app)
+            row["app"] = _redact_and_clip(app)
         self.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],
@@ -1053,7 +1057,7 @@ class SecurityEventLog:
                 outcome=_redact_and_clip(outcome) if outcome else "",
                 resources=_redact_and_clip(resources) if resources else "",
                 error=_redact_and_clip(error) if error else "",
-                metadata=metadata,
+                metadata=row,
             ),
             critical=critical,
         )

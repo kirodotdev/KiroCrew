@@ -34,6 +34,8 @@ class StubGateway:
         # generic ``{"error": ...}`` body, so a test can assert on a code field
         # like ``context_not_queued``.
         self.status_bodies: dict[int, Any] = {}
+        # Optional per-status response headers, such as a ``Retry-After``.
+        self.status_headers: dict[int, dict[str, str]] = {}
         self.break_stream = False
         self.omit_stream_done = False
         self.chat_response: dict[str, Any] | None = None
@@ -74,7 +76,9 @@ class StubGateway:
             status = self.statuses.pop(0)
             if status >= 400:
                 body = self.status_bodies.get(status, {"error": f"status {status}"})
-                return web.json_response(body, status=status)
+                return web.json_response(
+                    body, status=status, headers=self.status_headers.get(status)
+                )
         if request.method == "POST" and request.path == "/api/chat":
             if self.chat_response is not None:
                 return web.json_response(self.chat_response)
@@ -845,3 +849,189 @@ class TestWebSocket:
         ws = KiroCrewClient().create_ws()
         assert not hasattr(ws, "on_raw_message")
         assert not hasattr(ws, "_raw_msg_listeners")
+
+
+class TestAppTokenExchangeBackoff:
+    """A refused app secret exchange holds the next one.
+
+    An app whose secret went stale must not exchange on every 401, because the
+    Gateway writes a security event row for each refusal. The client waits the
+    refusal's ``Retry-After``, and at least 1 s doubling to 30 s, before it asks again.
+    """
+
+    _TOKEN_PATH = "/api/apps/notes/token"
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> list[float]:
+        from kirocrew_client import client as client_mod
+
+        now = [1000.0]
+        monkeypatch.setattr(client_mod, "_exchange_holds", {})
+        monkeypatch.setattr(client_mod, "_now", lambda: now[0])
+        monkeypatch.setenv("KIROCREW_APP_NAME", "notes")
+        monkeypatch.setenv("KIROCREW_PROXY_SECRET", "stale")
+        return now
+
+    async def test_retry_after_holds_the_next_exchange(self, gw, clock):
+        gw.statuses = [429]
+        gw.status_headers = {429: {"Retry-After": "60"}}
+        gw.responses[("POST", self._TOKEN_PATH)] = {"token": "fresh"}
+        async with _client(gw, app_name="notes") as mc:
+            assert await mc.authenticate() is False
+            clock[0] += 59
+            with pytest.raises(KiroCrewError) as exc:
+                await mc._auto_refresh_token()
+            assert exc.value.code == ErrorCode.RATE_LIMITED
+            assert "next attempt in 1s" in str(exc.value)
+            assert len(gw.requests) == 1, "inside the hold no request is sent"
+            clock[0] += 1
+            assert await mc.authenticate() is True
+            assert mc.token == "fresh"
+        assert [r["path"] for r in gw.requests] == [self._TOKEN_PATH] * 2
+
+    async def test_refusals_back_off_and_a_grant_clears_the_hold(self, gw, clock):
+        from kirocrew_client import client as client_mod
+
+        gw.statuses = [403, 403, 403]
+        gw.responses[("POST", self._TOKEN_PATH)] = {"token": "fresh"}
+        async with _client(gw, app_name="notes") as mc:
+            holds = []
+            for _ in range(3):
+                assert await mc.authenticate() is False
+                [hold] = client_mod._exchange_holds.values()
+                holds.append(hold.not_before - clock[0])
+                clock[0] += holds[-1]
+            assert holds == [1.0, 2.0, 4.0]
+            assert await mc.authenticate() is True
+        assert client_mod._exchange_holds == {}
+
+    async def test_a_server_error_holds_nothing(self, gw, clock):
+        from kirocrew_client import client as client_mod
+
+        gw.statuses = [503]
+        gw.responses[("POST", self._TOKEN_PATH)] = {"token": "fresh"}
+        async with _client(gw, app_name="notes") as mc:
+            assert await mc.authenticate() is False
+            assert client_mod._exchange_holds == {}, "a 5xx says nothing about the secret"
+            assert await mc.authenticate() is True
+        assert [r["path"] for r in gw.requests] == [self._TOKEN_PATH] * 2
+
+    async def test_a_new_client_shares_the_hold_and_a_new_secret_skips_it(
+        self, gw, clock, monkeypatch
+    ):
+        gw.statuses = [403]
+        gw.responses[("POST", self._TOKEN_PATH)] = {"token": "fresh"}
+        async with _client(gw, app_name="notes") as mc:
+            assert await mc.authenticate() is False
+        async with _client(gw, app_name="notes") as mc:
+            assert await mc.authenticate() is False
+        assert len(gw.requests) == 1
+
+        monkeypatch.setenv("KIROCREW_PROXY_SECRET", "rotated")
+        async with _client(gw, app_name="notes") as mc:
+            assert await mc.authenticate() is True
+        assert len(gw.requests) == 2
+
+    async def test_a_retired_secret_hold_is_forgotten_once_idle(self, gw, clock, monkeypatch):
+        """A replaced secret's hold does not stay after both clients close."""
+        from kirocrew_client import client as client_mod
+
+        gw.statuses = [403, 403]
+        gw.responses[("POST", self._TOKEN_PATH)] = {"token": "fresh"}
+        async with _client(gw, app_name="notes") as mc:
+            assert await mc.authenticate() is False
+        base = str(gw.server.make_url("")).rstrip("/")
+        stale = client_mod._exchange_key(base, "notes", "stale")
+        assert list(client_mod._exchange_holds) == [stale]
+        monkeypatch.setenv("KIROCREW_PROXY_SECRET", "rotated")
+        async with _client(gw, app_name="notes") as mc:
+            assert await mc.authenticate() is False
+        assert len(client_mod._exchange_holds) == 2
+
+        clock[0] += 2 * client_mod._EXCHANGE_MAX_WAIT
+        monkeypatch.setenv("KIROCREW_PROXY_SECRET", "rotated-again")
+        async with _client(gw, app_name="notes") as mc:
+            assert await mc.authenticate() is True
+        assert client_mod._exchange_holds == {}, "an idle retired hold stayed"
+
+    def test_the_hold_table_is_bounded_and_drops_the_earliest_deadline(self, clock, monkeypatch):
+        from kirocrew_client import client as client_mod
+
+        monkeypatch.setattr(client_mod, "_EXCHANGE_MAX_HOLDS", 2)
+        for name, wait in (("a", 50.0), ("b", 10.0), ("c", 30.0)):
+            client_mod._hold_for(("gw", name, "x")).not_before = clock[0] + wait
+        assert sorted(k[1] for k in client_mod._exchange_holds) == ["a", "c"]
+
+    async def test_a_request_refused_inside_the_hold_sends_no_exchange(self, gw, clock):
+        gw.statuses = [401, 429, 401]
+        gw.status_headers = {429: {"Retry-After": "60"}}
+        async with _client(gw, app_name="notes") as mc:
+            for _ in range(2):
+                with pytest.raises(KiroCrewError) as exc:
+                    await mc.get_status()
+                assert exc.value.code == ErrorCode.AUTH_EXPIRED
+        assert [r["path"] for r in gw.requests] == [
+            "/api/status",
+            self._TOKEN_PATH,
+            "/api/status",
+        ]
+
+    async def test_a_late_refusal_keeps_the_longer_hold(self, clock):
+        """Two exchanges in flight: a 403 that arrives after a 429 must not shorten it."""
+        from kirocrew_client import client as client_mod
+
+        first_arrived = asyncio.Event()
+        answer_first = asyncio.Event()
+        seen: list[str] = []
+
+        async def token(_request: web.Request) -> web.Response:
+            if not seen:
+                seen.append("first")
+                first_arrived.set()
+                await answer_first.wait()
+                return web.json_response({"error": "invalid secret"}, status=403)
+            seen.append("second")
+            return web.json_response(
+                {"error": "invalid secret"}, status=429, headers={"Retry-After": "60"}
+            )
+
+        app = web.Application()
+        app.router.add_post(self._TOKEN_PATH, token)
+        server = TestServer(app, host="127.0.0.1")
+        await server.start_server()
+        try:
+            base = str(server.make_url("")).rstrip("/")
+            first = asyncio.ensure_future(client_mod._exchange_app_token(base, "notes", "stale"))
+            await asyncio.wait_for(first_arrived.wait(), timeout=10)
+            with pytest.raises(KiroCrewError) as second:
+                await client_mod._exchange_app_token(base, "notes", "stale")
+            assert second.value.status == 429
+            answer_first.set()
+            with pytest.raises(KiroCrewError) as late:
+                await first
+            assert late.value.status == 403
+        finally:
+            answer_first.set()
+            await server.close()
+        assert seen == ["first", "second"]
+        [hold] = client_mod._exchange_holds.values()
+        assert hold.not_before - clock[0] == 60.0, "the late 403 shortened the 429's hold"
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (None, 0.0),
+            ("", 0.0),
+            ("60", 60.0),
+            ("1.5", 1.5),
+            ("86400", 300.0),
+            ("-1", 0.0),
+            ("inf", 0.0),
+            ("nan", 0.0),
+            ("Wed, 21 Oct 2015 07:28:00 GMT", 0.0),
+        ],
+    )
+    def test_retry_after_is_read_as_bounded_seconds(self, raw, expected):
+        from kirocrew_client.client import _retry_after_secs
+
+        assert _retry_after_secs(raw) == expected
