@@ -18,6 +18,8 @@ from kiro_crew import platform_compat
 _Ignore = Callable[[str, list[str]], set[str]]
 _LEFT_OUT_NAMED = 200  # entries named one by one; the rest are only counted
 _ERROR_PRIVILEGE_NOT_HELD = 1314  # os.symlink without SeCreateSymbolicLinkPrivilege
+_ERROR_INVALID_PARAMETER = 87  # a Windows before 10 1703 refusing the unprivileged flag
+_SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE = 0x2
 _FILE_ATTRIBUTE_DIRECTORY = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
 # The errno values shutil.copystat lets pass for one xattr (the first three for the list) or a flag.
 _XATTR_SKIP = (errno.ENOTSUP, errno.ENODATA, errno.EINVAL, errno.EPERM, errno.EACCES)
@@ -58,6 +60,44 @@ def _link_xattrs(path: str) -> list[tuple[str, bytes]]:
 def _is_directory_link(path: str) -> bool:
     """Whether the link at *path* is a Windows directory link (elsewhere the type is unused)."""
     return bool(getattr(os.lstat(path), "st_file_attributes", 0) & _FILE_ATTRIBUTE_DIRECTORY)
+
+
+def _names_a_folder_now(linkto: str, target: str) -> bool:  # pragma: no cover - Windows
+    """Whether CPython's Windows ``os.symlink`` would make a directory link for *linkto* at
+    *target* whatever it is told: it does when the name, read beside *target* without
+    following a link (``GetFileAttributesW``), carries the directory attribute."""
+    try:
+        return _is_directory_link(os.path.join(os.path.dirname(target), linkto))
+    except OSError:
+        return False
+
+
+def _make_file_link_on_windows(linkto: str, target: str) -> None:  # pragma: no cover - Windows
+    """``CreateSymbolicLinkW`` asked for a file link, as ``os.symlink`` asks it (unprivileged
+    first; without that flag on a Windows that refuses it), raising its error the same way."""
+    import ctypes  # Windows only: the caller checks the platform
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+    create = kernel32.CreateSymbolicLinkW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+    create.restype = wintypes.BOOLEAN
+    for flags in (_SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE, 0):
+        if create(target, linkto, flags):
+            return
+        code = ctypes.get_last_error()  # type: ignore[attr-defined,unused-ignore]
+        if code != _ERROR_INVALID_PARAMETER or not flags:
+            raise ctypes.WinError(code)  # type: ignore[attr-defined,unused-ignore]
+
+
+def _symlink(linkto: str, target: str, is_dir: bool) -> None:
+    """``os.symlink`` with the walk's recorded type. CPython's Windows ``os.symlink`` makes a
+    directory link whenever the name it points at is a folder now, so a recorded file link
+    whose target copytree has just made a folder is created through the API directly."""
+    if platform_compat.IS_WINDOWS and not is_dir and _names_a_folder_now(linkto, target):
+        _make_file_link_on_windows(linkto, target)
+    else:
+        os.symlink(linkto, target, is_dir)
 
 
 def _copy_new(source: str, target: str) -> str:
@@ -116,7 +156,7 @@ def _make_link(path: str, target: str) -> None:
     """Make the link at *target* with the type and metadata of the link at *path*, as copystat
     applies them; copytree gives the folder its own mode and flags after its entries."""
     info, linkto = os.lstat(path), os.readlink(path)
-    os.symlink(linkto, target, _is_directory_link(path))
+    _symlink(linkto, target, _is_directory_link(path))
     no_follow = os.supports_follow_symlinks
     if os.utime in no_follow:
         os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns), follow_symlinks=False)
