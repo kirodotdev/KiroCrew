@@ -1356,7 +1356,14 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   the title names the newer ones left out and the `max_messages` that reads them (a message added
   between the two reads moves that window, and the line says so). A reply the cut keeps whole, and
   a one-message read, are not fitted. A `crew=` read renders the peer's messages through the same
-  `_transcript_reply`, under its own title.
+  `_transcript_reply`, under its own title. KAS saves a tool result at or past its own cut (30,000
+  characters) to a file and shows the model its first and last 500 characters, so for a caller whose
+  session runs on KAS the gateway's `POST /api/sessions/history-access` answer adds `read_budget`
+  (`KAS_SKILL_READ_CAPACITY`, 29,000 characters, the bound `work_ledger_read` and
+  `session_ledger_read` use there), and both reads fit to it in place of the cut and
+  `MAX_READ_REPLY_CHARS`. A caller on another engine gets no `read_budget`. Still sent whole on KAS:
+  a one-message read and an oldest message past the budget alone (the tool layer cuts at its own
+  cut), and any read by a session the gateway's session manager does not hold (no budget is named).
 - `list_sessions` — browse/overview counterpart to search: returns recent
   sessions newest-first (title, owning agent, transcript size, last-active and created times in UTC) built
   on `ConversationLog.list_sessions()`, with `limit` (default 20, max 100). The process keeps one
