@@ -57,6 +57,9 @@ _MAX_PLAN_CHARS = 16000
 
 #: Option kinds a person may pick. Anything else on a request is not offered.
 _OFFERED_KINDS = frozenset({"allow_once", "allow_always", "reject_once", "reject_always"})
+#: The kinds a step's plan request does not offer a person: approve once or reject,
+#: as the chat's own plan request (``KasWorkflowRouter._answer`` sends one once).
+_PLAN_HIDDEN_KINDS = frozenset({"allow_always", "reject_always"})
 
 
 #: Control actions a person may send, and the method each maps to.
@@ -251,6 +254,10 @@ class PendingApproval:
     #: The tool gate held it (a moved Bot's held rule): no approval mode or grant
     #: answers it, only a person.
     gate_held: bool = False
+    #: Held only by the question before a cloud command that cannot be undone
+    #: (``policy.StepGate.soft_only``): turning YOLO on where it reaches the run
+    #: judges it again (``router_gate.recheck_pending``).
+    soft_held: bool = False
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 
@@ -275,7 +282,11 @@ class PendingApproval:
             "nodeId": self.node_id,
             "title": self.title,
             "command": self.command,
-            "options": [{**dict(o), "grant": self._card_grant(o)} for o in self.options],
+            "options": [
+                {**dict(o), "grant": self._card_grant(o)}
+                for o in self.options
+                if not (self.is_plan and o.get("kind") in _PLAN_HIDDEN_KINDS)
+            ],
             # A plan handoff carries KAS's text and, when KAS sent it, the steps
             # to add as a tree (``_meta.kiro.workflowPlan``), already neutralized.
             "plan": {"text": self.plan_text or "", **(self.plan or {})} if self.is_plan else None,
@@ -385,6 +396,23 @@ ModeReader = Callable[[bool], tuple[str, str]]
 #: NOW, True when no turn runs; read when a run is first seen (``note_chat_session``).
 TurnChannelReader = Callable[[], bool]
 
+#: ``() -> bool``: whether a Dashboard card's turn runs on the owning chat's session
+#: NOW; read when a run is first seen (``note_chat_session``).
+CardTurnReader = Callable[[], bool]
+
+#: ``() -> bool``: whether nobody drives the owning chat's turns NOW (an app's chat
+#: no person has opened, ``slot.unattended``); read when a step asks.
+UnattendedReader = Callable[[], bool]
+
+#: ``() -> bool``: whether the owning chat's running turn is a monitor's self-wake
+#: NOW; read when a run is first seen (``note_chat_session``).
+SelfWakeReader = Callable[[], bool]
+
+#: ``(session_id) -> bool``: whether a background job's wake that has no Trust or YOLO
+#: runs NOW on the owning chat's KAS session *session_id*, by the frames read so far;
+#: read on the reader loop when a run is first noted (``note_chat_session``).
+JobWakeReader = Callable[[str], bool]
+
 #: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
 #: session key its turns run on NOW, as its turn passes them to the tool gate, the
 #: held rules and the PreToolUse hooks (``policy.step_gate``).
@@ -492,6 +520,9 @@ class DashboardHooks:
     - ``transcript_changed(workflow_id, node_id)``: a step's transcript
       (``step_transcripts``) changed; called on the loop by every frame that
       changed it and must return at once (the dashboard coalesces and pushes).
+    - ``mark_others_wrote(slot_key)``: channel content reached the chat with no
+      turn to carry it (a step's note that wakes no turn), so the chat's
+      ``_others_wrote`` is set.
 
     Every hook is best effort: a missing one or one that raises costs the
     signal, never the run.
@@ -502,6 +533,7 @@ class DashboardHooks:
     append_marker: Callable[[str, str, Mapping[str, Any]], bool] | None = None
     changed: Callable[[int], None] | None = None
     transcript_changed: Callable[[str, str], None] | None = None
+    mark_others_wrote: Callable[[str], None] | None = None
 
 
 async def _name_grant_refusal(command: str) -> Any:

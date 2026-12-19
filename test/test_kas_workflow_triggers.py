@@ -389,7 +389,7 @@ async def test_a_failing_recheck_answers_zero(monkeypatch):
         def approvals(self):
             return [{"key": "k"}]
 
-        async def recheck_pending(self, approving=()):
+        async def recheck_pending(self, approving=(), yolo_on=()):
             raise RuntimeError("runtime gone")
 
     monkeypatch.setattr(router_mod, "_ROUTER", _Broken())

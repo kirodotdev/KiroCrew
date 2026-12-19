@@ -722,13 +722,19 @@ async def create_session(
     # harness's start is the one it was without workflows (harness-parity H13).
     wire_agents = kas_agents
     workflow_setting: dict[str, Any] | None = None
+    kas_workflows_on = False
     if self._acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS:
         # Imported only here, so a runtime on another harness loads no workflow module.
         from kiro_crew.kas_workflows import chat as kas_chat
 
         kas_wants = await kas_chat.wants_workflows(session_key)
-        kas_workflows_on = kas_wants and routes_runs(self._workflow_sink)
-        kas_chat.record_session_workflows(session_key, kas_workflows_on)
+        # Only for an agent whose own tools allow what a run's steps do, read before
+        # the sink, so such a chat's start builds no router.
+        kas_workflows_on = (
+            kas_wants
+            and kas_chat.agent_allows_workflows(kas_agents, active_agent)
+            and routes_runs(self._workflow_sink)
+        )
         if kas_workflows_on:
             wire_agents = kas_chat.with_workflow_tools(kas_agents, active_agent)
         if kas_chat.is_chat_session_key(session_key):
@@ -925,6 +931,11 @@ async def create_session(
         if not session_id:
             # One failed start, one sample: the ``except`` below records it.
             raise AcpRuntimeError(f"session/new did not return sessionId: {resp}")
+        if kas_workflows_on:
+            # Recorded once Kiro Agent accepted the session that was sent the tools.
+            from kiro_crew.kas_workflows.chat import note_workflow_chat
+
+            note_workflow_chat(session_key, session_id)
         record_start_sample(ok=True)
     except AcpRuntimeDead as exc:
         permit.release()

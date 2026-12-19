@@ -213,6 +213,8 @@ async def test_a_slack_message_is_held_under_trust_in_a_chat_whose_session_kept_
     """The switch is off now, but the chat's session was started while it was on
     and keeps the workflow tools: a run it starts would follow the chat's Trust,
     so the message waits as it does while the switch is on."""
+    from kas_workflow_helpers import ChatProvider, FakeRuntime
+
     from kiro_crew.dashboard.chat_utils import effective_session_key
     from kiro_crew.kas_workflows import chat as kas_chat
 
@@ -221,12 +223,14 @@ async def test_a_slack_message_is_held_under_trust_in_a_chat_whose_session_kept_
     slot._trust = True
     _set_stream(client, [_permission(tool_input=_LS), _complete()])
     key = effective_session_key(slot)
-    kas_chat.record_session_workflows(key, True)
+    # The chat's live Kiro Agent session is the one its start recorded with the tools.
+    state.sessions.get_provider = MagicMock(return_value=ChatProvider(FakeRuntime(), "sid-1"))
+    kas_chat.note_workflow_chat(key, "sid-1")
     try:
         async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
             assert await host_deliver(_message("U0OTHER22")) is False
     finally:
-        kas_chat.record_session_workflows(key, False)
+        kas_chat.forget_workflow_chat(key)
 
     assert [m for m in slot.messages if m.get("role") == "user"] == []
     assert slot.running is False

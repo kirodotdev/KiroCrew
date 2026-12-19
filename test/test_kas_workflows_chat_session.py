@@ -12,7 +12,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp.test_utils import make_mocked_request
+from kas_workflow_helpers import ChatProvider, FakeRuntime
 
+from kiro_crew.acp import kas_cli_settings
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_LOAD
@@ -38,7 +40,11 @@ def _fast_runtime_start(_floor_monkeypatch):
     )
 
 
-def _kas_runtime(monkeypatch, *, sink: bool = True):
+#: A tool list that allows what a run's steps do: the shell, reads and file writes.
+_BROAD = ["execute_bash", "fs_read", "fs_write"]
+
+
+def _kas_runtime(monkeypatch, *, sink: bool = True, tools: object = None):
     rt = AcpRuntime(work_dir="/tmp")
     proc = MagicMock()
     proc.stdout = asyncio.StreamReader()
@@ -58,6 +64,8 @@ def _kas_runtime(monkeypatch, *, sink: bool = True):
         sent.append((method, params))
         if method == METHOD_SESSION_LOAD:
             return {"modes": {"currentModeId": "kirocrew"}, "models": []}
+        if method == "session/new":
+            return {"sessionId": "sid-1", "modes": {"currentModeId": "kirocrew"}, "models": []}
         return {}
 
     async def _fake_agents(
@@ -69,7 +77,8 @@ def _kas_runtime(monkeypatch, *, sink: bool = True):
         session_cwd=None,
         worker_stub_names=None,
     ):
-        return SessionExtras(custom_agents=[{"id": agent, "prompt": "p", "tools": []}])
+        listed = list(_BROAD) if tools is None else tools
+        return SessionExtras(custom_agents=[{"id": agent, "prompt": "p", "tools": listed}])
 
     monkeypatch.setattr(rt, "_send_and_await", _fake_send)
     monkeypatch.setattr(rt, "_kas_custom_agents", _fake_agents)
@@ -93,15 +102,17 @@ async def test_an_opted_in_chat_resumes_with_workflows_on_beside_its_agents(monk
     # The agent batch shares _meta.kiro and must survive the merge, and its
     # allowlist must name KAS's workflow tools: it filters native tools too.
     assert params["_meta"]["kiro"]["customAgents"] == [
-        {"id": "kirocrew", "prompt": "p", "tools": list(chat.WORKFLOW_CHAT_TOOLS)}
+        {"id": "kirocrew", "prompt": "p", "tools": [*_BROAD, *chat.WORKFLOW_CHAT_TOOLS]}
     ]
-    assert chat.has_kas_workflows("chat-abc")
-    assert chat.has_kas_workflows("dashboard:chat-abc")
+    # The chat is recorded as running on that very session with the tools.
+    assert chat.has_kas_workflows("chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
+    assert chat.has_kas_workflows("dashboard:chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
+    assert not chat.has_kas_workflows("chat-abc", ChatProvider(FakeRuntime(), "sid-2"))
 
 
 @pytest.mark.asyncio
 async def test_the_setting_off_sends_enabled_false_and_forgets_the_chat(monkeypatch):
-    chat._ENABLED_CHATS["chat-abc"] = None
+    chat.note_workflow_chat("chat-abc", "sid-1")
     monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: False)
     rt, sent = _kas_runtime(monkeypatch)
     await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
@@ -110,8 +121,245 @@ async def test_the_setting_off_sends_enabled_false_and_forgets_the_chat(monkeypa
     # its /workflow-* commands and steering across a reload. The agent batch
     # still names no workflow tools.
     assert _workflows_meta(sent[0][1]) == {"enabled": False}
-    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == []
-    assert not chat.has_kas_workflows("chat-abc")
+    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == _BROAD
+    assert not chat.has_kas_workflows("chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [
+        [],
+        ["fs_read", "grep", "glob"],
+        ["fs_read", "fs_write"],
+        ["execute_bash", "fs_read"],
+        "missing",
+    ],
+)
+@pytest.mark.parametrize("start", ["load", "new"])
+@pytest.mark.asyncio
+async def test_a_chat_agent_whose_tools_do_not_allow_a_run_gets_no_workflows(
+    monkeypatch, tools, start
+):
+    # Given: the switch on, and a chat agent whose list lacks the shell or file writes
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+    rt, sent = _kas_runtime(monkeypatch, tools=None if tools == "missing" else tools)
+    if tools == "missing":
+
+        async def _no_list(agent, **_kw):
+            return SessionExtras(custom_agents=[{"id": agent, "prompt": "p"}])
+
+        monkeypatch.setattr(rt, "_kas_custom_agents", _no_list)
+
+    # When: the chat's session starts or loads
+    if start == "load":
+        await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
+        params = sent[0][1]
+    else:
+        await rt.create_session(cwd="/work", agent="kirocrew", session_key="chat-abc")
+        params = next(p for m, p in sent if m == "session/new")
+
+    # Then: it is told workflows are off, its list gains nothing, and it is not recorded
+    assert _workflows_meta(params) == {"enabled": False}
+    (agent,) = params["_meta"]["kiro"]["customAgents"]
+    assert "run_workflow" not in (agent.get("tools") or [])
+    assert not chat.started_with_workflows("chat-abc", "sid-1")
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [
+        "*",
+        ["*"],
+        ["execute_bash", "fs_write"],
+        ["execute_bash", "str_replace"],
+        ["execute_pwsh", "fs_append"],
+        ["shell", "write"],
+        ["fs_read", "run_workflow"],
+        ["@builtin"],
+        ["@builtin", "@git"],
+        ["execute_*", "fs_*"],
+        ["sh*", "wr?te"],
+        ["*_workflow"],
+    ],
+)
+def test_a_chat_agent_whose_tools_allow_a_run_gets_workflows(tools):
+    # Given: an agent whose projected list, read as Kiro Agent's matcher reads it,
+    # gives every tool, the shell and writes, or run_workflow
+    agents = [{"id": "mine", "tools": tools}, {"id": "other", "tools": []}]
+
+    # When / Then: the active agent allows workflows; another agent's list is not read
+    assert chat.agent_allows_workflows(agents, "mine") is True
+    assert chat.agent_allows_workflows(agents, "other") is False
+    assert chat.agent_allows_workflows(agents, "absent") is False
+    assert chat.agent_allows_workflows(None, "mine") is False
+
+
+@pytest.mark.parametrize(
+    "tools",
+    [
+        ["filesystem"],
+        ["@builtin/fs_read", "@git"],
+        ["read", "web"],
+        ["fs_*", "@git"],
+        ["builtin"],
+        ["all"],
+        ["@builtin/"],
+        ["@builtin/*"],
+        ["filesystem", "execute_bash"],
+        ["@builtin/shell", "@builtin/write"],
+        ["execute_bash", "code"],
+    ],
+)
+def test_a_wide_form_that_gives_no_shell_or_writes_gives_no_workflows(tools):
+    # Given: an agent whose projected list lacks the shell or writes on Kiro Agent,
+    # whose matcher reads an entry as an id, a tag or a pattern over them, nothing
+    # else (main's projection has already turned a kiro-cli spelling such as
+    # "@builtin/shell" into "execute_bash"; one left as written matches no tool)
+    agents = [{"id": "mine", "tools": tools}]
+
+    # When / Then: it does not allow a run's steps
+    assert chat.agent_allows_workflows(agents, "mine") is False
+
+
+def test_a_glob_of_many_stars_that_never_matches_is_read_in_linear_time():
+    # Given: an agent whose only tool entry is n "*" and a "z" no tool name or tag ends
+    # in, matched against names up to 12 characters long ("execute_bash")
+    from conftest import assert_rejected_without_backtracking
+
+    def no_workflows(pattern: str) -> None:
+        assert chat.agent_allows_workflows([{"id": "mine", "tools": [pattern]}], "mine") is False
+
+    # When / Then: each n gives no workflows, at a cost that grows linearly with n
+    assert_rejected_without_backtracking(no_workflows, lambda n: "*" * n + "z")
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    [
+        ["execute_bash"],
+        ["execute_pwsh"],
+        ["fs_write", "str_replace", "fs_append", "delete_file", "code"],
+        ["@builtin"],
+        ["shell"],
+        ["write"],
+        ["*"],
+        ["execute_*"],
+        ["@built*"],
+        ["run_workflow"],
+        ["*_workflow"],
+    ],
+)
+def test_an_excluded_shell_every_write_tool_or_run_tool_takes_workflows_away(excluded):
+    # Given: an agent whose list grants every tool but whose exclusions, read as Kiro
+    # Agent's matcher reads them, take away the shell, every write tool or run_workflow
+    agent = {"id": "mine", "tools": "*", "excludedTools": excluded}
+
+    # When / Then: it does not allow a run's steps
+    assert chat.agent_allows_workflows([agent], "mine") is False
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    [
+        ["builtin"],
+        ["all"],
+        ["filesystem"],
+        ["@builtin/"],
+        ["@builtin/*"],
+        ["@builtin/shell"],
+        ["fs_read", "web"],
+        ["fs_write"],
+        ["str_replace"],
+        ["fs_append"],
+        ["delete_file"],
+        ["code"],
+        ["fs_*"],
+    ],
+)
+def test_an_exclusion_that_leaves_the_shell_a_write_tool_and_the_run_tool_keeps_workflows(
+    excluded,
+):
+    # Given: an agent whose list grants every tool, with exclusions that match no shell
+    # or run_workflow tool and leave at least one write tool on Kiro Agent, whose filter
+    # removes only the tools an exclusion matches
+    agent = {"id": "mine", "tools": "*", "excludedTools": excluded}
+
+    # When / Then: it keeps the shell and file writes there, so it allows a run's steps
+    assert chat.agent_allows_workflows([agent], "mine") is True
+
+
+@pytest.mark.parametrize(
+    ("tools", "allowed"),
+    [
+        (["execute_bash", "fs_write"], False),
+        (["execute_bash", "fs_write", "str_replace"], True),
+    ],
+)
+def test_a_listed_write_tool_counts_only_when_no_exclusion_takes_it(tools, allowed):
+    # Given: an agent listing the shell and write tools, with fs_write excluded
+    agent = {"id": "mine", "tools": tools, "excludedTools": ["fs_write"]}
+
+    # When / Then: it allows a run's steps only while another listed write tool is left
+    assert chat.agent_allows_workflows([agent], "mine") is allowed
+
+
+@pytest.mark.parametrize("code_intelligence", [True, False])
+@pytest.mark.parametrize("tools", ["*", ["execute_bash", "fs_write", "code"]])
+def test_excluding_every_file_writer_but_code_gives_no_workflows(
+    monkeypatch, tools, code_intelligence
+):
+    # Given: kiro-cli's code intelligence on or off, and an agent whose exclusions are
+    # the projection of "fs_write", every file writer but code (Kiro Agent mounts code
+    # only with code intelligence on)
+    monkeypatch.setattr(
+        kas_cli_settings,
+        "kiro_cli_code_intelligence_enabled",
+        lambda *_args, **_kwargs: code_intelligence,
+    )
+    agent = {
+        "id": "mine",
+        "tools": tools,
+        "excludedTools": ["fs_write", "str_replace", "fs_append", "delete_file"],
+    }
+
+    # When / Then: code does not count as a write tool, so it does not allow a run's steps
+    assert chat.agent_allows_workflows([agent], "mine") is False
+
+
+@pytest.mark.asyncio
+async def test_a_chat_in_a_remote_workspace_gets_no_workflows(monkeypatch):
+    # Given: the switch on, and a chat whose session runs in a remote workspace with
+    # an agent that has the shell and writes on this machine
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+    rt, sent = _kas_runtime(monkeypatch)
+    rt._remote_workspace = {"server": {"name": "ws", "args": []}, "workdir": "/guest"}
+
+    # When: the chat's session loads
+    await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
+
+    # Then: its built-ins are the workspace's tools, so it is told workflows are off
+    params = sent[0][1]
+    assert _workflows_meta(params) == {"enabled": False}
+    (agent,) = params["_meta"]["kiro"]["customAgents"]
+    assert "execute_bash" not in agent["tools"] and "run_workflow" not in agent["tools"]
+    assert not chat.started_with_workflows("chat-abc", "sid-1")
+
+
+@pytest.mark.asyncio
+async def test_a_load_that_turns_workflows_off_forgets_the_chats_record(monkeypatch):
+    # Given: a chat whose session loaded with workflows on
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+    rt, _sent = _kas_runtime(monkeypatch)
+    await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
+    assert chat.started_with_workflows("chat-abc", "sid-1")
+
+    # When: its agent's list is narrowed and the same session loads again
+    rt, sent = _kas_runtime(monkeypatch, tools=["fs_read"])
+    await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
+
+    # Then: the load says off, and the chat is not recorded with workflows
+    assert _workflows_meta(sent[0][1]) == {"enabled": False}
+    assert not chat.started_with_workflows("chat-abc", "sid-1")
 
 
 def test_workflow_tools_join_only_the_active_agents_list_without_mutating_it():
@@ -142,7 +390,7 @@ async def test_only_a_dashboard_chat_gets_the_surface(monkeypatch, session_key):
     rt, sent = _kas_runtime(monkeypatch)
     await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key=session_key)
     assert _workflows_meta(sent[0][1]) is None
-    assert not chat.has_kas_workflows(session_key)
+    assert not chat.has_kas_workflows(session_key, ChatProvider(FakeRuntime(), "sid-1"))
 
 
 @pytest.mark.asyncio
@@ -172,7 +420,7 @@ async def test_a_workflows_session_loads_with_them_off_after_the_switch_and_a_re
 
     # Then: the load says off, so KAS does not keep the value it saved while on
     assert _workflows_meta(sent[0][1]) == {"enabled": False}
-    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == []
+    assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == _BROAD
 
 
 def test_the_workflow_setting_merges_into_an_existing_kiro_envelope():
@@ -186,32 +434,53 @@ def test_the_workflow_setting_merges_into_an_existing_kiro_envelope():
     }
 
 
-def test_enabled_chats_stay_bounded(monkeypatch):
+@pytest.mark.asyncio
+async def test_enabled_chats_stay_bounded(monkeypatch):
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
     monkeypatch.setattr(chat, "_MAX_ENABLED_CHATS", 2)
+    rt, _sent = _kas_runtime(monkeypatch)
     for n in range(3):
-        chat.record_session_workflows(f"chat-{n}", True)
+        await rt.load_session(
+            "", f"sid-{n}", cwd="/work", agent="kirocrew", session_key=f"chat-{n}"
+        )
     assert list(chat._ENABLED_CHATS) == ["chat-1", "chat-2"]
 
 
 # ── Crew's own workflow tool in such a chat ──
 
 
-def _request(session_key: str):
+class _Sessions:
+    def __init__(self, providers: dict):
+        self.providers = providers
+
+    def get_provider(self, key):
+        return self.providers.get(key)
+
+
+def _request(session_key: str, sessions: _Sessions):
+    from aiohttp import web
+
+    app = web.Application()
+    app["state"] = MagicMock(sessions=sessions)
     headers = {"X-Session-Key": session_key} if session_key else {}
-    return make_mocked_request("POST", "/api/workflows/run_intent", headers=headers)
+    return make_mocked_request("POST", "/api/workflows/run_intent", headers=headers, app=app)
 
 
-def test_crew_authoring_is_redirected_only_in_a_chat_with_the_surface():
+@pytest.mark.asyncio
+async def test_crew_authoring_is_redirected_only_in_a_chat_with_the_surface(monkeypatch):
     from kiro_crew.dashboard.handlers.workflows import _kas_chat_redirect
 
-    chat._ENABLED_CHATS["chat-abc"] = None
-    refused = _kas_chat_redirect(_request("chat-abc"))
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: True)
+    chat.note_workflow_chat("dashboard:chat-abc", "sid-1")
+    live = ChatProvider(FakeRuntime(), "sid-1")
+    sessions = _Sessions({"chat-abc": live, "dashboard:chat-abc": live})
+    refused = await _kas_chat_redirect(_request("chat-abc", sessions))
     assert refused is not None and refused.status == 409
     assert b"run_workflow" in refused.body and b"kas_workflows_in_chat" in refused.body
     # The MCP stub names the chat with the dashboard: prefix; same chat.
-    assert _kas_chat_redirect(_request("dashboard:chat-abc")) is not None
-    assert _kas_chat_redirect(_request("chat-other")) is None
-    assert _kas_chat_redirect(_request("")) is None
+    assert await _kas_chat_redirect(_request("dashboard:chat-abc", sessions)) is not None
+    assert await _kas_chat_redirect(_request("chat-other", sessions)) is None
+    assert await _kas_chat_redirect(_request("", sessions)) is None
 
 
 # ── The config that turns it on ──

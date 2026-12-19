@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -120,8 +120,9 @@ def _chat_id(session_key: str) -> str:
 async def wants_workflows(session_key: str) -> bool:
     """Whether a KAS session owned by *session_key* asks to start with workflows on.
 
-    Records nothing: the session start decides whether its runtime can route the
-    runs and records what the session got (:func:`record_session_workflows`).
+    A chat it answers no for is forgotten by :func:`has_kas_workflows`. The session
+    start decides whether its agent allows the tools and its runtime can route the
+    runs, and records a yes once KAS accepted the session (:func:`note_workflow_chat`).
     Async because the config fallback reads disk: the caller is on the event loop,
     inside a session start. A session that starts while the gateway installs the
     router's turn starter waits for that install first (:func:`note_dashboard_wiring`).
@@ -131,42 +132,67 @@ async def wants_workflows(session_key: str) -> bool:
     wiring = _DASHBOARD_WIRING
     if wiring is not None and not wiring.done():
         await asyncio.wait({wiring})
-    return await asyncio.to_thread(chat_workflows_enabled)
+    enabled = await asyncio.to_thread(chat_workflows_enabled)
+    if not enabled:
+        forget_workflow_chat(session_key)
+    return enabled
 
 
-def record_session_workflows(session_key: str, enabled: bool) -> None:
-    """Record whether the KAS session starting for *session_key* was sent the workflow tools.
+def forget_workflow_chat(session_key: str) -> None:
+    """Forget that *session_key*'s chat runs with workflows on.
 
-    Called by a session start or load with what it sent (``kas_workflows_on``, after
-    the sink check), so a session the router could not be built for is recorded
-    without them, and :func:`has_kas_workflows` answers as each session start or load
-    sent it. A warm pool claim keeps the chat's earlier record, and an MCP re-inject
-    that keeps the running session still rewrites it, so on those two paths the record
-    can differ from what the chat's model holds. A key that names no dashboard chat
-    records nothing.
+    Called when the switch is off and by a session start or load that turned them
+    off for the chat's agent, so :func:`has_kas_workflows` answers no for it.
     """
-    if not is_chat_session_key(session_key):
-        return
+    _ENABLED_CHATS.pop(_chat_id(session_key), None)
+
+
+def note_workflow_chat(session_key: str, session_id: str) -> None:
+    """Record that *session_key*'s chat now runs on KAS session *session_id*, with workflows on.
+
+    Called by a session start or load once KAS accepted a frame that turned them on.
+    """
     chat_id = _chat_id(session_key)
     _ENABLED_CHATS.pop(chat_id, None)
-    if enabled:
-        _ENABLED_CHATS[chat_id] = None
-        while len(_ENABLED_CHATS) > _MAX_ENABLED_CHATS:
-            _ENABLED_CHATS.pop(next(iter(_ENABLED_CHATS)))
+    _ENABLED_CHATS[chat_id] = _session_key_of(session_id)
+    while len(_ENABLED_CHATS) > _MAX_ENABLED_CHATS:
+        _ENABLED_CHATS.pop(next(iter(_ENABLED_CHATS)))
 
 
-def has_kas_workflows(session_key: str) -> bool:
-    """Whether *session_key*'s current KAS session was started with workflows on.
+def has_kas_workflows(session_key: str, provider: Any) -> bool:
+    """Whether *provider*, *session_key*'s live session, has KAS's workflow tools.
 
-    In memory, by design: a gateway restart starts every chat's session again,
-    and that start records the answer anew.
+    True only while it runs on a harness that brings the engine (``session_binding``)
+    as the very session the chat was last started or loaded on with workflows on, so a
+    chat moved to another harness or onto another session answers no. In memory, by
+    design: a gateway restart starts every chat's session again, and that start
+    records the answer anew.
     """
-    return bool(session_key) and _chat_id(session_key) in _ENABLED_CHATS
+    from kiro_crew.kas_workflows.router_base import session_binding
+
+    binding = session_binding(provider)
+    return binding is not None and started_with_workflows(session_key, binding[1])
 
 
-#: Insertion-ordered set (dict keys) of chats whose session has the surface on.
-_ENABLED_CHATS: dict[str, None] = {}
+def started_with_workflows(session_key: str, session_id: str) -> bool:
+    """Whether *session_key*'s chat was last started or loaded on KAS session *session_id*
+    with workflows on (:func:`note_workflow_chat`)."""
+    if not session_key or not session_id:
+        return False
+    return _ENABLED_CHATS.get(_chat_id(session_key)) == _session_key_of(session_id)
+
+
+#: Chats whose session was started or loaded with the surface on (insertion-ordered,
+#: bounded), each with the digest of that KAS session's id.
+_ENABLED_CHATS: dict[str, str] = {}
 _MAX_ENABLED_CHATS = 1024
+
+
+def _session_key_of(session_id: str) -> str:
+    """A fixed-size key for *session_id*: the engine's id is kept by its digest, never whole."""
+    import hashlib
+
+    return hashlib.sha256(session_id.encode("utf-8", "replace")).hexdigest()
 
 
 #: KAS's chat-pool workflow tools. A custom agent's ``tools`` allowlist filters
@@ -187,6 +213,118 @@ WORKFLOW_CHAT_TOOLS = (
     "validate_workflow",
     "send_message",
 )
+
+
+class _StepTool(NamedTuple):
+    """One of Kiro Agent's tools, as its matcher sees it: an id and tags."""
+
+    id: str
+    #: Its tags in Kiro Agent (``tools/tool-tags.ts``), which an entry also matches.
+    tags: frozenset[str]
+
+
+#: The tools a run's steps use whatever the chat agent's list says: Kiro Agent's
+#: step agents carry the shell and file writes. A chat agent whose list grants
+#: neither cannot start work it could not do itself. The ids and tags are Kiro
+#: Agent's: the shell (``tools/default/execute-bash.ts``), and the file writers
+#: tagged ``write`` (``fs_write``, ``str_replace``, ``fs_append``, the ones its
+#: ``workflow/agent-write-access.ts`` ``FILE_WRITER_PROBE_TOOLS`` counts, plus
+#: ``delete_file``). ``code`` is tagged ``write`` too but is not counted: Kiro
+#: Agent mounts it only with code intelligence on, so an agent whose only write
+#: tool is ``code`` gets no workflows.
+_STEP_SHELL = tuple(
+    _StepTool(i, frozenset({"shell", "@builtin"})) for i in ("execute_bash", "execute_pwsh")
+)
+_STEP_WRITES = tuple(
+    _StepTool(i, frozenset({"write", "@builtin"}))
+    for i in ("fs_write", "str_replace", "fs_append", "delete_file")
+)
+#: The tool that starts a run (``tools/run-workflow.ts``); a list naming it asks for runs.
+_RUN_TOOL = (_StepTool("run_workflow", frozenset({"@builtin"})),)
+#: The shell's two ids, which Kiro Agent's matcher pairs for an exact entry
+#: (``tools/tool-filter.ts`` ``PLATFORM_TOOL_ALIASES``).
+_PLATFORM_ALIASES = {"execute_bash": "execute_pwsh", "execute_pwsh": "execute_bash"}
+
+
+def _matches(tool: _StepTool, pattern: str) -> bool:
+    """Kiro Agent's ``matchesPattern`` (``tools/tool-filter.ts``): *pattern* against *tool*.
+
+    A ``*`` or ``?`` pattern matches the tool's id or a tag as a whole; any other
+    entry equals the id, the id's shell pair, or a tag. Nothing else: the list read
+    is the projected one Kiro Agent filters its tools with.
+    """
+    words = (tool.id, *tool.tags)
+    if "*" in pattern or "?" in pattern:
+        return any(_glob_matches(pattern, word) for word in words)
+    return pattern in words or _PLATFORM_ALIASES.get(pattern) == tool.id
+
+
+def _glob_matches(pattern: str, word: str) -> bool:
+    """Whether *word* matches *pattern* whole: ``*`` any run of characters, ``?`` any one.
+
+    Walks both strings once and, on a mismatch, goes back only to the last ``*``, so
+    it takes at most ``len(pattern) * len(word)`` steps. A regex with one ``.*`` per
+    ``*`` instead tries every way of splitting the word between them: for a glob with
+    many ``*`` and a suffix that never matches, enough to stall the event loop that
+    session create and load run on.
+    """
+    p = w = 0
+    star = -1  # where the last ``*`` read is in the pattern, -1 before any
+    star_end = 0  # where the run that ``*`` stands for ends in the word
+    while w < len(word):
+        if p < len(pattern) and pattern[p] == "*":
+            star, star_end = p, w
+            p += 1
+        elif p < len(pattern) and pattern[p] in ("?", word[w]):
+            p += 1
+            w += 1
+        elif star >= 0:
+            star_end += 1
+            p, w = star + 1, star_end
+        else:
+            return False
+    return pattern[p:].strip("*") == ""
+
+
+def agent_allows_workflows(agents: list[dict[str, Any]] | None, active_agent: str) -> bool:
+    """Whether *active_agent*'s projected definition in *agents* allows what a run's steps do.
+
+    True for a ``"*"`` list, a list matching ``run_workflow``, or one matching both
+    the shell and a write tool, when no ``excludedTools`` entry matches the shell or
+    ``run_workflow`` and at least one write tool is left after them (Kiro Agent's
+    filter removes only the tools an exclusion matches); each entry read as Kiro
+    Agent's matcher reads it (:func:`_matches`). False for any other list, for a
+    definition with no list, and when *agents* holds no definition of
+    *active_agent*: such a chat starts with workflows off.
+    """
+    for definition in agents or ():
+        if not isinstance(definition, dict) or definition.get("id") != active_agent:
+            continue
+        excluded = _entries(definition.get("excludedTools"))
+
+        def dropped(tool: _StepTool) -> bool:
+            return any(_matches(tool, e) for e in excluded)
+
+        writes = tuple(t for t in _STEP_WRITES if not dropped(t))
+        if not writes or any(dropped(t) for t in (*_STEP_SHELL, *_RUN_TOOL)):
+            return False
+        tools = definition.get("tools")
+        if tools == "*":
+            return True
+        entries = _entries(tools)
+
+        def granted(group: tuple[_StepTool, ...]) -> bool:
+            return any(_matches(t, e) for e in entries for t in group)
+
+        return granted(_RUN_TOOL) or (granted(_STEP_SHELL) and granted(writes))
+    return False
+
+
+def _entries(value: Any) -> list[str]:
+    """The string entries of a ``tools`` or ``excludedTools`` *value*; none for a non-list."""
+    if not isinstance(value, list):
+        return []
+    return [e for e in value if isinstance(e, str)]
 
 
 def with_workflow_tools(
@@ -348,14 +486,17 @@ __all__ = [
     "REWIND_UNREADABLE_MESSAGE",
     "RunsUnreadable",
     "WORKFLOW_CHAT_TOOLS",
+    "agent_allows_workflows",
     "workflow_settings",
     "chat_workflows_enabled",
     "dashboard_wired",
+    "forget_workflow_chat",
     "has_kas_workflows",
     "note_dashboard_wiring",
+    "note_workflow_chat",
     "is_chat_session_key",
-    "record_session_workflows",
     "runs_since",
+    "started_with_workflows",
     "wants_workflows",
     "with_workflow_tools",
 ]

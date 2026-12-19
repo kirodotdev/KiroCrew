@@ -1,15 +1,27 @@
-"""A dashboard turn's Kiro Workflows phase once it holds its session (``_turn_kas_workflows``)."""
+"""A dashboard turn's Kiro Workflows steps: the phase once it holds its session
+(``_turn_kas_workflows``), and the check before its claim on a session that has
+workflow tools a start would leave off (``_kas_workflows_outlive_the_switch``)."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.chat_runner import KiroCrewConfig, kas_workflows_enabled, logger
+    from kiro_crew.dashboard.chat_runner import (
+        DashboardState,
+        KiroCrewConfig,
+        kas_workflows_enabled,
+        logger,
+    )
     from kiro_crew.dashboard.chat_turn.kas_step_mode import (
+        _kas_card_turn_reader,
         _kas_step_identity_reader,
         _kas_step_mode_reader,
+        _kas_step_unattended_reader,
         _kas_turn_channel_reader,
+        _kas_turn_job_wake_reader,
+        _kas_turn_self_wake_reader,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
 
@@ -27,8 +39,8 @@ def _on_kiro_agent(client: Any) -> bool:
     return getattr(runtime, "acp_backend", "") in ACP_BACKENDS_NATIVE_WORKFLOWS
 
 
-def _session_has_workflows(session_key: str) -> bool:
-    """Whether the Kiro Agent session claimed under *session_key* got the workflow tools.
+def _session_has_workflows(session_key: str, client: Any) -> bool:
+    """Whether *client*, the Kiro Agent session claimed under *session_key*, got the workflow tools.
 
     *session_key* is the turn's claimed key (``turn.session_key``), the one the session's
     start recorded its answer under; a result tab linked to another chat's session holds
@@ -37,7 +49,7 @@ def _session_has_workflows(session_key: str) -> bool:
     """
     from kiro_crew.kas_workflows.chat import has_kas_workflows
 
-    return has_kas_workflows(session_key)
+    return has_kas_workflows(session_key, client)
 
 
 def _router_sent(turn: _ChatTurn) -> bool:
@@ -87,7 +99,10 @@ async def _turn_kas_workflows(
         or turn._kas_observe
         or (
             on_kiro_agent
-            and (kas_workflows_enabled(loaded_cfg) or _session_has_workflows(turn.session_key))
+            and (
+                kas_workflows_enabled(loaded_cfg)
+                or _session_has_workflows(turn.session_key, turn.client)
+            )
         )
     ):
         return None
@@ -115,6 +130,12 @@ async def _turn_kas_workflows(
                 _kas_step_mode_reader(state, slot),
                 identity=_kas_step_identity_reader(slot),
                 turn_channel=_kas_turn_channel_reader(slot),
+                card_turn=_kas_card_turn_reader(slot),
+                unattended=_kas_step_unattended_reader(slot),
+                turn_self_wake=_kas_turn_self_wake_reader(
+                    slot, self_wake=turn._directive_self_wake is True
+                ),
+                turn_job_wake=_kas_turn_job_wake_reader(slot),
             )
         except Exception:  # noqa: BLE001 -- never costs the turn
             logger.debug("KAS workflow chat not noted", exc_info=True)
@@ -163,3 +184,24 @@ async def _turn_kas_workflows(
         except Exception:  # noqa: BLE001 -- never costs the turn
             logger.debug("KAS workflow reattach not scheduled", exc_info=True)
     return None
+
+
+async def _kas_workflows_outlive_the_switch(state: DashboardState, session_key: str) -> bool:
+    """Whether *session_key*'s live session has Kiro Agent's workflow tools a start would not get.
+
+    True when that session is the Kiro Agent session the chat was started or loaded on
+    with them (``has_kas_workflows``) and a session start now leaves them off
+    (``chat_workflows_enabled``). Kiro Agent reads the setting only when a session
+    starts or loads, so such a session keeps ``run_workflow`` until it is reset. The
+    switch is read only for such a session, so a chat on another harness awaits nothing
+    and loads no Kiro Workflows module.
+    """
+    provider = state.sessions.get_provider(session_key)
+    if not _on_kiro_agent(provider):
+        return False
+    from kiro_crew.kas_workflows.chat import chat_workflows_enabled, has_kas_workflows
+
+    if not has_kas_workflows(session_key, provider):
+        return False
+    # The switch's fallback reads config.json: off the loop.
+    return not await asyncio.to_thread(chat_workflows_enabled)

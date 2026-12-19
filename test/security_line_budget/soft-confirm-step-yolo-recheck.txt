@@ -1,0 +1,2 @@
++2
+security/soft_confirm.py: the module docstring says that turning YOLO on while a Kiro Workflows step waits on this question judges the step again, and it goes ahead only where YOLO then reaches its run and nothing else holds it. Docstring only; no pattern, catalog row or check changes.

@@ -353,6 +353,32 @@ def user_input_answered(answer: str) -> dict[str, Any]:
     return {"action": "answered", "answer": answer}
 
 
+def offers_a_tainted_answer(params: Mapping[str, Any], method: str) -> bool:
+    """Whether a question of *method* offers an answer the display redaction would change.
+
+    The person would then pick a text other than the one sent back as theirs, so the
+    chat's own question path declines such a question unasked (``security.refuses``:
+    a credential the redaction masks, or a flagged URL). Read on each option's title
+    and sub-option titles on ``_kiro/userInput``, and each option's name on the
+    permission bridge, within the caps the builders read. The question's text and the
+    descriptions are not read: they are shown redacted.
+    """
+    from kiro_crew.agent_sdk.kas_workflows_driver import user_input_method
+    from kiro_crew.security import refuses
+
+    user_input = method == user_input_method()
+    for raw in wire.as_list(params.get("options"))[:_MAX_OPTIONS]:
+        item = wire.as_mapping(raw) or {}
+        texts = [item.get("title" if user_input else "name")]
+        if user_input:
+            subs = wire.as_list(item.get("subOptions"))[:_MAX_SUB_OPTIONS]
+            texts += [(wire.as_mapping(sub) or {}).get("title") for sub in subs]
+        # The window ``_shown`` redacts a label from, so a secret its cap cuts is seen whole.
+        if any(isinstance(t, str) and refuses(t[: _MAX_LABEL_CHARS * 4], _redact) for t in texts):
+            return True
+    return False
+
+
 def dismiss_result_for(method: str) -> dict[str, Any]:
     """The "no answer" result for a request of *method*, before any question is built.
 
@@ -377,10 +403,16 @@ def question_from_request(
     path: str | None,
     slot: str | None,
 ) -> PendingQuestion | None:
-    """A held question for a question-shaped request, or None when it has no usable option."""
+    """A held question for a question-shaped request, or None when it has no usable option.
+
+    Options are deduplicated by id and by label: the person picks by label, so a
+    second option shown like the first could not be told apart, and picking it would
+    send the first's id.
+    """
     tool_call = wire.as_mapping(params.get("toolCall")) or {}
     options: list[QuestionOption] = []
     seen: set[str] = set()
+    labels: set[str] = set()
     for raw in wire.as_list(params.get("options"))[:_MAX_OPTIONS]:
         item = wire.as_mapping(raw) or {}
         option_id = _kept_id(item.get("optionId"))
@@ -388,8 +420,9 @@ def question_from_request(
             continue
         seen.add(option_id)
         label = _shown(wire.as_str(item.get("name")) or option_id, _MAX_LABEL_CHARS) or ""
-        if not label:
+        if not label or label in labels:
             continue
+        labels.add(label)
         options.append(QuestionOption(option_id=option_id, label=label))
     if not options:
         return None
@@ -603,6 +636,7 @@ __all__ = [
     "SubOption",
     "dismiss_result_for",
     "is_question_request",
+    "offers_a_tainted_answer",
     "plan_nodes",
     "plan_payload",
     "plan_view",

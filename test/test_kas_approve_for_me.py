@@ -431,7 +431,15 @@ def test_a_session_tied_to_a_channel_holds_it_off(_permitted, flag, value):
     assert _permitted.owner_allows(state, "dashboard:1") is False
 
 
-@pytest.mark.parametrize("flag", ["_turn_channel_origin", "_turn_channel_narrowed"])
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "_turn_channel_origin",
+        "_turn_channel_narrowed",
+        # The turn read the end of a run channel content started.
+        "_turn_run_from_channel",
+    ],
+)
 def test_a_turn_from_a_channel_holds_it_off(_permitted, flag):
     slot = _slot("dashboard:1", running=True)
     state = _state([slot], keys={"dashboard:1"})

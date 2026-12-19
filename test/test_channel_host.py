@@ -35,6 +35,8 @@ def _state(**fields: Any) -> Any:
     """A dashboard state stand-in: YOLO is off unless a test turns it on."""
     fields.setdefault("is_yolo_active", lambda: False)
     fields.setdefault("flush_slot_now", lambda slot: None)
+    # No live session under any key: no chat's session has the workflow tools.
+    fields.setdefault("sessions", SimpleNamespace(get_provider=lambda key: None))
     return SimpleNamespace(**fields)
 
 

@@ -4,7 +4,8 @@ Crew's own step grant is the only "always": every path that answers a non-plan
 step request (a person's pick, an approval mode, a recorded grant, the mode sweep,
 a reject) sends allow-once or a reject, whatever the request's shape. A KAS-side
 always-allow would persist a rule that skips Crew's deny-rule screen and its
-security event log.
+security event log. A plan request offers approve once or reject, and an Always
+that still arrives for it is sent once.
 """
 
 from __future__ import annotations
@@ -186,12 +187,38 @@ async def test_a_step_offering_only_always_allow_is_refused_and_can_still_be_rej
     assert rt.responses == [(1, {"outcome": {"outcome": "selected", "optionId": "no"}})]
 
 
+#: A plan request as Kiro Agent sends one: its four options, both Always kinds included.
+_PLAN = {
+    **_request(tool_id=wire.TOOL_UPDATE_WORKFLOW),
+    "options": [*_OPTIONS, {"optionId": "never", "kind": "reject_always", "name": "Never"}],
+}
+
+
 @pytest.mark.asyncio
-async def test_a_plan_handoff_still_passes_the_persons_always_through():
+async def test_a_steps_plan_request_offers_approve_once_or_reject():
+    # Given: a step's plan request held for a person
     router, rt, sink = await _router_with_step(["trust"])
-    plan = _request(tool_id=wire.TOOL_UPDATE_WORKFLOW)
-    await _ask(router, rt, sink, 1, plan)
+
+    # When: it is held
+    await _ask(router, rt, sink, 1, _PLAN)
+
+    # Then: it offers no Always, as the chat's own plan request offers none
     [card] = router.approvals()
-    assert router._pending[card["key"]].is_plan
-    await router.answer(card["key"], "always")
-    assert rt.responses == [(1, {"outcome": {"outcome": "selected", "optionId": "always"}})]
+    assert card["isPlan"] and [o["kind"] for o in card["options"]] == ["allow_once", "reject_once"]
+
+
+@pytest.mark.parametrize("always, once", [("always", "yes"), ("never", "no")])
+@pytest.mark.asyncio
+async def test_an_always_that_still_arrives_for_a_plan_is_sent_once(always, once):
+    # Given: a step's plan request held for a person
+    router, rt, sink = await _router_with_step(["trust"])
+    await _ask(router, rt, sink, 1, _PLAN)
+    [card] = router.approvals()
+
+    # When: an Always arrives for it
+    await router.answer(card["key"], always)
+
+    # Then: it goes out once, so Kiro Agent keeps no rule, and the step's next plan asks
+    assert rt.responses == [(1, {"outcome": {"outcome": "selected", "optionId": once}})]
+    await _ask(router, rt, sink, 2, _PLAN)
+    assert _held_key(router, 2) is not None

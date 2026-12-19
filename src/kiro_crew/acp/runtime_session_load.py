@@ -528,6 +528,8 @@ async def load_session(
     parking: dict[str, Any] | None = None
     # The native memory policy the load actually asks KAS for; "" states none.
     sent_kas_memory_mode = ""
+    # Whether this load asks KAS for the workflow surface (KAS only).
+    kas_workflows_on = False
     # What this load stated for background jobs; its queue follows it.
     kas_jobs = False
     if self._acp_backend == ACP_BACKEND_KAS:
@@ -620,9 +622,13 @@ async def load_session(
         from kiro_crew.kas_workflows import chat as kas_chat
 
         kas_wants = await kas_chat.wants_workflows(session_key)
-        # Asked only for a chat that wants the tools: it may build the router (see create_session).
-        kas_workflows_on = kas_wants and routes_runs(self._workflow_sink)
-        kas_chat.record_session_workflows(session_key, kas_workflows_on)
+        # Only for an agent whose own tools allow what a run's steps do, and asked only
+        # for a chat that wants the tools: it may build the router (see create_session).
+        kas_workflows_on = (
+            kas_wants
+            and kas_chat.agent_allows_workflows(kas_agents, active_agent)
+            and routes_runs(self._workflow_sink)
+        )
         if kas_workflows_on:
             attach_kas_custom_agents(
                 load_params,
@@ -784,6 +790,15 @@ async def load_session(
         if "modes" not in resp and self.acp_backend not in ACP_BACKENDS_LOAD_WITHOUT_MODES:
             raise AcpRuntimeError(f"{restore_method} did not resume session {resume_sid}: {resp}")
         loaded_session_id = resume_sid
+        if self._acp_backend == ACP_BACKEND_KAS:
+            # The record of what Kiro Agent accepted, read only on its path.
+            from kiro_crew.kas_workflows import chat as kas_chat
+
+            if kas_workflows_on:
+                kas_chat.note_workflow_chat(session_key, resume_sid)
+            elif kas_chat.started_with_workflows(session_key, resume_sid):
+                # This very session is now without them: its chat's record goes too.
+                kas_chat.forget_workflow_chat(session_key)
     except AcpFrameTooLarge as exc:
         exc.session_start_failed = True
         raise

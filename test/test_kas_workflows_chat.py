@@ -73,17 +73,39 @@ def test_only_update_workflow_is_a_plan_handoff():
     assert not chat.is_plan_handoff("")
 
 
-def test_a_chat_start_records_whether_its_session_has_workflows(monkeypatch):
+def _live(session_id: str, backend: str = ACP_BACKEND_KAS):
+    """A chat's live session provider on *backend*, as ``session_binding`` reads one."""
+    runtime = SimpleNamespace(acp_backend=backend)
+    return SimpleNamespace(client=SimpleNamespace(runtime=runtime, session_id=session_id))
+
+
+def test_a_chat_has_the_workflow_tools_only_on_the_session_started_with_them(monkeypatch):
+    # Given: chat-1 recorded as loaded on Kiro Agent session s1 with workflows on
     monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
-    chat.record_session_workflows("dashboard:chat-1", True)
-    # Both spellings of one chat are the same chat.
-    assert chat.has_kas_workflows("chat-1") and chat.has_kas_workflows("dashboard:chat-1")
-    chat.record_session_workflows("chat-1", False)
-    assert not chat.has_kas_workflows("chat-1")
-    # A worker or channel session is never recorded.
-    chat.record_session_workflows("worker:abc", True)
-    assert not chat.has_kas_workflows("worker:abc")
-    assert not chat.has_kas_workflows("")
+    chat.note_workflow_chat("dashboard:chat-1", "s1")
+
+    # When / Then: only that live session has them, under either spelling of the chat
+    assert chat.has_kas_workflows("chat-1", _live("s1"))
+    assert chat.has_kas_workflows("dashboard:chat-1", _live("s1"))
+    assert not chat.has_kas_workflows("chat-1", _live("s2"))
+    assert not chat.has_kas_workflows("chat-1", _live("s1", backend="kiro"))
+    assert not chat.has_kas_workflows("chat-1", None)
+    assert not chat.has_kas_workflows("", _live("s1"))
+
+
+@pytest.mark.asyncio
+async def test_a_switched_off_start_forgets_the_chat(monkeypatch):
+    # Given: chat-1 recorded on s1 with workflows on, then the switch off
+    monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
+    chat.note_workflow_chat("chat-1", "s1")
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: False)
+
+    # When: the chat's next session start asks
+    assert await chat.wants_workflows("dashboard:chat-1") is False
+
+    # Then: the chat is not recorded with them; a worker or channel session never asks
+    assert not chat.has_kas_workflows("chat-1", _live("s1"))
+    assert await chat.wants_workflows("worker:abc") is False
 
 
 @pytest.mark.asyncio
@@ -97,7 +119,7 @@ async def test_asking_whether_a_chat_wants_workflows_records_nothing(monkeypatch
 
     # Then: it wants them, and only the start's own record names the chat
     assert wants is True
-    assert not chat.has_kas_workflows("chat-1")
+    assert not chat.has_kas_workflows("chat-1", _live("s1"))
     assert await chat.wants_workflows("worker:abc") is False
 
 
@@ -105,8 +127,9 @@ def test_the_record_of_chats_with_workflows_is_bounded(monkeypatch):
     monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
     monkeypatch.setattr(chat, "_MAX_ENABLED_CHATS", 2)
     for n in range(3):
-        chat.record_session_workflows(f"chat-{n}", True)
+        chat.note_workflow_chat(f"chat-{n}", f"s{n}")
     assert list(chat._ENABLED_CHATS) == ["chat-1", "chat-2"]
+    assert all(len(digest) == 64 for digest in chat._ENABLED_CHATS.values()), "ids kept by digest"
 
 
 @pytest.mark.asyncio

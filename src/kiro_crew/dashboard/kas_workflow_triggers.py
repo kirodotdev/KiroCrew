@@ -127,13 +127,17 @@ def revision_publisher(
     return publish
 
 
-async def recheck_step_approvals(approving: Collection[str] = ()) -> int:
+async def recheck_step_approvals(
+    approving: Collection[str] = (), yolo_on: Collection[str] = ()
+) -> int:
     """Judge held step approvals again after a chat's mode changed; how many were answered.
 
     Called after every change of a chat's approval mode. A held step a rule now
     refuses is rejected. *approving* names the chats (slot keys) whose own held
     calls the change approved, the mode set to Trust or YOLO: their held steps that
-    now read Trust are approved too (``KasWorkflowRouter.recheck_pending``). The
+    now read Trust are approved too (``KasWorkflowRouter.recheck_pending``), and in
+    *yolo_on*, the chats the change turned YOLO on for, so is a held step only the
+    question before a cloud command that cannot be undone holds. The
     router skips every other held approval whose chat's mode did not change, so one
     call covers every chat. Nothing is decided while ``agent.kas_workflows`` is
     off: a held step then waits for a person. A gateway holding no approval reads
@@ -147,7 +151,7 @@ async def recheck_step_approvals(approving: Collection[str] = ()) -> int:
             return 0
         if not await asyncio.to_thread(kas_chat.chat_workflows_enabled):
             return 0
-        return int(await router.recheck_pending(approving))
+        return int(await router.recheck_pending(approving, yolo_on))
     except Exception:  # noqa: BLE001 -- the mode change already took; a held step waits
         logger.debug("KAS step approval recheck failed", exc_info=True)
         return 0
