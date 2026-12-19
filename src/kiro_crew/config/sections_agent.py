@@ -24,6 +24,7 @@ from kiro_crew.config.sections_agent_fields import (
     CODEX_EXTERNAL_SANDBOX_HELP,
     DEFAULT_CWD_ALLOWED_ROOTS,
     JAIL_MODE_AUTO,
+    KAS_API_KEY_HELP,
     KAS_AUTH_CALLBACK,
     KAS_AUTH_MODES,
     KAS_BUNDLE_DEFAULT_URL,
@@ -46,13 +47,12 @@ from kiro_crew.config.sections_agent_fields import (
 from kiro_crew.config.sections_defaults import DEFAULT_MODEL
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB as _DEFAULT_SPAWN_MIN_MEMORY_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_COST_GB as _DEFAULT_SUBAGENT_COST_GB
-from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS as _DEFAULT_SUBAGENT_MAX_TURNS
+from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_CREDITS as _DEFAULT_SUBAGENT_MAX_CREDITS
 from kiro_crew.constants import (
     DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS as _DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS,
 )
-from kiro_crew.constants import SUBAGENT_TIMEOUT_MAX as _SUBAGENT_TIMEOUT_MAX
+from kiro_crew.constants import DEFAULT_SUBAGENT_TIMEOUT_SECS as _DEFAULT_SUBAGENT_TIMEOUT_SECS
 from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN as _SUBAGENT_TIMEOUT_MIN
-from kiro_crew.constants import SUBAGENT_TIMEOUT_SECS as _SUBAGENT_TIMEOUT_SECS
 from kiro_crew.crewmate_worktree import BRANCH_PREFIX as _BRANCH_PREFIX
 from kiro_crew.effort import EFFORT_LEVELS
 
@@ -352,23 +352,17 @@ class AgentConfig:
         default=False,
         metadata=_meta(
             "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
-            "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in "
-            "with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the "
-            "key set in the gateway's environment or in the data home's .env is "
-            "handed to the engine, as kiro-cli's relay is handed it. For hosts that "
-            "cannot finish a browser sign-in, such as CI and test machines. A "
-            "stored Kiro Crew sign-in, even an expired one, still wins over the key "
-            "(remove it with 'kirocrew kas logout'), and with false a key in the "
-            "environment has no effect on this route. The agent's own commands can "
-            "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
-            "and the dashboard's sign-in card name the key as the sign-in in use, the "
-            "model picker lists the models the key is served once a chat has started, "
-            "and credit usage shows the balance of the key's account when Kiro "
-            "answers for the key (otherwise it says Kiro Crew is running on a key and "
-            "shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and "
-            "names the key. Sign out does not turn the key off: set "
-            "this to false and restart to stop using it.",
+            KAS_API_KEY_HELP["kas_api_key_sign_in"],
             # A running KAS process keeps the environment it started with.
+            restart=True,
+        ),
+    )
+    kas_api_key_first: bool = field(
+        default=False,
+        metadata=_meta(
+            "KAS: use KIRO_API_KEY before a stored sign-in",
+            KAS_API_KEY_HELP["kas_api_key_first"],
+            # Read at spawn: a running KAS process keeps the sign-in it started on.
             restart=True,
         ),
     )
@@ -1793,21 +1787,16 @@ class AgentConfig:
             enum=["full", "shadow", "withhold"],
         ),
     )
-    subagent_max_turns: int = field(
-        default=_DEFAULT_SUBAGENT_MAX_TURNS,
-        metadata=_meta("SubAgent Max Turns", "Default tool-call budget per subagent."),
-    )
     subagent_timeout_secs: int = field(
-        default=_SUBAGENT_TIMEOUT_SECS,
+        default=_DEFAULT_SUBAGENT_TIMEOUT_SECS,
         metadata=_meta(
             "SubAgent Timeout (seconds)",
-            "Wall-clock timeout per subagent execution. 0 uses the same default. "
-            f"Clamped to {_SUBAGENT_TIMEOUT_MIN}s..{_SUBAGENT_TIMEOUT_MAX}s at load "
-            "(0 is preserved). Raising it past 2 hours only helps the "
-            "fire-and-forget spawn_run path: a BLOCKING spawn_sub_agents call "
-            "collects for at most 2 hours whatever this is set to, so use "
-            "spawn_run for work longer than that.",
+            f"Wall-clock deadline per subagent; 0 is none. Under {_SUBAGENT_TIMEOUT_MIN}s is raised.",
         ),
+    )
+    subagent_max_credits: float = field(
+        default=_DEFAULT_SUBAGENT_MAX_CREDITS,
+        metadata=_meta("SubAgent Max Credits", "Credit budget per subagent; 0 is off."),
     )
     subagent_stall_idle_secs: int = field(
         default=120,

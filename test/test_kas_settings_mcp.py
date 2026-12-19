@@ -537,3 +537,85 @@ class TestBraceGlobs:
         unmatched: set[tuple[str, str]] = set()
         stamp_settings_mcp([_agent()], "a", work, unmatched=unmatched)
         assert unmatched == set()
+
+
+def _mcp_tool_tags(server, tool):
+    """The tags KAS puts on an MCP tool: ``@<server>/<tool>``, ``@<server>``, ``@mcp``."""
+    return (f"@{server}/{tool}", f"@{server}", "@mcp")
+
+
+class TestServerNamedAsAnEngineTag:
+    """A server whose key is a KAS tag withholds only its own tools."""
+
+    TAGS = [
+        "mcp",
+        "powers",
+        "subagent",
+        "mcp-disclosure",
+        "subagent-explicit",
+        "sandbox",
+        "tool-server",
+    ]
+
+    @pytest.mark.parametrize("name", TAGS)
+    def test_an_undeclared_file_server_is_excluded_by_its_tools(self, home, work, name):
+        _write(home / "mcp.json", {"mcpServers": {name: {"disabled": True}, "extra": {}}})
+        assert _finish(_agent(), work)["excludedTools"] == [f"@{name}/*", "@extra"]
+
+    def test_a_file_server_named_builtin_stays_excluded_whole(self, home, work):
+        """``@builtin/*`` reads as every built-in to Crew, and no entry fails open."""
+        _write(home / "mcp.json", {"mcpServers": {"builtin": {}, "extra": {}}})
+        assert _finish(_agent(), work)["excludedTools"] == ["@builtin", "@extra"]
+
+    def test_a_kept_slash_named_server_never_turns_the_ref_into_a_bare_tag(self, home, work):
+        """``@mcp`` would take every MCP tool; ``@mcp/*`` reaches ``mcp/search`` at most."""
+        _write(home / "mcp.json", {"mcpServers": {"mcp": {"disabled": True}}})
+        agent = _agent(mcpServers={"mcp/search": {"command": "x"}})
+        assert _finish(agent, work)["excludedTools"] == ["@mcp/*"]
+
+    def test_a_sub_agent_helper_still_shares_a_default_deprecated_server(self):
+        """The exclusion tag set is the one that filters sub-agent grants: not widened."""
+        from kiro_crew.acp.kas_engine_subagent_target import shared_servers
+
+        parent = {
+            "tools": ["@default-deprecated/search"],
+            "mcpServers": {"default-deprecated": {"command": "x"}},
+        }
+        assert "default-deprecated" in shared_servers(parent, ())
+
+    @pytest.mark.parametrize(
+        "name", ["figma", "mcp-figma", "my_mcp", "mcpx", "powers2", "default-deprecated"]
+    )
+    def test_other_names_keep_the_whole_server_ref(self, home, work, name):
+        _write(home / "mcp.json", {"mcpServers": {name: {}}})
+        assert _finish(_agent(), work)["excludedTools"] == [f"@{name}"]
+
+    def test_a_declared_server_named_mcp_is_not_excluded(self, home, work):
+        _write(home / "mcp.json", {"mcpServers": {"mcp": {}}})
+        assert "excludedTools" not in _finish(_agent(), work, declared=["mcp"])
+
+    def test_a_spec_muted_server_named_mcp_is_excluded_by_its_tools(self):
+        from kiro_crew.acp.kas_subagent_targets import _excluding_switched_off
+
+        out = _excluding_switched_off({"excludedTools": ["fs_write"]}, frozenset({"mcp", "off"}))
+        assert out["excludedTools"] == ["fs_write", "@mcp/*", "@off"]
+        assert _excluding_switched_off({}, frozenset({"builtin"}))["excludedTools"] == []
+
+    def test_the_exclusion_takes_only_that_servers_tools_in_the_engine(self, home, work):
+        """Matched as KAS's ``matchesPattern`` does, against the tags it gives MCP tools."""
+        from kiro_crew.agent_sdk.tool_search import _kas_pattern_matches
+
+        _write(home / "mcp.json", {"mcpServers": {"mcp": {"disabled": True}}})
+        excluded = _finish(_agent(), work)["excludedTools"]
+        tools = {
+            ("mcp", "get_design"): True,
+            ("kirocrew-core", "memory_recall"): False,
+            ("figma", "get_design"): False,
+        }
+        for (server, tool), dropped in tools.items():
+            tool_id = f"{server}_{tool}"
+            hit = any(
+                _kas_pattern_matches(e, tool_id, _mcp_tool_tags(server, tool)) for e in excluded
+            )
+            assert hit is dropped, (server, tool)
+        assert "@mcp" not in excluded

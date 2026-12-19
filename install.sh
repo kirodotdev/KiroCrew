@@ -501,7 +501,7 @@ elif has npm; then
     fi
 else
     warn "npm not available — install the agent backend later:"
-    detail "npm i -g $ACP_NPM_PKG"
+    detail "npm i -g $(acp_adapter_spec "$KIROCREW_APP_DIR" || printf '%s@<version>' "$ACP_NPM_PKG")"
 fi
 if [ "$WITH_KAS" -eq 1 ]; then
     info "The built-in KAS engine will be downloaded after install (skip with --no-kas); Kiro Crew uses it once you sign in to Kiro Crew."

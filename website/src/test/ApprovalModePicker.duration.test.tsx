@@ -1,13 +1,8 @@
 
-vi.mock("@radix-ui/react-dropdown-menu", async () => await import("./__mocks__/@radix-ui/react-dropdown-menu"))
-vi.mock('../api/client', () => ({
-  api: { chatMode: vi.fn().mockResolvedValue({}) },
-}))
-
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { Provider } from 'react-redux'
-import { MemoryRouter } from 'react-router-dom'
-import ApprovalModePicker from '../components/ApprovalModePicker'
+import { YoloConfirmationText } from '../components/yoloConfirmation'
+import { useAppSelector } from '../store'
 import { sseStatus } from '../store/dashboardSlice'
 import type { StatusData } from '../types'
 import { createTestStore } from './helpers'
@@ -23,19 +18,20 @@ const WS_FRAME = {
   uptime: '1h', sessions: 0, messages: 0, cron_jobs: 0, subagents: 0, lessons: 0,
 } as StatusData
 
+/** The YOLO confirmation as Settings > Security renders it: the duration from the stored status. */
+function ConfirmFromStatus() {
+  return <YoloConfirmationText duration={useAppSelector(s => s.dashboard.status?.yolo_duration)} />
+}
+
 function openYoloConfirm(store: ReturnType<typeof createTestStore>) {
   render(
     <Provider store={store}>
-      <MemoryRouter>
-        <ApprovalModePicker mode="normal" slotKey="dashboard:1" />
-      </MemoryRouter>
+      <ConfirmFromStatus />
     </Provider>,
   )
-  fireEvent.click(screen.getByLabelText('Approval mode: Normal'))
-  fireEvent.click(screen.getAllByRole('menuitem')[3]) // YOLO
 }
 
-describe('ApprovalModePicker YOLO confirm copy names the configured duration', () => {
+describe('YOLO confirm copy names the configured duration', () => {
   beforeEach(() => localStorage.clear())
 
   it('reads the duration from the HTTP status', () => {

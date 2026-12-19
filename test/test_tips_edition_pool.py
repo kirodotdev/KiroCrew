@@ -742,3 +742,173 @@ class TestPoolEntryValidation:
                 resp = await api_tips_next(req)
         assert resp.status == 200
         assert json.loads(resp.body)["tip"]["id"] == "edition-only-tip"
+
+
+_EDITION_THINKING_TIP = {
+    "id": "edition-thinking-tip",
+    "body": "Only this build has **Feature X**.",
+    "requires": ["keyboard"],
+    "source": "https://example.com/feature-x",
+}
+
+
+class TestEditionExploratoryBank:
+    """An edition pool serves its own thinking-row bank, never the public one."""
+
+    @staticmethod
+    async def _cache(tmp_path: Path, pool: TipsPool | None) -> tuple[object, object]:
+        _install(_PoolProvider(pool))
+        state = types.SimpleNamespace()
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            cache = await get_tips_cache(state)
+        return state, cache
+
+    @staticmethod
+    async def _route(state: object, tmp_path: Path) -> dict:  # type: ignore[type-arg]
+        from unittest.mock import MagicMock
+        from unittest.mock import patch as mpatch
+
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.tips import api_tips_exploratory
+
+        cfg = MagicMock()
+        cfg.dashboard.tips_enabled = True
+        cfg.dashboard.tips_contextual = False
+        with (
+            patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}),
+            mpatch("kiro_crew.tips.KiroCrewConfig") as mock_cfg,
+        ):
+            mock_cfg.load.return_value = cfg
+            req = make_mocked_request("GET", "/api/tips/exploratory")
+            req.app["state"] = state
+            resp = await api_tips_exploratory(req)
+        assert resp.status == 200
+        return json.loads(resp.body)
+
+    def test_pool_has_no_exploratory_bank_by_default(self) -> None:
+        assert TipsPool(pool_id="edition-v1").exploratory == ()
+        assert isinstance(
+            TipsPool(pool_id="edition-v1", exploratory=[dict(_EDITION_THINKING_TIP)]).exploratory,  # type: ignore[arg-type]
+            tuple,
+        )
+        with pytest.raises(TypeError, match="TipsPool.exploratory"):
+            TipsPool(pool_id="edition-v1", exploratory=None)  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    async def test_public_pool_still_serves_the_shipped_bank(self, tmp_path: Path) -> None:
+        from kiro_crew.tips_exploratory import load_exploratory_tips
+
+        reset_context()
+        state, cache = await self._cache(tmp_path, None)
+        shipped = [t["id"] for t in load_exploratory_tips()]
+        assert shipped
+        assert [t["id"] for t in cache.exploratory] == shipped  # type: ignore[attr-defined]
+        assert cache.metric_tip_ids == frozenset()  # type: ignore[attr-defined]
+        body = await self._route(state, tmp_path)
+        assert [t["id"] for t in body["tips"]] == shipped
+
+    @pytest.mark.asyncio
+    async def test_edition_without_a_bank_shows_no_thinking_tips(self, tmp_path: Path) -> None:
+        state, cache = await self._cache(tmp_path, _pool())
+        assert cache.exploratory == []  # type: ignore[attr-defined]
+        assert await self._route(state, tmp_path) == {"tips": []}
+
+    @pytest.mark.asyncio
+    async def test_edition_with_a_bank_serves_only_its_own_valid_tips(self, tmp_path: Path) -> None:
+        pool = TipsPool(
+            pool_id="edition-v1",
+            curated=(dict(_EDITION_TIP),),
+            exploratory=(
+                dict(_EDITION_THINKING_TIP),
+                {**_EDITION_THINKING_TIP, "id": "edition-thinking-tip"},  # repeated id
+                {**_EDITION_THINKING_TIP, "id": "Bad Id"},
+                {**_EDITION_THINKING_TIP, "id": "too-long", "body": "x" * 161},
+                {**_EDITION_THINKING_TIP, "id": "bad-key", "requires": ["no-such-key"]},
+                {**_EDITION_THINKING_TIP, "id": "edition-only-tip"},  # a curated id
+                "not-a-dict",  # type: ignore[arg-type]
+            ),
+        )
+        state, cache = await self._cache(tmp_path, pool)
+        assert [t["id"] for t in cache.exploratory] == ["edition-thinking-tip"]  # type: ignore[attr-defined]
+        body = await self._route(state, tmp_path)
+        assert body == {
+            "tips": [
+                {
+                    "id": "edition-thinking-tip",
+                    "body": _EDITION_THINKING_TIP["body"],
+                    "requires": ["keyboard"],
+                }
+            ]
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_thinking_tip_cannot_take_a_catalog_card_id(self, tmp_path: Path) -> None:
+        # The catalog fallback names its card "<doc>-tip"; feedback for an id in the
+        # thinking bank is read as a thinking-row reaction, so a shared id would
+        # leave that card's impression uncounted.
+        pool = TipsPool(
+            pool_id="edition-v1",
+            catalog=(CatalogEntry(feature="Edition Feature", summary="s", doc="edition.md"),),
+            exploratory=(
+                {**_EDITION_THINKING_TIP, "id": "edition-tip"},
+                dict(_EDITION_THINKING_TIP),
+            ),
+        )
+        _, cache = await self._cache(tmp_path, pool)
+        assert [t["id"] for t in cache.exploratory] == ["edition-thinking-tip"]  # type: ignore[attr-defined]
+
+    @pytest.mark.asyncio
+    async def test_edition_feedback_names_the_edition_tip(self, tmp_path: Path) -> None:
+        from unittest.mock import Mock
+
+        from aiohttp import streams
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.metrics import feature_usage as fu
+        from kiro_crew.tips import api_tips_feedback
+
+        class _Rec:
+            enabled = True
+
+            def __init__(self) -> None:
+                self.counters: list[dict] = []  # type: ignore[type-arg]
+
+            def counter(
+                self, name: str, value: int = 1, *, attrs: object = None, **kw: object
+            ) -> None:
+                self.counters.append({"name": name, "attrs": dict(attrs or {})})  # type: ignore[call-overload]
+
+            def histogram(self, *a: object, **k: object) -> None:
+                pass
+
+        pool = TipsPool(
+            pool_id="edition-v1",
+            curated=(dict(_EDITION_TIP),),
+            exploratory=(dict(_EDITION_THINKING_TIP),),
+        )
+        state, cache = await self._cache(tmp_path, pool)
+        assert cache.metric_tip_ids == frozenset({"edition-thinking-tip"})  # type: ignore[attr-defined]
+
+        async def _post(tip_id: str) -> None:
+            payload = streams.StreamReader(
+                Mock(_reading_paused=False), 2**16, loop=asyncio.get_event_loop()
+            )
+            payload.feed_data(json.dumps({"id": tip_id, "action": "shown"}).encode())
+            payload.feed_eof()
+            req = make_mocked_request("POST", "/api/tips/feedback", payload=payload)
+            req.app["state"] = state
+            with (
+                patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}),
+                patch("kiro_crew.metrics.provider.get_recorder", return_value=rec),
+            ):
+                assert (await api_tips_feedback(req)).status == 200
+
+        rec = _Rec()
+        await _post("edition-thinking-tip")
+        await _post("edition-unlisted-tip")
+        named, unnamed = [c["attrs"] for c in rec.counters if c["name"] == fu.TIPS_FEEDBACK]
+        assert named["source"] == "exploratory"
+        assert named["feature"] == "edition-thinking-tip"
+        assert unnamed["source"] == "other"
+        assert unnamed["feature"] == "other"

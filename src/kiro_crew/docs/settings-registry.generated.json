@@ -86,15 +86,6 @@
       "guidable": true
     },
     {
-      "id": "agent.max-turns-per-subagent",
-      "label": "Max Turns per Subagent",
-      "tab": "agent",
-      "route": "/settings/agent?highlight=key%3Aagent.subagent_max_turns",
-      "description": "How many tool calls one subagent may make before it stops. A turn is one tool call (1–1000). Default: 1000.",
-      "configKey": "agent.subagent_max_turns",
-      "guidable": true
-    },
-    {
       "id": "agent.model-strands",
       "label": "Model (Strands)",
       "tab": "agent",
@@ -808,20 +799,11 @@
       "guidable": true
     },
     {
-      "id": "chat.approval-mode-for-new-chats",
-      "label": "Approval Mode for New Chats",
-      "tab": "chat",
-      "route": "/settings/chat/sessions?highlight=key%3Adashboard.default_approval_mode",
-      "hint": "Trust also answers your block rules; locked safety rules still refuse, and risky actions like wiping a disk still ask. Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
-      "configKey": "dashboard.default_approval_mode",
-      "guidable": false
-    },
-    {
       "id": "chat.auto-compact-threshold",
       "label": "Auto-Compact Threshold",
       "tab": "chat",
       "route": "/settings/chat/advanced?highlight=key%3Asession.autocompact_pct",
-      "hint": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to KAS sessions, which compact on their own.",
+      "hint": "Context usage % at which auto-compaction triggers. Lower = more frequent compaction, longer sessions. Does not apply to Kiro Agent sessions, which compact on their own.",
       "configKey": "session.autocompact_pct",
       "guidable": true
     },
@@ -1927,7 +1909,7 @@
       "label": "Artifacts via Crew API",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.artifacts-via-crew-api",
-      "hint": "Covers: the Artifacts list, an artifact's Versions list, and its comments. Turn this off if a covered page fails to load.",
+      "hint": "Covers: the Artifacts list, an artifact's Versions list, its comments, and the open chat's finished replies and tool calls. Turn this off if a covered page fails to load.",
       "guidable": true
     },
     {
@@ -2005,21 +1987,21 @@
       "guidable": false
     },
     {
-      "id": "developer.kas-background-jobs",
-      "label": "KAS background jobs",
+      "id": "developer.kiro-agent-background-jobs",
+      "label": "Kiro Agent background jobs",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.kas-background-jobs",
+      "route": "/settings/developer/feature-previews?highlight=developer.kiro-agent-background-jobs",
       "description": "Each job that ends starts a turn, which uses credits.",
-      "hint": "In your own KAS chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
+      "hint": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
       "guidable": true
     },
     {
-      "id": "developer.kas-sub-agents",
-      "label": "KAS sub-agents",
+      "id": "developer.kiro-agent-sub-agents",
+      "label": "Kiro Agent sub-agents",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.kas-sub-agents",
+      "route": "/settings/developer/feature-previews?highlight=developer.kiro-agent-sub-agents",
       "description": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
-      "hint": "In KAS chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
+      "hint": "In Kiro Agent chats, the default agent runs quick sub-agents inside its turn. Off, sub-agents run as their own sessions in the Subagents panel.",
       "guidable": true
     },
     {
@@ -2062,6 +2044,14 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.mark-out-of-date-dashboard-fields",
       "hint": "Marks a field a bot has not updated for a day, or for the field's own limit, and reminds the bot to write it again.",
+      "guidable": true
+    },
+    {
+      "id": "developer.mcp-events",
+      "label": "MCP events",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.mcp-events",
+      "hint": "MCP servers that send events wake the Bots that use them, when the Bot's harness cannot listen for events itself. Each wake starts a Bot turn, which uses credits.",
       "guidable": true
     },
     {
@@ -2326,7 +2316,7 @@
       "label": "Font Family",
       "tab": "display",
       "route": "/settings/display/appearance?highlight=display.font-family",
-      "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic which supplies its own.",
+      "hint": "UI font family for the dashboard. Code font follows the active theme, except OpenDyslexic and Atkinson Hyperlegible, which supply their own.",
       "guidable": true
     },
     {

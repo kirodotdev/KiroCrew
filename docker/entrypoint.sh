@@ -71,6 +71,8 @@ CRED_KEYS="SLACK_BOT_TOKEN SLACK_APP_TOKEN KIROCREW_OWNER_ID DISCORD_BOT_TOKEN T
 # Append any per-host Jira tokens (JIRA_TOKEN_<hex>) — dynamic keys not in the
 # static list above. Same persist-then-unset treatment in the single loop below.
 JIRA_DYNAMIC=$(env | grep -oE '^JIRA_TOKEN_[0-9A-Fa-f]+' 2>/dev/null || true)
+# Names only: Settings must not replace a key the container launch owns.
+_KIROCREW_LAUNCH_CRED_KEYS=""
 for KEY in $CRED_KEYS $JIRA_DYNAMIC; do
     VAL=$(eval "printf '%s' \"\${$KEY:-}\"")
     if [ -n "$VAL" ]; then
@@ -98,6 +100,7 @@ for KEY in $CRED_KEYS $JIRA_DYNAMIC; do
         printf '%s=%s\n' "$KEY" "$VAL" >> "$TMP"
         chmod 600 "$TMP"
         mv "$TMP" "$ENV_FILE"
+        _KIROCREW_LAUNCH_CRED_KEYS="${_KIROCREW_LAUNCH_CRED_KEYS:+$_KIROCREW_LAUNCH_CRED_KEYS }$KEY"
         unset "$KEY"
         echo "[entrypoint] Stored $KEY in $ENV_FILE and removed it from the environment."
     fi
@@ -116,6 +119,7 @@ done
 # deliberately scrubbed from the process environ and must NOT be
 # re-injected (which would leak into /proc/<pid>/environ).
 export _KIROCREW_CREDS_SCRUBBED=1
+export _KIROCREW_LAUNCH_CRED_KEYS
 # The resolver above has resolved the data home, so $CONFIG is authoritative:
 # present means operator-owned state (never rewrite), absent means genuine
 # first run.

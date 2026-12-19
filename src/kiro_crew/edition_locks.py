@@ -163,14 +163,9 @@ def feature_previews(previews: Any) -> Any:
     return {} if local_enable_locked("feature_previews") else previews
 
 
-def preview_on(name: str, cfg: Any = None) -> bool:
-    """Whether Feature Preview *name* is on: its stored switch is an exact ``True``.
-
-    *cfg* is a loaded configuration; ``None`` reads the live snapshot, else the
-    config file (a CLI process has no watcher). Read through :func:`feature_previews`,
-    so an LTS build reads every preview as off. An unreadable config is off. Never
-    raises.
-    """
+def _stored_previews(cfg: Any) -> Mapping[str, Any] | None:
+    """``dashboard.feature_previews`` of *cfg* (``None``: the live snapshot, else the
+    config file), read through :func:`feature_previews`; ``None`` when unreadable."""
     try:
         if cfg is None:
             from kiro_crew.config import live
@@ -182,9 +177,55 @@ def preview_on(name: str, cfg: Any = None) -> bool:
                 cfg = KiroCrewConfig.load()
         previews = feature_previews(getattr(cfg.dashboard, "feature_previews", None))
     except Exception:  # noqa: BLE001 -- unread means off
-        logger.debug("feature preview %s: config unreadable; treating as off", name, exc_info=True)
+        logger.debug("feature previews: config unreadable; treating as off", exc_info=True)
+        return None
+    return previews if isinstance(previews, Mapping) else None
+
+
+def preview_missing(name: str, cfg: Any = None) -> tuple[str, ...]:
+    """The previews *name* requires (``FEATURE_PREVIEW_REQUIRES``) that are not on.
+
+    Each is judged by :func:`preview_on`, so a prerequisite's own prerequisites
+    count too. Never raises.
+    """
+    from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_REQUIRES
+
+    previews = _stored_previews(cfg)
+    return tuple(r for r in FEATURE_PREVIEW_REQUIRES.get(name, ()) if not _on(r, previews, (name,)))
+
+
+def _on(name: str, previews: Mapping[str, Any] | None, seen: tuple[str, ...]) -> bool:
+    from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_REQUIRES
+
+    if previews is None or previews.get(name) is not True or name in seen:
         return False
-    return isinstance(previews, Mapping) and previews.get(name) is True
+    return all(_on(r, previews, (*seen, name)) for r in FEATURE_PREVIEW_REQUIRES.get(name, ()))
+
+
+def preview_on(name: str, cfg: Any = None) -> bool:
+    """Whether Feature Preview *name* is on: its stored switch is an exact ``True``,
+    and so is every preview it requires (``FEATURE_PREVIEW_REQUIRES``).
+
+    A dependent whose prerequisite is off reads as off here while its own stored
+    switch is left as it is. *cfg* is a loaded configuration; ``None`` reads the
+    live snapshot, else the config file (a CLI process has no watcher). Read through
+    :func:`feature_previews`, so an LTS build reads every preview as off. An
+    unreadable config is off. Never raises.
+    """
+    return _on(name, _stored_previews(cfg), ())
+
+
+def preview_gate(name: str, cfg: Any, log: logging.Logger) -> bool:
+    """:func:`preview_on` for a gateway boot, with one log line when *name* is
+    saved on but stays off because a preview it requires is off."""
+    if preview_on(name, cfg):
+        return True
+    previews = _stored_previews(cfg)
+    if previews is not None and previews.get(name) is True:
+        missing = preview_missing(name, cfg)
+        if missing:
+            log.info("feature preview %s is on but needs %s; not started", name, ", ".join(missing))
+    return False
 
 
 def reset_logged() -> None:

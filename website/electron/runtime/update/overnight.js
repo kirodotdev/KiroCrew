@@ -59,9 +59,9 @@ const PENDING_POLL_MS = 60 * 1000;
 // A night with nothing staged looks again this often (a local check only).
 const RECHECK_MS = 15 * 60 * 1000;
 
-/** Whether the overnight update (and the lane's auto-download) is on. Absent = ON. */
+/** Whether the overnight update (and the lane's auto-download) is on. Absent = OFF. */
 function overnightPreference(store) {
-  try { return store.get(PREF_KEY, true) !== false; } catch { return true; }
+  try { return store.get(PREF_KEY, false) === true; } catch { return false; }
 }
 
 function loadableZone(name) {

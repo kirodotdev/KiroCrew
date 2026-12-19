@@ -923,6 +923,7 @@ if _typing.TYPE_CHECKING:
         _entry_git_url,
         _git_network_failure_hint,
         _git_output_is_auth_shaped,
+        _git_output_is_no_read_access,
         _git_output_is_redirect,
         _git_output_is_ssh_name_unresolved,
         _git_target_has_ambiguous_scp_prefix,

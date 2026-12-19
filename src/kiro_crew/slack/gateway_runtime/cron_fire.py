@@ -183,6 +183,53 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             job.set_run_result(redact(outcome))
             return outcome
 
+        # A Crew API schedule runs as that API's own turn, for the caller it was made
+        # for (``dashboard.crew_api_schedule_runs``), after the same gates as above.
+        from kiro_crew.dashboard import crew_api_schedule_runs
+
+        if crew_api_schedule_runs.is_schedule_job(job):
+            gate_reason, gate_starved = await _await_cron_fire_time_gate(
+                job, tool_name="cron_message_dispatch", tool_kind="cron_message"
+            )
+            if gate_starved:
+                return None
+            if gate_reason:
+                # No response: fire() never took a manual run's promised id, and the
+                # route's settle keeps the failed Response under that id later.
+                crew_api_schedule_runs.set_outcome(job, "", ok=False)
+                job.last_status = "error"
+                job.last_error = redact(gate_reason)
+                job.fire_time_denied = True
+                try:
+                    sel().log_tool_invocation(
+                        session_key=f"cron:{job.id}",
+                        tool_name="cron_message_dispatch",
+                        tool_kind="cron_message",
+                        outcome="denied",
+                    )
+                except Exception:
+                    logger.debug(
+                        "SEL logging failed in Crew API schedule fire-time deny path",
+                        exc_info=True,
+                    )
+                await self._alert_cron_failure(job, gate_reason, denied=True)
+                return None
+            if await _awaits_host_sign_in(job):
+                return None
+            from kiro_crew import bot_pause
+
+            if await _skips_for_paused_bot(job, live.snapshot() or getattr(self, "_cfg", None)):
+                job.fire_time_denied = True
+                job.run_skipped = True
+                job.set_run_result(bot_pause.PAUSED_SKIP)
+                return bot_pause.PAUSED_SKIP
+            ran = await crew_api_schedule_runs.fire(self.dashboard_state, job, self.cron_svc)
+            if ran is None and job.failure_recorded:
+                # A turn that ran and failed tells its owner, as every other job's does;
+                # a skip, a stop or a refusal counted no failure.
+                await self._alert_cron_failure(job, job.last_error or "")
+            return None if ran is None else redact(ran)
+
         cap = await self._cron_capture(job)
 
         # ── A paused Bot's own schedule skips ──
@@ -372,6 +419,10 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
 
         if self.cron_svc is not None and self.cron_svc.run_trigger(job.id) == "manual":
             return False
+        # The job's own choice (CronJob.wait_for_host_sign_in): one that calls no
+        # tool needing the sign-in starts, as before the hold.
+        if job.wait_for_host_sign_in is False:
+            return False
         # Retained for the whole await, as at the fire-time gate: a wake deadline
         # that cancels it must not consume a one-shot that never dispatched. A
         # probe that raised (a broken composition) is a failed run instead.
@@ -387,6 +438,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         if expired is None:
             return False
         _defer_cron_before_dispatch(job, expired.remedy)
+        job.last_error_kind = "host_sign_in_held"
         told = await self._alert_cron_failure(job, expired.remedy, awaiting_sign_in=True)
         # A one-shot is retried on every timer pass while it waits, so only the
         # pass that opened the wait writes a history row (it told its owner, or

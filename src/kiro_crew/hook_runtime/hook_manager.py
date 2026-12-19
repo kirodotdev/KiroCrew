@@ -118,7 +118,40 @@ class HookManager:
         self._config_sub = live.subscribe(
             "hooks", callback=self._on_config_change, name="HookManager"
         )
+        live.subscribe(
+            callback=self._clear_confirm_tools_unknown, name="HookManager.confirm_tools_unknown"
+        )
         return self._config_sub
+
+    async def _clear_confirm_tools_unknown(self, change: object) -> None:
+        """Rebuild the section from a reload whose load read both config files.
+
+        A load that could not read a config file sets ``confirm_tools_unknown``, and
+        a reload that reads it again without a ``hooks`` change reaches no ``hooks``
+        subscriber. A snapshot the watcher already held (a ``.env`` change, a retry,
+        a read kept while the files moved) may predate the read, so only a fresh
+        load that read both files counts. The build reads the keystone and asks
+        governance off the event loop, and is installed when it finds the list known.
+        """
+        touched = getattr(change, "touched")
+        if not self._config.confirm_tools_unknown or touched("hooks"):
+            return
+        import asyncio
+
+        from kiro_crew.config import live
+
+        new = getattr(change, "new")
+        if (
+            new is getattr(change, "old")
+            or touched(live.CREDENTIAL_CHANGE_PREFIX)
+            or new._base_unreadable
+            or new._overlay_unreadable
+        ):
+            return
+        before = self._config
+        after = await asyncio.to_thread(hooks_config_from_config_dict, new.hooks)
+        if not after.confirm_tools_unknown and self._config is before:
+            self._adopt(after)
 
     def _follow_denied_file(self) -> None:
         """Splice the keystone state in again when ``denied_commands.json`` changed.
@@ -149,8 +182,12 @@ class HookManager:
         self._denied_file_seen = seen
 
     def _on_config_change(self, change: object) -> None:
-        before = self._config
         after = hooks_config_from_config_dict(getattr(change, "new").hooks)
+        self._adopt(after)
+
+    def _adopt(self, after: HooksConfig) -> None:
+        """Install *after*, SEL-auditing a change to what runs without a prompt."""
+        before = self._config
         self.reload(after)
 
         def _grants(cfg: HooksConfig) -> set[tuple[str, str]]:

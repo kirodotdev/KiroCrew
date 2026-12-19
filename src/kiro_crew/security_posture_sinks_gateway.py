@@ -363,6 +363,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "through the shared credential chain (inside URLs too) before egress.",
     ),
     (
+        "Kiro Memory read responses",
+        "dashboard/handlers/memory_kiro.py",
+        "The Kiro agent engine's own memories (list, one memory, sync status) "
+        "served to the machine owner's dashboard. Every string and every key of "
+        "a data-keyed map passes through the memory redactor before egress.",
+    ),
+    (
         "Memory record editor responses",
         "dashboard/handlers/memory_edit.py",
         "Record detail, correction previews, and bulk operation results served to "
@@ -1077,8 +1084,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "dashboard/crew_api_chat_items.py",
         "The text of each message item served by GET /v1/crew/chats/{chat_id}/items to "
         "the machine owner, user text included, and each mcp_call item's tool name, "
-        "server label, arguments, output and refusal text. Each passes the "
-        "exfiltration-URL scanner, then the credential scanner.",
+        "server label, arguments, output and refusal text. For the owner's own dashboard "
+        "(the owner however the dashboard signed in, not an Authorization credential, not an "
+        "app or a teammate, and not pane-relayed) each gets only "
+        "the dashboard's own display pass for the same field, which follows the owner's "
+        "redaction setting and leaves the user's own text as the slot detail shows it; for "
+        "every other caller each passes the exfiltration-URL scanner, then the credential "
+        "scanner in full, whatever the setting.",
     ),
     (
         "Crew API knowledge search",

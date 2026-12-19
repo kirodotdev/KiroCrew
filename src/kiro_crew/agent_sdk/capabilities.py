@@ -438,6 +438,17 @@ class SessionCapabilities:
     #: other harness lends those trees, so Crew delivers them itself or not at all.
     inherits_kiro_default_resources: bool
 
+    #: Whether the harness lists an agent's ``skill://`` resources to the model
+    #: itself, in its own skill tool, before the first prompt. Crew's session-start
+    #: skill block for a mapped agent then sends the short discovery pointer
+    #: instead of a second full index of the same skills.
+    #:
+    #: True for KAS, which offers every in-scope skill through its skill tool
+    #: (``acp.kas_skill_scope``). False everywhere else, an unknown backend
+    #: included: kiro-cli's native view drops ``skill://`` resources
+    #: (``acp.skill_projection``), so there Crew's index is the only listing.
+    lists_skills_natively: bool
+
     #: Whether the parent's ACP stream reports a stubbed ``kirocrew-core``
     #: ``spawn_sub_agents`` call's raw MCP result in the parent's own session
     #: (:data:`ACP_BACKENDS_SPAWN_CALL_RECEIPTS`), so ``mark-collected`` may hold
@@ -495,6 +506,7 @@ def capabilities_for(backend: str) -> SessionCapabilities:
         crew_merges_user_hook_files=backend == ACP_BACKEND_KAS,
         keeps_session_across_compaction=is_claude_backend_name(backend),
         inherits_kiro_default_resources=backend == ACP_BACKEND_KIRO,
+        lists_skills_natively=backend == ACP_BACKEND_KAS,
         reports_spawn_call_receipts=backend in ACP_BACKENDS_SPAWN_CALL_RECEIPTS,
     )
 
@@ -547,6 +559,7 @@ UNKNOWN_BACKEND_CAPABILITIES = SessionCapabilities(
     crew_merges_user_hook_files=False,
     keeps_session_across_compaction=False,
     inherits_kiro_default_resources=False,
+    lists_skills_natively=False,
     reports_spawn_call_receipts=False,
 )
 

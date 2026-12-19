@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../../utils/codePoints'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import type { useAppStore } from '../../store'
@@ -270,7 +271,7 @@ export function usePromptOptimizer({ slotId, chatStore, valueRef, pasteBlocks, o
     const context = slotMessages
       .filter(m => m.role === 'user' || m.role === 'assistant')
       .slice(-10)
-      .map(m => (m.content || '').slice(0, 200))
+      .map(m => sliceCodePoints(m.content || '', 0, 200))
       .join('\n')
     // Forward the full content behind each paste placeholder still present in
     // the draft, so the optimizer understands the paste without us expanding

@@ -139,10 +139,10 @@ class TestServerAppliers:
         subs = self._register(state)
         w = live.watch()
         w.prime(KiroCrewConfig.load())
-        assert KiroCrewConfig.load().overnight_update is True
+        assert KiroCrewConfig.load().overnight_update is False
         _write(
             cfg_file,
-            {"agent": {"model": "model-a", "log_level": "INFO"}, "overnight_update": False},
+            {"agent": {"model": "model-a", "log_level": "INFO"}, "overnight_update": True},
         )
         change = await w.refresh_now()
         assert change is not None and change.changed == frozenset({"overnight_update"})
@@ -189,6 +189,37 @@ class TestServerAppliers:
         cfg = KiroCrewConfig()
         sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"overnight_update"})))
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
+
+    @pytest.mark.asyncio
+    async def test_a_workspace_made_outside_this_dashboard_pushes_a_refresh(
+        self, cfg_file: Path
+    ) -> None:
+        """A workspace created in another dashboard or window, or with `kirocrew
+        workspace create`, is offered in every open Bot's Workspace list. Those lists
+        read a query that never goes stale on its own, so without this frame an open
+        dashboard kept offering the workspaces it first read."""
+        state = SimpleNamespace(
+            workflow_service=None,
+            channel_manager=None,
+            push_refresh=MagicMock(),
+            # The watcher's tear reporter clears the config-syntax bell after a clean parse.
+            dismiss_notification=AsyncMock(return_value=(False, True)),
+        )
+        subs = self._register(state)
+        w = live.watch()
+        w.prime(KiroCrewConfig.load())
+        assert "myproj" not in KiroCrewConfig.load().workspaces
+        _write(
+            cfg_file,
+            {
+                "agent": {"model": "model-a", "log_level": "INFO"},
+                "workspaces": {"default": {"dir": "workspace"}, "myproj": {"dir": "myproj"}},
+            },
+        )
+        change = await w.refresh_now()
+        assert change is not None and "myproj" in change.new.workspaces
+        assert [c.args for c in state.push_refresh.call_args_list] == [("config",)]
+        assert subs["workspaces"].prefixes == ("workspaces", "default_workspace")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

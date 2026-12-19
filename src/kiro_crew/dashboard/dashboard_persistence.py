@@ -20,6 +20,7 @@ from typing import Any
 from kiro_crew.dashboard import slot_window_release
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.slot_registry import SlotRegistry, TakeoverBasis
+from kiro_crew.history_locks import HistoryLockBusy, lock_no_wait
 
 AtomicWriter = Callable[..., None]
 JsonCodecProvider = Callable[[], Any]
@@ -215,6 +216,11 @@ class DashboardPersistenceCoordinator:
                 saved = save_slot_to_history(
                     owner, slot, expected_slot_name=slot.key, takeover_basis=takeover_basis
                 )
+        except HistoryLockBusy:
+            # Another holder has the chat right now (the periodic pass does not
+            # wait, see ``_flush_dirty_slots``); still owed to the next pass.
+            self._logger_provider().debug("Flush skipped for slot %s: transcript busy", slot.key)
+            return False
         except Exception:
             # A failed write remains owed to the next periodic pass.
             self._logger_provider().warning("Flush failed for slot %s", slot.key, exc_info=True)
@@ -261,7 +267,11 @@ class DashboardPersistenceCoordinator:
                     )
                     continue
                 flush_slot_now = self._owner_method(owner, "flush_slot_now", self.flush_slot_now)
-                flush_slot_now(slot, takeover_basis=basis)
+                # No wait on a busy transcript: a chat another holder keeps
+                # busy is skipped, still dirty, for the pass 5 s later, rather
+                # than holding up every chat after it for the acquire bound.
+                with lock_no_wait():
+                    flush_slot_now(slot, takeover_basis=basis)
             finally:
                 SlotRegistry.close_takeover_basis(owner, basis)
 

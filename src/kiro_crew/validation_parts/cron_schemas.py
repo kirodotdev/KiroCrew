@@ -77,6 +77,7 @@ CRON_ADD_SCHEMA = ToolSchema(
         FieldSpec("notify_only", bool),
         FieldSpec("on_tab_close", str, allowed=frozenset(ON_TAB_CLOSE_VALUES)),
         FieldSpec("strict_schedule", bool),
+        FieldSpec("wait_for_host_sign_in", bool),
         # SECURITY NOTE: the patterns below are input-SHAPE checks, NOT security
         # sanitizers. The "command" regex only rejects control bytes and the
         # "script" regex only enforces a path:func shape — neither makes the
@@ -197,6 +198,7 @@ MCP_CRON_SCHEMAS: dict[str, ToolSchema] = {
             FieldSpec("approval_mode", str, max_len=10, pattern=re.compile(r"^(auto)?$")),
             FieldSpec("silent", bool),
             FieldSpec("strict_schedule", bool),
+            FieldSpec("wait_for_host_sign_in", bool),
             FieldSpec(
                 "skip_dates",
                 list,

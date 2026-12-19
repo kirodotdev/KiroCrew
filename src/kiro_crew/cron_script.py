@@ -1461,6 +1461,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     )
     from kiro_crew.cron_script_context import (  # noqa: F401
         _ACCOUNT_RESOURCE_RE,
+        _BOT_CRON_SESSION_HINT,
         _CFN_PHYSICAL_NAME_RE,
         _COULD_CARRY_DATA_OUT,
         _READS_AS_CREDENTIAL,

@@ -159,6 +159,7 @@ from kiro_crew.config.sections import (
 )
 from kiro_crew.config.superseded_defaults import (
     SupersededDefault,
+    acked_superseded,
     adoption_held,
     auto_adoptable,
 )
@@ -1483,7 +1484,7 @@ def build_config(
         # The MERGED view, unlike the capture: a misspelling in either file has
         # no effect, so either one is worth naming.
         _resolution.warn_misspelled_section_keys(data, cfg)
-        _resolution.warn_retired_section_keys(data)
+        _resolution.warn_retired_section_keys(data, read_acks=acked_superseded)
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
@@ -1578,12 +1579,16 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # load would carry it anyway. Decided on the MERGED view and applied in
         # memory at once, so this very load's plain sessions keep running it;
         # skipped where the overlay supplies the field, since that value is the
-        # operator's own and already wins.
+        # operator's own and already wins. The writer stamp is config.json's own.
         if not _overlay_supplies(local_data, "agent.default_agent"):
+            base_meta = (doc.base_shadow if "meta" in doc.overlay_keys else data).get("meta")
             carried = _migration.star_default_template_due(
                 cfg.agent.default_agent,
                 cfg.default_agent,
                 {name: asdict(row) for name, row in cfg.agents.items()},
+                writer_stamp=(
+                    base_meta.get("lastTouchedVersion") if isinstance(base_meta, dict) else None
+                ),
             )
             if carried is not None:
                 cfg.agent.default_agent = dispatch_kiro_agent(carried)

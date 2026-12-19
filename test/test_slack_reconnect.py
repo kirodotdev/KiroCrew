@@ -325,6 +325,22 @@ def test_missing_tokens_disable_slack_without_a_handshake(seams) -> None:
     assert orch.dashboard_state.slack_client is None
 
 
+def test_a_reconnect_that_fails_forgets_the_workspace_it_left(seams, monkeypatch) -> None:
+    """A channel server's owner check matches against the built-in Slack's
+    workspace, so a connection that is closed names none."""
+    from kiro_crew.slack import enterprise
+
+    monkeypatch.setattr(enterprise, "_validated_team_id", "T0SAME")
+    monkeypatch.setattr(enterprise, "_validated_enterprise_id", "E0ORG")
+    monkeypatch.setattr(enterprise, "_workspace_connected", True)
+    assert enterprise.validated_workspace() == "E0ORG"
+    seams.creds = {"KIROCREW_OWNER_ID": "U0NEWOWNER"}
+    orch = _Orch()
+
+    assert _run(orch) == {"connected": False, "connect_error": rc.TOKENS_MISSING}
+    assert enterprise.validated_workspace() == ""
+
+
 def test_missing_owner_is_named(seams) -> None:
     # A gateway that has no owner yet, with none saved either.
     seams.creds = {k: v for k, v in GOOD.items() if k != "KIROCREW_OWNER_ID"}

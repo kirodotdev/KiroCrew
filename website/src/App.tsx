@@ -27,6 +27,7 @@ import TerminalPopoutFrame from './pages/TerminalPopoutFrame'
 import CrewPopoutFrame from './pages/CrewPopoutFrame'
 import { CREW_POPOUT_ROUTE } from './lib/crewPopout'
 import AppPopoutFrame, { AppPopoutHardExit } from './pages/AppPopoutFrame'
+import { PermissionGuideHardExit } from './pages/desktop-agent/permissionGuideHandoff'
 
 import ErrorBoundary from './components/ErrorBoundary'
 import { KeptAppPagesProvider } from './components/KeptAppPages'
@@ -108,7 +109,7 @@ import { RailHeaderGlyph } from './shell/nav/railChrome'
 import { AdaptiveMobileRail } from './shell/nav/adaptiveMobileRail'
 import { guideTarget } from './uiLocations/targetRegistry'
 import { useAppShell } from './shell/appShell'
-import { DESKTOP_AGENT_PANEL_PATH } from './lib/framedWindow'
+import { DESKTOP_AGENT_PANEL_PATH, PERMISSION_GUIDE_PATH } from './lib/framedWindow'
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
 import { RelayReconnectingView } from './shell/RelayReconnectingView'
@@ -122,6 +123,7 @@ import { DockMatesTiles, useDockMates } from './shell/nav/matesDock'
 // at boot; it renders nothing in the common case.
 const KiroSignInNotice = lazy(() => import('./components/KiroSignInNotice'))
 const KasEngineNotice = lazy(() => import('./components/KasEngineNotice'))
+const YoloMigrationNotice = lazy(() => import('./components/YoloMigrationNotice'))
 
 // Route-level code splitting for the App Store split (PR1): Discover and
 // Library are independent surfaces, and neither belongs in the app-core
@@ -141,6 +143,7 @@ const ArtifactPopoutFrame = lazyPage(() => import('./pages/ArtifactPopoutFrame')
 // the dashboard's first load does not draw.
 const FilePopoutFrame = lazyPage(() => import('./pages/FilePopoutFrame'))
 const DesktopAgentPage = lazyPage(() => import('./pages/desktop-agent/DesktopAgentPage'))
+const PermissionGuidePage = lazyPage(() => import('./pages/desktop-agent/PermissionGuidePage'))
 const NotificationsPage = lazyPage(() => import('./pages/NotificationsPage'))
 const WebhooksPage = lazyPage(() => import('./pages/WebhooksPage'))
 const ProjectsPage = lazyPage(() => import('./pages/ProjectsPage'))
@@ -556,6 +559,11 @@ export default function App() {
         <Route path="/popout/file" element={<ErrorBoundary><FilePopoutFrame /></ErrorBoundary>} />
         <Route path={CREW_POPOUT_ROUTE} element={<ErrorBoundary><CrewPopoutFrame /></ErrorBoundary>} />
         <Route path={DESKTOP_AGENT_PANEL_PATH} element={<ErrorBoundary><DesktopAgentPage /></ErrorBoundary>} />
+        {/* The guide's hard-exit sink sits above its route boundary, so its
+            "Ask the agent", from the page or from the boundary's crash card,
+            reaches the main window's chat instead of loading the dashboard
+            into the guide. */}
+        <Route path={PERMISSION_GUIDE_PATH} element={<><PermissionGuideHardExit /><ErrorBoundary><PermissionGuidePage /></ErrorBoundary></>} />
         {/* Belt-and-braces: any stray in-window navigation re-pins to the
             frame this window loaded as (isPopout is sticky, so the dashboard
             branch is unreachable — without this the wildcard would bounce a
@@ -597,7 +605,7 @@ export default function App() {
       <div className="flex-1 min-h-0 relative">
       {/* Local pane: the native dashboard. Hidden (not unmounted) while a remote
           instance tab is active, so local state/websocket survive the switch. */}
-      <div className="absolute inset-0" style={{ display: activeInstanceId === null ? 'block' : 'none' }}>
+      <div data-local-pane className="absolute inset-0" style={{ display: activeInstanceId === null ? 'block' : 'none' }}>
       {/* Floating layers this pane opens portal into a container hidden with it
           (see components/overlayRoot), and while the first-run sign-in holds the
           app (FirstRunSignInHold hides the pane itself). */}
@@ -824,6 +832,15 @@ export default function App() {
           >
             <Suspense fallback={null}>
               <KasEngineNotice />
+            </Suspense>
+          </ErrorBoundary>
+          {/* One-time, the owner's: the old YOLO became Trust on all chats. */}
+          <ErrorBoundary
+            scope="yolo-migration-notice"
+            fallback={error => <KiroSignInNoticeFallback error={error} />}
+          >
+            <Suspense fallback={null}>
+              <YoloMigrationNotice />
             </Suspense>
           </ErrorBoundary>
           {/* The rail renderer reaches the chat page through context rather than

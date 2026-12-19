@@ -105,6 +105,9 @@ export function readStrandsModel(cfg: unknown): string {
 /** The config path of the user's own provider list (`agent.strands_providers`). */
 export const STRANDS_PROVIDERS_KEY = 'agent.strands_providers'
 
+/** The most models one entry holds; Save refuses more (`_MAX_MODELS` in `config/strands_providers.py`). */
+export const STRANDS_MAX_MODELS = 50
+
 /** How a list entry talks to its vendor. The first three carry a base URL; the
  *  last three are the built-in prefixes, so OpenAI, Anthropic, Bedrock and Gemini
  *  can be entries too. */

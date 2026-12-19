@@ -501,7 +501,7 @@ require("./window-lifecycle-source-contracts").register({
 
 describe("main window frame-load diagnostics", () => {
   it("journals frame loads on the dashboard webContents", () => {
-    const createWindow = SOURCE.match(/function createWindow\(\) \{([\s\S]*?)\n  \}\n/);
+    const createWindow = SOURCE.match(/function createWindow\([^)]*\) \{([\s\S]*?)\n  \}\n/);
     assert.ok(createWindow, "createWindow missing");
     assert.match(
       createWindow[1],

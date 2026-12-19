@@ -112,7 +112,8 @@ Settings → Remote Crew offers the same toggle (it PATCHes
 When enabled at startup, the gateway:
 
 1. creates the instances registry + `SshTunnelManager` and auto-reconnects every
-   instance whose `was_connected` hint is set, and
+   instance whose `was_connected` hint is set, retrying a failed one within the
+   self-heal budget (see **Startup revive** below), and
 2. extends the dashboard CSP `frame-src` with `http://*.localhost:*` so an
    embedded remote dashboard on a `*.localhost` host can render.
 
@@ -576,14 +577,38 @@ instance with `was_connected` set, serially (so they do not contend for allocate
 forward ports) and each wrapped, so one unreachable host neither aborts the rest
 nor crashes startup. It runs as a background task rather than awaited, because
 `on_startup` fires *before* the HTTP port is bound and serial SSH connects would
-delay the bind past the desktop app's gateway-wait window. A failed revive leaves
-`was_connected` true and records the failure reason, so the entry persists showing
-why it is down. A crew whose `disabled` or `cloud_stopped` flag is set is skipped with its
+delay the bind past the desktop app's gateway-wait window. The crews that fail are
+tried again in later passes, up to `instances.max_recovery_attempts` passes in all,
+with a wait between passes that doubles from 1 s up to
+`instances.recover_backoff_max_secs` (1, 2, 4, 8, 16, 30 and 30 s at the defaults,
+about 90 s in all). A cause that clears on its own shortly after the gateway starts,
+such as an SSH agent or a short-lived SSH certificate that is not in place yet, then
+needs no click. Each pass reaches every crew still failing before the next wait, so
+one down host holds up no other. The attempt cap and the wait cap are the
+self-heal's, passed in by the startup hook from the config; nothing new is
+configured. Unlike the self-heal, the revive does not try again later in the hour:
+it stops after its last pass. The retry is a loop over
+`connect()` here, not the manager's from-row self-heal: that one runs only inside
+the outage window a dropped tunnel opens, rebuilds on the row's recorded port and
+never runs for a chained crew. A crew at startup has no such window and may have no
+recorded port, and `connect()` runs the cycle guard and far-end check that a
+chained crew needs. Every revive connect passes `only_if_intended`, which reads
+`was_connected` under the manager lock that `disconnect` clears it under, and a
+crew whose intent is clear spawns nothing and is not tried again. The revive's list
+is older than a Disconnect that lands while another crew's connect holds the lock,
+and a successful connect writes the intent back, so a check made before the lock
+could undo that Disconnect. A crew removed, disabled or cloud-stopped since the
+revive began raises in `connect()` and is not tried again. A crew still failing
+after the last pass leaves `was_connected` true and keeps the failure reason, so
+the entry persists showing why it is down and its Retry reconnects it. A crew
+whose `disabled` or `cloud_stopped` flag is set is skipped with its
 `was_connected` intact, and one chained behind a disabled crew is refused by
-`connect()` and spawns nothing. A gateway restart or stop that lands mid-revive
-stops it at the next instance, with every remaining `was_connected` left set: the
-restart's pre-exec seam and the stop's cleanup hook have already torn the tunnels
-down, so one connected after that would outlive the gateway.
+`connect()` and spawns nothing. A gateway restart or stop that lands mid-revive,
+a backoff wait included, stops it at the next instance, with every remaining
+`was_connected` left set: the restart's pre-exec seam and the stop's cleanup hook
+have already torn the tunnels down, so one connected after that would outlive the
+gateway. The boot close sweep of remote dispatch runs after the last pass, not the
+first, so a crew that comes back on a retry is swept too.
 
 **The same supervisor without a gateway: `kirocrew desktop tunnel`.** The desktop
 app's client-only mode runs no local gateway, so nothing above is running there,
@@ -1337,7 +1362,15 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
    between often can be PINNED beside the trigger as chips, so the switch costs no
    dropdown click — see [Pinned crew chips](#pinned-crew-chips). While a crew's
    pane fills the page, the browser tab is titled with that crew's name instead
-   of the hidden local page.
+   of the hidden local page. A switch also moves the keyboard, as a relay
+   Crew's pane does: the pane in front gets focus while the window is active,
+   or once it is active again (its own last-focused element comes back), a
+   pane still loading gets it once it is ready, a pane under a menu or dialog
+   of this window gets it once that closes, and a pane that goes behind or
+   under the connecting or error panel gives it up. So a shortcut typed right after a switch reaches the crew on
+   screen. While a crew covers Local, the local chat shortcuts (next and
+   previous chat, chat jumps, recent chat) do nothing, so they cannot change the
+   hidden local chat (`useFrontPaneKeyboard`, `useKeyboardShortcuts`).
 6. **Diagnose** a flaky instance (runs the ladder), or **Disconnect** it, from
    its row's details. A row shows one main action for its state; **Diagnose**,
    **Edit settings**, **Remove** and the rest sit behind the row's chevron, so

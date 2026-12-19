@@ -69,7 +69,7 @@ the `codex-acp:` row for the adapter Crew actually finds. Crew checks
 `command -v codex-acp` checks only `PATH` and can report a different copy.
 
 If the row points under `/mnt/c/`, Crew may be picking up the Windows npm
-installation. Run `npm i -g @agentclientprotocol/codex-acp` in Ubuntu, then
+installation. Run `npm i -g @agentclientprotocol/codex-acp@2` in Ubuntu, then
 run `kirocrew doctor` again and verify that the row shows a Linux path.
 
 If the Linux adapter still shows the notice, keep Crew's sandbox enabled
@@ -337,7 +337,9 @@ not found on this computer is dropped at the rebuild; the gateway log names it
 where the gateway already searches, start a new chat: the next default-agent
 session start rebuilds the spec with the server. A program found only through the
 server's own `env.PATH`, or under a Node version installed after the gateway
-started, needs a gateway restart. The agent's `diagnose_settings` check names a
+started, needs a gateway restart. A scheduled job whose runs used such a server
+names it on its row on the Schedule page, in the answer when the job is changed,
+and in one bell note after an update. The agent's `diagnose_settings` check names a
 server dropped this way, so you can ask the agent why a server is missing. A
 server whose command is `npx`, `npm` or `node` needs Node.js: install Node.js
 22.12 or later, then restart the gateway.
@@ -468,7 +470,13 @@ not start or check that server itself.
 
 Kiro Crew passes the pointer on to every Kiro CLI session unchanged. To see
 whether it connected, run `kiro-cli mcp list`, or ask an agent to use one of its
-tools. Sessions on the Claude or KAS backends do not load registry servers.
+tools. Sessions on the Claude backend do not load registry servers. On the KAS
+backend the engine starts the server once your organization's registry lists
+it, but only for an agent that loads it. The `kirocrew` agent does. Any other
+agent needs the server in its own `mcpServers` or `"includeMcpJson": true` in
+its file (or `"useLegacyMcpJson": true` if it has that key; never both), and
+`tools` that reach it. Details: "Your own MCP servers in registry mode" in
+`docs/guides/enterprise-mcp-governance.md`.
 
 ### A remote MCP server shows "Not verified"
 

@@ -353,6 +353,7 @@ function createGatewaySupervisor({
   });
   const {
     holdsHomeGatewayLock,
+    drainingLockHolderPid,
     sameHomeGatewayPid,
     runGatewayStop,
     runPortStop,
@@ -535,8 +536,8 @@ function createGatewaySupervisor({
     app, store, dialog, fs, path, processObj, port: PORT, isWindows: IS_WIN, log: glog, setTimeoutFn,
     quitting, mainWindow, sendStatus, checkBackend, waitForPortFree, probeGatewayPortBinding,
     probeGatewayPortOwner, snapshotGatewayPortPids, psCommand, psPpid, psGroup, unverifiedIncumbent,
-    waitForIncumbentExit, sameHomeGatewayPid, runGatewayStop, runPortStop, probeLockHolderPid, fetchHealthInfo, fetchGatewayReadiness,
-    resolveFamilyConflict, getRunLocalGateway, setGatewayOwnership,
+    waitForIncumbentExit, sameHomeGatewayPid, drainingLockHolderPid, runGatewayStop, runPortStop, probeLockHolderPid,
+    fetchHealthInfo, fetchGatewayReadiness, resolveFamilyConflict, getRunLocalGateway, setGatewayOwnership,
     // It sends only the secret the gateway published for the listener
     // BACKEND_URL dials, never the home-wide `.local_secret`.
     askGatewayIdle: (options) => askGatewayIdle({
@@ -1407,7 +1408,7 @@ function createGatewaySupervisor({
   async function showLoadingThenConnect(
     window,
     targetBackendUrl = BACKEND_URL,
-    { reconnect = false, initialPath = "", beforeNavigate } = {},
+    { reconnect = false, hidden = false, initialPath = "", beforeNavigate } = {},
   ) {
     return require("./runtime/gateway/connect-flow").showLoadingThenConnect({
       get appImageBundledCliPath() { return appImageBundledCliPath; },

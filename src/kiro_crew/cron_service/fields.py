@@ -195,6 +195,11 @@ _CRON_STRING_FIELD_CAPS: tuple[tuple[str, int], ...] = (
     ("secret_env_resurfaced_pin", MAX_SHORT_STRING),
     # The owner's deny-rule allow route mints this digest; validity is the pin check.
     ("deny_rule_allows_pin", MAX_SHORT_STRING),
+    # A Crew API schedule's ``conv_`` and ``resp_`` ids (``crew_api_schedules``), written
+    # by the gateway alone; no boundary FieldSpec, so the general ID cap applies.
+    ("crew_api_conversation", MAX_SHORT_STRING),
+    ("crew_api_response", MAX_SHORT_STRING),
+    ("crew_api_status", MAX_SHORT_STRING),
 )
 
 #: A character a job's ``name`` may not carry: every ``Cc`` control character but
@@ -391,6 +396,7 @@ def build_job(
     timezone: str = "",
     skip_dates: list[str] | None = None,
     strict_schedule: bool = False,
+    wait_for_host_sign_in: bool = True,
     hide_in_chat: bool = False,
     new_chat_per_run: bool = False,
     notify_only: bool = False,
@@ -547,6 +553,7 @@ def build_job(
         timezone=timezone,
         skip_dates=skip_dates,
         strict_schedule=strict_schedule,
+        wait_for_host_sign_in=wait_for_host_sign_in is not False,
         hide_in_chat=hide_in_chat,
         new_chat_per_run=bool(new_chat_per_run),
         notify_only=bool(notify_only),
@@ -838,6 +845,8 @@ def apply_job_update(
         release_legacy_zone(job)
     if "strict_schedule" in kwargs:
         job.strict_schedule = bool(kwargs["strict_schedule"])
+    if "wait_for_host_sign_in" in kwargs:
+        job.wait_for_host_sign_in = kwargs["wait_for_host_sign_in"] is not False
     _was_persistent = job.persistent_session
     if "persistent_session" in kwargs:
         job.persistent_session = bool(kwargs["persistent_session"])
@@ -1003,10 +1012,12 @@ def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
     still = holds if holds is not None else cron_job_auto_permitted
 
     async def _approve(event: Any) -> bool:
-        from kiro_crew.mate_held_rules import call_is_held
+        from kiro_crew.mate_held_rules import current_held
+        from kiro_crew.person_ask import held_past_trust
 
-        # A call under a Bot limit held for a person always reaches the card.
-        if still() and not call_is_held():
+        # A call under a Bot limit held for a person always goes to the person; a
+        # plan approval held for nothing else is approved as any other call.
+        if still() and not held_past_trust(current_held()):
             return True
         return bool(await fallback(event))
 

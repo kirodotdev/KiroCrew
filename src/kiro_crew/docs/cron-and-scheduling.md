@@ -205,7 +205,9 @@ def run(ctx):
 
 A job that opens a session on every run and never closes it leaves each one idle, with its agent process, for `session.timeout_secs` (an hour by default), or up to twice that while its backend still works after the run. Close them as above. To end them sooner without changing the script, set [`session.automated_idle_timeout_secs`](configuration.md): it is the idle timeout of a session whose last turn a job sent, and it is off by default.
 
-Folder names, session names and messages are redacted like `notify()` text. A session name that starts with `cron-` or `workflow-` is refused with `not_creator`: the gateway keeps those names for the tabs of scheduled runs. With `agent.session_control` off, `open_session`, `send_to_session` and `set_session_mode` are refused with `session_control_disabled`; `send_to_session` or `set_session_mode` on a slot another creator made is refused with `not_creator`. `close_session` on a slot another creator made is refused with `not_creator`, or with `owner_only` when the script runs in its sandbox, and the session stays open; on a slot that is not open, one already closed included, it is refused with `slot_not_found`, or `owner_only` in the sandbox. A cron bound to a Bot is refused on `open_session` and `send_to_session`. These calls use the cron's own internal credential: do not shell out to `kirocrew token` for a dashboard token.
+Folder names, session names and messages are redacted like `notify()` text. A session name that starts with `cron-` or `workflow-` is refused with `not_creator`: the gateway keeps those names for the tabs of scheduled runs. With `agent.session_control` off, `open_session`, `send_to_session` and `set_session_mode` are refused with `session_control_disabled`; `send_to_session` or `set_session_mode` on a slot another creator made is refused with `not_creator`. `close_session` on a slot another creator made is refused with `not_creator`, or with `owner_only` when the script runs in its sandbox, and the session stays open; on a slot that is not open, one already closed included, it is refused with `slot_not_found`, or `owner_only` in the sandbox. These calls use the cron's own internal credential: do not shell out to `kirocrew token` for a dashboard token.
+
+A cron bound to a Bot is refused on `open_session`, `send_to_session`, `set_session_mode` and `close_session` with `member_scope_denied`, and the `RuntimeError` names what to use instead. To hand work to a turn, such a cron calls `ctx.notify(text, session="origin")`. The text goes to the chat that owns the job, which is not always the chat that created it: a job made in a Bot's helper chat belongs to the Bot's chat (see [Which chat session owns a job](#which-chat-session-owns-a-job)). When that chat is reachable, the text starts a turn there, or waits behind the turn that is running. When it is not, for example because its tab was closed or the job was made outside a chat, the text is delivered the way a plain `ctx.notify(text)` is and no turn starts.
 
 Preview a script cron locally with real MCP tools. Notifications are printed instead of delivered. The session calls above and `ctx.crew_log_append()` are printed instead of made, and each returns a stand-in of the shape the real call returns: `list_session_folders()` and `list_sessions()` return empty lists, and the gateway's refusals are not simulated:
 
@@ -223,7 +225,7 @@ A process the agent starts from its shell, `nohup`, `&`, `setsid` and `disown` i
 kirocrew cron add "train" "" --at "in 1 minute" --command "cd ~/proj && python train.py > train.log 2>&1" --timeout 3600 --timeout-secs 3660
 ```
 
-It runs from the gateway, not from the agent's runtime, so a recycled runtime does not stop it. Its `timeout` still does (at most 3600 seconds, and `--timeout-secs` must be at least 5 seconds more), and a gateway restart can interrupt it. A longer job, or one that needs more than the cron sandbox allows, belongs outside Kiro Crew, for example in a `systemd-run --user` unit you start yourself.
+It runs from the gateway, not from the agent's runtime, so a recycled runtime does not stop it. Its `timeout` still does (at most 3600 seconds, and `--timeout-secs` must be at least 5 seconds more), and a gateway restart can interrupt it. Native Windows refuses a command cron, so there the job is a one-shot [script cron](#script-and-command-crons) whose function starts the process, and the agent is told so. A longer job, or one that needs more than the cron sandbox allows, belongs outside Kiro Crew, for example in a `systemd-run --user` unit you start yourself.
 
 ## Approval Mode
 
@@ -377,6 +379,16 @@ Via MCP: `cron_add(name="standup-prep", message="...", cron_expr="0 9 * * 1-5", 
 Via Dashboard: toggle "Strict schedule" when creating or editing a job.
 
 The CLI has no flag for this. `kirocrew cron add` leaves `strict_schedule` at its default of `false`, so a job created there takes the jitter for its frequency; use MCP or the dashboard when you need exact firing.
+
+### Waiting for the host sign-in
+
+On an edition whose tools sign in with this computer's own credential, a scheduled agent job waits while that sign-in has expired, and its owner is told how to sign in again. Each job decides this with `wait_for_host_sign_in` (default `true`, and every job made before the field existed waits):
+
+- An agent creating a job that calls no tool needing that sign-in sets it to `false`: `cron_add(name="news-digest", message="...", cron_expr="0 8 * * *", wait_for_host_sign_in=false)`. The run then starts whatever the sign-in says; a tool that needs it fails inside the run.
+- `cron_update(job_id=..., wait_for_host_sign_in=false)` changes an existing job. A held run's notice names the field, and `cron_list` shows `wait_for_host_sign_in=false` on a job that has it.
+- On the Schedule page, the job form has the switch, and a held job's row offers Never wait for sign-in.
+
+The field is offered only on such an edition; elsewhere no run waits for a host sign-in.
 
 ## Managing Jobs
 

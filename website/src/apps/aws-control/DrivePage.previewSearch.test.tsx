@@ -56,6 +56,8 @@ vi.mock('../../api/client', () => ({
     awsConsent: vi.fn(),
     grantAwsConsent: vi.fn(),
     revokeAwsConsent: vi.fn(),
+    // The shared HTML viewer loads the page from a minted sandbox-doc URL.
+    sandboxDocUrl: vi.fn(async () => ({ url: '/sandbox-doc/d/tok' })),
   },
 }))
 
@@ -213,10 +215,12 @@ describe('DrivePage sections: preview, rename, search', () => {
     await renderDrive('drive')
 
     fireEvent.click((await screen.findAllByTestId('drive-preview-open'))[0])
-    const frame = (await screen.findByTestId('drive-preview-text')).querySelector('iframe')
-    expect(frame).toBeTruthy()
+    const pane = await screen.findByTestId('drive-preview-text')
+    await waitFor(() => expect(pane.querySelector('iframe')).toBeTruthy())
+    const frame = pane.querySelector('iframe')
     expect(frame).toHaveAttribute('sandbox', '')
-    expect(frame).toHaveAttribute('srcdoc', '<h1>Quarter</h1>')
+    expect(vi.mocked(api.sandboxDocUrl)).toHaveBeenCalledWith('<h1>Quarter</h1>')
+    expect(frame).toHaveAttribute('src', '/sandbox-doc/d/tok')
   })
 
   it('a csv file renders as a table', async () => {

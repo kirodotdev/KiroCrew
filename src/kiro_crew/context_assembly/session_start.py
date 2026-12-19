@@ -603,7 +603,13 @@ def build_session_context(
     # shares it.
     if inject_skills:
         required_skills, skills_ctx = _inclusion.skill_parts(
-            self, globs=skill_globs, project=project, caps=caps, lazy_skills=lazy_skills
+            self,
+            globs=skill_globs,
+            project=project,
+            caps=caps,
+            lazy_skills=lazy_skills,
+            provider_type=provider_type,
+            agent=agent,
         )
         for required_skill in required_skills:
             append_required(required_skill)

@@ -687,8 +687,9 @@ def _restore_hooks_integration_globals():
 #: Module globals production assigns once at boot and never clears: ``(module, attribute)``.
 #: Every entry starts life as ``None``.
 _BOOT_WIRED_GLOBALS: tuple[tuple[str, str], ...] = (
-    # ``_start_aea_tunnel`` publishes the dashboard app's relay ingress.
-    ("kiro_crew.relay_client.provider", "_gateway_ingress"),
+    # ``install_relay_ingress`` (app build) and ``_start_aea_tunnel`` (through
+    # ``relay_client.provider.publish_gateway_ingress``) publish the app's relay ingress.
+    ("kiro_crew.dashboard.kiro_relay.ingress", "_published_ingress"),
     # ``DashboardState.__init__`` installs these three. Each callable closes over the
     # state (or its ``sessions``), so the last state a worker built -- usually a
     # ``MagicMock``-backed one, with every call it recorded -- lived until the next

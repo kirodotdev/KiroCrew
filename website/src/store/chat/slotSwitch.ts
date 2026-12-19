@@ -21,6 +21,7 @@ import { chatSlotDetailPath } from '../../api/chatSlotPaths'
 import { asFrontRead } from '../../api/readGate'
 import type { ChatState } from './state'
 import { fetchSlotDetail, isUnsafeKey, safeKey } from './wire'
+import { publishCrewItems } from './crewApiItems'
 import { deduplicateByMid, endsInRunningCall, finalizePageStreaming, floorForGen, isDurableRow, olderHeadAbovePage, pageAnswersLocalPrompt, pageRegressesSupersededSteer, rowIdentities, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, sameTranscript, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage } from './transcript'
 import { abortActiveOlderFetch, pagingCursorAfterKeptHead, slotCoverageShortfall, slotSwitchFetchLimit } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans, type ThinkingAnchor } from './thinking'
@@ -336,7 +337,7 @@ export const switchSlot = createAsyncThunk<
       const limit = slotSwitchFetchLimit({ cached })
       // Inside `asFrontRead`: the person is waiting on this page, so it takes the
       // next free place among the reads (api/readGate).
-      const first = await asFrontRead(() => fetchSlotDetail(key, limit))
+      const first = await asFrontRead(() => fetchSlotDetail(key, limit, { crewApi: true }))
       endBootChat()
       // Coverage, MEASURED from the rows the window returned against the rows this
       // tab already holds. The older count-based check had to assume a hole whenever
@@ -525,6 +526,7 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // the user has not seen.
       if (typeof action.meta.arg === 'object' && action.meta.arg !== null && action.meta.arg.announceOnMissing === true) state.switchSlotGone = null
       const target = switchSlotKey(action.meta.arg)
+      delete state.crewItemsOverlay
       // Must precede the reassignment below: true while the active slot's own
       // switch is in flight, i.e. while `slotHasMore` is still the old chat's.
       const viewIsProvisional = state.slotSwitchRequestId !== null && state.slotSwitchTarget === state.activeSlot
@@ -956,6 +958,7 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // Switching back to an already-loaded slot re-fetches a history that is
       // usually identical; skipping the write keeps every existing reference.
       if (!sameTranscript(existing, next)) state.messages = next
+      publishCrewItems(state, action.payload.crewItems, reportedRunning)
       // Update cache and clear loading state. This is the active view, so the
       // marker is slotHasMore -- writing the array alone left a stale flag.
       writeSlotPage(state, key, state.messages, hasMore, undefined,

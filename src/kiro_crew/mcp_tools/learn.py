@@ -43,6 +43,13 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
     if args.get("mode") == "open":
         return _memory_open(args)
     query = args.get("query")
+    if args.get("mode") == "exact" and not (isinstance(query, str) and query.strip()):
+        query = args.get("id")
+        if not isinstance(query, str) or not query.strip():
+            return "Error: exact needs an id, in query or id"
+        if len(query) > 512:
+            return "Error: exact id must contain 1–512 characters"
+        query = query.strip()
     if not isinstance(query, str) or not query.strip() or len(query) > 2000:
         return "Error: query must contain 1–2000 characters"
     session, refusal = mcp_core.require_strict_session_key(

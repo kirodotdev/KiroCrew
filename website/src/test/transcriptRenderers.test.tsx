@@ -805,6 +805,27 @@ describe('the crewmate-editor fix needs a crewmate to open', () => {
   })
 })
 
+describe('a shadowing project agent file opens from its card', () => {
+  const shadowed = (project: string) => msg('error', {
+    content: 'private_template_shadowed: x',
+    meta: { code: 'private_template_shadowed', member: 'reviewer', file: 'reviewer.json', project },
+  })
+
+  it('opens <project>/.kiro/agents/<file> in the side panel', () => {
+    const row = shadowed('/work/proj')
+    const opened: string[] = []
+    const el = render(row, { slot: 's1', onFileOpen: p => { opened.push(p) } }, { index: 0, messages: [row] }) as ReactElement
+    el.props.onOpenFile()
+    expect(opened).toEqual(['/work/proj/.kiro/agents/reviewer.json'])
+  })
+
+  it('offers nothing when the project is not an absolute path', () => {
+    const row = shadowed('proj')
+    const el = render(row, { slot: 's1', onFileOpen: () => undefined }, { index: 0, messages: [row] }) as ReactElement
+    expect(el.props.onOpenFile).toBeUndefined()
+  })
+})
+
 describe('each sibling capability refusal routes to its own fix, never Resume', () => {
   const recoverable = { slot: 's1', continuable: true, interrupted: true, onContinue: () => undefined }
   const cases = [

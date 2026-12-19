@@ -5,7 +5,7 @@
  *  bucket, so every aggregate skips the active key there. */
 import { createSelector, type PayloadAction } from '@reduxjs/toolkit'
 import type { RootState } from '../index'
-import type { CoordinatorApprovalTarget, SubagentActivity, SubagentInfo } from '../../types'
+import type { CoordinatorApprovalTarget, SubagentActivity, SubagentInfo, SubagentToolCallRecord } from '../../types'
 import { sameApprovalTarget } from '../../types/approvalTarget'
 import { parseSubagentQueuedReason, type SubagentQueuedEvent } from '../../pages/chat/subagentQueuedReason'
 import { i18nT } from '../../i18n/t'
@@ -157,8 +157,11 @@ export const SUBAGENT_TOOL_CALLS_CAP = 50
  *  count does not move past the held one. Returns whether the entry it
  *  wrote is the newest, which is when the caller's `lastTool` takes the title.
  *  Must run BEFORE the caller stores the frame's `tool_count`. */
-function recordToolCall(a: SubagentActivity, tool: string, toolCount: number | undefined, callId: string | undefined, refinement = false): boolean {
+function recordToolCall(a: SubagentActivity, tool: string, toolCount: number | undefined, callId: string | undefined, refinement = false, kind?: string): boolean {
   const calls = (a.toolCalls ??= [])
+  // A refinement names no kind (and a coalesced one can carry an earlier call's),
+  // so only a call or permission frame sets the row's.
+  const callKind = !refinement && typeof kind === 'string' && kind ? kind : undefined
   const newest = calls[calls.length - 1]
   const id = callId || undefined
   if (refinement && id) {
@@ -186,11 +189,32 @@ function recordToolCall(a: SubagentActivity, tool: string, toolCount: number | u
   if (same && newest) {
     newest.tool = tool
     if (id) newest.id = id
+    if (callKind) newest.kind = callKind
     return true
   }
-  calls.push(id ? { tool, id } : { tool })
+  calls.push({ tool, ...(id ? { id } : {}), ...(callKind ? { kind: callKind } : {}) })
   if (calls.length > SUBAGENT_TOOL_CALLS_CAP) calls.splice(0, calls.length - SUBAGENT_TOOL_CALLS_CAP)
   return true
+}
+
+/** What a finished call's record says, in the card row's own field names; a
+ *  field the record leaves out stays out. */
+function callDetail(rec: SubagentToolCallRecord): Partial<NonNullable<SubagentActivity['toolCalls']>[number]> {
+  return {
+    ...(typeof rec.tool_kind === 'string' && rec.tool_kind ? { kind: rec.tool_kind } : {}),
+    ...(typeof rec.input === 'string' && rec.input ? { input: rec.input } : {}),
+    ...(typeof rec.output === 'string' && rec.output ? { output: rec.output } : {}),
+    ...(typeof rec.status === 'string' && rec.status ? { status: rec.status } : {}),
+    ...(typeof rec.duration_ms === 'number' && Number.isFinite(rec.duration_ms) ? { durationMs: rec.duration_ms } : {}),
+  }
+}
+
+/** Attach a finished call's record to the card row its id names, the newest
+ *  such row; a record naming no listed row changes nothing. */
+function attachCallDetail(a: SubagentActivity, rec: SubagentToolCallRecord) {
+  const id = rec.tool_call_id
+  const row = id ? a.toolCalls?.findLast(call => call.id === id) : undefined
+  if (row) Object.assign(row, callDetail(rec))
 }
 
 /** A replayed snapshot is older than the held card when it carries a lower
@@ -767,13 +791,13 @@ export const subagentReducers = {
       toolCount: 0, stalled: false,
     }
   },
-  sseSubagentTool(state: ChatState, action: PayloadAction<{ slot: string; id: string; tool: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean }>) {
+  sseSubagentTool(state: ChatState, action: PayloadAction<{ slot: string; id: string; tool: string; tool_kind?: string; turns?: number; tool_count?: number; tool_call_id?: string; is_update?: boolean }>) {
     const { slot, id } = action.payload
     // Prototype-pollution guard is centralized in upsertSlotSub, which also
     // creates the entry when this is the first frame naming the agent.
     const a = upsertSlotSub(state, slot, id)
     if (a) {
-      const newest = !action.payload.tool || recordToolCall(a, action.payload.tool, action.payload.tool_count, action.payload.tool_call_id, action.payload.is_update === true)
+      const newest = !action.payload.tool || recordToolCall(a, action.payload.tool, action.payload.tool_count, action.payload.tool_call_id, action.payload.is_update === true, action.payload.tool_kind)
       if (newest) a.lastTool = action.payload.tool
       a.status = 'tool'
       // A tool frame proves the run launched: a retired verdict must not
@@ -785,6 +809,46 @@ export const subagentReducers = {
       a.stalledAt = undefined
       a.retrying = false
     }
+  },
+  /** A finished call's input, result, status and duration (`subagent_tool_result`).
+   *  It decorates a row, so a card or row it names that is not held takes nothing;
+   *  a held card's next status read adds that row (`fillSubagentToolCalls`). */
+  sseSubagentToolResult(state: ChatState, action: PayloadAction<SubagentToolCallRecord & { slot: string; id: string }>) {
+    const { slot, id } = action.payload
+    const held = getSlotSub(state, slot, id)
+    if (held) attachCallDetail(held, action.payload)
+    for (const [, copy] of otherSlotCopies(state, slot, id)) {
+      if (copy !== held) attachCallDetail(copy, action.payload)
+    }
+  },
+  /** The finished calls a run's status read returned (`tool_calls`), oldest
+   *  first: each fills the row its id names, and a titled call the card does not
+   *  list is added before the first row a later call names, else after the last
+   *  row a call names (first when none is), so a running row stays last. A row no
+   *  call names keeps its place; on a card with rows, a call with no id adds none. */
+  fillSubagentToolCalls(state: ChatState, action: PayloadAction<{ slot: string; id: string; calls: SubagentToolCallRecord[] }>) {
+    const { slot, id, calls } = action.payload
+    const a = getSlotSub(state, slot, id)
+    if (!a || !Array.isArray(calls)) return
+    const rows = a.toolCalls ?? []
+    for (const rec of calls) attachCallDetail(a, rec)
+    const listed = new Set(rows.map(c => c.id))
+    const adds = calls.flatMap((rec, i) => typeof rec.tool === 'string' && rec.tool && (rec.tool_call_id ? !listed.has(rec.tool_call_id) : !rows.length)
+      ? [{ i, row: { tool: rec.tool, ...(rec.tool_call_id ? { id: rec.tool_call_id } : {}), ...callDetail(rec) } }]
+      : [])
+    if (!adds.length) return
+    const at = new Map(calls.map((rec, i) => [rec.tool_call_id, i]))
+    const merged: typeof rows = []
+    let k = 0
+    let after = 0
+    for (const row of rows) {
+      const j = row.id ? at.get(row.id) : undefined
+      while (j !== undefined && k < adds.length && adds[k].i < j) merged.push(adds[k++].row)
+      merged.push(row)
+      if (j !== undefined) after = merged.length
+    }
+    merged.splice(after, 0, ...adds.slice(k).map(add => add.row))
+    a.toolCalls = merged.slice(-SUBAGENT_TOOL_CALLS_CAP)
   },
   sseSubagentRetrying(state: ChatState, action: PayloadAction<{ slot: string; id: string; attempt?: number }>) {
     // Fired for both transient-backend retries (subagent_retrying) and the
@@ -818,7 +882,7 @@ export const subagentReducers = {
   /** One coalesced ~1s frame carrying the latest delta per agent (scale
    *  plumbing — replaces per-event tool/stalled/retrying frames when many
    *  agents run). Field presence decides what to apply; latest wins. */
-  sseSubagentBatchUpdate(state: ChatState, action: PayloadAction<{ updates: { id: string; slot: string; tool?: string; tool_count?: number; tool_call_id?: string; is_update?: boolean; stalled?: boolean; idle_secs?: number; attempt?: number }[] }>) {
+  sseSubagentBatchUpdate(state: ChatState, action: PayloadAction<{ updates: { id: string; slot: string; tool?: string; tool_kind?: string; tool_count?: number; tool_call_id?: string; is_update?: boolean; stalled?: boolean; idle_secs?: number; attempt?: number }[] }>) {
     for (const u of action.payload.updates || []) {
       const a = upsertSlotSub(state, u.slot, u.id)
       if (!a) continue
@@ -826,7 +890,7 @@ export const subagentReducers = {
       // the same merged entry — meaning work resumed — clears it last.
       if (typeof u.attempt === 'number') { a.retrying = true; a.stalled = false; a.idleSecs = undefined; a.stalledAt = undefined }
       if (typeof u.tool === 'string' && u.tool) {
-        if (recordToolCall(a, u.tool, u.tool_count, u.tool_call_id, u.is_update === true)) a.lastTool = u.tool
+        if (recordToolCall(a, u.tool, u.tool_count, u.tool_call_id, u.is_update === true, u.tool_kind)) a.lastTool = u.tool
         if (a.status === 'running') a.status = 'tool'
         a.retrying = false
       }

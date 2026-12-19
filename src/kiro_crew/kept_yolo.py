@@ -22,6 +22,11 @@ by every boot from config and argv. Task-scoped grants are not recorded either.
 
 Every restore is audited fail-closed through ``SafetyOverride._commit_activation`` like
 any other arming, and with the ``mode_change:yolo`` event a manual pick writes.
+
+A record carries ``scope: "gateway"``: the grant is the whole-gateway YOLO that
+Settings > Security turns on. A record without it was written before YOLO moved to
+Settings, when it was picked in a chat; it is not put back as YOLO but moved to Trust
+on all chats (``dashboard.yolo_migration``).
 """
 
 from __future__ import annotations
@@ -42,6 +47,8 @@ logger = logging.getLogger(__name__)
 _NOT_KEPT_SOURCES = frozenset({"config", "cli"})
 #: Longest source name a record may carry; every real source is a short word.
 _MAX_SOURCE_LEN = 64
+#: The ``scope`` a record of this release carries; a record without one is older.
+_GATEWAY_SCOPE = "gateway"
 
 _state_lock = threading.Lock()
 #: Orders a revocation's removal and a queued write of the record (``request_sync``).
@@ -82,6 +89,7 @@ def _snapshot(so: Any) -> dict[str, Any] | None:
     if source == POLICY_REVOKED_SOURCE:
         return None
     return {
+        "scope": _GATEWAY_SCOPE,
         "source": source,
         "permanent": permanent,
         "expires_at": 0.0 if permanent else now_wall + (expires_at - now_mono),
@@ -126,12 +134,16 @@ def request_sync() -> None:
                 if body is None:
                     kept_grants.remove_record(kept_grants.YOLO_RECORD, home=home)
                     return
-            kept_grants.write_record(
+            # The grant is already in force (``SafetyOverride`` publishes it); the
+            # record follows through the one commit path, put in place only while
+            # no newer change came.
+            kept_grants.commit_then_publish(
                 kept_grants.YOLO_RECORD,
                 "yolo",
-                body,
+                lambda: body,
+                lock=_io_lock,
+                still=lambda: _gen == gen,
                 home=home,
-                commit=(_io_lock, lambda: _gen == gen),
             )
 
         _enqueue_job(_job)
@@ -207,7 +219,18 @@ def _restore(body: dict[str, Any], fence: int) -> KeptYolo | None:
         return None
     so = safety_override()
     if so.has_grant():
-        # Boot already armed the declared grant, which is the one in force.
+        # Boot already armed the declared grant, which is the one in force: no
+        # kept grant comes back over it, and no old one moves to Trust either.
+        return None
+    if body.get("scope") != _GATEWAY_SCOPE:
+        # A record with no scope was picked in a chat: while still live it
+        # becomes Trust on all chats instead.
+        # Not after an owner's off-switch since this process started (the same
+        # epoch the gateway restore commits against): that Off covers the move too.
+        if (permanent or expires_at > time.time()) and so._off_epoch == fence:
+            from kiro_crew.dashboard import yolo_migration
+
+            yolo_migration.mark(source)
         return None
     if not yolo_policy_permits():
         _audit("denied", f"kept_after_restart, source:{source}, reason:policy")

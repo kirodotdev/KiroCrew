@@ -26,6 +26,10 @@ do not ask — when all four hold:
 4. Your account has write access. Otherwise (an outside author) post the
    disposition and ask a maintainer, with the one-line reason ready to paste.
 
+The record is scoped to a lane and a head, not to a finding: it clears every
+BLOCK that lane posted on this head. Post it only when each of those BLOCKs
+meets these conditions, and name each one in its own disposition first.
+
 Start the reason with `agent:` so a reader can tell it from a person's ruling,
 and post it with `gh pr comment <n> --body "<the command>"`, naming one lane
 (`all` only when one ruling covers every lane). It binds that SHA alone: a

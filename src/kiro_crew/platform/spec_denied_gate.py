@@ -37,7 +37,9 @@ _WRITE_NAMES = frozenset({"fs_write", "fs_append", "str_replace"})
 _WEB_FETCH = "web_fetch"
 
 
-def _path_denied(target: str, patterns: Sequence[str], cwd: str) -> bool | None:
+def _path_denied(
+    target: str, patterns: Sequence[str], cwd: str, judged: set[str] | None = None
+) -> bool | None:
     r"""Whether a deny in *patterns* covers the write *target*, or ``None`` (unknown).
 
     Read wider than :func:`gate_tiers._write_target_uncovered` reads an allowlist:
@@ -47,34 +49,59 @@ def _path_denied(target: str, patterns: Sequence[str], cwd: str) -> bool | None:
     resolution that stalls or fails, is unknown. On Windows a local-drive alias
     (``\\?\C:\...``) is also judged as its plain spelling where Win32 opens one file
     for both (:func:`paths_resolver._fold_same_file_alias`), and a spelling outside a
-    verbatim ``\\?\`` or ``\??`` prefix also with its names' trailing dots and spaces
+    verbatim ``\\?\`` or ``\??`` prefix also with its ``..`` applied and share folded
+    (``\\localhost\C$\x\..\y`` as ``C:\y``) or with its names' trailing dots and spaces
     dropped, as Win32 opens it (:func:`paths_resolver._trim_windows_name_ends`). On
     Windows a name that differs from a deny only in the case of a non-ASCII letter
     is covered too, as NTFS opens one file for both (:func:`allowed_paths.deny_covered`).
+
+    *judged* holds the spellings this judgment has already reached, so each is judged
+    once: one met again is skipped, as it was not denied (a denied one ends the whole
+    judgment) or is still being judged further up.
     """
     from kiro_crew.security.paths_resolver import (
         PathResolutionStalled,
+        _fold_loopback_admin_share,
         _fold_same_file_alias,
         _resolved_forms_bounded,
         _trim_windows_name_ends,
     )
 
+    seen = {target} if judged is None else judged
+
+    def denied(alias: str) -> bool:
+        if alias in seen:
+            return False
+        seen.add(alias)
+        return _path_denied(alias, patterns, cwd, seen) is True
+
     expanded = os.path.expanduser(target)
     plain = _fold_same_file_alias(expanded)
-    if plain != expanded and _path_denied(plain, patterns, cwd) is True:
+    if plain != expanded and denied(plain):
         return True
     normal = os.path.normpath(expanded)  # Win32 resolves ``..`` before it trims
+    device = expanded[:4].replace("/", "\\") in ("\\\\.\\", "\\\\?\\")
+    if device and _fold_loopback_admin_share(normal) != normal:
+        normal = expanded  # the share fold applies a device form's ``..`` as Win32 does
     trimmed = _trim_windows_name_ends(normal)
-    if (
-        trimmed != normal
-        and not expanded.startswith(("\\\\?\\", "\\??"))
-        and _path_denied(trimmed, patterns, cwd) is True
-    ):
+    if trimmed != normal and not expanded.startswith(("\\\\?\\", "\\??")) and denied(trimmed):
         return True
+    # Joined before the fold below, so a loopback-share cwd is folded too. Not before
+    # the fold and trim above: Python 3.13 reads ``\??\C:\x`` as relative, and joining
+    # breaks it; the cwd's names are judged as written; ``C:..\x`` is absolute only once
+    # trimmed. A device form (``\\.\``, ``//?/``) is folded as written: the fold applies its
+    # ``..`` as Win32 does, where ``normpath`` pins its prefix (``\\.\C:\..\UNC\h``).
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return None
         expanded = os.path.join(cwd, expanded)
+    normal = os.path.normpath(expanded)  # Win32 resolves ``..`` before it folds
+    verbatim = expanded.startswith(("\\\\?\\", "\\??"))
+    device = expanded[:4].replace("/", "\\") in ("\\\\.\\", "\\\\?\\")
+    spelled = expanded if device else normal
+    looped = _fold_loopback_admin_share(spelled)
+    if looped != spelled and not verbatim and denied(looped):
+        return True
     try:
         resolved = _resolved_forms_bounded(expanded)
     except PathResolutionStalled:

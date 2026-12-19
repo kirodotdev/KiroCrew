@@ -202,6 +202,9 @@ class Limits(BaseModel):
     max_input_bytes: int | None = None
     max_queued_turns: int | None = None
     rate_limit_per_minute: int | None = None
+    """
+    Only for a delegated credential: the requests its grant may make in any 60 seconds across the routes that serve it, the Bot wake left out (RFC section 4.3, request limit; amendment, 2026-12-18, proposed).
+    """
 
 
 class ChatInstance(BaseModel):
@@ -645,24 +648,19 @@ class McpApprovalResponseInput(BaseModel):
     type: Literal["mcp_approval_response"]
 
 
-class McpCallItem(BaseModel):
+class McpCallItemCrew(BaseModel):
     """
-    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
+    Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
     """
 
-    arguments: str | None = None
+    tool_call_id: str | None = None
     """
-    Summary.
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn.
     """
-    error: str | None = None
-    id: str
-    name: str
-    output: str | None = None
+    ts: str | None = None
     """
-    Summary.
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none.
     """
-    server_label: str
-    type: Literal["mcp_call"]
 
 
 class McpTool(BaseModel):
@@ -675,6 +673,17 @@ class McpTool(BaseModel):
     server_label: str
     server_url: AnyUrl
     type: Literal["mcp"]
+
+
+class MessageItemCrew(BaseModel):
+    """
+    Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+    """
+
+    ts: str | None = None
+    """
+    Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
+    """
 
 
 MetadataAdditionalProperty = TypeAliasType(
@@ -1020,6 +1029,11 @@ class IncompleteDetails(BaseModel):
     """
 
 
+class ScheduleRun(BaseModel):
+    response: Annotated[str, Field(pattern="^resp_")]
+    schedule: str
+
+
 class UpdateArtifactRequest(BaseModel):
     """
     Changing content creates a new version.
@@ -1061,6 +1075,44 @@ class Quota2(BaseModel):
     max_turn_secs: int | None = None
     max_turn_tokens: int | None = None
     max_turn_tool_calls: int | None = None
+
+
+class UpdateScheduleSpec1(BaseModel):
+    """
+    Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    cron: str | None = None
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int, Field(ge=60)]
+    timezone: str | None = None
+    """
+    IANA time zone. Keeps the schedule's own when omitted.
+    """
+
+
+class UpdateScheduleSpec2(BaseModel):
+    """
+    Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    cron: str
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int | None, Field(ge=60)] = None
+    timezone: str | None = None
+    """
+    IANA time zone. Keeps the schedule's own when omitted.
+    """
 
 
 class Usage(BaseModel):
@@ -1680,7 +1732,7 @@ class GrantRequest(BaseModel):
     """
     scope_notices: dict[str, str] | None = None
     """
-    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global; and that how often an app searches is not limited yet (amendment, 2026-12-16, proposed).
+    What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses (amendment, 2026-12-14, proposed), and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16, proposed); and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18).
     """
     status: str
     """
@@ -1742,6 +1794,27 @@ class KeyResult(BaseModel):
     updated_at: int | None = None
 
 
+class McpCallItem(BaseModel):
+    """
+    Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as "internal tool". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools.
+    """
+
+    arguments: str | None = None
+    """
+    Summary.
+    """
+    crew: McpCallItemCrew | None = None
+    error: str | None = None
+    id: str
+    name: str
+    output: str | None = None
+    """
+    Summary.
+    """
+    server_label: str
+    type: Literal["mcp_call"]
+
+
 class MessageInput(BaseModel):
     """
     Content is a string, or a list of content parts: `input_text` (phase 1), `input_image` and `input_file` (phase 2). Images and files are allowed only in user messages.
@@ -1754,6 +1827,7 @@ class MessageInput(BaseModel):
 
 class MessageItem(BaseModel):
     content: list[OutputText | InputText]
+    crew: MessageItemCrew | None = None
     id: Annotated[str, Field(pattern="^msg_")]
     role: str
     """
@@ -1947,9 +2021,81 @@ class ResponseStreamEvent(BaseModel):
     """
 
 
+class LastRun(BaseModel):
+    at: int | None = None
+    """
+    Unix seconds.
+    """
+    response: Annotated[str | None, Field(pattern="^resp_")] = None
+    status: str | None = None
+    """
+    Known values: ok, error, skipped_quota. Open set: a later server may send others.
+    """
+
+
+class ScheduleSpec1(BaseModel):
+    """
+    Exactly one of these.
+    """
+
+    at: int | None = None
+    """
+    Unix seconds.
+    """
+    cron: str | None = None
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int, Field(ge=60)]
+    timezone: str | None = None
+    """
+    IANA time zone. Defaults to the user's time zone.
+    """
+
+
+class ScheduleSpec2(BaseModel):
+    """
+    Exactly one of these.
+    """
+
+    at: int | None = None
+    """
+    Unix seconds.
+    """
+    cron: str
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int | None, Field(ge=60)] = None
+    timezone: str | None = None
+    """
+    IANA time zone. Defaults to the user's time zone.
+    """
+
+
+class ScheduleSpec3(BaseModel):
+    """
+    Exactly one of these.
+    """
+
+    at: int
+    """
+    Unix seconds.
+    """
+    cron: str | None = None
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int | None, Field(ge=60)] = None
+    timezone: str | None = None
+    """
+    IANA time zone. Defaults to the user's time zone.
+    """
+
+
 class UpdateGrantRequest(BaseModel):
     """
-    Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.
+    Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed).
     """
 
     model_config = ConfigDict(
@@ -1980,11 +2126,25 @@ class UpdateGrantRequest(BaseModel):
     monitor: Monitor1 | None = None
     notify_per_hour: Annotated[int | None, Field(ge=0)] = None
     quota: Quota2 | None = None
+    rate_limit_per_minute: Annotated[int | None, Field(ge=1, le=600)] = None
+    """
+    The grant's requests in any 60 seconds from its next request, a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did (request limit amendment, 2026-12-18, proposed).
+    """
     status: Literal["paused"] | None = None
     """
     The owner pauses this app in one step: the grant records pause.by user. After that a wake is 403 grant_paused, a tool call returns the tool error grant_paused, and queued wakes are dropped.
     """
     wake_limits: WakeLimits | None = None
+
+
+class UpdateScheduleRequest(BaseModel):
+    message: str | None = None
+    name: str | None = None
+    schedule: UpdateScheduleSpec1 | UpdateScheduleSpec2 | None = None
+    """
+    Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+    """
+    status: Literal["active", "paused"] | None = None
 
 
 class BotGoals(BaseModel):
@@ -2014,7 +2174,7 @@ class Capabilities(BaseModel):
 
 class ChatItemList(BaseModel):
     """
-    One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
+    One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.
     """
 
     data: list[Annotated[MessageItem | McpCallItem, Field(discriminator="type")]]
@@ -2047,6 +2207,27 @@ class ConversationItemList(BaseModel):
     has_more: bool
     last_id: str | None = None
     object: Literal["list"]
+
+
+class CreateScheduleRequest(BaseModel):
+    """
+    Runs only an agent message; scripts and shell commands are not available (the script and command modes of today's cron are not opened).
+    """
+
+    conversation: Annotated[str | None, Field(pattern="^conv_")] = None
+    """
+    Run in an existing conversation; omit to start a new one each time.
+    """
+    message: str
+    model: str
+    """
+    The agent id of this app's capability bundle, or a Bot id the grant allows. With a Bot, every trigger runs under the rules for conversations that use a Bot as the model.
+    """
+    name: str
+    schedule: ScheduleSpec1 | ScheduleSpec2 | ScheduleSpec3
+    """
+    Exactly one of these.
+    """
 
 
 class Quota1(Quota):
@@ -2114,6 +2295,10 @@ class Grant(BaseModel):
     Only when paused.
     """
     quota: Quota1 | None = None
+    rate_limit_per_minute: Annotated[int | None, Field(ge=1)] = None
+    """
+    The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH (request limit amendment, 2026-12-18, proposed).
+    """
     scopes: list[str]
     status: str
     """
@@ -2163,6 +2348,10 @@ class GrantSelf(BaseModel):
     Only when paused: who paused it, a reason a person can read, and when. The app uses it to tell the user why it stopped.
     """
     quota: Quota | None = None
+    rate_limit_per_minute: Annotated[int | None, Field(ge=1)] = None
+    """
+    The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed).
+    """
     scopes: list[str]
     status: str
     """
@@ -2176,6 +2365,40 @@ class InputItemList(BaseModel):
     """
 
     data: list[MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
+class Schedule(BaseModel):
+    created_at: int | None = None
+    """
+    Unix seconds.
+    """
+    id: Annotated[str, Field(pattern="^sch_")]
+    last_run: LastRun | None = None
+    message: str | None = None
+    model: str | None = None
+    name: str
+    next_run_at: int | None = None
+    object: Literal["schedule"]
+    schedule: ScheduleSpec1 | ScheduleSpec2 | ScheduleSpec3
+    """
+    Exactly one of these.
+    """
+    status: str
+    """
+    Known values: active, paused. Open set: a later server may send others.
+    """
+
+
+class ScheduleList(BaseModel):
+    """
+    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    """
+
+    data: list[Schedule]
     first_id: str | None = None
     has_more: bool
     last_id: str | None = None

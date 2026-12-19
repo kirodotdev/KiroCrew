@@ -11,6 +11,8 @@ import asyncio
 import io
 import json
 import os
+import socket
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +25,7 @@ from aiohttp.test_utils import TestServer
 from kiro_crew.channel_host import boot, deliver, host, settings, shim
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.config.loader_config import KiroCrewConfig
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _server(**over: Any) -> dict[str, Any]:
@@ -208,8 +211,114 @@ class TestHeldWait:
 
 
 class _Proc:
+    pid = 0
+    stdin = None
+
     def __init__(self, returncode: int | None = None) -> None:
         self.returncode = returncode
+
+
+class TestSecretHandOver:
+    """The host takes one secret per start, from the socket pair of that start only."""
+
+    async def _took(
+        self, monkeypatch: pytest.MonkeyPatch, wrote: bytes, *, close: bool = True, **kw: Any
+    ) -> bytes:
+        if not close:
+            # Nothing more will come: the wait for the end of the stream ends at once.
+            monkeypatch.setattr(host, "START_WAIT_SECS", 0.0)
+        server = host.ServerProcess(settings.parse_server("chat", _server()), Path("."), dict)  # type: ignore[arg-type]
+        server._retire()
+        mine, theirs = socket.socketpair()
+        try:
+            theirs.sendall(wrote)
+            if close:
+                theirs.close()
+            child = _Proc(kw.get("returncode"))
+            start = server.start + kw.get("later_start", 0)
+            await asyncio.wait_for(server._take_secret(mine, child, start), 30)  # type: ignore[arg-type]
+        finally:
+            theirs.close()
+        assert mine.fileno() == -1  # closed whatever came
+        return server.secret
+
+    @pytest.mark.asyncio
+    async def test_the_secret_a_server_wrote_and_closed_is_this_start_s(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        secret = bytes(range(shim.SECRET_BYTES))
+        assert await self._took(monkeypatch, secret) == secret
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("wrote", [b"", b"short", bytes(shim.SECRET_BYTES + 1)])
+    async def test_anything_but_exactly_one_secret_is_no_secret(
+        self, monkeypatch: pytest.MonkeyPatch, wrote: bytes
+    ) -> None:
+        assert await self._took(monkeypatch, wrote) == b""
+
+    @pytest.mark.asyncio
+    async def test_a_secret_with_its_end_still_open_is_no_secret(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A server that keeps the descriptor could hand it to what it starts.
+        assert await self._took(monkeypatch, bytes(shim.SECRET_BYTES), close=False) == b""
+
+    @pytest.mark.asyncio
+    async def test_a_secret_from_a_start_that_ended_is_not_kept(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        secret = bytes(shim.SECRET_BYTES)
+        assert await self._took(monkeypatch, secret, returncode=1) == b""
+        assert await self._took(monkeypatch, secret, later_start=-1) == b""
+
+    def test_a_stop_ends_the_start_and_drops_its_secret(self) -> None:
+        server = host.ServerProcess(settings.parse_server("chat", _server()), Path("."), dict)  # type: ignore[arg-type]
+        server.secret, before = b"s" * shim.SECRET_BYTES, server.start
+        server._retire()
+        assert server.secret == b"" and server.start == before + 1
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="a server hands a secret on Linux only")
+    def test_a_real_server_process_hands_over_the_secret_it_keeps(self) -> None:
+        """``owner.host_secret`` in a child: the host's end reads what the child kept."""
+        mine, theirs = socket.socketpair()
+        code = (
+            "import ctypes, os, sys\n"
+            "from kirocrew_channel_slack.owner import host_secret\n"
+            "secret = host_secret()\n"
+            "dumpable = ctypes.CDLL(None).prctl(3, 0, 0, 0, 0)\n"
+            "told = os.environ.get('CHANNEL_PROOF_FD')\n"
+            "sys.stdout.write(f'{secret.hex()} {told} {dumpable}')\n"
+        )
+        try:
+            done = subprocess.run(
+                [sys.executable, "-c", code],
+                env={**os.environ, host.PROOF_FD_ENV: str(theirs.fileno())},
+                pass_fds=(theirs.fileno(),),
+                capture_output=True,
+                encoding="utf-8",
+                timeout=FALLBACK_TIMEOUT_SECS,
+                check=True,
+            )
+            theirs.close()
+            got = mine.recv(shim.SECRET_BYTES + 1)
+            assert mine.recv(1) == b""  # the child closed its end
+        finally:
+            mine.close()
+            theirs.close()
+        kept, told, dumpable = done.stdout.split(" ")
+        assert len(got) == shim.SECRET_BYTES and got.hex() == kept
+        # Closed to its own user's other processes before the secret was made, and
+        # what the server starts later is not told the descriptor's number.
+        assert (told, dumpable) == ("None", "0")
+
+    def test_a_server_with_no_descriptor_keeps_no_secret(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kirocrew_channel_slack import owner
+
+        monkeypatch.delenv(owner.PROOF_FD_ENV, raising=False)
+        assert owner.host_secret() == b""
+        assert owner.SECRET_BYTES == shim.SECRET_BYTES and owner.PROOF_FD_ENV == host.PROOF_FD_ENV
 
 
 class TestServerProcess:
@@ -521,7 +630,7 @@ class TestHost:
 class TestBootWiring:
     def _orch(self) -> Any:
         cfg = KiroCrewConfig()
-        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True}
+        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
         cfg.channel_servers.servers = {"chat": _server()}
         return SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=None)
 
@@ -541,9 +650,15 @@ class TestBootWiring:
 
         delivered: list[tuple[str, str]] = []
         stopped: list[str] = []
+        trusted_turns: list[bool] = []
 
-        async def deliver_to_session(get_state: Any, session_key: str, text: str) -> bool:
+        async def deliver_to_session(
+            get_state: Any, session_key: str, text: str, *, trusted: bool, hold_under_grants: bool
+        ) -> bool:
+            # Kiro Workflows is off here, so a chat message is held under no grant.
+            assert hold_under_grants is False
             delivered.append((session_key, text))
+            trusted_turns.append(trusted)
             return True
 
         async def stop_session(get_state: Any, session_key: str) -> None:
@@ -584,15 +699,18 @@ class TestBootWiring:
         assert await deliver_cb("chat", "momo", "dashboard:s", _event(2, "Cbad")) == host.DROPPED
         # An empty conversation id is asked too, and a pinned allowlist refuses it.
         assert await deliver_cb("chat", "momo", "dashboard:s", _event(4, "")) == host.DROPPED
-        await stop_cb("chat", "dashboard:s", "")
-        await stop_cb("chat", "dashboard:s", "C1")
-        await stop_cb("chat", "dashboard:s", "Cbad")
+        await stop_cb("chat", "momo", "dashboard:chat-1-a", "")
+        await stop_cb("chat", "momo", "dashboard:chat-1-a", "C1")
+        await stop_cb("chat", "momo", "dashboard:chat-1-a", "Cbad")
         assert await permitted_now("chat")
         assert not await bot_permitted("dashboard:s", "chat")
         allow["chat"] = False
         assert await deliver_cb("chat", "momo", "dashboard:s", _event(3)) is False
-        await stop_cb("chat", "dashboard:s", "C1")
-        assert [k for k, _ in delivered] == ["dashboard:s"] and stopped == ["dashboard:s"]
+        await stop_cb("chat", "momo", "dashboard:chat-1-a", "C1")
+        assert [k for k, _ in delivered] == ["dashboard:s"]
+        assert stopped == ["dashboard:chat-1-a"]
+        # A message no server vouched for: its turn is untrusted.
+        assert trusted_turns == [False]
         release.set()
         await asyncio.wait_for(task, 30)
 
@@ -637,7 +755,7 @@ class TestChannelServersConfigured:
             monkeypatch.setattr(
                 handlers_system.KiroCrewConfig, "load", staticmethod(lambda c=cfg: c)
             )
-            assert handlers_system._channel_servers_configured() is want
+            assert handlers_system._slack_v2_configured() is want
 
 
 class TestPreviewAtStart:
@@ -676,7 +794,7 @@ class TestPreExecStop:
         monkeypatch.setattr("kiro_crew.channel_host.host.ChannelHost", FakeHost)
         monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
         cfg = KiroCrewConfig()
-        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True}
+        cfg.dashboard.feature_previews = {boot.PREVIEW_NAME: True, "mcp_events": True}
         cfg.channel_servers.servers = {"chat": _server()}
         orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=None)
         await boot.start_channel_host(orch, lambda member: True)

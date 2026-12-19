@@ -33,6 +33,7 @@
         "acp_failover": {},
         "kas_bundle": false,
         "kas_api_key_sign_in": false,
+        "kas_api_key_first": false,
         "kas_persist_mcp_sign_in": true,
         "kas_repair_kiro_cli_extract": true,
         "kas_refuse_plain_http_mcp_headers": false,
@@ -146,8 +147,8 @@
         "subagent_light_tier": false,
         "subagent_light_lean_context": false,
         "subagent_memory": "full",
-        "subagent_max_turns": 1000,
-        "subagent_timeout_secs": 10800,
+        "subagent_timeout_secs": 0,
+        "subagent_max_credits": 5000.0,
         "subagent_stall_idle_secs": 120,
         "completion_keep": "head",
         "completion_keep_chars": 3000,
@@ -495,7 +496,22 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
-      "help": "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout'), and with false a key in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and names the key. Sign out does not turn the key off: set this to false and restart to stop using it.",
+      "help": "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout') unless agent.kas_api_key_first is on, and with false a key in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and names the key. Sign out does not turn the key off: set this to false and restart to stop using it, or use Remove key on Settings > Kiro account, which also takes a key saved there out of the data home's .env.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "agent.kas_api_key_first",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "KAS: use KIRO_API_KEY before a stored sign-in",
+      "help": "When true, with agent.kas_api_key_sign_in on and KIRO_API_KEY set, Kiro Crew's own engine signs in with the key even when a Kiro Crew sign-in is stored. The stored sign-in is kept, and turning this off uses it again. A workload identity still wins over the key. The dashboard's 'Use a Kiro API key' form sets this with its 'Use this key instead of my sign-in' box.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -2359,20 +2375,6 @@
       "defaultValue": "full"
     },
     {
-      "path": "agent.subagent_max_turns",
-      "kind": "core",
-      "type": "integer",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "SubAgent Max Turns",
-      "help": "Default tool-call budget per subagent.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": 1000
-    },
-    {
       "path": "agent.subagent_timeout_secs",
       "kind": "core",
       "type": "integer",
@@ -2381,10 +2383,24 @@
       "sensitive": false,
       "tags": [],
       "label": "SubAgent Timeout (seconds)",
-      "help": "Wall-clock timeout per subagent execution. 0 uses the same default. Clamped to 60s..86400s at load (0 is preserved). Raising it past 2 hours only helps the fire-and-forget spawn_run path: a BLOCKING spawn_sub_agents call collects for at most 2 hours whatever this is set to, so use spawn_run for work longer than that.",
+      "help": "Wall-clock deadline per subagent; 0 is none. Under 60s is raised.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": 10800
+      "defaultValue": 0
+    },
+    {
+      "path": "agent.subagent_max_credits",
+      "kind": "core",
+      "type": "number",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "SubAgent Max Credits",
+      "help": "Credit budget per subagent; 0 is off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 5000.0
     },
     {
       "path": "agent.subagent_stall_idle_secs",
@@ -3567,7 +3583,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Repack Embedding Model Weights",
-      "help": "Keep a CPU-optimised second copy of the embedding model's weights, which makes background embedding faster. Turning it off saves about 450 MB while the model is loaded; background embedding gets slower, and new vectors differ very slightly from ones already stored. Applies the next time the model loads.",
+      "help": "Keep a CPU-optimised second copy of the embedding model's weights, which makes background embedding faster. Where that copy is made, as on Apple Silicon Macs, turning it off saves about 450 MB while the model is loaded; background embedding gets slower, and new vectors differ very slightly from ones already stored. On x86_64 Linux the shipped model gets no second copy, so this changes nothing there. Applies the next time the model loads.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -4283,7 +4299,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Lessons Per Message",
-      "help": "On each follow-up message, add up to three stored lessons that match it and have not been shown in the session yet. The session-start block holds only what fits its budget; this adds the rest as the topic reaches them. 'off' (default) adds nothing. 'shadow' adds nothing either and records, in the local injection receipts, which lessons 'enforce' would add. 'enforce' adds them. A stored true reads as 'enforce' and false as 'off'. Requires inject_lessons.",
+      "help": "On each message, a new session's first included, add up to three stored lessons that match it and have not been shown in the session yet. The session-start block holds only what fits its budget; this adds the rest as the topic reaches them. 'off' (default) adds nothing. 'shadow' adds nothing either and records, in the local injection receipts, which lessons 'enforce' would add. 'enforce' adds them. A stored true reads as 'enforce' and false as 'off'. Requires inject_lessons.",
       "hasChildren": false,
       "enumValues": [
         "off",
@@ -5789,7 +5805,9 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "servers": {}
+        "servers": {},
+        "auto_event_subscriptions": {},
+        "auto_event_sessions": []
       }
     },
     {
@@ -5801,7 +5819,7 @@
       "sensitive": true,
       "tags": [],
       "label": "Servers",
-      "help": "Server name -> {command, env, account, bots, channel_type}. channel_type names the chat app for the channels policy and defaults to the server name; two bots on one app are two entries with the same channel_type. command is the argv list that starts the server. env is passed to that process only; a credential-shaped key (TOKEN, SECRET, PASSWORD, KEY) must be a secret://NAME reference to a Settings -> Secrets entry, never a value. bots maps a bot name to {session or bot, allow_senders}: session is the session key new messages are delivered to; bot instead names a Bot, whose own chat then hears the messages and gets the server's tools (the Bots page writes these), allow_senders the chat user ids the bot may hear (none means it hears no one). The dashboard answers the bot's tool approvals. A bad entry is skipped with a warning. Takes effect after a restart.",
+      "help": "Server name -> {command, env, account, bots, channel_type}. channel_type names the chat app for the channels policy and defaults to the server name; two bots on one app are two entries with the same channel_type. command is the argv list that starts the server. env is passed to that process only; a credential-shaped key (TOKEN, SECRET, PASSWORD, KEY) must be a secret://NAME reference to a Settings -> Secrets entry, never a value. bots maps a bot name to {session or bot, allow_senders}: session is the session key new messages are delivered to; bot instead names a Bot, whose own chat then hears the messages and gets the server's tools (the Bots page writes these), allow_senders the chat user ids the bot may hear (none means it hears no one). Optional allow_conversations lists the conversation ids the bot listens in (none means every conversation; on Slack a one-to-one direct message always passes; a group direct message must be listed). The dashboard answers the bot's tool approvals. A bad entry is skipped with a warning. Takes effect after a restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {},
@@ -5818,6 +5836,64 @@
       "label": "*",
       "help": "",
       "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "channel_servers.auto_event_subscriptions",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Auto event subscriptions",
+      "help": "Read only while the mcp_events Feature Preview is on. Kit server name -> [{name, arguments}]: for a Bot whose harness has no MCP events, each listed subscription of a server in the Bot's kit that offers MCP events wakes the Bot. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {},
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.auto_event_subscriptions.*",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
+      "path": "channel_servers.auto_event_sessions",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Auto event sessions",
+      "help": "Read only while the mcp_events Feature Preview is on. Session keys the auto events shim serves beside the open Bot threads, while their chat is open. Takes effect after a restart.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": [],
+      "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.auto_event_sessions.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
     },
@@ -7606,7 +7682,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Prefer the structured monitor when arming",
-      "help": "Which side has to justify itself before a supported pull request is watched. Off, the default and the shipped wording: the structured monitor monitor_watch is admissible only once the caller has satisfied itself that the objective is fully determined by typed provider facts, a judgement that leans to the prompt loop whenever the caller is unsure. On: a supported pull request is enough, and the prompt loop monitor_start becomes the exception that needs its own reason. Both positions send evidence the typed provider cannot observe -- comments, advisory review findings -- to the prompt loop, so this moves the burden rather than swapping two defaults. What it changes is the text those two descriptions give the agent: it does not refuse either tool and cannot guarantee which one the agent picks. Neither path is gated by this key -- both are armable with it off -- so turning it on grants no new unattended capability. The value is read afresh every time the tool list is built, so no gateway restart is needed; a session already open keeps the tool list it was given, so the change reaches the next session. Two things to know before turning it on. The structured path observes typed provider facts only -- lifecycle, checks, mergeability, review decision, review threads -- and not generic comments or advisory review findings, so an objective that depends on reading those still needs the prompt loop. And this key is reversible but an already-armed structured monitor is not: stopping one records a retained USER_STOP outcome that refuses a re-arm, so moving such a session to the prompt loop needs its owner to clear that record in the dashboard's monitor popover first.",
+      "help": "Which side has to justify itself before a supported pull request is watched. Off, the default and the shipped wording: the structured monitor monitor_watch is admissible only once the caller has satisfied itself that the objective is fully determined by typed provider facts, a judgement that leans to the prompt loop whenever the caller is unsure. On: a supported pull request is enough, and the prompt loop monitor_start becomes the exception that needs its own reason. Both positions send evidence the typed provider cannot observe -- comments, advisory review findings -- to the prompt loop, so this moves the burden rather than swapping two defaults. What it changes is the text those two descriptions give the agent: it does not refuse either tool and cannot guarantee which one the agent picks. Neither path is gated by this key -- both are armable with it off -- so turning it on grants no new unattended capability. The value is read afresh every time the tool list is built, so no gateway restart is needed; a session already open keeps the tool list it was given, so the change reaches the next session. Two things to know before turning it on. The structured path observes typed provider facts only -- lifecycle, checks, mergeability, review decision, review threads -- and not generic comments or advisory review findings, so an objective that depends on reading those still needs the prompt loop. And this key is reversible but a person's stop of an armed structured monitor is not: a Stop from the dashboard records a retained USER_STOP outcome that refuses a re-arm, so moving such a session to the prompt loop needs its owner to clear that record in the dashboard's monitor popover first. A stop the agent makes through monitor_stop does not hold the session: that session's own monitor_watch or monitor_start can arm again.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -12433,20 +12509,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.channel_servers",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: channel_servers",
-      "help": "Turn on the 'channel_servers' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.chat_runtime_sharing",
       "kind": "core",
       "type": "boolean",
@@ -12643,6 +12705,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.mcp_events",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: mcp_events",
+      "help": "Turn on the 'mcp_events' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.pod_host_sign_in",
       "kind": "core",
       "type": "boolean",
@@ -12694,6 +12770,20 @@
       "tags": [],
       "label": "Feature preview: session_harness",
       "help": "Turn on the 'session_harness' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.slack_v2",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: slack_v2",
+      "help": "Turn on the 'slack_v2' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -13094,12 +13184,13 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "New chats start on",
-      "help": "Approval mode a plain chat you start from the dashboard opens on: 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'trust' runs tools without asking and answers block-rule override cards, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
+      "label": "All chats mode",
+      "help": "The approval mode the chat picker's All chats pill sets: plain chats you start from the dashboard open on it, and open chats with no pick of their own take it when it is set. 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'approve_for_me' lets the engine approve the calls it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without asking, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
       "hasChildren": false,
       "enumValues": [
         "normal",
         "trust_reads",
+        "approve_for_me",
         "trust"
       ],
       "defaultValue": "normal"
@@ -15968,7 +16059,7 @@
       "help": "When an update is ready, Kiro Crew restarts onto it shortly after midnight in your time zone (the timezone setting, else the computer's). Chats that were running pick up where they stopped, and every chat keeps its settings. False only shows that an update is available.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "connections_ui",

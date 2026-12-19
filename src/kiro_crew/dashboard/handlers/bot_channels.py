@@ -1,7 +1,7 @@
 """A Bot's channel connections: ``/api/members/{slug}/channels``.
 
 The Bots page's Channels section reads and writes these while the
-``channel_servers`` Feature Preview is on. One writer for what it shows: the PUT and
+``slack_v2`` Feature Preview is on (with ``mcp_events``, which it requires). One writer for what it shows: the PUT and
 DELETE here are the only code that writes a Bots-page entry under
 ``channel_servers.servers`` (:mod:`kiro_crew.bot_channels` builds it) and its tokens
 in the vault.
@@ -83,28 +83,7 @@ def _preview_on(cfg: KiroCrewConfig) -> bool:
     return preview_on(PREVIEW_NAME, cfg)
 
 
-def _chat_trusts_all_tools(state: Any, cfg: KiroCrewConfig, slug: str, bot: str) -> bool:
-    """Whether the Bot's own chat trusts all tools, so the host holds its messages.
-
-    The channel host never delivers into a chat that trusts all tools
-    (``channel_host.deliver``), and a Bot whose record names no approval mode opens
-    its chat in Trust. The live chat answers when it is open; otherwise the record
-    says what the chat opens with. Blocking.
-    """
-    from kiro_crew.channel_host.deliver import _slot_trusted
-    from kiro_crew.config.sections_agent_fields import MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
-
-    binding = members_mod.read_dm_binding(slug)
-    slots = getattr(state, "_slots", None) or {}
-    slot = slots.get(binding["slot_key"]) if binding and binding.get("member") == bot else None
-    if slot is not None:
-        return _slot_trusted(slot)
-    crew = cfg.agents.get(bot)
-    mode = str(getattr(crew, "approval_mode", "") or "") or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
-    return mode == "trust"
-
-
-def _payload(state: Any, cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
+def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
     from kiro_crew.channel_host.boot import STATE_DIRNAME, config_applied, config_denied
     from kiro_crew.config.paths import data_home
 
@@ -116,8 +95,6 @@ def _payload(state: Any, cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, 
         "preview": _preview_on(cfg),
         "channel_types": sorted(bot_channels.CHANNEL_TYPES),
         "connections": connections,
-        # Asked only with a connection: with none there is nothing to hold.
-        "trust_holds_messages": bool(connections) and _chat_trusts_all_tools(state, cfg, slug, bot),
     }
 
 
@@ -131,9 +108,7 @@ async def api_bot_channels_get(request: web.Request) -> web.Response:
     bot, refused = _resolve_bot(cfg, slug, request.query.get("member", ""))
     if refused is not None:
         return refused
-    return web.json_response(
-        await asyncio.to_thread(_payload, request.app.get("state"), cfg, slug, bot)
-    )
+    return web.json_response(await asyncio.to_thread(_payload, cfg, slug, bot))
 
 
 def _mutate_entry(
@@ -249,7 +224,9 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     if not _preview_on(cfg):
-        return _refuse("preview_off", "turn on Channel servers in Feature previews first", 409)
+        return _refuse(
+            "preview_off", "turn on MCP events and Slack v2 in Feature previews first", 409
+        )
     creating = body.get("create") is True
     kind = request.match_info["kind"]
     try:
@@ -287,9 +264,7 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
         return failed
     logger.info("bot channels: %s %s for Bot slug %s", "added" if creating else "saved", kind, slug)
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
-    return web.json_response(
-        await asyncio.to_thread(_payload, request.app.get("state"), cfg, slug, bot)
-    )
+    return web.json_response(await asyncio.to_thread(_payload, cfg, slug, bot))
 
 
 async def api_bot_channel_delete(request: web.Request) -> web.Response:
@@ -318,9 +293,7 @@ async def api_bot_channel_delete(request: web.Request) -> web.Response:
         return failed
     logger.info("bot channels: removed %s for Bot slug %s", kind, slug)
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
-    return web.json_response(
-        await asyncio.to_thread(_payload, request.app.get("state"), cfg, slug, bot)
-    )
+    return web.json_response(await asyncio.to_thread(_payload, cfg, slug, bot))
 
 
 def register(app: web.Application) -> None:

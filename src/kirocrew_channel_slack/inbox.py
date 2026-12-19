@@ -49,6 +49,11 @@ def _clip(value: Any, limit: int) -> str:
     return str(value if value is not None else "")[:limit]
 
 
+def _frozen(event: dict[str, Any]) -> str:
+    """*event*'s whole record as one text, to tell a later change to it."""
+    return json.dumps(event, sort_keys=True)
+
+
 def _hears(allowed: frozenset[str], data: dict[str, Any]) -> bool:
     """Whether a bot whose allow list is *allowed* hears this sender.
 
@@ -84,6 +89,11 @@ class Inbox:
         self.acked: dict[str, int] = {b: int(c) for b, c in (st.get("acked") or {}).items()}
         self.events: list[dict[str, Any]] = list(st.get("pending") or [])
         self.fetched = int(st.get("fetched", 0))
+        #: The queued events this process built from a message the feed says it
+        #: received itself: each event object, with its text as it was built. Kept
+        #: here only and never saved, so an event read back from the state file,
+        #: whatever it holds, is not one; nor is one whose record changed since.
+        self._live: list[tuple[dict[str, Any], str]] = []
         # A restored message grants what a fresh one does (reply, react, download).
         for event in self.events:
             self.on_event(event)
@@ -108,6 +118,8 @@ class Inbox:
                     self.log("dropped_sender", eventId=event["eventId"])
                     continue
                 self.events.append(event)
+                if u.get("live") is True:
+                    self._live.append((event, _frozen(event)))
                 self.on_event(event)
                 added = True
             if len(self.events) > MAX_PENDING:
@@ -126,6 +138,8 @@ class Inbox:
                 await anyio.sleep(0.05)
 
     def _event(self, u: dict[str, Any]) -> dict[str, Any]:
+        from kiro_crew.channel_host.deliver import display_name
+
         m = u["message"]
         files = file_rows(m.get("files"))
         file_text = files_line(files)
@@ -134,7 +148,11 @@ class Inbox:
             "channel_type": self.channel,
             "account": self.account,
             "user_id": _clip(m.get("user"), MAX_ID),
+            # Names for memory and addressing, "" when not known; every check
+            # (sender list, owner, approver) reads the ids, never these.
+            "user_name": display_name(m.get("user_name")),
             "conversation_id": _clip(m.get("conversation"), MAX_ID),
+            "channel_name": display_name(m.get("conversation_name")),
             "thread_id": _clip(m.get("thread"), MAX_ID),
             "message_id": _clip(m.get("message_id"), MAX_ID),
             # Files the person attached show as "(file) <id> <name> <type> <size> bytes"
@@ -172,6 +190,9 @@ class Inbox:
         self._save()
 
     def _save(self) -> None:
+        # Every change to the queue ends here: an event that left it gives up its mark.
+        queued = {id(e) for e in self.events}
+        self._live = [kept for kept in self._live if id(kept[0]) in queued]
         if not self.state_file:
             return
         st = {"fetched": self.fetched, "acked": self.acked, "pending": self.events}
@@ -180,6 +201,11 @@ class Inbox:
         from kiro_crew.atomic_write import atomic_write
 
         atomic_write(self.state_file, json.dumps(st))
+
+    def is_live(self, event: dict[str, Any]) -> bool:
+        """Whether *event* is the very object this process built from a live
+        message, its record unchanged since."""
+        return any(kept is event and _frozen(event) == text for kept, text in self._live)
 
     def visible(self, bot: str, after: int) -> tuple[list[dict[str, Any]], int]:
         """Events after *after* this bot may see, and the cursor of the last one looked at."""
@@ -225,4 +251,13 @@ class Inbox:
                 await self.changed.wait()
             cursor = max(cursor, last)
         more = len(evs) == PAGE and self.visible(bot, last)[0] != []
-        return {"events": evs, "cursor": str(max(last, cursor)), "hasMore": more, "nextPollMs": 0}
+        return {
+            "events": evs,
+            # Beside the events, in their order, from this process's own memory: no
+            # event's data can claim it. The host gives the owner's grants to a live
+            # message only.
+            "live": [self.is_live(e) for e in evs],
+            "cursor": str(max(last, cursor)),
+            "hasMore": more,
+            "nextPollMs": 0,
+        }

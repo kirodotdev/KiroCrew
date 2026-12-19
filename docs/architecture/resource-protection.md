@@ -11,7 +11,7 @@ anything that survived a gateway crash. No single mechanism is a single point of
 
 | Mechanism | Module | Scope | Timeout / threshold | Independent watchdog? | What happens when it fires |
 |-----------|--------|-------|--------------------|-----------------------|---------------------------|
-| `asyncio.wait_for` on `_run_inner` | `subagent_parts/run_surface.py` | Subagent tasks | 3 h (`agent.subagent_timeout_secs`, `_TIMEOUT_SECS` fallback) | No (see reaper below) | Raises `TimeoutError`, marks subagent failed, resets session |
+| `asyncio.wait_for` on `_run_inner` | `subagent_parts/run_surface.py` | Subagent tasks | None by default (`agent.subagent_timeout_secs` `0`; a positive value is the deadline, `_TIMEOUT_SECS` fallback) | No (see reaper below) | Raises `TimeoutError`, marks subagent failed, resets session |
 | Periodic reaper loop | `subagent_parts/monitor_surface.py` | Subagent tasks | 60s sweep (`_REAPER_INTERVAL`), kills at the same deadline | Yes, runs independently of the spawning session | `_force_reap`: reset, SIGKILL fallback, mark done, SEL audit, announce |
 | Startup watchdog | `subagent_parts/manager.py` | Pre-first-turn subagents | Two handshake rounds of the spawn's `initialize` budget plus the session-start budget, plus the late-start collector wait plus a 30s margin, at least 120s, with no runtime; measured on a clock that pauses while the start is queued (`SubagentManager._startup_deadline`) | Yes | Reaps a subagent that never got a runtime |
 | Reset timeout in `_run` finally | `subagent_parts/run_surface.py` | Subagent cleanup | 30s (`_RESET_TIMEOUT`) | No | SIGKILL fallback plus SEL audit if `reset()` hangs |
@@ -48,7 +48,7 @@ anything that survived a gateway crash. No single mechanism is a single point of
 | Context compaction | `session_parts/turn_context.py` | Chat sessions | `session.autocompact_pct` | No | Sends `/compact` to kiro-cli to free context window |
 | Background session recycle | `session_parts/policy.py` plus `session_background.py` | Background sessions (cron, subagent) | 70% context usage (`_BG_RECYCLE_PCT`) | No | Recycles the session before context overflow |
 | Watchdog process liveness | `taskrunner_parts/run_steps.py` | Task runner steps | 2 consecutive dead checks (`_DEAD_THRESHOLD`) at 30s intervals | Yes, part of the watchdog loop | Resets the session to trigger crash recovery |
-| Config bound clamp | `config/loader_builders.py` | Subagent count, turns, timeouts and pool size at load time | `subagent_auto_max` and `max_subagents` to 64 (`SUBAGENT_AUTO_MAX_CEILING`), `subagent_max_turns` 1..1000, `subagent_timeout_secs` 60..86400 (0 preserved as its "use the default" sentinel), `chat_turn_timeout_secs` 300..86400 (`CHAT_TURN_TIMEOUT_MAX`; 14400 is the default, not the ceiling), `session_start_timeout_secs`, `tool_approval_timeout_secs` 30..7200 and cross-field to 60s under the turn ceiling (`APPROVAL_TURN_MARGIN_SECS`), `loop_stall_exit_after_secs` 10..300, `dashboard.chat_entry_cache_max_entries` and `dashboard.chat_entry_cache_max_bytes`, `pool_size` 0..10, `session.reconcile_max_kills` (floor 0, its off value) (`_SECURITY_BOUNDED_FIELDS`) | No | `_clamp_security_bounds` clamps out-of-range ints, logs a WARNING, emits SEL `config_bounds_clamped` (`outcome=clamped`) |
+| Config bound clamp | `config/loader_builders.py` | Subagent count, timeouts and pool size at load time | `subagent_auto_max` and `max_subagents` to 64 (`SUBAGENT_AUTO_MAX_CEILING`), a positive `subagent_timeout_secs` raised to 60 with no upper bound (0 is no deadline; a subagent has no turn limit setting, only a spawn's own `max_turns`), `chat_turn_timeout_secs` 300..86400 (`CHAT_TURN_TIMEOUT_MAX`; 14400 is the default, not the ceiling), `session_start_timeout_secs`, `tool_approval_timeout_secs` 30..7200 and cross-field to 60s under the turn ceiling (`APPROVAL_TURN_MARGIN_SECS`), `loop_stall_exit_after_secs` 10..300, `dashboard.chat_entry_cache_max_entries` and `dashboard.chat_entry_cache_max_bytes`, `pool_size` 0..10, `session.reconcile_max_kills` (floor 0, its off value) (`_SECURITY_BOUNDED_FIELDS`) | No | `_clamp_security_bounds` clamps out-of-range ints, logs a WARNING, emits SEL `config_bounds_clamped` (`outcome=clamped`) |
 
 ## Per-workflow coverage matrix
 
@@ -394,7 +394,8 @@ dashboard's memory gauge, which reads host `MemAvailable`, shows plenty free. On
 probe `resource_status_agent_ceiling.read_agent_ceiling()` checks whether the slice is the tighter reading
 (below host `MemAvailable` and below any container headroom it measured, leaving out a level
 whose usage cannot be read, as the figure does) and, when it is, records the
-slice's ceiling, the host figure and the slice's `shmem` on `ResourceStatus.agent_ceiling`.
+ceiling, the host figure and the `shmem` of the slice level that bound
+(`subagent._agents_slice_binding`) on `ResourceStatus.agent_ceiling`.
 The bell notes (`notifications/resource_pressure.py`) then say "Agent memory critically low"
 or "Agent memory tight" with the host figure beside the agents' headroom, the recovery note
 keeps the episode's wording, and the `[RESOURCES]` line, the `resource_status` tool,
@@ -410,6 +411,37 @@ In a container whose memory limit is at or under the raw `agent.resource_critica
 posture's figure never rises above that threshold, so at start-up the gateway logs one warning
 naming that limit and the settings to lower
 (`resource_status_container_limit.start_container_limit_notice`).
+
+**A limit on the gateway's own unit is reported apart.** The container term counts only
+the levels of the probing process's own cgroup ancestry that bound agent work: those the
+slice is at or under, and those at or under the slice, so a tool server inside an agent
+scope counts its own scope (`subagent.CGROUP_SCOPE_AGENTS`). Levels are left out only while
+this process wraps its spawns into the slice (`_agent_spawns_wrapped`, the checks
+`cgroup_scope_argv` makes); an unwrapped spawn inherits the gateway's cgroup, so every
+level counts then. Before the first scope brings the slice up, its directory is absent, and the
+walk places it at its systemd path (`sandbox._agents_slice_expected_cgroup_dir`). A level that does not, such as a dev-fleet pod unit's
+`MemoryMax=4G` on `kirocrew-pod@<name>.service` beside `kirocrew.slice`, bounds the gateway
+and not one agent, so stopping agents frees nothing under it. Counting it read a 247 GB
+host as "~1.9 GB free, critical" and made the memory guard stop agent trees all day. That
+level is the `gateway` scope instead (`resource_status_gateway_cap`):
+`ResourceStatus.gateway_cap` carries one level's limit and headroom, paired (the low level
+with the least headroom, else the level with the least), the `resource_status` tool prints
+it, and once its headroom is at or under `min(agent.resource_pressure_gb, limit / 4)`
+the `[RESOURCES]` line gains a sentence (remote-workspace turns included) and the bell gets one "Gateway process near its own
+memory limit" note per low spell. It moves no posture: the guard, the spawn floor, the
+work-ledger gate and `admission_check` never read it. Session import admission still reads
+every level, because an import parses inside the gateway, and so do the STT boot prewarm,
+the recall pool's child and the semantic-scoring cap, through
+`subagent._gateway_available_memory_gb`: each holds memory in the gateway's own cgroup, so
+it reads host `MemAvailable` and every level of that cgroup, and not the agents slice. The
+memory backlog's embedder load also stands down while `gateway_cap_low` holds
+(`slack/gateway_runtime/memory_lifecycle.py`). While spawns are wrapped, or the reader
+already runs inside the shared slice (a tool server in an agent's scope), the slice term reads
+this instance's own child slice, the shared slice and its parent `kirocrew.slice`, each
+ceiling against its own level's usage, since a pod puts its agents' `MemoryMax` on the child
+and an operator may cap `kirocrew.slice`; any other unwrapped spawn enters none of them, and
+the shared slice alone is read for it. With no slice in view, or a slice
+outside the mount being walked, every level counts as before.
 
 The tight and critical bell notes also carry one **Reduce memory use** button while a
 sharing switch is off (`notifications/memory_sharing_hint.py`); the page it opens names
@@ -713,10 +745,12 @@ itself and the injection works as described above.
 
 ## Known gaps
 
-1. **`agent.subagent_timeout_secs` is not settable from the dashboard.** The knob is
-   clamped at load like the other resource dimensions, but the config PUT allowlist
-   still covers only the turn budget and the concurrency caps, so raising the subagent
-   deadline needs the CLI or a `config.json` edit.
+1. **`agent.subagent_timeout_secs` is not settable from the dashboard.** A positive
+   value is raised to a floor at load, but the config PUT allowlist still covers only
+   the turn limit and the concurrency caps, so setting a subagent deadline needs the
+   CLI or a `config.json` edit. With the default `0` a run has no clock bound; the
+   bounds on it are its parent, the person (the stalled badge and Stop) and
+   `agent.subagent_max_credits`.
 
 2. **`cleanup_orphaned_sessions` only runs at startup and shutdown.** Between those, the
    cleanup tick's `_sweep_periodic_pids` (`_periodic_pid_sweep` in `session_pid.py`) covers a

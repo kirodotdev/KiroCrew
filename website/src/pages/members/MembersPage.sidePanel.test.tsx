@@ -20,6 +20,7 @@ import { ROSTER_KEEP_OPEN_KEY } from './rosterKeepOpen'
 import { CREW_DASHBOARD_TAB_ID, CREW_PANEL_TAB_IDS, MEMBERS_UNCONFIRMED_WITHHELD_VIEWS, MEMBERS_UNFED_VIEWS, MEMBERS_WITHHELD_VIEWS } from './MembersPage'
 import { VIEW_DATA_SOURCE } from '../../hooks/usePanelTabs'
 import { useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
+import { RECLICK_PANEL_DELAY_MS, reclickPanelTitle } from '../../lib/reclickPanelToggle'
 import {
   PANEL_OPEN_KEY,
   WIDE_WINDOW,
@@ -29,8 +30,11 @@ import {
   defaultRow,
   PANE_READY,
   realCreateClock,
+  fakeCreateClock,
+  stepCreateClock,
   renderPage,
   currentUrl,
+  roster,
   rosterRow,
   openAddMenu,
   closeAddMenu,
@@ -242,6 +246,111 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     })
     expect(await screen.findByTestId('member-dashboard', undefined, PANE_READY)).toBeInTheDocument()
     expect(screen.queryByTestId('member-panel-toggle')).toBeNull()
+  })
+
+  describe('a plain re-click on the open Bot\'s roster row shows or hides the side panel, as the open chat\'s session row does (#54923)', () => {
+    // The roster pinned beside the open thread ("Show the full roster"), and a
+    // spy on the event the side-panel shortcut dispatches too.
+    const openPinned = async (thread?: Error | Record<string, unknown>) => {
+      const utils = await renderPage([
+        row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),
+        row({ name: 'research', slug: 'research', bound: true, slot_key: 'member-research' }),
+      ], 'kirocrew', { thread })
+      fireEvent.click(await rosterRow('oncall'))
+      if (thread instanceof Error) expect(await screen.findByText("Could not open this bot's chat.", undefined, PANE_READY)).toBeInTheDocument()
+      else if (thread) expect(await screen.findByTestId('member-thread-collision', undefined, PANE_READY)).toBeInTheDocument()
+      else expect(await screen.findByTestId('member-dashboard', undefined, PANE_READY)).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('crewmate-switcher'))
+      fireEvent.click(await screen.findByTestId('crewmate-switcher-roster'))
+      await waitFor(() => expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex'))
+      const toggles = vi.fn()
+      window.addEventListener('toggle-activity-panel', toggles)
+      return { utils, toggles, done: () => window.removeEventListener('toggle-activity-panel', toggles) }
+    }
+
+    it('toggles once the delay passes; a double-click, a keyboard press or a click on another Bot does not', async () => {
+      const { toggles, done } = await openPinned()
+      try {
+        fakeCreateClock()
+        const oncall = roster().getByText('oncall')
+        // The second click of a double-click drops the first one's toggle.
+        await stepCreateClock(RECLICK_PANEL_DELAY_MS, () => {
+          fireEvent.click(oncall, { detail: 1 })
+          fireEvent.click(oncall, { detail: 2 })
+        })
+        // Enter or Space on the row button is a click with detail 0.
+        await stepCreateClock(RECLICK_PANEL_DELAY_MS, () => { fireEvent.click(oncall, { detail: 0 }) })
+        expect(toggles).not.toHaveBeenCalled()
+        await stepCreateClock(RECLICK_PANEL_DELAY_MS - 1, () => { fireEvent.click(oncall, { detail: 1 }) })
+        expect(toggles).not.toHaveBeenCalled()
+        await stepCreateClock(1)
+        expect(toggles).toHaveBeenCalledTimes(1)
+        expect(localStorage.getItem(`${PANEL_OPEN_KEY}:oncall`)).toBe('0')
+        // A click on another Bot opens it, and drops a toggle still waiting.
+        await stepCreateClock(RECLICK_PANEL_DELAY_MS, () => {
+          fireEvent.click(oncall, { detail: 1 })
+          fireEvent.click(roster().getByText('research'), { detail: 1 })
+        })
+        expect(toggles).toHaveBeenCalledTimes(1)
+        expect(currentUrl()).toContain('member=research')
+      } finally {
+        realCreateClock()
+        done()
+      }
+    })
+
+    it('the open Bot\'s row names the click in the session row\'s tooltip; another Bot\'s row does not', async () => {
+      const { done } = await openPinned()
+      try {
+        const oncall = roster().getByText('oncall').closest('button')!
+        await waitFor(() => expect(oncall).toHaveAttribute('title', reclickPanelTitle()))
+        expect(roster().getByText('research').closest('button')).not.toHaveAttribute('title')
+      } finally {
+        done()
+      }
+    })
+
+    it('a click that retries a failed open only retries it', async () => {
+      const { toggles, done } = await openPinned(new Error('thread down'))
+      try {
+        const posts = vi.mocked(api.memberThread).mock.calls.length
+        fakeCreateClock()
+        await stepCreateClock(RECLICK_PANEL_DELAY_MS, () => { fireEvent.click(roster().getByText('oncall'), { detail: 1 }) })
+        expect(toggles).not.toHaveBeenCalled()
+        expect(vi.mocked(api.memberThread).mock.calls.length).toBe(posts + 1)
+      } finally {
+        realCreateClock()
+        done()
+      }
+    })
+
+    it('a click that retries a thread whose slug is another Bot\'s only retries it', async () => {
+      const { toggles, done } = await openPinned({ slot_key: 'member-oncall', slug: 'oncall', member: 'Oncall', created: false })
+      try {
+        const posts = vi.mocked(api.memberThread).mock.calls.length
+        fakeCreateClock()
+        await stepCreateClock(RECLICK_PANEL_DELAY_MS, () => { fireEvent.click(roster().getByText('oncall'), { detail: 1 }) })
+        expect(toggles).not.toHaveBeenCalled()
+        expect(vi.mocked(api.memberThread).mock.calls.length).toBe(posts + 1)
+      } finally {
+        realCreateClock()
+        done()
+      }
+    })
+
+    it('leaving the page drops a toggle still waiting', async () => {
+      const { utils, toggles, done } = await openPinned()
+      try {
+        fakeCreateClock()
+        fireEvent.click(roster().getByText('oncall'), { detail: 1 })
+        utils.unmount()
+        await stepCreateClock(RECLICK_PANEL_DELAY_MS)
+        expect(toggles).not.toHaveBeenCalled()
+      } finally {
+        realCreateClock()
+        done()
+      }
+    })
   })
 
   it('the switcher\'s "Show the full roster" pins the roster beside the thread on desktop, where team headers and New team are reachable', async () => {

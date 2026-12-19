@@ -47,6 +47,20 @@ request-bound `forwarded` binding that the deny-audit boundary writes and
 `log_api_access` reads (see `metadata.forwarded` below), and the class binds nothing
 from it.
 
+`src/kiro_crew/sel_clean_text.py` is not an owner either: it holds the bounded set of
+short strings the write-time redaction pass (`_redact_text`) already returned unchanged,
+so a repeated audit string (a governed decision writes several `governance_decision`
+rows whose tool name, scope, outcome, metadata keys, rule, reason and items repeat) is
+scanned once rather than on every row and again in the writer. It changes no persisted
+byte: it stores only strings the full pass left unchanged, returns only the input on a
+hit, and is consulted only while the pass depends on nothing but the characters (at most
+128 printable ASCII characters with no `=`, `?`, `&`, `#`, `%` or backslash, no stream
+look-behind or raw-offset map set in the calling context, and a detector table that
+loaded). Any other string, a credential included, takes the full pass every time, and a
+detector table that failed keeps failing closed. At most 1,024 strings; the set is
+emptied when full. `test/test_sel_clean_text.py` pins that a decision's rows are the
+same with the set warm, cold or bypassed, on a denial and on the allowed path.
+
 Each owner function whose first parameter is `self` is a `SecurityEventLog` method: the
 class binds it by name (`_chain_lock = _sel_chain_lock._chain_lock`) under one comment
 header per owner, so every member stays an attribute of the one class, and a patch of a
@@ -232,7 +246,7 @@ Every process that writes the log can rotate and trim it, each at its own moment
 | Session directives | Structured monitor create/update/stop application outcomes; every refusal records `denied` rather than `success` | `dashboard/session_directive_apply.py` |
 | Connected-computer local permissions | One event per committed share, local revoke, Off or reset, after the vault transaction outside its retry callback. Caller is the entry point's HTTP subject, `cli` or `desktop-host` when known, otherwise `connected_computers`. Resources are ids/counts only, never credentials or fingerprints. Local HTTP success wrappers do not duplicate it. Remote CLI enrollment/revoke/remove/scoped forget emit once at the CLI entry point with caller `cli`; the remote registry emits none | `connected_computers/permission_audit.py`, called by shared local grant operations and remote CLI entry points |
 | Dashboard API | All POST/PUT/DELETE operations via middleware, plus allowed and denied project-skill trust, app-slot, saved-workflow, strict session-monitor read authorization, and in-app update authorization decisions (`update.arm` / `update.approve` / `update.one_click`, the last for a same-channel update the dashboard owner installs with one click; denial audits are best-effort, while a granted approval or one-click install fails closed when its audit is unwritable) | `dashboard/server_runtime/middleware_chain.py`, `dashboard/server_runtime/security_middleware.py`, `dashboard/handlers/prompts_caller_gates.py`, `dashboard/handlers/prompts_skill_catalog.py`, `dashboard/handlers/workflows.py`, `dashboard/handlers/autonudge.py`, `dashboard/handlers/updates_step_up.py` |
-| ACP worker-pool audit | Per-`tool_call` `auto_approved` `tool_invocation` (`source=subagent`), bounded by `_SEL_AUDIT_TIMEOUT_SECONDS` (5.0s) and offloaded off the event loop so a wedged SEL backend never gates dispatch. One emitter: the knowledge LLMPool via `AcpClient._maybe_audit_tool_call` (gated on the `audit_source` ctor param, offloaded to `subprocess_executor()`) | `acp/client_tool_events.py`, `acp/client_timeouts.py` |
+| ACP worker-pool audit | Per-`tool_call` `invoked` `tool_invocation` (`source=subagent`), bounded by `_SEL_AUDIT_TIMEOUT_SECONDS` (5.0s) and offloaded off the event loop so a wedged SEL backend never gates dispatch. One emitter: the knowledge LLMPool via `AcpClient._maybe_audit_tool_call` (gated on the `audit_source` ctor param, offloaded to `subprocess_executor()`) | `acp/client_tool_events.py`, `acp/client_timeouts.py` |
 | Structured monitor mutation audit | Critical `monitor_update` / `monitor_stop` invocation records are audit-before-mutation. Both singleton resolution and the synchronous write run in a worker thread, so SEL initialization or disk latency cannot block the gateway event loop | `autonudge_authz.py` |
 | Structured provider probes | Credential-free invocation and completion/failure events; protected-binary resolution failures (the `gh` resolver included), refused owner credentials, revoked GitLab hosts, and incomplete or malformed Bitbucket credentials also record `denied`. On `monitor.<cli>_probe` (`glab` or `az`), `monitor.gh_probe` and `monitor.bitbucket_probe` each `denied` or `failed` row's `error` is one fixed word (`executable_not_found`, `executable_untrusted`, `unsupported_provider`, `authorization_refused`, `host_not_allowlisted`, `credentials_incomplete`, `credentials_malformed`, `exit_nonzero`, `timeout`, `output_too_large`, `output_not_utf8`, `provider_error`), never a target, argv, credential or output. Denial audit failure never allows the rejected request | `monitoring/provider_cli.py`, `monitoring/azure_devops_pull_request.py`, `monitoring/gitlab_merge_request.py`, `monitoring/github_pull_request.py`, `monitoring/bitbucket_pull_request.py` |
 | Token auth | `internal_auth`, `app_scope_check`, `dashboard_sessions_revoked`, `refresh_token_initial_mint`, `nonce_evicted` (`source=token_auth`) | `dashboard/token_auth.py`, `dashboard/token_auth_tokens.py`, `dashboard/token_auth_app_scope.py` |

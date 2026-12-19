@@ -43,6 +43,7 @@ DELETE /v1/conversations/{conversation_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}
 DELETE /v1/crew/owner/grants/{grant_id}
+DELETE /v1/crew/schedules/{schedule_id}
 DELETE /v1/files/{file_id}
 GET /.well-known/oauth-authorization-server
 GET /api/admin/compliance/yolo-status
@@ -157,6 +158,7 @@ GET /api/cards/agent/status
 GET /api/chat/headroom
 GET /api/chat/slots/{slot}/work-item
 GET /api/computer-use/desktop-agent
+GET /api/computer-use/desktop-agent/settings-window
 GET /api/connected-computers/devices
 GET /api/connected-computers/local/grants
 GET /api/connections/oauth/callback
@@ -204,6 +206,9 @@ GET /api/members/{slug}/panel
 GET /api/members/{slug}/rules
 GET /api/members/{slug}/usage
 GET /api/memory/graph
+GET /api/memory/kiro
+GET /api/memory/kiro/items/{id}
+GET /api/memory/kiro/sync
 GET /api/memory/observability
 GET /api/memory/provider
 GET /api/memory/provider/bench/compare
@@ -300,6 +305,7 @@ GET /v1/crew/owner/approvals/{approval_id}
 GET /v1/crew/owner/grant-requests
 GET /v1/crew/owner/grant-requests/{request_id}
 GET /v1/crew/owner/grants
+GET /v1/crew/schedules
 GET /v1/crew/workflows/runs
 GET /v1/crew/workflows/runs/{run_id}
 GET /v1/models
@@ -314,6 +320,7 @@ PATCH /api/memory/provider/items/{id}
 PATCH /api/security/soft-confirm-allows
 PATCH /v1/crew/artifacts/{artifact_id}
 PATCH /v1/crew/owner/grants/{grant_id}
+PATCH /v1/crew/schedules/{schedule_id}
 POST /api/agent-ask/open
 POST /api/agent-ask/{ask_id}/wait
 POST /api/agent-ask/{ask_id}/withdraw
@@ -627,6 +634,8 @@ POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore
 POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/resume
+POST /v1/crew/schedules
+POST /v1/crew/schedules/{schedule_id}/run
 POST /v1/crew/workflows/runs
 POST /v1/crew/workflows/runs/{run_id}/cancel
 POST /v1/files

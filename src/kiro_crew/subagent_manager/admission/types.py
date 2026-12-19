@@ -140,6 +140,7 @@ def tombstone_terminal_state(cause: str, outcome: str = "") -> str | None:
         QUEUED_STOP_TOMBSTONE_CAUSE: taskq.CANCELLED,
         "timeout": taskq.FAILED,
         "turn_limit": taskq.FAILED,
+        "credit_limit": taskq.FAILED,
         "child_escalation_limit": taskq.FAILED,
         "reaped": taskq.FAILED,
         "startup_timeout": taskq.FAILED,

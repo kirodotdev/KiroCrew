@@ -266,7 +266,9 @@ class _MemoryWaitTimedOut(Exception):
     """The host did not free enough memory within the wait budget."""
 
 
-def _cgroup_memory_bounds(*, measured_only: bool = False) -> tuple[int | None, int | None]:
+def _cgroup_memory_bounds(
+    *, measured_only: bool = False, agents: bool = False
+) -> tuple[int | None, int | None]:
     """The tightest memory limit on this process's own cgroup ancestry and the
     headroom left under it, in bytes; ``(None, None)`` off Linux or with no finite
     limit. **Blocking IO (small /proc and /sys reads).**
@@ -282,12 +284,19 @@ def _cgroup_memory_bounds(*, measured_only: bool = False) -> tuple[int | None, i
     read: import admission (the default) takes the headroom as ``0`` and waits;
     the dashboard passes ``measured_only=True`` and gets ``None``, so its free
     figure is bounded by the limit alone, as the resource posture reads it.
+
+    ``agents=True`` (the dashboard) counts only the levels agent work runs under
+    (``subagent.CGROUP_SCOPE_AGENTS``), the walk the posture reads; import
+    admission keeps every level, because an import parses in this process.
     """
     if not platform_compat.IS_LINUX:
         return None, None
     from kiro_crew import subagent
 
-    limit, headroom_gb = subagent._container_cgroup_reading(measured_only=measured_only)
+    scope = subagent.CGROUP_SCOPE_AGENTS if agents else subagent.CGROUP_SCOPE_OWN
+    limit, headroom_gb = subagent._container_cgroup_reading(
+        measured_only=measured_only, scope=scope
+    )
     return limit, int(headroom_gb * 1024**3) if headroom_gb >= 0 else None
 
 

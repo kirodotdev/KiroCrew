@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type KeyboardEvent, type React
 import { createPortal } from 'react-dom'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { fmtList, fmtPercent, joinSentences } from '../../i18n/format'
+import { fmtList, fmtNumber, fmtPercent, joinSentences } from '../../i18n/format'
 import { Check, Cpu, Gauge, Layers, Loader2, Network, SendHorizontal, Shield, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
 import { api, type MemberRosterRow } from '../../api/client'
 import { ApiError } from '../../api/apiError'
@@ -22,6 +22,9 @@ import { ProfilePagePushContext } from './CrewProfilePanel'
 import { harnessManagedNoteBackend } from '../../components/chat-input/autoCompact'
 import { Row, RowGroup, RowStatic, type TONE } from './profileRow'
 import CrewStartersGroup from './CrewStartersGroup'
+import { botChannelsQueryKey } from './BotChannelsSection'
+import { usePreviewFlag } from '../../hooks/usePreviewFlag'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2 } from '../../utils/previewFlags'
 
 /** The approval modes a crewmate's record may pin, in label order; YOLO is process-global. */
 const MODES = ['normal', 'trust_reads', 'trust'] as const
@@ -155,6 +158,18 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     queryKey: ['agent-resolved-model', member.name],
     queryFn: () => api.agentResolvedModel(member.name),
   })
+  // A Bot connected to a chat app: the senders its owner listed follow this
+  // permission too, so its page says so. The Channels group's own read, shared.
+  const slackV2 = usePreviewFlag(PREVIEW_SLACK_V2)
+  const mcpEvents = usePreviewFlag(PREVIEW_MCP_EVENTS)
+  const channelsOn = slackV2 && mcpEvents
+  const { data: channels } = useQuery({
+    queryKey: botChannelsQueryKey(member.slug, member.name),
+    queryFn: () => api.botChannels(member.slug, member.name),
+    enabled: channelsOn && !!member.slug,
+    retry: false,
+  })
+  const hasChannel = channelsOn && (channels?.connections.length ?? 0) > 0
   // The crewmate's own harness can be another harness's member route: its model is
   // `harness_model`, not the configured backend's `model`.
   const resolved = served?.harness_model === undefined ? served : { ...served, model: served.harness_model }
@@ -434,10 +449,13 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     return undefined
   }
   // The limit the server applies: while Workers can conduct is on, 0 is its bound.
+  // Each number is a count in the reader's numerals, in the label only: the value
+  // saved stays the plain string. A stored value that is not a whole number reads
+  // as the record holds it.
   const workerCapLabel = (n: string) => (n !== NO_WORKER_LIMIT
-    ? n
+    ? (/^\d+$/.test(n) ? fmtNumber(Number(n)) : n)
     : conductsOn
-      ? t('pages.membersPage.profile_worker_cap_conducting', { limit: CONDUCTING_WORKER_LIMIT })
+      ? t('pages.membersPage.profile_worker_cap_conducting', { limit: fmtNumber(CONDUCTING_WORKER_LIMIT) })
       : t('pages.membersPage.profile_worker_cap_none'))
   const autocompact = value('autocompact_pct')
   // What Inherited leaves in force. On a harness that compacts on its own (KAS)
@@ -479,6 +497,9 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
             ? t('pages.membersPage.profile_mode_reads_desc', { name })
             : t('pages.membersPage.profile_mode_trust_desc', { name }),
       })),
+      caption: hasChannel
+        ? t('pages.membersPage.profile_permissions_channels_hint', { name, trust: modeLabel('trust') })
+        : undefined,
     },
     {
       key: 'acp_backend',
