@@ -89,6 +89,7 @@ vi.mock('../utils/fileReadUrl', async importOriginal => ({
 
 const { default: PagedFileDiff } = await import('../components/largeDiff/PagedFileDiff')
 const { default: HunkList } = await import('../components/largeDiff/HunkList')
+const { PAGES_PER_PRESS } = await import('../components/largeDiff/ContextGap')
 
 function hunk(i: number, newStart: number, lines = 1): FileDiffHunk {
   return {
@@ -155,6 +156,12 @@ describe('PagedFileDiff', () => {
     expect(state.summaries[0].params).toMatchObject({ path: '/repo/big.ts', base: 'head' })
   })
 
+  it('asks the summary for the view it opens on', async () => {
+    mount({ initialView: 'text' })
+    await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
+    expect(state.summaries[0].params).toMatchObject({ path: '/repo/big.ts', base: 'head', view: 'text' })
+  })
+
   it('leaves the hidden lines to the gap bar: a hunk draws no second count of them', async () => {
     mount()
     const [first] = await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
@@ -218,31 +225,41 @@ describe('PagedFileDiff', () => {
     expect(within(notice).getByTestId('large-diff-line-cut-download').textContent).toBe('Download current file')
   })
 
-  it('advances a gap by the lines the gateway returned, not by the lines it asked for', async () => {
+  it('reads a gap a press asks for whole, by the lines each page returned', async () => {
     state.linesCap = 30
     mount()
     await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
     const gap = () => screen.getAllByTestId('large-diff-gap')[1]
     // Lines 11-99: 89 hidden lines, one press asks for all of them.
     fireEvent.click(within(gap()).getByRole('button', { name: 'Show all hidden lines' }))
-    await waitFor(() => expect(within(gap()).getByTestId('patch').textContent).toContain(' ctx40\n'), CHAIN)
-    expect(state.lineCalls).toEqual([['d1', 'new', 11, 89]])
-    // The budget cut the page at 30 lines, so 59 are still hidden and the next press starts after the last one shown.
-    fireEvent.click(within(gap()).getByRole('button', { name: 'Show all hidden lines' }))
-    await waitFor(() => expect(state.lineCalls[1]).toEqual(['d1', 'new', 41, 59]), CHAIN)
+    // The budget cuts each page at 30 lines: the gap asks again after the last
+    // line shown until the press's lines are in, so one press shows them all.
+    await waitFor(() => expect(state.lineCalls).toEqual([['d1', 'new', 11, 89], ['d1', 'new', 41, 59], ['d1', 'new', 71, 29]]), CHAIN)
     const pageText = () => within(gap()).getAllByTestId('patch').map(p => p.textContent ?? '')
-    await waitFor(() => expect(pageText()).toHaveLength(2), CHAIN)
+    await waitFor(() => expect(pageText()).toHaveLength(3), CHAIN)
     // Each page is its own surface at its own lines, so no patch string grows with the pages.
     expect(pageText()[0]).toContain('@@ -11,30 +11,30 @@')
     expect(pageText()[1]).toContain('@@ -41,30 +41,30 @@')
     expect(pageText()[1]).toContain(' ctx70\n')
     expect(pageText()[1]).not.toContain(' ctx40\n')
-    fireEvent.click(within(gap()).getByRole('button', { name: 'Show all hidden lines' }))
-    await waitFor(() => expect(state.lineCalls[2]).toEqual(['d1', 'new', 71, 29]), CHAIN)
-    await waitFor(() => expect(within(gap()).queryByRole('button', { name: 'Show 20 more lines' })).not.toBeInTheDocument(), CHAIN)
-    expect(pageText()).toHaveLength(3)
     expect(pageText()[2]).toContain('@@ -71,29 +71,29 @@')
     expect(pageText()[2]).toContain(' ctx99\n')
+    expect(within(gap()).queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  it('stops one press after a bounded number of pages, leaving the rest to the next', async () => {
+    state.linesCap = 1
+    mount()
+    await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
+    const gap = () => screen.getAllByTestId('large-diff-gap')[1]
+    fireEvent.click(within(gap()).getByRole('button', { name: 'Show all hidden lines' }))
+    await waitFor(() => expect(state.lineCalls).toHaveLength(PAGES_PER_PRESS), CHAIN)
+    await waitFor(() => expect(within(gap()).getAllByTestId('patch')).toHaveLength(PAGES_PER_PRESS), CHAIN)
+    expect(state.lineCalls).toHaveLength(PAGES_PER_PRESS)
+    // The bar stays with the lines still hidden, and the next press goes on after them.
+    expect(gap().textContent).toContain(`${89 - PAGES_PER_PRESS}`)
+    fireEvent.click(within(gap()).getByRole('button', { name: 'Show all hidden lines' }))
+    await waitFor(() => expect(state.lineCalls[PAGES_PER_PRESS]).toEqual(['d1', 'new', 11 + PAGES_PER_PRESS, 89 - PAGES_PER_PRESS]), CHAIN)
   })
 
   it('starts a gap of another comparison with nothing expanded', async () => {
@@ -605,6 +622,17 @@ describe('PagedFileDiff', () => {
     const notice = await screen.findByTestId('large-diff-reason', {}, CHAIN)
     expect(notice).toHaveAttribute('data-reason', reason)
     expect(within(notice).getByTestId(action)).toBeInTheDocument()
+  })
+
+  it('says a refused revision name was refused, not that it names nothing', async () => {
+    // The gateway refuses a name over 255 characters before git reads it, so a
+    // tag of that length may exist: the sentence names the limit instead.
+    const tag = `refs/tags/${'v'.repeat(246)}`
+    state.summary = () => { throw new ApiError(400, 'invalid_base', JSON.stringify({ error: 'unknown base', code: 'invalid_base' })) }
+    mount({ initialBase: `ref:${tag}` })
+    const notice = await screen.findByTestId('large-diff-reason', {}, CHAIN)
+    expect(within(notice).getByTestId('large-diff-reason-notice')).toHaveTextContent('This revision name is not accepted: a name can have at most 255 characters.')
+    expect(notice.textContent).not.toContain('No commit, branch or tag is named')
   })
 
   it('says a clean file has no changes', async () => {

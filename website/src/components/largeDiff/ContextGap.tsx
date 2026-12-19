@@ -14,6 +14,11 @@ import { useContextChunks, type LinesChunk } from './fileDiffQueries'
 /** Lines one "Show more" press reveals. */
 export const CONTEXT_STEP = 20
 
+/** Lines pages one press reads at most. A page stops at the gateway's byte
+ *  budget, so a press over very long lines takes more than one to reach the
+ *  lines it names; past this bound the bar stays and the next press goes on. */
+export const PAGES_PER_PRESS = 8
+
 /**
  * A stretch of unchanged lines between two hunks, hidden until asked. Each
  * press reads the next lines of the new side through the lines API, starting
@@ -35,6 +40,9 @@ export default function ContextGap({ diffId, fileName, gap, options, path, canDo
   canDownload: boolean
 }) {
   const [chunks, setChunks] = useState<LinesChunk[]>([])
+  // What the last press asked for: the lines shown once it is done, and the
+  // chunk count it may grow to (`PAGES_PER_PRESS`).
+  const [press, setPress] = useState({ goal: 0, until: 0 })
   const results = useContextChunks(diffId, chunks)
   // The pages read so far, in order, up to the first one not in yet.
   const pages = useMemo(() => {
@@ -62,11 +70,20 @@ export default function ContextGap({ diffId, fileName, gap, options, path, canDo
   const stalled = results.length > 0 && results[results.length - 1].data?.lines.length === 0
   const remaining = stalled ? 0 : gap.count - shown
   const retry = useExpiredAwareRetry(failed?.error ?? null, () => { for (const r of results) if (r.error) void r.refetch() })
+  // A page cut short by the byte budget leaves the press's lines unread: the
+  // next page is asked as soon as this one is in, so "Show all" shows all.
+  // Set during render, guarded by the state it changes, so it runs once per page.
+  const owed = Math.min(press.goal, gap.count) - shown
+  if (owed > 0 && !stalled && !pending && !failed && results.length === chunks.length && chunks.length < press.until) {
+    setChunks([...chunks, { start: gap.newFrom + shown, count: Math.min(owed, FILE_DIFF_LINES_PAGE_MAX) }])
+  }
   const add = (count: number) => {
     // The next start is known only once every earlier page is in.
     if (pending || failed) return
     const n = Math.min(count, remaining, FILE_DIFF_LINES_PAGE_MAX)
-    if (n > 0) setChunks(prev => [...prev, { start: gap.newFrom + shown, count: n }])
+    if (n <= 0) return
+    setPress({ goal: shown + n, until: chunks.length + PAGES_PER_PRESS })
+    setChunks(prev => [...prev, { start: gap.newFrom + shown, count: n }])
   }
   const patches = useMemo(() => contextPatches(fileName, gap, pages), [fileName, gap, pages])
   return (
@@ -89,7 +106,7 @@ export default function ContextGap({ diffId, fileName, gap, options, path, canDo
           <Btn className="h-[24px] text-[12px]" busy={pending} onClick={() => add(CONTEXT_STEP)}>
             {remaining <= CONTEXT_STEP ? i18nT('components.largeDiff.show_all_lines') : i18nT('components.largeDiff.show_more_lines')}
           </Btn>
-          {/* One press reads at most one lines page, so a gap of millions of lines never becomes thousands of requests. */}
+          {/* One press asks for at most one lines page of lines, read in at most PAGES_PER_PRESS pages, so a gap of millions of lines never becomes thousands of requests. */}
           {remaining > CONTEXT_STEP && (
             <Btn className="h-[24px] text-[12px]" busy={pending} onClick={() => add(FILE_DIFF_LINES_PAGE_MAX)}>
               {remaining <= FILE_DIFF_LINES_PAGE_MAX ? i18nT('components.largeDiff.show_all_lines') : i18nT('components.largeDiff.show_many_lines', { lines: fmtNumber(FILE_DIFF_LINES_PAGE_MAX) })}

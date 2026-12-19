@@ -6442,6 +6442,7 @@
       "reason_unreadable": "Dosya okunamadı.",
       "reason_base_missing": "Bu dosya, karşılaştırmak için seçtiğiniz şeyde yok.",
       "reason_unknown_ref": "“{{ref}}” adında bir commit, dal veya etiket yok.",
+      "reason_invalid_base": "Bu revizyon adı kabul edilmiyor: bir ad en fazla 255 karakter olabilir.",
       "reason_unmerged": "Bu dosya bir birleştirmenin ortasında, bu yüzden karşılaştırılacak hazırlanan bir kopyası yok.",
       "reason_still_changing": "Sohbet bu dosyayı hâlâ düzenliyor. Bitince yeniden deneyin.",
       "reason_no_snapshot": "Bu sohbet, düzenlemesinden önceki dosyanın tam bir kopyasını saklamadı.",

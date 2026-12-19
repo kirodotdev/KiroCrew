@@ -4946,6 +4946,7 @@
       "reason_unreadable": "The file could not be read.",
       "reason_base_missing": "This file is not in what you chose to compare with.",
       "reason_unknown_ref": "No commit, branch or tag is named “{{ref}}”.",
+      "reason_invalid_base": "This revision name is not accepted: a name can have at most 255 characters.",
       "reason_unmerged": "This file is in the middle of a merge, so it has no staged copy to compare with.",
       "reason_still_changing": "The chat is still editing this file. Try again when it finishes.",
       "reason_no_snapshot": "This chat kept no whole copy of the file from before its edit.",
