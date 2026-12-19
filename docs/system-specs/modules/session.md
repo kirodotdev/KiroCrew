@@ -96,6 +96,15 @@ allocation discard work superseded while configuration or resolution awaits.
 Configuration migrations retain their fresh-document delta persistence and
 writer-lock ordering, including when this speculative load is the first load.
 
+A resume prefetch that takes 10 s or more (`_SLOW_RESUME_MS`) ends its
+`Eager spawn: session ready ... (new=True resumed=True)` INFO line with
+` steps=<step>:<ms>,...`: the provider's last start's phase map
+(`LLMProvider.start_phases`, set by the kiro path's `_start_kiro_runtime`), the
+same steps the `kirocrew.session.startup.duration` histogram files
+([metrics](metrics.md)). A faster resume, a fresh start (it can be a warm-pool
+claim, whose map is the pool fill's) and a provider that keeps no map log the
+line without it.
+
 The dashboard reads a live `slots` row's `running`, which `slot_projection.py`
 projects from `turn_running`, and treats the first row reporting false as the
 end of that slot's turn. `settleEndedActiveTurn` in
