@@ -849,9 +849,12 @@ _PLACEHOLDER_BODIES = frozenset(
 
 
 def _is_plausible_memory_file(content: str, header: str) -> bool:
-    """Refuse placeholder text before it overwrites a complete memory file."""
+    """Refuse placeholder text, or text the file cannot hold, before it overwrites a memory file."""
+    from kiro_crew.lesson_validation import utf8_encodable
+
     first_line, _, body = content.strip().partition("\n")
-    if first_line.strip() != header:
+    # The file is written as UTF-8, so a lone surrogate (JSON-legal) would raise in the write.
+    if first_line.strip() != header or not utf8_encodable(content):
         return False
     normalized = body.strip().lower().strip(" \t\"'`*_~.,!()[]")
     return normalized not in _PLACEHOLDER_BODIES
@@ -1536,10 +1539,19 @@ def _write_structured_memory(
     # Episodic entries
     episodic_items = result.get("episodic")
     if isinstance(episodic_items, list):
+        from kiro_crew.lesson_validation import utf8_encodable
+
         written = 0
         deferred = 0
         for item in episodic_items[:_MAX_EPISODIC_PER_CONSOLIDATION]:
-            if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            # An unpaired surrogate is JSON-legal but not UTF-8 encodable: the
+            # store binds the text, and the raise would fail the whole pass, so
+            # the item is skipped instead.
+            if (
+                not isinstance(item, dict)
+                or not isinstance(item.get("text"), str)
+                or not utf8_encodable(item["text"])
+            ):
                 continue
             tags = item.get("tags", [])
             if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
