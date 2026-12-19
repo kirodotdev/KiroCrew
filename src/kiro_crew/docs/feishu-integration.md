@@ -235,6 +235,14 @@ only images sends only the images.
   named by its path in a follow-up message.
 - If the answer text cannot be sent, no image is sent either.
 
+## Watching a turn in the dashboard
+
+A Feishu conversation with a dashboard tab open shows its turn there while it
+runs: your message appears when it arrives, then the agent's tool steps and
+streamed text, and the reply last. Before, the tab stayed empty until the reply
+was finished. An incognito or temporary conversation writes and shows nothing.
+What Feishu itself receives is unchanged.
+
 ## Files the agent sends
 
 When the agent sends a file with `file_send` in a conversation linked to a

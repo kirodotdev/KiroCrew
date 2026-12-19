@@ -186,3 +186,22 @@ def test_the_tee_hands_every_handler_to_the_channel_renderer() -> None:
     ]
     # The handlers are the channel's alone: the live view saw none of them.
     assert sink.calls == []
+
+
+def test_the_tee_closes_the_channel_renderer_and_reports_its_delivery() -> None:
+    """The shared pipeline closes the renderer it was handed and reads
+    ``delivery_failed`` off it; both belong to the channel's renderer."""
+    closed: list[bool] = []
+
+    class _Primary(SilentRenderer):
+        delivery_failed = True
+
+        async def close(self, *args: Any, **kwargs: Any) -> None:
+            closed.append(True)
+
+    tee = TeeRenderer(_Primary(channel_type="feishu"), DashboardLiveRenderer(_Sink()))
+    asyncio.run(tee.close())
+
+    assert closed == [True]
+    assert tee.delivery_failed is True
+    assert TeeRenderer(SilentRenderer(), DashboardLiveRenderer(_Sink())).delivery_failed is False
