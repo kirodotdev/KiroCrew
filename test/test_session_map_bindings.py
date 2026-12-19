@@ -137,6 +137,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "mirror_accepts_inbound": ("function", False, "1eda252b53bd", "session_map_links"),
     "mirror_claim_blockers": ("function", False, "1d8651fc9ebe", "session_map_links"),
     "mirror_link_nonce": ("function", False, "f1d40e624ae4", "session_map_links"),
+    "mirrored_keys": ("function", False, "9d5ab4ea1828", "session_map_links"),
     # The counter the slots projection keys its link memo on.
     "mutation_generation": ("function", False, "fa6cfecd5574", "session_map"),
     "privacy_flagged_entries": ("function", False, "d9cba8aba682", "session_map"),

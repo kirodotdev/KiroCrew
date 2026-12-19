@@ -859,6 +859,16 @@ def slack_link_nonce(self: SessionMap, key: str) -> str:
 
 
 @_guarded
+def mirrored_keys(self: SessionMap) -> tuple[str, ...]:
+    """Every row key that stores an explicit mirror, whatever else the row holds.
+
+    The keys as stored, so a binding still on the legacy ``dashboard:`` spelling of a
+    channel conversation is listed under that spelling (see :meth:`_mirror_key`).
+    """
+    return tuple(key for key, entry in self._data.items() if entry.get("mirror") is not None)
+
+
+@_guarded
 def find_mirror_sessions(
     self: SessionMap,
     link: ChannelLink,

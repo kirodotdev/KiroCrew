@@ -300,6 +300,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "mirror_claim_blockers": ("function", False, "1d8651fc9ebe", "links"),
     "mirror_link_nonce": ("function", False, "f1d40e624ae4", "links"),
     "mirror_opt_out": ("function", False, "1eda252b53bd", "links"),
+    "mirrored_keys": ("function", False, "9d5ab4ea1828", "links"),
     "note_provider_switch_replay_delivered": ("function", False, "721800ecea8c", "turn_context"),
     "note_reinjection_landed": ("function", False, "958babeb61c8", "turn_context"),
     "note_session_head": ("function", False, "54494f94259c", "turn_context"),

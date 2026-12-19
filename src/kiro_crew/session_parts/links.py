@@ -277,6 +277,11 @@ def find_mirror_sessions(
     )
 
 
+def mirrored_keys(self: SessionManager) -> tuple[str, ...]:
+    """Every row key that stores an explicit mirror, as stored."""
+    return self._session_map.mirrored_keys()
+
+
 def mirror_claim_blockers(
     self: SessionManager,
     key: str,

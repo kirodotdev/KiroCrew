@@ -5352,6 +5352,19 @@ provider pop. The session-map entry is deleted before the awaited end metric.
 History deletion uses the explicit override-preserving mode; ordinary destroy
 continues to clear the old conversation's threshold.
 
+A permanent delete also releases the chat's channel link (`mirror`). `destroy_if`
+drops the whole session-map entry of a chat that was open. A chat closed earlier has
+no slot to destroy, and its close kept the entry, link included, so a channel message
+can bring it back; left in place after the delete, that link refuses the conversation
+to every other session (`conversation_occupied`). So the claim also captures the
+entries whose own key's filename stem is the deleted transcript's
+(`_HistoryDeleteClaim.channel_links`), never the transcript's metadata, with each
+owning session's generation, and the cleanup clears the link only (`clear_mirror_link`,
+reason `session_destroyed`); the entry and its settings stay. The link is kept when the
+generation moved, a turn is running on the key, or a live slot owns it. A session that
+merely exists is no proof of a successor: a channel chat's session outlives its tab.
+Closing a chat never releases its link.
+
 Chat pins, work ledgers, and per-session autocompact overrides are preserved.
 They are independent stores that can be claimed by a transcript created or
 restored in another process after any owner scan or in-process epoch check.

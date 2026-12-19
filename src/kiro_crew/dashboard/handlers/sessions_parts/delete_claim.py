@@ -419,6 +419,10 @@ class _HistoryDeleteClaim:
     #: captured here for the same reason every other field is: after the
     #: teardown there is nothing left to ask.
     acp_session_id: str | None = None
+    #: The channel links this conversation holds: ``(session-map row key, key of the
+    #: session that owns the row, that session's generation)``. An unchanged generation
+    #: after the unlink proves no later session took the key, and its link, over.
+    channel_links: tuple[tuple[str, str, int], ...] = ()
 
 
 def _history_delete_candidate_keys(key: str) -> tuple[str, ...]:
@@ -443,7 +447,41 @@ def _history_delete_candidate_keys(key: str) -> tuple[str, ...]:
     )
 
 
+def _capture_channel_links(state: DashboardState, key: str) -> tuple[tuple[str, str, int], ...]:
+    """The :attr:`_HistoryDeleteClaim.channel_links` of the transcript named *key*.
+
+    Rows are matched on the filename stem of the row's own key, never on the
+    transcript's metadata, which an agent can write. A row on the legacy ``dashboard:``
+    spelling of a channel conversation (``SessionMap._mirror_key``) is that
+    conversation's, so a leftover transcript under that spelling does not claim it.
+    An unreadable map claims nothing.
+    """
+    stems = set(transcript_stems(key))
+    links = []
+    try:
+        for row_key in state.sessions.mirrored_keys():
+            row_stem = transcript_stem(row_key)
+            channel_stem = _orphan_target_stem(row_stem)
+            if (channel_stem or row_stem) not in stems:
+                continue
+            owner = row_key
+            if channel_stem:
+                owner = state.sessions.channel_key_for_stem(channel_stem) or row_key
+            links.append((row_key, owner, state.sessions.session_generation(owner)))
+    except Exception:
+        logger.warning("History delete: channel links unreadable for %s", key, exc_info=True)
+        return ()
+    return tuple(links)
+
+
 def _capture_history_delete_claim(state: DashboardState, key: str) -> _HistoryDeleteClaim:
+    """Capture the slot claim and the channel links of *key*'s conversation pre-unlink."""
+    return replace(
+        _capture_slot_claim(state, key), channel_links=_capture_channel_links(state, key)
+    )
+
+
+def _capture_slot_claim(state: DashboardState, key: str) -> _HistoryDeleteClaim:
     """Capture exact slot identity and monotonic manager generation pre-unlink."""
     deleted_stems = transcript_stems(key)
     deleted_identities = {ConversationLog._canonical_key(stem) for stem in deleted_stems}
@@ -551,7 +589,9 @@ def _resolve_history_delete_claim(
         return replace(claim, path_match_verified=True)
     # The alias located a slot, but that slot currently resolves to another
     # transcript (for example canonical and legacy Slack files coexist).
-    return _HistoryDeleteClaim(None, None, None, None, 0, True, claim.complete)
+    return _HistoryDeleteClaim(
+        None, None, None, None, 0, True, claim.complete, channel_links=claim.channel_links
+    )
 
 
 def _linkable_stems_for_history_key(key: str) -> set[str]:
