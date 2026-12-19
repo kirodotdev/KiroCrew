@@ -260,14 +260,18 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``computer_use.types_cursor_motion`` (``types`` sat at the line-cap target) and re-exports
 #: them; the module count rose by those two files, which import nothing of the package, and
 #: nothing new loads.
+#: Raised by 1 more for every server: ``dashboard.session_favorites`` lives in its own
+#: config owner, ``kiro_crew.config.sections_dashboard_favorites``, which the sections
+#: facade imports with the rest of its owners; every module it imports was loaded
+#: already, so that one file is the whole rise.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 534,
-    "mcp-cron": 389,
-    "mcp-guide": 383,
-    "mcp-mate": 387,
-    "mcp-work": 384,
-    "mcp-panel": 459,
-    "mcp-dashboard": 388,
+    "mcp-core": 535,
+    "mcp-cron": 390,
+    "mcp-guide": 384,
+    "mcp-mate": 388,
+    "mcp-work": 385,
+    "mcp-panel": 460,
+    "mcp-dashboard": 389,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

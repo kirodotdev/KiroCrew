@@ -443,11 +443,22 @@ def test_sessions_in_english_and_chinese() -> None:
     # A menu's items follow the menu.
     order = [e["id"] for e in en_entries]
     menu = order.index("sessions.create-menu")
-    assert order[menu + 1 : menu + 4] == [
+    # Every item sits right after the menu, in path order (its parent chain,
+    # then its own id), read from the index rather than from the listing, so a
+    # new create-menu location joins the check without being listed here.
+    placed = ui_index.load_index().by_id
+    items = [
+        i for i in placed if "sessions.create-menu" in placed[i]["placements"][0]["parent_ids"]
+    ]
+    assert {
+        "sessions.create-menu.favorites",
+        "sessions.create-menu.manage-favorites",
         "sessions.create-menu.incognito",
         "sessions.create-menu.new-folder",
         "sessions.create-menu.temporary",
-    ]
+    } <= set(items)
+    path_order = sorted(items, key=lambda i: (*placed[i]["placements"][0]["parent_ids"], i))
+    assert order[menu + 1 : menu + 1 + len(items)] == path_order
 
 
 def test_a_live_data_label_is_a_description_never_a_label() -> None:

@@ -217,6 +217,33 @@ export const LOCATIONS = {
     },
     placements: inMenu('sessions.create-menu'),
   },
+  // "New chat with favorite": a flyout of the saved favorite sessions
+  // (`dashboard.session_favorites`). Desktop only: at phone width the same
+  // rows are listed inline under a caption, which is not a control. Left out
+  // of the menu until a favorite is saved.
+  'sessions.create-menu.favorites': {
+    kind: 'menu-item',
+    label: { from: 'text', key: 'pages.chatSidebar.new_chat_with_favorite' },
+    terms: {
+      en: ['favorite session', 'start a saved chat setup', 'new chat with my favorite agent and model', 'chat preset'],
+      'zh-CN': ['收藏的会话', '用收藏的设置新建聊天', '常用的智能体和模型'],
+    },
+    placements: [{ surface: 'chat', parent: 'sessions.create-menu', entry: 'menu', requires: [{ kind: 'viewport', value: 'desktop' }, { kind: 'condition', id: 'has_session_favorites' }] }],
+  },
+  // The favorites flyout's last row, "Manage favorites…": inside the flyout on
+  // desktop, inline in the create menu at phone width.
+  'sessions.create-menu.manage-favorites': {
+    kind: 'menu-item',
+    label: { from: 'text', key: 'pages.chatSidebar.manage_favorites' },
+    terms: {
+      en: ['manage favorite sessions', 'edit my chat presets'],
+      'zh-CN': ['管理收藏的会话'],
+    },
+    placements: [
+      { surface: 'chat', parent: 'sessions.create-menu.favorites', entry: 'menu', requires: [{ kind: 'viewport', value: 'desktop' }, { kind: 'condition', id: 'has_session_favorites' }] },
+      { surface: 'chat', parent: 'sessions.create-menu', entry: 'menu', requires: [{ kind: 'viewport', value: 'mobile' }, { kind: 'condition', id: 'has_session_favorites' }] },
+    ],
+  },
   // A session row's ⋯ (More options) menu on a wide screen. Every row draws
   // one; the open session's row keeps it shown, and a guide bound to the open
   // session points at that row's copy, so it opens a session (the pick) and

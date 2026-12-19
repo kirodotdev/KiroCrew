@@ -6808,6 +6808,51 @@ The turn's text loses kiro-cli's complete `[STEERING steer-…]` acks (`messagin
 
 ### Frontend (React SPA)
 
+The **Favorite sessions** editor and the **New chat with favorite** menu show
+the saved agent ID in each favorite's summary. A named favorite shows its
+summary below its label; an unnamed one shows agent · model on its first line
+and effort · memory mode on the second (`favoriteRowLines`). Both lines wrap
+rather than truncate, so two favorites that differ only there never read the
+same. The editor writes the whole list, so each add, edit, move and remove is
+applied to the list read fresh from `GET /api/dashboard/config` just before the
+write, never to the page's cached copy: a favorite another tab saved
+meanwhile survives, and the changed row is found there again by value. The
+write names the list it was built on (`session_favorites_base`); the PUT
+compares it with the stored list under the config locks and, when another save
+changed it in between, writes nothing and answers 409
+`session_favorites_changed`, and the editor applies its change again to a fresh
+read (`saveFavorites`, three tries). The
+list holds each favorite once (`session_favorite_key`: every field, the label
+included), so that lookup is exact: the editor drops a repeat before it writes,
+`PUT /api/dashboard/config` refuses one with field `<index>.duplicate`, and the
+load-time coercer keeps a repeated favorite's first copy. A Bot and an agent
+template of one saved name read the same, so where the shown list holds both,
+each of those rows names its kind (`agentNamesNeedingKind`). Opening the add or edit form loads the agent roster
+for the picker and offers Retry beside the draft if that read fails. A favorite
+records no harness: the menu lists every favorite enabled, and a pick sends its
+model to the create as a hand-picked model goes, whichever harness is active.
+The create menu leaves **New chat with favorite** out while none is saved, as
+it leaves **New chat in folder** out with no folder; a failed favorites read
+still draws it, with Retry. **Manage favorites…** navigates to Settings ▸ Chat ▸
+Favorite sessions. **Save as favorite** (`?favorite_from=<slot key>`) prefills
+the form from that session's row in the slot store only, opens nothing when the
+row is not there or the list already holds 20 (the page's limit hint shows),
+and the param is dropped once read. A framed or embedded pane (popout,
+desktop agent, `/embed/`; `isFramedOrEmbeddedPath`) offers neither **Save as
+favorite** nor **Manage favorites…**, since both lead to Settings, which such a
+pane does not show. A stored `memory_mode` of `persistent` is refused like any
+unknown mode. When the form's model takes no reasoning effort
+(`modelSupportsEffort`: older Haiku, `auto`, the third-party families), the
+effort picker offers only the default and says the setting does not apply;
+picking such a model clears the level, and a level already saved on one stays
+visible and blocks Save until it is cleared. With no model chosen every level
+is offered, since the usual default model decides. In the create menu, a pick
+with Cmd/Ctrl (plus Shift for the active tab) opens the chat as a tab through
+`createTabModeForClick` when the sidebar has a tab strip, and the rows say the
+gateway is connecting rather than offline while the first socket opens. A list
+of favorites longer than its box fades at the bottom (`MORE_BELOW_MASK`), with
+**Manage favorites…** outside the faded box.
+
 Redaction details cards hand keyboard focus from their opener into the card
 after its reveal. The reply's `RedactionProvider` records that opener; a delayed
 handoff runs only while the same card is open and focus is still on that opener
