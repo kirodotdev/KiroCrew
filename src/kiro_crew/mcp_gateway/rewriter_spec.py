@@ -1253,3 +1253,40 @@ def _admit_launch(
         )
         return False
     return True
+
+
+#: The overlay key that holds the broker stubs of the servers Crew adds to a
+#: custom agent at spawn (``acp.default_crew_servers``). Kept apart from
+#: ``mcpServers``, whose stubs every host is sent: a stub mounts its server
+#: whatever ``tools`` says, and only a host whose session spec gets these servers
+#: may mount them (``session_servers.pooled_session_servers``).
+CREW_ADDED_KEY = "crewAddedMcpServers"
+
+
+def crew_added_stubs(spec: dict[str, Any], wrap_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Broker stubs for the servers Crew adds to custom agent *spec* at spawn.
+
+    Wrapped by :func:`_rewrite_single_spec` with *wrap_kwargs* (the pass's own
+    settings), under the agent's own ``--agent`` identity, so the stub set, the
+    approvals and the target env follow every rule a declared server does. Empty
+    for any agent Crew adds nothing to; a server the file declares in a shape of
+    its own is not one Crew adds.
+    """
+    from kiro_crew.agent_sdk import crew_added_server_entries
+
+    agent_name = str(spec.get("name") or "")
+    entries, tools = crew_added_server_entries(agent_name, spec)
+    # Only a server the pass stubs gets one; the rest are left to the spec as before.
+    entries = {name: e for name, e in entries.items() if name in wrap_kwargs["stub_servers"]}
+    if not entries:
+        return {}
+    wrapped, _count = _rewrite_single_spec(
+        {"name": agent_name, "mcpServers": entries, "tools": tools},
+        **wrap_kwargs,
+        inject_servers={},
+    )
+    return {
+        name: entry
+        for name, entry in (wrapped.get("mcpServers") or {}).items()
+        if isinstance(entry, dict) and entry.get(_WRAPPER_MARKER) is True
+    }

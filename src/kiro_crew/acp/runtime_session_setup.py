@@ -201,9 +201,9 @@ def _pooled_session_servers_and_ref_spec(
     """
     scope_dir = None if ref_spec is not None else work_dir
     kas = backend == ACP_BACKEND_KAS
-    worker: dict[str, Any] = {"worker_session_key": session_key} if session_key and kas else {}
+    keyed = _kas_lookup_keys(agent, work_dir, session_key, ref_spec) if kas else {}
     servers = pooled_session_servers(
-        overlay, agent, **overlay_project_scope(backend, scope_dir), **worker
+        overlay, agent, **overlay_project_scope(backend, scope_dir), **keyed
     )
     servers = whole_server_stubs(servers) if kas else servers
     if ref_spec is None and backend in ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY:
@@ -215,6 +215,39 @@ def _pooled_session_servers_and_ref_spec(
         mcp_json_server_names(spec, backend, work_dir),
         spec_dropped_servers(agent, spec),
     )
+
+
+def _kas_lookup_keys(
+    agent: str | None, work_dir: str | Path, session_key: str, ref_spec: Any
+) -> dict[str, Any]:
+    """The KAS-only keys of the session's stub lookup (``pooled_session_servers``).
+
+    ``worker_session_key`` for a keyed session, and ``crew_added``: the servers
+    Crew adds to a custom agent's user-level spec at spawn
+    (:func:`~kiro_crew.acp.default_crew_servers.crew_added_servers`, of the spec
+    as KAS is handed it), so their stubs ride the array. None for an app launch
+    copy (*ref_spec*), and none on any failure. The KAS projection drops the
+    names this lookup returns (:func:`_kas_worker_stub_names`); its own by-name
+    read only tells Crew's added names from the ordinary stubs.
+    """
+    from kiro_crew.acp.default_crew_servers import crew_added_servers, session_spec_on
+
+    keys: dict[str, Any] = {"worker_session_key": session_key} if session_key else {}
+    if ref_spec is not None or not agent:
+        return keys
+    try:
+        spec = user_level_ref_spec(agent, work_dir)
+        crew = (
+            crew_added_servers(agent, session_spec_on(ACP_BACKEND_KAS, agent, spec))
+            if isinstance(spec, dict)
+            else ()
+        )
+    except Exception:
+        logger.debug("Crew's added servers for %r could not be resolved", agent, exc_info=True)
+        crew = ()
+    if crew:
+        keys["crew_added"] = crew
+    return keys
 
 
 def _kas_worker_stub_names(
