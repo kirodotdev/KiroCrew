@@ -11666,6 +11666,10 @@
         "list_label": "Bu oturumdaki MCP sunucuları",
         "ready_of_total": "{{ready}} / {{total}} MCP, {{total}} MCP sunucusundan {{ready}} tanesi hazır",
         "ring_count": "{{ready}} / {{total}} MCP",
+        "connecting_count_one": "{{n}} bağlanıyor",
+        "connecting_count_other": "{{n}} bağlanıyor",
+        "connected_count_one": "{{n}} az önce bağlandı",
+        "connected_count_other": "{{n}} az önce bağlandı",
         "state_disabled": "Kapalı",
         "state_registry_dropped": "İlke gereği dışarıda bırakıldı",
         "still_connecting": "MCP sunucuları hâlâ bağlanıyor. Her biri bağlandıkça araçları görünür."

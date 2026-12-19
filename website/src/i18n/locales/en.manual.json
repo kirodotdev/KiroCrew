@@ -5991,6 +5991,10 @@
       "mcpLoadingBar": {
         "ready_of_total": "{{ready}} / {{total}} MCP, {{ready}} of {{total}} MCP servers ready",
         "ring_count": "{{ready}} / {{total}} MCP",
+        "connecting_count_one": "{{n}} connecting",
+        "connecting_count_other": "{{n}} connecting",
+        "connected_count_one": "{{n}} just connected",
+        "connected_count_other": "{{n}} just connected",
         "state_disabled": "Switched off",
         "state_registry_dropped": "Left out by policy",
         "still_connecting": "MCP servers are still connecting. Their tools appear as each one connects.",

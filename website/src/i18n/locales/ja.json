@@ -10427,6 +10427,8 @@
       "mcpLoadingBar": {
         "ready_of_total": "{{ready}} / {{total}} MCP、MCP サーバー {{total}} 件中 {{ready}} 件が準備完了",
         "ring_count": "{{ready}} / {{total}} MCP",
+        "connecting_count_other": "{{n}} 件接続中",
+        "connected_count_other": "{{n}} 件接続完了",
         "state_disabled": "オフ",
         "state_registry_dropped": "ポリシーにより除外",
         "still_connecting": "MCP サーバーはまだ接続中です。各サーバーのツールは接続が完了すると使えるようになります。",

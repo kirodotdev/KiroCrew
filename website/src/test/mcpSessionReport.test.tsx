@@ -47,6 +47,11 @@ describe('mcpSessionServerState', () => {
     expect(SESSION_DOT_CLASS.registry_dropped).not.toBe(SESSION_DOT_CLASS.no_report)
   })
 
+  it('reads a server that failed and was left out by policy as failed, so its reason stays inline', () => {
+    const r = report({ failed: ['p'], failures: { p: 'spawn ENOENT' }, states: { registry_dropped: ['p'] } })
+    expect(mcpSessionServerState('p', r)).toBe('failed')
+  })
+
   it('answers no_report for an unreported name, NOT absent', () => {
     // The backend's init drain is time bounded and a late frame still arrives,
     // so "we have not heard" must never render as "it is not there".

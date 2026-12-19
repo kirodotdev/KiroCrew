@@ -211,6 +211,14 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
               exit={{ height: 0, opacity: 0 }}
               transition={{ duration: still ? 0 : 0.18, ease: 'easeOut' }}
             >
+            {/* Says what the rows are, so three rows under "2 / 5" read as the ones
+                still connecting (at the finish, the ones that just connected).
+                Outside the scroller, so a long list scrolled down keeps it. */}
+            <div className="px-3 pt-0.5 pb-1 text-[11px] font-mono text-muted" data-testid="mcp-loading-list-label">
+              {loading
+                ? i18nT('pages.chat.mcpLoadingBar.connecting_count', { count: rows.length, n: fmtNumber(rows.length) })
+                : i18nT('pages.chat.mcpLoadingBar.connected_count', { count: rows.length, n: fmtNumber(rows.length) })}
+            </div>
             <div
               id={listId}
               ref={attachList}

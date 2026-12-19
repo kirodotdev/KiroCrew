@@ -10891,6 +10891,12 @@
       "mcpLoadingBar": {
         "ready_of_total": "{{ready}} / {{total}} MCP, {{ready}} de {{total}} servidores MCP listos",
         "ring_count": "{{ready}} / {{total}} MCP",
+        "connecting_count_one": "{{n}} conectando",
+        "connecting_count_many": "{{n}} conectando",
+        "connecting_count_other": "{{n}} conectando",
+        "connected_count_one": "{{n}} recién conectado",
+        "connected_count_many": "{{n}} recién conectados",
+        "connected_count_other": "{{n}} recién conectados",
         "state_disabled": "Desactivado",
         "state_registry_dropped": "Excluido por la política",
         "still_connecting": "Los servidores MCP aún se están conectando. Las herramientas de cada uno aparecen cuando se conecta.",

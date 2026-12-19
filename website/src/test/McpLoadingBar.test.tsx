@@ -221,6 +221,18 @@ describe('McpLoadingBar: the list', () => {
     expect(rows()).toEqual(['slower'])
   })
 
+  it('labels the rows with how many are connecting, then how many just connected', async () => {
+    const user = userEvent.setup()
+    const { update } = renderBar([slot('slot-1', mixed)])
+    await user.click(pill()!)
+    const label = () => screen.getByTestId('mcp-loading-list-label').textContent
+    expect(label()).toBe('2 connecting')
+    update(report({ ready: ['up', 'slow'], states: { connecting: ['slower'] } }))
+    expect(label()).toBe('1 connecting')
+    update(report({ ready: ['up', 'slow', 'slower'], states: {} }))
+    expect(label()).toBe('1 just connected')
+  })
+
   it('stays open through the finish, its rows lit, then goes away as one piece', async () => {
     const user = userEvent.setup()
     const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
@@ -464,19 +476,27 @@ describe('mcpSessionLoading', () => {
     const got = mcpSessionLoading(report({ ready: ['a', 'b'], states: { connecting: ['b', 'b'], failed: ['b', 'c'] } }))
     expect(got.connecting).toEqual(['b'])
     expect(got.ready).toEqual(['a'])
-    expect(got.counted).toEqual([
-      { name: 'b', state: 'connecting' },
-      { name: 'a', state: 'connected' },
-    ])
-    expect(got.uncounted).toEqual([{ name: 'c', state: 'failed' }])
+    expect(got).toEqual({ connecting: ['b'], ready: ['a'] })
   })
 
   it('ignores wire data that is not a list of names', () => {
     const bad = { connecting: 'slow', failed: [7, null, '', 'x'] } as unknown as McpSessionReport['states']
     const got = mcpSessionLoading(report({ states: bad, states_omitted: -3 }))
-    expect(got.connecting).toEqual([])
-    expect(got.counted).toEqual([])
-    expect(got.uncounted).toEqual([{ name: 'x', state: 'failed' }])
-    expect(got.partial).toBe(false)
+    expect(got).toEqual({ connecting: [], ready: [] })
+  })
+})
+
+describe('list label plurals', () => {
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it('agrees with the number, so one server left does not read as plural', async () => {
+    await i18next.changeLanguage('de')
+    const label = (count: number) => i18next.t('pages.chat.mcpLoadingBar.connecting_count', { count, n: String(count) })
+    expect(label(1)).toBe('1 verbindet sich')
+    expect(label(2)).toBe('2 verbinden sich')
+    await i18next.changeLanguage('es')
+    const done = (count: number) => i18next.t('pages.chat.mcpLoadingBar.connected_count', { count, n: String(count) })
+    expect(done(1)).toBe('1 recién conectado')
+    expect(done(3)).toBe('3 recién conectados')
   })
 })

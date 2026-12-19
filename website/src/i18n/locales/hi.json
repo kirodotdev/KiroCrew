@@ -10659,6 +10659,10 @@
       "mcpLoadingBar": {
         "ready_of_total": "{{ready}} / {{total}} MCP, {{total}} में से {{ready}} MCP सर्वर तैयार",
         "ring_count": "{{ready}} / {{total}} MCP",
+        "connecting_count_one": "{{n}} कनेक्ट हो रहा है",
+        "connecting_count_other": "{{n}} कनेक्ट हो रहे हैं",
+        "connected_count_one": "{{n}} अभी कनेक्ट हुआ",
+        "connected_count_other": "{{n}} अभी कनेक्ट हुए",
         "state_disabled": "बंद किया गया",
         "state_registry_dropped": "नीति के कारण छोड़ा गया",
         "still_connecting": "MCP सर्वर अभी कनेक्ट हो रहे हैं। हर सर्वर के कनेक्ट होते ही उसके टूल उपलब्ध हो जाते हैं।",

@@ -10427,6 +10427,8 @@
       "mcpLoadingBar": {
         "ready_of_total": "{{ready}} / {{total}} MCP，{{ready}} / {{total}} 个 MCP 服务器已就绪",
         "ring_count": "{{ready}} / {{total}} MCP",
+        "connecting_count_other": "{{n}} 个正在连接",
+        "connected_count_other": "{{n}} 个刚刚连接",
         "state_disabled": "已关闭",
         "state_registry_dropped": "因策略未加载",
         "still_connecting": "MCP 服务器仍在连接。每个服务器连接后，其工具即可使用。",

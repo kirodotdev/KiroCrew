@@ -10659,6 +10659,10 @@
       "mcpLoadingBar": {
         "ready_of_total": "{{ready}} / {{total}} MCP, {{total}}টির মধ্যে {{ready}}টি MCP সার্ভার প্রস্তুত",
         "ring_count": "{{ready}} / {{total}} MCP",
+        "connecting_count_one": "{{n}}টি সংযুক্ত হচ্ছে",
+        "connecting_count_other": "{{n}}টি সংযুক্ত হচ্ছে",
+        "connected_count_one": "{{n}}টি এইমাত্র সংযুক্ত হয়েছে",
+        "connected_count_other": "{{n}}টি এইমাত্র সংযুক্ত হয়েছে",
         "state_disabled": "বন্ধ করা আছে",
         "state_registry_dropped": "নীতির কারণে বাদ পড়েছে",
         "still_connecting": "MCP সার্ভারগুলো এখনও সংযুক্ত হচ্ছে। প্রতিটি সার্ভার সংযুক্ত হলে তার টুলগুলো দেখা যায়।",

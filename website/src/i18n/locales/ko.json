@@ -10427,6 +10427,8 @@
       "mcpLoadingBar": {
         "ready_of_total": "{{ready}} / {{total}} MCP, MCP 서버 {{total}}개 중 {{ready}}개 준비됨",
         "ring_count": "{{ready}} / {{total}} MCP",
+        "connecting_count_other": "{{n}}개 연결 중",
+        "connected_count_other": "{{n}}개 방금 연결됨",
         "state_disabled": "꺼짐",
         "state_registry_dropped": "정책에 따라 제외됨",
         "still_connecting": "MCP 서버가 아직 연결 중입니다. 각 서버의 도구는 연결되면 표시됩니다.",

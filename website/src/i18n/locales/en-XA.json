@@ -10698,6 +10698,10 @@
       "mcpLoadingBar": {
         "ready_of_total": "[{{ready}} / {{total}} ṀÇÞ, {{ready}} øƒ {{total}} ṀÇÞ şèŕṽèŕş ŕèàðý ················]",
         "ring_count": "[{{ready}} / {{total}} ṀÇÞ ···········]",
+        "connecting_count_one": "[{{n}} çøññèçţìñğ ··········]",
+        "connecting_count_other": "[{{n}} çøññèçţìñğ ··········]",
+        "connected_count_one": "[{{n}} ĵùşţ çøññèçţèð ··············]",
+        "connected_count_other": "[{{n}} ĵùşţ çøññèçţèð ··············]",
         "state_disabled": "[Şẁìţçĥèð øƒƒ ···········]",
         "state_registry_dropped": "[Ĺèƒţ øùţ ƀý þøĺìçý ················]",
         "still_connecting": "[ṀÇÞ şèŕṽèŕş àŕè şţìĺĺ çøññèçţìñğ. Ţĥèìŕ ţøøĺş àþþèàŕ àş èàçĥ øñè çøññèçţş. ······················]",
