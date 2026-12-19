@@ -235,7 +235,7 @@ def test_deploy_missing_artifact_404(monkeypatch):
 def test_recall_preview_then_confirm(monkeypatch):
     _set_profile(monkeypatch)
     site = {"bucket": "kirocrew-web-x", "distribution_id": "D1", "distribution_arn": "arn"}
-    monkeypatch.setattr(engine, "find_site_by_tag", lambda sid, p, r=None: site)
+    monkeypatch.setattr(engine, "find_site_by_tag", lambda sid, p, r=None, **kw: site)
     # preview (no confirm)
     status, payload = _run(handlers._do_recall({"site_id": "s"}))
     assert status == 200 and payload["requires_confirm"] is True and payload["action"] == "recall"
