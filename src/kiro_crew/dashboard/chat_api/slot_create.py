@@ -1144,7 +1144,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                         ""
                         if agent_kind == "template"
                         else await pin_private_agent_store(
-                            state, assignment_key, agent, cfg, memory_mode=slot.memory_mode
+                            state,
+                            assignment_key,
+                            agent,
+                            cfg,
+                            memory_mode=slot.memory_mode,
+                            created_at=slot.created_at_for_new_record,
                         )
                     )
                     chosen = await asyncio.to_thread(
@@ -1167,6 +1172,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                         config=cfg,
                         memory_mode=slot.memory_mode,
                         app=slot._app or "",
+                        created_at=slot.created_at_for_new_record,
                     )
                 except Exception as exc:
                     from kiro_crew.dashboard.handlers.memory import _store_unavailable_response

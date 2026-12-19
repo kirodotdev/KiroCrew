@@ -6773,10 +6773,12 @@ and the apps' cookie copy `Xauthority`.
 - **The cookie.** 16 bytes from `secrets`. Xvfb reads it from a memfd sealed with
   SHRINK, GROW, WRITE and SEAL (`sealed_cookie_fd`, Linux only), never from a file: a
   server re-reads its authority file, and one with no entries lets every local client
-  in. A Python built against older headers has `os.memfd_create` but may name no seal
-  or memfd flag, so each name this one lacks takes the kernel's fixed value. The apps'
-  copy is one FamilyWild entry for the display, created new (`O_EXCL`, no-follow) at
-  0600 once Xvfb has answered with its number. The cookie is in no argument,
+  in. A Python built against older headers may lack `os.memfd_create` or name no seal
+  or memfd flag: the memfd then comes from libc's own `memfd_create` (an `OSError`
+  with `ENOTSUP` when libc has none or cannot be loaded), and each name this one lacks
+  takes the kernel's fixed value. The apps' copy is one FamilyWild entry for the
+  display, created new (`O_EXCL`, no-follow) at 0600 once Xvfb has answered with its
+  number. The cookie is in no argument,
   environment value, error or log; only the paths that hold it are.
 - **The session bus.** `dbus-daemon --nofork --nopidfile --config-file=<gen>/session.conf
   --print-address=<w>`. The config is a `session` bus listening only on

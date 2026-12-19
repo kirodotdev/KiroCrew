@@ -1291,9 +1291,11 @@ def refresh_config_meta_stamp() -> bool:
     ``connections_ui`` launch strip is (``migration.connections_ui_strip_due``),
     whose proof is the same stamp. Nor while an
     auto-adopting superseded default is still due (``auto_adoptable``), for the
-    same reason: ``memory.index.mode``'s row reads the old stamp. A rewrite
-    logs one INFO line naming the version it replaced and the running one,
-    because the file keeps no record of the build it replaced.
+    same reason: ``memory.index.mode``'s row reads the old stamp. Nor while the
+    plain-session template carry is (``migration.star_default_template_due_on``),
+    which reads it too. A rewrite logs one INFO line naming the version it
+    replaced and the running one, because the file keeps no record of the build
+    it replaced.
 
     The read-modify-write goes through :func:`update_config_locked` — the
     required path for new ``config.json`` mutations — so the refresh holds
@@ -1349,6 +1351,10 @@ def refresh_config_meta_stamp() -> bool:
         # (``memory.index.mode``), and the old stamp is its only proof. An
         # unreadable ledger counts as empty here, so the proof is kept.
         if auto_adoptable(data, adopted=adopted_superseded_if_readable() or {}):
+            return None
+        # The same hold for the plain-session template carry, whose proof is the
+        # same stamp.
+        if _migration.star_default_template_due_on(data) is not None:
             return None
         wrote, replaced = True, stored
         return data  # update_config_locked stamps the meta block itself

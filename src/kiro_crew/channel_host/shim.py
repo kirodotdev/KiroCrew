@@ -49,7 +49,10 @@ STOP_QUERY = "message.stop"
 STOP_PAGES_MAX = 20
 _CURSOR = re.compile(r"^[0-9]{1,20}$")
 
-Deliver = Callable[[dict[str, Any]], Awaitable[bool]]
+#: What a ``Deliver`` returns for an event it took off the queue without delivering.
+DROPPED = "dropped"
+#: True when delivered, False to retry later, or :data:`DROPPED`.
+Deliver = Callable[[dict[str, Any]], Awaitable[bool | str]]
 
 #: How long the secret is that a server makes and hands the host, once per start.
 SECRET_BYTES = 32
@@ -170,12 +173,12 @@ class EventsShim:
         for _ in range(STOP_PAGES_MAX):
             out = await self._poll(client, STOP_QUERY, after, 0)
             for event in out.get("events") or []:
-                if valid_event(event):
-                    # A Stop is never the owner's message.
-                    event["data"]["live"], event["vouched"] = "false", None
+                if not valid_event(event):
+                    continue
+                # A Stop is never the owner's message.
+                event["data"]["live"], event["vouched"] = "false", None
                 if (
-                    valid_event(event)
-                    and event["data"].get("kind") == "stop"
+                    event["data"].get("kind") == "stop"
                     and event["eventId"] not in self._seen
                     and await self.deliver(event)
                 ):
@@ -256,9 +259,11 @@ class EventsShim:
                 self.cursor = event["cursor"]
                 await self._save_cursor()
                 continue
-            if not await self.deliver(event):
+            taken = await self.deliver(event)
+            if not taken:
                 return False
-            delivered_message = delivered_message or not is_stop
+            # A dropped message started no turn, so a Stop after it may still mean one.
+            delivered_message = delivered_message or (not is_stop and taken is not DROPPED)
             self._remember(event["eventId"])
             self.cursor = event["cursor"]
             await self._save_cursor()

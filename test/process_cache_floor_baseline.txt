@@ -557,13 +557,11 @@ metrics/provider.py::MeterProvider
 metrics/provider.py::Resource
 metrics/provider.py::View
 metrics/provider.py::_built_agent_key
-metrics/provider.py::_built_consent
 metrics/provider.py::_built_endpoints_key
 metrics/provider.py::_built_outbound
 metrics/provider.py::_config_sub
 metrics/provider.py::_provider
 metrics/provider.py::_provider_memo
-metrics/provider.py::_recorder
 metrics/sessions.py::_live_starts
 metrics/sessions.py::_start_harnesses
 metrics/sessions.py::_start_triggers

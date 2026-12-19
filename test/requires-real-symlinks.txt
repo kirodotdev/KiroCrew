@@ -100,6 +100,7 @@ test/test_messaging_commands.py::TestTaskSpecPathIsGated::test_a_symlink_into_a_
 test/test_messaging_commands.py::TestTaskSpecPathIsGated::test_the_runner_receives_the_canonical_path_not_the_raw_argument
 test/test_node_modules_txn.py::TestTransactionPolicy::test_a_dangling_tree_link_does_not_crash_the_transaction
 test/test_node_modules_txn.py::TestTransactionPolicy::test_a_symlinked_tree_is_still_protected
+test/test_onboarding_openclaw_user_md.py::test_a_linked_user_md_is_refused
 # This fixture plants a FILE symlink out of the session store, and a file link has
 # no junction form, so an unelevated Windows shell cannot build it at all. The
 # fleet-root and /proc cwd links in the same class are directory links, which

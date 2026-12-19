@@ -175,8 +175,14 @@ def event_text(
     name = display_name(d.get("user_name"))
     if name:
         who += f" ({name})"
+    if owner:
+        label = "owner"
+    elif trusted:
+        label = "allowed sender"
+    else:
+        label = "untrusted"
     return (
-        f"[Channel message, {'owner' if owner else 'allowed sender' if trusted else 'untrusted'}] "
+        f"[Channel message, {label}] "
         f"[{where}] "
         f"[msg {_token(d['message_id'])}] "
         f"{_role_block(d, owner, trusted, member)}{who}: {d['text'][:_TEXT_MAX]}"

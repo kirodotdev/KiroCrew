@@ -8266,8 +8266,14 @@ provider is benchmarked without the live-memory egress grant: a public suite sen
 memory, and a copy of own memory needs the run's own acknowledgement at plan and at resume. Crew's own memory is never
 benchmarked through `BuiltinMemoryProvider` (it maps a store id to the person's store);
 `ScratchBuiltinTarget` opens one temporary `VectorMemoryStore` per unit and reuses the
-retrieval ruler's `ingest_instance` and `retrieve_for_query`. Baselines `none` and
-`recency` give the floor and the long-context reference.
+retrieval ruler's `ingest_instance` and `retrieve_for_query`; items are written in the
+unit's order (sessions as they first appear, each session's items in list order), and a
+session is cut into parts between consecutive items whose times differ, so each row keeps
+its own item's time for the decay (an undated item takes its session's). Baselines `none` and
+`recency` give the floor and the long-context reference; `recency` ranks newest first,
+and of items that share a time the one written last first. `ScratchBuiltinTarget` and
+`recency` each carry a `version` naming these rules, so a resume refuses
+(`provider_changed`) a run planned under other ones.
 
 Suites (`eval/bench/suites/`): LoCoMo and LongMemEval through the existing adapters,
 BEAM (100K and 500K), MemoryAgentBench FactConsolidation and EventQA (Parquet, read
@@ -10672,7 +10678,7 @@ OpenClaw scans only documented workspace provenance: explicit
 `OPENCLAW_WORKSPACE_DIR`, `agents.entries.<agentId>.workspace`,
 `agents.defaults.workspace/<agentId>`, the profile workspace under
 `~/.openclaw/workspace-<profile>`, and documented state/agent defaults. From
-those roots only `MEMORY.md`, `memory/*.md`, and `skills` are eligible;
+those roots only `MEMORY.md`, `USER.md`, `memory/*.md`, and `skills` are eligible;
 instruction, identity, and persona files remain excluded. Hermes subtracts
 bundled names from `.bundled_manifest` and hub-installed names/install paths
 from `.hub/lock.json`; `.archive`, `.hub`, dependency, and cache trees are
@@ -12258,7 +12264,7 @@ importable from `kiro_crew.context`:
 | `store_admission.py` | which store answers each memory and lesson section, the first message's early embed (`embed_startup_query`), the early memory reads (`prefetch_session_memory`), the per-message lessons block, the shown-lesson record |
 | `turn.py` | follow-up turn additions (post-compaction re-injection, Slack thread context, per-turn rails, guidance) and the user's own turn text. The rails include the own `[DASHBOARD]` block of a root session running the conductor template with an adopted page, which `chat_runner` builds from the slot (`dashboard_agentic.root_session_dashboard_block`) and hands over as `session_dashboard`. It also owns the `[APPROVAL MODE]` note (`approval_mode_part`): on a turn a person sent in the dashboard chat (not a reply from a linked channel thread) on an interactive, full-context, non-sub-agent session whose own grant answers its tool approvals (`auto_approves`, which the dashboard reads through `decisions_hooks._session_auto_approves`, the helpers the tool gate decides by), it tells the model not to ask for confirmation in prose. `build_message` mints it after the prefix scrub, and `markers` scrubs a forged copy |
 | `output_contract.py` | the output contract a session starts with: the critical-rules block per runtime (`_critical_rules_for`) and the `[UI LANGUAGE]` steer (`ui_language_tag` stays on the facade) |
-| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, none needed on a direct-listing harness, nothing for an unknown label); on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
+| `tool_names.py` | the per-harness `[TOOL NAMES]` block naming that harness's own loader (kiro-cli `tool_search`, Claude Code `ToolSearch`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks, none needed on any other direct-listing harness, nothing for an unknown label); on KAS: qualified-name compatibility for legacy direct calls, exact catalogue IDs for loading, and unchanged returned IDs for executors, with `memory_recall` shown as a direct call only to an agent whose `JOB_TOOLS` row keeps it direct and every other agent told to call it directly only when its active tool definitions list it and to load it first when only the catalogue lists it; the direct-call fallback never rewrites loader or executor IDs; present at session start, minimal start and after compaction |
 | `session_start.py` | `ContextBuilder.build_session_context`: the session-start block's order, its section timings (`_mark`, `_emit_context_section_timings`) and the redaction of replayed thread history |
 | `mcp_servers.py` | the per-turn `[MCP SERVERS]` block: the servers a session cannot use yet by state, what the model does about each, the bounded per-session record of what it was last told, and the call that builds the block again when the prompt is written |
 | `aws_access.py` | the `[AWS ACCESS]` note a chat gets once per context window (what works for AWS there), the one line a sub-agent's first message carries, and the bounded per-session record that counts a session as told only when its turn landed |

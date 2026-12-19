@@ -188,6 +188,66 @@ class TestACeilingInstallRefusesTheChatsYoloAuto:
         chat_yolo.mark_synced(chat_yolo.take_unsynced())
         assert approval_policy_of(manager, child) == ""
 
+    @pytest.mark.asyncio
+    # The founder: a chat holding Trust only, or a sub-agent with no run left to read.
+    @pytest.mark.parametrize("founder", [SESSION, "subagent:c0"])
+    async def test_a_continued_run_is_held_to_the_continuing_chats_yolo_too(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, founder: str  # noqa: F811
+    ) -> None:
+        """Continued in a chat whose own YOLO gave its "auto": that YOLO's mask refuses it."""
+        from unittest.mock import MagicMock
+
+        from kiro_crew import safety_override_grant as sog
+        from kiro_crew.session_allocation import SessionAllocationService
+        from kiro_crew.subagent_manager.turn_session import (
+            approval_policy_of,
+            parent_trust_revoked,
+            yolo_session_of,
+        )
+        from kiro_crew.tool_permission import ParentPolicyAuto
+
+        _boot()
+        chat_yolo.set_available(True)
+        monkeypatch.setattr(so, "approval_mode_permitted", lambda _m: True)
+        sog._push_yolo_policy()
+        assert chat_yolo.arm(OTHER, "chat-2-b")
+        child = "subagent:c1"
+        stored = {child: SimpleNamespace(approval_policy="auto")}
+        boundary = SimpleNamespace(_sessions=stored, _owner=SimpleNamespace(_fold_key=lambda k: k))
+        lineage = ((founder, 0), (OTHER, 0))  # the founder's, then the continuing chat's
+        run = SimpleNamespace(
+            id="c1",
+            conversation_key=child,
+            done=False,
+            started=1.0,
+            _session_sharing=False,
+            _approval_lineage=lineage,
+        )
+        manager = SimpleNamespace(
+            _agents={"c1": run},
+            _sessions=SimpleNamespace(
+                get_approval_policy=lambda key, **kw: SessionAllocationService.get_approval_policy(
+                    boundary, key, **kw
+                ),
+                approval_revocation=lambda key: 0,
+            ),
+        )
+        # The run's own tool calls, as the run builds their grant.
+        grant = ParentPolicyAuto(
+            "auto",
+            parent_trust_revoked(manager._sessions, lineage),
+            session=yolo_session_of(lineage, OTHER),
+        )
+        assert approval_policy_of(manager, child) == "auto"
+        assert await grant.offer(MagicMock()) is not None
+
+        sog._on_ceiling_invalidating()  # masked while the new ceiling resolves
+        assert approval_policy_of(manager, child) == "", "a nested spawn is not auto"
+        assert await grant.offer(MagicMock()) is None, "nor is the run's own call"
+        sog._push_yolo_policy()  # the ceiling permits yolo: the live grant keeps it
+        assert approval_policy_of(manager, child) == "auto"
+        assert await grant.offer(MagicMock()) is not None
+
     def test_a_permitting_install_keeps_each_live_chats_auto(
         self, home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
     ) -> None:

@@ -131,13 +131,18 @@ def parent_trust_revoked(
     sessions: Any, lineage: tuple[tuple[str, int], ...] | None
 ) -> Callable[[], bool] | None:
     """For ``ParentPolicyAuto``: true while a key of *lineage* has a revocation outstanding
-    that it did not have when the run started. An ``"auto"`` write clears it; an eviction
-    is none."""
+    that it did not have when the run started, or refuses its stored ``"auto"`` now
+    (``chat_yolo.refuses_auto``): a continued run rests on every chat of its lineage, not
+    only the root. An ``"auto"`` write clears a revocation; an eviction is none."""
     if not lineage:
         return None
+    from kiro_crew.dashboard import chat_yolo
 
     def _revoked() -> bool:
-        return any(sessions.approval_revocation(key) not in (0, seen) for key, seen in lineage)
+        return any(
+            sessions.approval_revocation(key) not in (0, seen) or chat_yolo.refuses_auto(key)
+            for key, seen in lineage
+        )
 
     return _revoked
 
@@ -147,17 +152,18 @@ def approval_policy_of(manager: Any, key: str) -> str:
     one, else, for a live sub-agent on its parent's shared runtime (no session in the
     store), ``"auto"`` while that run's lineage starts at a session that is not a
     sub-agent and is not revoked since. A grant of a sub-agent's own is not passed on.
-    A sub-agent's stored ``"auto"`` is judged by the per-chat YOLO of its lineage's
-    root (:func:`yolo_session_of`)."""
+    A sub-agent's stored ``"auto"`` is refused while any chat of its lineage refuses
+    its own, and kept by the root's per-chat YOLO (:func:`yolo_session_of`)."""
     if not key.startswith("subagent:"):
         return manager._sessions.get_approval_policy(key)
     run = _run_on(manager, key)
-    yolo_session = yolo_session_of(getattr(run, "_approval_lineage", None), "")
+    lineage = getattr(run, "_approval_lineage", None)
+    yolo_session = yolo_session_of(lineage, "")
     from kiro_crew.dashboard import chat_yolo
 
-    # The root's refusal vetoes the shared-runtime fallback below too, which reads
+    # Each chat's refusal vetoes the shared-runtime fallback below too, which reads
     # no stored policy and so never reaches the getter's own veto.
-    if yolo_session and chat_yolo.refuses_auto(yolo_session):
+    if any(chat_yolo.refuses_auto(chat) for chat, _ in lineage or ()):
         return ""
     # The keyword only when there is a root chat to name: a store without it
     # answers the plain read.
