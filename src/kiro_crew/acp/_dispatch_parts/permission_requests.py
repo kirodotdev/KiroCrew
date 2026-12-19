@@ -38,7 +38,6 @@ from kiro_crew.acp._dispatch_parts.tool_call_identity import (
     meta_builtin_server_names,
 )
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import scoped_tool_cache_key
-from kiro_crew.acp.antigravity_hooks_trust import is_hooks_trust_ask
 from kiro_crew.acp.harness_tool_names import (
     CLAUDE_READ_ONLY_BUILTINS,
     GOOSE_READ_ONLY_BUILTINS,
@@ -1657,6 +1656,8 @@ def build_permission_event(
     )
     if _purpose:
         _purpose = _redact(_purpose)
+
+    from kiro_crew.acp.antigravity_hooks_trust import is_hooks_trust_ask
 
     event = AcpEvent(
         kind=EVENT_PERMISSION_REQUEST,
