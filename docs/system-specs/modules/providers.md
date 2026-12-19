@@ -1955,9 +1955,9 @@ whose body equals it. A session's own custom agent whose prompt carries Crew's
 placeholders is sent that prompt as the block renders it, on live readings
 (`acp/kas_prompt.py`), so the two are equal unless a reading moved before the first
 turn; a session whose record names a Bot keeps the raw text its essentials compare.
-On the relay at that floor (`KasHarness.session_head_sent`;
-never Crew's bundled engine), a dashboard session of the default agent whose spec
-prompt is the managed stub
+On a KAS known that way to apply the prompt (`KasHarness.agent_prompt_applied`,
+the relay and Crew's bundled engine alike), a dashboard session of the default agent
+whose spec prompt is the managed stub
 gets the session head in the stub's place (`session_head.py`, decision
 `docs/request-for-change/rfc-kas-session-head-in-agent-prompt.md`): the three blocks
 that do not change within a session, `[AGENT SYSTEM PROMPT]`, the dashboard

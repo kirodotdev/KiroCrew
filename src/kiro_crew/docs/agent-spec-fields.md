@@ -790,7 +790,8 @@ a sub-agent target or the engine's helper keeps the file's text). A session's ow
 agent whose persona carries Crew's placeholders is sent it as the block renders it
 (`acp/kas_prompt.py`), so the block is left out unless a reading such as the
 delegation cap moved before the first turn; a Bot's own session keeps the raw text
-its essentials compare. And through kiro-cli 2.33.1 or later (not on Crew's bundled engine) a
+its essentials compare. And through kiro-cli 2.33.1 or later, or on Crew's bundled
+engine at KAS 0.66.58 or later, a
 dashboard chat on the default agent sends its session head in place of the stub
 (`[AGENT SYSTEM PROMPT]`, the dashboard
 `[CRITICAL RULES]` and `[TOOL NAMES]`), so the engine's prompt cache serves them on
