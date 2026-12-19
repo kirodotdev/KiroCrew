@@ -660,6 +660,18 @@
     "description": "Blocks piping a wget download directly into bash, which executes arbitrary remote code with no chance to inspect the script first."
   },
   {
+    "id": "pipe-to-shell-powershell-download-iex",
+    "pattern": "(?:\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\\b|\\.downloadstring\\b).*\\|\\s*(?:iex|invoke-expression)\\b",
+    "category": "pipe-to-shell",
+    "description": "Blocks piping a PowerShell download (iwr, irm, Invoke-WebRequest, Invoke-RestMethod, curl, wget or DownloadString) into iex or Invoke-Expression, which executes arbitrary remote code with no chance to inspect the script first."
+  },
+  {
+    "id": "pipe-to-shell-powershell-iex-download",
+    "pattern": "\\b(?:iex|invoke-expression)(?:\\s+-c[a-z]*)?[\\s\"'$&{]*\\(.*(?:\\.downloadstring\\b|\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\\b)",
+    "category": "pipe-to-shell",
+    "description": "Blocks iex or Invoke-Expression applied to a download, such as iex (New-Object Net.WebClient).DownloadString(...) or iex (irm ...), which executes arbitrary remote code with no chance to inspect the script first."
+  },
+  {
     "id": "self-protection-kill",
     "pattern": "(?:(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*[\\w.:/\\\\-]*(?:pkill|killall)\\b[^;&#>]*\\bkiro[-.]?crew\\b|(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*[\\w.:/\\\\-]*kill\\b[^;&#>]*(?:\\$\\(|`)[^;&#>]*\\bkiro[-.]?crew\\b)",
     "category": "self-protection",
