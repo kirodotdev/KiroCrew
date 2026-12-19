@@ -1,18 +1,18 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { autoOpenRows, runsConductor } from '../../lib/crewMode'
 import { yieldToMain } from '../../lib/yieldToMain'
 import { unwrapResult } from '@reduxjs/toolkit'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
-import { matchPath, type NavigateFunction, type NavigationType } from 'react-router-dom'
+import { matchPath } from 'react-router-dom'
 
 import { api } from '../../api/client'
 import type { ChatLaunchOptions } from '../../app-sdk'
 import { chatLaunchMemoryMode, chatLaunchOpensDraft } from '../../app-sdk/chatLaunch'
 import { i18nT } from '../../i18n/t'
 import { useSessionTabs } from '../../hooks/useSessionTabs'
-import { useAppSelector, useAppStore, type AppDispatch } from '../../store'
+import { useAppSelector, useAppStore } from '../../store'
 import {
   clearSwitchSlotGone,
   createSlot,
@@ -23,7 +23,6 @@ import {
   setSwitchSlotGone,
   switchSlot,
 } from '../../store/chatSlice'
-import type { ChatSlot } from '../../types'
 import { isChatPageSurface } from '../../utils/channelOrigin'
 import { isSafeReload } from '../../lib/safeReload'
 import { useFeaturePreviewLockSettled } from '../../utils/editionLocks'
@@ -31,7 +30,8 @@ import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { stageExternalPendingInput } from '../../utils/externalPrefill'
 import { PANE_SLOT_HINT_PARAM, relayActiveSlotToParent } from '../../lib/paneLastSlot'
 import { withoutSpentCrewLink } from '../../lib/crewDeepLink'
-import { shouldReplaceSessionUrl, popMaySwitchSession } from '../../utils/sessionUrlHistory'
+import { callerPushedOpen, isTopLevelDocument, liveEntrySid, liveHistoryKey, liveSessionBelow, sessionEntryState, shouldReplaceSessionUrl, popMaySwitchSession } from '../../utils/sessionUrlHistory'
+import type { UseChatPageSessionControllerArgs } from './useChatPageSessionControllerArgs'
 import { sessionShortNameFrom, shortNameMatches, type ShortNameMatch } from '../../utils/sessionKeys'
 import { focusComposer } from './composerFocus'
 import { closedOutsideHere, sharedCrewInUse, slotLineage } from './closedOutsideHere'
@@ -55,44 +55,6 @@ const SID_RECOVERY_WINDOW_MS = 30_000
 // inside the 10s a launch intent stays claimable.
 const APP_LAUNCH_LIST_WAIT_MS = 5_000
 export { PENDING_OPEN_LEASE_MS }
-
-/** The key of the history entry the browser stands on, which can be ahead of
- *  the rendered `location.key` while a router transition is uncommitted. The
- *  fallback mirrors react-router's own for an entry it never wrote state to. */
-function liveHistoryKey(): string {
-  const state = window.history.state as { key?: unknown } | null
-  return typeof state?.key === 'string' && state.key ? state.key : 'default'
-}
-
-interface UseChatPageSessionControllerArgs {
-  activeSlot: string | null
-  activeSlotRef: MutableRefObject<string | null>
-  connected: boolean
-  dispatch: AppDispatch
-  embedMode?: 'chat' | 'sessions'
-  embedded?: boolean
-  filteredSlots: ChatSlot[]
-  filteredSlotsRef: MutableRefObject<ChatSlot[]>
-  /** "Open Sessions in Their Own Tab": a new chat opens its own tab too. */
-  createdChatOpensTab: boolean
-  isMobile: boolean
-  locationKey: string
-  locationPathname: string
-  locationHash: string
-  mode?: string
-  navigate: NavigateFunction
-  navigationType: NavigationType
-  newSessionRef: MutableRefObject<boolean>
-  noUrlSync?: boolean
-  popout?: boolean
-  searchParams: URLSearchParams
-  slots: ChatSlot[]
-  /** Whether split view is showing (an app's draft launch shown there is kept). */
-  splitMode: boolean
-  tokenConsumingRef: MutableRefObject<boolean>
-  /** Changes when `tokenConsumingRef` is released, so the auto-select runs again. */
-  tokenReleaseTick: number
-}
 
 /**
  * Owns ChatPage's session-entry state machine: the tab working set,
@@ -173,6 +135,10 @@ export function useChatPageSessionController({
     lastCreatedActivation: s.chat.lastCreatedActivation,
     lastOwnTabOpen: s.chat.lastOwnTabOpen ?? null,
   }), shallowEqual)
+  // A create, fork or resume started here that will open its own chat when it lands.
+  // A resume past the lease is hung: its entry stays until another resume
+  // starts, and it must not hold the page empty for another lease.
+  const openPending = useAppSelector(s => s.chat.foregroundCreateId != null || (s.chat.pendingForkOpens ?? 0) > 0 || resumeStillOpening(s.chat, Date.now()))
   const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab, lastOwnTabOpen)
   /**
    * Every tab path that activates a session is gated on `connected`, for the
@@ -228,6 +194,9 @@ export function useChatPageSessionController({
     // class.
     dispatch(switchSlot({ key, announceOnMissing: true, gesture: true }))
   }, [dispatch, activeSlotRef])
+  /** The session a tab close moved to, until the sync effect reads it: closing
+   *  a tab is not navigation, so that move replaces instead of pushing. */
+  const tabCloseLandingRef = useRef<string | null>(null)
   const closeSessionTab = useCallback((key: string) => {
     const next = sessionTabs.closeTab(key)
     // Only the ACTIVE tab's close moves the user; closing any other tab must
@@ -235,7 +204,10 @@ export function useChatPageSessionController({
     // the unchanged active key in that case, so this compare is the whole gate).
     // Closing a tab is local, so it still works offline — only the switch that
     // would follow is withheld, leaving the user on the transcript they have.
-    if (next && next !== activeSlotRef.current && connectedRef.current) dispatch(switchSlot(next))
+    if (next && next !== activeSlotRef.current && connectedRef.current) {
+      tabCloseLandingRef.current = next
+      dispatch(switchSlot(next))
+    }
     // Below two tabs the strip unmounts, so a keyboard close has no tab left to
     // land on and the strip cannot hand focus off itself. Without this, focus
     // falls to document.body and the user Tabs in from the top of the page.
@@ -361,6 +333,15 @@ export function useChatPageSessionController({
   /** A push has been issued and its destination key is not minted yet — the sync
    *  effect records it on the commit that push lands in. */
   const pushedEntryPending = useRef(false)
+  /** The entry a close stepped Back off, held until the pop commits so a re-run
+   *  standing on it does not step Back a second time. */
+  const steppedBackFromKeyRef = useRef<string | null>(null)
+  /** The committed entry the sync effect last ran on: its key, the session it
+   *  names, and the session the entry under it names when this mount rendered
+   *  that entry too (a push sits on it; a replace keeps what was under it). It
+   *  stands in for the record (`liveSessionBelow`) an entry pushed by a caller
+   *  lacks when the router commits it before this writer names a session in it. */
+  const renderedEntryRef = useRef<{ key: string; sid: string | null; below: string | null } | null>(null)
   /**
    * The sync effect's last URL write while the router has not committed it.
    *
@@ -1145,10 +1126,24 @@ export function useChatPageSessionController({
     // A run still standing on the entry our last write left is a re-run before
     // that write committed, not the landing.
     if (inFlightWriteRef.current && inFlightWriteRef.current.fromKey !== locationKey) inFlightWriteRef.current = null
+    if (renderedEntryRef.current?.key !== locationKey) {
+      const prev = renderedEntryRef.current
+      const below = !prev ? null : navigationType === 'PUSH' ? prev.sid : navigationType === 'REPLACE' ? prev.below : null
+      const rendered = searchParamsRef.current
+      renderedEntryRef.current = { key: locationKey, sid: rendered.get('sid') || rendered.get('slot'), below }
+    }
+    // The session under the entry the browser stands on: its own record, else
+    // what this mount saw under it when that entry is the rendered one.
+    const entryBelow = () => liveSessionBelow()
+      ?? (renderedEntryRef.current?.key === liveHistoryKey() ? renderedEntryRef.current.below : null)
     const inFlight = inFlightWriteRef.current
     if (pushedEntryPending.current && !inFlight) {
       pushedEntryPending.current = false
       pushedSessionEntryKeys.current.add(locationKey)
+    }
+    if (steppedBackFromKeyRef.current) {
+      if (liveHistoryKey() === steppedBackFromKeyRef.current) return
+      steppedBackFromKeyRef.current = null
     }
     // Back already took the browser off our uncommitted push; the POP reader owns
     // this entry, and the stale `?sid=` here would push the URL forward again.
@@ -1202,11 +1197,19 @@ export function useChatPageSessionController({
     // session is the same, as when the title lands and the slug changes. A
     // different session is a further switch, decided below against the written
     // entry.
-    if (inFlight) {
+    // See `callerPushedOpen`: that push is the switch, so this write names the
+    // session in it instead of pushing again. Mobile replaces every switch anyway.
+    // A push over our uncommitted write is the caller's too: our writes always
+    // name a session, so a live entry naming another one (or none) is not ours,
+    // and amending it in place would overwrite the caller's entry.
+    const openedByCaller = !isMobile && !embedMode
+      && callerPushedOpen({ renderedKey: locationKey, basePath, activeSlot })
+      && (!inFlight || liveEntrySid() !== inFlight.sid)
+    if (inFlight && !openedByCaller) {
       if (inFlight.url === url) return
       if (inFlight.sid === activeSlot) {
         inFlight.url = url
-        navigate(url, { replace: true })
+        navigate(url, { replace: true, state: sessionEntryState(entryBelow()) })
         return
       }
     } else if (sp.get('sid') === activeSlot && locationPathname === expectedPath) return
@@ -1249,8 +1252,46 @@ export function useChatPageSessionController({
       closeLandingRef.current ??= { sid: current, landing: activeSlot }
       if (activeSlot === closeLandingRef.current.landing) return
     }
-    const isSessionSwitch = !!current && current !== activeSlot && !currentGone
-    const replace = shouldReplaceSessionUrl({ isSessionSwitch, isMobile })
+    // A resume or create leaves `activeSlot` alone until it lands, so the entry
+    // its caller pushed would be filled with the session being left, and the
+    // landing would push again. Wait for the landing (or the failure, which
+    // ends `openPending`) to name it.
+    if (openPending && (openedByCaller ? current === activeSlot : !current)) return
+    const landedByTabClose = tabCloseLandingRef.current === activeSlot
+    tabCloseLandingRef.current = null
+    const isSessionSwitch = !!current && current !== activeSlot && !currentGone && !landedByTabClose
+    // A close (of a tab, or of the session) leaves this entry naming a session
+    // the user has left. When the entry under it already names the landing,
+    // replacing would leave two entries for one session and the next Back would
+    // do nothing, so step Back onto that entry instead. Only a top-level
+    // document in the wide layout does (see `isTopLevelDocument`; the narrow
+    // layout replaces every move, see `shouldReplaceSessionUrl`), and only onto
+    // an entry it wrote or rendered itself (see `entryBelow`).
+    // shortcut: the record is written with this entry, and the browser shows no
+    // other entry's state, so an entry under it that a close later rewrote in
+    // place still reads as the session recorded here, and a close landing on
+    // what it now names replaces. Upgrade if that case is reported in practice.
+    // An uncommitted write already stands on the entry it wrote, with its record,
+    // so the live entry is the one to read either way.
+    const below = !isMobile && isTopLevelDocument() ? entryBelow() : null
+    if (!isSessionSwitch && !!current && current !== activeSlot && below === activeSlot) {
+      if (inFlight) {
+        // The step leaves our write's entry as the Forward target before the
+        // router commits it, so the key it claimed is recorded here, and the write
+        // is no longer in flight.
+        if (pushedEntryPending.current) pushedSessionEntryKeys.current.add(liveHistoryKey())
+        pushedEntryPending.current = false
+        inFlightWriteRef.current = null
+      }
+      steppedBackFromKeyRef.current = inFlight ? liveHistoryKey() : locationKey
+      navigate(-1)
+      return
+    }
+    const replace = openedByCaller || shouldReplaceSessionUrl({ isSessionSwitch, isMobile })
+    // Every entry this writes names the session under it: a new entry (ours, or
+    // the caller's) sits on `current`, and an entry rewritten in place keeps
+    // what was under it.
+    const newEntry = !replace || openedByCaller
     // A push leaves the entry we are standing on behind, still naming the session
     // it was showing, and CREATES another naming the session switched to. Both
     // were made by a session switch, so both are legitimate history targets — the
@@ -1269,13 +1310,14 @@ export function useChatPageSessionController({
     //
     // A push on top of an uncommitted write leaves the written entry behind, so
     // its live key is recorded too. `fromKey` stays the rendered key, because
-    // only a commit off it ends the in-flight window.
-    if (!replace) {
+    // only a commit off it ends the in-flight window. A caller's push this write
+    // names is recorded as if this write had pushed it.
+    if (newEntry) {
       pushedSessionEntryKeys.current.add(inFlight ? liveHistoryKey() : locationKey)
       pushedEntryPending.current = true
     }
-    inFlightWriteRef.current = { fromKey: locationKey, url, sid: activeSlot, pushed: !replace }
-    navigate(url, { replace })
+    inFlightWriteRef.current = { fromKey: locationKey, url, sid: activeSlot, pushed: newEntry }
+    navigate(url, { replace, state: sessionEntryState(newEntry ? current : entryBelow()) })
     // `locationKey` and not just `locationPathname`: consuming the mobile
     // drawer's history entry lands on a DIFFERENT entry whose pathname is
     // IDENTICAL (the entry was a duplicate), so pathname alone reports no change
@@ -1285,7 +1327,7 @@ export function useChatPageSessionController({
     // POPs are still funnelled through the `popInFlightRef` bail above, so this
     // adds a re-check, not a new writer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSlot, filteredSlots, slots, slotsGeneration, urlSidClose, urlSidRemoved, rewriteEligible, navigate, basePath, locationPathname, locationKey, embedded, noUrlSync, isMobile, popout])
+  }, [activeSlot, filteredSlots, slots, slotsGeneration, urlSidClose, urlSidRemoved, rewriteEligible, navigate, basePath, locationPathname, locationKey, navigationType, embedded, noUrlSync, isMobile, popout, openPending])
 
   // Re-fetch slot messages on mount (handles nav away + back).
   // Skip when newSession=1 — createSlot in send() will set the active slot;
@@ -1352,10 +1394,6 @@ export function useChatPageSessionController({
   // The hub's record of this pane's last chat (#16009), used for the first
   // pick only. A soft hint, unlike ?sid=: a chat that is gone falls through.
   const slotHintRef = useRef(embedded ? null : searchParams.get(PANE_SLOT_HINT_PARAM))
-  // A create, fork or resume started here that will open its own chat when it lands.
-  // A resume past the lease is hung: its entry stays until another resume
-  // starts, and it must not hold the page empty for another lease.
-  const openPending = useAppSelector(s => s.chat.foregroundCreateId != null || (s.chat.pendingForkOpens ?? 0) > 0 || resumeStillOpening(s.chat, Date.now()))
   // The wait is a lease, not a promise: create and fork POSTs carry no
   // deadline, so a request the connection never settles would otherwise keep
   // the page empty for good. The lease starts when the page loses its chat

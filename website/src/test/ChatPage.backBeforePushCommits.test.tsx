@@ -12,17 +12,36 @@
  */
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest'
 import { useLayoutEffect } from 'react'
-import { act, render, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { Routes, Route, UNSAFE_createBrowserHistory, unstable_HistoryRouter as HistoryRouter, useLocation } from 'react-router-dom'
 import { createTestStore } from './helpers'
-import { switchSlot } from '../store/chatSlice'
+import { deleteSlot, resumeFromHistory, switchSlot } from '../store/chatSlice'
+import { api } from '../api/client'
+import { sessionEntryState } from '../utils/sessionUrlHistory'
+import { RouteHistoryTracker } from '../components/NavHistoryArrows'
+import { _resetRouteHistoryPositionForTest, canGoForward } from '../lib/routeHistoryPosition'
 import { sseSlots } from '../store/dashboardSlice'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
 import type { ChatSlot } from '../types'
 
+const framed = vi.hoisted(() => ({ value: false }))
+const ownTabs = vi.hoisted(() => ({ value: false }))
+const narrow = vi.hoisted(() => ({ value: false, subs: new Set<() => void>() }))
+vi.mock('../hooks/useIsMobile', async importOriginal => {
+  const { useSyncExternalStore } = await import('react')
+  const subscribe = (cb: () => void) => { narrow.subs.add(cb); return () => { narrow.subs.delete(cb) } }
+  return {
+    ...await importOriginal<typeof import('../hooks/useIsMobile')>(),
+    useIsMobile: () => useSyncExternalStore(subscribe, () => narrow.value),
+  }
+})
+vi.mock('../utils/sessionUrlHistory', async importOriginal => ({
+  ...await importOriginal<typeof import('../utils/sessionUrlHistory')>(),
+  isTopLevelDocument: () => !framed.value,
+}))
 vi.mock('react-virtuoso', () => ({ Virtuoso: () => null }))
 vi.mock('../components/ChatInput', () => ({ default: () => null }))
 vi.mock('../components/WelcomeView', () => ({ default: () => null }))
@@ -39,7 +58,7 @@ vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
 vi.mock('../pages/chat/SessionColorPicker', () => ({ default: () => null }))
 vi.mock('../pages/chat', () => ({ ChatFooter: () => null, AssistantMessage: () => null, McpInfoButton: () => null, UserMessage: () => null, CronAckBar: () => null, NotificationItem: () => null, PinnedPrompt: () => null }))
 vi.mock('../pages/ChatSidebar', () => ({ default: () => null, SIDEBAR_MIN: 200, SIDEBAR_MAX: 500 }))
-vi.mock('../pages/chat/ChatSettings', () => ({ loadChatConfig: () => ({ contentWidth: 'compact' }), CONTENT_WIDTH: { compact: { messages: '900px', input: '916px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } } }))
+vi.mock('../pages/chat/ChatSettings', () => ({ loadChatConfig: () => ({ contentWidth: 'compact', sidebarClickOpensTab: ownTabs.value }), CONTENT_WIDTH: { compact: { messages: '900px', input: '916px' }, comfortable: { messages: '84%', input: '85%' }, full: { messages: '92%', input: '93%' } } }))
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
 vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAgent: null }) }))
 vi.mock('../hooks/useFilteredDropdown', () => ({ useFilteredDropdown: () => ({ filtered: [], query: '', setQuery: vi.fn(), selectedIndex: 0, setSelectedIndex: vi.fn(), onKeyDown: vi.fn() }) }))
@@ -136,6 +155,7 @@ function renderOnBrowserHistory() {
         <ThemeProvider>
           <HistoryRouter history={router.history}>
             <CommittedLocation />
+            <RouteHistoryTracker />
             <Routes>
               <Route path="/chat/:slug?" element={<ChatPage />} />
             </Routes>
@@ -184,7 +204,11 @@ async function openOrigin() {
 beforeEach(() => {
   localStorage.clear()
   committedPath = ''
+  ownTabs.value = false
+  narrow.value = false
+  _resetRouteHistoryPositionForTest()
   window.history.replaceState(null, '', `/chat?sid=${ORIGIN.key}`)
+  vi.mocked(api.resumeChatSlot).mockReset().mockResolvedValue({} as never)
 })
 
 afterEach(() => {
@@ -277,5 +301,368 @@ describe('Back while a session switch push is uncommitted', () => {
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
     await traverseTo(store, 'back', ORIGIN.key)
     expect(window.location.pathname).toBe('/chat/alpha-two')
+  })
+})
+
+describe('one Back entry per session open, none per close', () => {
+  const idx = () => (window.history.state as { idx?: number } | null)?.idx
+
+  it('adds one entry when an open also navigates to the chat route itself', async () => {
+    // The Command Bar's session rows switch, then call navigate('/chat'). That
+    // push is still uncommitted when URL sync runs, so the rendered `?sid=`
+    // names the session being left.
+    const { store, router } = await openOrigin()
+    const push = vi.spyOn(window.history, 'pushState')
+
+    router.hold()
+    await act(async () => {
+      void store.dispatch(switchSlot({ key: NEW.key, announceOnMissing: true, gesture: true }))
+      router.history.push('/chat')
+    })
+    await act(async () => { router.release() })
+
+    await waitFor(() => expect(liveSid()).toBe(NEW.key))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
+    expect(push).toHaveBeenCalledTimes(1)
+    await traverseTo(store, 'back', ORIGIN.key)
+  })
+
+  it('adds one entry when an open of an older session navigates before its resume lands', async () => {
+    // A Command Bar row for a session that is not open resumes it, then calls
+    // navigate('/chat'). The resume leaves `activeSlot` on the session being
+    // left until it answers.
+    const OLD = { key: 'chat-9-900', title: 'Older' }
+    let answer!: (v: unknown) => void
+    vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const { store, router } = await openOrigin()
+    const push = vi.spyOn(window.history, 'pushState')
+
+    await act(async () => {
+      void store.dispatch(resumeFromHistory(OLD))
+      router.history.push('/chat')
+    })
+    expect(store.getState().chat.activeSlot).toBe(ORIGIN.key)
+    await act(async () => { answer({ ok: true, key: OLD.key, messages: [], total: 0, has_more: false, next_before: 0, mode: '', surface: '' }) })
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(OLD.key))
+    await waitFor(() => expect(liveSid()).toBe(OLD.key))
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(idx()).toBe(1)
+    await traverseTo(store, 'back', ORIGIN.key)
+  })
+
+  it('adds one entry when an open navigates while a same-session slug replace is uncommitted', async () => {
+    const OLD = { key: 'chat-9-900', title: 'Older' }
+    let answer!: (v: unknown) => void
+    vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const { store, router } = await openOrigin()
+    const push = vi.spyOn(window.history, 'pushState')
+
+    router.hold()
+    await act(async () => { store.dispatch(sseSlots([{ ...ORIGIN, title: 'Alpha Two' }, NEW, THIRD])) })
+    expect(window.location.pathname).toBe('/chat/alpha-two')
+    await act(async () => {
+      void store.dispatch(resumeFromHistory(OLD))
+      router.history.push('/chat')
+    })
+    await act(async () => { answer({ ok: true, key: OLD.key, messages: [], total: 0, has_more: false, next_before: 0, mode: '', surface: '' }) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(OLD.key))
+    await act(async () => { router.release() })
+
+    await waitFor(() => expect(liveSid()).toBe(OLD.key))
+    expect(push).toHaveBeenCalledTimes(1)
+    expect(idx()).toBe(1)
+    await traverseTo(store, 'back', ORIGIN.key)
+  })
+
+  it('names the session still on screen once a resume that navigated fails', async () => {
+    let answer!: (v: unknown) => void
+    vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const { store, router } = await openOrigin()
+
+    await act(async () => {
+      void store.dispatch(resumeFromHistory({ key: 'chat-9-900', title: 'Older' }))
+      router.history.push('/chat')
+    })
+    await act(async () => { answer({ ok: false, key: 'chat-9-900' }) })
+
+    await waitFor(() => expect(liveSid()).toBe(ORIGIN.key))
+    expect(store.getState().chat.activeSlot).toBe(ORIGIN.key)
+  })
+
+  it('steps Back when closing the active tab lands on the session the entry under it names', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key]))
+    const { store } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    expect(idx()).toBe(1)
+    const push = vi.spyOn(window.history, 'pushState')
+
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
+
+    await waitFor(() => expect(idx()).toBe(0))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    expect(liveSid()).toBe(ORIGIN.key)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('steps Back on a tab close after an older session opened whose navigate committed before its resume', async () => {
+    const OLD = slot('chat-9-900', 'Older')
+    ownTabs.value = true
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key]))
+    let answer!: (v: unknown) => void
+    vi.mocked(api.resumeChatSlot).mockReturnValueOnce(new Promise(r => { answer = r }) as never)
+    const { store, router } = await openOrigin()
+
+    await act(async () => {
+      void store.dispatch(resumeFromHistory({ ...OLD, opensTab: true }))
+      router.history.push('/chat')
+    })
+    await waitFor(() => expect(committedPath).toBe('/chat'))
+    await act(async () => { answer({ ok: true, key: OLD.key, messages: [], total: 0, has_more: false, next_before: 0, mode: '', surface: '' }) })
+    await act(async () => { store.dispatch(sseSlots([ORIGIN, OLD, NEW, THIRD])) })
+    await waitFor(() => expect(liveSid()).toBe(OLD.key))
+    expect(idx()).toBe(1)
+
+    await act(async () => { (await screen.findByLabelText('Close tab Older')).click() })
+
+    await waitFor(() => expect(idx()).toBe(0))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    expect(liveSid()).toBe(ORIGIN.key)
+  })
+
+  it('replaces instead of stepping Back in a framed document, whose Back is its parent\'s', async () => {
+    framed.value = true
+    try {
+      localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key]))
+      const { store } = await openOrigin()
+      await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+      await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+      const back = vi.spyOn(window.history, 'back')
+      const go = vi.spyOn(window.history, 'go')
+
+      await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
+
+      await waitFor(() => expect(liveSid()).toBe(ORIGIN.key))
+      expect(idx()).toBe(1)
+      expect(back).not.toHaveBeenCalled()
+      expect(go).not.toHaveBeenCalled()
+    } finally {
+      framed.value = false
+    }
+  })
+
+  it('replaces instead of stepping Back when a tab closes in the narrow layout', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key]))
+    const { store } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    expect(idx()).toBe(1)
+    await act(async () => {
+      narrow.value = true
+      for (const notify of narrow.subs) notify()
+    })
+    const back = vi.spyOn(window.history, 'back')
+    const go = vi.spyOn(window.history, 'go')
+
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    await waitFor(() => expect(liveSid()).toBe(ORIGIN.key))
+    expect(idx()).toBe(1)
+    expect(back).not.toHaveBeenCalled()
+    expect(go).not.toHaveBeenCalled()
+  })
+
+  it('replaces instead of pushing when closing the active tab lands elsewhere', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key, THIRD.key]))
+    const { store } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    const push = vi.spyOn(window.history, 'pushState')
+
+    // The right neighbour takes the selection.
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
+
+    await waitFor(() => expect(liveSid()).toBe(THIRD.key))
+    expect(idx()).toBe(1)
+    expect(push).not.toHaveBeenCalled()
+    await traverseTo(store, 'back', ORIGIN.key)
+  })
+
+  it('steps Back when closing the session on screen lands on the session the entry under it names', async () => {
+    const { store } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    const push = vi.spyOn(window.history, 'pushState')
+
+    await act(async () => { await store.dispatch(deleteSlot(NEW.key)) })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    // The close's hold spends and retires over the next authoritative lists.
+    for (let i = 0; i < 4; i++) await act(async () => { store.dispatch(sseSlots([ORIGIN, THIRD])) })
+
+    await waitFor(() => expect(idx()).toBe(0))
+    expect(liveSid()).toBe(ORIGIN.key)
+    expect(store.getState().chat.activeSlot).toBe(ORIGIN.key)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('steps Back when closing the session on screen before its switch push commits', async () => {
+    const { store, router } = await openOrigin()
+    router.hold()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    expect(idx()).toBe(1)
+
+    await act(async () => { await store.dispatch(deleteSlot(NEW.key)) })
+    await act(async () => { router.release() })
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    for (let i = 0; i < 4; i++) await act(async () => { store.dispatch(sseSlots([ORIGIN, THIRD])) })
+
+    await waitFor(() => expect(idx()).toBe(0))
+    expect(liveSid()).toBe(ORIGIN.key)
+    expect(store.getState().chat.activeSlot).toBe(ORIGIN.key)
+  })
+
+  it('still steps Back on a tab close after the title changed the entry in place', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key]))
+    const { store } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    // The title lands, so URL sync replaces the entry with the new slug.
+    await act(async () => { store.dispatch(sseSlots([ORIGIN, { ...NEW, title: 'Beta Two' }, THIRD])) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta-two'))
+    const push = vi.spyOn(window.history, 'pushState')
+
+    await act(async () => { (await screen.findByLabelText('Close tab Beta Two')).click() })
+
+    await waitFor(() => expect(idx()).toBe(0))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    expect(liveSid()).toBe(ORIGIN.key)
+    expect(push).not.toHaveBeenCalled()
+  })
+
+  it('steps Back on each close after two switches that landed before either committed', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key, THIRD.key]))
+    const { store, router } = await openOrigin()
+    router.hold()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await act(async () => { await store.dispatch(switchSlot(THIRD.key)) })
+    await act(async () => { router.release() })
+    await waitFor(() => expect(committedPath).toBe('/chat/gamma'))
+    expect(idx()).toBe(2)
+
+    // Closing the last tab lands on its left neighbour, Beta, one entry down.
+    await act(async () => { (await screen.findByLabelText('Close tab Gamma')).click() })
+    await waitFor(() => expect(idx()).toBe(1))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
+    await waitFor(() => expect(idx()).toBe(0))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    expect(liveSid()).toBe(ORIGIN.key)
+  })
+
+  it('steps Back when closing a tab whose switch push has not committed', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key]))
+    const { store, router } = await openOrigin()
+    router.hold()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    expect(idx()).toBe(1)
+
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
+    await act(async () => { router.release() })
+
+    await waitFor(() => expect(idx()).toBe(0))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    expect(liveSid()).toBe(ORIGIN.key)
+  })
+
+  it('replaces instead of stepping Back when the entry under it was written by an earlier document', async () => {
+    // A reload or a duplicated tab keeps every entry's state, but the entries
+    // under the current one now belong to the earlier document, so a Back onto
+    // one reloads the whole page.
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, NEW.key]))
+    window.history.replaceState({ usr: null, key: 'earlier-0', idx: 0 }, '', `/chat/alpha?sid=${ORIGIN.key}`)
+    window.history.pushState(
+      { usr: { sessionBelow: ORIGIN.key, doc: 'earlier-document' }, key: 'earlier-1', idx: 1 },
+      '', `/chat/beta?sid=${NEW.key}`,
+    )
+    const { store } = renderOnBrowserHistory()
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    const back = vi.spyOn(window.history, 'back')
+    const go = vi.spyOn(window.history, 'go')
+
+    await act(async () => { (await screen.findByLabelText('Close tab Beta')).click() })
+
+    await waitFor(() => expect(liveSid()).toBe(ORIGIN.key))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    expect(idx()).toBe(1)
+    expect(back).not.toHaveBeenCalled()
+    expect(go).not.toHaveBeenCalled()
+  })
+
+  it('steps Back onto the entry under it even after a close rewrote that entry to another session', async () => {
+    // Pins a known limit. The record is written with each entry and the browser
+    // shows no other entry's state, so after Gamma, Back to Beta, a close of
+    // Beta that rewrote that entry to Gamma, and Forward, the entry on screen
+    // still records Beta under it. Built directly here: the test DOM's
+    // replaceState drops the Forward entries, which a browser does not.
+    // Closing Gamma then selects Beta, steps Back, and the entry there brings
+    // Gamma back.
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify([ORIGIN.key, THIRD.key, NEW.key]))
+    window.history.replaceState({ usr: null, key: 'e0', idx: 0 }, '', `/chat/alpha?sid=${ORIGIN.key}`)
+    window.history.pushState({ usr: sessionEntryState(ORIGIN.key), key: 'e1', idx: 1 }, '', `/chat/gamma?sid=${THIRD.key}`)
+    window.history.pushState({ usr: sessionEntryState(NEW.key), key: 'e2', idx: 2 }, '', `/chat/gamma?sid=${THIRD.key}`)
+    const { store } = renderOnBrowserHistory()
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(THIRD.key))
+    await waitFor(() => expect(committedPath).toBe('/chat/gamma'))
+
+    await act(async () => { (await screen.findByLabelText('Close tab Gamma')).click() })
+
+    await waitFor(() => expect(idx()).toBe(1))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(THIRD.key))
+    expect(liveSid()).toBe(THIRD.key)
+  })
+
+  it('returns to the origin when Back lands before an open that navigated itself commits', async () => {
+    const { store, router } = await openOrigin()
+
+    router.hold()
+    await act(async () => {
+      void store.dispatch(switchSlot({ key: NEW.key, announceOnMissing: true, gesture: true }))
+      router.history.push('/chat')
+    })
+    await waitFor(() => expect(liveSid()).toBe(NEW.key))
+    await traverse('back')
+    expect(liveSid()).toBe(ORIGIN.key)
+    await act(async () => { router.release() })
+
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(ORIGIN.key))
+    expect(liveSid()).toBe(ORIGIN.key)
+  })
+
+  it('leaves nothing to go Forward to after an open that navigated itself lands below the top', async () => {
+    const { store, router } = await openOrigin()
+    await act(async () => { await store.dispatch(switchSlot(NEW.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/beta'))
+    await act(async () => { await store.dispatch(switchSlot(THIRD.key)) })
+    await waitFor(() => expect(committedPath).toBe('/chat/gamma'))
+    await traverseTo(store, 'back', NEW.key)
+    await traverseTo(store, 'back', ORIGIN.key)
+    expect(canGoForward()).toBe(true)
+
+    router.hold()
+    await act(async () => {
+      void store.dispatch(switchSlot({ key: NEW.key, announceOnMissing: true, gesture: true }))
+      router.history.push('/chat')
+    })
+    await act(async () => { router.release() })
+
+    await waitFor(() => expect(liveSid()).toBe(NEW.key))
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe(NEW.key))
+    expect(idx()).toBe(1)
+    expect(canGoForward()).toBe(false)
   })
 })

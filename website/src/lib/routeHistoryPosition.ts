@@ -178,6 +178,10 @@ function setMaxIdx(n: number): void {
   safeSetSessionItem(MAX_IDX_KEY, String(n))
 }
 
+/** Router index of the entry the last report committed, `null` before the
+ *  first report in this document. */
+let lastIdx: number | null = null
+
 let snapshot: RouteHistoryPosition = { canGoBack: false, canGoForward: false }
 
 const listeners = new Set<() => void>()
@@ -227,7 +231,13 @@ export function recordRouteNavigation(navigationType: 'PUSH' | 'POP' | 'REPLACE'
   // BFCache restore) the first report of either kind re-seeds the watermark at
   // the current entry, so Forward reads "none" until this document is seen on
   // or builds an entry above it.
-  if (navigationType === 'PUSH') setMaxIdx(frontier)
+  // The router commits a push and a replace issued before it commits as ONE
+  // REPLACE (a caller navigates, then the chat URL writer rewrites that new
+  // entry), so a REPLACE that lands above the last reported entry carried a
+  // push and truncates like one.
+  const pushed = navigationType === 'PUSH' || (navigationType === 'REPLACE' && lastIdx !== null && idx > lastIdx)
+  lastIdx = idx
+  if (pushed) setMaxIdx(frontier)
   else setMaxIdx(maxIdx === null ? frontier : Math.max(maxIdx, frontier))
   // Standing ON a trap: the user is at the page beneath it for every visible
   // purpose, so Back/Forward describe that page's position (idx - 1).
@@ -271,6 +281,7 @@ export function getRouteHistoryPosition(): RouteHistoryPosition {
  *  `sessionStorage` (and so the persisted watermark) survives. */
 export function _simulateReloadForTest(): void {
   maxIdx = loadMaxIdx()
+  lastIdx = null
   snapshot = { canGoBack: false, canGoForward: false }
 }
 registerModuleStateReset(_simulateReloadForTest)
@@ -278,6 +289,7 @@ registerModuleStateReset(_simulateReloadForTest)
 /** Test-only: reset module state between cases. */
 export function _resetRouteHistoryPositionForTest(): void {
   maxIdx = null
+  lastIdx = null
   try { window.sessionStorage.removeItem(MAX_IDX_KEY) } catch { /* jsdom without storage */ }
   snapshot = { canGoBack: false, canGoForward: false }
   listeners.clear()
