@@ -723,6 +723,10 @@ def _sync_read_state(
 ) -> dict[str, Any]:
     p = params
     ev0 = evidence[0] if evidence else {}
+    if kind == catalog.KIND_THEME_INSTALL:
+        # The preview facts live in the card context. The Settings install
+        # route checks its staged copy and destination against them at press.
+        return {}
     if kind == catalog.KIND_SETTING_CHANGE:
         target = resolve_setting(p)
         return {
@@ -1299,11 +1303,51 @@ def _crewmate_label(key: str) -> str:
     return member_label(key, KiroCrewConfig.load().agents.get(key))
 
 
+def _theme_install_context(params: dict[str, Any]) -> dict[str, Any]:
+    """Manifest-only facts a ``theme.install`` proposal may show.
+
+    The route's governance admission runs first. An invalid source returns one
+    fixed status to the proposing agent; Settings owns detailed validation at
+    press time.
+    """
+    from kiro_crew.dashboard.handlers.themes import (
+        _theme_install_admission,
+        preview_theme_install,
+    )
+
+    refused = _theme_install_admission()
+    if refused is not None:
+        # The route's 403 carries the governance reason, which names no
+        # capability ("policy denies: capability disabled"): the card's refusal
+        # leads with what is disabled and keeps that reason after it.
+        try:
+            why = json.loads(refused.text or "").get("error")
+        except (AttributeError, TypeError, ValueError):
+            why = None
+        why = why.strip()[:200] if isinstance(why, str) else ""
+        message = "theme installation disabled by policy"
+        if why.startswith("theme installation"):
+            message = why
+        elif why:
+            message = f"{message} ({why})"
+        raise catalog.CardCatalogError("theme_install_denied", message)
+
+    result = preview_theme_install(params.get("source"))
+    if isinstance(result.get("error"), str):
+        raise catalog.CardCatalogError(
+            "invalid_theme",
+            "that folder is not a valid theme pack; open it in Settings to see why",
+        )
+    return result
+
+
 async def read_context(
     kind: str, params: dict[str, Any], before: dict[str, Any], *, state: Any, app: Any
 ) -> dict[str, Any]:
     """Display-only facts and up-front validation a preview needs."""
     p = params
+    if kind == catalog.KIND_THEME_INSTALL:
+        return await asyncio.to_thread(_theme_install_context, p)
     if kind == catalog.KIND_CREWMATE_UPDATE:
         return {"label": await asyncio.to_thread(_crewmate_label, p["name"])}
     if kind == catalog.KIND_CREWMATE_DASHBOARD_PAGE:

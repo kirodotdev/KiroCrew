@@ -46,10 +46,13 @@ from kiro_crew.dashboard.theme_validate import (
     _THEME_DEFAULT_EMOJI,
     _THEME_EMOJI_MAX_LEN,
     _THEME_FILE_CAPS,
+    _THEME_FORMAT_VERSION,
     _THEME_GITHUB_HOSTS,
     _THEME_LEGACY_SLUG,
     _THEME_MANIFEST_NAME,
+    _THEME_MAX_LEVEL,
     _THEME_META_IGNORE,
+    _THEME_NAME_MAX_LEN,
     _THEME_OVERLAY_CSP,
     _THEME_TOTAL_BYTES_BY_LEVEL,
     _installed_theme_dir,
@@ -96,6 +99,8 @@ from kiro_crew.user_json import loads_user_json
 logger = logging.getLogger(__name__)
 
 _THEME_GIT_SANDBOX_UNAVAILABLE = "theme install sandbox is unavailable on this server"
+# A card press whose staged pack or destination differs from its preview.
+_THEME_CHANGED_SINCE_PREVIEW = "theme changed since preview"
 
 
 def _read_listed_theme(path: Path, slug: str) -> Any:
@@ -263,7 +268,9 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
         return None, "local 'path' is required"
     try:
         p = Path(path_str).expanduser()
-    except ValueError:  # a NUL byte or a lone surrogate in the path
+    # ValueError: a NUL byte or a lone surrogate. RuntimeError: `~name/...` for
+    # an account this host does not have.
+    except (ValueError, RuntimeError):
         return None, f"not a directory: {path_str}"
     # EVERY filesystem call below is too late for these two, so both are screened
     # first. `expanduser` only reads the environment and touches nothing.
@@ -306,7 +313,11 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     # through -- the same predicate gap the copy walk closes for subdirectories.
     if is_link_or_junction(p):
         return None, "local path must not be a symlink"
-    if not p.is_dir():
+    try:
+        is_dir = p.is_dir()
+    except OSError:  # Python 3.12's is_dir() re-raises EACCES, e.g. `/root/pack`
+        is_dir = False
+    if not is_dir:
         return None, f"not a directory: {path_str}"
     resolved = p.resolve()
     # The source folder is user/agent-influenced (CodeQL "uncontrolled data in
@@ -318,6 +329,99 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     if is_sensitive_canonical_path(str(resolved)):
         return None, "local path is not an allowed location"
     return resolved, None
+
+
+def _read_theme_card_manifest(source: Any) -> tuple[dict[str, Any] | None, str | None]:
+    """Read the manifest facts a ``theme.install`` card may preview.
+
+    This intentionally reads only ``theme.json`` through the existing pinned,
+    no-link, size-capped chokepoint. Settings validates the complete pack at
+    press time through :func:`_do_install`.
+    """
+    candidate = source if isinstance(source, dict) else {}
+    if candidate.get("type") != "local":
+        return None, "source.type must be 'local'"
+    root, error = _resolve_local_source(candidate.get("path", ""))
+    if error is not None or root is None:
+        return None, error or "invalid source"
+    try:
+        raw = safe_read_file_bytes_nolink(
+            str(root / _THEME_MANIFEST_NAME),
+            within_root=str(root),
+            max_bytes=_THEME_FILE_CAPS["manifest"],
+        )
+    except (FileTooLargeError, OSError, ValueError):
+        return None, "invalid theme manifest"
+    if raw is None:
+        return None, "invalid theme manifest"
+    try:
+        manifest = loads_user_json(raw.decode("utf-8"))
+    except (RecursionError, UnicodeDecodeError, ValueError):
+        return None, "invalid theme manifest"
+    if not isinstance(manifest, dict):
+        return None, "invalid theme manifest"
+
+    fmt = manifest.get("formatVersion")
+    if not isinstance(fmt, int) or isinstance(fmt, bool) or not (1 <= fmt <= _THEME_FORMAT_VERSION):
+        return None, "invalid theme manifest"
+    level = manifest.get("level", 0)
+    if (
+        not isinstance(level, int)
+        or isinstance(level, bool)
+        or not (0 <= level <= _THEME_MAX_LEVEL)
+    ):
+        return None, "invalid theme manifest"
+    name = manifest.get("name", "")
+    if not isinstance(name, str) or not name.strip():
+        return None, "invalid theme manifest"
+    emoji = manifest.get("emoji", _THEME_DEFAULT_EMOJI)
+    if not isinstance(emoji, str):
+        return None, "invalid theme manifest"
+
+    identity = _theme_identity_source(manifest)
+    slug = _slugify_theme_name(identity)
+    # The same destination rule the install applies, so the card names the slot
+    # the press will write and labels install vs update from that slot.
+    destination = _THEME_LEGACY_SLUG if _continues_legacy_pack(slug, identity, root) else slug
+    return (
+        {
+            "name": name.strip()[:_THEME_NAME_MAX_LEN] or "pack",
+            "slug": slug,
+            "destination_slug": destination,
+            "emoji": emoji.strip()[:_THEME_EMOJI_MAX_LEN] or _THEME_DEFAULT_EMOJI,
+            "level": level,
+            # Preview reads the manifest only. Settings checks both palettes at
+            # press time, so the card says that instead of claiming a count.
+            "variables": {"dark": None, "light": None},
+            "action": "update" if os.path.lexists(_installed_theme_dir(destination)) else "install",
+        },
+        None,
+    )
+
+
+def preview_theme_install(source: Any) -> dict[str, Any]:
+    """Return manifest-only facts for a local ``theme.install`` proposal."""
+    context, error = _read_theme_card_manifest(source)
+    return context if context is not None else {"error": error or "invalid theme"}
+
+
+def _card_previewed_theme(request: web.Request) -> dict[str, Any] | None:
+    """Stored preview context for an admitted theme-card press, else ``None``."""
+    from kiro_crew.dashboard.handlers.change_cards import (
+        HEADER_CARD_ID,
+        CardError,
+        card_store_for,
+        is_admitted_card_step,
+    )
+
+    if not is_admitted_card_step(request):
+        return None
+    try:
+        record = card_store_for(request.app["state"]).get(request.headers.get(HEADER_CARD_ID))
+    except CardError:
+        return {}
+    context = record.get("context")
+    return context if isinstance(context, dict) else {}
 
 
 def _clone_github(url: str, dest: Path) -> str | None:
@@ -558,7 +662,7 @@ def _installed_theme_identity(slug: str) -> str | None:
         return None
     try:
         data = loads_user_json(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (RecursionError, UnicodeDecodeError, ValueError):
         return None
     if not isinstance(data, dict):
         return None
@@ -578,7 +682,32 @@ def _tree_contains_directory(root: Path, expected_stat: os.stat_result) -> bool:
     return False
 
 
-def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, int]:
+def _continues_legacy_pack(slug: str, identity: Any, src: Path) -> bool:
+    """True when installing ``identity`` from ``src`` keeps addressing ``custom``.
+
+    An installed pack whose name filters to nothing sits at the constant slug
+    ``custom``; a reinstall of it would otherwise derive ``custom-<hash>``. The
+    install calls this under ``_theme_install_lock(_THEME_LEGACY_SLUG)``; the
+    card preview calls it too, so both name the same destination.
+    """
+    return (
+        slug != _THEME_LEGACY_SLUG
+        and not _theme_slug_ascii_part(identity)
+        # The installed pack is this pack (total read; see helper).
+        and _installed_theme_identity(_THEME_LEGACY_SLUG) == identity
+        # An editor-created `custom.json` owns the slug — never clobber it, and
+        # never leave a record plus a dir.
+        and not (_themes_dir() / f"{_THEME_LEGACY_SLUG}.json").exists()
+        # Promotion displaces the legacy dir and then rmtree's the displaced
+        # tree, so a source AT or UNDER it would be deleted along with any
+        # sibling content. Fork instead.
+        and not _path_is_at_or_under(src, _installed_theme_dir(_THEME_LEGACY_SLUG))
+    )
+
+
+def _do_install(
+    stype: Any, source: dict[str, Any], expect: dict[str, Any] | None = None
+) -> tuple[dict[str, Any] | None, str | None, int]:
     """Blocking theme-install worker — fetch → staged copy → validate the
     snapshot → promote. Runs OFF the
     event loop (discovery pool): ``_clone_github`` (subprocess), ``_validate_theme_dir``
@@ -588,6 +717,14 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
     Returns ``(theme, error, status)``: on success ``theme`` is the descriptor
     dict and ``error`` is ``None``; on failure ``error`` is the message and
     ``status`` the HTTP code. Manages its own temp dir lifecycle.
+
+    ``expect`` is a ``theme.install`` card's preview. When given, the STAGED,
+    validated copy must still match its slug, level, name and emoji, and the
+    destination, checked under its lock right before the swap, must still be
+    the previewed slot in the previewed state (empty for install, occupied for
+    update); otherwise 409. The agent controls the source folder, so only the
+    staged copy and the locked slot can bind what the owner approved. Settings
+    passes no ``expect`` and behaves as before.
     """
     source_fd = -1
     source_stat: os.stat_result | None = None
@@ -665,9 +802,27 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
         if err or summary is None:
             shutil.rmtree(stage, ignore_errors=True)
             return None, err or "invalid theme", 400
+        if expect is not None and any(
+            summary.get(field) != expect.get(field) for field in ("slug", "level", "name", "emoji")
+        ):
+            shutil.rmtree(stage, ignore_errors=True)
+            return None, _THEME_CHANGED_SINCE_PREVIEW, 409
 
         slug = summary["slug"]
         identity = summary["identity"]
+
+        def _approved(target_slug: str) -> bool:
+            """Whether a card press may promote onto ``target_slug`` now.
+
+            The caller MUST hold ``_theme_install_lock(target_slug)``, so the
+            occupancy read here still holds when ``_swap_onto`` acts.
+            """
+            if expect is None:
+                return True
+            occupied = os.path.lexists(_installed_theme_dir(target_slug))
+            return target_slug == expect.get("destination_slug") and occupied == (
+                expect.get("action") == "update"
+            )
 
         def _swap_onto(target_slug: str) -> bool:
             """Move the staged snapshot onto ``themes/<target_slug>/``.
@@ -736,19 +891,11 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
         # rather than a failed install.
         promoted = False
         if slug != _THEME_LEGACY_SLUG and not _theme_slug_ascii_part(identity):
-            legacy_dest = _installed_theme_dir(_THEME_LEGACY_SLUG)
             with _theme_install_lock(_THEME_LEGACY_SLUG):
-                if (
-                    # The installed pack is this pack (total read; see helper).
-                    _installed_theme_identity(_THEME_LEGACY_SLUG) == identity
-                    # An editor-created `custom.json` owns the slug — never
-                    # clobber it, and never leave a record plus a dir.
-                    and not (_themes_dir() / f"{_THEME_LEGACY_SLUG}.json").exists()
-                    # Promotion displaces `legacy_dest` and then rmtree's the
-                    # displaced tree, so a source AT or UNDER it would be
-                    # deleted along with any sibling content. Fork instead.
-                    and not _path_is_at_or_under(src, legacy_dest)
-                ):
+                if _continues_legacy_pack(slug, identity, src):
+                    if not _approved(_THEME_LEGACY_SLUG):
+                        shutil.rmtree(stage, ignore_errors=True)
+                        return None, _THEME_CHANGED_SINCE_PREVIEW, 409
                     if not _swap_onto(_THEME_LEGACY_SLUG):
                         return None, _source_displaced, 400
                     slug = _THEME_LEGACY_SLUG
@@ -790,6 +937,9 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
                 if (_themes_dir() / f"{slug}.json").exists():
                     shutil.rmtree(stage, ignore_errors=True)
                     return None, f"a custom theme named '{slug}' already exists", 409
+                if not _approved(slug):
+                    shutil.rmtree(stage, ignore_errors=True)
+                    return None, _THEME_CHANGED_SINCE_PREVIEW, 409
                 if not _swap_onto(slug):
                     return None, _source_displaced, 400
         return (
@@ -879,6 +1029,8 @@ def _install_response(
         payload = {"error": err or "install failed"}
         if err == _THEME_GIT_SANDBOX_UNAVAILABLE:
             payload["code"] = "theme_install_sandbox_unavailable"
+        elif err == _THEME_CHANGED_SINCE_PREVIEW:
+            payload["code"] = "changed_since_preview"
         elif code:
             payload["code"] = code
         return web.json_response(payload, status=status)
@@ -908,14 +1060,20 @@ async def api_themes_install(request: web.Request) -> web.Response:
     if not isinstance(source, dict):
         return web.json_response({"error": "missing 'source' object"}, status=400)
     stype = source.get("type")
+    # A card press binds its preview inside the install: against the staged copy
+    # and the locked destination, not a separate read of the source folder.
+    previewed = _card_previewed_theme(request)
 
     # Offload the blocking fetch/validate/copy to the discovery pool so the
     # coroutine never runs subprocess/os.walk/copytree on the event loop —
     # same off-loop discipline as api_agents_installed. Only request parsing
     # and response construction stay on the loop.
-    theme, err, status = await asyncio.get_running_loop().run_in_executor(
-        discovery_executor(), _do_install, stype, source
-    )
+    loop = asyncio.get_running_loop()
+    if previewed is None:  # a Settings install keeps main's exact two-argument call
+        work = loop.run_in_executor(discovery_executor(), _do_install, stype, source)
+    else:
+        work = loop.run_in_executor(discovery_executor(), _do_install, stype, source, previewed)
+    theme, err, status = await work
     return _install_response(theme, err, status)
 
 

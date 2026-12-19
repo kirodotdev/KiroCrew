@@ -5,7 +5,7 @@
  */
 import { createElement, type ComponentType, type ReactNode } from 'react'
 import { AlarmClock, Anchor, Brain,
-  CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Plug, Power, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
+  CalendarClock, Cog, FolderCog, Workflow, Goal, Gauge, KeyRound, LayoutDashboard, Link2, Palette, Plug, Power, ShieldCheck, ShieldOff, UserPlus, UserCog, Wrench, LayoutTemplate, PackagePlus, PackageOpen,
   type LucideIcon,
 } from 'lucide-react'
 import { i18nT } from '../i18n/t'
@@ -197,6 +197,12 @@ export const CARD_REGISTRY: Record<CardKind, CardKindSpec> = {
     riskNote: () => i18nT('components.changeCards.risk_workflow'),
     decline: () => i18nT('components.changeCards.decline_workflow_save'),
     pressNote: () => i18nT('components.changeCards.press_workflow_save'), Body: NoBody,
+  },
+  'theme.install': {
+    icon: Palette, label: () => i18nT('components.changeCards.kind_theme_install'),
+    primary: () => i18nT('components.changeCards.primary_theme_install'),
+    riskNote: () => i18nT('components.changeCards.risk_theme_install'),
+    Body: NoBody,
   },
   'workflow.update': {
     icon: Workflow, label: () => i18nT('components.changeCards.kind_workflow_update'),

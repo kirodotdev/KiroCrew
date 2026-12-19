@@ -3809,6 +3809,27 @@ ban pack installation wholesale. Consulted in `api_themes_install`
 governance-evaluation error (admission chokepoint fails closed) — returns `403`
 and ingests nothing.
 
+The row has three enforcement points, all through the one helper
+`handlers/themes._theme_install_admission`, so the decision and its SEL record
+(`log_governance_decision`, scope `capabilities.theme_install`, `allowed` and
+`denied` both written) are the same at each:
+
+| Point | Where | On deny |
+|---|---|---|
+| Install from a folder or GitHub URL | `api_themes_install` | `403`, nothing fetched |
+| Install from an uploaded archive | `api_themes_install_zip` | `403`, the body is not read |
+| Local-folder `theme.install` change card preview | `change_cards_readers._theme_install_context`, which every build of that card runs: the agent's `propose_change` and the owner's `POST /api/cards/{id}/preview` | `CardCatalogError("theme_install_denied")` (a `400` on the card routes), no card stored |
+
+The local-folder card preview is gated because it reads the proposed manifest.
+The check runs before that read, so a banned install reads nothing and the owner
+is never shown a card whose press would answer `403`. GitHub and ZIP installation
+remain Settings-only paths and run the same admission in their install handlers.
+The refusal text is `theme installation disabled by policy (<the route's reason>)`,
+or the route's own `theme installation blocked (governance unavailable)` when
+governance cannot be evaluated. A permitted card is admitted again by
+`api_themes_install` at the press, so a policy that changes between preview and
+press is honoured. Pinned by `test/test_change_card_theme_install_governance.py`.
+
 Rationale for the tone-only surface (context, not a reason to leave it
 ungoverned):
 

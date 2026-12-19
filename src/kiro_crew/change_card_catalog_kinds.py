@@ -29,6 +29,7 @@ from kiro_crew import change_card_mcp_server as _mcp_server_kind
 from kiro_crew import change_card_memory as _memory_kind
 from kiro_crew import change_card_memory_send as _memory_send_kind
 from kiro_crew import change_card_project_mcp as _project_mcp_kind
+from kiro_crew import change_card_theme_install as _theme_install_kind
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
 from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
@@ -83,6 +84,10 @@ KIND_FOLDER_STEERING = "folder.steering"
 KIND_WORKFLOW_SAVE = "workflow.save"
 KIND_WORKFLOW_UPDATE = "workflow.update"
 WORKFLOW_KINDS = frozenset({KIND_WORKFLOW_SAVE, KIND_WORKFLOW_UPDATE})
+#: Install a theme pack from a local folder. The card's apply step is the
+#: dashboard's own Install Theme route; an agent never gets an install route or
+#: a token of its own. GitHub and ZIP installs stay in Settings.
+KIND_THEME_INSTALL = "theme.install"
 #: One crewmate from a ``.crewmate`` file
 #: (``docs/request-for-change/rfc-crewmate-share.md``). The owner raises it from
 #: the crewmate dropdown (``POST /api/members/import``); an agent never can, so
@@ -826,6 +831,29 @@ KINDS: dict[str, KindDef] = {
                     "mount_only": _BOOL,
                 },
                 ["template", "server", "entry", "origin"],
+            ),
+            (),
+        ),
+        KindDef(
+            KIND_THEME_INSTALL,
+            "Install or update a theme pack from a local folder. The card shows "
+            "the manifest identity and declared level; Settings validates the full "
+            "pack when the user presses the button. Nothing is installed until then. "
+            "`source` is {type: 'local', path}. GitHub and ZIP installs remain "
+            "available in Settings.",
+            _obj(
+                {
+                    "source": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": ["local"]},
+                            "path": _STR,
+                        },
+                        "required": ["type", "path"],
+                        "additionalProperties": False,
+                    },
+                },
+                ["source"],
             ),
             (),
         ),
@@ -1834,6 +1862,8 @@ def validate_params(kind: str, params: Any) -> dict[str, Any]:
                 "enabled": enabled,
             }
         return {"name": _clean_str(p, "name", pattern=_MCP_NAME_RE), "enabled": enabled}
+    if kind == KIND_THEME_INSTALL:
+        return _theme_install_kind.clean_params(p)
     if kind == KIND_CONNECTION_CONNECT:
         _only(p, {"slug"})
         return {"slug": _clean_str(p, "slug", max_len=64, pattern=_SLUG_RE)}

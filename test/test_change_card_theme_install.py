@@ -1,0 +1,513 @@
+"""The manifest-only ``theme.install`` card and its Settings-owned press."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from guide_route_helpers import in_dashboard_turn
+from theme_install_helpers import _VALID_VARS, _make_theme, _write
+
+import kiro_crew.dashboard.handlers.themes as theme_handlers
+import kiro_crew.dashboard.theme_validate as theme_validate
+from kiro_crew import change_card_catalog as catalog
+from kiro_crew.dashboard import change_cards_readers as readers
+from kiro_crew.dashboard.change_cards import CardStore
+from kiro_crew.dashboard.handlers import change_cards as routes
+from kiro_crew.dashboard.state import _ChatSlot
+
+KIND = "theme.install"
+SLOT = "chat-1"
+SK = f"dashboard:{SLOT}"
+AGENT = {"X-Test-Auth": "internal", "X-Session-Key": SK}
+OWNER = {"X-Test-Auth": "owner"}
+
+
+def _source(path: Path) -> dict[str, Any]:
+    return {"type": "local", "path": str(path)}
+
+
+def _context(**extra: Any) -> dict[str, Any]:
+    context = {
+        "name": "LCARS",
+        "slug": "lcars",
+        "destination_slug": "lcars",
+        "emoji": "🖖",
+        "level": 0,
+        "variables": {"dark": None, "light": None},
+        "action": "install",
+    }
+    context.update(extra)
+    return context
+
+
+@pytest.mark.parametrize(
+    "params,code",
+    [
+        ({}, "invalid_param"),
+        ({"source": "local"}, "invalid_param"),
+        ({"source": {"type": "ftp", "path": "/tmp/x"}}, "invalid_param"),
+        ({"source": {"type": "local"}}, "invalid_param"),
+        ({"source": {"type": "local", "path": ""}}, "invalid_param"),
+        ({"source": {"type": "local", "path": "/tmp/x", "extra": 1}}, "unknown_param"),
+    ],
+)
+def test_bad_params_are_refused(params, code):
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        catalog.validate_params(KIND, params)
+    assert exc.value.code == code
+
+
+def test_preview_shape_labels_install_and_declared_level_two_as_code_exec():
+    params = catalog.validate_params(KIND, {"source": _source(Path("/packs/lcars"))})
+    preview = catalog.build_preview(KIND, params, {}, _context(level=2))
+
+    assert preview["title"] == "Install theme “LCARS”"
+    assert preview["risk"] == "code_exec"
+    rows = {row["label"]: row["after"] for row in preview["changes"]}
+    assert rows == {
+        "Theme": "LCARS (lcars)",
+        "Action": "Install new theme",
+        "Source": f"local folder: {Path('/packs/lcars')}",
+        "Level": "L2",
+        "Variables": "Checked by Settings during install",
+        "May run script": "Level 2",
+    }
+    assert preview["apply"] == [
+        {
+            "method": "POST",
+            "path": "/api/themes/install",
+            "body": {"source": _source(Path("/packs/lcars"))},
+        }
+    ]
+
+
+def test_preview_shape_labels_an_existing_destination_as_update():
+    params = catalog.validate_params(KIND, {"source": _source(Path("/packs/lcars"))})
+    preview = catalog.build_preview(KIND, params, {}, _context(action="update"))
+
+    assert preview["title"] == "Update theme “LCARS”"
+    rows = {row["label"]: row["after"] for row in preview["changes"]}
+    assert rows["Action"] == "Update installed theme"
+    assert "May run script" not in rows
+    assert preview["risk"] == "normal"
+    assert (
+        catalog.result_summary(
+            KIND, params, "applied", preview["title"], context=_context(action="update")
+        )
+        == "Done: updated theme “LCARS” (lcars, L0)"
+    )
+
+
+def _isolate_themes(tmp_path: Path, monkeypatch) -> Path:
+    root = tmp_path / "themes"
+    root.mkdir(exist_ok=True)
+    monkeypatch.setattr(theme_handlers, "_themes_dir", lambda: root)
+    monkeypatch.setattr(theme_handlers, "_installed_theme_dir", lambda slug: root / slug)
+    return root
+
+
+def _edit_manifest(pack: Path, **fields: Any) -> None:
+    manifest = json.loads((pack / "theme.json").read_text(encoding="utf-8"))
+    manifest.update(fields)
+    _write(pack / "theme.json", manifest)
+
+
+def test_preview_reads_only_the_manifest_and_reports_install_or_update(tmp_path, monkeypatch):
+    themes = _isolate_themes(tmp_path, monkeypatch)
+    pack = _make_theme(tmp_path / "source", name="Card Pack")
+    (pack / "variables.json").unlink()
+
+    preview = theme_handlers.preview_theme_install(_source(pack))
+    assert preview == {
+        "name": "Card Pack",
+        "slug": "lcars",
+        "destination_slug": "lcars",
+        "emoji": "🖖",
+        "level": 0,
+        "variables": {"dark": None, "light": None},
+        "action": "install",
+    }
+
+    (themes / "lcars").mkdir()
+    assert theme_handlers.preview_theme_install(_source(pack))["action"] == "update"
+
+
+def test_preview_refuses_a_linked_manifest(tmp_path, monkeypatch):
+    _isolate_themes(tmp_path, monkeypatch)
+    pack = _make_theme(tmp_path / "source")
+    outside = tmp_path / "outside.json"
+    outside.write_text((pack / "theme.json").read_text(encoding="utf-8"), encoding="utf-8")
+    (pack / "theme.json").unlink()
+    (pack / "theme.json").symlink_to(outside)
+
+    assert "error" in theme_handlers.preview_theme_install(_source(pack))
+
+
+def test_refused_proposal_returns_fixed_text_not_manifest_content(monkeypatch):
+    planted = "manifest says secret-value"
+    monkeypatch.setattr(theme_handlers, "_theme_install_admission", lambda: None)
+    monkeypatch.setattr(theme_handlers, "preview_theme_install", lambda _source: {"error": planted})
+
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        readers._theme_install_context({"source": _source(Path("/packs/bad"))})
+
+    assert exc.value.code == "invalid_theme"
+    assert exc.value.message == (
+        "that folder is not a valid theme pack; open it in Settings to see why"
+    )
+    assert planted not in exc.value.message
+
+
+def test_shared_json_reader_converts_recursion_to_validation_error(tmp_path, monkeypatch):
+    manifest = tmp_path / "theme.json"
+    manifest.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        theme_validate,
+        "loads_user_json",
+        lambda _raw: (_ for _ in ()).throw(RecursionError("deep")),
+    )
+
+    assert theme_validate._read_json_file(manifest, 1024) == (
+        None,
+        "theme.json is nested too deeply",
+    )
+
+
+def test_installed_identity_treats_recursive_json_as_no_identity(tmp_path, monkeypatch):
+    themes = _isolate_themes(tmp_path, monkeypatch)
+    installed = themes / "lcars"
+    installed.mkdir()
+    (installed / "theme.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        theme_handlers,
+        "loads_user_json",
+        lambda _raw: (_ for _ in ()).throw(RecursionError("deep")),
+    )
+
+    assert theme_handlers._installed_theme_identity("lcars") is None
+
+
+class _State:
+    owner_id = ""
+
+    def __init__(self) -> None:
+        self._slots = {SLOT: in_dashboard_turn(_ChatSlot(SLOT))}
+        self._change_card_store = CardStore(None)
+        self.conversation_log = None
+        self.push_slots_update = MagicMock()
+
+    def get_slot(self, name: str):
+        return self._slots.get(name)
+
+    async def deliver_ws_owners(self, kind: str, payload: dict[str, Any]) -> int:
+        return 1
+
+    def broadcast_ws(self, kind: str, payload: dict[str, Any]) -> None:
+        return None
+
+
+@web.middleware
+async def _fake_auth(request: web.Request, handler):
+    if request.headers.get("X-Test-Auth") == "internal":
+        request["user"] = "kiro-cli"
+        request["internal_auth"] = True
+        request["peer_verified"] = True
+    else:
+        request["user"] = "local-app"
+    request["app"] = ""
+    return await handler(request)
+
+
+class _Audit:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def log_api_access(self, **kwargs: Any) -> None:
+        self.rows.append(kwargs)
+
+
+def _run(state: _State, fn, monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(routes, "sel", lambda: _Audit())
+    monkeypatch.setattr(theme_handlers, "_theme_install_admission", lambda: None)
+    _isolate_themes(tmp_path, monkeypatch)
+
+    async def main():
+        app = web.Application(middlewares=[_fake_auth, routes.change_card_middleware])
+        app["state"] = state
+        routes.register_change_card_routes(app)
+        app.router.add_post("/api/themes/install", theme_handlers.api_themes_install)
+        async with TestClient(TestServer(app)) as client:
+            await fn(client)
+            if routes._BACKGROUND:
+                await asyncio.gather(*list(routes._BACKGROUND))
+
+    asyncio.run(main())
+
+
+async def _propose(client: TestClient, pack: Path):
+    return await client.post(
+        "/api/cards/agent/propose",
+        json={"kind": KIND, "params": {"source": _source(pack)}},
+        headers=AGENT,
+    )
+
+
+def _step(card: dict[str, Any]) -> dict[str, str]:
+    return {
+        "X-Test-Auth": "owner",
+        "X-Card-Id": card["id"],
+        "X-Card-Revision": str(card["revision"]),
+        "X-Card-Op": "apply",
+        "X-Card-Step": "0",
+    }
+
+
+def test_owner_press_runs_the_settings_install_route(tmp_path, monkeypatch):
+    pack = _make_theme(tmp_path / "source", name="Card Pack")
+    state = _State()
+
+    async def go(client: TestClient):
+        response = await _propose(client, pack)
+        assert response.status == 200, await response.text()
+        card = await response.json()
+        assert card["plan"]["apply"] == [
+            {
+                "method": "POST",
+                "path": "/api/themes/install",
+                "body": {"source": _source(pack)},
+            }
+        ]
+
+        direct = await client.post(
+            "/api/themes/install", json={"source": _source(pack)}, headers=AGENT
+        )
+        assert direct.status == 403
+
+        pressed = await client.post(
+            "/api/themes/install",
+            json={"source": _source(pack)},
+            headers=_step(card),
+        )
+        assert pressed.status == 200, await pressed.text()
+        assert (tmp_path / "themes" / "lcars" / "theme.json").is_file()
+        assert state._change_card_store.get(card["id"])["status"] == "applied"
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("slug", "changed"), ("level", 2), ("name", "Renamed"), ("emoji", "🛸")],
+)
+def test_press_refuses_a_changed_manifest_fact(tmp_path, monkeypatch, field, value):
+    # The press has no separate read of the source folder: this 409 comes from
+    # the install comparing its STAGED, validated copy with the card.
+    pack = _make_theme(tmp_path / "source", name="Card Pack")
+    state = _State()
+
+    async def go(client: TestClient):
+        card = await (await _propose(client, pack)).json()
+        _edit_manifest(pack, **{field: value})
+        pressed = await client.post(
+            "/api/themes/install",
+            json={"source": _source(pack)},
+            headers=_step(card),
+        )
+        assert pressed.status == 409, await pressed.text()
+        assert await pressed.json() == {
+            "error": "theme changed since preview",
+            "code": "changed_since_preview",
+        }
+        assert not (tmp_path / "themes" / "lcars").exists()
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_press_refuses_when_a_pack_appeared_after_an_install_preview(tmp_path, monkeypatch):
+    pack = _make_theme(tmp_path / "source", name="Card Pack")
+    other = _make_theme(tmp_path / "other", name="Card Pack")
+    state = _State()
+
+    async def go(client: TestClient):
+        card = await (await _propose(client, pack)).json()
+        assert card["title"] == "Install theme “Card Pack”"
+        installed = await client.post(
+            "/api/themes/install", json={"source": _source(other)}, headers=OWNER
+        )
+        assert installed.status == 200, await installed.text()
+        before = (tmp_path / "themes" / "lcars" / "theme.json").read_bytes()
+
+        pressed = await client.post(
+            "/api/themes/install",
+            json={"source": _source(pack)},
+            headers=_step(card),
+        )
+        assert pressed.status == 409, await pressed.text()
+        assert (await pressed.json())["code"] == "changed_since_preview"
+        assert (tmp_path / "themes" / "lcars" / "theme.json").read_bytes() == before
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_press_binds_manifest_facts_and_installs_current_variables(tmp_path, monkeypatch):
+    pack = _make_theme(tmp_path / "source", name="Card Pack")
+    state = _State()
+
+    async def go(client: TestClient):
+        card = await (await _propose(client, pack)).json()
+        changed = {
+            "dark": {**_VALID_VARS["dark"], "--accent": "#ff0000"},
+            "light": _VALID_VARS["light"],
+        }
+        _write(pack / "variables.json", changed)
+
+        pressed = await client.post(
+            "/api/themes/install",
+            json={"source": _source(pack)},
+            headers=_step(card),
+        )
+        assert pressed.status == 200, await pressed.text()
+        installed = json.loads(
+            (tmp_path / "themes" / "lcars" / "variables.json").read_text(encoding="utf-8")
+        )
+        assert installed["dark"]["--accent"] == "#ff0000"
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+_LEGACY_NAME = "\u4e3b\u9898"  # all non-ASCII: such a pack sits at the constant `custom`
+
+
+def _legacy_pack(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    _write(
+        root / "theme.json", {"name": _LEGACY_NAME, "emoji": "x", "level": 0, "formatVersion": 1}
+    )
+    _write(root / "variables.json", _VALID_VARS)
+    return root
+
+
+def test_legacy_custom_pack_is_previewed_and_pressed_as_its_update(tmp_path, monkeypatch):
+    pack = _legacy_pack(tmp_path / "source" / "pack")
+    state = _State()
+
+    async def go(client: TestClient):
+        _legacy_pack(tmp_path / "themes" / "custom")
+        card = await (await _propose(client, pack)).json()
+        assert card["title"] == f"Update theme “{_LEGACY_NAME}”"
+
+        pressed = await client.post(
+            "/api/themes/install", json={"source": _source(pack)}, headers=_step(card)
+        )
+        assert pressed.status == 200, await pressed.text()
+        assert (await pressed.json())["slug"] == "custom"
+        assert sorted(p.name for p in (tmp_path / "themes").iterdir()) == ["custom"]
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_press_refuses_when_the_legacy_destination_appeared_after_preview(tmp_path, monkeypatch):
+    pack = _legacy_pack(tmp_path / "source" / "pack")
+    state = _State()
+
+    async def go(client: TestClient):
+        card = await (await _propose(client, pack)).json()
+        assert card["title"] == f"Install theme “{_LEGACY_NAME}”"
+        legacy = _legacy_pack(tmp_path / "themes" / "custom")
+        before = (legacy / "theme.json").read_bytes()
+
+        pressed = await client.post(
+            "/api/themes/install", json={"source": _source(pack)}, headers=_step(card)
+        )
+        assert pressed.status == 409, await pressed.text()
+        assert (await pressed.json())["code"] == "changed_since_preview"
+        assert (legacy / "theme.json").read_bytes() == before
+        assert sorted(p.name for p in (tmp_path / "themes").iterdir()) == ["custom"]
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_local_source_refuses_unknown_home_and_unreadable_folder(tmp_path, monkeypatch):
+    assert theme_handlers._resolve_local_source("~kirocrew-no-such-user-q7/pack")[0] is None
+
+    locked = tmp_path / "locked-pack"
+    locked.mkdir()
+    real_is_dir = Path.is_dir
+
+    def is_dir(self: Path, *args: Any, **kwargs: Any) -> bool:
+        if self.name == "locked-pack":
+            raise PermissionError(13, "Permission denied")
+        return real_is_dir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    assert theme_handlers._resolve_local_source(str(locked)) == (
+        None,
+        f"not a directory: {locked}",
+    )
+
+
+def test_existing_pack_is_labelled_and_updated(tmp_path, monkeypatch):
+    original = _make_theme(tmp_path / "original", name="Original")
+    replacement = _make_theme(tmp_path / "replacement", name="Replacement")
+    _write(
+        replacement / "variables.json",
+        {
+            "dark": {**_VALID_VARS["dark"], "--accent": "#ff0000"},
+            "light": _VALID_VARS["light"],
+        },
+    )
+    state = _State()
+
+    async def go(client: TestClient):
+        installed = await client.post(
+            "/api/themes/install", json={"source": _source(original)}, headers=OWNER
+        )
+        assert installed.status == 200, await installed.text()
+
+        proposed = await _propose(client, replacement)
+        assert proposed.status == 200, await proposed.text()
+        card = await proposed.json()
+        assert card["title"] == "Update theme “Replacement”"
+        rows = {row["label"]: row["after"] for row in card["changes"]}
+        assert rows["Action"] == "Update installed theme"
+
+        pressed = await client.post(
+            "/api/themes/install",
+            json={"source": _source(replacement)},
+            headers=_step(card),
+        )
+        assert pressed.status == 200, await pressed.text()
+        installed_vars = json.loads(
+            (tmp_path / "themes" / "lcars" / "variables.json").read_text(encoding="utf-8")
+        )
+        assert installed_vars["dark"]["--accent"] == "#ff0000"
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_manifest_only_proposal_leaves_full_validation_to_settings(tmp_path, monkeypatch):
+    pack = _make_theme(tmp_path / "source", name="Incomplete")
+    (pack / "variables.json").unlink()
+    state = _State()
+
+    async def go(client: TestClient):
+        proposed = await _propose(client, pack)
+        assert proposed.status == 200, await proposed.text()
+        card = await proposed.json()
+
+        pressed = await client.post(
+            "/api/themes/install",
+            json={"source": _source(pack)},
+            headers=_step(card),
+        )
+        assert pressed.status == 400, await pressed.text()
+        assert "missing variables.json" in (await pressed.json())["error"]
+
+    _run(state, go, monkeypatch, tmp_path)

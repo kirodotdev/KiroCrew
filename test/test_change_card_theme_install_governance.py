@@ -1,0 +1,244 @@
+"""A local-folder ``theme.install`` preview passes install admission first."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from governance_chokepoints_helpers import _isolate  # noqa: F401
+from governance_chokepoints_helpers import _install
+from theme_install_helpers import _make_theme
+
+import kiro_crew.dashboard.handlers.themes as theme_handlers
+import kiro_crew.platform.governance_profiles as gov_mod
+import kiro_crew.sel as sel_mod
+from kiro_crew import change_card_catalog as catalog
+from kiro_crew.dashboard import change_cards_readers as readers
+from kiro_crew.dashboard.change_cards import CardStore
+from kiro_crew.dashboard.handlers import change_cards_propose
+from kiro_crew.dashboard.state import _ChatSlot
+
+KIND = "theme.install"
+SLOT = "chat-1"
+SK = f"dashboard:{SLOT}"
+
+_DENY = {
+    "version": 1,
+    "boot": {"fail_closed": True},
+    "capabilities": {"theme_install": {"enabled": False}},
+}
+_SILENT = {"version": 1, "boot": {"fail_closed": True}}
+_SOURCE_READERS = (
+    "preview_theme_install",
+    "_read_theme_card_manifest",
+    "_resolve_local_source",
+    "safe_read_file_bytes_nolink",
+)
+
+
+class _State:
+    """The slice of ``DashboardState`` a proposal needs before storage."""
+
+    def __init__(self) -> None:
+        self._slots = {SLOT: _ChatSlot(SLOT)}
+        self._change_card_store = CardStore(None)
+
+    def get_slot(self, name: str):
+        return self._slots.get(name)
+
+
+@pytest.fixture
+def decisions(monkeypatch) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+
+    class _Recorder:
+        def log_governance_decision(self, **kw: Any) -> None:
+            rows.append(kw)
+
+    monkeypatch.setattr(sel_mod, "sel", lambda: _Recorder())
+    return rows
+
+
+@pytest.fixture
+def themes_root(tmp_path: Path, monkeypatch) -> Path:
+    root = tmp_path / "themes"
+    root.mkdir()
+    monkeypatch.setattr(theme_handlers, "_themes_dir", lambda: root)
+    monkeypatch.setattr(theme_handlers, "_installed_theme_dir", lambda slug: root / slug)
+    return root
+
+
+def _no_source_reads(monkeypatch) -> list[str]:
+    called: list[str] = []
+
+    def _trap(name: str):
+        def _fail(*_a: Any, **_k: Any):
+            called.append(name)
+            raise AssertionError(f"{name} ran for a proposal policy refuses")
+
+        return _fail
+
+    for name in _SOURCE_READERS:
+        monkeypatch.setattr(theme_handlers, name, _trap(name))
+    return called
+
+
+def _source(tmp_path: Path) -> dict[str, str]:
+    src = _make_theme(tmp_path / "src", name="Governed Pack")
+    return {"type": "local", "path": str(src)}
+
+
+def _build(source: dict[str, str], state: Any = None):
+    return asyncio.run(
+        readers.build(
+            KIND,
+            catalog.validate_params(KIND, {"source": source}),
+            state=state,
+            app=None,
+        )
+    )
+
+
+def test_a_denying_policy_refuses_the_card_before_any_source_is_read(
+    tmp_path, monkeypatch, decisions, themes_root
+):
+    _install(_DENY)
+    called = _no_source_reads(monkeypatch)
+
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        _build(_source(tmp_path), _State())
+
+    assert exc.value.code == "theme_install_denied"
+    assert exc.value.message == (
+        "theme installation disabled by policy (policy denies: capability disabled)"
+    )
+    assert called == []
+    assert list(themes_root.iterdir()) == []
+    assert [(d["scope"], d["outcome"], d["layer"]) for d in decisions] == [
+        ("capabilities.theme_install", "denied", "policy")
+    ]
+
+
+def test_the_refusal_is_the_install_routes_own_decision_and_record(
+    tmp_path, monkeypatch, decisions
+):
+    _install(_DENY)
+    _no_source_reads(monkeypatch)
+
+    refused = theme_handlers._theme_install_admission()
+    assert refused is not None and refused.status == 403
+    route_error = json.loads(refused.text)["error"]
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        _build(_source(tmp_path))
+
+    assert route_error in exc.value.message
+    route_record, card_record = decisions
+    assert card_record == route_record
+    assert card_record["tool_name"] == "api_themes_install"
+
+
+def test_the_agents_proposal_is_refused_and_no_card_is_stored(
+    tmp_path, monkeypatch, decisions, themes_root
+):
+    _install(_DENY)
+    called = _no_source_reads(monkeypatch)
+    state = _State()
+
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        asyncio.run(
+            change_cards_propose.propose_in_slot(
+                state,
+                SLOT,
+                SK,
+                kind=KIND,
+                params={"source": _source(tmp_path)},
+                reason="a nicer look",
+            )
+        )
+
+    assert exc.value.code == "theme_install_denied"
+    assert "disabled by policy" in exc.value.message
+    assert called == []
+    assert state._change_card_store.pending(SLOT) == []
+    assert [d["outcome"] for d in decisions] == ["denied"]
+
+
+def test_a_governance_error_fails_closed(tmp_path, monkeypatch, decisions):
+    _install(_SILENT)
+    called = _no_source_reads(monkeypatch)
+
+    def _boom(*_a: Any, **_k: Any):
+        raise RuntimeError("governance backend down")
+
+    monkeypatch.setattr(gov_mod, "governance_permits", _boom)
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        _build(_source(tmp_path))
+
+    assert exc.value.code == "theme_install_denied"
+    assert exc.value.message == "theme installation blocked (governance unavailable)"
+    assert called == []
+    assert [(d["outcome"], d["reason"]) for d in decisions] == [
+        ("denied", "governance unavailable (fail-closed)")
+    ]
+
+
+def test_an_evaluation_error_inside_governance_denies_too(tmp_path, monkeypatch, decisions):
+    _install(_SILENT)
+    called = _no_source_reads(monkeypatch)
+    monkeypatch.setattr(
+        gov_mod,
+        "resolve_active_scope",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        _build(_source(tmp_path))
+
+    assert exc.value.code == "theme_install_denied"
+    assert exc.value.message.startswith("theme installation disabled by policy (")
+    assert called == []
+    assert [d["outcome"] for d in decisions][-1] == "denied"
+
+
+@pytest.mark.parametrize("policy", [None, _SILENT], ids=["ungoverned", "policy_silent"])
+def test_a_permitting_policy_previews_as_before(policy, tmp_path, decisions, themes_root):
+    _install(policy)
+
+    preview, before, context = _build(_source(tmp_path), _State())
+
+    assert before == {}
+    assert context["name"] == "Governed Pack"
+    assert context["slug"] == "lcars"
+    assert context["level"] == 0
+    assert "replaces" not in context
+    assert "selected_theme" not in context
+    assert context["action"] == "install"
+    assert preview
+    assert list(themes_root.iterdir()) == []
+    assert [(d["scope"], d["outcome"]) for d in decisions] == [
+        ("capabilities.theme_install", "allowed")
+    ]
+
+
+def test_the_gate_runs_before_the_preview_on_a_permit(tmp_path, monkeypatch, themes_root):
+    _install(None)
+    order: list[str] = []
+    real_admission = theme_handlers._theme_install_admission
+    real_preview = theme_handlers.preview_theme_install
+
+    def _admission():
+        order.append("admission")
+        return real_admission()
+
+    def _preview(source: Any):
+        order.append("preview")
+        return real_preview(source)
+
+    monkeypatch.setattr(theme_handlers, "_theme_install_admission", _admission)
+    monkeypatch.setattr(theme_handlers, "preview_theme_install", _preview)
+
+    _build(_source(tmp_path))
+
+    assert order == ["admission", "preview"]

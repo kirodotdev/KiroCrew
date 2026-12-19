@@ -70,6 +70,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_SETTING_CHANGE,
     KIND_TEMPLATE_MCP_SERVER,
     KIND_TEMPLATE_UPDATE,
+    KIND_THEME_INSTALL,
     LIST_OP_ADD,
     LIST_OP_REMOVE,
     OP_APPLY,
@@ -470,11 +471,36 @@ def result_summary(
     title: str,
     *,
     failed_step: int | None = None,
+    context: dict[str, Any] | None = None,
 ) -> str:
     """One line for the collapsed card and the agent's results block.
 
     *failed_step* is the apply step a ``partial`` card stopped at, when known.
+    *context* is the preview's read-only facts, for a kind whose outcome names
+    something the gateway resolved (a theme's installed slug and level).
     """
+    if kind == KIND_THEME_INSTALL:
+        ctx = context or {}
+        theme_name = str(ctx.get("name") or "theme")
+        slug = str(ctx.get("destination_slug") or ctx.get("slug") or "")
+        updating = ctx.get("action") == "update"
+        level = ctx.get("level")
+        detail = ", ".join(
+            part for part in (slug, f"L{level}" if isinstance(level, int) else "") if part
+        )
+        suffix = f" ({detail})" if detail else ""
+        if status == "applied":
+            verb = "updated" if updating else "installed"
+            return f"Done: {verb} theme “{theme_name}”{suffix}"
+        if status == "failed":
+            verb = "update" if updating else "install"
+            return f"Failed: {verb} theme “{theme_name}”{suffix}"
+        if status == "cancelled":
+            verb = "update" if updating else "install"
+            return f"Cancelled: {verb} theme “{theme_name}”"
+        if status == "expired":
+            verb = "update" if updating else "install"
+            return f"Expired: {verb} theme “{theme_name}”"
     if kind == KIND_CREWMATE_DASHBOARD_PAGE and status in ("applied", "cancelled", "expired"):
         name = params.get("member")
         if status == "applied":
@@ -712,6 +738,9 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PATCH", "/api/chat/folders/{id}"),
         ("POST", "/api/workflows/definitions"),
         ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
+        # A ``theme.install`` card's press runs the dashboard's Install Theme
+        # route under the owner's cookie; the hook matches the plan exactly.
+        ("POST", "/api/themes/install"),
         ("POST", _memory_kind.PREVIEW_ROUTE),
         ("POST", _memory_kind.APPLY_ROUTE),
         ("POST", "/api/hooks"),
@@ -769,6 +798,8 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     ("DELETE", "/api/members/{slug}/import-files"),
     ("POST", "/api/workflows/definitions"),
     ("PATCH", "/api/workflows/definitions/{workflow_ref}"),
+    # A theme pack is third-party content, not a setting: the card is the record.
+    ("POST", "/api/themes/install"),
     # A bot's memory belongs to that bot, never to Global memory: the bulk edit
     # writes its own audit and its own memory events.
     ("POST", _memory_kind.PREVIEW_ROUTE),
@@ -925,6 +956,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _step_path_fill,
         _template_chips,
         _template_server_preview,
+        _theme_source_label,
         _user_fill,
         _widening_row,
         _with_fills,
@@ -941,6 +973,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import change_card_hook as _hook_kind  # noqa: F401
     from kiro_crew import change_card_project_mcp as _project_mcp_kind  # noqa: F401
+    from kiro_crew import change_card_theme_install as _theme_install_kind  # noqa: F401
     from kiro_crew import mate_capability_catalog as _mate_catalog  # noqa: F401
     from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES  # noqa: F401
     from kiro_crew.config.sections import (  # noqa: F401

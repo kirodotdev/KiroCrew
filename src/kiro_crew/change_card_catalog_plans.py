@@ -58,6 +58,7 @@ from kiro_crew.change_card_catalog_kinds import (
     KIND_SETTING_CHANGE,
     KIND_TEMPLATE_MCP_SERVER,
     KIND_TEMPLATE_UPDATE,
+    KIND_THEME_INSTALL,
     KIND_TRUST_APP,
     KIND_WORKFLOW_SAVE,
     KIND_WORKFLOW_UPDATE,
@@ -296,6 +297,11 @@ def _short(value: Any, limit: int = 120) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _theme_source_label(source: dict[str, Any]) -> str:
+    """One line naming a local-folder ``theme.install`` source."""
+    return f"local folder: {source.get('path', '')}"
 
 
 def _plain(value: Any) -> str:
@@ -955,6 +961,45 @@ def build_preview(
         ]
         out["risk"] = RISK_NORMAL if p["enabled"] else RISK_TIGHTEN
         out["apply"] = [_toggle_step(p, p["enabled"])]
+    elif kind == KIND_THEME_INSTALL:
+        name = str(context.get("name") or "theme")
+        slug = str(context.get("destination_slug") or context.get("slug") or "")
+        raw_level = context.get("level")
+        level: int = raw_level if isinstance(raw_level, int) else 0
+        action = "update" if context.get("action") == "update" else "install"
+        verb = "Update" if action == "update" else "Install"
+        out["title"] = f"{verb} theme “{_short(name, 80)}”"
+        out["changes"] = [
+            {"field": "theme", "label": "Theme", "after": f"{name} ({slug})"},
+            {
+                "field": "action",
+                "label": "Action",
+                "after": "Update installed theme" if action == "update" else "Install new theme",
+            },
+            {
+                "field": "source",
+                "label": "Source",
+                "after": _theme_source_label(p["source"]),
+            },
+            {"field": "level", "label": "Level", "after": f"L{level}"},
+            {
+                "field": "variables",
+                "label": "Variables",
+                "after": "Checked by Settings during install",
+            },
+        ]
+        if level >= 2:
+            out["changes"].append(
+                {
+                    "field": "code",
+                    "label": "May run script",
+                    "after": "Level 2",
+                }
+            )
+        out["risk"] = RISK_CODE_EXEC if level >= 2 else RISK_NORMAL
+        # The press runs the dashboard's own Install Theme route under the
+        # owner's cookie and the hook's exact-plan check.
+        out["apply"] = [step("POST", "/api/themes/install", {"source": p["source"]})]
     elif kind == KIND_CONNECTION_CONNECT:
         if not snapshot.get("known"):
             raise _fail("not_found", f"no connection provider '{p['slug']}'")
@@ -1316,6 +1361,8 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         # revision stays in the definition's history.
         KIND_WORKFLOW_SAVE,
         KIND_WORKFLOW_UPDATE,
+        # A theme card has no identity-checked delete or restore step.
+        KIND_THEME_INSTALL,
         # Each record keeps its history on the memory page, which restores a version.
         _memory_kind.KIND_CREWMATE_MEMORY,
         # The Hooks tab edits, switches off and deletes the hook the card made.
