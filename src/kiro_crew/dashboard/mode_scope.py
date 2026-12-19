@@ -168,8 +168,9 @@ def begin_pick(state: Any, slot: Any, *, own: bool = False) -> Pick:
     after the press read them is newer and wins. *own* (the owner's pick) also
     marks the chat's own pick now, so a press that reads its targets while this
     pick is still writing leaves the chat alone. Returns the undo for a pick that
-    is refused: it puts the own-pick mark back unless a newer pick came since, and
-    whose ``is_newest()`` says no newer pick in the chat began (:func:`after_pick`).
+    is refused: it takes the provisional mark back once every pick sharing it was
+    refused, unless one took effect since (:func:`note_own_pick`), and whose
+    ``is_newest()`` says no newer pick in the chat began (:func:`after_pick`).
     """
     if slot is None:
         return _begin_unnamed_pick(state)
@@ -181,18 +182,51 @@ def begin_pick(state: Any, slot: Any, *, own: bool = False) -> Pick:
     # An older pick's saved Trust for this chat is overtaken now, before this pick
     # writes: this pick's record never keeps it (the older one is refused at apply).
     drop_proposals(state, key)
-    before = getattr(slot, "_mode_own_pick", False) is True
-    if own and not before:
-        note_own_pick(state, slot, True)
+    holders = _provisional_picks(state)
+    # A card pick that took effect never undoes its share: a closed chat's entry goes here.
+    open_keys = {_session_of(s) for s in list(getattr(state, "_slots", {}).values())}
+    for stale in [k for k in holders if k not in open_keys and k != key]:
+        del holders[stale]
+    held: set[int] | None = None
+    if own:
+        marked = getattr(slot, "_mode_own_pick", False) is True
+        held = holders.get(key)
+        if held is not None and marked:
+            # The mark is still another pick's provisional one: this pick holds it too.
+            held.add(mine)
+        elif not marked:
+            # No mark (a holder left with none is stale): this pick sets a provisional one.
+            held = holders[key] = {mine}
+            _set_own_pick(state, slot, True)
+        else:
+            held = None  # a pick that took effect set it: this one never takes it back
 
     def _newest() -> bool:
         return gens.get(key, 0) == mine
 
     def _undo() -> None:
-        if own and not before and _newest():
-            note_own_pick(state, slot, False)
+        # The provisional mark goes once no pick that set or shared it is left,
+        # unless a pick took effect since (:func:`note_own_pick` drops the holders).
+        if held is None or holders.get(key) is not held or mine not in held:
+            return
+        held.discard(mine)
+        if not held:
+            del holders[key]
+            _set_own_pick(state, slot, False)
 
     return Pick(_undo, _newest, mine)
+
+
+_PROVISIONAL_ATTR = "_mode_own_pick_provisional"
+
+
+def _provisional_picks(state: Any) -> dict[str, set[int]]:
+    """Per session, the picks still deciding whose provisional own-pick mark it holds."""
+    holders = getattr(state, _PROVISIONAL_ATTR, None)
+    if not isinstance(holders, dict):
+        holders = {}
+        setattr(state, _PROVISIONAL_ATTR, holders)
+    return holders
 
 
 def _begin_unnamed_pick(state: Any) -> Pick:
@@ -230,7 +264,16 @@ def apply_fence(pick: Pick, slot: Any, mode: str) -> Callable[[], bool] | None:
 
 
 def note_own_pick(state: DashboardState, slot: Any, own: bool) -> None:
-    """Mark *slot*'s session's mode as its own pick (or as following All chats)."""
+    """Mark *slot*'s session's mode as its own pick (or as following All chats).
+
+    A pick that took effect decides the mark: no refused pick still pending
+    (:func:`begin_pick`) takes it back afterwards.
+    """
+    _provisional_picks(state).pop(_session_of(slot), None)
+    _set_own_pick(state, slot, own)
+
+
+def _set_own_pick(state: Any, slot: Any, own: bool) -> None:
     from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 

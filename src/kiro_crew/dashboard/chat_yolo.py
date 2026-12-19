@@ -379,9 +379,21 @@ def end_all(*, reason: str, off_thread: bool = False) -> int:
     """
     with _store.lock:
         ended = _clear_all_locked()
-        if not ended:
-            return 0
-        _changed(off_thread=off_thread)
+        armed = _store.armed
+        if ended:
+            _changed(off_thread=off_thread)
+    if not armed:
+        # Before the boot read the previous record: the ``offs`` bump fences the
+        # restore in this process, and the record goes too, so a crash before the
+        # restore runs brings no ended grant back (as a Settings off does).
+        if off_thread:
+            threading.Thread(
+                target=_drop_unread_record, kwargs={"reason": reason}, daemon=True
+            ).start()
+        else:
+            _drop_unread_record(reason=reason)
+    if not ended:
+        return 0
     if not off_thread:
         _flush()
     for grant in ended:
@@ -483,17 +495,58 @@ def set_available(on: bool, *, reason: str = "settings") -> bool:
     return True
 
 
-def _drop_unread_record() -> None:
-    """Remove the record the boot has not read yet, durably. Never raises."""
+def _drop_unread_record(*, reason: str = "") -> None:
+    """Remove the record the boot has not read yet, durably. Never raises.
+
+    With *reason*, each kept grant it removes is audited as ended, as the restore
+    would have audited it. Once the boot armed the store, memory (which the fence
+    already kept the ended grants out of) is written instead (:func:`_flush`), so
+    the change is on disk before the caller answers either way.
+    """
+    removed: list[ChatGrant] = []
     with _store.write_lock:
-        saved = kept_grants.remove_record(kept_grants.CHAT_YOLO_RECORD)
-        try:
-            kept_grants._sync_dir(kept_grants.kept_dir(), best_effort=False)
-        except Exception:
-            logger.warning("Could not sync the per-chat YOLO record removal", exc_info=True)
-            saved = False
         with _store.lock:
-            _store.saved = saved
+            armed = _store.armed
+        if not armed:
+            removed = _unread_grants() if reason else []
+            saved = _remove_record_durably()
+            with _store.lock:
+                _store.saved = saved
+            if not saved:
+                removed = []  # not cleared on disk: the not-saved notice says so, not an audit
+    if armed:
+        _flush()
+        return
+    _audit_kept_ended(removed, reason)
+
+
+def _remove_record_durably() -> bool:
+    """Remove the record and sync its directory. Returns whether both held.
+
+    Call with :attr:`_Store.write_lock` held. Never raises.
+    """
+    saved = kept_grants.remove_record(kept_grants.CHAT_YOLO_RECORD)
+    try:
+        kept_grants._sync_dir(kept_grants.kept_dir(), best_effort=False)
+    except Exception:
+        logger.warning("Could not sync the per-chat YOLO record removal", exc_info=True)
+        saved = False
+    return saved
+
+
+def _unread_grants() -> list[ChatGrant]:
+    """The grants the record the boot has not read yet holds. Never raises."""
+    body = kept_grants.read_record(kept_grants.CHAT_YOLO_RECORD, _RECORD_KIND)
+    return _parse(body)[1] if body else []
+
+
+def _audit_kept_ended(ended: list[ChatGrant], reason: str) -> None:
+    for grant in ended:
+        _audit(
+            "mode_change:yolo",
+            "disabled",
+            f"{grant.slot}, scope:chat, kept_after_restart, reason:{reason}",
+        )
 
 
 def grants() -> list[ChatGrant]:
