@@ -344,8 +344,11 @@ order, and the order is load-bearing:
 4. Wait for the update coordinator's stop (bounded), then cancel in-flight
    handler tasks.
 5. Stop the cron service, then the heartbeat service.
-6. Stop the pooled MCP gateway broker and its backends (spawned in their own
-   session, so they would otherwise outlive the gateway).
+6. Start stopping the pooled MCP gateway broker and its backends (spawned in
+   their own session, so they would otherwise outlive the gateway). The stop's
+   own bound is longer than the whole graceful budget, so it runs beside step 7
+   and the steps after it, and is awaited last; a deadline cut leaves it running
+   through the exit's tail.
 7. Concurrently: stop the adaptive controller, cancel subagents, close all
    sessions, close WebSocket connections and then the dashboard runner, close
    each channel client, and cancel background tasks (model download, feature
