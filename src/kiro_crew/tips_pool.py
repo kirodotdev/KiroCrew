@@ -11,8 +11,10 @@ resolving for existing callers and tests.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, Tuple
+from types import MappingProxyType
+from typing import Any, Dict, Mapping, Tuple
 
 # Provenance stamp of the public/open-source pool: the bundled
 # ``data/tips_curated.json`` plus the ``docs/*.md`` scan catalog.  Persisted in
@@ -97,6 +99,13 @@ class TipsPool:
     # served. Empty by default: a pool with no exploratory bank shows no
     # thinking-row tips, and the public bank is never used as a fallback.
     exploratory: Tuple[Dict[str, Any], ...] = field(default_factory=tuple)
+    # Optional pick weight per curated tip id: a tip with weight 2.0 is twice as
+    # likely to be picked as one without an entry (weight 1.0), by the card's
+    # weighted pick and its random explore pick alike. Empty by default, which is
+    # the uniform pick. An id that names no tip of this pool is ignored. Each
+    # weight must be a finite number above zero; anything else is refused when the
+    # pool is built.
+    weights: Mapping[str, float] = field(default_factory=dict, hash=False)
 
     def __post_init__(self) -> None:
         """Validate the pool's shape at CONSTRUCTION, in the composition root.
@@ -126,6 +135,25 @@ class TipsPool:
         # Frozen dataclass: normal assignment is refused, so freeze the coerced
         # containers in via object.__setattr__ (the documented pattern, same as
         # PlatformContext.__post_init__).
+        if not isinstance(self.weights, Mapping):
+            raise TypeError(
+                f"TipsPool.weights must be a mapping, got {type(self.weights).__name__}"
+            )
+        for tip_id, weight in self.weights.items():
+            if (
+                not isinstance(tip_id, str)
+                or isinstance(weight, bool)
+                or not isinstance(weight, (int, float))
+                or not math.isfinite(weight)
+                or weight <= 0
+            ):
+                raise ValueError(
+                    f"TipsPool.weights[{tip_id!r}] must be a finite number above zero, "
+                    f"got {weight!r}"
+                )
+        object.__setattr__(
+            self, "weights", MappingProxyType({k: float(v) for k, v in self.weights.items()})
+        )
         for name in ("curated", "catalog", "metric_tip_ids", "exploratory"):
             value = getattr(self, name)
             if isinstance(value, tuple):

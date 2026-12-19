@@ -1173,4 +1173,16 @@ def test_the_hooks_in_large_modules_follow_their_counter(path, emit, feature):
 def test_every_counted_feature_has_a_hook():
     """A value joins the list only with the change that sends it."""
     sent = {f for _, _, e in _HOOKS for f in e} | {"schedule_run", "subagent", "workflow_run"}
-    assert sent == set(feature_days.COUNTED_FEATURES)
+    assert sent == set(feature_days.PUBLIC_FEATURES)
+
+
+def test_the_edition_features_have_no_public_hook_and_are_counted_when_sent(home, points):
+    """An edition's own hook counts these through ``record_feature``; the public build sends none."""
+    hooks = {f for _, _, e in _HOOKS for f in e}
+    assert not hooks & set(feature_days.EDITION_FEATURES)
+    assert set(feature_days.COUNTED_FEATURES) == (
+        set(feature_days.PUBLIC_FEATURES) | set(feature_days.EDITION_FEATURES)
+    )
+    for feature in feature_days.EDITION_FEATURES:
+        _use(feature)
+    assert {p["feature"] for p in points} >= set(feature_days.EDITION_FEATURES)
