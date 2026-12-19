@@ -3,8 +3,8 @@
 The scheduled update checks (provider-driven and the legacy layout-aware one) only
 stage a managed-venv build or announce an update. The one unattended restart is
 the overnight update (:mod:`kiro_crew.update_overnight`), which the coordinator loop
-runs after its midnight check; it restarts even while work runs, after a short
-grace, and the chats it cuts resume after the restart.
+runs after its midnight check; it restarts even while work runs, without
+waiting, and the chats it cuts resume after the restart.
 Also here: the effect an update would have, the in-flight-work census, and the
 callback drain and pause release the user-clicked restart takes
 (:mod:`kiro_crew.restart_admission`).
@@ -1071,7 +1071,7 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
                     # be cancelled moments later, before its outcome is audited.
                     logger.info("Auto-update not started: the gateway is shutting down")
                     return
-                logger.info("Auto-update enabled for managed install — building beside it")
+                logger.info("Update overnight is on, building the update beside the install")
                 await self._auto_apply_wheel_update(
                     str(info.get("channel") or ""), str(info.get("latest_version") or "")
                 )

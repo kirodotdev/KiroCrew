@@ -11,8 +11,9 @@ const { waitForServiceRebind, waitForProcessExit } = require("../../gateway-reco
 const { secretCandidates } = require("../../home-dir");
 
 // How long the pre-update stop waits for an adopted gateway to release the port
-// once it accepted the stop. The backend's own shutdown finishes inside an 18s
-// hard deadline, so this covers a full graceful stop with margin.
+// once it accepted the stop. The backend's own shutdown is budgeted at 20s (10s
+// cooperative plus 10s margin, gateway_shutdown_budget.py), so this covers a
+// full graceful stop with margin.
 const ADOPTED_UPDATE_STOP_TIMEOUT_MS = 30_000;
 
 /**
@@ -107,8 +108,9 @@ function createShutdown({
       timeoutMs,
       userStop,
       restart,
-      // 3s PowerShell + 2s WMIC + 5s taskkill fits inside the 18s hard
-      // shutdown deadline. The tree sweep is awaited because taskkill can emit
+      // 3s PowerShell + 2s WMIC + 5s taskkill fits inside this stop's own hard
+      // deadline, 18s (timeoutMs, 15s by default, plus the 3s safety net in
+      // gateway-stop.js). The tree sweep is awaited because taskkill can emit
       // the parent's exit while descendants are still being reaped.
       killTreeFn: killGatewayTreeOnWindowsBounded,
       log: glog,
