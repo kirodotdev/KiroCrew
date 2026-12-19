@@ -854,7 +854,9 @@ async def test_an_empty_window_forced_save_preserves_the_last_copied_row(tmp_pat
 
     child.messages.clear()
     # Distinguish writing the slot's marker from leaving its birth metadata alone.
-    state.conversation_log.update_metadata(_key(child), {"fork_copy_end_mid": ""})
+    await asyncio.to_thread(
+        state.conversation_log.update_metadata, _key(child), {"fork_copy_end_mid": ""}
+    )
     assert await save_slot_off_loop(state, child, force=True, best_effort=False)
     assert state.conversation_log.get_metadata(_key(child))["fork_copy_end_mid"] == marker
 
