@@ -1658,8 +1658,8 @@ class DashboardConfig:
         default=False,
         metadata=_meta(
             "Model-written Tips",
-            "Adds tips the model writes from your recent activity. Each one costs a "
-            "model call. No effect while tips are off.",
+            "Adds tips the model writes from your recent activity. Each batch of new "
+            "tips costs one background model call. No effect while tips are off.",
         ),
     )
     github_hosts: list[str] = field(

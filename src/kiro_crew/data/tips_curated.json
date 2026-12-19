@@ -75,12 +75,12 @@
       "id": "delegate-independent-work",
       "feature": "Subagents",
       "title": "Delegate independent work",
-      "body": "Independent tasks? Type **Run these tasks in parallel.** in chat. Open Subagent settings to set how many run at once.",
+      "body": "Independent tasks? Type **Run these tasks in parallel.** in chat.",
       "why": "",
       "doc": "",
       "doc_link": "subagents.md",
       "cta_prompt": "",
-      "action": { "kind": "route", "label": "Open Subagent settings", "route": "/settings/agent?highlight=key:agent.max_subagents" }
+      "action": { "kind": "route", "label": "Set how many run at once", "route": "/settings/agent?highlight=key:agent.max_subagents" }
     },
     {
       "id": "local-telemetry",
