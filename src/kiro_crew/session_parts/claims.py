@@ -944,9 +944,13 @@ async def is_provider_alive(self: SessionManager, key: str) -> bool | None:
     return await self._allocation_boundary().is_provider_alive(key)
 
 
-def get_approval_policy(self: SessionManager, key: str) -> str:
-    """Return a folded session approval policy."""
-    return self._allocation_boundary().get_approval_policy(key)
+def get_approval_policy(self: SessionManager, key: str, *, yolo_session: str = "") -> str:
+    """Return a folded session approval policy.
+
+    *yolo_session*: the chat whose own YOLO also keeps a stored ``"auto"``
+    (``turn_session.yolo_session_of``, for a sub-agent key).
+    """
+    return self._allocation_boundary().get_approval_policy(key, yolo_session=yolo_session)
 
 
 def approval_revocation(self: SessionManager, key: str) -> int:

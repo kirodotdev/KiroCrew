@@ -9,6 +9,7 @@ import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from 
 import { useUserRowSpeaker } from './chat/shared-crew/MessageByline'
 import {
   switchSlot, openActivityPanel, openActivityToTab, selectSubagent, mcpAppKey, selectSlotToolLog, setPendingInput, selectPageLoaded, abortActiveOlderFetch,
+  crewItemsRows,
 } from '../store/chatSlice'
 import { isDraftApplied, mergeReplyIntoDraft } from '../utils/chatDrafts'
 import type { ComposeSendOutcome, ComposeSendResult } from '../components/chat/GrillCard'
@@ -35,7 +36,8 @@ import { useModelPickerModels, useNewSessionPicks, useSessionChoices, useSlotSel
 import { useCrewModeSwitch } from './chat/page/crewModeSwitch'
 import ConductorModeEffect from '../components/crew/ConductorModeEffect'
 import { crewModeRoot, crewRootOf, mateRootOf, showsAsCrewMode } from '../lib/crewMode'
-import { useCrewMode } from '../hooks/usePreviewFlag'
+import { useCrewMode, usePreviewFlag } from '../hooks/usePreviewFlag'
+import { PREVIEW_CREW_API_DATA } from '../utils/previewFlags'
 import { useCrewRoot } from '../components/crew/useCrewRoot'
 import { useSteerDelivery, useRefusedPress, useRegenerate } from './chat/page/turnActions'
 import { useTranscriptScrollRefs, useTranscriptPaging } from './chat/page/transcriptPaging'
@@ -195,7 +197,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const {
     messages, messagesRef, kiroCrewVersion, completedTurnCount, knowledgeFetch, knowledgeFetchRef, softStopAtMapRef, sentMessages, slotRunning, slotRunningRef, turnDisclosure, setTurnDisclosureFor,
     toolDisclosure, setToolDisclosureFor, turnRowMayBeLive, composerBusy, projectLocked, slotStopping, slotLoading, slotSwitchTarget, pendingQuestion, restoredQuestionNotice, pendingFollowup,
-    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipError,
+    folderSuggestion, followupTsBySlot, splitMode, setSplitMode, clearSplitOnSelect, crewWindow, openEmbeddedCrewWindow, navigateToEmbeddedSlot, splitAnchor, setSplitAnchor, activeTip, dismissTip, tipError, tipTurnId,
     slotState, contextPct, contextTokens, activityOpen, slotHasMore, slotOldestIndex, cursorIsForActiveSlot, loadingOlder, olderFailed, activeViewIsBoundedPage, history, historyHasMore, environmentStart,
   } = useActiveSlotState({
     embedded, embedMode, popout, navigate, searchParams, activeSlot,
@@ -951,14 +953,18 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     embedChatFrame: embedMode === 'chat' && (popout || location.pathname.startsWith('/embed/')),
   })
 
-  // The rows the virtualizer draws (see transcriptRows).
+  // The rows the virtualizer draws (see transcriptRows). The stored rows stay
+  // on /api so cache restores, live merges and other consumers never reuse the overlay.
+  const crewItemsPreview = usePreviewFlag(PREVIEW_CREW_API_DATA)
+  const overlay = useAppSelector(s => crewItemsPreview ? s.chat.crewItemsOverlay : undefined)
+  const visibleMessages = useMemo(() => crewItemsRows(messages, overlay), [messages, overlay])
   const { renderedTranscript, renderedDisplayItems } = useTranscriptRows({
-    messages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, appToolCallIds, displayItemsRef, scrollerRef,
+    messages: visibleMessages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, crewItemsPreview, appToolCallIds, displayItemsRef, scrollerRef,
   })
   // The rows draw the deferred snapshot, which trails the live list while a
   // landed page waits to render: in that window a loaded message can have no
   // row yet, and the jumps wait for the rows instead of giving the message up.
-  const rowsTrailList = renderedTranscript.messages !== messages
+  const rowsTrailList = renderedTranscript.messages !== visibleMessages
 
   // Pinned prompt: keep the enablement ref in sync (updatePinnedPrompt is declared
   // above chatConfig and reads it through a ref), and recompute after the list
@@ -1365,6 +1371,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               footerActivityKey={!slotLoading && slotSwitchTarget !== activeSlot && (slotRunning || !currentSlot?.preparing) ? transcriptActivityKey(messages) : undefined}
               footerSentHere={turnSentHere(messages)}
               footerToolsReturned={footerToolsReturned}
+              tipTurnId={tipTurnId}
               liveFoot={<EngineSubagentLiveCard slot={activeSlot} running={slotRunning} turnMark={`${currentSlot?.turn_gen ?? ''}:${currentSlot?.turn ?? ''}`} />}
               toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier}
               barSpinner={pinned || pageWalkShown ? null : olderSpinner} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}

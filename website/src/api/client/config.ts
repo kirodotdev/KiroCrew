@@ -33,6 +33,34 @@ export type StrandsProviderTestCode =
   | 'unreachable'
   | 'vendor_error'
 
+/**
+ * Why a Strands provider's Fetch models failed (`POST /api/strands-providers/models`).
+ * A code, not text, so the card words the remedy in the reader's language.
+ */
+export type StrandsProviderModelsCode =
+  | 'unknown_entry'
+  | 'no_key'
+  | 'header_unusable'
+  | 'url_refused'
+  | 'redirect'
+  | 'auth'
+  | 'not_listed'
+  | 'bad_reply'
+  | 'no_models'
+  | 'timeout'
+  | 'unreachable'
+  | 'vendor_error'
+
+/** The answer of Fetch models: the vendor's model ids when `ok`, else `code`. */
+export interface StrandsProviderModelsResult {
+  ok: boolean
+  code?: StrandsProviderModelsCode
+  /** The vendor's HTTP status, when it answered. */
+  status?: number
+  /** Model ids that passed the gateway's allowlist, in the vendor's order. */
+  models?: string[]
+}
+
 /** The Strands project's Python environment (`GET /api/strands-python-env`). */
 export interface StrandsPythonEnvStatus {
   /** The environment's path on the gateway host. */
@@ -112,6 +140,13 @@ export interface AcpBackendProbe {
    * because a gateway that predates this field sends none.
    */
   found_version?: string
+  /**
+   * Set only on a `'missing'` row whose ACP adapter is the missing component: the
+   * harness's own CLI, which DOES resolve on the gateway host (`codex` beside a
+   * missing `codex-acp`). The card then asks for the adapter by name, not for the
+   * harness. OPTIONAL because a gateway that predates this field sends none.
+   */
+  present_components?: string[]
   /**
    * Installed on disk, but the RUNNING gateway already resolved its absence and
    * cached that for the process's life — so a session started now would still
@@ -313,6 +348,8 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     // model; the answer names a status and a reason code, never the vendor's body.
     strandsProviderTest: (id: string) =>
       post('/api/strands-providers/test', { id }).then(j) as Promise<StrandsProviderTestResult>,
+    strandsProviderModels: (id: string) =>
+      post('/api/strands-providers/models', { id }).then(j) as Promise<StrandsProviderModelsResult>,
     // Owner-only. The Strands project's Python environment, and the background job
     // that creates it and installs the pinned packages, from one https index if named.
     strandsPythonEnv: () =>

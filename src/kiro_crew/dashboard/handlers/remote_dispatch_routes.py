@@ -557,6 +557,11 @@ async def peer_call(
                 # remote-dispatch preview off) answers aiohttp's plain 404. It is
                 # still a 404: callers branch on the status, and no body is read.
                 return 404, None
+            if ctype != "application/json" and int(upstream.status) >= 500:
+                # aiohttp's page for a crew route that raised: it may have acted first.
+                raise CrewCallError(
+                    502, "crew_peer_server_fault", "that crew failed while handling the call"
+                )
             if ctype != "application/json":
                 raise CrewCallError(
                     502, "proxy_content_type_refused", "that crew answered with a non-JSON reply"
@@ -620,7 +625,7 @@ def _outbound(text: str) -> str:
 
 
 def _slot_ok(slot: object) -> bool:
-    return isinstance(slot, str) and bool(_PEER_SLOT_RE.match(slot)) and bool(slot.strip("."))
+    return isinstance(slot, str) and bool(_PEER_SLOT_RE.fullmatch(slot)) and bool(slot.strip("."))
 
 
 def _record(state: "DashboardState") -> dict[str, set[tuple[str, str]]]:
@@ -1116,6 +1121,16 @@ async def _close(
     )
     from kiro_crew.dashboard.handlers import remote_ingest
 
+    # The crew's DELETE counted the slot's background jobs running when its tab closed.
+    raw_jobs = payload.get("background_jobs_running") if isinstance(payload, dict) else None
+    jobs = (
+        {"background_jobs_running": raw_jobs}
+        if 200 <= status < 300
+        and isinstance(raw_jobs, int)
+        and not isinstance(raw_jobs, bool)
+        and 0 < raw_jobs <= 10_000
+        else {}
+    )
     if (
         board
         and (200 <= status < 300 or remote_ingest.slot_gone(status, payload))
@@ -1124,7 +1139,13 @@ async def _close(
         # A retired binding's slot is closed on its crew: its entry reads destroyed.
         await _forget_locked(state, caller, instance_id, slot)
         destroyed = await remote_ingest.mark_destroyed(state, board, instance_id, slot)
-        return {"target": slot, "crew": instance_id, "closed": True, "destroyed": destroyed}
+        return {
+            "target": slot,
+            "crew": instance_id,
+            "closed": True,
+            "destroyed": destroyed,
+            **jobs,
+        }
     if status == 404:
         # Already gone on the crew: nothing left to drive, so the record goes too.
         await _forget_locked(state, caller, instance_id, slot)
@@ -1132,7 +1153,7 @@ async def _close(
     if not 200 <= status < 300:
         raise _peer_error(status, payload, "could not close the crew session", crew=instance_id)
     await _forget_locked(state, caller, instance_id, slot)
-    return {"target": slot, "crew": instance_id, "closed": True}
+    return {"target": slot, "crew": instance_id, "closed": True, **jobs}
 
 
 def _read_since(raw: object) -> int | None:

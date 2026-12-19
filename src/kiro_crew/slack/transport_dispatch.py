@@ -65,7 +65,7 @@ from kiro_crew.platform import current_context
 from kiro_crew.security import redact, redact_local_paths
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation import SessionClosingError
-from kiro_crew.slack import roles_notice, thread_trust
+from kiro_crew.slack import channel_yolo, roles_notice, thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
 from kiro_crew.slack.channel_crew import (
     chat_runs_bot,
@@ -1214,8 +1214,9 @@ async def handle_message_transport(
             TeeRenderer(renderer, _live) if _live is not None else renderer,
             approval_mode=approval_mode,
             decider=decider,
-            # Slack's own YOLO (a dashboard-only CLI grant does not reach Slack).
-            soft_confirm_yolo=is_yolo_mode,
+            # Slack's own YOLO (a dashboard-only CLI grant does not reach Slack),
+            # or this channel's own (``channel_yolo``), read per request.
+            soft_confirm_yolo=lambda: is_yolo_mode() or channel_yolo.live(channel),
             # Preserve native handle_message's auto_approve_subagent_spawn hook:
             # auto-approve spawn_run when the context builder's hook is enabled,
             # regardless of the interactive ladder. The predicate takes the
@@ -1227,9 +1228,10 @@ async def handle_message_transport(
             # permission request so a mid-turn Trust click takes effect for the
             # remaining tools in the same turn. The grant is the owner's: a shared
             # user's turn in a trusted thread still asks.
-            auto_approve_session=lambda: (
-                not is_shared_listed(user_id) and is_slack_session_trusted(session_key)
-            ),
+            # This channel's own YOLO is read here too, per request, so its
+            # expiry or ``/yolo off`` stops it mid-turn.
+            auto_approve_session=lambda: channel_yolo.live(channel)
+            or (not is_shared_listed(user_id) and is_slack_session_trusted(session_key)),
             # A shared user's own grant on this session: it takes the event,
             # since it never answers a helper agent's call.
             auto_approve_sender=lambda event: (

@@ -15,9 +15,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ChevronLeft, ExternalLink } from 'lucide-react'
+import { CheckCircle, ChevronDown, ChevronLeft, ExternalLink } from 'lucide-react'
 import ChatPane from '../../components/ChatPane'
 import ErrorNotice from '../../components/ErrorNotice'
+import StatusNotice from '../../components/StatusNotice'
+import { isTerminalApprovalRefusal } from '../../api/apiError'
 import { RunInTerminalScope } from '../../components/runInTerminalScope'
 import { useSlotRunsHere } from '../../components/sessionEnvironmentHooks'
 import { useRunInTerminalBridge, useRunInTerminalRefs } from '../../hooks/useRunInTerminalBridge'
@@ -29,10 +31,16 @@ import { api } from '../../api/client'
 import { useAppDispatch, useAppSelector } from '../../store'
 import { addSlotOptimistic, updateSlot } from '../../store/dashboardSlice'
 import { slotRowByKey } from '../../store/slotIndex'
-import { CREW_GROUP_TONE, crewRouteNotServed, crewWorkerGroupOfRow } from '../../lib/crewWorkers'
+import { CREW_GROUP_LABEL_KEY, CREW_GROUP_TONE, WAKE_APP_UNKNOWN, WAKE_RESULT_KEY, crewRouteNotServed, crewWorkerGroupOfRow, isWakeKey, wakeResultTone } from '../../lib/crewWorkers'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
-import type { ChatSlot } from '../../types'
+import type { ChatSlot, PendingApproval } from '../../types'
+import { coordinatorTarget, nativeTarget } from '../../types/approvalTarget'
+import { ApprovalInputText } from '../../components/ApprovalInputText'
+import { COMMAND_WRAP, CuedScrollBox } from '../../components/chat-input/CuedScrollBox'
+import { SoftConfirmWarning } from '../../components/chat-input/SoftConfirmCard'
+import { Btn } from '../../components/ui'
 import MateSessionsList, { MateSessionRecap, useMateSessionWorkers } from './MateSessionsList'
+import { useSlotActivity } from './useSlotActivity'
 
 export interface BotSessionsPanelTabProps {
   /** The Bot thread's slot key: the root its sessions are stamped with. */
@@ -63,7 +71,7 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   const { t } = useTranslation()
   if (openKey) {
     return (
-      <BotSessionView key={openKey} root={root} sessionKey={openKey} liveSlots={liveSlots} slotsLoaded={slotsLoaded}
+      <BotSessionView key={openKey} root={root} mateName={mateName} sessionKey={openKey} liveSlots={liveSlots} slotsLoaded={slotsLoaded}
         onBack={() => onOpenKey(null)} onReopened={onOpenKey} onOpenInChat={onOpenInChat} onPaneFocusChange={onPaneFocusChange} panelHidden={panelHidden} />
     )
   }
@@ -77,8 +85,9 @@ export default function BotSessionsPanelTab({ root, mateName, liveSlots, slotsLo
   )
 }
 
-function BotSessionView({ root, sessionKey, liveSlots, slotsLoaded, onBack, onReopened, onOpenInChat, onPaneFocusChange, panelHidden }: {
+function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, onBack, onReopened, onOpenInChat, onPaneFocusChange, panelHidden }: {
   root: string
+  mateName: string
   sessionKey: string
   liveSlots: readonly ChatSlot[]
   slotsLoaded: boolean
@@ -101,6 +110,7 @@ function BotSessionView({ root, sessionKey, liveSlots, slotsLoaded, onBack, onRe
   const [reopenFailed, setReopenFailed] = useState(false)
   const title = sessionDisplayTitle({ key: sessionKey, title: worker?.title || slot?.title || '' })
   const group = worker?.group ?? (slot ? crewWorkerGroupOfRow(slot) : undefined)
+  const resultTone = wakeResultTone(worker?.wake_result)
   const remote = worker?.remote_crew
   // The view is keyed on the open session, so Back or opening another session
   // unmounts it: a reopen that answers after that changes nothing.
@@ -193,8 +203,16 @@ function BotSessionView({ root, sessionKey, liveSlots, slotsLoaded, onBack, onRe
   const claimsKeys = paneFocused && !panelHidden
   useEffect(() => { focusChangeRef.current?.(claimsKeys) }, [claimsKeys])
   useEffect(() => () => focusChangeRef.current?.(false), [])
+  // A turn an app woke the Bot in: the session is the app's, read here only.
+  // Kept once seen: between the live row leaving and the list's re-read naming
+  // the ended turn, neither says it, and the view must not offer a reopen.
+  const wokenSeen = useRef('')
+  const wokenBy = worker?.woken_by || (isWakeKey(sessionKey) ? WAKE_APP_UNKNOWN : '') || wokenSeen.current
+  wokenSeen.current = wokenBy
   let body: ReactNode
-  if (remote) {
+  if (wokenBy) {
+    body = <BotWakeView sessionKey={sessionKey} app={wokenBy} bot={mateName} running={worker ? worker.status !== 'closed' : !!slot?.running} approval={slot?.pending_approval ? slot.pending_approval_info ?? null : null} reply={worker?.summary || ''} result={worker?.wake_result || ''} />
+  } else if (remote) {
     body = <p className="m-0 p-4 text-[13px] text-muted" data-testid="bot-session-remote">{t('pages.membersPage.sessions_panel_remote', { crew: remote })}</p>
   } else if (slot) {
     body = (
@@ -234,14 +252,14 @@ function BotSessionView({ root, sessionKey, liveSlots, slotsLoaded, onBack, onRe
             {t('pages.membersPage.profile_sessions_tab')}
           </button>
           <span className="flex-1" aria-hidden="true" />
-          <button type="button" onClick={() => setRecapOpen(o => !o)} aria-expanded={recapOpen} data-testid="bot-session-recap-toggle"
+          {!wokenBy && <button type="button" onClick={() => setRecapOpen(o => !o)} aria-expanded={recapOpen} data-testid="bot-session-recap-toggle"
             className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-1 text-[12px] text-muted hover:text-text hover:bg-bg-hover cursor-pointer">
             {t('pages.membersPage.sessions_panel_recap')}
             <ChevronDown size={13} className={`transition-transform ${recapOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
-          </button>
+          </button>}
           {/* A link, not a button: it leaves for the chat page, and the guarded
               handler asks about unsaved drafts first. */}
-          {!remote && (
+          {!remote && !wokenBy && (
             <a href={`/chat?sid=${encodeURIComponent(sessionKey)}`} data-testid="bot-session-open-in-chat"
               onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); onOpenInChat(sessionKey) }}
               className="inline-flex items-center gap-1 px-1 py-1 text-[12px] text-muted hover:text-text hover:underline">
@@ -251,19 +269,123 @@ function BotSessionView({ root, sessionKey, liveSlots, slotsLoaded, onBack, onRe
           )}
         </div>
         <div className="flex items-center gap-2 px-1.5 min-w-0">
-          {group && <span className={`shrink-0 inline-block h-2 w-2 rounded-full bg-current ${CREW_GROUP_TONE[group]}`} aria-hidden="true" />}
+          {group && <span className={`shrink-0 inline-block h-2 w-2 rounded-full bg-current ${resultTone || CREW_GROUP_TONE[group]}`} aria-hidden="true" />}
           <span className="flex-1 min-w-0 truncate text-[13px] font-semibold" data-testid="bot-session-title">{title}</span>
         </div>
       </div>
       {/* No hand-off: the Members page holds unsaved Profile, schedule and crew-editor drafts. */}
       {listFailed && <div className="shrink-0 px-3 pt-2"><ErrorNotice variant="inline" message={t('pages.membersPage.sessions_read_failed')} /></div>}
       {actionError && <div className="shrink-0 px-3 pt-2"><ErrorNotice variant="inline" message={actionError} onDismiss={() => setActionError('')} /></div>}
-      {recapOpen && (
+      {recapOpen && !wokenBy && (
         <div className="shrink-0 max-h-[40%] overflow-y-auto px-3.5 py-2.5 border-b border-border">
           <MateSessionRecap root={root} worker={sessionKey} rowTitle={title} />
         </div>
       )}
       <div className="flex-1 min-h-0 flex flex-col">{body}</div>
+    </div>
+  )
+}
+
+/** A turn an app woke the Bot in, read-only: the session belongs to the app, which
+ *  reads its reply, so the owner gets no composer, reopen or chat page for it. While
+ *  it runs the view says what it does; once it ends, the start of its reply. */
+function BotWakeView({ sessionKey, app, bot, running, approval, reply, result }: {
+  sessionKey: string
+  app: string
+  /** The Bot's display name. */
+  bot: string
+  running: boolean
+  /** The tool call the turn waits on the owner for, or null. */
+  approval: PendingApproval | null
+  reply: string
+  /** An ended turn's result (`wake_result`): anything but `completed` is said. */
+  result: string
+}) {
+  const { t } = useTranslation()
+  const activity = useSlotActivity(running ? sessionKey : '', { running })
+  const now = activity.kind === 'tool' && activity.text ? activity.text : t('pages.membersPage.pill_app_turn', { app })
+  return (
+    <CuedScrollBox className="p-4 [&>div]:flex [&>div]:flex-col [&>div]:gap-3" testId="bot-session-wake" label={t('pages.membersPage.sessions_panel_wake_reply')}>
+      {/* While an approval is open its card says what the owner can do. */}
+      {!(running && approval) && <p className="m-0 text-[13px] text-muted" data-testid="bot-session-wake-note">{t('pages.membersPage.sessions_panel_wake_note', { app, name: bot })}</p>}
+      {/* No hand-off: the Members page holds unsaved Profile, schedule and crew-editor drafts. */}
+      {!running && (result === 'failed' || result === 'incomplete') && (
+        <div data-testid="bot-session-wake-result"><ErrorNotice variant="inline" message={t(WAKE_RESULT_KEY[result])} /></div>
+      )}
+      {!running && result === 'cancelled' && (
+        <p className="m-0 text-[13px] text-muted" data-testid="bot-session-wake-result">{t(WAKE_RESULT_KEY[result])}</p>
+      )}
+      {running && approval ? (
+        <WakeApproval key={approval.request_id + (approval.request_mid || '')} sessionKey={sessionKey} app={app} approval={approval} />
+      ) : running ? (
+        <p className="m-0 text-[13px] text-text" data-testid="bot-session-wake-now">{now}</p>
+      ) : reply ? (
+        <div className="flex flex-col gap-1">
+          <span className="text-[11px] font-semibold uppercase tracking-[1px] text-muted">{t('pages.membersPage.sessions_panel_wake_reply')}</span>
+          <p className="m-0 text-[13px] text-text whitespace-pre-wrap break-words" data-testid="bot-session-wake-reply">{reply}</p>
+        </div>
+      ) : result !== 'completed' ? null : (
+        <p className="m-0 text-[13px] text-muted" data-testid="bot-session-wake-no-reply">{t('pages.membersPage.sessions_panel_wake_no_reply')}</p>
+      )}
+    </CuedScrollBox>
+  )
+}
+
+/** The tool call a wake turn waits on, with the owner's Approve and Reject: the
+ *  same per-slot decision a chat's own approval card sends (`api.decideApproval`). */
+function WakeApproval({ sessionKey, app, approval }: { sessionKey: string; app: string; approval: PendingApproval }) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [settled, setSettled] = useState(false)
+  const target = approval.origin === 'coordinator'
+    ? coordinatorTarget(approval.request_id, sessionKey, approval.request_instance)
+    : nativeTarget(approval.request_id, sessionKey, approval.request_mid)
+  // A deny-rule override takes decisions of its own, which only the chat's own
+  // card sends, and an app's turn is not offered one: Reject alone, and why.
+  const approvable = approval.deny_override !== '1'
+  // An irreversible cloud command warns first and its approve reads Allow once.
+  const softConfirm = !!approval.soft_confirm
+  const decide = async (action: 'approve' | 'reject_once') => {
+    if (busy || settled || !target) return
+    setBusy(true)
+    setFailed(false)
+    try { await api.decideApproval(target, action) } catch (err) {
+      if (isTerminalApprovalRefusal(err)) setSettled(true)
+      else setFailed(true)
+    }
+    setBusy(false)
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-warn p-3" data-testid="bot-session-wake-approval">
+      <p className="m-0 text-[13px] font-semibold">{t(CREW_GROUP_LABEL_KEY.approval)}</p>
+      <p className="m-0 text-[12px] break-words">
+        <span className="font-semibold">{approval.tool}</span>
+        {approval.tool_purpose ? <span className="text-muted"> · {approval.tool_purpose}</span> : null}
+      </p>
+      {approval.tool_input && (
+        <CuedScrollBox className="max-h-[160px] [&>div]:my-0" testId="approval-input" label={t('components.crewMode.approval_input_label')}>
+          <pre className={`m-0 px-2 py-2 rounded-md border border-border bg-bg-elevated text-[12px] leading-5 font-mono whitespace-pre-wrap ${COMMAND_WRAP}`}><ApprovalInputText text={approval.tool_input} /></pre>
+        </CuedScrollBox>
+      )}
+      {softConfirm && <SoftConfirmWarning why={approval.soft_confirm_why} />}
+      {!approvable && <p className="m-0 text-[12px] text-muted" data-testid="bot-session-wake-blocked">{t('pages.membersPage.sessions_panel_wake_blocked', { app })}</p>}
+      {/* No hand-off: the Members page holds unsaved Profile, schedule and crew-editor drafts. */}
+      <StatusNotice tone="info" message={settled ? t('components.approvalCard.approval_no_longer_pending') : null} />
+      {failed && <ErrorNotice variant="inline" message={t('components.approvalCard.decision_failed')} />}
+      {!settled && <div className="flex flex-wrap gap-2">
+        {approvable && (
+          <Btn primary={!softConfirm} className="min-h-11" disabled={busy || !target} onClick={() => { void decide('approve') }} data-testid="bot-session-wake-approve">
+            {softConfirm && <CheckCircle size={12} className="shrink-0" />}
+            {softConfirm ? t('components.chatInput.allow_once') : t('components.crewMode.approval_approve')}
+          </Btn>
+        )}
+        {/* Reject answers this one call: a batch's rejection would refuse the calls
+            after it unasked, which this card never showed. */}
+        <Btn className="min-h-11" disabled={busy || !target} onClick={() => { void decide('reject_once') }} data-testid="bot-session-wake-reject">
+          {t('components.crewMode.approval_reject')}
+        </Btn>
+      </div>}
     </div>
   )
 }

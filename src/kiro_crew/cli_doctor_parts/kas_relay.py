@@ -136,7 +136,8 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
     row: it reads the same spec files. Crew is the auth owner, so the vault row is
     the only credential row -- unless ``agent.kas_api_key_sign_in`` hands the
     engine ``KIRO_API_KEY`` (``auth.bridge.api_key_sign_in_applies``), which the
-    owner row then names instead.
+    owner row then names instead, saying whether a stored sign-in is kept unused
+    (``agent.kas_api_key_first``) or absent.
     """
     from kiro_crew.agent_sdk import backend_install, kas_bundle
     from kiro_crew.agent_sdk.host_auth import for_terminal, kas_key_waits_note
@@ -243,7 +244,15 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
         signed_in = False
         identity_line = None
     if key_signs_in:
-        print("  auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in; no Kiro Crew sign-in)")
+        # The key also applies over a stored sign-in when agent.kas_api_key_first
+        # puts it first, so the row says which of the two cases this is.
+        if signed_in:
+            print(
+                "  auth owner:  KIRO_API_KEY (agent.kas_api_key_first; the stored Kiro Crew"
+                " sign-in is kept but unused)"
+            )
+        else:
+            print("  auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in; no Kiro Crew sign-in)")
         _report_kas_bundle_spec_permissions(installed.version, issues)
         return
     print("  auth owner:  Kiro Crew vault (the only owner on this route)")
@@ -498,7 +507,14 @@ def _report_kas_backend(issues: list[str]) -> None:
         # A Kiro CLI pick runs on KAS only where kiro-cli offers v3; here the gateway
         # keeps it on kiro-cli's v2 engine, which kiro-cli is retiring.
         print(f"  engine:      ❌ {gap}; your Kiro CLI selection stays on kiro-cli's v2 engine")
-        print("               Fix: run `kiro-cli update`, then restart Kiro Crew.")
+        from kiro_crew.agent_sdk.kiro_cli_release import kiro_cli_update_step
+
+        # The step names this binary, absolute so it runs from any folder: a bare
+        # ``kiro-cli`` in a shell can be another copy.
+        first, *rest = kiro_cli_update_step(os.path.abspath(binary), os.environ).splitlines()
+        print(f"               Fix: {first}")
+        for line in rest:
+            print(f"               {line}")
         issues.append(
             f"kiro-cli cannot run its v3 (KAS) engine: {gap}"
             if refused

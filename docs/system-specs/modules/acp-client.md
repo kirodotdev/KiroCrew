@@ -4268,13 +4268,16 @@ spec the same way kiro-cli v2 does where the wire allows it:
   skip the permission request Crew's deny floor runs on. Crew answers a matching
   command at that request itself, through the gate's `spec-builtin-grant` row
   ([security](security.md) § KAS spec built-in grant).
-- `toolsSettings.shell.denyByDefault` travels as no rule either: Crew's gate
+- `toolsSettings.shell.denyByDefault`, while Crew's gate holds the allowlist,
+  travels as an agent `ask` on `shell`, with the `UNPARSEABLE_SHELL_GUARD` deny
+  beside it (`acp/kas_gate_only_asks.py`), so a user-scope `allow` cannot decide
+  the call before Crew's gate sees it. Crew's gate
   refuses every shell call of that agent that no usable `allowedCommands` entry
   matches whole, on every approval policy, through its `spec-shell-allowlist` row
   ([security](security.md) § KAS spec shell allowlist).
-- `toolsSettings.fs_write.fallbackAction: "deny"` travels as no rule too: Crew's
-  gate refuses every file write of that agent whose target no usable
-  `allowedPaths` entry covers, anchored at the session's directory, on every
+- `toolsSettings.fs_write.fallbackAction: "deny"` travels as an agent `ask` on
+  `fs_write`, for the same reason. Crew's gate refuses every file write of that
+  agent whose target no usable `allowedPaths` entry covers, anchored at the session's directory, on every
   approval policy, through its `spec-write-allowlist` row
   ([security](security.md) § KAS spec write allowlist).
 - The spec's `hooks` run from Crew's turn loop (`agent_sdk/spec_hooks.py`); a
@@ -4925,8 +4928,15 @@ only while the `kas_background_jobs` Feature Preview is on. Design record:
 
 - **The setting.** Every KAS `initialize`, `session/new` and `session/load` states
   `_meta.kiro.settings.universalBackgroundTool` on or off
-  (`acp/kas_background_jobs.jobs_settings`). It is on only for a person's own plain
-  dashboard chat (`is_plain_chat`) on an engine that lists `_kiro/job/cancel`,
+  (`acp/kas_background_jobs.jobs_settings`). It is on only for a kind of chat in
+  `JOB_CHAT_KINDS` (`agent_sdk/background_tasks.chat_kind`, `chat_gets_jobs`): a person's own plain dashboard
+  chat, a dispatched worker (`kirocrew-worker`) or a conductor, each on an owner-minted
+  `dashboard` key, or a model cron run or `spawn_run` sub-agent that admitted itself
+  to read its own jobs (`run_reads_jobs`). A Bot's chat, a messaging channel's session,
+  any other cron run or sub-agent and any other key shape are named kinds that stay off, and so
+  does any session bound to another crew's item (a `hub:` mailbox copy, whatever its
+  agent; that crew reads liveness as the turn only). It
+  also needs an engine that lists `_kiro/job/cancel`,
   `_kiro/job/output` and `_kiro/job/moveToBackground` (`engine_has_jobs`) and, on the
   relay route, a kiro-cli at or past `KAS_JOBS_MIN_KIRO_CLI`.
 - **The queue.** Such a session gets a `KasJobsFrameQueue`
@@ -5090,7 +5100,8 @@ would wait for the full prompt timeout (4 hours by default).
 All three prompt paths (`send_message_stream`, `_dispatch_events`, `_read_prompt_response`)
 detect this marker (exact stripped match, not substring, to avoid false positives when
 the model quotes the text in prose) and complete the turn immediately — `_dispatch_events`
-also synthesizes a final `EVENT_COMPLETE` so dashboard and CLI callers using
+also synthesizes a final `EVENT_COMPLETE` (carrying `tool_interrupted=True`, so a
+consumer can tell it from a model's own end) so dashboard and CLI callers using
 `stream_events` exit cleanly.  The text itself is still yielded so the user sees what
 happened, and a `tool_interrupted`-tagged SEL audit event is written for the security
 log since kiro-cli's cancellation is a permission decision outside Kiro Crew's control.

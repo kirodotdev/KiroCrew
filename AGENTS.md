@@ -209,7 +209,17 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   ([2026-12-13](docs/decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md)).
   A grant reaching a non-owner, a card turn, a turn that does not follow the chat's
   mode or, under Trust, a sub-agent, or skipping hooks, the transport floor or the
-  audit, is still a defect. Rule: `yolo-and-trust-stay-unbound` in `AUTOSDE.yaml`.
+  audit, is still a defect. One exception: on a Bot connected to Slack through a
+  channel server, a message its own server proved live, from a sender whose id is
+  written in the Bot's `allow_senders`, starts a turn whose tool calls follow the
+  chat's Trust, a live YOLO and the saved always-allow patterns
+  ([2026-12-18](docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md)).
+  An override card, confirm-only ask or Approve-for-me answered on that turn, a new
+  "Always allow" saved by anything but the owner's own click in the dashboard, and a
+  grant for what that entry keeps untrusted (a `*` sender, an app's post, a message
+  not proven live, an MCP event wake, every Slack turn under the `--approval yolo`
+  launch grant), is still a defect.
+  Rule: `yolo-and-trust-stay-unbound` in `AUTOSDE.yaml`.
 - **Built-in deny rules stay opt-in.** Built-in and edition denied-command rules
   ship off; the owner turns each on (`enabled_ids`). Only the floors with no
   toggle, governance pins and the owner's own rules apply with nothing turned on.

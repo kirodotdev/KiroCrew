@@ -4,8 +4,8 @@ A Bot that spawned a worker with ``max_turns=2`` and then queued a follow-up cor
 on it gets the follow-up run as "a normal new run" on the same conversation. The watcher
 (``_deliver_followups``) dispatches it with the run's own ``max_turns``, as the restart
 resume of the same conversation (``subagent_restart_resume``) and the dashboard retry
-do, so the follow-up stays inside the budget its Bot set rather than the configured
-default (``agent.subagent_max_turns``).
+do, so the follow-up stays inside the budget its Bot set rather than the manager's
+default turn limit.
 
 Driven in-process through the real ``follow_up_run``, its watcher, the continuation
 prelude and the follow-up run's own ``_run_inner``; only the provider is doubled. The
@@ -76,8 +76,9 @@ async def test_a_follow_up_runs_under_its_runs_turn_limit() -> None:
     manager._ctx_builder.hooks.on_tool_call = MagicMock(
         return_value=ToolHookResult(action=TOOL_ALLOW)
     )
-    # The configured default must be wider than the run's budget, or the test proves nothing.
-    assert manager._default_turn_limit > REQUESTS > RUN_MAX_TURNS
+    # The configured default (0, no limit) must be wider than the run's budget, or the
+    # test proves nothing.
+    assert manager._default_turn_limit == 0 and REQUESTS > RUN_MAX_TURNS
     run = SubagentInfo(id=RUN_ID, task="fix the parser", max_turns=RUN_MAX_TURNS)
     manager._agents[RUN_ID] = run
     with (

@@ -168,8 +168,7 @@ plan as skipped with the reason, never dispatched over.
 **Keep the host healthy, as your prompt's host-health rule says**: it names the
 goal, what `resource_status` and a posture wake tell you, and the hard bounds.
 
-**Capacity decides the wave, not your plan.** Read `resource_status` before every
-wave and each time an item lands; `unknown` counts as `tight`. Read
+**Capacity decides the wave, not your plan**; `unknown` counts as `tight`. Read
 `references/round-0.md` before you queue an item.
 
 **Split as your prompt's split rule says.** Your prompt's rules on one
@@ -216,7 +215,7 @@ reasoning, for one independent attempt to break it.
 |---|---|
 | a leaf: one thing, or steps that follow one another | `kirocrew-worker` |
 | a line whose independent parts all land in one PR | `kirocrew-worker`; it fans them out with `spawn_run` |
-| 3+ parts that each need their own PR or acceptance | `kirocrew-conductor` (a worker opens no sessions) |
+| Parts that each need their own PR or acceptance | `kirocrew-conductor` (a worker opens no sessions) |
 | `select_crew` names a specialist crew that fits | that crew |
 
 **Never leave `agent` unset**: the inherited value is YOUR agent,

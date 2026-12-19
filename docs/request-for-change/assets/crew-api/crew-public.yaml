@@ -3690,6 +3690,8 @@ paths:
           $ref: ./components.yaml#/components/responses/NotFoundNoQuota
         '413':
           $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
         '503':
           $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
       x-crew-tier: public
@@ -4620,8 +4622,9 @@ paths:
         over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before
         it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every
         remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the
-        cloud account the source uses. The route has no per-grant rate limit yet, so an app that holds the scope can
-        cause that spend on every call; the consent text for knowledge:read says so.'
+        cloud account the source uses. An app that holds the scope can cause that spend on every call, up to its
+        grant''s request limit (RFC section 4.3, request limit, proposed 2026-12-18); the consent text for
+        knowledge:read says so.'
   /v1/crew/webhooks:
     get:
       operationId: get_v1_crew_webhooks

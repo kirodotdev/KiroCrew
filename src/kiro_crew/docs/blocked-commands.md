@@ -361,11 +361,21 @@ third compares the file's hash with the manifest's.
 ## Adjusting the rules
 
 Every built-in rule ships off. **Settings → Security** lets you turn individual
-built-in rules on and off, turn them all off at once, and add, edit and sort your
+built-in rules on and off, move them all with **Set all rules**, and add, edit and sort your
 own patterns; your own patterns apply as soon as you add them. You can also turn
 a built-in rule on by hand: add its id to the `enabled_ids` list in
 `denied_commands.json` in your data home. An id in that file's `disabled_ids`
-list, or `"disable_all": true`, keeps a rule off even when `enabled_ids` names it. When you add your own rule, fill
+list, or `"disable_all": true`, keeps a rule off even when `enabled_ids` names it.
+Settings has no switch that sets `disable_all`; when an older setup left it on,
+the section says so and offers a button that turns it off.
+A rule with an override card has a **scope stop** instead of a switch: Off,
+Normal, Approve for me, Trust or YOLO. It applies, and its card shows, in every
+chat mode from Normal up to the stop (Reads counts as Normal), and a mode above
+the stop answers it. A rule you turn on stops at Trust; **Set all rules** moves
+every rule that is on and has a stop at once; a rule left off stays off unless you pick Off. In the file, the stops are the `scope` map
+(`{"<rule id>": "normal"}`); a rule that is on with no entry stops at Trust. YOLO
+approves every rule not set to the YOLO stop; the always-on floors still refuse.
+See [Security model](security-model.md#denied-command-rules). When you add your own rule, fill
 in the **note** field: that note is what the agent is shown when your rule fires,
 instead of a raw regex it has to guess the intent of.
 

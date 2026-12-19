@@ -843,9 +843,9 @@ class HarnessAdapter(LaunchAdapter):
         shadow the keyed one. Empty extras is the normal answer for a host that
         took its agent at spawn time.
 
-        ``worker_stub_names`` is handed in only for a KAS crewmate worker: the
-        names of the stubs ``session/new`` injects for that session, from the
-        caller's one overlay lookup. A host that projects nothing ignores it.
+        ``worker_stub_names`` is handed in for a KAS session: the names of the
+        stubs ``session/new`` injects for that session, from the caller's one
+        overlay lookup. A host that projects nothing ignores it.
 
         ``ssh_auth_sock_forwarded`` is the verdict the launch tail applied to the
         running engine's own environment, for a host that starts the session's

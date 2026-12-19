@@ -405,6 +405,18 @@ describe('CrewWakeSection — draft accounting and the visible Create', () => {
     expect(onDraftChange).toHaveBeenLastCalledWith(false)
   })
 
+  it('a new job whose sign-in wait is turned off and back on holds no typed work', async () => {
+    H.crons.mockResolvedValue({ jobs: [], host_sign_in: true })
+    const onDraftChange = vi.fn()
+    wrap(<CrewWakeSection crew="oncall" memberId="oncall" isDefaultCrew={false} onDraftChange={onDraftChange} />)
+    fireEvent.click(await screen.findByTestId('crew-wake-add'))
+    const sw = await screen.findByRole('switch', { name: "Wait for this computer's sign-in" })
+    fireEvent.click(sw)
+    await waitFor(() => expect(onDraftChange).toHaveBeenLastCalledWith(true))
+    fireEvent.click(sw)
+    await waitFor(() => expect(onDraftChange).toHaveBeenLastCalledWith(false))
+  })
+
   it('hides the Schedule-page jump while the form is open — it would discard the draft', async () => {
     H.crons.mockResolvedValue({ jobs: [] })
     wrap(<CrewWakeSection crew="oncall" memberId="oncall" isDefaultCrew={false} />)

@@ -57,7 +57,13 @@ class CursorStore:
     read-modify-write.
     """
 
-    def __init__(self, path: Path, *, pattern: re.Pattern[str] = _CURSOR, default: str = "0"):
+    def __init__(
+        self,
+        path: Path,
+        *,
+        pattern: re.Pattern[str] | _PrintableCursor = _CURSOR,
+        default: str = "0",
+    ):
         self.path = path
         self.pattern, self.default = pattern, default
         self._lock = threading.Lock()
@@ -255,12 +261,32 @@ class EventsShim:
             delay = min(delay * 2, RETRY_CAP_SECS)
 
 
-#: A SEP-3415 cursor is opaque to the client: any short printable string.
-SPEC_CURSOR = re.compile(r"^[\x21-\x7e]{1,4096}$")
+class _PrintableCursor:
+    """The ``fullmatch`` of a pattern, for a rule ``str.isprintable`` states better."""
+
+    def fullmatch(self, value: object) -> bool:
+        return isinstance(value, str) and 0 < len(value) <= 4096 and value.isprintable()
+
+
+#: A SEP-3415 cursor is opaque to the client: any printable string of 1 to 4,096
+#: characters, spaces and non-ASCII letters included (``{"offset": 2}``, ``café``);
+#: a control or format character is never one.
+SPEC_CURSOR = _PrintableCursor()
 #: Bounds on the server's ``nextPollMs`` between two quiet polls.
 SPEC_POLL_MIN_SECS = 10.0
 SPEC_POLL_MAX_SECS = 300.0
 _EVENT_ID_MAX = 200
+
+
+class SpecPage:
+    """A stream's page in progress: the held rest of a page and the ``eventId``s
+    taken. One per checkpoint, so a shim replaced on the same stream (a chat
+    rebound with the entry and dir unchanged) resumes where the last one stopped
+    instead of polling the page again from the saved cursor."""
+
+    def __init__(self) -> None:
+        self.held: dict[str, Any] | None = None
+        self.seen: OrderedDict[str, None] = OrderedDict()
 
 
 class SpecEventsShim(EventsShim):
@@ -289,6 +315,7 @@ class SpecEventsShim(EventsShim):
         arguments: dict[str, Any],
         cursors: CursorStore,
         deliver: Deliver,
+        page: SpecPage | None = None,
     ):
         super().__init__(server, bot, lambda: "", "", cursors, deliver)
         self._open = connect
@@ -296,10 +323,19 @@ class SpecEventsShim(EventsShim):
         self.arguments = arguments
         self.cursor = ""
         self._wait = 0.0
-        #: A page whose delivery was held: the events not yet taken and its cursor.
-        #: The next try resumes there instead of polling the page again, so a page
-        #: longer than the ``eventId`` memory is never replayed from its start.
-        self._held: dict[str, Any] | None = None
+        self.page = page if page is not None else SpecPage()
+        self._seen = self.page.seen
+
+    @property
+    def _held(self) -> dict[str, Any] | None:
+        """A page whose delivery was held: the events not yet taken and its cursor.
+        The next try resumes there instead of polling the page again, so a page
+        longer than the ``eventId`` memory is never replayed from its start."""
+        return self.page.held
+
+    @_held.setter
+    def _held(self, value: dict[str, Any] | None) -> None:
+        self.page.held = value
 
     def _connect(self) -> Any:
         return self._open()

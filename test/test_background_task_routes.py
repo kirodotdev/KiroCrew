@@ -86,6 +86,27 @@ def test_list_with_the_preview_on_shows_the_record_and_actions(wired, monkeypatc
     assert [t["id"] for t in body["tasks"]] == ["j"] and body["wake_paused_until"] is None
 
 
+@pytest.mark.parametrize("route", ["list", "cancel"])
+def test_a_slot_replaced_while_its_binding_is_read_answers_not_found(
+    wired, monkeypatch, _fresh_store, route
+):
+    """The jobs check awaits a binding read: a chat reopened under the key meanwhile is
+    another session, and nothing of it is read for the request admitted on the first."""
+    state, slot = wired
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+
+    def _reopened_meanwhile(_key: str, _agent: str) -> bool:
+        state._slots[slot.key] = _slot(slot.key)
+        return True
+
+    monkeypatch.setattr(bt, "chat_gets_jobs", _reopened_meanwhile)
+    match = {"slot": slot.key, "task_id": "j"}
+    handler = routes.api_background_tasks if route == "list" else routes.api_background_task_cancel
+    resp = asyncio.run(handler(_request(state, "/x", match)))
+    assert resp.status == 404
+
+
 def test_list_says_why_a_chat_that_is_not_plain_gets_no_jobs(wired, monkeypatch):
     state, slot = wired
     monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)

@@ -335,14 +335,42 @@ def test_channel_credentials_move_to_env_file_and_leave_environ(tmp_path: Path) 
     assert "WECOM_SECRET=wc-s3cret" in content
 
     captured = (tmp_path / "captured-env").read_text(encoding="utf-8")
-    assert "SLACK_BOT_TOKEN" not in captured, (
-        "the exec'd gateway environment must not carry the credential"
-    )
-    assert "WECOM_SECRET" not in captured
+    captured_names = {line.split("=", 1)[0] for line in captured.splitlines()}
+    assert (
+        "SLACK_BOT_TOKEN" not in captured_names
+    ), "the exec'd gateway environment must not carry the credential"
+    assert "WECOM_SECRET" not in captured_names
     # The secret value itself must not be echoed to stdout/stderr (docker
     # logs are readable indefinitely).
     assert secret not in result.stdout
     assert secret not in result.stderr
+
+
+def test_launch_credential_marker_contains_only_copied_names(tmp_path: Path) -> None:
+    from kiro_crew.testing.synthetic_credentials import synth
+
+    secret = synth(40)
+    result = _run_entrypoint(
+        tmp_path,
+        extra_env={
+            "KIRO_API_KEY": secret,
+            "SLACK_BOT_TOKEN": secret,
+            "DISCORD_BOT_TOKEN": "",
+            "_KIROCREW_LAUNCH_CRED_KEYS": "STALE_KEY",
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    captured = dict(
+        line.split("=", 1)
+        for line in (tmp_path / "captured-env").read_text(encoding="utf-8").splitlines()
+    )
+    assert set(captured["_KIROCREW_LAUNCH_CRED_KEYS"].split()) == {
+        "KIRO_API_KEY",
+        "SLACK_BOT_TOKEN",
+    }
+    assert "KIRO_API_KEY" not in captured
+    assert "SLACK_BOT_TOKEN" not in captured
+    assert secret not in " ".join(captured.values()) + result.stdout + result.stderr
 
 
 def test_credential_sync_replaces_key_and_preserves_other_lines(tmp_path: Path) -> None:
@@ -387,6 +415,11 @@ def test_empty_credential_env_vars_touch_nothing(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert not (home_dir / ".env").exists()
+    captured = dict(
+        line.split("=", 1)
+        for line in (tmp_path / "captured-env").read_text(encoding="utf-8").splitlines()
+    )
+    assert captured["_KIROCREW_LAUNCH_CRED_KEYS"] == ""
 
 
 def test_unreadable_env_file_is_preserved_not_replaced(tmp_path: Path) -> None:

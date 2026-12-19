@@ -13,6 +13,7 @@ import time
 import uuid
 from typing import Any
 
+from kiro_crew import crew_pause
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_DELIVERY_KINDS,
     signout_hold_active,
@@ -450,8 +451,12 @@ def idle_compaction_blocker(
     # circular import: stop_report_hold loads this module through the queue drain.
     from kiro_crew.dashboard import stop_report_hold
 
-    # A synthesis a person's Stop keeps armed waits for the person, not this check.
-    _synthesis = slot._pending_synthesis and not stop_report_hold.holds(slot)
+    # A synthesis a person's Stop or a Pause all keeps armed waits for them, not this check.
+    _synthesis = (
+        slot._pending_synthesis
+        and not stop_report_hold.holds(slot)
+        and not crew_pause.holds_slot(slot)
+    )
     if slot._compacting or _synthesis or slot._subagent_deliveries_inflight:
         return "slot_activity"
     approvals = getattr(state, "_pending_approvals", {}) or {}

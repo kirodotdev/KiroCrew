@@ -17,7 +17,7 @@ import { normalizeRunSessionKey } from '../../../components/workflows/runModel'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import { ChevronLeft } from 'lucide-react'
 import { useCrewBack } from '../../../components/crew/useCrewBack'
-import { crewRouteNotServed, liveCrewWorkerRows, liveCrewWorkers, mergeCrewWorkers } from '../../../lib/crewWorkers'
+import { crewRouteNotServed, isWakeOf, liveCrewWorkerRows, liveCrewWorkers, mergeCrewWorkers } from '../../../lib/crewWorkers'
 import { shallowEqual } from 'react-redux'
 import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorkers } from '../../../lib/crewWorkersPoll'
 import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
@@ -127,13 +127,16 @@ export const CREW_WORKERS_PUSH_COALESCE_MS = 250
 export function crewWorkersPushKey(slots: readonly ChatSlot[], root: string): string {
   if (!root) return ''
   const parts: string[] = []
+  // A Bot thread's list also holds the turns apps woke the Bot in, so their start
+  // and end re-read it (the end leaves only the server's record).
+  const bot = slots.find(s => s.key === root && s.mode === 'member')?.agent || ''
   for (const s of slots) {
     if (s.key === root) {
       parts.push(JSON.stringify([
         s.crew_work ?? null, s.running ? 1 : 0, s.subagents_running ? 1 : 0,
         s.subagents_queued || 0, s.preparing ? 1 : 0, s.compacting ? 1 : 0,
       ]))
-    } else if (s.crew_root === root || s.mate_root === root) {
+    } else if (s.crew_root === root || s.mate_root === root || isWakeOf(s, bot)) {
       parts.push([
         s.key, s.running ? 1 : 0, s.subagents_running ? 1 : 0, s.subagents_queued || 0,
         s.preparing ? 1 : 0, s.compacting ? 1 : 0, s.queue_depth || 0, s.queue_held_depth || 0,

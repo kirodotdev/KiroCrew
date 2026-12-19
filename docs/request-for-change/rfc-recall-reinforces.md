@@ -1,13 +1,13 @@
 ---
 title: A memory an agent found helpful or wrong, after using it, moves in recall
-status: draft
+status: accepted
 author: buluoray
 created: 2026-11-26
 last-audited: 2026-12-09
 audited-at: 9f02d2b313
 revision: 2
 doc-pr: 43081
-implementation-prs: []
+implementation-prs: [54852]
 tracking-issues: [42180, 43083]
 supersedes: []
 superseded-by: []
@@ -15,7 +15,7 @@ superseded-by: []
 
 # RFC: A memory an agent found helpful or wrong, after using it, moves in recall
 
-**Status:** draft (revision 2; awaiting the maintainer). Nothing here is on main.
+**Status:** accepted (revision 2, accepted by the memory area's owner on 2026-12-18). Phase 1 is built in #54852.
 Revision 1 (#43081, guard rewritten in #43099) made a recall that relevance
 earned slow a V1 experience's fade; the maintainer approved that design on
 2026-11-26. Revision 2 changes what counts: **retrieval counts for nothing.**
@@ -411,3 +411,20 @@ The maintainer settled these on 2026-12-09:
    experience edited before ship gets its fresh start, by at most
    `MARGIN_site`. With no, only edits after ship restart the fade, and every V1
    score is exactly today's at ship.
+
+## 15. Results
+
+Phase 1 (#54852), measured before it merged.
+
+**Live run (2026-12-17, a real gateway with the phase 1 build).** An agent called `memory_rate` on a recalled memory and got `rated`; a second call on the same memory the same day got `already rated today`.
+
+**Cost of one rating, beside the lessons route** (in-process test client against the real handlers, one V2 store, 5 rounds per width, 2026-12-17):
+
+| Route | 1 caller p50/p95 | 5 at once p50/p95 | 20 at once p50/p95 | Timeouts |
+|---|---|---|---|---|
+| `POST /api/memory/rate` | 2.5 / 3.0 ms | 8.2 / 11.6 ms | 28.3 / 112.9 ms | 0 |
+| `POST /api/lessons` | 7.3 / 7.5 ms | 23.9 / 121.0 ms | 122.7 / 161.2 ms | 0 |
+
+At 20 callers the rating route's p95 is 0.70x the lessons route's. The store write alone is 0.1 ms, 3.7 ms p95 at 20.
+
+Measures 1 and 2 of section 9 start when phase 1 is on a gateway with real use.

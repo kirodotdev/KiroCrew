@@ -188,8 +188,14 @@ runs the gateway, so a reserved chord can always be given back.
   this app's, and at quit.
 - `panel-window.js`: a `type: "panel"` window, content-protected, always on top
   and on every Space, at the top center of the display under the pointer, shown
-  with `showInactive()`. A shortcut press or the tray's Ask with nothing live
-  also calls `focus()`, so typing reaches the panel; a panel-type window takes
+  with `showInactive()`. Kiro Crew keeps its Dock tile, and stays the active
+  app, while the panel shows and after it hides: the panel's
+  `setVisibleOnAllWorkspaces` call passes `skipTransformProcessType`, because
+  without it Electron turns the app into an accessory, which takes the tile out
+  of the Dock and hands activation to the next app (`app-window-host.js` still
+  makes the call without it and puts the tile back with `keep-in-dock.js`). A shortcut press
+  or the tray's Ask with nothing live also calls `focus()`, so typing reaches
+  the panel; a panel-type window takes
   key without activating the app (a click in the panel does activate it, as a
   rule). It loads the dashboard's `/desktop-agent`
   route on the dashboard's own session, signed in as the dashboard window is,
@@ -245,6 +251,28 @@ runs the gateway, so a reserved chord can always be given back.
   once. A claim sends `desktop-agent:stop-other-voice` to every other dashboard
   document. The setup step asks macOS only right after a real click
   (`watchRealInput` in `computer-use-grant.js`, shared with the grant asks).
+- `ask-app.js` and `native/ask-app/`: the Ask app, a small launcher nested at
+  `Contents/Applications/Ask <display name>.app` that shows the panel. It opens
+  `kirocrew://ask` at the app it sits in, and `deep-link-handler.js` hands that
+  to the owner's `ask()`, which shows the panel as the tray's Ask does but sends
+  `desktop-agent:summon`, which the panel answers by focusing its field, never
+  by listening, sending or stopping, since any program can open the link; when
+  the panel may not show, the link opens Settings > Computer Use. Quitting the
+  Ask app only quits it. A launch that an `ask` link started (the link arrives
+  before `ready`) builds the main window hidden, unless a Dock click, a
+  relaunch (`noteShowRequest`) or a bare `kirocrew://` came before the window
+  existed, loads the
+  dashboard into it without showing it, saves no window state and brings back
+  no connection window a relaunch left until it has shown, and holds the link
+  until the owner has read whether it is offered (`desktopAgentReady`).
+  Settings' Open sends
+  `desktop-agent:open-ask-app`, and the owner opens, with `shell.openPath`, the
+  one `.app` in its own bundle's `Contents/Applications`, the rule both signing
+  lanes use, so the name staging gave it is never computed. Every macOS
+  electron-builder run builds it (`scripts/ask-app-stage.js`, the `beforePack`
+  hook, which runs `bash packaging/desktop-ask-app.sh`), so the builds below
+  carry it with no extra step. How it is built and signed:
+  [desktop-app](../../docs/build/desktop-app.md).
 
 Settings are electron-store `desktopAgent.enabled` (default false) and
 `desktopAgent.hotkey` (default empty; setup suggests
@@ -337,6 +365,9 @@ APP_DIR=$([ "$(uname -m)" = "arm64" ] && echo "dist/mac-arm64" || echo "dist/mac
 sudo rm -rf /Applications/KiroCrew.app
 sudo cp -R "$APP_DIR/KiroCrew.app" /Applications/KiroCrew.app
 ```
+
+The build also stages the nested Ask app (`Contents/Applications`), which needs
+the Xcode command line tools (`xcode-select --install`).
 
 Launch via Spotlight (Cmd+Space → "KiroCrew"), Dock, or `open /Applications/KiroCrew.app`.
 Right-click the Dock icon → Options → Keep in Dock to pin it.
@@ -690,7 +721,7 @@ left as the user set it.
   (`chromium-sandbox-notice.js`).
 - External links open in your default browser
 - **`kirocrew://` links.** The installer registers the scheme, and `deep-link.js`
-  accepts exactly six shapes, refusing everything else with a logged reason:
+  accepts exactly seven shapes, refusing everything else with a logged reason:
   `kirocrew://` (bring the window forward), `kirocrew://chat?sid=<slot key>`
   (open that session; what `kirocrew open` builds),
   `kirocrew://chat?crew=<crew id>&sid=<slot key>` (open that session on a
@@ -701,8 +732,9 @@ left as the user set it.
   (open Settings → Remote Crew with its add form filled in, so a page listing
   the user's machines can hand one over) and
   `kirocrew://members[?member=<name>]` (open the Bots page, on the Bot whose
-  roster `name`, its config key, is `<name>` when one is given). The
-  route is rebuilt from the validated pieces, never copied from the URL, and a
+  roster `name`, its config key, is `<name>` when one is given), and the Ask
+  app's `kirocrew://ask` (see [Desktop agent](#desktop-agent)), which takes no
+  query, fragment or path and never reaches the dashboard. The route is rebuilt from the validated pieces, never copied from the URL, and a
   link only navigates: the detail page takes its install, update and enable
   trigger from router state, never from a URL, and the add link's values reach
   the form through the store, never the dashboard's URL, so the click stays the

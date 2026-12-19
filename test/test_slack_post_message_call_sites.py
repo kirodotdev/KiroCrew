@@ -114,7 +114,7 @@ BASELINE: dict[str, tuple[int, str]] = {
     "slack/gateway_runtime/service_boot.py": (1, "owner DM with a boot notice"),
     "slack/gateway_runtime/subagent_wiring.py": (1, "owner DM with a subagent notice"),
     "slack/handler_runtime/commands.py": (
-        93,
+        85,
         "slash and text command replies: fixed status and help text, the"
         " channel-agent link refusal, the !channel and !voice global"
         " config-save refusals, the !voice global usage reply, the !bot"
@@ -124,6 +124,11 @@ BASELINE: dict[str, tuple[int, str]] = {
         " !bot join, leave and refusal notices for a Bot's own chat, its"
         " failed-leave notice, the refusal of another Bot in it and its fixed"
         " owner-only refusal, and the fixed reply to a shared user's !channel agent",
+    ),
+    "slack/handler_runtime/commands_yolo.py": (
+        9,
+        "the !yolo command's fixed on, off, renew, status and policy-refusal replies,"
+        " gateway-wide or for this channel's own YOLO",
     ),
     "slack/handler_runtime/delivery.py": (
         5,

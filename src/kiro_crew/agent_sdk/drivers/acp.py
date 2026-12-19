@@ -1312,6 +1312,19 @@ def codex_adapter_resolves() -> bool:
     return bool(adapter_argv)
 
 
+def host_codex_resolves() -> bool:
+    """Whether the host's own ``codex`` CLI resolves, through the spawn's resolver.
+
+    For the install row only, which names it when the adapter is what is missing.
+    It says nothing about which Codex a session runs: the spawn decides that against
+    the adapter's bundled version (``acp/harness/codex.py``). Blocking (one bounded
+    ``mise`` call and a PATH walk).
+    """
+    from kiro_crew.acp.harness.codex import _resolve_host_codex
+
+    return bool(_resolve_host_codex())
+
+
 def codex_adapter_disk_install() -> tuple[str, str]:
     """The codex-acp entry the spawn resolves, and its ``version`` from package.json.
 

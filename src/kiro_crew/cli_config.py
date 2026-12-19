@@ -46,6 +46,7 @@ from kiro_crew.config.superseded_defaults import (
     adoption_summary,
     coerced_value_drift,
     coercion_summary,
+    drift_is_acked,
     drift_summary,
     drop_acks,
     drop_drifted_keys,
@@ -58,6 +59,7 @@ from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom, wide_bom_reason
+from kiro_crew.windows_programs import editor_launch
 
 if TYPE_CHECKING:
     from kiro_crew.config.schema import ConfigEntry
@@ -741,8 +743,22 @@ def _run_editor(editor: str, path: Path) -> int:
 
     Ctrl-C is the editor's to handle, but the terminal also sends it to this process
     while the editor runs a shell command, so SIGINT is ignored here until it exits.
+
+    On Windows ``windows_programs.editor_launch`` chooses how it starts, and an editor
+    that ``CreateProcess`` cannot start prints one line here and exits 1.
     """
-    with subprocess.Popen([editor, str(path)], env=dict(os.environ)) as proc:
+    try:
+        proc = subprocess.Popen(editor_launch(editor, path), env=dict(os.environ))
+    except OSError as e:
+        if not platform_compat.IS_WINDOWS:
+            raise
+        print(
+            f"❌ Could not start the editor {editor!r} ({e.strerror or e}); nothing was "
+            "written. Set EDITOR to one program on PATH with no arguments, e.g. notepad",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    with proc:
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
             return proc.wait()
@@ -982,7 +998,7 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         # one of them: the operator already answered for that key, so sweeping it
         # up here would silently undo their decision. Naming a key explicitly
         # still acts on it -- that is the operator saying so again.
-        drifted = [e for e in drifted if e.dotted_key not in acked]
+        drifted = [e for e in drifted if not drift_is_acked(e, acked)]
         if not drifted and not coerced:
             print("✅ Nothing left to act on — every remaining value is acknowledged.")
             print("   Name a key explicitly to change one of those.")
@@ -998,8 +1014,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         def _mutate(existing: dict) -> dict:
             # Re-detect inside the lock: the document read above is a snapshot, and
             # removing a key whose value changed since would discard a live choice.
+            # The row is what was selected, not its key: a key can have a row per old
+            # default, and a value moved from one of them to another is a new choice.
             fresh_entries = [
-                e for e in superseded_default_drift(existing, acked={}) if e.dotted_key in keys
+                e for e in superseded_default_drift(existing, acked={}) if e in drifted
             ]
             fresh = [e.dotted_key for e in fresh_entries]
             # An auto-adopt row is one-shot: record it as adopted BEFORE the removal,
@@ -1121,11 +1139,11 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         return
 
     for entry in drifted:
-        mark = "✅ acknowledged as intentional" if entry.dotted_key in acked else "ℹ️ "
+        mark = "✅ acknowledged as intentional" if drift_is_acked(entry, acked) else "ℹ️ "
         print(f"{mark} {drift_summary(entry)}\n")
     for centry, stored in coerced:
         print(f"ℹ️  {coercion_summary(centry, stored)}\n")
-    if coerced or any(e.dotted_key not in acked for e in drifted):
+    if coerced or any(not drift_is_acked(e, acked) for e in drifted):
         print("Take the current defaults:  kirocrew config defaults --adopt")
         print("Affirm your values:         kirocrew config defaults --keep")
         print("Either accepts specific keys, e.g. --keep session.autocompact_pct")

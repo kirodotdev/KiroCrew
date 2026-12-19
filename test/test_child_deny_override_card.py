@@ -24,7 +24,12 @@ from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.testing.wait import async_wait_until
 
 SLOT = "selected"
-_CARD = {"deny_override_rule": "local-destructive-chmod-777", "deny_override_reason": "denied"}
+_CARD = {
+    "deny_override_rule": "local-destructive-chmod-777",
+    "deny_override_reason": "denied",
+    # The rule's scope stop (``deny_scope``): Trust, the default, below YOLO.
+    "deny_override_stop": "trust",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -208,9 +213,11 @@ async def test_the_decide_route_refuses_an_override_for_a_plain_card(state, monk
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("others_wrote", [False, True])
+@pytest.mark.parametrize(
+    ("others_wrote", "stop"), [(False, "trust"), (True, "trust"), (True, "yolo"), (False, "yolo")]
+)
 async def test_turning_yolo_on_answers_an_override_card_yolo_would_have_passed(
-    state, monkeypatch, others_wrote
+    state, monkeypatch, others_wrote, stop
 ):
     """The decision on cards YOLO would not have drawn: turning YOLO on answers Allow once, by YOLO, a card
     a live YOLO would have drawn no card for; a chat other work reached keeps it
@@ -222,7 +229,8 @@ async def test_turning_yolo_on_answers_an_override_card_yolo_would_have_passed(
     monkeypatch.setattr(cdo, "deny_override_enabled", lambda: True)
     monkeypatch.setattr(cdo, "slot_is_owners", lambda _slot: True)
     state.get_slot(SLOT)._others_wrote = others_wrote
-    card = dict(_CARD)
+    # A rule at the YOLO stop applies under YOLO too: its card stays open.
+    card = dict(_CARD, deny_override_stop=stop)
     task, _ = await _card(state, "a1", card)
     app = web.Application(middlewares=[_as(BOB)])
     app["state"] = state
@@ -230,7 +238,7 @@ async def test_turning_yolo_on_answers_an_override_card_yolo_would_have_passed(
     async with TestClient(TestServer(app)) as client:
         resp = await client.post("/api/chat/mode", json={"mode": "yolo", "slot": SLOT})
         assert resp.status == 200
-    if others_wrote:
+    if others_wrote or stop == "yolo":
         assert not task.done()
         state.resolve_state_approval("a1", False)
         assert await asyncio.wait_for(task, 30) is False
@@ -440,3 +448,24 @@ async def test_a_steer_from_anyone_but_the_owner_ends_the_runs_following(monkeyp
         resp = await client.post("/api/spawn/r1/steer", json={"message": "go on"})
         assert resp.status == 200
     assert runs.steered == [("r1", owner)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stop_now", "waived"), [("trust", {"rule-1"}), ("yolo", set())])
+async def test_a_child_card_yolo_answered_is_refused_once_its_rule_is_at_the_yolo_stop(
+    monkeypatch, stop_now, waived
+):
+    """The card recorded Trust, so turning YOLO on answered it; the stop saved now
+    is read off the loop, and a rule moved to the YOLO stop waives nothing."""
+    fake, _slot, ask = _setup(monkeypatch, (True, "once"))
+
+    async def _yolo_answer(approval_id, source, tool, **kwargs):
+        kwargs["deny_override"].update(scope="once", by="yolo")
+        return True
+
+    fake.request_approval = _yolo_answer
+    stops = iter(["trust"])
+    monkeypatch.setattr(
+        "kiro_crew.security.deny_scope.rule_stop", lambda _key: next(stops, stop_now)
+    )
+    assert await _override(ask) == waived

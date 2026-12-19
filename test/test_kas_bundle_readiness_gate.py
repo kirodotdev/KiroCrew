@@ -311,6 +311,7 @@ class TestCrewSigninReady:
         current = AsyncMock(side_effect=NotAuthenticated("none"))
         with (
             patch.object(kiro_readiness, "_kas_bundle_turn_sync", return_value=True),
+            patch.object(kiro_readiness, "_kas_cold_turn_takes_bundle_sync", return_value=True),
             patch("kiro_crew.auth.bridge.api_key_sign_in_applies", return_value=True),
             patch(_STORE),
             patch(_PROVIDER, _provider(current)),
@@ -463,6 +464,7 @@ class TestLiveKeySignIn:
         current = AsyncMock(side_effect=NotAuthenticated("none"))
         with (
             patch.object(kiro_readiness, "_kas_bundle_turn_sync", return_value=True),
+            patch.object(kiro_readiness, "_kas_cold_turn_takes_bundle_sync", return_value=True),
             patch(_APPLIES, return_value=True),
             patch(_STORE),
             patch(_PROVIDER, _provider(current)),
@@ -572,6 +574,7 @@ class TestLiveKeySignIn:
             patch.object(kiro_readiness, "live_kiro_identity", AsyncMock(return_value=live)),
             patch.object(kiro_readiness, "identity_component_dropped", return_value=dropped),
             patch.object(kiro_readiness, "spawned_under", return_value=spared),
+            patch.object(kiro_readiness, "_kas_cold_turn_takes_bundle_sync", return_value=True),
             patch(_APPLIES, return_value=True),
             patch(_STORE),
             patch(_PROVIDER, _provider(current)),
@@ -1015,3 +1018,52 @@ class TestLiveCrewOwnedRelay:
                 may_keep_live_process=True,
             )
         assert (resp.status if resp is not None else None) == expected
+
+
+class TestKeyFirstOnTheRelay:
+    """``agent.kas_api_key_first`` hands the key to a bundle spawn only.
+
+    A Crew-owned relay signs in from the vault whatever the setting says
+    (``acp/harness/kas.py``), so a cold rerun there still needs the stored sign-in
+    to resolve; on the bundle route the key signs the engine in.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("bundle_flag", "route", "expected"),
+        [
+            (False, _relay(crew_auth=True), False),
+            (True, _relay(crew_auth=True), True),
+            (False, SimpleNamespace(bundle=True), True),
+        ],
+        ids=["crew-owned-relay", "bundle-flag", "automatic-bundle"],
+    )
+    async def test_a_lapsed_vault_blocks_only_the_relay(self, bundle_flag, route, expected):
+        current = AsyncMock(side_effect=RefreshRejected("lapsed"))
+        with (
+            patch(_LOAD, return_value=_config(bundle=bundle_flag)),
+            patch(_KAS_ROUTE, return_value=route),
+            patch(_INSTALLED, return_value=object()),
+            # Key-first on: the setting applies whatever the vault holds.
+            patch(_APPLIES, return_value=True),
+            patch(_STORE),
+            patch(_PROVIDER, _provider(current)),
+        ):
+            assert await kiro_readiness.kas_crew_signin_ready(None) is expected
+        assert current.await_count == (0 if expected else 1)
+
+    def test_an_unreadable_route_needs_the_vault(self):
+        with patch(_LOAD, side_effect=OSError("unreadable")):
+            assert kiro_readiness._kas_cold_turn_takes_bundle_sync(None) is False
+
+    def test_the_route_pin_is_the_sessions_own(self):
+        applied = _config(bundle=False)
+        with (
+            patch(_LOAD, return_value=_config(bundle=False)),
+            patch("kiro_crew.crewmate_harness.route_pin", return_value="kiro") as pin,
+            patch(_KAS_ROUTE, return_value=_relay(crew_auth=True)) as route,
+        ):
+            assert kiro_readiness._kas_cold_turn_takes_bundle_sync(_MEMBER_KEY, applied) is False
+        assert pin.call_args.args[0] is applied
+        assert pin.call_args.args[1] == _MEMBER_KEY
+        route.assert_called_once_with("kiro")

@@ -321,6 +321,19 @@ async def test_token_auth_admits_any_app_credential_on_both_routes(
     assert published["is_dashboard_user"] is False
 
 
+@pytest.mark.asyncio
+async def test_an_apps_capabilities_name_the_number_the_owner_lowered_its_grant_to(
+    monkeypatch, store, clock
+) -> None:
+    _owner_catalog_is_never_read(monkeypatch)
+    tokens = kit._grant(store, clock)
+    store.update(tokens["grant_id"], pause=False, bots=None, caller="U_HOST_OWNER", rate_limit=3)
+    found = store.verify(tokens["access_token"])
+    assert found is not None
+    resp = await instance.api_capabilities(_as_app(_request(), found))
+    assert json.loads(resp.body)["limits"]["rate_limit_per_minute"] == 3
+
+
 def test_both_routes_serve_an_app_and_need_no_scope() -> None:
     for key in (instance.CAPABILITIES_KEY, instance.INFO_KEY):
         assert key in crew_api_auth.APP_SERVED_ROUTES
@@ -344,7 +357,11 @@ async def test_an_apps_capabilities_come_from_its_grant_and_read_no_owner_catalo
         "features": {name: name == "file_uploads" for name in instance.FEATURES},
         # A grant runs nothing today, so GET /v1/models gives it an empty list too.
         "agents": {},
-        "limits": {"max_input_bytes": responses._MAX_PROMPT_BYTES},
+        # Only an app's requests are counted, so only its limits name the rate.
+        "limits": {
+            "max_input_bytes": responses._MAX_PROMPT_BYTES,
+            "rate_limit_per_minute": crew_api_auth.REQUESTS_PER_MINUTE,
+        },
     }
     assert "quota" not in body
     assert reads == []

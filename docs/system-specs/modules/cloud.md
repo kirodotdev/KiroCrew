@@ -157,7 +157,11 @@ have no checkout to package, so `ec2.deploy` omits `SourceBucket` by default and
 the template clones the public repository instead. With no explicit ref and not a
 dry run, `ec2.resolve_public_ref` pins the first release tag this build's version
 names (`release_channel.release_refs`) that the remote confirms with `git ls-remote`
-(`release_tag_exists`), so the instance runs the same release as this machine. That
+(`release_tag_exists`), so the instance runs the same release as this machine. The
+probe masks the system and global git config, so on Windows it passes
+`-c http.sslBackend=schannel`, the backend Git for Windows' installer writes to that
+system file; without it git checks certificate revocation strictly and a
+TLS-inspecting proxy fails the probe that the user's own git passes. That
 clone is depth-1 at the tag, and **Update** on it keeps the pair: a release-build hub
 runs `kirocrew update --release <its version>` there, which fetches only the hub's
 release tag and moves to it, never to an older release (the bare update would fetch

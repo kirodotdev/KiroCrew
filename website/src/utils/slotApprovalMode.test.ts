@@ -44,3 +44,13 @@ describe('slotTrustIsScoped', () => {
     expect(slotTrustIsScoped(undefined)).toBe(false)
   })
 })
+
+describe('pickRefusalNotice', () => {
+  it('names a pick refused with the mode unchanged, and nothing else', async () => {
+    const { pickRefusalNotice } = await import('./slotApprovalMode')
+    expect(pickRefusalNotice({ code: 'mode_not_saved' })).toMatch(/could not be saved/i)
+    expect(pickRefusalNotice({ code: 'pick_superseded' })).toMatch(/newer mode pick/i)
+    expect(pickRefusalNotice({ code: 'mode_disabled_by_policy' })).toBe('')
+    expect(pickRefusalNotice(undefined)).toBe('')
+  })
+})

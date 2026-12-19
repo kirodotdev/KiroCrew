@@ -154,54 +154,65 @@ async def _auto_share_mcp_servers(self: GatewayOrchestrator) -> None:
     start) are off the readiness path. The stubs, new and already configured, are
     applied through :func:`_apply_mcp_stub`, the same live path a Share press
     takes (a broker start, then the provider factory refresh), so new chats get
-    them with no gateway restart; chats that start before it lands run the
-    servers per chat. Best effort, like the pass itself
-    (``mcp_gateway.auto_share``): a failure keeps the configured stub set.
+    them with no gateway restart. Resumed and pre-started chats wait for that
+    apply (``live_manager.wait_for_boot_apply``, bounded); a chat a person
+    starts before it lands runs the servers per chat. Best effort, like the
+    pass itself (``mcp_gateway.auto_share``): a failure keeps the configured
+    stub set.
     """
     from kiro_crew.mcp_gateway.auto_share import (
         declaration_files_stat,
         declared_launches,
         mcp_sources_fingerprint,
     )
+    from kiro_crew.mcp_gateway.live_manager import release_boot_apply_hold
     from kiro_crew.mcp_gateway.overlay_prune import reclaim_set_aside_overlays
     from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
 
-    # Last run's overlays, moved aside before the bind.
-    await asyncio.to_thread(
-        reclaim_set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
-    )
-    # The watch's baseline is what the apply below reads, or older: an edit that
-    # lands while the broker starts is then seen by the watch's first poll.
-    baseline = (
-        await asyncio.to_thread(declaration_files_stat),
-        await asyncio.to_thread(declared_launches),
-        await asyncio.to_thread(mcp_sources_fingerprint),
-    )
-    pending = False
-    if self._cfg.mcp_gateway.enabled:
-        from kiro_crew.mcp_gateway.auto_share import share_declared_servers
+    try:
+        # Last run's overlays, moved aside before the bind.
+        await asyncio.to_thread(
+            reclaim_set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
+        )
+        # The watch's baseline is what the apply below reads, or older: an edit that
+        # lands while the broker starts is then seen by the watch's first poll.
+        baseline = (
+            await asyncio.to_thread(declaration_files_stat),
+            await asyncio.to_thread(declared_launches),
+            await asyncio.to_thread(mcp_sources_fingerprint),
+        )
+        pending = False
+        if self._cfg.mcp_gateway.enabled:
+            from kiro_crew.mcp_gateway.auto_share import share_declared_servers
 
+            try:
+                await asyncio.to_thread(share_declared_servers)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 -- the watch's first poll runs it again
+                # The configured stubs still start below.
+                logger.warning("mcp auto-share: the share pass failed", exc_info=True)
+                pending = True
         try:
-            await asyncio.to_thread(share_declared_servers)
+            result = await self._apply_mcp_stub()
+            if not result.get("stub_servers"):
+                # No broker, so no approval persist: a note naming servers that left
+                # the share list is removed here instead.
+                self._schedule_paused_share_note()
+            # As in the watch: a start the broker is retrying has landed.
+            pending = pending or (not result.get("applied", True) and not self._mcp_gateway_pending)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 -- the watch's first poll runs it again
-            # The configured stubs still start below.
-            logger.warning("mcp auto-share: the share pass failed", exc_info=True)
+            logger.warning("mcp auto-share: could not apply the new stubs", exc_info=True)
             pending = True
-    try:
-        result = await self._apply_mcp_stub()
-        if not result.get("stub_servers"):
-            # No broker, so no approval persist: a note naming servers that left
-            # the share list is removed here instead.
-            self._schedule_paused_share_note()
-        # As in the watch: a start the broker is retrying has landed.
-        pending = pending or (not result.get("applied", True) and not self._mcp_gateway_pending)
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001 -- the watch's first poll runs it again
-        logger.warning("mcp auto-share: could not apply the new stubs", exc_info=True)
-        pending = True
+    finally:
+        # An apply that lands has refreshed the session defaults (or had nothing
+        # to route), so a chat that starts now reads the stubs. Released on every
+        # exit: a failed apply, a broker
+        # start that is retrying or a cancel lets the held chats start at once,
+        # on their own servers.
+        release_boot_apply_hold()
     await self._watch_mcp_declarations(pending=pending, baseline=baseline)
 
 

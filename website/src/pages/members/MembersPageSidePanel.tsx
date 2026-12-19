@@ -66,6 +66,7 @@ import { CREW_DASHBOARD_TAB_ID, CREW_PANEL_TAB_IDS, CREW_SESSIONS_TAB_ID, MEMBER
 import { type MembersPageDrawers } from './useMembersPageDrawers'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
+import { isWakeKey, isWakeOf } from '../../lib/crewWorkers'
 
 /** The chat side panel's right-dock mount preset — module-pure, so one
  *  constant serves every render. */
@@ -514,7 +515,10 @@ export function useMembersPageSidePanel({
     if (!activeMemberKey) return []
     // Every session in the mate's tree, by the server's own `mate_root` stamp: an
     // adopted or released session keeps its birth `created_by` but has left it.
-    const mine = liveSlots.filter((s) => s.key !== activeMemberKey && s.mate_root === activeMemberKey)
+    // A turn an app woke the Bot in runs on a session of its own with no stamp,
+    // so its key and Bot name supply its association (`isWakeOf`).
+    const bot = liveSlots.find((s) => s.key === activeMemberKey && s.mode === 'member')?.agent || ''
+    const mine = liveSlots.filter((s) => s.key !== activeMemberKey && (s.mate_root === activeMemberKey || isWakeOf(s, bot)))
     const byKey = new Map(mine.map((s) => [s.key, s]))
     const prev = committedDrivingRef.current
     const sameSet =
@@ -529,7 +533,8 @@ export function useMembersPageSidePanel({
   }, [liveSlots, activeMemberKey])
   // The Preview tab's agent browser follows these sessions too. One array per
   // set of keys, not per slots frame, so the tab does not re-render on every frame.
-  const drivingKeyList = drivingSessions.map((s) => s.key).join('\n')
+  // Not an app's wake turn: its session is the app's, viewed read-only here.
+  const drivingKeyList = drivingSessions.filter((s) => !isWakeKey(s.key)).map((s) => s.key).join('\n')
   const browserFollowKeys = useMemo(() => (drivingKeyList ? drivingKeyList.split('\n') : []), [drivingKeyList])
   // Their titles, so the big view says which worker's browser it shows.
   const drivingTitles = JSON.stringify(drivingSessions.map((s) => [s.key, sessionDisplayTitle(s)]))

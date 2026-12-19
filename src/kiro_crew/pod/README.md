@@ -768,10 +768,12 @@ service-manager mechanics differ.
 
 Every backend keeps earlier starts' output: launchd and the Windows wrapper
 append each boot to the same `pod.out.log` / `pod.err.log`, and the user journal
-keeps the unit's past runs. So a failed `pod up` marks where this start begins
-(the files' sizes, or the time for `journalctl --since`) before it starts the
-pod, and shows only what this start wrote. An earlier start's `FATAL` stays in
-`pod logs`, not in this start's failure report.
+keeps the unit's past runs. Windows reads those byte logs as UTF-8 with
+replacement, independent of the process locale, matching the pod's Python
+output. So a failed `pod up` marks where this start begins (the files' sizes, or
+the time for `journalctl --since`) before it starts the pod, and shows only what
+this start wrote. An earlier start's `FATAL` stays in `pod logs`, not in this
+start's failure report.
 
 On a host with none of the three — a Linux box with no systemd on PATH, or any
 other platform — the verbs that touch a service manager **refuse with a single
