@@ -328,6 +328,31 @@ def test_a_contended_due_scan_cannot_see_a_rejected_job(tmp_path: Path) -> None:
     ] == [], f"the contended due-scan can see a rejected job: {[j.name for j in seen]}"
 
 
+def test_a_pending_breaker_tick_survives_a_denied_store_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store probe that raises while the breaker is pending still returns the cached jobs."""
+    svc = CronService(base_dir=tmp_path)
+    job = svc.add_job(name="hourly", message="m", every_secs=3600)
+    svc._breaker_deferred = True
+
+    @contextlib.contextmanager
+    def _denied(*_args: object, **_kwargs: object) -> Iterator[None]:
+        raise PermissionError(errno.EACCES, "denied")
+        yield  # pragma: no cover - unreachable, keeps this a generator
+
+    svc._file_lock = _denied  # type: ignore[method-assign]
+    exists = Path.exists
+
+    def _probe(path: Path, **kwargs: bool) -> bool:
+        if path == svc._path:
+            raise PermissionError(errno.EACCES, "denied")
+        return exists(path, **kwargs)
+
+    monkeypatch.setattr(Path, "exists", _probe)
+    assert [j.id for j in svc._tick_scan_locked()] == [job.id]
+
+
 # ── NEGATIVE CONTROL 3: a healthy store must still append on BOTH add paths ──
 
 
