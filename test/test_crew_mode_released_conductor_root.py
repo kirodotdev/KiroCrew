@@ -195,43 +195,12 @@ def test_a_released_plain_session_stays_a_plain_row(monkeypatch):
     assert _stamps([_slot(A), plain], {})[B] == ("", False)
 
 
-def test_a_closed_worker_on_a_conductor_template_is_a_saved_root_only_once_released(monkeypatch):
-    """The start pass learns closed roots from saved metadata: a closed conductor that
-    was let go holds its workers like any closed root, and one that was not does not."""
-    meta = {"agent": "kirocrew-conductor", "created_by": A}
-    _tree(monkeypatch, parents={B: A}, created={B: A})
-    assert not crew_mode.saved_row_is_root(meta, B)
+def test_a_closed_released_conductor_is_not_learned_from_saved_metadata(monkeypatch):
+    """A metadata line carries no slot key and no tree edge, so its birth stamp
+    stands: a released conductor that is closed is a root again once it is reopened."""
     _tree(monkeypatch, parents={}, created={B: A})
-    assert crew_mode.saved_row_is_root(meta, B)
-    # With no key to ask the tree about, the stamp stands.
-    assert not crew_mode.saved_row_is_root(meta)
-    assert not crew_mode.saved_row_is_root({"agent": "kirocrew-worker", "created_by": A}, B)
-
-
-@pytest.mark.asyncio
-async def test_the_start_pass_owes_a_frame_for_a_worker_a_closed_released_root_holds(
-    monkeypatch,
-):
-    """After a restart the closed, released conductor is learned from saved metadata.
-    The worker handed to it names its first creator in its birth stamp, so the tree's
-    current edge is what says a live row moved."""
-    from kiro_crew.dashboard import crew_mode_migration as mig
-
-    class _Log:
-        def list_sessions(self) -> list[dict]:
-            return [{"key": f"dashboard_{B}", "agent": "kirocrew-conductor"}]
-
-        def get_metadata(self, key: str) -> dict:
-            return {"agent": "kirocrew-conductor", "created_by": A}
-
-    _tree(monkeypatch, parents={W: B}, created={B: A, W: A})
-    worker = _slot(W, "kirocrew-worker", _created_by=A)
-    state = SimpleNamespace(_slots={W: worker}, conversation_log=_Log())
-    assert await mig.learn_closed_roots(state) is True
-    assert B in crew_mode.known_roots()
-    assert _stamps([worker], {W: _edge(B)})[W] == (B, False)
-    # Already known: no frame owed.
-    assert await mig.learn_closed_roots(state) is False
+    assert not crew_mode.saved_row_is_root({"agent": "kirocrew-conductor", "created_by": A})
+    assert crew_mode.slot_is_crew_mode_root(_slot(B, _saved_created_by=A))
 
 
 # ── what the release does not open ───────────────────────────────────────────

@@ -661,18 +661,16 @@ def stamp_rows(
             creator = creator_of(creator, above)
 
 
-def saved_row_is_root(meta: Mapping[str, Any], key: str = "") -> bool:
+def saved_row_is_root(meta: Mapping[str, Any]) -> bool:
     """Whether a saved session's metadata (a closed session) describes a Crew Mode root.
 
     The same rule a live row meets (:func:`_row_is_root`), read off the fields a
     session's metadata line keeps: no creator, not an app's, Persistent, and on a
     conductor template or on the agent its Crew Mode stamp names. A metadata line
-    carries no ``parent`` edge, so the birth stamp says whether it had a creator,
-    unless the session tree let the session *key* (its slot key) go.
+    carries no ``parent`` edge, so the birth stamp alone says whether it had a creator.
     """
     return _row_is_root(
         {
-            "key": key,
             "created_by": meta.get("created_by"),
             "app": meta.get("app"),
             "instance_id": meta.get("instance_id"),

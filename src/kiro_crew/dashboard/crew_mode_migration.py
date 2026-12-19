@@ -457,16 +457,15 @@ def _closed_roots(log: Any) -> list[str]:
         key = str(row.get("key") or "")
         if not key or (row.get("agent") not in conductors and not row.get(crew_mode.STAMP_FIELD)):
             continue
-        slot_key = history_slot_key(key)
-        if slot_key in parents:
+        if history_slot_key(key) in parents:
             continue
         try:
             meta = log.get_metadata(key)
         except Exception:
             # A row whose metadata cannot be read is left out; one bad row must not stop the rest.
             continue
-        if isinstance(meta, dict) and crew_mode.saved_row_is_root(meta, slot_key):
-            found.append(slot_key)
+        if isinstance(meta, dict) and crew_mode.saved_row_is_root(meta):
+            found.append(history_slot_key(key))
     return found
 
 
@@ -475,8 +474,8 @@ async def learn_closed_roots(state: Any) -> bool:
 
     Run by :func:`on_start`, off the boot path, so the slot frame that follows hides
     the workers of a root whose tab was closed before this process ran. True when a
-    root this call learned is the creator of a live slot, or holds one in the session
-    tree: that slot's row is now a worker, so the caller owes a slot frame.
+    root this call learned is the creator of a live slot: that slot's row is now a
+    worker, so the caller owes a slot frame.
     """
     from kiro_crew import crew_mode
 
@@ -492,16 +491,10 @@ async def learn_closed_roots(state: Any) -> bool:
     crew_mode.note_roots(found)
     if not new:
         return False
-    # The tree's current edge too: a worker handed to a root that was let go, or
-    # adopted by one, names another session in its birth stamp.
-    parents = crew_mode.persisted_parents()
     return any(
-        parents.get(str(getattr(slot, "key", "") or "")) in new
-        or any(
-            str(getattr(slot, field, "") or "") in new
-            for field in ("_created_by", "_saved_created_by")
-        )
+        str(getattr(slot, field, "") or "") in new
         for slot in list(getattr(state, "_slots", {}).values())
+        for field in ("_created_by", "_saved_created_by")
     )
 
 
