@@ -32,8 +32,8 @@ The second route is Crew's OWN bundle (``agent.kas_bundle = true``,
 :mod:`kiro_crew.acp.kas_bundle`): a pinned ``@kiro/agent`` build plus a Node
 runtime that ``kirocrew kas install`` fetched from a sha256-pinned manifest and
 laid down under Crew's data home, where Crew controls the layout. The harness
-then spawns ``node --experimental-wasm-modules <acp-server.js> --transport=stdio
---auth=acp-callback --cloud-config-endpoint=<bff>`` itself. Crew supplies the
+then spawns ``node --experimental-wasm-modules --no-sparkplug <acp-server.js>
+--transport=stdio --auth=acp-callback --cloud-config-endpoint=<bff>`` itself. Crew supplies the
 validated BFF endpoint for the sign-in stage. There is no ``--auth-method`` on this route:
 the engine's ``_kiro/auth/getAccessToken`` reaches Crew, and Crew's vault is
 the only credential (:func:`build_kas_bundle_argv`) unless the operator's
@@ -164,6 +164,8 @@ def build_kas_argv(
 #: Node flag the engine needs: its tree-sitter and z3 dependencies ship as wasm
 #: modules imported with ESM syntax, which Node still gates behind this flag.
 KAS_BUNDLE_NODE_FLAG = "--experimental-wasm-modules"
+#: No Sparkplug baseline code (V8 never flushes it): -8 to -18 MB RSS per long chat, +1-3% CPU.
+KAS_BUNDLE_JIT_FLAG = "--no-sparkplug"
 #: The engine's own CLI: stdio transport, and the token asked of the ACP client.
 KAS_BUNDLE_TRANSPORT_ARG = "--transport=stdio"
 KAS_BUNDLE_AUTH_ARG = "--auth=acp-callback"
@@ -195,6 +197,7 @@ def build_kas_bundle_argv(
     return [
         node_bin,
         KAS_BUNDLE_NODE_FLAG,
+        KAS_BUNDLE_JIT_FLAG,
         acp_server,
         KAS_BUNDLE_TRANSPORT_ARG,
         KAS_BUNDLE_AUTH_ARG,

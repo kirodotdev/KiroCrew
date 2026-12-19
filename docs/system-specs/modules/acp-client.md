@@ -7203,8 +7203,10 @@ and a failed install is an `AcpRuntimeError` naming the route, the cause and
 (`transient = False`) naming the route and the cause with no retry advice, because
 the next attempt finds the same host -- never a fallback to the relay, because a relay spawn
 after a bundle failure would make a bundle problem look like a kiro-cli one. The argv is `build_kas_bundle_argv`:
-`node --experimental-wasm-modules <acp-server.js> --transport=stdio
---auth=acp-callback --cloud-config-endpoint=<bff>`. The shared builder resolves
+`node --experimental-wasm-modules --no-sparkplug <acp-server.js> --transport=stdio
+--auth=acp-callback --cloud-config-endpoint=<bff>`. `--no-sparkplug` keeps V8's
+baseline code out of the engine, which V8 never flushes (8-18 MB less engine RSS after
+a long chat, 1-3% more engine CPU, measured on 0.66.179). The shared builder resolves
 `<bff>` from the launch environment for both the harness and diagnostic argv.
 `KIRO_AUTH_PORTAL_URL` selects gamma or beta when its trimmed, trailing-slash-free
 value is that stage's exact HTTPS portal; every other portal selects production.

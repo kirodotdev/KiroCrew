@@ -31,6 +31,7 @@ from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.harness.kas import KAS_BUNDLE_SPAWN_LABEL, KasHarness
 from kiro_crew.acp.kas_transport import (
     KAS_BUNDLE_AUTH_ARG,
+    KAS_BUNDLE_JIT_FLAG,
     KAS_BUNDLE_NODE_FLAG,
     KAS_BUNDLE_TRANSPORT_ARG,
     build_kas_bundle_argv,
@@ -664,12 +665,14 @@ class TestArgv:
         assert argv == [
             "/n/bin/node",
             KAS_BUNDLE_NODE_FLAG,
+            KAS_BUNDLE_JIT_FLAG,
             "/e/acp-server.js",
             KAS_BUNDLE_TRANSPORT_ARG,
             KAS_BUNDLE_AUTH_ARG,
             "--cloud-config-endpoint=https://app.kiro.dev",
         ]
         assert "--auth-method" not in " ".join(argv)  # no kiro-cli owner on this route
+        assert KAS_BUNDLE_JIT_FLAG == "--no-sparkplug"  # a node flag, so before the script
 
     def test_empty_paths_are_refused(self):
         with pytest.raises(ValueError):
