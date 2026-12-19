@@ -5090,6 +5090,10 @@
         "roster_load_failed": "Bot-এর তথ্য লোড করা যায়নি, তাই প্রেরকের নাম ও অবতার দেখানো হচ্ছে না।",
         "retry": "আবার চেষ্টা করো"
       },
+      "cronScriptOfferBar": {
+        "convert": "রূপান্তর করো",
+        "not_for_this_job": "এই জবের জন্য নয়"
+      },
       "notificationCard": {
         "from_app": "{{name}} থেকে"
       }

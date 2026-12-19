@@ -2316,6 +2316,10 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Couldn't load bot details, so the sender's name and avatar aren't shown.",
         "retry": "Retry"
+      },
+      "cronScriptOfferBar": {
+        "convert": "Convert",
+        "not_for_this_job": "Not for this job"
       }
     },
     "onboardingChapterShell": {

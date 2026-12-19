@@ -5179,6 +5179,10 @@
         "roster_load_failed": "No se pudieron cargar los datos del Bot, así que no se muestran el nombre ni el avatar de quien lo envió.",
         "retry": "Reintentar"
       },
+      "cronScriptOfferBar": {
+        "convert": "Convertir",
+        "not_for_this_job": "No para esta tarea"
+      },
       "notificationCard": {
         "from_app": "De {{name}}"
       }

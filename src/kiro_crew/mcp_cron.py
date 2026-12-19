@@ -1732,15 +1732,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _JSON_MAX_JOBS,
         _JSON_MESSAGE_LEN,
         _MSG_PREVIEW_LEN,
-        _NOOP_RE,
         _RESULT_PREVIEW_LEN,
         _fetch_history_stats,
-        _fold_runs,
         _format_never_runs,
         _format_next_run,
         _job_kind,
         _json_folder,
-        _normalize_summary,
         _sanitize,
     )
     from kiro_crew.mcp_cron_shell_scan import (  # noqa: F401
@@ -1833,6 +1830,14 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _ALERT_AFTER_DEFAULT,
         _AUTO_PAUSE_MAX,
         _AUTO_PAUSE_THRESHOLD,
+    )
+    from kiro_crew.cron_service.repeat_runs import NOOP_RE as _NOOP_RE  # noqa: F401
+    from kiro_crew.cron_service.repeat_runs import (  # noqa: F401
+        RUN_WINDOW,
+    )
+    from kiro_crew.cron_service.repeat_runs import fold_runs as _fold_runs  # noqa: F401
+    from kiro_crew.cron_service.repeat_runs import (  # noqa: F401
+        normalize_summary as _normalize_summary,
     )
     from kiro_crew.cron_service.schedule import (  # noqa: F401
         compute_next_run_ts,

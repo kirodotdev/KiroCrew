@@ -1108,6 +1108,7 @@
    "kiro_crew.cron_service.folders",
    "kiro_crew.cron_service.identity",
    "kiro_crew.cron_service.model",
+   "kiro_crew.cron_service.repeat_runs",
    "kiro_crew.cron_service.schedule",
    "kiro_crew.cron_service.store",
    "kiro_crew.cron_service.zone_default_migration",

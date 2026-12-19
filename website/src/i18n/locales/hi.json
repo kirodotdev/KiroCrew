@@ -5090,6 +5090,10 @@
         "roster_load_failed": "Bot की जानकारी लोड नहीं हो सकी, इसलिए भेजने वाले का नाम और अवतार नहीं दिख रहा।",
         "retry": "फिर से कोशिश करो"
       },
+      "cronScriptOfferBar": {
+        "convert": "बदलो",
+        "not_for_this_job": "इस जॉब के लिए नहीं"
+      },
       "notificationCard": {
         "from_app": "{{name}} से"
       }

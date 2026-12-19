@@ -13,7 +13,8 @@ it on each call (``seams``).
 Instance fields written: ``_history``, ``_interrupt_alerts``, ``_timeout_alerts``.
 
 Instance fields read: ``_dir``, ``_interrupt_alert``, ``_load_failed``, ``_on_job``,
-``_push_refresh``, ``_run_ending_alert``, ``_running``, ``_runs``, ``_timeout_alert``.
+``_push_refresh``, ``_run_ending_alert``, ``_running``, ``_runs``, ``_script_offer_alert``,
+``_timeout_alert``.
 """
 
 from __future__ import annotations
@@ -410,6 +411,17 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     await self._history.append(record)
                     if self._push_refresh:
                         self._push_refresh("cron_history")
+                    if status == "success" and not terminal.run_skipped:
+                        # After the row, so the fold reads this run too, and on the
+                        # store's copy, which shows a pause made while it ran. A
+                        # skipped run ran nothing, so it is not checked. Imported
+                        # here: the chat helper servers load this module but never
+                        # run a job (test_mcp_helper_after_first_calls_budget.py).
+                        from kiro_crew.cron_service.script_offer import offer_after_run
+
+                        await offer_after_run(
+                            self._history, self.get_job(job.id), self._script_offer_alert
+                        )
             except Exception:
                 logger.exception("Failed to record history for job '%s'", job.name)
             if interrupted:

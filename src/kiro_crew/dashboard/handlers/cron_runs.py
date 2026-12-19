@@ -366,7 +366,12 @@ async def api_cron_to_chat(request: web.Request) -> web.Response:
             # oldest first, so the last result is the newest note carrying one
             # (``result_ts``), as ``job.last_result`` is for a live job, else the
             # newest note naming the job.
-            notes = [n for n in reversed(state._notification_log) if n.get("job_id") == job_id]
+            # An offer names the job for Convert but carries no run result.
+            notes = [
+                n
+                for n in reversed(state._notification_log)
+                if n.get("job_id") == job_id and not n.get("script_offer")
+            ]
             notif = next((n for n in notes if n.get("result_ts")), notes[0] if notes else None)
             if not notif:
                 return web.json_response({"error": "job not found"}, status=404)

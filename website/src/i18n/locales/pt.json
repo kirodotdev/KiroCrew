@@ -5179,6 +5179,10 @@
         "roster_load_failed": "Não foi possível carregar os dados do Bot, então o nome e o avatar de quem enviou não aparecem.",
         "retry": "Tentar de novo"
       },
+      "cronScriptOfferBar": {
+        "convert": "Converter",
+        "not_for_this_job": "Não para esta tarefa"
+      },
       "notificationCard": {
         "from_app": "De {{name}}"
       }

@@ -58,6 +58,7 @@ from typing import (
 )
 
 if TYPE_CHECKING:
+    from kiro_crew.cron_service.script_offer import ScriptOfferAlert
     from kiro_crew.session import SessionManager
 
 from kiro_crew import platform_compat  # noqa: F401 -- re-exported
@@ -694,6 +695,10 @@ class CronService:
         # worker thread under the store lock and must not block; the callback
         # hands delivery to the gateway loop itself.
         self._auto_pause_alert: Callable[[CronJob, int, str], None] | None = None
+        # The gateway's script job offer (set_script_offer_alert), awaited after
+        # an agent run's history row. True settles a stored note or an app refusal;
+        # False leaves the offer retryable.
+        self._script_offer_alert: ScriptOfferAlert | None = None
         _cfg = KiroCrewConfig.load().cron_history
         _history_dir = base_dir if base_dir is not None else _default_dir()
         # History is BEST-EFFORT: a raise here would take down the whole cron
@@ -812,6 +817,7 @@ class CronService:
     set_timeout_alert = _run_registry.set_timeout_alert
     set_run_ending_alert = _run_registry.set_run_ending_alert
     set_interrupt_alert = _run_registry.set_interrupt_alert
+    set_script_offer_alert = _run_registry.set_script_offer_alert
     trigger_run = _run_registry.trigger_run
     run_job = _run_registry.run_job
     _run_claimed_manual = _run_registry._run_claimed_manual
