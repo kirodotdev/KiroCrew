@@ -8,6 +8,7 @@ Real ``SessionManager`` and session map; only the transport and the provider are
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -85,7 +86,7 @@ async def _connect_new_bot(client) -> int:
 @pytest.mark.parametrize("key", [CHANNEL_KEY, DASHBOARD_KEY], ids=["channel", "dashboard"])
 @pytest.mark.parametrize("route", ["one", "all"])
 async def test_deleting_a_closed_chat_frees_its_conversation(env, key, route) -> None:
-    slot = _open_linked_chat(env, key)
+    slot = await asyncio.to_thread(_open_linked_chat, env, key)
     async with TestClient(TestServer(env.app)) as client:
         await _ok(await client.delete(f"/api/chat/slots/{slot}"))
         target = "/api/sessions" + (f"/{transcript_stem(key)}" if route == "one" else "")
@@ -98,7 +99,7 @@ async def test_deleting_a_closed_chat_frees_its_conversation(env, key, route) ->
 @pytest.mark.asyncio
 async def test_closing_alone_keeps_the_link(env) -> None:
     """A closed channel chat comes back with the next message, so it stays linked."""
-    slot = _open_linked_chat(env, CHANNEL_KEY)
+    slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
     async with TestClient(TestServer(env.app)) as client:
         await _ok(await client.delete(f"/api/chat/slots/{slot}"))
 
@@ -108,7 +109,7 @@ async def test_closing_alone_keeps_the_link(env) -> None:
 
 @pytest.mark.asyncio
 async def test_deleting_another_chat_keeps_the_link(env) -> None:
-    slot = _open_linked_chat(env, CHANNEL_KEY)
+    slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
     env.state.conversation_log.append("dashboard:unrelated", "user", "hello")
     async with TestClient(TestServer(env.app)) as client:
         await _ok(await client.delete(f"/api/chat/slots/{slot}"))
@@ -121,7 +122,7 @@ async def test_deleting_another_chat_keeps_the_link(env) -> None:
 @pytest.mark.parametrize("change", ["a later session", "a running turn", "an open tab"])
 async def test_a_conversation_in_use_again_keeps_its_link(env, change) -> None:
     """A message landing between the unlink and the cleanup starts the key again."""
-    slot = _open_linked_chat(env, CHANNEL_KEY)
+    slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
     async with TestClient(TestServer(env.app)) as client:
         await _ok(await client.delete(f"/api/chat/slots/{slot}"))
     stem = transcript_stem(CHANNEL_KEY)
