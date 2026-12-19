@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { motion, useIsPresent } from 'framer-motion'
+import { MicOff } from 'lucide-react'
 import LevelBars from './LevelBars'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import type { AudioSample } from '../hooks/mic'
@@ -54,10 +55,12 @@ interface Props {
   muted?: boolean
   /** Mute or unmute the recording. The control is shown only when this is set. */
   onToggleMute?: () => void
+  /** The capture has carried no signal since it started (see useSilentInput). */
+  silentInput?: boolean
 }
 
 /** The capture status row and live waveform shown above the composer's text box. */
-export default function VoiceDictationPanel({ sampleRef, transcript, deviceLabel, deviceId, onSelectDevice, deviceSwitchIsLive, streaming, gestureDriven, submitOnRelease, edited = false, download, muted = false, onToggleMute }: Props) {
+export default function VoiceDictationPanel({ sampleRef, transcript, deviceLabel, deviceId, onSelectDevice, deviceSwitchIsLive, streaming, gestureDriven, submitOnRelease, edited = false, download, muted = false, onToggleMute, silentInput = false }: Props) {
   const capturing = useIsPresent()
   const transcriptRef = useRef<HTMLDivElement>(null)
   const followTranscriptRef = useRef(true)
@@ -83,7 +86,15 @@ export default function VoiceDictationPanel({ sampleRef, transcript, deviceLabel
             <span className={`relative inline-flex h-2 w-2 rounded-full ${!capturing || muted ? 'bg-muted' : 'bg-danger'}`} />
           </span>
           <span aria-live="polite">
-            {i18nT(muted ? 'components.voiceDictationPanel.muted' : 'components.voiceDictationPanel.listening')}
+            {/* In place of "Listening", the line this row's live region already
+                announces: a hardware mute is otherwise indistinguishable from
+                a quiet room. */}
+            {capturing && silentInput && !muted ? (
+              <span className="inline-flex items-center gap-1" data-testid="voice-dictation-silent">
+                <MicOff size={12} className="shrink-0" aria-hidden="true" />
+                {i18nT('components.voiceDictationPanel.no_sound_from_microphone')}
+              </span>
+            ) : i18nT(muted ? 'components.voiceDictationPanel.muted' : 'components.voiceDictationPanel.listening')}
           </span>
           <RecordingElapsed frozen={!capturing} className="font-mono text-[11px]" />
           {onToggleMute && capturing && (

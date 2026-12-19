@@ -73,6 +73,8 @@ interface Props {
    *  drain is transcription under way and the strip stops saying it is getting
    *  ready. Set by the transcript itself, never by typing in the composer. */
   transcribing?: boolean
+  /** The capture has carried no signal since it started (see useSilentInput). */
+  silentInput?: boolean
 }
 
 /**
@@ -153,7 +155,7 @@ function DelayedDrainNotice({ active, children }: { active: boolean; children: R
   )
 }
 
-export default function VoiceStatusBar({ recording, level, muted = false, onToggleMute, deviceLabel, deviceId, error, onDismissError, keptRecording, onSelectDevice, deviceSwitchIsLive, download, draining, onCancelDrain, notice, transcribing = false }: Props) {
+export default function VoiceStatusBar({ recording, level, muted = false, onToggleMute, deviceLabel, deviceId, error, onDismissError, keptRecording, onSelectDevice, deviceSwitchIsLive, download, draining, onCancelDrain, notice, transcribing = false, silentInput = false }: Props) {
   /* Addresses the one visible sentence that says what a discard costs, so the
      discard button can point at it. Above the early returns because it is a
      hook, and generated rather than fixed because two panes can each mount a
@@ -420,6 +422,14 @@ export default function VoiceStatusBar({ recording, level, muted = false, onTogg
         liveSwitch={deviceSwitchIsLive}
         triggerClass={muted ? 'text-muted hover:text-text' : 'text-danger opacity-80 hover:opacity-100'}
       />
+      {/* A flat meter alone is easy to miss: say what it means, inside this
+          row's live region so it is announced too. */}
+      {silentInput && !muted && (
+        <span data-testid="voice-status-silent" className="inline-flex min-w-0 items-center gap-1 font-medium">
+          <MicOff size={12} className="shrink-0" aria-hidden="true" />
+          {i18nT('components.voiceStatusBar.no_sound_from_microphone')}
+        </span>
+      )}
       {/* Placed AFTER the device picker and allowed to truncate: a first-run
           download is the most important thing on this strip, but it must not
           push the controls that end the recording off the row. */}

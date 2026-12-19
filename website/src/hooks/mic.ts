@@ -202,6 +202,14 @@ export interface AudioSample {
   level: number
   /** Decaying transient spike in [0, 1], for onset-driven accents. */
   onset: number
+  /** True while the meter reads a running audio context, so a zero level is a
+   *  measurement rather than a meter that could not start. */
+  measuring?: boolean
+  /** Set once a frame carries any sample off the digital midpoint, and kept
+   *  until a reader clears it, so a sound between two reads is not lost. A
+   *  device mute delivers exact digital silence; a working mic's noise floor,
+   *  however quiet and whatever its quantized level, does not. */
+  signal?: boolean
 }
 
 export function createAudioSample(): AudioSample {
@@ -236,6 +244,10 @@ export function createLevelMeter(
   let lastFrame = 0
   let prevRms = 0
   let ctx: AudioContext | null = null
+  if (sampleRef) {
+    sampleRef.current.measuring = false
+    sampleRef.current.signal = false
+  }
   try {
     ctx = new AudioContext()
     const source = ctx.createMediaStreamSource(stream)
@@ -248,9 +260,11 @@ export function createLevelMeter(
       if (stopped) return
       analyser.getByteTimeDomainData(buf)
       let sum = 0
+      let signal = false
       for (let i = 0; i < buf.length; i++) {
         const v = (buf[i] - 128) / 128
         sum += v * v
+        if (buf[i] !== 128) signal = true
       }
       // Light gain so ordinary speech visibly moves the meter.
       const rms = Math.min(1, Math.sqrt(sum / buf.length) * 2.2)
@@ -266,6 +280,8 @@ export function createLevelMeter(
         const dt = lastFrame ? Math.min(0.05, Math.max(0, (t - lastFrame) / 1000)) : 0
         lastFrame = t
         const s = sampleRef.current
+        s.measuring = ctx?.state === 'running'
+        if (signal) s.signal = true
         const tau = rms > s.level ? ATTACK_SECS : RELEASE_SECS
         s.level += (rms - s.level) * (1 - Math.exp(-dt / tau))
         s.onset = Math.max(
@@ -291,6 +307,8 @@ export function createLevelMeter(
     if (sampleRef) {
       sampleRef.current.level = 0
       sampleRef.current.onset = 0
+      sampleRef.current.measuring = false
+      sampleRef.current.signal = false
     }
     onLevel(0)
   }
