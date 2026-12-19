@@ -92,3 +92,27 @@ async def test_a_users_or_organisations_unscoped_ask_keeps_its_prompt(
     assert _verdict(child)[0] != TOOL_AUTO_APPROVE
     own = _own_request(handle, _DIRECT_HELPER)
     assert _verdict(own)[0] == TOOL_AUTO_APPROVE
+
+
+@pytest.mark.asyncio
+async def test_a_childs_denied_commands_kas_holds_add_no_ask(agents_dir, setting, tmp_path):
+    """The parent asks only about ``sudo *``; the child's own ``deniedCommands`` travel
+    as KAS deny rules, so no entry records a gate-only shell limit and none gets
+    Crew's shell ask: the child's granted command stays answered as before."""
+    from kiro_crew.acp._dispatch import attach_kas_custom_agents
+
+    _write(agents_dir, _default_spec(permissions={"rules": [_SUDO_ASK]}))
+    _write(
+        agents_dir,
+        _own("own-model", toolsSettings={"shell": {"deniedCommands": ["mkdir .*"]}}),
+    )
+    setting("on")
+    batch = await _batch()
+    params: dict[str, Any] = {}
+    attach_kas_custom_agents(params, list(batch))
+    for wire in params["_meta"]["kiro"]["customAgents"]:
+        assert _CREW_ASK not in ((wire.get("permissions") or {}).get("rules") or [])
+    handle = _handle(batch, tmp_path, sid=_sid(_DIRECT_OWN))
+    child = _replay(handle, _DIRECT_OWN)
+    assert child.native_child_call
+    assert _verdict(child) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
