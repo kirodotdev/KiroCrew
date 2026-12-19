@@ -1143,7 +1143,10 @@ script an agent runs keeps the agent's own lookup by design, except the
 security-conductor `check_fix_contract.py`, whose working folder can be the fix
 worktree it checks: its `main()` sets the variable in its own `os.environ` (a value
 already there is kept) before it starts git (pinned by
-`test/test_security_conductor_fix_contract.py`). The desktop update's installer helper
+`test/test_security_conductor_fix_contract.py`). A script hook's environment is an
+allowlist over `os.environ` (`_HOOK_BASE_ENV_KEYS`), which names the variable, so a
+value the user set reaches the hook and Kiro Crew's marker does not (pinned by
+`test/test_script_hooks.py`). The desktop update's installer helper
 (`platform/desktop_installer_update._spawn_detached`) is one of Kiro Crew's own starts
 with an environment copied from `os.environ`: it adds the marker when `os.environ`
 holds no value, so the helper and the installer it starts skip the working folder as

@@ -662,6 +662,25 @@ class TestRunScriptHook:
         assert env["KIROCREW_HOOK_EVENT"] == HOOK_EVENT_USER_PROMPT_SUBMIT
         assert env["KIROCREW_HOOK_CONTEXT"] == "prompt text"
 
+    def test_subprocess_env_keeps_the_users_no_cwd_lookup_setting(self, monkeypatch):
+        # Windows upper-cases os.environ names, so the user's
+        # NoDefaultCurrentDirectoryInExePath reaches the filter in this spelling.
+        # Present in the hook's env, it stops cmd.exe running a same-named file
+        # from the hook's working folder in place of a bare program name.
+        from kiro_crew.hooks import _hook_subprocess_env
+
+        monkeypatch.setenv("NODEFAULTCURRENTDIRECTORYINEXEPATH", "1")
+        hook = ScriptHook(
+            id="no-cwd",
+            name="no-cwd",
+            event=HOOK_EVENT_USER_PROMPT_SUBMIT,
+            command="git --version",
+        )
+
+        env = _hook_subprocess_env(hook, "prompt text")
+
+        assert env.get("NODEFAULTCURRENTDIRECTORYINEXEPATH") == "1"
+
     def test_subprocess_env_caps_context_on_all_events(self):
         from kiro_crew.hooks import _hook_subprocess_env
 
