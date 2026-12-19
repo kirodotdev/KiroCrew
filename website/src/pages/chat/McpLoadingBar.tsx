@@ -141,7 +141,15 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
     const active = document.activeElement
     if (isTouchDevice() || (active !== null && active !== document.body)) return
     const composer = queryComposer()
-    if (composer) focusComposerElement(composer)
+    if (composer) { focusComposerElement(composer); return }
+    // A collapsed composer is unmounted, so focus goes to its expand button,
+    // and the composer stays collapsed. Only the main dock's composer can
+    // collapse (grid panes and the side chat cannot); the side-chat skip
+    // mirrors `queryComposer` in case that ever changes.
+    const bars = document.querySelectorAll<HTMLElement>('[data-testid="composer-collapsed-bar"]')
+    for (const bar of bars) {
+      if (!bar.closest('[data-side-chat-input]')) { bar.focus(); return }
+    }
   }, [visible])
   if (!visible) return null
 

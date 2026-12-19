@@ -10,6 +10,7 @@ import { mcpSessionLoading } from '../lib/mcpSessionReport'
 import type { ChatSlot, McpSessionReport } from '../types'
 import { i18next } from '../i18n/all'
 import { SESSION_DOT_CLASS } from '../pages/chat/McpToolsPanel'
+import { COMPOSER_EXPAND_EVENT } from '../pages/chat/composerFocus'
 
 // The system "reduce motion" setting, as Framer Motion reads it.
 const motionPref = vi.hoisted(() => ({ reduced: false }))
@@ -296,6 +297,43 @@ describe('McpLoadingBar: the list', () => {
       expect(composer).toHaveFocus()
     } finally {
       composer.remove()
+    }
+  })
+
+  it.each([
+    ['every server connects', report({ ready: ['a', 'b'], states: {} })],
+    ['a server it waited for fails', report({ ready: ['a'], failed: ['b'], states: { failed: ['b'] } })],
+    ['the session is reset', null],
+  ])('hands focus to the collapsed composer bar, not the page, when %s', (_why, next) => {
+    vi.useFakeTimers()
+    // A collapsed composer mounts no input, only its expand button. The side
+    // chat's bar comes first in the document and must be skipped.
+    const sideChat = document.createElement('div')
+    sideChat.setAttribute('data-side-chat-input', '')
+    const sideBar = document.createElement('button')
+    sideBar.setAttribute('data-testid', 'composer-collapsed-bar')
+    sideChat.appendChild(sideBar)
+    const bar = document.createElement('button')
+    bar.setAttribute('data-testid', 'composer-collapsed-bar')
+    const expandBar = vi.fn()
+    bar.addEventListener('click', expandBar)
+    const expandRequest = vi.fn()
+    window.addEventListener(COMPOSER_EXPAND_EVENT, expandRequest)
+    document.body.append(sideChat, bar)
+    try {
+      const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+      act(() => { pill()!.focus() })
+      update(next)
+      act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
+      expect(pill()).toBeNull()
+      expect(bar).toHaveFocus()
+      // Focus only: nothing asks the composer to expand.
+      expect(expandBar).not.toHaveBeenCalled()
+      expect(expandRequest).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener(COMPOSER_EXPAND_EVENT, expandRequest)
+      sideChat.remove()
+      bar.remove()
     }
   })
 
