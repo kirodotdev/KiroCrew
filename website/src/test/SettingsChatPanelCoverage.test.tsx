@@ -676,6 +676,16 @@ describe('ChatPanel — Messages', () => {
     await waitFor(() => expect(storedChat().sidePanelReclick).toBe(false))
   })
 
+  it('saving one chat switch keeps a change another tab stored after this one loaded', async () => {
+    wrap('sidepanel')
+    const sw = await screen.findByRole('switch', { name: 'Click Active Session to Open and Close Side Panel' })
+    // Another tab turns swipe off after this panel read the config.
+    localStorage.setItem('mc-chat-config', JSON.stringify({ ...storedChat(), sidePanelSwipe: false }))
+    fireEvent.click(sw)
+    await waitFor(() => expect(storedChat().sidePanelReclick).toBe(false))
+    expect(storedChat().sidePanelSwipe).toBe(false)
+  })
+
   it('offers no picker for the mode new chats start on: the All chats pill sets it', async () => {
     wrap('sessions')
     await screen.findByRole('switch', { name: /Previous Chat's Working Directory/i })

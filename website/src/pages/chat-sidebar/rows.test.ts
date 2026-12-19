@@ -136,7 +136,7 @@ describe('a peer row never carries local state', () => {
     })
     expect(full.windowOf(thePeer).keepMounted).toBe(false)
     expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']), crewParent: 'k' }), thePeer)).toEqual({
-      isActive: false, isSidebarActiveSlot: false, reclickPanel: false, isCrewParent: false, isUnread: false, nextIsActive: false,
+      isActive: false, isSidebarActiveSlot: false, reclickPanel: false, reclickHeld: false, isCrewParent: false, isUnread: false, nextIsActive: false,
     })
   })
 
@@ -151,7 +151,7 @@ describe('a peer row never carries local state', () => {
     })
     expect(views.windowOf(theLocal).keepMounted).toBe(true)
     expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']) }), theLocal)).toEqual({
-      isActive: true, isSidebarActiveSlot: true, reclickPanel: true, isCrewParent: false, isUnread: true, nextIsActive: false,
+      isActive: true, isSidebarActiveSlot: true, reclickPanel: true, reclickHeld: false, isCrewParent: false, isUnread: true, nextIsActive: false,
     })
   })
 
