@@ -67,7 +67,9 @@ async def test_off_the_wait_records_nothing(runtime, monkeypatch, caplog):  # no
         await finished(task, "start barrier")
     finally:
         task.cancel()
-    assert records == [None]
+    # Main keeps a record with the flag off; the fabric's phase never lands in it.
+    (record,) = records
+    assert record is None or set(record["phases"]) <= set(turn_timing._PHASE_FIELDS)
     assert [r for r in caplog.records if r.name == "kiro_crew.turn_timing"] == []
 
 

@@ -590,7 +590,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         if slot.memory_store or isinstance(exc, UnknownMemoryStore):
             raise _MemoryUnavailable(f"memory_unavailable: {exc}") from exc
 
-    turn_timing.mark("pre_claim_bindings")
+    turn_timing.fabric_mark("pre_claim_bindings")
     _require_current_binding(turn)
     if (
         bindings is not None
@@ -707,7 +707,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             # A token would localize only an outer frame and drop that detail.
             slot.append("error", refusal, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
             return _Flow.END
-    turn_timing.mark("pre_claim_owner")
+    turn_timing.fabric_mark("pre_claim_owner")
     if bindings is not None:
         from kiro_crew.execution_context import (  # noqa: F811
             ExecutionContext,
@@ -830,7 +830,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             execution_context = tightened_execution
             turn.execution_context = execution_context
             bindings.execution_context = tightened_execution
-        turn_timing.mark("pre_claim_execution")
+        turn_timing.fabric_mark("pre_claim_execution")
         # The member id is settled: the Bot list reads this turn as that Bot's.
         from kiro_crew import running_bot_turns
 
@@ -866,7 +866,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             state, slot, loaded_cfg, execution_context, start_mounts=start_mounts
         )
 
-    turn_timing.mark("pre_claim_mounts")
+    turn_timing.fabric_mark("pre_claim_mounts")
     # FAIL-LOUD: an app-owned slot whose agent STILL did not resolve after the
     # self-heal must NOT run the default agent — that generic-substitution is
     # the bug this whole path guards against. End the turn with a clear card
@@ -1041,7 +1041,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # thread, so a second allocation inside that window finds no unit on disk and
     # only the record can name the store it must cite.
     _previous = await _slot_predecessor_store(state.sessions, slot, session_key)
-    turn_timing.mark("pre_claim_predecessor")
+    turn_timing.fabric_mark("pre_claim_predecessor")
     slot.latch_crew_log_previous(
         _previous.sid,
         undecided=_previous.undecided,

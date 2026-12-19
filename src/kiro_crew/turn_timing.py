@@ -384,7 +384,18 @@ def _warn_slow_preparation(
 # The runtime fabric's timing points. Each returns at once with timing or the switch
 # off (with *func* itself for ``pool_call``, None for ``prep_window_open`` and
 # ``stage_open``); with both on it runs the same-named function of
-# :mod:`kiro_crew.turn_timing_fabric`.
+# :mod:`kiro_crew.turn_timing_fabric`. ``fabric_mark`` and ``fabric_phase`` run this
+# module's own :func:`mark` and :func:`phase` for a name main does not record.
+
+
+def fabric_mark(name: str) -> None:
+    if ENABLED and runtime_fabric_on():
+        mark(name)
+
+
+def fabric_phase(name: str, ms: float) -> None:
+    if ENABLED and runtime_fabric_on():
+        phase(name, ms)
 
 
 def own_first_ready(readiness: Any, start: float) -> None:

@@ -436,7 +436,7 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     if runtime_fabric_on():  # the turn-timing mark is Runtime Fabric telemetry
         from kiro_crew import turn_timing  # noqa: PLC0415 -- on only
 
-        turn_timing.mark("background_admitted")
+        turn_timing.fabric_mark("background_admitted")
     try:
         if start_limit is not None:
             # Here, in the try whose finally releases the permit, so a push fault cannot keep it.

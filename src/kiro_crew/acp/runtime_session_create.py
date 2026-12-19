@@ -823,7 +823,7 @@ async def create_session(
                     )
 
     budget = await self._session_start_budget()
-    turn_timing.phase("session_prep", (time.monotonic() - _t_prep) * 1000.0)
+    turn_timing.fabric_phase("session_prep", (time.monotonic() - _t_prep) * 1000.0)
     turn_timing.prep_window_close(_prep_window)
     # KAS itself holds session/new while a server the array asks it to wait for
     # connects; only that request's own timeout grows by it.
@@ -941,7 +941,7 @@ async def create_session(
                         raise
                     refusal = retry_refusal
         session_id = str(resp.get("sessionId") or "")
-        turn_timing.phase("session_new_rpc", (time.monotonic() - start_t0) * 1000.0)
+        turn_timing.fabric_phase("session_new_rpc", (time.monotonic() - start_t0) * 1000.0)
         permit.release()
         if not session_id:
             # One failed start, one sample: the ``except`` below records it.
@@ -1562,7 +1562,7 @@ async def _finish_create_session(
     # Guard (A2) runs FIRST: the guard below never sees the agent `--agent`
     # selected, which on kiro-cli is every ordinary session's agent. See
     # _verify_spawn_agent_active.
-    turn_timing.phase("session_register", (time.monotonic() - _t_register) * 1000.0)
+    turn_timing.fabric_phase("session_register", (time.monotonic() - _t_register) * 1000.0)
     await self._verify_spawn_agent_active(session_id, resp, override=agent)
     # The agent to ACTIVATE. An explicit request always applies. When a KAS
     # custom agent was injected (``kas_agents`` non-empty) the runtime
@@ -1633,7 +1633,7 @@ async def _finish_create_session(
             )
         finally:
             _add_start_phase(phases, "session_new.mode", mode_t0)
-        turn_timing.phase("mode_switch", (time.monotonic() - mode_t0) * 1000.0)
+        turn_timing.fabric_phase("mode_switch", (time.monotonic() - mode_t0) * 1000.0)
         set_mode_ran = True
         handle.active_agent = mode_agent
         await self._served_default_after_mode(handle, session_id)
@@ -1706,7 +1706,7 @@ async def _finish_create_session(
                 staged_before_switch if mode_switched else 0,
                 start_priority,
             )
-            turn_timing.phase("mcp_wait", (time.monotonic() - _t_mcp) * 1000.0)
+            turn_timing.fabric_phase("mcp_wait", (time.monotonic() - _t_mcp) * 1000.0)
         elif self._expect_mcp_reports and self._host_sends_mcp_init:
             await handle.drain_init(
                 stale_report_frames=staged_before_switch if mode_switched else 0

@@ -679,7 +679,7 @@ async def _bounded_turn(
     # never runs, so the dispatch helper must close the still-unclaimed input.
     if _started is not None:
         _started.append(None)
-    turn_timing.mark("turn_task_started")
+    turn_timing.fabric_mark("turn_task_started")
 
     loop = asyncio.get_running_loop()
     deadline_fired = False

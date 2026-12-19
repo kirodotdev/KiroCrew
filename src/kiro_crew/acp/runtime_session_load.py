@@ -1320,7 +1320,9 @@ async def _wait_managed_mcp(
                     governed=governed,
                     policy_hidden=policy_hidden,
                 )
-                turn_timing.phase("mcp_own_ready", (platform_compat.awake_now() - t_own) * 1000.0)
+                turn_timing.fabric_phase(
+                    "mcp_own_ready", (platform_compat.awake_now() - t_own) * 1000.0
+                )
             except KasGovernanceOffError as exc:
                 # A governance read Kiro refused because Crew's sign-in is dead
                 # is a sign-in problem, not a transient one: say so now rather
