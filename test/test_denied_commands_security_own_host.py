@@ -561,6 +561,10 @@ class TestSandboxEscapeSshSelfOwnHost:
         published = self._netlink_flag_at_import(platform, has_netlink)
         monkeypatch.setattr(_argv_floor, "_NETLINK_ADDRS_PUBLISHED", published)
         monkeypatch.setattr(_argv_floor, "_OWN_HOST_NAMES_CACHE", None)
+        # Off Linux the hook calls the seed itself; a fixed seed keeps the
+        # real interface probe off the runner's network.
+        seed = frozenset({"seed-host"})
+        monkeypatch.setattr(_argv_floor, "_own_host_seed", lambda: seed)
         reads_started: "list[bool]" = []
         monkeypatch.setattr(
             _argv_floor, "_own_host_names", lambda: reads_started.append(True) or frozenset()
@@ -581,7 +585,7 @@ class TestSandboxEscapeSshSelfOwnHost:
 
         asyncio.run(_run())
         assert bool(reads_started) is reads
-        assert hosts_warmed == ([] if reads else [_argv_floor._OWN_HOST_NAMES_CACHE])
+        assert hosts_warmed == ([] if reads else [seed])
 
     def test_repeated_netlink_misses_log_one_warning(self, monkeypatch, caplog):
         monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
