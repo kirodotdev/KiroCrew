@@ -17,6 +17,11 @@ self-guard key, a governance pin, an overlay pattern) has no stop: it refuses
 flatly in every mode, and the scope is never read for it. Nor is it read for a
 turn that is not the owner's own dashboard work (a cron, an app, a channel, a
 Slack-linked chat, a teammate): those turns get no card and keep refusing.
+
+An organisation's policy can raise a rule's stop (``deny_rule_min_stop``,
+:func:`policy_min_stop`): a rule that is on reaches at least that stop, whatever
+the file says. It never turns a rule on; a policy keeps a rule on with a
+``commands`` pin.
 """
 
 from __future__ import annotations
@@ -78,6 +83,28 @@ def default_stop(key: str) -> str:
     return DEFAULT_STOP_HELD if held_for_a_person(key) else DEFAULT_STOP_ORDINARY
 
 
+def higher(a: str, b: str) -> str:
+    """The higher of two stops; an unknown stop reads as YOLO, the tightest."""
+    return max(a, b, key=lambda stop: _RANK.get(stop, _RANK[STOP_YOLO]))
+
+
+def policy_min_stop(rule_id: str) -> str:
+    """The lowest stop the installed policy lets the rule *rule_id* sit at while on.
+
+    The higher of the policy's ``deny_rule_min_stop`` entry for *rule_id* and its
+    ``*`` entry; ``normal`` (no minimum) when it names neither. A memory read of
+    the installed ceiling, so it is safe on the event loop. A ceiling that cannot
+    be read answers YOLO, so no mode answers a card on a guess.
+    """
+    try:
+        from kiro_crew.platform.context import current_context
+
+        mins = getattr(current_context().governance, "deny_rule_min_stop", None) or {}
+        return higher(mins.get("*", STOP_NORMAL), mins.get(rule_id, STOP_NORMAL))
+    except Exception:
+        return STOP_YOLO
+
+
 def applies_in(stop: str, mode: str) -> bool:
     """Whether a rule at *stop* applies (shows its card, unanswered) in chat *mode*.
 
@@ -104,7 +131,8 @@ def stop_in_state(state: Any, key: str, edition_rules: Iterable[Any] = ()) -> st
     *key* is a rule id or a pattern. Every rule that is on and that it can name
     counts: the built-in rule it resolves to, each *edition_rules* row and each
     custom rule with that pattern (the gate keeps one copy of equal patterns).
-    Each one reads its own entry or its default, and the strictest stop wins.
+    Each one reads its own entry or its default, raised to the policy's minimum
+    for it (:func:`policy_min_stop`), and the strictest stop wins.
     """
     from kiro_crew.config.fields import _coerce_bool
     from kiro_crew.security.denied_rules import owner_enabled_rule_ids
@@ -121,6 +149,10 @@ def stop_in_state(state: Any, key: str, edition_rules: Iterable[Any] = ()) -> st
     )
     builtin = _rule_id_for_pattern(key)
     ids = {builtin} if builtin in on else set()
+    # A refusal key that is itself a rule id that is on always counts, so a custom
+    # rule whose pattern spells that id cannot hide the rule's own stop and minimum.
+    if key in on:
+        ids.add(key)
     ids.update(r.id for r in edition_rules if r.id in on and key in (r.id, r.pattern))
     rules = st.get("user_added")
     for rule in rules if isinstance(rules, list) else ():
@@ -132,7 +164,7 @@ def stop_in_state(state: Any, key: str, edition_rules: Iterable[Any] = ()) -> st
         ):
             ids.add(rule["id"])
     # No rule resolved: *key* is a rule id itself (a git-publish tag, a floor id).
-    stops = [scope.get(i) or default_stop(key) for i in ids or {key}]
+    stops = [higher(scope.get(i) or default_stop(key), policy_min_stop(i)) for i in ids or {key}]
     return max(stops, key=lambda stop: _RANK.get(stop, _RANK[STOP_YOLO]))
 
 

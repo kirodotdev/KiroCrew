@@ -986,8 +986,6 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     await waitFor(() => expect((screen.getByTestId('guide-next') as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(screen.getByTestId('guide-next'))
   }
-  /** Each stop after the first is entered with Continue, as in any multi-action guide. */
-  const clickContinue = async () => { fireEvent.click(await screen.findByTestId('guide-continue')) }
   const FOCUS = 'This is where you hide everything but the chat.'
   const BELL = 'This is where I tell you what I finished.'
   const tour = (over: Partial<Guide> = {}) => guide({ actions: [show('shell.focus-mode', FOCUS), show('shell.notifications', BELL)], ...over })
@@ -1022,7 +1020,6 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     expect(screen.queryByTestId('guide-step-note')).toBeNull()
     expect(screen.getByTestId('guide-next').textContent).toBe(L('next'))
     await clickNext()
-    await clickContinue()
     await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
     expect(screen.getByText(i18nT('app.notifications'))).toBeTruthy()
     expect(screen.getByTestId('guide-next').textContent).toBe(i18nT('components.meetCrewmatesFlow.done'))
@@ -1039,7 +1036,6 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
     fireEvent.click(screen.getByTestId('focus'))
     await waitFor(() => expect(writes('/api/guide/progress')).toHaveLength(1), { timeout: 4000 })
     expect(writes('/api/guide/progress')[0].body).toMatchObject({ action_index: 0, step_index: 0, outcome: 'observed' })
-    await clickContinue()
     await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(BELL))
     await untilPressWatched()
     fireEvent.click(screen.getByTestId('bell'))
@@ -1112,7 +1108,6 @@ describe('ui.show tour: several stops, each the place and the agent\'s own line'
       expect(screen.queryByText(i18next.t('components.guideLayer.step_ui_show_here', { label }))).toBeNull()
       expect(screen.getByTestId('guide-next').textContent).toBe(i18next.t('components.guideLayer.next'))
       await clickNext()
-      await clickContinue()
       await waitFor(() => expect(screen.getByTestId('guide-step-text').textContent).toBe(ZH_BELL))
       expect(screen.getByTestId('guide-next').textContent).toBe(i18next.t('components.meetCrewmatesFlow.done'))
     } finally {

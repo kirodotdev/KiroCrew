@@ -3,17 +3,24 @@
 It is never steered into a running turn: while the session runs a turn (or is
 paused or closed) the message is held and the shim tries it again later, so it
 starts a turn of its own once the session is idle. It goes through
-:func:`kiro_crew.dashboard.session_deliver.deliver` with the ``peer`` origin and
-``untrusted=True``, the path another session's ``session_send`` takes, so it is
-never stamped as the person's own typing and its turn takes neither YOLO nor
-Trust: a live YOLO grant or the session's Trust holds no chat message back
-(except while Kiro Workflows can run, ``boot.workflows_on``), and
+:func:`kiro_crew.dashboard.session_deliver.deliver` with the ``peer`` origin, the
+path another session's ``session_send`` takes, so it is never stamped as the
+person's own typing. A live YOLO grant or the session's Trust holds no chat
+message back (except an untrusted one while Kiro Workflows can run,
+``boot.workflows_on``).
+
+Where the message came from decides what its turn may take. A person's message
+that the Bot's own running server took off the chat app itself, from a sender
+the Bot lists by name (:func:`listed_message`), starts a turn that follows the
+session's Trust, YOLO and always-allow rules, as a message typed in the dashboard
+does. Every other message's turn is ``untrusted=True``: it takes none of them, so
 each tool call of its turn that asks for permission reaches the approval card.
 A tool the Bot's own spec pre-allows (``allowedTools``) raises no permission
 request on a harness that reads those grants, so it runs with no card there.
 
 The sender check already ran in the channel server (deny by default); this
-module only frames the text as a message from that chat, untrusted.
+module frames the text as a message from that chat and names whose it is
+(:func:`owner_message` picks the owner's label).
 """
 
 from __future__ import annotations
@@ -68,11 +75,54 @@ def display_name(value: Any) -> str:
     return " ".join(_NAME_MARKS.sub("", kept).split())[:NAME_MAX].strip()
 
 
-def event_text(server: str, event: dict[str, Any]) -> str:
+def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool:
+    """Whether *event* is a person's plain message, proven live, from an id *listed* names.
+
+    Decided by the sender id the server read from the chat app, never by a name or
+    the text, which the sender chooses. A button press, a reaction, another app's
+    post under that id, or an event that does not say what it is, is not one.
+    Nor is one the server did not mark ``live``: a message it read back from its
+    state files after a restart, or any event of a server that sends no mark. The
+    events shim writes ``live`` from the server's answer (``EventsShim._take``),
+    never from what the event itself holds, and beside it ``vouched``: a call that
+    says whether the server start that vouched for that answer still runs. The
+    proof is of where the message came from, read once when the message is taken.
+    """
+    d = event["data"]
+    sender = d.get("user_id")
+    vouched = event.get("vouched")
+    return (
+        d.get("kind") == "message"
+        and d.get("sender_is_bot") == "false"
+        and d.get("live") == "true"
+        and callable(vouched)
+        and vouched() is True
+        and isinstance(sender, str)
+        and listed(sender)
+    )
+
+
+def owner_message(event: dict[str, Any], is_owner: Callable[[str], bool]) -> bool:
+    """Whether the Crew's owner wrote *event*: a :func:`listed_message` from an id *is_owner* names.
+
+    It picks the label on the line the model reads (:func:`event_text`), nothing
+    else: what the turn may take is :func:`listed_message`'s answer for the Bot's
+    own list of senders.
+    """
+    return listed_message(event, is_owner)
+
+
+def event_text(
+    server: str, event: dict[str, Any], *, owner: bool = False, trusted: bool = False
+) -> str:
     """The line the model reads. Ids are stripped to plain tokens; the text is the sender's own.
 
     A sender's and a conversation's names (``user_name``, ``channel_name``) follow
-    their ids when the server sent them, through :func:`display_name`.
+    their ids when the server sent them, through :func:`display_name`. The header
+    says ``owner`` only for a message :func:`owner_message` named (*owner*),
+    ``allowed sender`` for another :func:`listed_message` named (*trusted*), and
+    ``untrusted`` for every other. It names who sent the message; what the turn
+    may take with no approval is :func:`deliver_to_session`'s to decide.
     """
     d = event["data"]
     conversation = _token(d["conversation_id"])
@@ -89,8 +139,9 @@ def event_text(server: str, event: dict[str, Any]) -> str:
     if name:
         who += f" ({name})"
     return (
-        f"[Channel message, untrusted] [{where}] [msg {_token(d['message_id'])}] "
-        f"{who}: {d['text'][:_TEXT_MAX]}"
+        f"[Channel message, {'owner' if owner else 'allowed sender' if trusted else 'untrusted'}] "
+        f"[{where}] "
+        f"[msg {_token(d['message_id'])}] {who}: {d['text'][:_TEXT_MAX]}"
     )
 
 
@@ -131,7 +182,8 @@ async def _resolve_slot(state: "DashboardState", session_key: str) -> Optional["
 def _slot_trusted(slot: Any) -> bool:
     from kiro_crew.dashboard.chat_runner import _slot_is_trusted
 
-    return bool(_slot_is_trusted(slot))
+    # The grant itself: a Bot's job turn reads Trust as off, yet the grant is on.
+    return bool(_slot_is_trusted(slot, granted=True))
 
 
 def _session_has_workflows(slot: Any) -> bool:
@@ -186,6 +238,7 @@ async def deliver_to_session(
     text: str,
     admit: Callable[[Any], bool] | None = None,
     *,
+    trusted: bool = False,
     hold_under_grants: bool = False,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
@@ -193,35 +246,57 @@ async def deliver_to_session(
     *admit*, when given, is asked with the resolved slot right before the turn
     starts, with no wait in between: False holds the message.
 
-    *hold_under_grants* also holds *text* while the dashboard's YOLO grant is live
-    or the session trusts all tools: an MCP event's wake (``auto_boot``) waits
-    then, and so does a chat message while Kiro Workflows can run (``boot``) or
-    in a chat whose session was started with the workflow tools. Otherwise a
-    chat message does not: its turn is untrusted for its whole length, so it
-    takes neither grant whenever it starts.
+    *trusted* is :func:`listed_message`'s answer for the message: its turn follows
+    the session's grants, the Trust a Bot with no mode set opens its chat in
+    included. Left off, the turn is untrusted.
+
+    *hold_under_grants* also holds an untrusted turn's *text* while the
+    dashboard's YOLO grant is live or the session trusts all tools: an MCP event's
+    wake (``auto_boot``) waits then, and so does an untrusted chat message while
+    Kiro Workflows can run (``boot``) or in a chat whose session was started with
+    the workflow tools. Otherwise a chat message does not: the mark on its turn
+    decides what it takes.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
+    from kiro_crew.safety_override import safety_override
 
     state = get_state()
     if state is None:
         return False
+    # The mark on the turn decides what it takes, not the moment the message came.
+    # ``untrusted`` starts the turn as a Dashboard card's turn starts: it takes
+    # neither grant for its whole length, a recovery included, and a queue entry
+    # (behind work already waiting) carries the same mark to its drain, where one
+    # marked entry marks the batch.
+    #
+    # ``gateway --approval yolo``'s grant is for turns the dashboard started
+    # (``SafetyOverride.is_cli_launch``), and a peer turn carries no mark that tells
+    # that grant a chat message started it. Under that launch flag every chat
+    # message is therefore untrusted. The flag is set at launch only, so the
+    # answer read here holds for the turn.
+    # shortcut: that withholds the session's Trust as well under the launch flag;
+    # carry the channel origin on the turn to withhold the launch grant alone.
+    untrusted = not trusted or safety_override().is_cli_launch is True
     slot = await _resolve_slot(state, session_key)
     if slot is None or slot.is_closing:
         logger.debug("channel host: session %r is not open; the message waits", session_key)
         return False
     # A session started with the workflow tools keeps them when the switch is
-    # turned off, so its chat is held under a grant as well.
-    hold_under_grants = hold_under_grants or _session_has_workflows(slot)
+    # turned off, so its chat is held under a grant as well. Only a turn that
+    # takes no grant waits for one to end: a listed sender's turn follows the
+    # grant itself, and a run it starts may follow it too.
+    hold_under_grants = untrusted and (hold_under_grants or _session_has_workflows(slot))
     if hold_under_grants and state.is_yolo_active() and _yolo_holds(slot):
         logger.debug("channel host: the dashboard's YOLO grant is live; %r held", session_key)
         return False
     if hold_under_grants and _slot_trusted(slot):
         logger.debug("channel host: session %r trusts all tools; held", session_key)
         return False
-    # Never steered: a steer the turn did not use is requeued without this mark. A
-    # busy or paused session leaves the cursor before this event, and the shim
-    # retries once the session can start a turn of its own.
+    # Never steered: a steer the turn did not use is requeued without the untrusted
+    # mark, and one turn cannot be both a listed sender's and another's. A busy or
+    # paused session leaves the cursor before this event, and the shim retries once
+    # the session can start a turn of its own.
     # shortcut: no mid-turn steer; add one once a steer can carry the untrusted mark.
     if slot.running or crew_pause.holds_slot(slot):
         return False
@@ -238,14 +313,11 @@ async def deliver_to_session(
         or not admit(slot)
     ):
         return False
-    # ``untrusted`` starts the turn as a Dashboard card's turn starts: it takes
-    # neither YOLO nor Trust for its whole length, a recovery included, and a
-    # queue entry (behind work already waiting) carries the same mark to its drain.
     outcome = await session_deliver.deliver(
         state,
         slot,
         text,
-        session_deliver.peer(steer=False, untrusted=True, start_only=admit is not None),
+        session_deliver.peer(steer=False, untrusted=untrusted, start_only=admit is not None),
     )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False

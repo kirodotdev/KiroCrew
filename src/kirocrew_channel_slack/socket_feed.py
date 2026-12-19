@@ -159,9 +159,12 @@ def message_update(ev: dict[str, Any], bot_user: str) -> tuple[str, dict[str, An
         "message_id": ts,
         "conversation": channel,
         "user": str(ev.get("user") or ev.get("bot_id") or ""),
-        # Another app's or bot's post. ``"*"`` lets every person through, never a
-        # bot: two bots on "*" would otherwise answer each other without end.
-        "is_bot": bool(ev.get("bot_id")) or ev.get("subtype") == "bot_message",
+        # Another app's or bot's post, a post an app made under a person's own id
+        # included (it carries the app's id or profile). ``"*"`` lets every person
+        # through, never a bot: two bots on "*" would otherwise answer each other
+        # without end.
+        "is_bot": bool(ev.get("bot_id") or ev.get("app_id") or ev.get("bot_profile"))
+        or ev.get("subtype") == "bot_message",
         "text": text,
         "thread": thread if thread and thread != ts else None,
         "mentions_bot": bool(bot_user) and f"<@{bot_user}>" in text,
@@ -289,6 +292,11 @@ class SocketFeed:
         #: (channel, thread) -> the title this server last set; Slack echoes our
         #: own rename as agent_session_title_changed, which is not a person's act.
         self.own_titles: dict[tuple[str, str], str] = {}
+        #: Each row this process took off the socket itself, by ``update_id``, with
+        #: its message as it was taken. Kept here only: a row read from the journal,
+        #: or read back from Slack's history, is not one, so a message replayed after
+        #: a restart is never the owner's; nor is a row whose message changed since.
+        self._live: dict[int, str] = {}
         #: Quiet while the journal loads: its old roots are dropped from the thread
         #: set as a matter of course, not lost by this run.
         self._loading = True
@@ -343,7 +351,8 @@ class SocketFeed:
     def take(self, key: str, message: dict[str, Any], via: str = "socket") -> bool:
         """Journal one message unless its key was seen. True when it was new.
 
-        *via* (socket or backfill) is kept in the journal row only, for audits.
+        *via* (socket, retry or backfill) is kept in the journal row, for audits; a
+        row taken with ``socket`` is also live for as long as this process runs.
         """
         with self._lock:
             if key in self._keys:
@@ -356,6 +365,8 @@ class SocketFeed:
                     os.fsync(fh.fileno())
             self.seq += 1
             self._remember(row)
+            if via == "socket":
+                self._live[self.seq] = json.dumps(message, sort_keys=True)  # by update_id
             return True
 
     def _on_request(self, client: BaseSocketModeClient, req: SocketModeRequest) -> None:
@@ -377,9 +388,12 @@ class SocketFeed:
                 rows.append(got)
         elif req.type == "interactive":
             rows = interactive_updates(req.payload)
+        # Slack sending an envelope again is not live: were the row of its first
+        # delivery lost, the same message would otherwise count twice.
+        via = "retry" if req.retry_attempt else "socket"
         for row in rows:
             # Cached names only: the ack below must not wait on a lookup.
-            new = self.take(row[0], self._with_names(row[1], wait_s=0.0))
+            new = self.take(row[0], self._with_names(row[1], wait_s=0.0), via)
             self.log("socket_event", kind=row[1]["kind"], new=new, retry=req.retry_attempt)
         # Acked only after the journal write: a crash before this line makes Slack retry.
         client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
@@ -588,8 +602,15 @@ class SocketFeed:
     async def fetch(self, offset: int) -> list[dict[str, Any]]:
         """Rows with ``update_id >= offset``; the inbox has saved every row before it."""
         with self._lock:
+            # Rows before *offset* are never asked for again.
+            self._live = {i: text for i, text in self._live.items() if i >= offset}
             out = [
-                {"update_id": r["update_id"], "message": r["message"]}
+                {
+                    "update_id": r["update_id"],
+                    "message": r["message"],
+                    "live": self._live.get(r["update_id"])
+                    == json.dumps(r["message"], sort_keys=True),
+                }
                 for r in self._rows
                 if r["update_id"] >= offset
             ]

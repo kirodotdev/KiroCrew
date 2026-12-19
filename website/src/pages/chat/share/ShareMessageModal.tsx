@@ -59,6 +59,8 @@ export interface ShareMessageCopy {
 
 export interface ShareMessageModalProps {
   onClose: () => void
+  /** Where focus goes once the dialog has closed; Radix's own restore when unset. */
+  onCloseAutoFocus?: (e: Event) => void
   /** The assistant reply being shared (steer markers already stripped). */
   messageText: string
   /** The user question this reply answered, when the host can supply it. */
@@ -72,7 +74,7 @@ export interface ShareMessageModalProps {
   copy?: ShareMessageCopy
 }
 
-export default function ShareMessageModal({ onClose, messageText, prevUserText, shareEnabled, copy }: ShareMessageModalProps) {
+export default function ShareMessageModal({ onClose, onCloseAutoFocus, messageText, prevUserText, shareEnabled, copy }: ShareMessageModalProps) {
   const initialExcerpt = useMemo(() => clampExcerpt(messageText), [messageText])
   // Q&A pairs travel best on social feeds, so the question defaults IN.
   const [includeQuestion, setIncludeQuestion] = useState(!!prevUserText)
@@ -265,7 +267,7 @@ export default function ShareMessageModal({ onClose, messageText, prevUserText, 
 
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
-      <DialogContent maxWidth={960}>
+      <DialogContent maxWidth={960} onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
           <DialogTitle>{i18nT('pages.chat.share.title')}</DialogTitle>
           <DialogDescription>{copy?.description ?? i18nT('pages.chat.share.description')}</DialogDescription>

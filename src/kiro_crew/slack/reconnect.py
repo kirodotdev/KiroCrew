@@ -374,9 +374,15 @@ async def _read_credentials() -> dict[str, str]:
 
 async def _close_socket(orch: GatewayOrchestrator) -> None:
     """Retire the current socket client and its published Web API client."""
+    from kiro_crew.slack.enterprise import note_workspace_connected
+
     old = orch._socket_client
     orch._socket_client = None
     orch.slack = None
+    # A channel server's owner check matches against the connected workspace: a
+    # closed connection, and a reconnect that fails before it connects again,
+    # names none.
+    note_workspace_connected(False)
     state = orch.dashboard_state
     if state is not None:
         state.slack_client = None

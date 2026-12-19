@@ -1029,6 +1029,11 @@ class IncompleteDetails(BaseModel):
     """
 
 
+class ScheduleRun(BaseModel):
+    response: Annotated[str, Field(pattern="^resp_")]
+    schedule: str
+
+
 class UpdateArtifactRequest(BaseModel):
     """
     Changing content creates a new version.
@@ -1070,6 +1075,44 @@ class Quota2(BaseModel):
     max_turn_secs: int | None = None
     max_turn_tokens: int | None = None
     max_turn_tool_calls: int | None = None
+
+
+class UpdateScheduleSpec1(BaseModel):
+    """
+    Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    cron: str | None = None
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int, Field(ge=60)]
+    timezone: str | None = None
+    """
+    IANA time zone. Keeps the schedule's own when omitted.
+    """
+
+
+class UpdateScheduleSpec2(BaseModel):
+    """
+    Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    cron: str
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int | None, Field(ge=60)] = None
+    timezone: str | None = None
+    """
+    IANA time zone. Keeps the schedule's own when omitted.
+    """
 
 
 class Usage(BaseModel):
@@ -1978,6 +2021,78 @@ class ResponseStreamEvent(BaseModel):
     """
 
 
+class LastRun(BaseModel):
+    at: int | None = None
+    """
+    Unix seconds.
+    """
+    response: Annotated[str | None, Field(pattern="^resp_")] = None
+    status: str | None = None
+    """
+    Known values: ok, error, skipped_quota. Open set: a later server may send others.
+    """
+
+
+class ScheduleSpec1(BaseModel):
+    """
+    Exactly one of these.
+    """
+
+    at: int | None = None
+    """
+    Unix seconds.
+    """
+    cron: str | None = None
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int, Field(ge=60)]
+    timezone: str | None = None
+    """
+    IANA time zone. Defaults to the user's time zone.
+    """
+
+
+class ScheduleSpec2(BaseModel):
+    """
+    Exactly one of these.
+    """
+
+    at: int | None = None
+    """
+    Unix seconds.
+    """
+    cron: str
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int | None, Field(ge=60)] = None
+    timezone: str | None = None
+    """
+    IANA time zone. Defaults to the user's time zone.
+    """
+
+
+class ScheduleSpec3(BaseModel):
+    """
+    Exactly one of these.
+    """
+
+    at: int
+    """
+    Unix seconds.
+    """
+    cron: str | None = None
+    """
+    Five-field cron expression.
+    """
+    every_secs: Annotated[int | None, Field(ge=60)] = None
+    timezone: str | None = None
+    """
+    IANA time zone. Defaults to the user's time zone.
+    """
+
+
 class UpdateGrantRequest(BaseModel):
     """
     Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed).
@@ -2020,6 +2135,16 @@ class UpdateGrantRequest(BaseModel):
     The owner pauses this app in one step: the grant records pause.by user. After that a wake is 403 grant_paused, a tool call returns the tool error grant_paused, and queued wakes are dropped.
     """
     wake_limits: WakeLimits | None = None
+
+
+class UpdateScheduleRequest(BaseModel):
+    message: str | None = None
+    name: str | None = None
+    schedule: UpdateScheduleSpec1 | UpdateScheduleSpec2 | None = None
+    """
+    Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+    """
+    status: Literal["active", "paused"] | None = None
 
 
 class BotGoals(BaseModel):
@@ -2082,6 +2207,27 @@ class ConversationItemList(BaseModel):
     has_more: bool
     last_id: str | None = None
     object: Literal["list"]
+
+
+class CreateScheduleRequest(BaseModel):
+    """
+    Runs only an agent message; scripts and shell commands are not available (the script and command modes of today's cron are not opened).
+    """
+
+    conversation: Annotated[str | None, Field(pattern="^conv_")] = None
+    """
+    Run in an existing conversation; omit to start a new one each time.
+    """
+    message: str
+    model: str
+    """
+    The agent id of this app's capability bundle, or a Bot id the grant allows. With a Bot, every trigger runs under the rules for conversations that use a Bot as the model.
+    """
+    name: str
+    schedule: ScheduleSpec1 | ScheduleSpec2 | ScheduleSpec3
+    """
+    Exactly one of these.
+    """
 
 
 class Quota1(Quota):
@@ -2219,6 +2365,40 @@ class InputItemList(BaseModel):
     """
 
     data: list[MessageItem | FunctionCallItem | McpCallItem | McpApprovalRequestItem]
+    first_id: str | None = None
+    has_more: bool
+    last_id: str | None = None
+    object: Literal["list"]
+
+
+class Schedule(BaseModel):
+    created_at: int | None = None
+    """
+    Unix seconds.
+    """
+    id: Annotated[str, Field(pattern="^sch_")]
+    last_run: LastRun | None = None
+    message: str | None = None
+    model: str | None = None
+    name: str
+    next_run_at: int | None = None
+    object: Literal["schedule"]
+    schedule: ScheduleSpec1 | ScheduleSpec2 | ScheduleSpec3
+    """
+    Exactly one of these.
+    """
+    status: str
+    """
+    Known values: active, paused. Open set: a later server may send others.
+    """
+
+
+class ScheduleList(BaseModel):
+    """
+    Paged list. Page by id cursor: the next page passes `after=last_id`.
+    """
+
+    data: list[Schedule]
     first_id: str | None = None
     has_more: bool
     last_id: str | None = None

@@ -1,7 +1,8 @@
 """KAS-native background jobs: the setting, which sessions get it, and the frames it brings.
 
 With the ``kas_background_jobs`` Feature Preview on, a person's own dashboard chat, a
-dispatched worker or a conductor on Kiro Agent (KAS) (:data:`JOB_CHAT_KINDS`) starts
+dispatched worker or a conductor on Kiro Agent (KAS) (:data:`JOB_CHAT_KINDS`), and a
+Bot's own thread (:func:`is_bot_thread`), starts
 with ``universalBackgroundTool`` on and ``autoMoveToBackground`` on
 (``_meta.kiro.settings``, :func:`jobs_settings`): a long tool call moves to a job when
 the turn stops waiting for it, and when the job ends KAS starts a turn of its own on the
@@ -116,6 +117,7 @@ CHAT_SUBAGENT = bt.CHAT_SUBAGENT
 CHAT_OTHER = bt.CHAT_OTHER
 JOB_CHAT_KINDS = bt.JOB_CHAT_KINDS
 chat_kind = bt.chat_kind
+is_bot_thread = bt.is_bot_thread
 chat_gets_jobs = bt.chat_gets_jobs
 
 
@@ -212,6 +214,23 @@ def _turn_start_of(msg: Any) -> str | None:
     return "prompt" if kiro.get("userMessageTag") else "wake"
 
 
+def note_drained(session_id: str, frames: list[Any]) -> None:
+    """The pre-turn drain discarded *frames* of *session_id*'s jobs queue. Never raises."""
+    try:
+        bt.STORE.note_drained(session_id, frames)
+    except Exception:  # noqa: BLE001 -- unknown: the wake keeps counting
+        logger.debug("drained KAS frames not recorded", exc_info=True)
+
+
+def _is_turn_end(msg: Any) -> bool:
+    """Whether *msg* is a ``turn_end`` boundary."""
+    from kiro_crew.acp import kas_wire
+
+    params = getattr(msg, "params", None)
+    boundary = kas_wire.turn_boundary(params.get("update") if isinstance(params, dict) else None)
+    return boundary is not None and boundary[0] == kas_wire.KIND_TURN_END
+
+
 def wake_reason(update: Any) -> str | None:
     """Kiro Crew's origin reason for a chunk of a turn KAS started, else None.
 
@@ -257,6 +276,9 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             reason = wake_reason(update)
             if reason is not None:
                 bt.STORE.note_wake_reason(session_id, reason)
+            return False
+        if _is_turn_end(msg):
+            bt.STORE.note_turn_end(session_id, msg)
             return False
         start = _turn_start_of(msg)
         if start == "wake":
@@ -348,9 +370,11 @@ __all__ = [
     "ORIGIN_CHECK_IN",
     "ORIGIN_JOB_END",
     "PREVIEW_NAME",
+    "chat_gets_jobs",
     "engine_has_jobs",
     "chat_gets_jobs",
     "chat_kind",
+    "is_bot_thread",
     "jobs_settings",
     "observe_frame",
     "preview_on",

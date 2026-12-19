@@ -14,6 +14,12 @@ A rule with no override card has no stop (``scope_fixed`` in the snapshot): an
 always-on floor, a governance pin, a self-guard rule (self-protection or
 credential exfiltration) and a companion overlay pattern refuse in every mode
 whatever a stop would say. Naming one answers 409, and Set all rules skips it.
+
+An organisation's policy minimum (``deny_scope.policy_min_stop``, the policy's
+``deny_rule_min_stop``) holds a rule that is on at that stop or higher:
+naming a rule with a lower stop other than ``off`` answers 409
+``policy_min_stop``, Set all rules raises each rule to its minimum, and the
+snapshot names each row's minimum as ``scope_min``.
 The write takes the same lock, endorsement and pending-edit refusal as every
 other denied-commands write (``security._apply_mutation``).
 """
@@ -39,11 +45,12 @@ def _key_is_fixed(key: str, overlay: set[str]) -> bool:
 
 
 def add_scope_fields(builtins: list[dict], user_added: list[dict], state: dict) -> None:
-    """Add ``scope`` and ``scope_fixed`` to each snapshot row, in place.
+    """Add ``scope``, ``scope_fixed`` and ``scope_min`` to each snapshot row, in place.
 
     ``scope`` is ``off`` for a rule that is off, ``yolo`` (every mode) for a rule
-    with no stop that is on, else the rule's stop. Synchronous: it reads the
-    companion overlay.
+    with no stop that is on, else the rule's stop. ``scope_min`` is the lowest
+    stop the policy lets the rule sit at while on (``normal`` with no minimum).
+    Synchronous: it reads the companion overlay.
     """
     from kiro_crew.security import edition_denied_rules, pinned_builtin_command_ids_for_snapshot
     from kiro_crew.security.deny_waiver import deny_key_is_pinned
@@ -63,6 +70,7 @@ def add_scope_fields(builtins: list[dict], user_added: list[dict], state: dict) 
             row["pattern"], pinned
         )
     for row in (*builtins, *user_added):
+        row["scope_min"] = deny_scope.policy_min_stop(row["id"])
         if not row["enabled"]:
             row["scope"] = deny_scope.STOP_OFF
         elif row["scope_fixed"]:
@@ -123,6 +131,15 @@ async def api_denied_commands_scope(request: web.Request) -> web.Response:
             kind, row = rows[rid]
             if row["scope_fixed"]:
                 return _bad(request, op, "scope_fixed", f"rule {rid} has no scope stop", 409)
+            floor = deny_scope.policy_min_stop(rid)
+            if stop != deny_scope.STOP_OFF and deny_scope.higher(stop, floor) != stop:
+                return _bad(
+                    request,
+                    op,
+                    "policy_min_stop",
+                    f"your organization's policy keeps rule {rid} at {floor} or higher",
+                    409,
+                )
             targets[rid] = kind
 
     # "Disable all built-in denies" keeps every built-in off, so a stop would not hold.
@@ -188,7 +205,10 @@ def _apply_stop(state: dict, targets: dict[str, str], stop: str) -> None:
         enabled += [rid for rid in targets if rid in builtin_ids and rid not in enabled]
         if isinstance(opted_out, list):
             state["disabled_ids"] = [i for i in opted_out if i not in builtin_ids]
-        scope.update(dict.fromkeys(targets, stop))
+        # Set all rules raises each rule to the policy's minimum for it.
+        scope.update(
+            {rid: deny_scope.higher(stop, deny_scope.policy_min_stop(rid)) for rid in targets}
+        )
     else:
         enabled = [i for i in enabled if i not in builtin_ids]
         for rid in targets:

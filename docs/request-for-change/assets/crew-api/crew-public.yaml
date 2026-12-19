@@ -319,6 +319,8 @@ paths:
         - conversations:read
       - delegatedCredential:
         - responses:write
+      - delegatedCredential:
+        - schedules:manage
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -434,6 +436,7 @@ paths:
       x-crew-scope:
       - conversations:read
       - responses:write
+      - schedules:manage
       x-crew-phase: 1a
       x-crew-status: available
       x-crew-available-to:
@@ -467,7 +470,13 @@ paths:
         (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation''s
         latest turn ended, and reads 404 not_found once the conversation''s retention is over; its input items follow
         the same rule. Amendment, 2026-12-08, proposed: (7) An app credential reads only the responses its own
-        grant created, with either scope; any other response, the owner''s included, reads 404 not_found.'
+        grant created, with either scope; any other response, the owner''s included, reads 404 not_found. Amendment,
+        2026-12-18, proposed: (8) An app credential whose grant holds schedules:manage and the entitlement
+        schedules.manage, and neither conversations:read nor responses:write, reads the responses of the runs its own
+        grant''s schedules started (the `response` that POST /v1/crew/schedules/{schedule_id}/run answers and
+        `last_run.response` names), except every run of a schedule that names a conversation, since its turn is given
+        that conversation''s earlier turns; any other response of its grant is 403 insufficient_scope, a grant without
+        the entitlement is 403 entitlement_required, and a response of another grant reads 404 not_found.'
   /v1/responses/{response_id}/cancel:
     post:
       operationId: post_v1_responses_response_id_cancel
@@ -3881,6 +3890,8 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/ScheduleList
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequest
         '401':
           $ref: ./components.yaml#/components/responses/Unauthorized
         '403':
@@ -3894,11 +3905,35 @@ paths:
       x-crew-tier: public
       x-crew-scope: schedules:manage
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:457
       - src/kiro_crew/dashboard/handlers/cron_shared.py:125 (_app_caller)
       x-crew-coverage: done
       x-crew-entitlement: schedules.manage
+      description: 'Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant
+        holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required,
+        and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those
+        of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard''s Schedule
+        page included, is 404 not_found. A schedule is a job of the gateway''s cron store, which the Schedule page shows;
+        the owner can pause or delete an app''s schedule there. The X-Crew-Quota-* headers are not served yet. (1) Newest
+        first, paged with after and limit (1 to 100, default 20). (2) status is paused while the schedule is paused, and
+        an at schedule reads paused once it has run; next_run_at is null while paused. (3) last_run is null before the
+        first run; its response is the resp_ id the run is kept under, which GET /v1/responses/{id} reads, with
+        schedules:manage alone too (that operation''s amendment (8), 2026-12-18, proposed). It is omitted
+        when the run could not be kept. A manual run refused or stopped before its turn starts also has a last_run
+        without response; its failed Response remains readable under the id that POST /v1/crew/schedules/{schedule_id}/run
+        returned. last_run.status is ok when the turn completed and error otherwise; skipped_quota
+        is not served, because per-grant quota is not built.'
+      x-crew-stability: preview
     post:
       operationId: post_v1_crew_schedules
       summary: Create a schedule
@@ -3938,6 +3973,10 @@ paths:
           $ref: ./components.yaml#/components/responses/Forbidden
         '404':
           $ref: ./components.yaml#/components/responses/NotFound
+        '409':
+          $ref: ./components.yaml#/components/responses/Conflict
+        '422':
+          $ref: ./components.yaml#/components/responses/Unprocessable
         '429':
           $ref: ./components.yaml#/components/responses/TooManyRequests
         '500':
@@ -3947,12 +3986,42 @@ paths:
       x-crew-tier: public
       x-crew-scope: schedules:manage
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/cron_jobs.py:450
       x-crew-coverage: done
       x-crew-entitlement: schedules.manage
-      description: Each run spends credits against the same grant quota; when quota is short the run is skipped
-        and last_run.status=skipped_quota.
+      description: 'Each run spends credits against the same grant quota; when quota is short the run is skipped and last_run.status=skipped_quota.
+        Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement
+        schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with
+        it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its
+        grant, the owner those the owner made through this API. Any other id, a job made on the dashboard''s Schedule
+        page included, is 404 not_found. A schedule is a job of the gateway''s cron store, which the Schedule page shows;
+        the owner can pause or delete an app''s schedule there. The X-Crew-Quota-* headers are not served yet. (1) model
+        follows POST /v1/responses: an app names a Bot its grant may run a turn with, which needs bots:chat (else 403
+        insufficient_scope; any other name is 404 model_not_found); the owner names any model GET /v1/models lists. It
+        is judged again at every run. (2) A body field the request does not name, an empty name, model or message, a schedule
+        that is not exactly one of every_secs (60 or more), cron (five fields) and at (a future time), a timezone that
+        is not an IANA zone, a message POST /v1/responses would refuse, and a conversation that is not one of the caller''s
+        own are 400 invalid_request with param naming the field. Proposal: a message longer than 200 KiB once JSON-escaped
+        is 400 invalid_request with param message, so the schedule a create answers always fits the 256 KiB result that
+        Idempotency-Key keeps. (3) Proposal, with no measured data: an app''s grant
+        keeps at most 20 schedules; past it the answer is 403 schedule_limit_reached and nothing is written. When this machine''s policy turns scheduled jobs off (capabilities.cron), every caller gets 403 cron_disabled and nothing is written. It bounds
+        the turns an app can start unattended while per-grant quota is not built. The owner has no such limit. (4) Each
+        run is one turn as POST /v1/responses runs it for the same caller: an app''s turn runs on a session of its grant,
+        every tool call waits for the owner and the Bot''s memory is used as the grant''s memory setting says. A run continues
+        the conversation named here, or starts a new one each time. While the grant is paused a run is skipped; once it
+        has ended, or no longer holds the scope, the entitlement or the Bot, a run fails. A revoke deletes the grant''s
+        schedules, and a grant that ended another way loses each schedule at its next run. Two creates at once cannot
+        both take the last place. (5) Idempotency-Key is honoured.'
       requestBody:
         required: true
         content:
@@ -3966,6 +4035,7 @@ paths:
               schedule:
                 cron: 0 9 * * 1-5
                 timezone: Asia/Shanghai
+      x-crew-stability: preview
   /v1/crew/schedules/{schedule_id}:
     patch:
       operationId: patch_v1_crew_schedules_schedule_id
@@ -4020,16 +4090,35 @@ paths:
       x-crew-tier: public
       x-crew-scope: schedules:manage
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:463
       x-crew-coverage: done
       x-crew-entitlement: schedules.manage
+      description: 'Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant
+        holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required,
+        and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those
+        of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard''s Schedule
+        page included, is 404 not_found. A schedule is a job of the gateway''s cron store, which the Schedule page shows;
+        the owner can pause or delete an app''s schedule there. The X-Crew-Quota-* headers are not served yet. (1) name,
+        message, schedule and status; at least one. A schedule replaces every_secs or cron; at cannot be set here (400
+        invalid_request, param schedule.at): delete the schedule and create a new one. A schedule without timezone keeps
+        the one it had. (2) status paused pauses the schedule and active resumes it.'
       requestBody:
         required: true
         content:
           application/json:
             schema:
               $ref: ./components.yaml#/components/schemas/UpdateScheduleRequest
+      x-crew-stability: preview
     delete:
       operationId: delete_v1_crew_schedules_schedule_id
       summary: Delete a schedule
@@ -4081,10 +4170,27 @@ paths:
       x-crew-tier: public
       x-crew-scope: schedules:manage
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/server_runtime/mcp_routes.py:462
       x-crew-coverage: done
       x-crew-entitlement: schedules.manage
+      description: 'Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant
+        holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required,
+        and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those
+        of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard''s Schedule
+        page included, is 404 not_found. A schedule is a job of the gateway''s cron store, which the Schedule page shows;
+        the owner can pause or delete an app''s schedule there. The X-Crew-Quota-* headers are not served yet. (1) The
+        answer is the Deleted object with object schedule.'
+      x-crew-stability: preview
   /v1/crew/schedules/{schedule_id}/run:
     post:
       operationId: post_v1_crew_schedules_schedule_id_run
@@ -4142,12 +4248,32 @@ paths:
       x-crew-tier: public
       x-crew-scope: schedules:manage
       x-crew-phase: '2'
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-reuses:
       - src/kiro_crew/dashboard/handlers/cron_runs.py:46 (api_cron_run)
       x-crew-coverage: done
       x-crew-entitlement: schedules.manage
-      description: Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged
-        again.
+      description: 'Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged again.
+        Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement
+        schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with
+        it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its
+        grant, the owner those the owner made through this API. Any other id, a job made on the dashboard''s Schedule
+        page included, is 404 not_found. A schedule is a job of the gateway''s cron store, which the Schedule page shows;
+        the owner can pause or delete an app''s schedule there. The X-Crew-Quota-* headers are not served yet. (1) The
+        response id is drawn before the run starts and reads 404 until its turn starts; a run refused before its turn
+        starts, by the grant or by a gate of the gateway, is kept as a failed Response under that id. (2) While the schedule
+        is running, or an earlier run has not reached its turn, the answer is 409 schedule_running. A model the grant
+        may no longer run is 404 model_not_found. (3) A paused schedule runs too. (4) Idempotency-Key is honoured: a retry
+        with the same key answers the first run and starts none. Spending against a quota is not served yet.'
+      x-crew-stability: preview
   /v1/crew/workflows/runs:
     get:
       operationId: get_v1_crew_workflows_runs

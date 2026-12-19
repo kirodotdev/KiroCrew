@@ -4613,6 +4613,30 @@ at the next start. It is in the authority-only class: registry mode also binds t
 loopback site and loosens the readiness wait, so it is not a pure narrowing, and a
 host's own config can turn it on anyway.
 
+**Minimum deny-rule stop — `deny_rule_min_stop` (policy top level, policy-only).**
+An object from a built-in denied-command rule id, or `*` for every rule (custom and
+edition rules included), to the lowest stop that rule may sit at while it is on:
+`normal`, `approve_for_me`, `trust` or `yolo` (the ladder of
+`security.deny_scope`, without `off`; `parsing.DENY_RULE_MIN_STOPS`, pinned equal
+to it). Any other key or stop, or a value that is not an object, fails the load,
+and a profile carrying it is rejected. Example: `{"deny_rule_min_stop": {"*":
+"trust", "git-publish-push-protected-branch-name": "yolo"}}` keeps every rule's
+card from being answered by Trust or Approve for me, and that one rule's card
+(a push to a protected branch name) from being answered even by YOLO. Read through `deny_scope.policy_min_stop`, a memory read of the
+installed ceiling (the higher of the rule's entry and `*`; `normal`, no minimum,
+when it names neither; `yolo` when the ceiling cannot be read). A rule's stop is
+the higher of its saved stop and this minimum, everywhere the stop is read.
+`PATCH /api/security/denied-commands/scope` refuses a named rule at a lower stop
+other than `off` with 409 `policy_min_stop`, Set all rules writes each rule's own
+minimum when it is higher, and the snapshot names each row's `scope_min`, which the
+Settings slider uses to snap up and show a lock line. It never turns a rule on and
+never stops the owner turning one off: a policy that needs a rule on in every chat
+pins it with `commands`, which also takes its card away. Two tiers fold key by key
+to the higher stop, a key one tier names standing (the restriction class of
+`_intersect_ceilings`). No LTS baseline value: with no entry, every edition
+keeps the saved stops. RFC crew-lts-edition, appendix row "Minimum deny-rule
+stop". Pinned by `test/test_deny_rule_min_stop.py`.
+
 **LTS values under local tiers.** In an LTS build
 `tiers._with_lts_value_floors` fills the authority's `updates.channel`
 (`stable`), `yolo_max_seconds` (1800) and, when `slack` is a permitted member, an

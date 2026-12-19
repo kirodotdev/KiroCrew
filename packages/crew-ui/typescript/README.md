@@ -148,3 +148,37 @@ function App() {
   `createCrew({ baseUrl: location.origin + '/crew' })`; an absolute address is
   needed. Your server keeps the token, adds it to each call and forwards only
   the routes the page uses, without buffering the event stream.
+
+## Run it behind your own server
+
+The page talks only to the app's own server. `ConnectButton` calls the server's
+`/connect/start` and `/connect/poll`; the server asks the Kiro Crew for access
+(`/oauth/authorize`, then `/oauth/token`) and keeps the token in memory. Every
+Crew API call from the page goes to the server under `/crew/v1/...`, and the
+server forwards it to the Kiro Crew with the token. The page never holds the
+token.
+
+Local authorization answers programs on the gateway's own machine only, so the
+server runs on the same machine as the Kiro Crew.
+
+`example/` is a small app built this way: one page with all five components,
+and `example/server.mjs`, a plain Node server for one person on one machine. It
+listens on `127.0.0.1` only, refuses requests from other sites, and forwards
+nothing outside `/crew/v1/`. Run it next to a running Kiro Crew, with the name
+of a Bot of your Kiro Crew in place of `my-bot`:
+
+```sh
+npm install
+CREW_URL=http://127.0.0.1:5476 CREW_BOT='my-bot' npm run example
+```
+
+The server prints an address that ends in `#key=` and a secret key. Open that
+address: the page keeps the key in this browser tab only and sends it with each
+call to the server. The server answers no call without the key, so other
+programs on the machine and pages on other ports cannot use the server or its
+token. Press **Connect a Kiro Crew**. In Kiro Crew, the owner sees a request
+with the same code and approves it. `CREW_BOT` names the Bot the app asks for
+(several, comma-separated): the owner can give only Bots the app asked for.
+`PORT` (default 5180) and `CREW_CLIENT_ID` change the defaults. The server
+refreshes the token before it expires. A restart of the server forgets the
+token and the key, so open the new address and connect again.

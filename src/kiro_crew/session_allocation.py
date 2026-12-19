@@ -1728,7 +1728,12 @@ class SessionAllocationService:
         policy = session.approval_policy if session else ""
         if policy == "auto":
             from kiro_crew.approval_mode_policy import stored_auto_permitted
+            from kiro_crew.dashboard import chat_yolo
 
+            # The lineage root's refusal is a veto: a sub-agent's own "auto" came
+            # from that chat, so its Trust fallback must not outlive the root's.
+            if yolo_session and chat_yolo.refuses_auto(yolo_session):
+                return ""
             if not (
                 stored_auto_permitted(folded)
                 or (key != folded and stored_auto_permitted(key))

@@ -2704,7 +2704,9 @@ fall from 19.5% to 0, and the links that cross between topics run to a
 neighbouring disc more often (a median gap of 4.0 radii instead of 5.1); a
 variant of concentric rings growing by φ, one sector per topic group, spread the
 same store over 3 times the width with 6% disc and was not taken. A row with no vector joins the topic nearest the rows that share its
-tags or key namespace, on that topic's own disc, which grows to hold it; what
+tags or key namespace, on that topic's own disc, which grows to hold it (so does
+a row whose vector is of another width or holds a NaN or an infinity: the build
+reads it as none, as the store index does, `read_store`); what
 is still unplaced goes on one disc labelled "No topic yet" (`NO_TOPIC_LABEL`).
 The discs are then packed on the sunflower spiral again, each topic near its side
 of the map and the no-topic disc, whose rows have no side, in the middle, and
@@ -2715,7 +2717,14 @@ with 30% of its rows embedded, the no-topic disc held 7,739 rows and sat beside
 the topics (86% of them farther out than the topics' 98th-percentile radius) on
 layout version 14, and sits inside it on version 15. A row placed later that has
 neither a vector nor a token goes onto the no-topic disc, or into the topic
-nearest the middle when the file has none. A row placed later, or placed again
+nearest the middle when the file has none. The token sums such a row is placed
+by stay those of the rows the file holds, as a build makes them: a token the
+file does not count yet starts from every row the file keeps it on (one a build
+left out as too common, `TOKEN_MAX_SHARE`, stays too common to place by unless
+most of its rows are on a build's no-topic disc, which keeps no tokens), and a
+row that is forgotten or placed again takes its old place out of them
+(`LayoutSidecar.remove`, `LayoutSidecar.place`; a file from before layout version
+17, whose sums need not hold that place, is built again). A row placed later, or placed again
 (a row that gets its vector moves from where its tags put it), then takes the
 free slot of its topic's sunflower nearest that place, every row of a batch that
 is placed again leaving its place before any row takes a slot (`LayoutSidecar.place`,
@@ -2831,7 +2840,9 @@ left out with it, and a box (`memory_edit._with_box`) takes only live rows, so n
 count, list or copy takes it (`memory_graph_forgotten.live_ids`). When more rows were placed this way than 20% of
 the rows the last build laid out (`REBUILD_DRIFT`; a build of an empty store counts
 as one row), or the layout version changed (both read from the file's meta by the
-read itself), or the vector width changed (seen by the pass), a full build runs in
+read itself), or the vector width changed (seen by the pass; the file keeps the width
+of the vectors its build read, usable or not, so a store with none it could use is
+built once, and again once a row with a usable one is placed), a full build runs in
 the background while the old file keeps serving. Drift waits while the store is still embedding (its count
 of rows with no vector fell within `EMBEDDING_QUIET_SECS`, 120 s): each row that
 gets its vector moves into its topic, and one build once embedding stops settles
@@ -3688,6 +3699,26 @@ the page's answers from the file takes 46 ms. A node page is sent compressed (`e
 is about 1.3 MB of JSON and 0.3 MB gzipped, so a whole 23,015-memory store is
 15 MB uncompressed and about 3.6 MB to a browser that accepts gzip. The store's vector
 width is read again only when its files change.
+Full screen (`memoryGraph/useGraphFullScreen.ts`): Refresh's own bordered button with an
+icon only, after Refresh in the graph's title row, over a drawn graph only (lucide
+`Maximize`, four corners; `Minimize` and "Exit full screen" while on; its hint opens below it and to the
+right, inside the card, closes on the press, and a phone shows none). Fit to view draws a crosshair (`LocateFixed`), so no
+second control looks like full screen. A tab switch that hides the graph (Show in
+Memories) ends full screen. On, the card is laid over the
+page area (`<main>`'s measured box, `position: fixed`, so the rail and the top bar stay
+and the canvas is never remounted); it follows that box on a resize or a phone's
+rotation, and the canvas fits the new size. It is a CSS overlay, not the browser's
+Fullscreen API, which an iPhone does not offer for an element. Search, the kind pills,
+selection and the detail stay inside it; the rest of `<main>` is inert while it is on (what mounts there later too), and
+the card's height is held in the page so leaving does not scroll it. Escape leaves it only
+after what is open inside it (its layer ranks with a docked panel), and never takes an
+IME's Escape, a typed search box's, or the canvas's while a memory is focused there. Like
+ArtifactPanel's panel layer, it yields a press from a dialog (the command bar, a Modal, one
+opened inside the card), from an open menu, from an editable field outside the card, a held
+key's repeats, and any press while a dialog outside the card is open. The graph's other
+Escape layers (the selection, the select switch, an opened memory) yield the same presses
+(`escapeOwnedElsewhere`), the canvas keys (arrows, Enter, +, -, 0) skip an IME's key, and
+the search box empties itself on Escape (Firefox does not) except for an IME's.
 The + and − buttons (and keys) zoom about the centre, and Fit to view
 (key `0`) shows the whole store. At the bottom right, Fit to view has its own
 group above a vertical +/− group, with a gap between them. That fit view (the
@@ -8945,7 +8976,13 @@ Skills with auxiliary files (scripts, assets) include `dir` path so the LLM can 
 
 **Discovery (`skills.lazy_load`, default true):** startup and post-compaction use
 one bounded directory. The default is the usage-ranked index with a family hint
-for omitted rows; false selects a shorter search pointer. A `false` that 0.6.x
+for omitted rows; false selects a shorter search pointer. A mapped agent
+(`skill://` resources) on a harness whose `SessionCapabilities.lists_skills_natively`
+is true (KAS, which lists those resources in its own skill tool) always gets the
+pointer, so the same skills are not listed twice. An unmapped agent keeps the
+`lazy_load` choice there, because its catalog includes trees KAS does not load,
+and so does an agent the project checkout declares, because KAS is not handed a
+checkout spec's `resources`. A `false` that 0.6.x
 materialized (when it meant the full listing) is removed once on upgrade; see the
 legacy `skills.lazy_load` rewrite in [config](config.md). Both variants order
 rows through one function, `_user_first`: the user's own skills take up to
@@ -9564,7 +9601,16 @@ or shows another skill, or a read that fails, leaves it as it was. An install wh
 download hashes differently answers 409 `bundle_changed` and writes nothing; the modal
 opens that skill, when it is still in the results, and reads its preview again. A
 request without the field installs as before, and the install's success audit event
-carries the digest of the files it fetched.
+carries the digest of the files it fetched. The download keeps one entry per path, the
+first, which is the one the preview and `skill_fetch` show: `fetch_skill_bundle` reads
+each path with the platform's separators (on Windows a backslash too) and its empty and
+`.` segments dropped, and skips a later entry for a path it already holds. A skills.sh
+install, after the other files, writes the first exact `SKILL.md` entry's text, or else
+the first exact `AGENTS.md` entry's, which is the text the preview shows, into
+`SKILL.md`, so another entry the disk reads as `SKILL.md` (another case on macOS or
+Windows, or a trailing dot on Windows) cannot replace it; the file keeps the spelling its
+first write gave it. Another provider's install (a GitHub repository's) copies
+`AGENTS.md` into `SKILL.md` only when no file opens as `SKILL.md`.
 
 **A bundle is complete or it is refused**, which is one rule covering every way a
 file could be left out: a failed fetch, a body that is not UTF-8, a per-file or

@@ -4439,6 +4439,8 @@
         "live": "Live",
         "more_actions": "More actions",
         "open_in": "Open in {{browser}}",
+        "open_in_new_tab": "Open in new tab",
+        "open_in_new_tab_unavailable": "This address can't be opened here",
         "open_live": "Open live",
         "replay_steps_one": "Replay {{count}} step",
         "replay_steps_other": "Replay {{count}} steps",

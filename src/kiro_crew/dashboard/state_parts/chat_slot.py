@@ -406,6 +406,7 @@ class _ChatSlot:
         "_turn_owner_sent",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
+        "_kas_typed_mark",
         "_turn_wrote_text",
         "_turn_row",
         "_steer_admissions",
@@ -842,6 +843,8 @@ class _ChatSlot:
     # The ACP session of a turn KAS started for a background job, else "": its
     # reply row names why (``agent_started.agent_origin_meta``).
     _turn_kas_wake_sid: str
+    # A Bot's last typed turn's wake mark (``background_tasks.note_typed_turn``).
+    _kas_typed_mark: "tuple[str, tuple[int, int]] | None"
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool

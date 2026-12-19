@@ -1431,8 +1431,11 @@ Four sibling start refusals get the same row treatment, each with its own fix.
 `parent_identity_changed` and `foreign_private_copy` open the member editor at
 `/capabilities?tab=crews&crew=<member>`, where Built from picks a different
 agent; the `parent_identity_changed` copy also offers putting the parent back,
-since no dashboard surface stops following it. `project_identity_changed` and
-`private_template_shadowed` offer no button, and the copy names the fix. A
+since no dashboard surface stops following it. `project_identity_changed`
+offers no button, and the copy names the fix. A `private_template_shadowed`
+row offers Open file for `<meta.project>/.kiro/agents/<meta.file>` when
+`meta.project` is absolute; the fix is to move the file out of .kiro/agents or
+remove it, then send the message again. A
 `project_identity_changed` row carries `meta.project`, the saved project to go
 to; when the member was saved with no project, the copy says "another project".
 A `private_template_shadowed` row carries `meta.file`, the basename of the

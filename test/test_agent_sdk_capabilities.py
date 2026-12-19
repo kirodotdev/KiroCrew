@@ -105,6 +105,7 @@ CAPABILITY_FIELDS = (
     "crew_merges_user_hook_files",
     "keeps_session_across_compaction",
     "inherits_kiro_default_resources",
+    "lists_skills_natively",
     "reports_spawn_call_receipts",
 )
 

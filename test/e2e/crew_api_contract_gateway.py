@@ -480,6 +480,24 @@ class Gateway:
         )
         return str(json.loads(started.body)["id"])
 
+    def schedule(self) -> str:
+        """The id of a schedule the owner made, which runs once a day."""
+        made = self._must(
+            self._owner_call(
+                "POST",
+                "/v1/crew/schedules",
+                {
+                    "name": "Contract digest",
+                    "model": self.model,
+                    "message": "hello",
+                    "schedule": {"every_secs": 86400},
+                },
+            ),
+            201,
+            "POST /v1/crew/schedules",
+        )
+        return str(json.loads(made.body)["id"])
+
     def conversation_with_a_turn(self) -> str:
         """The id of a conversation the owner ran one turn in."""
         ran = self._must(

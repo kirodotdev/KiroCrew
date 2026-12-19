@@ -26,7 +26,7 @@ from typing import Any, BinaryIO
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.settings import ServerSpec
-from kiro_crew.channel_host.shim import CursorStore, EventsShim
+from kiro_crew.channel_host.shim import SECRET_BYTES, CursorStore, EventsShim
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +123,15 @@ def _free_loopback_port() -> int:
         return int(s.getsockname()[1])
 
 
+#: The server's environment name for the descriptor it hands its secret over.
+PROOF_FD_ENV = "CHANNEL_PROOF_FD"
+#: Whether a server here can keep a secret from another process of its own user:
+#: Linux, where it can close its memory and descriptors to them (non-dumpable).
+#: shortcut: Linux only; elsewhere no server is asked for a secret, so no message
+#: is the owner's. Add a platform once a server there can prove the same.
+_HANDS_SECRET = sys.platform == "linux"
+
+
 async def _wait_listening(port: int, proc: asyncio.subprocess.Process, budget: float) -> bool:
     loop = asyncio.get_running_loop()
     end = loop.time() + budget
@@ -161,6 +170,14 @@ class ServerProcess:
         self.published = False
         self.proc: asyncio.subprocess.Process | None = None
         self.ready = asyncio.Event()
+        #: Counts this server's starts and stops: a poll answer is believed only
+        #: while the number it was asked under still stands (``EventsShim._vouched``).
+        self.start = 0
+        #: The secret the running start's server made and handed over
+        #: (:meth:`_take_secret`), empty for none. Under it the server vouches for
+        #: its poll answers.
+        self.secret = b""
+        self._secret_task: asyncio.Task[None] | None = None
 
     @property
     def url(self) -> str:
@@ -253,6 +270,15 @@ class ServerProcess:
             self.port = _free_loopback_port()
         env = await asyncio.to_thread(self._child_env)
         log = await asyncio.to_thread(self._open_log)
+        self._retire()
+        start = self.start
+        # One socket pair per start, never a path, a pipe or the environment: a
+        # sandboxed chat shares the process table and the data home, and can open
+        # another process's pipes and files through ``/proc`` but not its sockets.
+        # The server writes its secret to its end; only this process holds the other.
+        mine, theirs = socket.socketpair() if _HANDS_SECRET else (None, None)
+        if theirs is not None:
+            env[PROOF_FD_ENV] = str(theirs.fileno())
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self.spec.command,
@@ -261,12 +287,19 @@ class ServerProcess:
                 stdout=log,
                 stderr=log,
                 start_new_session=IS_POSIX,
+                pass_fds=() if theirs is None else (theirs.fileno(),),
             )
         except BaseException:
+            if mine is not None:
+                mine.close()
             await asyncio.shield(asyncio.to_thread(log.close))
             raise
         finally:
+            if theirs is not None:
+                theirs.close()  # the server holds its own copy
             env.clear()  # the resolved credential stays in the child only
+        if mine is not None:
+            self._secret_task = asyncio.create_task(self._take_secret(mine, proc, start))
         try:
             # Inside the reap guard: a stop during this close still reaps the child.
             await asyncio.to_thread(log.close)
@@ -317,9 +350,50 @@ class ServerProcess:
         self.published = True
         return proc
 
+    def _retire(self) -> None:
+        """End the current start: its secret is dropped and its number moves on.
+
+        Called before each start and when a server is stopped or seen gone, so an
+        answer asked for under an earlier start is believed no more.
+        """
+        self.start += 1
+        self.secret = b""
+        if self._secret_task is not None:
+            self._secret_task.cancel()
+            self._secret_task = None
+
+    async def _take_secret(
+        self, sock: socket.socket, proc: asyncio.subprocess.Process, start: int
+    ) -> None:
+        """Read the secret the server of start *start* made, from this start's socket pair.
+
+        The server writes it only once it has closed its memory and descriptors to
+        other processes of its user, then closes its end. Exactly
+        ``SECRET_BYTES`` bytes and then the end of the stream count: a short read,
+        a longer one, or none within the start wait leaves this start without a
+        secret, as does a start that another has replaced by then.
+        """
+        loop = asyncio.get_running_loop()
+        got = b""
+        try:
+            sock.setblocking(False)
+            async with asyncio.timeout(START_WAIT_SECS):
+                while len(got) <= SECRET_BYTES:
+                    chunk = await loop.sock_recv(sock, SECRET_BYTES + 1 - len(got))
+                    if not chunk:
+                        break
+                    got += chunk
+        except (OSError, TimeoutError):
+            return
+        finally:
+            sock.close()
+        if len(got) == SECRET_BYTES and self.start == start and proc.returncode is None:
+            self.secret = got
+
     async def _reap(self, proc: asyncio.subprocess.Process) -> None:
         from kiro_crew.platform_compat import terminate_and_reap
 
+        self._retire()
         if proc.returncode is None:
             await terminate_and_reap(proc, grace=STOP_GRACE_SECS)
 
@@ -391,6 +465,7 @@ class ServerProcess:
                         code = repr(exc)
                         await asyncio.shield(self._reap(self.proc))  # no second writer
                     self.ready.clear()
+                    self._retire()
                     logger.warning(
                         "channel host: server %r exited (%s); restarting", self.spec.name, code
                     )
@@ -458,6 +533,7 @@ class ChannelHost:
             server.event_keys[bot],
             self._cursor_store(server.spec.name),
             take,
+            proof=lambda: (server.start, server.secret),
         )
 
     def _cursor_store(self, server: str) -> CursorStore:

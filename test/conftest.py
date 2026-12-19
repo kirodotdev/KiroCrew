@@ -536,6 +536,7 @@ from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_gh_pr_run_workflows,
 )
+from conftest_resets_git_coord import _drop_held_git_output_reads  # noqa: E402,F401
 from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_declared_fallback_recorded_yet,
 )
@@ -710,6 +711,9 @@ from conftest_resets_usage_wrapped import (  # noqa: E402,F401 -- bound for pyte
 )
 from conftest_resets_workflows import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_workflow_steps,
+)
+from conftest_resets_workspace_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_workspace_fallback,
 )
 
 # The in-memory Slack client and the Slack state resets.

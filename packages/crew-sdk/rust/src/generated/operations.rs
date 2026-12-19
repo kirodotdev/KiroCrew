@@ -80,6 +80,11 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "update_owner_grant", id: "updateOwnerGrant", spec_id: "patch_v1_crew_owner_grants_grant_id", method: "PATCH", path: "/v1/crew/owner/grants/{grant_id}", tier: "owner", phase: "2", status: "available", stream_event: None },
     Operation { name: "revoke_owner_grant", id: "revokeOwnerGrant", spec_id: "delete_v1_crew_owner_grants_grant_id", method: "DELETE", path: "/v1/crew/owner/grants/{grant_id}", tier: "owner", phase: "1a", status: "available", stream_event: None },
     Operation { name: "resume_owner_grant", id: "resumeOwnerGrant", spec_id: "post_v1_crew_owner_grants_grant_id_resume", method: "POST", path: "/v1/crew/owner/grants/{grant_id}/resume", tier: "owner", phase: "2", status: "available", stream_event: None },
+    Operation { name: "list_schedules", id: "listSchedules", spec_id: "get_v1_crew_schedules", method: "GET", path: "/v1/crew/schedules", tier: "public", phase: "2", status: "available", stream_event: None },
+    Operation { name: "create_schedule", id: "createSchedule", spec_id: "post_v1_crew_schedules", method: "POST", path: "/v1/crew/schedules", tier: "public", phase: "2", status: "available", stream_event: None },
+    Operation { name: "update_schedule", id: "updateSchedule", spec_id: "patch_v1_crew_schedules_schedule_id", method: "PATCH", path: "/v1/crew/schedules/{schedule_id}", tier: "public", phase: "2", status: "available", stream_event: None },
+    Operation { name: "delete_schedule", id: "deleteSchedule", spec_id: "delete_v1_crew_schedules_schedule_id", method: "DELETE", path: "/v1/crew/schedules/{schedule_id}", tier: "public", phase: "2", status: "available", stream_event: None },
+    Operation { name: "run_schedule", id: "runSchedule", spec_id: "post_v1_crew_schedules_schedule_id_run", method: "POST", path: "/v1/crew/schedules/{schedule_id}/run", tier: "public", phase: "2", status: "available", stream_event: None },
     Operation { name: "create_entry_token", id: "createEntryToken", spec_id: "post_v1_crew_token", method: "POST", path: "/v1/crew/token", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_workflow_runs", id: "listWorkflowRuns", spec_id: "get_v1_crew_workflows_runs", method: "GET", path: "/v1/crew/workflows/runs", tier: "public", phase: "2", status: "available", stream_event: None },
     Operation { name: "create_workflow_run", id: "createWorkflowRun", spec_id: "post_v1_crew_workflows_runs", method: "POST", path: "/v1/crew/workflows/runs", tier: "public", phase: "2", status: "available", stream_event: None },
@@ -1337,6 +1342,115 @@ pub async fn resume_owner_grant(crew: &Crew, grant_id: &str, params: &ResumeOwne
     crew.send(call, expect).await?.json().await
 }
 
+/// The optional parameters of [`list_schedules`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListSchedulesParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Start after this id.
+    pub after: Option<String>,
+    ///
+    pub limit: Option<i64>,
+}
+
+/// List this grant's schedules
+///
+/// `GET /v1/crew/schedules`.
+///
+/// Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) Newest first, paged with after and limit (1 to 100, default 20). (2) status is paused while the schedule is paused, and an at schedule reads paused once it has run; next_run_at is null while paused. (3) last_run is null before the first run; its response is the resp_ id the run is kept under, which GET /v1/responses/{id} reads, with schedules:manage alone too (that operation's amendment (8), 2026-12-18, proposed). It is omitted when the run could not be kept. A manual run refused or stopped before its turn starts also has a last_run without response; its failed Response remains readable under the id that POST /v1/crew/schedules/{schedule_id}/run returned. last_run.status is ok when the turn completed and error otherwise; skipped_quota is not served, because per-grant quota is not built.
+pub async fn list_schedules(crew: &Crew, params: &ListSchedulesParams) -> Result<types::ScheduleList, Error> {
+    let mut call = Call::new("GET", "/v1/crew/schedules", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.after { call.query.push(("after", one.to_string())); }
+    if let Some(one) = &params.limit { call.query.push(("limit", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_schedule`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateScheduleParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+    pub idempotency_key: Option<String>,
+}
+
+/// Create a schedule
+///
+/// `POST /v1/crew/schedules`.
+///
+/// Each run spends credits against the same grant quota; when quota is short the run is skipped and last_run.status=skipped_quota. Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) model follows POST /v1/responses: an app names a Bot its grant may run a turn with, which needs bots:chat (else 403 insufficient_scope; any other name is 404 model_not_found); the owner names any model GET /v1/models lists. It is judged again at every run. (2) A body field the request does not name, an empty name, model or message, a schedule that is not exactly one of every_secs (60 or more), cron (five fields) and at (a future time), a timezone that is not an IANA zone, a message POST /v1/responses would refuse, and a conversation that is not one of the caller's own are 400 invalid_request with param naming the field. Proposal: a message longer than 200 KiB once JSON-escaped is 400 invalid_request with param message, so the schedule a create answers always fits the 256 KiB result that Idempotency-Key keeps. (3) Proposal, with no measured data: an app's grant keeps at most 20 schedules; past it the answer is 403 schedule_limit_reached and nothing is written. When this machine's policy turns scheduled jobs off (capabilities.cron), every caller gets 403 cron_disabled and nothing is written. It bounds the turns an app can start unattended while per-grant quota is not built. The owner has no such limit. (4) Each run is one turn as POST /v1/responses runs it for the same caller: an app's turn runs on a session of its grant, every tool call waits for the owner and the Bot's memory is used as the grant's memory setting says. A run continues the conversation named here, or starts a new one each time. While the grant is paused a run is skipped; once it has ended, or no longer holds the scope, the entitlement or the Bot, a run fails. A revoke deletes the grant's schedules, and a grant that ended another way loses each schedule at its next run. Two creates at once cannot both take the last place. (5) Idempotency-Key is honoured.
+pub async fn create_schedule(crew: &Crew, body: &types::CreateScheduleRequest, params: &CreateScheduleParams) -> Result<types::Schedule, Error> {
+    let mut call = Call::new("POST", "/v1/crew/schedules", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.idempotency_key { call.headers.push(("Idempotency-Key", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[201]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`update_schedule`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpdateScheduleParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Change, pause or resume
+///
+/// `PATCH /v1/crew/schedules/{schedule_id}`.
+///
+/// Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) name, message, schedule and status; at least one. A schedule replaces every_secs or cron; at cannot be set here (400 invalid_request, param schedule.at): delete the schedule and create a new one. A schedule without timezone keeps the one it had. (2) status paused pauses the schedule and active resumes it.
+pub async fn update_schedule(crew: &Crew, schedule_id: &str, body: &types::UpdateScheduleRequest, params: &UpdateScheduleParams) -> Result<types::Schedule, Error> {
+    let mut call = Call::new("PATCH", "/v1/crew/schedules/{schedule_id}", vec![("schedule_id", schedule_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`delete_schedule`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeleteScheduleParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Delete a schedule
+///
+/// `DELETE /v1/crew/schedules/{schedule_id}`.
+///
+/// Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) The answer is the Deleted object with object schedule.
+pub async fn delete_schedule(crew: &Crew, schedule_id: &str, params: &DeleteScheduleParams) -> Result<types::Deleted, Error> {
+    let mut call = Call::new("DELETE", "/v1/crew/schedules/{schedule_id}", vec![("schedule_id", schedule_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`run_schedule`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunScheduleParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone.
+    pub idempotency_key: Option<String>,
+}
+
+/// Trigger once now
+///
+/// `POST /v1/crew/schedules/{schedule_id}/run`.
+///
+/// Spends credits against the grant quota; a retry with the same Idempotency-Key is not charged again. Proposed, 2026-12-16. The machine owner may call it, and so may a delegated credential whose grant holds the entitlement schedules.manage and the scope schedules:manage; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. Each caller reaches only its own schedules: an app those of its grant, the owner those the owner made through this API. Any other id, a job made on the dashboard's Schedule page included, is 404 not_found. A schedule is a job of the gateway's cron store, which the Schedule page shows; the owner can pause or delete an app's schedule there. The X-Crew-Quota-* headers are not served yet. (1) The response id is drawn before the run starts and reads 404 until its turn starts; a run refused before its turn starts, by the grant or by a gate of the gateway, is kept as a failed Response under that id. (2) While the schedule is running, or an earlier run has not reached its turn, the answer is 409 schedule_running. A model the grant may no longer run is 404 model_not_found. (3) A paused schedule runs too. (4) Idempotency-Key is honoured: a retry with the same key answers the first run and starts none. Spending against a quota is not served yet.
+pub async fn run_schedule(crew: &Crew, schedule_id: &str, params: &RunScheduleParams) -> Result<types::ScheduleRun, Error> {
+    let mut call = Call::new("POST", "/v1/crew/schedules/{schedule_id}/run", vec![("schedule_id", schedule_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.idempotency_key { call.headers.push(("Idempotency-Key", one.to_string())); }
+    let expect = Expect::Json(&[202]);
+    crew.send(call, expect).await?.json().await
+}
+
 /// The optional parameters of [`create_entry_token`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CreateEntryTokenParams {
@@ -1543,7 +1657,7 @@ pub struct GetResponseParams {
 ///
 /// `GET /v1/responses/{response_id}`, answers as a stream of `ResponseStreamEvent` events.
 ///
-/// Holding either conversations:read or responses:write is enough; with only responses:write, only responses this grant created can be read. Stream events are stored with the response, so the stream can be resumed. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period this returns 404 not_found. Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) The events themselves are not stored. For a turn that was answered as a stream, the text of each of its deltas is stored and the same events are made from it again when the stream is read. A turn that was answered as JSON has no stream to store; its stream is built from the stored Response. (2) A turn that is still running reads in_progress with no output, and with stream=true its two opening events are sent and the stream closes: the rest of a running stream cannot be followed yet. (3) The `crew_api.retention_days` setting is not built yet: a response is kept 30 days. (4) A query value the parameters do not allow is 400 invalid_request. (5) A turn whose reply text is larger than 1 MiB (UTF-8), or whose input texts and ignored field names together, as sent, are larger than 1 MiB, is answered as ever and is not stored: reading it returns 404 not_found. The limits are the same for a turn answered as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02: (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation's latest turn ended, and reads 404 not_found once the conversation's retention is over; its input items follow the same rule. Amendment, 2026-12-08, proposed: (7) An app credential reads only the responses its own grant created, with either scope; any other response, the owner's included, reads 404 not_found.
+/// Holding either conversations:read or responses:write is enough; with only responses:write, only responses this grant created can be read. Stream events are stored with the response, so the stream can be resumed. Retention: stored responses (with the stream events used to resume), the event index, resolved approvals and uploaded files are all kept 30 days by default; the owner can set `crew_api.retention_days` in the crew settings to 1 to 365 days. Deleting a conversation deletes its responses and events. After the retention period this returns 404 not_found. Amendments, 2026-11-25, accepted by a maintainer on 2026-12-02: (1) The events themselves are not stored. For a turn that was answered as a stream, the text of each of its deltas is stored and the same events are made from it again when the stream is read. A turn that was answered as JSON has no stream to store; its stream is built from the stored Response. (2) A turn that is still running reads in_progress with no output, and with stream=true its two opening events are sent and the stream closes: the rest of a running stream cannot be followed yet. (3) The `crew_api.retention_days` setting is not built yet: a response is kept 30 days. (4) A query value the parameters do not allow is 400 invalid_request. (5) A turn whose reply text is larger than 1 MiB (UTF-8), or whose input texts and ignored field names together, as sent, are larger than 1 MiB, is answered as ever and is not stored: reading it returns 404 not_found. The limits are the same for a turn answered as JSON and one answered as a stream. Amendment, 2026-11-26, accepted by a maintainer on 2026-12-02: (6) A turn that ran in a conversation is kept as long as that conversation, 30 days after the conversation's latest turn ended, and reads 404 not_found once the conversation's retention is over; its input items follow the same rule. Amendment, 2026-12-08, proposed: (7) An app credential reads only the responses its own grant created, with either scope; any other response, the owner's included, reads 404 not_found. Amendment, 2026-12-18, proposed: (8) An app credential whose grant holds schedules:manage and the entitlement schedules.manage, and neither conversations:read nor responses:write, reads the responses of the runs its own grant's schedules started (the `response` that POST /v1/crew/schedules/{schedule_id}/run answers and `last_run.response` names), except every run of a schedule that names a conversation, since its turn is given that conversation's earlier turns; any other response of its grant is 403 insufficient_scope, a grant without the entitlement is 403 entitlement_required, and a response of another grant reads 404 not_found.
 pub async fn get_response(crew: &Crew, response_id: &str, params: &GetResponseParams) -> Result<types::Response, Error> {
     let mut call = Call::new("GET", "/v1/responses/{response_id}", vec![("response_id", response_id.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }

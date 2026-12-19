@@ -1583,6 +1583,9 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             from kiro_crew.dashboard import mode_scope
 
             mode_scope.begin_pick(state, owner, own=card_owner_set)
+            if card_owner_set:
+                # The card's Trust takes effect here: its own-pick mark is final.
+                mode_scope.note_own_pick(state, owner, True)
             owner._trust = True
             owner._trust_owner_set = card_owner_set
             # A person chose this slot's mode: its creator's changes stop reaching it.
@@ -1807,6 +1810,11 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     else:
         fut.set_result(resolved)
         resolution = None
+    if card_pick is not None and card_owner_set:
+        from kiro_crew.dashboard import mode_scope
+
+        # The card's Reads settled the card: its own-pick mark is final.
+        mode_scope.note_own_pick(state, owner, True)
     # Persist resolved state into the permission message so it survives tab
     # switches — on the owner slot, whose messages hold the permission card.
     # Flagging the slot dirty is required for it to survive a RESTART too: the

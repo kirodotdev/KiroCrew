@@ -10,8 +10,10 @@ length limit. The ``TestGitCoord`` tests need a real ``git`` and carry ``require
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -627,7 +629,7 @@ class TestGitCoord:
         treasure = worktree_dir / "not-ours.txt"
         planted = False
 
-        async def racing_git(cwd: str, *args: str) -> str:
+        async def racing_git(cwd: str, *args: str, **kwargs: Any) -> str:
             """Swap an unrelated directory onto the saved path mid-recovery --
             after the capture (and its proofs), immediately before the
             ``worktree add`` resolves the saved path again."""
@@ -638,7 +640,7 @@ class TestGitCoord:
                     _shutil.rmtree(worktree_dir)
                 worktree_dir.mkdir(parents=True)
                 treasure.write_text("someone else's data")
-            return await real_git(cwd, *args)
+            return await real_git(cwd, *args, **kwargs)
 
         monkeypatch.setattr(git_coord, "_git", racing_git)
 
@@ -1095,7 +1097,7 @@ class TestGitCoord:
         real_git = git_coord._git
         rewrote = False
 
-        async def racing_git(cwd: str, *args: str) -> str:
+        async def racing_git(cwd: str, *args: str, **kwargs: Any) -> str:
             """Force-move the branch from INSIDE the worktree-add call --
             after every precheck, before the checkout lands."""
             nonlocal rewrote
@@ -1107,7 +1109,7 @@ class TestGitCoord:
                     f"refs/heads/{run.branch_name}",
                     base_sha,
                 )
-            return await real_git(cwd, *args)
+            return await real_git(cwd, *args, **kwargs)
 
         monkeypatch.setattr(git_coord, "_git", racing_git)
 
@@ -1312,7 +1314,7 @@ class TestGitCoord:
 
         calls = {"n": 0}
 
-        async def _flaky_git(work_dir, *args):
+        async def _flaky_git(work_dir, *args, **_kwargs):
             if args[:2] == ("reset", "--hard"):
                 calls["n"] += 1
                 if calls["n"] < 3:
@@ -1360,7 +1362,7 @@ class TestGitCoord:
 
         calls = {"n": 0}
 
-        async def _always_locked(work_dir, *args):
+        async def _always_locked(work_dir, *args, **_kwargs):
             if args[:2] == ("reset", "--hard"):
                 calls["n"] += 1
                 raise RuntimeError(
@@ -1408,7 +1410,7 @@ class TestGitCoord:
 
         calls = {"n": 0}
 
-        async def _hard_fail(work_dir, *args):
+        async def _hard_fail(work_dir, *args, **_kwargs):
             if args[:2] == ("reset", "--hard"):
                 calls["n"] += 1
                 raise RuntimeError("git reset --hard HEAD~1 failed: fatal: bad revision")
@@ -1451,8 +1453,18 @@ async def test_git_lifts_the_path_length_limit_on_windows_only(monkeypatch, wind
         seen.append(list(argv))
         return list(argv), {}, None
 
+    def _closed_pipe() -> asyncio.StreamReader:
+        pipe = asyncio.StreamReader()
+        pipe.feed_eof()
+        return pipe
+
     async def _proc(*_argv, **_k):
-        return SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+        return SimpleNamespace(
+            returncode=0,
+            stdout=_closed_pipe(),
+            stderr=_closed_pipe(),
+            wait=AsyncMock(return_value=0),
+        )
 
     monkeypatch.setattr(git_coord.platform_compat, "IS_WINDOWS", windows)
     monkeypatch.setattr(git_coord, "sandboxed_spawn_argv_async", _spawn)

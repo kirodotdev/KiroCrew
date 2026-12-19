@@ -1835,13 +1835,18 @@ async def _run_inner_impl(
 
         info.leaked_tool_call = has_leaked_tool_call(_final_segment)
     _reap_echo = self._shared_reap_echo(info, _stop)
+    # An ending another path owns (``limit_bail.ending_owned``) gets no warning below, which
+    # names the run's own ending; one it has recorded keeps its error. A reap in flight
+    # that is not a Stop owns only a stream that did not fail (below) or its shared echo,
+    # so any other failed stream writes its own error. Read once: no await before the claim.
+    _owned = _lb.ending_owned(info)
     if not _stop.is_success:
         # Whatever streamed before the non-success completion is a PARTIAL:
         # preserved (result + result.txt) and flagged, never a finished
         # answer. A cancel the user asked for keeps the neutral record
         # contract (error unset, ``user_stopped`` carries the outcome).
         info.partial = bool(cleaned)
-        if not info.user_stopped and not _reap_echo:
+        if not (info.done or info.error or info.user_stopped or _reap_echo):
             info.error = self._manager._stop_error_text(info, _stop, _complete_event)
     info.result = cleaned or "_No response._"
     # Flag whether the completion-event copy will drop content, so the gateway
@@ -1857,13 +1862,14 @@ async def _run_inner_impl(
         self._manager._completion_keep_chars,
     )
     if _kept_after_generate_failure:
+        info.partial = True  # whoever owns the ending: the output is a partial
+    if _kept_after_generate_failure and not _owned:
         # Added AFTER the keep cap, so no keep mode can cut it off.
         _warn = (
             "_Warning: the backend failed to generate a final response; "
             "this is the output streamed before that._"
         )
         info.result = f"{_warn}\n\n{info.result}"
-        info.partial = True
         # result.txt is what spawn_status / spawn_run read for a done run.
         # Once per run and on the loop: an await here would let a cancel cut
         # this tail before the ending below is recorded. The fallback line goes
@@ -1916,11 +1922,7 @@ async def _run_inner_impl(
     # An ``error`` already stamped is a stop too: a failed child under
     # ``on_child_failure=fail_parent`` and an expired wait stamp it and only
     # schedule their cancel.
-    if (
-        _complete_event is not None
-        and _stop.is_success
-        and not (info.done or info._reap_started or info.user_stopped or info.error)
-    ):
+    if _complete_event is not None and _stop.is_success and not _owned:
         info._ending_claimed = True
         _count_success()
         try:

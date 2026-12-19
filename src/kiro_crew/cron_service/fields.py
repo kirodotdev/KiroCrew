@@ -195,6 +195,11 @@ _CRON_STRING_FIELD_CAPS: tuple[tuple[str, int], ...] = (
     ("secret_env_resurfaced_pin", MAX_SHORT_STRING),
     # The owner's deny-rule allow route mints this digest; validity is the pin check.
     ("deny_rule_allows_pin", MAX_SHORT_STRING),
+    # A Crew API schedule's ``conv_`` and ``resp_`` ids (``crew_api_schedules``), written
+    # by the gateway alone; no boundary FieldSpec, so the general ID cap applies.
+    ("crew_api_conversation", MAX_SHORT_STRING),
+    ("crew_api_response", MAX_SHORT_STRING),
+    ("crew_api_status", MAX_SHORT_STRING),
 )
 
 #: A character a job's ``name`` may not carry: every ``Cc`` control character but

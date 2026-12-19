@@ -1348,6 +1348,8 @@ async def _run_chat(
         # so a command or an agent-started turn there shows no earlier prompt's text.
         if crew_log_enabled() and turn._crew_log_sid and turn._crew_log_turn_no > 0:
             prompt_trace.forget_from(turn._crew_log_sid, turn._crew_log_turn_no)
+        if not _agent_started:
+            _note_kas_typed_turn(turn, slot, client)
         # The prefixes added after assembly made the prompt a plain string again;
         # re-apply build_message's provenance so only the user's text is upgraded.
         if _agent_started:
@@ -1827,6 +1829,13 @@ def _wake_turn_ended(state: Any, slot_key: str) -> None:
     from kiro_crew.dashboard import background_tasks as _bg_dash
 
     _bg_dash.wake_turn_ended(state, slot_key)
+
+
+def _note_kas_typed_turn(turn: Any, slot: Any, client: Any) -> None:
+    """A typed turn in a Bot's chat can read a wake KAS queued before its prompt."""
+    from kiro_crew.dashboard import background_tasks as _bg_dash
+
+    _bg_dash.note_typed_turn(turn, slot, client)
 
 
 def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:

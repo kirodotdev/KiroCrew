@@ -60,6 +60,7 @@ import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../.
 import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
 import { REASONING_ROLES, hasReasoningContent, opensRunTurn } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
+import { joinProjectRelative } from '../../components/markdown/pathReferences'
 import { parseFileRecord } from '../../lib/fileRecord'
 import { isModelUnavailable } from '../../lib/modelUnavailable'
 import UserMessage from './UserMessage'
@@ -909,6 +910,15 @@ export function createTranscriptRenderers(
         const openCapabilities = refusalFix && o.onOpenCapabilities
           ? () => o.onOpenCapabilities!(capabilitiesMember, refusalFix)
           : undefined
+        // The row names the hiding file by basename and its project; the
+        // backend found it at `<project>/.kiro/agents/<file>` (`project_agents_dir`).
+        // A project that is not absolute joins to nothing, so no button.
+        const shadowMeta = refusal?.code === 'private_template_shadowed' ? m.meta as { file?: unknown; project?: unknown } | undefined : undefined
+        const shadowRel = typeof shadowMeta?.file === 'string' && shadowMeta.file ? `.kiro/agents/${shadowMeta.file}` : ''
+        const shadowPath = shadowRel && typeof shadowMeta?.project === 'string' ? joinProjectRelative(shadowRel, shadowMeta.project) : null
+        const openShadowFile = shadowPath && shadowPath !== shadowRel && o.onFileOpen
+          ? () => o.onFileOpen!(shadowPath)
+          : undefined
         // The form is offered on the seeded turn's own refusal and nowhere else:
         // a #4198 refused-send row in the same slot carries no kind (the send
         // never went out, so a retry CAN help); a usage limit under a user row
@@ -991,6 +1001,7 @@ export function createTranscriptRenderers(
             limitContinueSlot={isUsageLimit(m) && newest ? o.slot : undefined}
             kiroCliMissing={featureRequestFormUrl ? isKiroCliMissing(m) : undefined}
             onOpenCapabilities={openCapabilities}
+            onOpenFile={openShadowFile}
             onOpenTurnLimit={isTurnTimeout(m) ? o.onOpenTurnLimit : undefined}
             turnLimitSlot={isTurnTimeout(m) ? o.slot : undefined}
             onFreshSession={

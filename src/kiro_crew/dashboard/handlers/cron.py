@@ -78,6 +78,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.cron_jobs import (  # noqa: F401
         _APP_AUTO_RESETTING_FIELDS,
         _COERCED_BOOL_FLAGS,
+        _CREW_API_SCHEDULE_UNUSED,
         _ENABLED_IGNORED_WARNING,
         _MAX_BATCH_DELETE,
         _MAX_CRON_BODY_BYTES,
@@ -89,6 +90,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _member_store,
         _persist_holding_folder,
         _refuse_app_auto_approval,
+        _refuse_crew_api_schedule_settings,
         _refuse_mate_home_chat_folder,
         _removal_actor,
         _resolve_chat_folder_id,

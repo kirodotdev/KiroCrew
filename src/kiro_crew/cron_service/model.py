@@ -42,6 +42,8 @@ _ALERT_AFTER_DEFAULT = 1
 # What the job's own ``cron-<id>`` tab shows when a run re-creates it after the
 # person closed it: its history (``resume``) or none of it (``fresh``).
 ON_TAB_CLOSE_VALUES = ("resume", "fresh")
+#: The ``created_by`` of a Crew API schedule starts with this (``crew_api_schedule_runs``).
+CREW_API_TAG_PREFIX = "crew-api:"
 
 #: What :meth:`CronJob.health` reports for a job that needs attention.
 JobHealth = Literal["auto_paused", "error"]
@@ -360,6 +362,19 @@ class CronJob:
     # CLI update forwards the key, so a hand edit cannot forge "already applied"
     # and make the next manifest change skip the job.
     app_manifest_digest: str = ""
+    # A Crew API schedule's (``created_by`` ``crew-api:``, ``crew_api_schedules``):
+    # the ``conv_`` id each run continues, ``""`` for a new conversation each run.
+    # Create-only: no update path forwards it.
+    crew_api_conversation: str = ""
+    # The ``resp_`` id of the Crew API schedule's last run. Only its run path writes it.
+    crew_api_response: str = ""
+    # The last Crew API outcome's time, 0 for none. Only its run path writes it;
+    # no update path forwards it, and scheduler skips leave it unchanged.
+    crew_api_run_at: float = 0.0
+    # That outcome's status, ``"ok"`` or ``"error"``, ``""`` for none. Written with
+    # ``crew_api_response`` and ``crew_api_run_at`` every time, so the three name one
+    # run; ``last_status`` does not, as a stopped run hands back the previous one's.
+    crew_api_status: str = ""
     silent: bool = False  # suppress auto-delivery; agent sends via send_message
     # The caption a result post in Slack or a chat channel starts with, used as
     # written in place of the default ``Cron: <name>`` line: ``None`` keeps that
