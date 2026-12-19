@@ -599,11 +599,12 @@ def _linux_arg_limit() -> int:
 #: The longest ``settings`` one spawn takes on the command line: Linux's one-argument
 #: limit, Windows' whole command line in UTF-16 code units, and macOS's ``ARG_MAX``,
 #: which caps the arguments together rather than one at a time.
-_CLAUDE_SETTINGS_ARG_LIMIT = (
-    32_767
-    if platform_compat.IS_WINDOWS
-    else _linux_arg_limit() if platform_compat.IS_LINUX else 1_048_576
-)
+if platform_compat.IS_WINDOWS:
+    _CLAUDE_SETTINGS_ARG_LIMIT = 32_767
+elif platform_compat.IS_LINUX:
+    _CLAUDE_SETTINGS_ARG_LIMIT = _linux_arg_limit()
+else:
+    _CLAUDE_SETTINGS_ARG_LIMIT = 1_048_576
 
 
 def _resaved_seed_asks_kept(
