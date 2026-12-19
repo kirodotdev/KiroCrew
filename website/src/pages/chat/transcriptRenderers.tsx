@@ -919,6 +919,13 @@ export function createTranscriptRenderers(
         const openShadowFile = shadowPath && shadowPath !== shadowRel && o.onFileOpen
           ? () => o.onFileOpen!(shadowPath)
           : undefined
+        // A bot whose limits its harness cannot apply: the fix is picking an agent
+        // harness that can, in that bot's settings.
+        const toolLimitsMeta = m.meta as { notice?: unknown; member?: unknown } | undefined
+        const toolLimitsMember = toolLimitsMeta?.notice === 'capability_tool_limits_unsupported' ? String(toolLimitsMeta.member ?? '') : ''
+        const openToolLimits = toolLimitsMember && o.onOpenCapabilities
+          ? () => o.onOpenCapabilities!(toolLimitsMember, 'profile')
+          : undefined
         // The form is offered on the seeded turn's own refusal and nowhere else:
         // a #4198 refused-send row in the same slot carries no kind (the send
         // never went out, so a retry CAN help); a usage limit under a user row
@@ -1002,6 +1009,7 @@ export function createTranscriptRenderers(
             kiroCliMissing={featureRequestFormUrl ? isKiroCliMissing(m) : undefined}
             onOpenCapabilities={openCapabilities}
             onOpenFile={openShadowFile}
+            onOpenToolLimits={openToolLimits}
             onOpenTurnLimit={isTurnTimeout(m) ? o.onOpenTurnLimit : undefined}
             turnLimitSlot={isTurnTimeout(m) ? o.slot : undefined}
             onFreshSession={

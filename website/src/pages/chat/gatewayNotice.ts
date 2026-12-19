@@ -812,6 +812,10 @@ function copyOf({ token, args }: Shape): string {
     if (Number.isFinite(n)) return i18nT(COPY_KEY[token], { ...vars, count: n })
   }
   if (token === 'kas_signed_out') return withKasRoute(args, i18nT(COPY_KEY[token], vars))
+  // A chat that picked its own harness keeps it, so the bot's setting is no fix there.
+  if (token === 'capability_tool_limits_unsupported' && args.picked === 1) {
+    return i18nT('pages.chat.gatewayNotice.capability_tool_limits_unsupported_picked', vars)
+  }
   // No restart can run from this gateway (`restart: 0`): the one step left is
   // to quit and open the app again. A row from before the flag has none and
   // keeps the restart sentence.

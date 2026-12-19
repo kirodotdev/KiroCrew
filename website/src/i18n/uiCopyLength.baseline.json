@@ -49,7 +49,6 @@
     "pages.chat.errorCard.session_start_repeat_restart_hint",
     "pages.chat.fileBrowserRail.content_doc_note",
     "pages.chat.gatewayNotice.background_turn_abandoned",
-    "pages.chat.gatewayNotice.capability_tool_limits_unsupported",
     "pages.chat.gatewayNotice.crew_turn_no_permit",
     "pages.chat.gatewayNotice.deferred_followup",
     "pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several",
