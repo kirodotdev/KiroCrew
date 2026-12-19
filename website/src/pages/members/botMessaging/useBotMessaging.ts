@@ -17,14 +17,15 @@ import { usePreviewFlag } from '../../../hooks/usePreviewFlag'
 import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS } from '../../../utils/previewFlags'
 import { botMessagingApi, type Conversation, type ListenMode, type NewChannel } from './botMessagingApi'
 
-/** Whether bot messaging shows: its Feature Preview with MCP events on, and not
- *  to a Shared Crew teammate, whom its routes refuse (`owner_only`). */
+/** Whether bot messaging shows: its Feature Preview with MCP events on, and only
+ *  once this tab is known to be the machine owner's. Its routes refuse a Shared
+ *  Crew teammate (`owner_only`), so it stays off while that check is out or failed. */
 export function useBotMessagingOn(): boolean {
   // It needs MCP events (`PREVIEW_REQUIRES`); a saved "on" without it stays hidden.
   const on = usePreviewFlag(PREVIEW_BOT_MESSAGING)
   const events = usePreviewFlag(PREVIEW_MCP_EVENTS)
-  const { notOwner } = useViewerIsNotOwner()
-  return on && events && !notOwner
+  const { owner } = useViewerIsNotOwner()
+  return on && events && owner
 }
 
 // ── Reads ────────────────────────────────────────────────────────────────

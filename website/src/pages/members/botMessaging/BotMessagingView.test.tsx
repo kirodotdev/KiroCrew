@@ -34,6 +34,8 @@ const renderPane = () => renderIn(<ChannelPane bot="momo" channelId="team" />)
 beforeEach(() => {
   localStorage.setItem(PREVIEW_BOT_MESSAGING, '1')
   localStorage.setItem(PREVIEW_MCP_EVENTS, '1')
+  // The machine owner's tab: bot messaging shows to no one else.
+  vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
   vi.spyOn(botMessagingApi, 'listUsers').mockResolvedValue({
     me: 'owner', users: { owner: { name: 'Owner', kind: 'person' }, momo: { name: 'Momo Helper', kind: 'bot' } },
   })
@@ -397,12 +399,12 @@ describe('Bot messaging channel pane', () => {
     cleanup()
   })
 
-  it('a channel left open reads as closed once bot messaging is off', () => {
+  it('a channel left open reads as closed once bot messaging is off', async () => {
     act(() => { botMessagingView.openChannel('team') })
     let open: string | null = 'unset'
     function Probe() { open = useOpenChannel(); return null }
     renderIn(<Probe />)
-    expect(open).toBe('team')
+    await waitFor(() => expect(open).toBe('team'))
     cleanup()
     localStorage.removeItem(PREVIEW_MCP_EVENTS)
     renderIn(<Probe />)
@@ -415,7 +417,24 @@ describe('Bot messaging channel pane', () => {
     let open: string | null = 'unset'
     function Probe() { open = useOpenChannel(); return null }
     renderIn(<Probe />)
-    await waitFor(() => expect(open).toBeNull())
+    await waitFor(() => expect(api.viewerOwnerOk).toHaveBeenCalled())
+    expect(open).toBeNull()
+  })
+
+  it('bot messaging stays off while the owner check is out, and when it fails', async () => {
+    const check = vi.spyOn(api, 'viewerOwnerOk').mockImplementation(() => new Promise(() => {}))
+    act(() => { botMessagingView.openChannel('team') })
+    let open: string | null = 'unset'
+    function Probe() { open = useOpenChannel(); return null }
+    renderIn(<Probe />)
+    await waitFor(() => expect(check).toHaveBeenCalled())
+    expect(open).toBeNull()
+    cleanup()
+    check.mockRejectedValue(new Error('offline'))
+    renderIn(<Probe />)
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(2))
+    await act(async () => {})
+    expect(open).toBeNull()
   })
 
   it('an Enter that commits an IME candidate does not send', async () => {

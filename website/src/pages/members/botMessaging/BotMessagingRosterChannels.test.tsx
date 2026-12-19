@@ -8,6 +8,7 @@ import { render, screen, act, cleanup, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
+import { api } from '../../../api/client'
 import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS } from '../../../utils/previewFlags'
 import { botMessagingApi, type Conversation } from './botMessagingApi'
 import { RosterChannelRows, SwitcherChannelRows } from './BotMessagingRosterChannels'
@@ -35,6 +36,7 @@ async function renderIn(node: React.ReactNode) {
 beforeEach(() => {
   localStorage.setItem(PREVIEW_BOT_MESSAGING, '1')
   localStorage.setItem(PREVIEW_MCP_EVENTS, '1')
+  vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
   vi.spyOn(botMessagingApi, 'listUsers').mockResolvedValue({
     me: 'owner', users: { owner: { name: 'Owner', kind: 'person' }, momo: { name: 'Momo Helper', kind: 'bot' } },
   })
@@ -65,7 +67,8 @@ describe('Bot messaging channel rows', () => {
 
   it('the roster New channel action opens the dialog', async () => {
     await renderIn(<ul><RosterChannelRows /></ul>)
-    await act(async () => { fireEvent.click(screen.getByTestId('bot-messaging-new-channel')) })
+    const action = await screen.findByTestId('bot-messaging-new-channel')
+    await act(async () => { fireEvent.click(action) })
     expect(view.newOpen).toBe(true)
   })
 
