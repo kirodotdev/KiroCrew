@@ -2756,7 +2756,7 @@
         "mcp_inventory_heading": "Esta app también ve tus servidores MCP",
         "mcp_inventory_desc": "Ve los nombres de tus servidores MCP y de sus herramientas, nunca sus comandos, ajustes ni credenciales. Puede iniciar un servidor que activaste para listar sus herramientas, pero nunca uno que desactivaste.",
         "skills_own_heading": "Esta app también puede escribir skills para ti",
-        "skills_own_desc": "Puede añadir y cambiar skills propios. Cada skill nuevo o cambiado espera tu aprobación en la pestaña Skills antes de que un agente lo lea, y la app nunca toca tus otros skills.",
+        "skills_own_desc": "Puede añadir y cambiar skills propios. Cada skill nuevo o cambiado espera tu aprobación en la pestaña Skills antes de que un agente lo lea, y la app nunca toca tus otros skills. Una vez que apruebas un skill, la app puede desactivarlo o borrarlo para siempre sin volver a preguntarte.",
         "session_approval_desc": "Enviar mensajes o elegir opciones de respuesta en tus chats, aprobar o rechazar solicitudes de herramientas y cambiar el modo de aprobación de un chat.",
         "session_approval_member_threads": "Esto incluye también los chats propios de tus Bots. La aplicación puede enviar mensajes a tus Bots en tu nombre.",
         "session_approval_modes": "Modos de aprobación del chat que puede establecer",
