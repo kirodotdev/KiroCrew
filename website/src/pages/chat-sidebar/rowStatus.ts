@@ -27,12 +27,16 @@ export interface RowStatus {
    *  (`ChatState.slotOpenFailed`): a click on its row retries the open instead
    *  of toggling. */
   openFailed: boolean
+  /** Settings -> Chat -> Side panel turned the open row's side-panel click off
+   *  (chat config `sidePanelReclick`): a click on that row opens it again
+   *  instead of toggling. */
+  reclickOff: boolean
   /** LOCAL slot keys with output the person has not read. */
   unread: ReadonlySet<string>
 }
 
 const NO_UNREAD: ReadonlySet<string> = new Set()
-const EMPTY: RowStatus = { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, unread: NO_UNREAD }
+const EMPTY: RowStatus = { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, reclickOff: false, unread: NO_UNREAD }
 
 /** A row's LOCAL key, or null for a peer row, whose raw key can equal a local one. */
 function localKey(slot: Slot): string | null {
@@ -60,8 +64,11 @@ export interface RowStatusView {
    *  a self-reference, matching what the drop handler refuses. */
   isSidebarActiveSlot: boolean
   /** A plain click on this row shows or hides the side panel: it is the active
-   *  LOCAL row, outside Split View (lib/reclickPanelToggle). */
+   *  LOCAL row, outside Split View, while Settings allows it (lib/reclickPanelToggle). */
   reclickPanel: boolean
+  /** The same row while Settings turned that click off: a plain click on it does
+   *  nothing, so it never re-fetches the transcript already open. */
+  reclickHeld: boolean
   /** This row is the Crew Mode root whose worker the chat pane shows. */
   isCrewParent: boolean
   isUnread: boolean
@@ -77,7 +84,8 @@ export function rowStatusOf(status: RowStatus, slot: Slot, next: Slot | null = n
     nextIsActive: next !== null && isActiveIn(status, next),
     isActive,
     isSidebarActiveSlot: local !== null && status.activeSlot === local,
-    reclickPanel: local !== null && !status.splitMode && !status.openFailed && isActive,
+    reclickPanel: local !== null && !status.splitMode && !status.openFailed && !status.reclickOff && isActive,
+    reclickHeld: local !== null && !status.splitMode && !status.openFailed && status.reclickOff && isActive,
     isCrewParent: local !== null && !status.crewWindow && status.crewParent === local,
     isUnread: local !== null && status.unread.has(local),
   }
@@ -109,7 +117,7 @@ export function createRowStatusStore(initial: RowStatus = EMPTY): RowStatusStore
 
 function sameStatus(a: RowStatus, b: RowStatus): boolean {
   return a.activeSlot === b.activeSlot && a.crewParent === b.crewParent && a.splitMode === b.splitMode
-    && a.openFailed === b.openFailed && a.unread === b.unread
+    && a.openFailed === b.openFailed && a.reclickOff === b.reclickOff && a.unread === b.unread
     && (a.crewWindow === b.crewWindow || (!!a.crewWindow && !!b.crewWindow
       && a.crewWindow.instanceId === b.crewWindow.instanceId && a.crewWindow.key === b.crewWindow.key))
 }
@@ -176,10 +184,10 @@ export function useRowStatus(slot: Slot, next: Slot | null = null): RowStatusVie
 }
 
 // One number per row, so the snapshot compares by value: bit 0 active, 1 sidebar
-// active, 2 reclick, 3 crew parent, 4 unread, 5 next row active.
+// active, 2 reclick, 3 crew parent, 4 unread, 5 next row active, 6 reclick held.
 function packView(v: RowStatusView): number {
-  return (v.isActive ? 1 : 0) | (v.isSidebarActiveSlot ? 2 : 0) | (v.reclickPanel ? 4 : 0) | (v.isCrewParent ? 8 : 0) | (v.isUnread ? 16 : 0) | (v.nextIsActive ? 32 : 0)
+  return (v.isActive ? 1 : 0) | (v.isSidebarActiveSlot ? 2 : 0) | (v.reclickPanel ? 4 : 0) | (v.isCrewParent ? 8 : 0) | (v.isUnread ? 16 : 0) | (v.nextIsActive ? 32 : 0) | (v.reclickHeld ? 64 : 0)
 }
 function unpackView(n: number): RowStatusView {
-  return { isActive: !!(n & 1), isSidebarActiveSlot: !!(n & 2), reclickPanel: !!(n & 4), isCrewParent: !!(n & 8), isUnread: !!(n & 16), nextIsActive: !!(n & 32) }
+  return { isActive: !!(n & 1), isSidebarActiveSlot: !!(n & 2), reclickPanel: !!(n & 4), isCrewParent: !!(n & 8), isUnread: !!(n & 16), nextIsActive: !!(n & 32), reclickHeld: !!(n & 64) }
 }
