@@ -540,6 +540,9 @@ def is_session_sharing_eligible(self: SessionAllocationService, parent_session_k
         return False
     if session.loaded_capabilities is not None:
         return False
+    # Marked to restart on the current sign-in: its process may hold the previous one.
+    if session.retire_on_identity_change:
+        return False
     return getattr(session.provider, "is_session_sharing_eligible", False)
 
 
@@ -554,6 +557,8 @@ def session_sharing_refusal(self: SessionAllocationService, parent_session_key: 
         return "the parent session is not open"
     if session.loaded_capabilities is not None:
         return "the parent session loaded member capabilities"
+    if session.retire_on_identity_change:
+        return "the parent session restarts on the current sign-in"
     refusal = getattr(session.provider, "session_sharing_refusal", "")
     return refusal if isinstance(refusal, str) else ""
 
