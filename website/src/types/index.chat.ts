@@ -496,6 +496,10 @@ export interface ChatSlot extends TurnIdentityFields {
    * `waiting_for_input` (true of every finished turn, and therefore no signal)
    * and separate from `pending_approval` (a tool gate). */
   needs_input?: boolean
+  /** The session's own question card only: `needs_input` without a workflow run
+   * that waits on a person. The worker rows read it (`lib/crewWorkers.ts`
+   * `workerAsks`). Absent from an older gateway. */
+  own_needs_input?: boolean
   /** The session waits on the person through something only the full chat draws:
    * a change card that can still be applied, a live guide offer, or a browser
    * `ask` parked on the live card. `ChatEmbed` cannot show or answer these, so a
