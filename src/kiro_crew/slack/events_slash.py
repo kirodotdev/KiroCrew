@@ -392,16 +392,17 @@ async def _handle_yolo(
         # on a slow home. The sibling slash path in handler.py already offloads it.
         result = await asyncio.to_thread(so.activate, "slack")
         if not result.active:
-            # Arming can be REFUSED by policy, not just fail on audit. Reporting an
-            # audit fault for a policy denial sends the owner to the wrong place, so
-            # the two causes are told apart and they have two different places to
-            # look: the org's policy, or the audit system. Same split as the slash
-            # path in ``handler.py``, which must not drift from this one. The verdict
-            # is a memory read (pushed at ceiling install), so no thread.
+            # Arming can be REFUSED by policy, which the reply names. Any other
+            # refusal (the audit, the kept record's save, a newer change) gets one
+            # reply that names no cause, as the result cannot tell them apart. Same
+            # split as the bang path in ``handler.py``, which must not drift from this
+            # one. The verdict is a memory read (pushed at ceiling install), so no thread.
             if not yolo_policy_permits():
                 await respond("🔒 YOLO mode is disabled by your organization's policy.")
             else:
-                await respond("❌ Failed to activate YOLO mode (audit system unavailable).")
+                from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+                await respond(ARM_REFUSED_TEXT)
             return
         sel().log_api_access(
             caller=caller_id,
