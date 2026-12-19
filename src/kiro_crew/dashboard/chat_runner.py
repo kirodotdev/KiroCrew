@@ -16,6 +16,7 @@ import stat as stat_module  # noqa: F401
 import time
 import uuid
 import weakref
+from contextlib import ExitStack
 from pathlib import Path
 from typing import (  # noqa: F401
     Any,
@@ -122,6 +123,7 @@ from kiro_crew.context import (
     prefetch_session_memory,
 )
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.cron_turn_agents import report_turn_note
 from kiro_crew.dashboard import chat_turn as _chat_turn
 from kiro_crew.dashboard import deferred_steer as _deferred_steer
 from kiro_crew.dashboard import full_chat_waits  # noqa: F401 -- read by elicitation_prompt
@@ -264,7 +266,10 @@ from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     idle_slot_admits_drain,
     read_tab_notices,
     settle_drained_subagent_notices,
+    stamp_reported_agent,
     subagents_hold_user_messages,
+    turn_report_note,
+    turn_reported_agent,
 )
 from kiro_crew.dashboard.chat_turn.queue_hold import turn_end_starts  # noqa: F401
 from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
@@ -1291,6 +1296,8 @@ async def _run_chat(
     # turn's task and context) hides the open record from every gate and phase
     # it reaches, and gives it back on the way out.
     _timing_hidden = None if _recorded else turn_timing.suspend()
+    # Held from the stream's start to this turn's end: see the hold below.
+    _turn_notes = ExitStack()
     try:
         if _recorded:
             turn_timing.mark("admit_start")
@@ -1340,6 +1347,11 @@ async def _run_chat(
         # The gateway-wide heartbeat ticks while any turn holds it; released first
         # in ``finally`` below.
         state.hold_turn_heartbeat(turn, slot.key)
+        # A sub-agent's report into a cron job's tab, or a verbatim retry of it, is
+        # judged as the agent the run recorded, as on the cron route
+        # (``cron_turn_agents``): its spawns read that note until other words reach
+        # the turn. Any other turn notes none.
+        _turn_notes.enter_context(turn_report_note(turn))
         # This turn's stream alone draws what Claude Code's background work made; the
         # release takes the mark back.
         _expect_background_draw(client)
@@ -1747,6 +1759,7 @@ async def _run_chat(
         _disarm_first_event_notice(turn)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
+        _turn_notes.close()  # never raises
         _cancel_tool_risk_badges(turn)  # never raises, never awaits
         if _recorded:
             # A turn with no visible output (error, stop, tool-only, cancel)

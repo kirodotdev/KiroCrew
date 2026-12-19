@@ -886,6 +886,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # responsive recovery transcript: an interrupted request, possibly the owner's,
         # that ``_turn_dispatch_gates`` prepends to this turn.
         _carries_other_text = bool(compressed) or bool(_responsive_recovery)
+        # The same answer for whether the turn reports as a sub-agent run's agent: a
+        # replay can hold a stopped request a warm session would not hold.
+        turn._carries_others_words = _carries_other_text
         # Save the person's message for the linked-channel mirror before anything
         # below prepends to it: the cancelled-turn preamble, queued gateway notices
         # (sub-agent failures, a session restart), the sender line and pending
@@ -926,6 +929,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     message = preamble + "\n\n" + message
                     turn.message = message
                     _carries_other_text = True
+                    turn._carries_others_words = True
         # A turn that CONTINUES an interrupted one, on a session this turn
         # natively resumed (session/load). kiro-cli logs a prompt only once it
         # is answered, so the turn cut off by the process dying is missing
@@ -1042,6 +1046,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             message = _ctx_prefix + message
             turn.message = message
             _carries_other_text = True
+            turn._carries_others_words = True
         if _carries_other_text:
             # Text this message's sender did not write now rides the turn (queued
             # context, a cancelled turn's preamble, sub-agent notices), so its tool
@@ -1481,6 +1486,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
     else:
         full_message = _request_prefix_context + message
         turn.full_message = full_message
+        # As in the builder arm: an interrupted request or a history replay put in
+        # front of the prompt means the turn reports as no sub-agent run's agent.
+        turn._carries_others_words = bool(_responsive_recovery)
         if _context_is_new and not _provider_has_history:
             # Mirror the builder arm (above): this is the one place a
             # context-bearing turn in the builder-less fallback handles its
@@ -1508,6 +1516,8 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 )
                 full_message = history + full_message
                 turn.full_message = full_message
+                if history:
+                    turn._carries_others_words = True
 
 
 def _copy_landed(turn: _ChatTurn) -> bool:
