@@ -14460,7 +14460,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Rotate Tips",
-      "help": "Show each tip at most twice, then move to tips you have not seen. Off picks tips at random. No effect while tips are off.",
+      "help": "Show each tip at most twice while another tip is eligible, then move to tips you have not seen. One install in five, chosen by a fixed hash of its install id, keeps the random pick even with this on, so the change can be measured. Off picks tips at random for everyone. No effect while tips are off.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true

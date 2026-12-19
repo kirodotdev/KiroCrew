@@ -368,6 +368,27 @@ async def test_a_reaction_carries_the_arm_it_is_counted_under(
     assert (attrs["pick"], attrs["arm"]) == (pick, counted_arm)
 
 
+@pytest.mark.asyncio
+async def test_a_holdout_reaction_keeps_a_contextual_pick(monkeypatch, points) -> None:
+    from aiohttp import streams
+
+    from kiro_crew.tips import api_tips_feedback
+
+    monkeypatch.setattr("kiro_crew.beacon.install_id", lambda create=True: _install_id("holdout"))
+    cache = _cache(["split-view"])
+    cache.pick_by_tip["split-view"] = "context"
+    payload = streams.StreamReader(
+        Mock(_reading_paused=False), 2**16, loop=asyncio.get_event_loop()
+    )
+    payload.feed_data(json.dumps({"id": "split-view", "action": "ack"}).encode())
+    payload.feed_eof()
+    req = make_mocked_request("POST", "/api/tips/feedback", payload=payload)
+    req.app["state"] = types.SimpleNamespace(_tips_cache=cache)
+    assert (await api_tips_feedback(req)).status == 200
+    [(name, attrs)] = [p for p in points if p[0] == fu.TIPS_FEEDBACK]
+    assert (attrs["pick"], attrs["arm"]) == ("context", "holdout")
+
+
 # -- the daily arm point ----------------------------------------------------------
 
 
@@ -422,8 +443,12 @@ def test_an_export_carrying_only_the_arm_point_confirms_the_pass() -> None:
             types.SimpleNamespace(scope_metrics=[types.SimpleNamespace(metrics=[metric])])
         ]
     )
-    assert app_present._carries_present(data, 5) is True
-    assert app_present._carries_present(data, 11) is False
+    arm_only = frozenset({fu.TIPS_ARM})
+    assert app_present._carries_present(data, 5, arm_only) is True
+    assert app_present._carries_present(data, 11, arm_only) is False
+    # A pass that also recorded app rows is not confirmed by the arm point alone.
+    both = frozenset({fu.TIPS_ARM, fu.APP_PRESENT})
+    assert app_present._carries_present(data, 5, both) is False
 
 
 def test_the_arm_values_are_closed() -> None:

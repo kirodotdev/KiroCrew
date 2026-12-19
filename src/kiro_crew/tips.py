@@ -1766,7 +1766,7 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
         tip_pick = tip_metric_pick(cache, tip_source, tip_id, client_pick)
         if tip_source == "exploratory":
             reaction_arm = tips_rotation.ARM_OTHER
-        elif reaction_arm == tips_rotation.ARM_HOLDOUT:
+        elif reaction_arm == tips_rotation.ARM_HOLDOUT and tip_pick != "context":
             tip_pick = "holdout"
         # An exploratory dismissal that could not be saved is taken back out,
         # so the route never serves state the file does not hold.

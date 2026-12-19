@@ -17,8 +17,8 @@ from kiro_crew.metrics import feature_usage
 logger = logging.getLogger(__name__)
 
 
-def record() -> None:
-    """Record this install's arm point. Never raises.
+def record() -> bool:
+    """Record this install's arm point; whether it was emitted. Never raises.
 
     Reads config and the install id: call off the event loop.
     """
@@ -28,5 +28,7 @@ def record() -> None:
 
         rotation_on = KiroCrewConfig.load().dashboard.tips_rotation is True
         feature_usage.record_tips_arm(tips_rotation.current_arm(rotation_on))
+        return True
     except Exception:
         logger.debug("tips arm point failed", exc_info=True)
+        return False

@@ -21,7 +21,9 @@ pass's rows succeeds. Until then each wake records the rows again. A destination
 already got the rows keeps them, so a day with one failed destination and one working
 one stamps on the working one and a day with every export lost sends the rows once per
 wake. With no network destination there is nothing to wait for and the pass stamps at
-once.
+once. The pass also records the daily ``kirocrew.tips.arm`` point (``tips_arm``), with or
+without apps: an export confirms the pass only when it carries every metric the pass
+recorded.
 
 A pass never raises: a failed listing is retried on the next wake, and a raising
 recorder is caught in :func:`feature_usage._emit`, so a pass whose recorder raised
@@ -59,6 +61,9 @@ _TASK: "asyncio.Task[None] | None" = None
 #: shortcut: held in memory, so a restart before the export forgets it and the next
 #: pass records again; persist it only if that shows up as duplicate rows in the lake.
 _pending: "tuple[str, int] | None" = None
+#: The metric names the pending pass recorded; an export confirms it only when it carries
+#: every one, so a destination that drops one family cannot stamp the day for both.
+_required: "frozenset[str]" = frozenset()
 #: (UTC day, passes recorded that day by this process).
 _passes: "tuple[str, int]" = ("", 0)
 _pending_lock = threading.Lock()
@@ -66,9 +71,10 @@ _pending_lock = threading.Lock()
 
 def reset_for_testing() -> None:
     """Forget the pass waiting for an export and the day's pass count."""
-    global _pending, _passes
+    global _pending, _passes, _required
     with _pending_lock:
         _pending = None
+        _required = frozenset()
         _passes = ("", 0)
 
 
@@ -120,10 +126,12 @@ def record_today() -> int:
     except Exception:
         logger.debug("app presence pass failed; retrying on the next wake", exc_info=True)
         return 0
-    tips_arm.record()
+    recorded = {feature_usage.TIPS_ARM} if tips_arm.record() else set()
     for app in apps:
         feature_usage.record_app_present(app.get("name"), _status(app), _backend(app, running), ids)
-    if apps and _destination_attached() and _set_pending(day) < MAX_PASSES_PER_DAY:
+    if apps:
+        recorded.add(feature_usage.APP_PRESENT)
+    if recorded and _destination_attached() and _set_pending(day, recorded) < MAX_PASSES_PER_DAY:
         return len(apps)
     beacon.mark_app_present_recorded(day)
     return len(apps)
@@ -140,11 +148,12 @@ def _destination_attached() -> bool:
         return False
 
 
-def _set_pending(day: str) -> int:
-    """Wait for an export to carry the pass just recorded; the passes this process made today."""
-    global _pending, _passes
+def _set_pending(day: str, names: "set[str]") -> int:
+    """Wait for an export to carry the *names* just recorded; the passes this process made today."""
+    global _pending, _passes, _required
     with _pending_lock:
         _pending = (day, time.time_ns())
+        _required = frozenset(names)
         _passes = (day, (_passes[1] if _passes[0] == day else 0) + 1)
         return _passes[1]
 
@@ -173,6 +182,7 @@ def _note_export(metrics_data: Any, result: Any) -> None:
     global _pending
     with _pending_lock:
         pending = _pending
+        required = _required
     if pending is None:
         return
     from opentelemetry.sdk.metrics.export import MetricExportResult
@@ -180,7 +190,7 @@ def _note_export(metrics_data: Any, result: Any) -> None:
     if result != MetricExportResult.SUCCESS:
         return
     day, recorded_ns = pending
-    if not _carries_present(metrics_data, recorded_ns):
+    if not _carries_present(metrics_data, recorded_ns, required):
         return
     with _pending_lock:
         if _pending == pending:
@@ -190,17 +200,22 @@ def _note_export(metrics_data: Any, result: Any) -> None:
     beacon.mark_app_present_recorded(day)
 
 
-def _carries_present(metrics_data: Any, recorded_ns: int) -> bool:
-    """Whether *metrics_data* has an app.present or tips.arm point collected at or after *recorded_ns*."""
+def _carries_present(
+    metrics_data: Any,
+    recorded_ns: int,
+    required: "frozenset[str]" = frozenset({feature_usage.APP_PRESENT}),
+) -> bool:
+    """Whether *metrics_data* has a point of every *required* metric collected at or after *recorded_ns*."""
+    found: set[str] = set()
     for rm in getattr(metrics_data, "resource_metrics", None) or ():
         for sm in getattr(rm, "scope_metrics", None) or ():
             for metric in getattr(sm, "metrics", None) or ():
-                if metric.name not in (feature_usage.APP_PRESENT, feature_usage.TIPS_ARM):
+                if metric.name not in required:
                     continue
                 points = getattr(metric.data, "data_points", None) or ()
                 if any(p.time_unix_nano >= recorded_ns for p in points):
-                    return True
-    return False
+                    found.add(metric.name)
+    return bool(required) and found >= required
 
 
 async def run_daily() -> None:

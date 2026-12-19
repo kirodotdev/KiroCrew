@@ -1656,8 +1656,11 @@ class DashboardConfig:
         default=True,
         metadata=_meta(
             "Rotate Tips",
-            "Show each tip at most twice, then move to tips you have not seen. "
-            "Off picks tips at random. No effect while tips are off.",
+            "Show each tip at most twice while another tip is eligible, then move "
+            "to tips you have not seen. One install in five, chosen by a fixed hash "
+            "of its install id, keeps the random pick even with this on, so the "
+            "change can be measured. Off picks tips at random for everyone. "
+            "No effect while tips are off.",
         ),
     )
     github_hosts: list[str] = field(

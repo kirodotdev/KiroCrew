@@ -272,6 +272,21 @@ def test_an_export_collected_before_the_pass_does_not_stamp_it(wire):
     assert _stamp() is None
 
 
+def test_an_install_with_no_apps_waits_for_an_export_to_carry_the_arm_point(wire, monkeypatch):
+    """No app rows still leaves the arm point to deliver: the day is stamped on its export."""
+    monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda: [])
+    collector, flush, _ = wire
+    collector.statuses[:] = [401, 200]
+    assert app_present.record_today() == 0
+    assert _stamp() is None
+    flush()
+    assert _stamp() is None  # the export was refused, so the arm point is lost
+    assert app_present.record_today() == 0
+    flush()
+    assert collector.posts == 2
+    assert _stamp() == "2026-11-20"
+
+
 def test_no_destination_stamps_at_once(day, rec, monkeypatch):
     """Without a network destination there is nothing to wait for: the old behavior."""
     monkeypatch.setattr("kiro_crew.metrics.provider.live_recorder_state", lambda: (True, False))
