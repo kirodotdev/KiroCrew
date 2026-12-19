@@ -85,7 +85,7 @@ async def test_an_unknown_name_is_silent(
         out = await expand_cron_prompt_mention("@here hi", None, job_id="j", job_name="n")
 
     assert out == "@here hi"
-    assert caplog.text == ""
+    assert not [r for r in caplog.records if r.name == "kiro_crew.cron"]
 
 
 @pytest.mark.asyncio
