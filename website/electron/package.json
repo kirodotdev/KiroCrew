@@ -377,6 +377,7 @@
       "mochi/hostHandOff.js",
       "crew-companion/index.js",
       "crew-companion/petOverlay.js",
+      "crew-companion/overlayInputLog.js",
       "crew-companion/pageUrl.js",
       "crew-companion/pet-preload.js",
       "crew-companion/panelWindow.js",
