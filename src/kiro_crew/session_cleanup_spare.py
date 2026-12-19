@@ -183,7 +183,7 @@ async def recycle_over_ceiling_spares(
     # spare claimed since it was measured is never found here and never killed
     # under its new session.
     removed = cleanup._owner._remove_pooled_providers_by_pid(over_ceiling)
-    for pid, provider in removed:
+    for index, (pid, provider) in enumerate(removed):
         deps.logger.warning(
             "RSS recycle: spare runtime pid=%d tree rss=%dMB exceeds %dMB",
             pid,
@@ -198,6 +198,12 @@ async def recycle_over_ceiling_spares(
         except Exception:
             # One spare cannot suppress the rest of this tick.
             deps.logger.exception("RSS recycle failed for spare runtime pid=%d", pid)
+        except BaseException:
+            # The later spares have left the queue: no later RSS tick or shutdown finds them.
+            for later_pid, later in removed[index + 1 :]:
+                cleanup._owner._dispatch_hard_kill(later)
+                cleanup._owner._pool_sweep_pids.discard(later_pid)
+            raise
         finally:
             # The sweep shield the removal set for this pid is dropped once its
             # process is torn down; only this pid, so a concurrent health sweep's

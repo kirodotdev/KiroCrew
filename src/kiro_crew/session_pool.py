@@ -924,8 +924,15 @@ class WarmSessionPool:
             try:
                 for entry in healthy:
                     self._warm_pool.put_nowait(entry)
-                for provider in to_shutdown:
-                    await self._owner._discard_pool_provider(provider, "Pool health discard")
+                for index, provider in enumerate(to_shutdown):
+                    try:
+                        await self._owner._discard_pool_provider(provider, "Pool health discard")
+                    except BaseException:
+                        # The rest have left the queue: no later health sweep, drain or
+                        # shutdown would find them.
+                        for remaining in to_shutdown[index + 1 :]:
+                            self._owner._dispatch_hard_kill(remaining)
+                        raise
             finally:
                 self._pool_sweep_pids.clear()
 
@@ -987,7 +994,7 @@ class WarmSessionPool:
                     keep.append((provider, spawn_time))
             for entry in keep:
                 self._warm_pool.put_nowait(entry)
-            for provider in drop:
+            for index, provider in enumerate(drop):
                 try:
                     await provider.shutdown()
                 except Exception:
@@ -996,6 +1003,12 @@ class WarmSessionPool:
                         exc_info=True,
                     )
                     complete = False
+                except BaseException:
+                    # This provider and the rest have left the queue: no later drain or
+                    # shutdown would find them.
+                    for abandoned in drop[index:]:
+                        self._owner._dispatch_hard_kill(abandoned)
+                    raise
         if drop:
             self._deps.logger.info(
                 "Discarded %d pooled provider(s) started under the previous account",
