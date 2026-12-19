@@ -539,6 +539,54 @@ class TestExactNameCollisionIsDecidedByTheMarker:
         written = json.loads(sidecar.read_text())["mcpServers"]["legacy"]
         assert without_marker(written) == {"type": "sse", "url": "https://legacy.example.net/sse"}
 
+    def test_a_sync_with_no_delta_adds_the_type_to_an_older_marked_remote(
+        self, tmp_path, monkeypatch
+    ):
+        """A remote an earlier sync wrote without ``type`` gets it on the next sync.
+
+        Its agent config already matches its source, so it is not in the delta.
+        An unmarked entry with the same shape is the user's and stays as it is.
+        """
+        from kiro_crew import mcp_discovery as md
+        from kiro_crew.mcp_provenance import stamp
+
+        sidecar = tmp_path / "cc.json"
+        old = {"url": "https://old.example.net/mcp"}
+        typed = {"type": "http", "url": "https://typed.example.net/mcp"}
+        sidecar.write_text(
+            json.dumps(
+                {"mcpServers": {"old": stamp(dict(old)), "mine": dict(old), "typed": typed}}
+            )
+        )
+        sources = {
+            "old": {"url": "https://old.example.net/mcp"},
+            "mine": {"url": "https://old.example.net/mcp"},
+            "typed": {"url": "https://typed.example.net/mcp"},
+            "local": {"command": "srv"},
+        }
+        monkeypatch.setattr(md, "_load_mcp_json", lambda: sources)
+        found = md._cc_remotes_missing_type(set(), mcp_json_path=sidecar)
+        assert sorted(s.name for s in found) == ["mine", "old"]
+        assert md._cc_remotes_missing_type({"old"}, mcp_json_path=sidecar)[0].name == "mine"
+
+        with TestGlobalWritesAreOwnershipGated._own({"old", "mine"}):
+            assert md.register_servers_for_cc(found, mcp_json_path=sidecar) is True
+        written = json.loads(sidecar.read_text())["mcpServers"]
+        assert without_marker(written["old"]) == {"type": "http", **old}
+        assert written["mine"] == old
+
+        registered: list[list[str]] = []
+        monkeypatch.setattr(md, "discover_servers_to_sync", lambda: [])
+        monkeypatch.setattr(md, "sync_to_agent_config", lambda servers: False)
+        monkeypatch.setattr(md, "_cc_remotes_missing_type", lambda skip: found)
+        monkeypatch.setattr(
+            md,
+            "register_servers_for_cc",
+            lambda servers: registered.append([s.name for s in servers]),
+        )
+        assert md.sync_discovered_servers() == []
+        assert registered == [[s.name for s in found]]
+
 
 class TestAPresentButUnreadableEntryIsNotACreate:
     """A malformed entry occupies the name, so writing over it is not a create.
