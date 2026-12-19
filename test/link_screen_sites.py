@@ -328,5 +328,6 @@ DECLARED_SITES = frozenset(
         ("work_root.py", "sweep_work_root"),
         ("workspace_cli_settings.py", "_exclude_from_git"),
         ("workspace_cli_settings.py", "workspace_cli_settings_lock"),
+        ("workspace_copy.py", "copy_workspace_tree._ignore"),
     }
 )
