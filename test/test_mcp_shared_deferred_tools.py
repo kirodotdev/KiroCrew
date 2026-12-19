@@ -1611,15 +1611,14 @@ def test_ask_queue_budget_is_inside_the_outcome_retention_grace(monkeypatch, fai
     """Every parked card is polled again before the dashboard drops its answer, at the
     dashboard's bound of live asks, with the watch working and with every watch
     request failing: the real gap on the real loop, and how long an answer waits."""
-    from test_mcp_ask_watch import measure
+    from test_mcp_ask_watch import SLICE, measure
 
     from kiro_crew.dashboard.interaction_coordinator import _AGENT_ASK_RETENTION_LIMIT
     from kiro_crew.dashboard.state import DashboardState
+    from kiro_crew.validation import ASK_WAIT_SLICE_SECS
 
-    took, gap = measure(monkeypatch, _AGENT_ASK_RETENTION_LIMIT, failing_watches=failing_watches)
-    assert (
-        gap < DashboardState._AGENT_ASK_STALE_SECS
-    ), gap  # flake-ok: the grace this guard measures
-    assert (
-        took <= 10.0
-    ), took  # flake-ok: the ruled bar (each answer within 10 s) this guard measures
+    r = measure(monkeypatch, _AGENT_ASK_RETENTION_LIMIT, failing_watches=failing_watches)
+    # Counted in slices, not timed (``test_mcp_ask_watch.Reading``).
+    assert r.gap_slices < DashboardState._AGENT_ASK_STALE_SECS / ASK_WAIT_SLICE_SECS, r
+    assert r.answer_polls <= 2 and r.answer_slices <= 1, r
+    assert r.ahead <= SLICE * (1 + 1e-9), r
