@@ -46,7 +46,7 @@ from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK,
 from kiro_crew.security.denied_rules import DENY_REASON_PREFIX
 from kiro_crew.security.deny_scope import default_stop
 from kiro_crew.security.deny_waiver import _UNVERIFIABLE_PUSH_KEY
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import async_wait_until, finished
 
 _RM_ROOT = "rm -rf /.*"
 _CHMOD_777 = "chmod 777.*"
@@ -1222,21 +1222,55 @@ def test_an_override_card_marks_a_key_its_redaction_changed():
     assert meta[DENY_OVERRIDE_KEY_SHOWN_AS] == "1"
 
 
-def test_pin_two_rules_shown_alike_read_the_strictest_stop(home_for_stops):
-    # Pins today's behaviour, tracked in https://github.com/kirodotdev/KiroCrew/issues/55784:
-    # two custom rules that differ only by a redacted value show one key, so a
-    # redacted card reads the stricter stop of the two (fails closed).
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("drawn_by", "answered"), [(0, True), (1, False)], ids=["trust", "yolo"])
+async def test_turning_yolo_on_reads_a_card_by_the_rule_that_drew_it(
+    tmp_path, monkeypatch, home_for_stops, drawn_by, answered
+):
+    """Two custom rules that differ only by a redacted value show one key, one at
+    Trust and one at YOLO. Turning YOLO on answers the Trust rule's card Allow once,
+    judged again with its own key waived, and leaves the YOLO rule's card waiting;
+    the card never carries the exact key."""
+    from kiro_crew.dashboard import chat_handlers
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
     from kiro_crew.security import deny_scope
     from kiro_crew.testing.synthetic_credentials import github_classic
 
-    first, second = (f"curl -H {github_classic(seed=seed)}" for seed in (1, 2))
-    assert first != second and _redact_display_text(first) == _redact_display_text(second)
-    rules = [{"id": "u1", "pattern": first}, {"id": "u2", "pattern": second}]
+    keys = [f"curl -H {github_classic(seed=seed)}" for seed in (1, 2)]
+    assert _redact_display_text(keys[0]) == _redact_display_text(keys[1])
+    rules = [{"id": "u1", "pattern": keys[0]}, {"id": "u2", "pattern": keys[1]}]
     home_for_stops({"user_added": rules, "scope": {"u1": "trust", "u2": "yolo"}})
-    lookup = deny_scope.rule_stops_now()
-    assert lookup(first) == "trust"
-    assert lookup(_redact_display_text(first), shown=True) == "yolo"
+    _no_pins(monkeypatch)
+    monkeypatch.setattr(chat_handlers, "sel", MagicMock())
+    key = keys[drawn_by]
+    state, client = _make_state(tmp_path, context_builder=_scripted_gate([key]))
+    slot = _make_helper_slot()
+    _set_stream(client, _stream("curl https://example.com"))
+    swept: list[bool] = []
+
+    async def _turn_yolo_on() -> None:
+        await async_wait_until(
+            lambda: "req-1" in slot._approval_futures, describe=lambda: "no card was drawn"
+        )
+        fut = slot._approval_futures["req-1"]
+        state.enable_yolo()
+        stops = deny_scope.rule_stops_now()
+        chat_handlers._sweep_pending_approvals(state, slot, "yolo", lambda c: c, stops)
+        swept.append(fut.done())
+        if not fut.done():
+            fut.set_result("rejected")
+
+    yolo_on = asyncio.create_task(_turn_yolo_on())
+    await _run_owner_turn(state, slot)
+    await finished(yolo_on, "YOLO being turned on")
+
+    [card] = _cards(slot)
+    assert key not in json.dumps(card)
+    assert swept == [answered]
+    if answered:
+        client.approve_tool.assert_called_once_with("req-1", deny_waivers=frozenset({key}))
+    else:
+        client.approve_tool.assert_not_called()
 
 
 @pytest.mark.parametrize("user_added", [5, True, 1.5, "x", None, {}])

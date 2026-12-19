@@ -36,6 +36,7 @@ from kiro_crew.dashboard.deny_override import (
     DenyOverrideOffer,
     deny_override_enabled,
     live_dashboard_state,
+    override_card_stop,
     slot_is_owners,
     unlocked_deny_key,
 )
@@ -231,9 +232,10 @@ def yolo_would_pass(state: Any, record: Any, stop_of: Callable[..., str] | None 
     """Whether a live YOLO would have drawn no card for the coordinator override *record*.
 
     The card's chat is one a person created and drives from the dashboard, no
-    other work reached it, a live YOLO reaches it, and the rule's scope stop is
-    below YOLO: as saved now (*stop_of*, ``deny_scope.rule_stops_now`` read off the
-    loop by the caller), else as recorded on the card (:data:`DENY_OVERRIDE_STOP_KEY`,
+    other work reached it, a live YOLO reaches it, and the scope stop of the rule
+    that drew the card is below YOLO: as saved now (*stop_of*, ``deny_scope.rule_stops_now``
+    read off the loop by the caller; ``deny_override.override_card_stop``), else as
+    recorded on the card (:data:`DENY_OVERRIDE_STOP_KEY`,
     YOLO when the record has none). These are the conditions of the spawned child's
     YOLO pass (``deny_override.spawned_child_yolo_waivers``). Blocking: it reads config.
     """
@@ -249,9 +251,12 @@ def yolo_would_pass(state: Any, record: Any, stop_of: Callable[..., str] | None 
     # one recorded when the card was drawn. The answer's own re-check
     # (:func:`spawned_child_override`) reads the saved stop again off the loop.
     if stop_of is not None:
-        # A key the card shows redacted is mapped back to its rule.
-        shown = bool(record.get(DENY_OVERRIDE_KEY_SHOWN_AS))
-        stop = stop_of(str(record.get(DENY_OVERRIDE_META_KEY) or ""), shown=shown)
+        stop = override_card_stop(
+            stop_of,
+            state._approval_futures.get(str(record.get("id") or "")),
+            str(record.get(DENY_OVERRIDE_META_KEY) or ""),
+            shown=bool(record.get(DENY_OVERRIDE_KEY_SHOWN_AS)),
+        )
     else:
         stop = str(record.get(DENY_OVERRIDE_STOP_KEY) or deny_scope.STOP_YOLO)
     if deny_scope.applies_in(stop, deny_scope.STOP_YOLO):
@@ -314,6 +319,9 @@ async def _ask_owner(
         card["deny_override_command"] = command
     # The rule's scope stop, read by :func:`yolo_would_pass`.
     card[DENY_OVERRIDE_STOP_KEY] = stop
+    # The exact refusal key: the coordinator keeps it with the card's future in memory
+    # only, never on the record (``deny_override.hold_exact_key``).
+    card["key"] = key
     # A request id is counted per connection, so it recurs across runs.
     approval_id = f"{ask.request_id}-{uuid.uuid4().hex[:12]}"
     token = watch.opened(ask) if watch is not None else None
