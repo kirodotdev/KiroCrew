@@ -193,7 +193,11 @@ def _still_eligible(state: dict, targets: dict[str, str], stop: str) -> dict[str
 
 
 def _apply_stop(state: dict, targets: dict[str, str], stop: str) -> None:
-    """Set each of *targets* (rule id -> ``builtin`` / ``user``) to *stop* in *state*."""
+    """Set each of *targets* (rule id -> ``builtin`` / ``user``) to *stop* in *state*.
+
+    Only string ids are matched: a hand-edited entry of another type names no rule,
+    so it is kept as it is, never hashed (an unhashable one would raise).
+    """
     on = stop != deny_scope.STOP_OFF
     enabled = state.get("enabled_ids")
     enabled = [i for i in enabled if isinstance(i, str)] if isinstance(enabled, list) else []
@@ -204,7 +208,9 @@ def _apply_stop(state: dict, targets: dict[str, str], stop: str) -> None:
     if on:
         enabled += [rid for rid in targets if rid in builtin_ids and rid not in enabled]
         if isinstance(opted_out, list):
-            state["disabled_ids"] = [i for i in opted_out if i not in builtin_ids]
+            state["disabled_ids"] = [
+                i for i in opted_out if not (isinstance(i, str) and i in builtin_ids)
+            ]
         # Set all rules raises each rule to the policy's minimum for it.
         scope.update(
             {rid: deny_scope.higher(stop, deny_scope.policy_min_stop(rid)) for rid in targets}
@@ -214,8 +220,10 @@ def _apply_stop(state: dict, targets: dict[str, str], stop: str) -> None:
         for rid in targets:
             scope.pop(rid, None)
     state["enabled_ids"] = enabled
-    for entry in state.get("user_added") or ():
-        if isinstance(entry, dict) and targets.get(entry.get("id", "")) == "user":
+    users = state.get("user_added")
+    for entry in users if isinstance(users, list) else ():
+        entry_id = entry.get("id") if isinstance(entry, dict) else None
+        if isinstance(entry_id, str) and targets.get(entry_id) == "user":
             entry["enabled"] = on
     if scope:
         state["scope"] = scope
