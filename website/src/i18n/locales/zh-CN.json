@@ -10018,7 +10018,7 @@
         "capabilities_foreign_copy_unnamed": "该 Bot 使用了另一个 Bot 的专属代理，因此无法启动新对话。打开该 Bot，在“{{field}}”中选择其他代理。然后启动新对话。",
         "capabilities_project_changed": "该 Bot 保存的设置属于项目 {{project}}，因此无法在此项目中启动对话。请在 {{project}} 中启动对话。",
         "capabilities_project_changed_other": "该 Bot 保存的设置属于另一个项目，因此无法在此项目中启动对话。请在该 Bot 自己的项目中启动对话。",
-        "capabilities_template_shadowed": "在 {{project}} 的 .kiro/agents 文件夹中重命名或删除 {{file}}，然后启动新对话。这个项目文件遮住了该 Bot 自己的代理文件，因此无法启动新对话。",
+        "capabilities_template_shadowed": "{{project}} 的 .kiro/agents 文件夹里有 {{file}}，它遮住了此 Bot 自己的代理文件。把它移出 .kiro/agents 文件夹或删除它，然后重新发送消息。",
         "open_crewmate": "打开 {{name}}",
         "fresh_session": "开始新会话",
         "fresh_session_hint": "这个聊天和其中的截图仍留在屏幕上；助手会从文字摘要继续，而不是重新读取图片。",

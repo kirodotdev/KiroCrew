@@ -11304,7 +11304,7 @@
         "capabilities_parent_changed": "Bu botun üst şablonu taşındığı veya değiştirildiği için yeni sohbetler başlatılamıyor. Üst şablonu geri koyun ya da botu açıp {{field}} altında farklı bir ajan seçin. Ardından yeni bir sohbet başlatın.",
         "capabilities_project_changed": "Bu botun kayıtlı kurulumu {{project}} adlı projeye ait olduğu için bu projede sohbet başlatılamıyor. Sohbeti {{project}} adlı projede başlatın.",
         "capabilities_project_changed_other": "Bu botun kayıtlı kurulumu başka bir projeye ait olduğu için bu projede sohbet başlatılamıyor. Sohbeti botun kendi projesinde başlatın.",
-        "capabilities_template_shadowed": "{{project}} adlı projenin .kiro/agents klasöründeki {{file}} dosyasını yeniden adlandırın veya kaldırın, ardından yeni bir sohbet başlatın. Bu proje dosyası botun kendi ajan dosyasını gizlediği için yeni sohbetler başlatılamıyor.",
+        "capabilities_template_shadowed": "{{project}} adlı projenin .kiro/agents klasöründeki {{file}} dosyası, bu botun kendi ajan dosyasını gizliyor. Dosyayı .kiro/agents klasörünün dışına taşıyın veya kaldırın, ardından mesajınızı yeniden gönderin.",
         "copy_details": "Ayrıntıları kopyala",
         "copy_details_done": "Kopyalandı",
         "copy_details_failed": "Kopyalanamadı",
