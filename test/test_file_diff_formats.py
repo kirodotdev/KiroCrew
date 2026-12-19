@@ -714,6 +714,24 @@ def test_a_workbook_cell_changed_from_a_number_to_text_shows_in_the_diff(tmp_pat
     assert "qty,42" in old_out and "qty,'42" in new_out
 
 
+def test_excel_s_1900_leap_day_and_the_day_before_differ_in_the_diff(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    old, new = tmp_path / "old.xlsx", tmp_path / "new.xlsx"
+    formats = ("yyyy-mm-dd", "yyyy-mm-dd", "[h]:mm:ss", "yyyy-mm-dd")
+    for path, serial in ((old, 59), (new, 60)):
+        book = openpyxl.Workbook()
+        book.active.title = "Data"
+        # Serial 60 is Excel's 1900-02-29; the cells beside it read as the reader dates them.
+        book.active.append([serial, 61, 2, 10**10])
+        for cell, number_format in zip(book.active[1], formats):
+            cell.number_format = number_format
+        book.save(path)
+    _, old_out = _norm("sheet", "cells", old, tmp_path)
+    _, new_out = _norm("sheet", "cells", new, tmp_path)
+    assert "1900-02-28 00:00:00,1900-03-01 00:00:00,[48:00:00],#VALUE!" in old_out
+    assert "1900-02-29 00:00:00,1900-03-01 00:00:00,[48:00:00],#VALUE!" in new_out
+
+
 def test_a_wide_formula_row_is_written_in_bounded_segments_cell_by_cell():
     """One long shared string behind many formula cells is charged cell by cell."""
     from kiro_crew.dashboard.file_diff import formats_docs
