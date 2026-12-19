@@ -19,6 +19,10 @@ vi.mock('framer-motion', async orig => ({
   useReducedMotion: () => motionPref.reduced,
 }))
 
+// A touch device (coarse pointer), as `isTouchDevice` reads it.
+const touchPref = vi.hoisted(() => ({ touch: false }))
+vi.mock('../utils/isTouchDevice', () => ({ isTouchDevice: () => touchPref.touch }))
+
 const report = (over: Partial<McpSessionReport> = {}): McpSessionReport => ({
   configured: [],
   ready: [],
@@ -360,6 +364,39 @@ describe('McpLoadingBar: the list', () => {
       expect(bar).toHaveFocus()
     } finally {
       message.remove()
+      bar.remove()
+    }
+  })
+
+  it('on a touch device with a keyboard, focuses the collapsed bar but never the composer input', () => {
+    touchPref.touch = true
+    const bar = document.createElement('button')
+    bar.setAttribute('data-testid', 'composer-collapsed-bar')
+    document.body.appendChild(bar)
+    try {
+      // Collapsed: the expand button is not editable, so it takes focus.
+      const first = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+      act(() => { pill()!.focus() })
+      first.update(null)
+      expect(pill()).toBeNull()
+      expect(bar).toHaveFocus()
+      first.unmount()
+      bar.remove()
+      // Expanded: focusing the input would open the on-screen keyboard.
+      const composer = document.createElement('textarea')
+      composer.setAttribute('data-composer-input', '')
+      document.body.appendChild(composer)
+      try {
+        const second = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+        act(() => { pill()!.focus() })
+        second.update(null)
+        expect(pill()).toBeNull()
+        expect(composer).not.toHaveFocus()
+      } finally {
+        composer.remove()
+      }
+    } finally {
+      touchPref.touch = false
       bar.remove()
     }
   })

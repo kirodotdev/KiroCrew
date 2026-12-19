@@ -140,9 +140,12 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
     if (visible || !hadFocus.current) return
     hadFocus.current = false
     const active = document.activeElement
-    if (isTouchDevice() || (active !== null && active !== document.body)) return
+    if (active !== null && active !== document.body) return
     const composer = queryComposer()
-    if (composer) { focusComposerElement(composer); return }
+    // On a touch device focusing the composer would open the on-screen
+    // keyboard, so only that step is skipped there; the expand button below is
+    // not editable and still takes focus for a hardware keyboard.
+    if (composer) { if (!isTouchDevice()) focusComposerElement(composer); return }
     // A collapsed composer is unmounted, so focus goes to its expand button,
     // and the composer stays collapsed. Only the main dock's composer can
     // collapse (grid panes and the side chat cannot); the side-chat skip
