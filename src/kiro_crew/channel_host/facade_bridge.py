@@ -13,17 +13,50 @@ held to the same rules:
   scrub the built-in channel posts get, so a credential or an exfiltration URL the
   model writes is not published to the chat.
 
+Every request carries the bot's key, and the facade read the server's URL once: a
+server that exits leaves its port to whatever binds it next. So each connection
+writes nothing until the server that accepted it is this OS user's, read from that
+connection's own server end (``platform_compat.loopback_peer_is_this_users``), never
+from whatever listens on the port by then; otherwise the request fails as
+unreachable and the key is not sent.
+
 A bot that skips the facade and talks to the server with its own key is outside
 this relay; the OS sandbox is the boundary for that, as for any local MCP server.
 """
 
 from __future__ import annotations
 
+import http.client
 import json
+import urllib.request
 from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.kas_http_bridge import Bridge
+
+
+class _ThisUsersConnection(http.client.HTTPConnection):
+    """A connection that sends nothing unless the server that accepted it is this user's."""
+
+    def connect(self) -> None:
+        from kiro_crew.platform_compat import loopback_peer_is_this_users
+
+        super().connect()
+        try:
+            ours = loopback_peer_is_this_users(self.sock.getsockname(), self.sock.getpeername())
+        except OSError:  # reset before it could be read
+            ours = None
+        if ours is not True:
+            self.close()
+            raise OSError("the server it reached is not run by this user")
+
+
+class _ThisUsersHandler(urllib.request.HTTPHandler):
+    #: Ahead of the opener's own ``HTTPHandler``, which would answer the same URLs.
+    handler_order = urllib.request.HTTPHandler.handler_order - 1
+
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_ThisUsersConnection, req)
 
 
 def _scrub(value: Any, redact: Callable[[str], str]) -> Any:
@@ -47,6 +80,7 @@ class ChannelBridge(Bridge):
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
+        self._opener.add_handler(_ThisUsersHandler())
         self._permitted = permitted
         self._redact = redact
 
