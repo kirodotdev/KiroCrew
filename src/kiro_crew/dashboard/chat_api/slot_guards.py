@@ -11,7 +11,7 @@ send and create bindings.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -74,17 +74,18 @@ async def _subagents_attached_response(
     return None
 
 
-def _background_jobs_response(session_key: str) -> web.Response | None:
-    """409 while a KAS background job of *session_key* runs, else None.
+def _background_jobs_response(provider: object) -> web.Response | None:
+    """409 while a KAS background job of *provider*'s live session runs, else None.
 
     A session reset ends the KAS session, which stops the job, and the turn its end
-    would start never arrives. No awaits, so a caller can place it in the no-await
-    window right before its reset, where a job started after its first check is
-    seen too. The count is ``STORE.running_for_key``, the one every job reader uses.
+    would start never arrives. *provider* is what ``state.sessions.get_provider``
+    answered for the session the caller resets: a job of a session already retired
+    is not counted, since no reset can stop it. The reset itself re-reads the same
+    count in its lock hold (``SessionManager.reset``'s ``refuse_if``).
     """
-    from kiro_crew.agent_sdk.background_tasks import STORE
+    from kiro_crew.agent_sdk.background_tasks import provider_running_jobs
 
-    jobs = STORE.running_for_key(session_key)
+    jobs = provider_running_jobs(provider)
     if not jobs:
         return None
     return web.json_response(
@@ -162,8 +163,12 @@ async def _reset_slot_session_or_warn(
     session_key: str,
     *,
     switch_kind: str,
+    refuse_if: Callable[[], bool] | None = None,
 ) -> bool | None:
     """:func:`_reset_slot_session` for the commit-before-reset switch handlers.
+
+    *refuse_if* forwards to :func:`_reset_slot_session`: a synchronous predicate the
+    reset reads in its pop's lock hold, declining (``False``) when it answers true.
 
     Returns the reset verdict, or ``None`` when the teardown RAISED after the
     session pop. The model and workspace handlers commit the new setting
@@ -217,7 +222,9 @@ async def _reset_slot_session_or_warn(
         # one of them ends up without one.
         await _test_interleave("switch:post_commit")
     try:
-        return await _reset_slot_session(state, slot, session_key, skip_if_busy=True)
+        return await _reset_slot_session(
+            state, slot, session_key, skip_if_busy=True, refuse_if=refuse_if
+        )
     except Exception:
         if (
             prior_provider is not None

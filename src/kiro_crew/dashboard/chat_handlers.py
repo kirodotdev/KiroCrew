@@ -1097,6 +1097,7 @@ async def _reset_slot_session(
     session_key: str,
     *,
     skip_if_busy: bool = False,
+    refuse_if: Callable[[], bool] | None = None,
 ) -> bool:
     """Reset a slot's agent session, releasing anything blocked on the old one.
 
@@ -1144,8 +1145,11 @@ async def _reset_slot_session(
         # prewarm the person switched away from before typing) holds no
         # conversation, so its resume pointer would only make the replacement
         # refuse its eager start and try an empty ``session/load``.
+        # ``refuse_if`` (the agent switch's running-job check) is read in the pop's
+        # lock hold; passed only when set, so every other reset's call is unchanged.
+        refusal: dict[str, Any] = {"refuse_if": refuse_if} if refuse_if is not None else {}
         reloaded = await state.sessions.reset(
-            session_key, skip_if_busy=skip_if_busy, forget_unused_start=True
+            session_key, skip_if_busy=skip_if_busy, forget_unused_start=True, **refusal
         )
     except BaseException:
         # Raised or cancelled mid-teardown: the session is in a state this slot
