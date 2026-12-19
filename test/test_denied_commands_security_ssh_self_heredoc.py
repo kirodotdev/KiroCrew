@@ -343,9 +343,10 @@ def test_body_a_program_can_run_stays_argv(cmd):
         # The reader blanks a ``python`` body only for a ``python [-]`` with no
         # option but ``-u``, ``-B`` or ``-s`` that is the only command on the line
         # or follows one plain ``cd <path> &&``, or a ``cat > F`` body the next and
-        # last command runs as such a ``python F``, so another option, any other
-        # ``cd``, another store or file, a second command and a stored body whose
-        # first two lines may declare an encoding all keep the body.
+        # last command runs as such a ``python F`` (after at most one plain ``cd``,
+        # see test_denied_commands_security_ssh_self_stored_node.py), so another
+        # option, any other ``cd``, another store or file, a second command and a
+        # stored body whose first two lines may declare an encoding all keep the body.
         "cat >> s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
         "tee s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
         "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 t.py",
@@ -355,7 +356,6 @@ def test_body_a_program_can_run_stays_argv(cmd):
         "cat > s.py <<'EOF' ; python3 s.py\nn = a * localhost\nEOF",
         "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py > out.txt",
         "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py; # done",
-        "cd /w && cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
         "python3 -c x - <<'EOF'\nn = a * localhost\nEOF",
         "python3 -m foo - <<'EOF'\nn = a * localhost\nEOF",
         "python3 -i - <<'EOF'\nn = a * localhost\nEOF",
