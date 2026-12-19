@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
+import { ApiError } from '../api/apiError'
 
 vi.mock('framer-motion', async () => {
   const React = await import('react')
@@ -224,6 +225,7 @@ describe('ChatSidebar — Regenerate All Titles', () => {
     expect(finished.textContent).not.toContain('Failed: 1')
     expect(screen.getByTestId('bulk-titles-failed-count').textContent).toContain('Failed: 1')
     expect(screen.queryByTestId('bulk-titles-progress')).toBeNull()
+    expect(screen.getByTestId('bulk-titles-started').textContent).not.toContain('Started on')
   })
 
   it('follows a run that replaced its own and reports how that one ended', async () => {
@@ -331,6 +333,40 @@ describe('ChatSidebar — Regenerate All Titles', () => {
     fireEvent.click(screen.getByTestId('bulk-titles-confirm'))
     const progress = await screen.findByTestId('bulk-titles-progress', {}, CONFIRM_CHAIN)
     expect(progress.textContent).toBe('Done: 2 of 5')
+  })
+
+  it('reports the refused confirm\'s run even when it finished before the next read', async () => {
+    const active = { id: 9, total: 2, done: 1, retitled: 1, unchanged: 0, failed: 0, failed_sessions: [], finished: false }
+    const conflict = new ApiError(409, 'bulk_titles_in_progress', JSON.stringify({ error: 'bulk_titles_in_progress', code: 'bulk_titles_in_progress', run: active }))
+    mocks.chatSlotsGenerateTitles.mockImplementation(({ dryRun }: { dryRun: boolean }) =>
+      dryRun ? Promise.resolve(PLAN) : Promise.reject(conflict),
+    )
+    renderSidebar()
+    await openPanel()
+    await screen.findByTestId('bulk-titles-counts', {}, PREVIEW_CHAIN)
+    mocks.chatSlotsGenerateTitlesStatus.mockResolvedValue({
+      ok: true, run: { ...active, done: 2, failed: 1, retitled: 1, failed_sessions: [{ key: 'k-b', title: 'Idle B' }], finished: true },
+    })
+    fireEvent.click(screen.getByTestId('bulk-titles-confirm'))
+    const finished = await screen.findByTestId('bulk-titles-finished', {}, CONFIRM_CHAIN)
+    expect(finished.textContent).toContain('Finished. Retitled: 1')
+    expect(within(screen.getByTestId('bulk-titles-failed-sessions')).getByText('Idle B')).toBeTruthy()
+    expect(screen.queryByTestId('bulk-titles-error')).toBeNull()
+  })
+
+  it('shows the refused confirm\'s run before the next status read lands', async () => {
+    const active = { id: 9, total: 2, done: 1, retitled: 1, unchanged: 0, failed: 0, failed_sessions: [], finished: false }
+    const conflict = new ApiError(409, 'bulk_titles_in_progress', JSON.stringify({ error: 'bulk_titles_in_progress', code: 'bulk_titles_in_progress', run: active }))
+    mocks.chatSlotsGenerateTitles.mockImplementation(({ dryRun }: { dryRun: boolean }) =>
+      dryRun ? Promise.resolve(PLAN) : Promise.reject(conflict),
+    )
+    renderSidebar()
+    await openPanel()
+    await screen.findByTestId('bulk-titles-counts', {}, PREVIEW_CHAIN)
+    mocks.chatSlotsGenerateTitlesStatus.mockReturnValue(new Promise(() => {}))
+    fireEvent.click(screen.getByTestId('bulk-titles-confirm'))
+    const progress = await screen.findByTestId('bulk-titles-progress', {}, CONFIRM_CHAIN)
+    expect(progress.textContent).toBe('Done: 1 of 2')
   })
 
   it('previews as usual when the last run already finished', async () => {

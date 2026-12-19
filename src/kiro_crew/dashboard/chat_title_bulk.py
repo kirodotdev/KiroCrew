@@ -13,11 +13,14 @@ from kiro_crew.dashboard.chat_title import (
     _TITLE_PROMPT_ROLES,
     _is_member_thread,
     _model_manual_title,
-    apply_regenerated_title,
+    save_regenerated_title,
 )
 from kiro_crew.dashboard.chat_utils_display import _redact_for_display
 from kiro_crew.dashboard.create_rate_limit import GENERATE_TITLE, allow_create, has_create_budget
-from kiro_crew.dashboard.handlers._shared import read_bounded_json
+from kiro_crew.dashboard.handlers._shared import (
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.state import load_window_off_loop
 from kiro_crew.sel import sel
 
@@ -170,18 +173,33 @@ async def _retitle_one(
             return _UNCHANGED
         previous = (slot.title, slot._titled, slot._title_origin, slot._title_low_signal)
         applied_epoch = slot._title_epoch + 1
-        saved = await apply_regenerated_title(
-            state, slot, title, still_current=lambda: _still_current(state, slot)
-        )
-        if saved:
-            return _RETITLED
-        if not _still_current(state, slot):
+        try:
+            saved, applied_epoch = await save_regenerated_title(
+                state, slot, title, still_current=lambda: _still_current(state, slot)
+            )
+        except asyncio.CancelledError:
+            _restore_unsaved(state, slot, previous, applied_epoch)
+            raise
+        except Exception:
+            logger.warning("Bulk title save failed for slot %s", slot.key, exc_info=True)
+            saved = False
+        if not _still_current(state, slot) or slot._title_epoch != applied_epoch:
             return _UNCHANGED
-        if slot._title_epoch == applied_epoch and state._slots.get(slot.key) is slot:
-            slot.title, slot._titled, slot._title_origin, slot._title_low_signal = previous
-            slot._title_epoch += 1
-            state.push_slot_title(slot.key, slot.title)
+        if saved:
+            state.push_slot_title(slot.key, title)
+            return _RETITLED
+        _restore_unsaved(state, slot, previous, applied_epoch)
         return _FAILED
+
+
+def _restore_unsaved(
+    state: DashboardState, slot: Any, previous: tuple[Any, ...], applied_epoch: int
+) -> None:
+    if slot._title_epoch != applied_epoch or not _still_current(state, slot):
+        return
+    slot.title, slot._titled, slot._title_origin, slot._title_low_signal = previous
+    slot._title_epoch += 1
+    state.push_slot_title(slot.key, slot.title)
 
 
 async def _tracked(
@@ -265,6 +283,9 @@ def _refusal(request: web.Request, operation: str) -> web.Response:
 async def api_chat_slots_generate_titles_status(request: web.Request) -> web.Response:
     if request.get("app") != "":
         return _refusal(request, "chat.slots_generate_titles_status")
+    denied = await require_owner_for_dashboard_caller(request, "chat.slots_generate_titles_status")
+    if denied is not None:
+        return denied
     run = _current_run(request.app["state"])
     return web.json_response({"ok": True, "run": run.to_json() if run is not None else None})
 
@@ -272,6 +293,9 @@ async def api_chat_slots_generate_titles_status(request: web.Request) -> web.Res
 async def api_chat_slots_generate_titles(request: web.Request) -> web.Response:
     if request.get("app") != "":
         return _refusal(request, "chat.slots_generate_titles")
+    denied = await require_owner_for_dashboard_caller(request, "chat.slots_generate_titles")
+    if denied is not None:
+        return denied
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
         return body_err

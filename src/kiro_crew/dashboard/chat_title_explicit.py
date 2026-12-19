@@ -125,6 +125,23 @@ async def apply_regenerated_title(
     already ran) or when the slot left its key, so a successor opened under the
     same key never shows this session's title. Returns whether the save landed.
     """
+    saved, epoch = await save_regenerated_title(state, slot, title, still_current=still_current)
+    # RE-CHECK after the persist await, mirroring the refresh path: a rename
+    # landing during the write has already pushed ITS name, so pushing our
+    # now-stale local ``title`` would overwrite it in the sidebar (the disk
+    # is already correct via the persist loop; this guards the broadcast).
+    if slot._title_epoch == epoch and state._slots.get(slot.key) is slot:
+        state.push_slot_title(slot.key, title)
+    return saved
+
+
+async def save_regenerated_title(
+    state: DashboardState,
+    slot: _ChatSlot,
+    title: str,
+    *,
+    still_current: Callable[[], bool] | None = None,
+) -> tuple[bool, int]:
     slot.title = title
     slot._titled = True
     # Still an LLM-generated name, so it stays refreshable ("auto"). The
@@ -138,13 +155,7 @@ async def apply_regenerated_title(
     epoch = slot._title_epoch
     await drop_title_notice(state, slot)
     saved = await _persist_title(state, slot, still_current=still_current)
-    # RE-CHECK after the persist await, mirroring the refresh path: a rename
-    # landing during the write has already pushed ITS name, so pushing our
-    # now-stale local ``title`` would overwrite it in the sidebar (the disk
-    # is already correct via the persist loop; this guards the broadcast).
-    if slot._title_epoch == epoch and state._slots.get(slot.key) is slot:
-        state.push_slot_title(slot.key, title)
-    return saved
+    return saved, epoch
 
 
 async def api_chat_slot_generate_title(request: web.Request) -> web.Response:
