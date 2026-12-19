@@ -2665,9 +2665,25 @@ every other delta. Only the template is carried, whatever the row is called: its
 folder, store and model pin stay the Bot's own, so a plain session runs
 that template on the default workspace and Global memory with no Bot model
 pin, and a Bot with a store of its own keeps it for its DM thread and
-explicit picks. The row and the roster default are left alone. One-shot by
-state: once the field holds any value the predicate is false, and the ★ writes
-the field directly, so resetting it to `kirocrew` is never undone by a later
+explicit picks. The row and the roster default are left alone. Once per
+document: the predicate is false on a `config.json` whose
+`meta.lastTouchedVersion` names 0.10.0 or later (its pre-releases included), the
+first line where plain sessions run `agent.default_agent`. An LTS build reads
+any readable stamp so, since its own releases are numbered from 0.1.0 and all
+have that rule. Every gateway start restamps the file (the refresh keeps the old
+stamp while `config.json` alone makes the carry due), so a later change to the
+roster default's row (a private copy that a capabilities save or a fork binds,
+another template, another roster default) is that Bot's own and never becomes
+the plain-session template. An absent or unreadable stamp does not stop the
+carry. A writer that restamps the file before the carry lands ends it. A
+template that only `config.local.json` puts on the roster default's row (a row
+only it has, or a `kiro_agent` it sets on a `config.json` row) is carried in
+memory only: it never reaches `config.json` and the refresh does not hold for
+it, so the first gateway start's restamp ends it in that run. A pre-rule
+document an LTS build opens first is not carried. Once the field holds any
+value the predicate is false
+too, and the ★ writes the field directly, so resetting it to `kirocrew` is never
+undone by a later
 load. A roster default this load seeded (to `default`, or the first-alias
 fallback) is carried like a stored one: it is the row plain sessions read, and
 once stored it is indistinguishable from a pick. The
