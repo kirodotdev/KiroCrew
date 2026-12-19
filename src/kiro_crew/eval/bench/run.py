@@ -753,8 +753,30 @@ def compare_reports(baseline: dict, candidate: dict, *, k: int = 5) -> str:
     bn = _measurable_count(_section(baseline, "metrics"), "session_measurable", k)
     cn = _measurable_count(_section(candidate, "metrics"), "session_measurable", k)
 
+    # The config check above has shown both retrieval configs equal, so the baseline's
+    # cut-offs are both runs' cut-offs. A -k outside them is one the harness never
+    # computes (a re-run computes the same set), but only a report that has a usable
+    # count for each of them and no entry for -k is whole; any other is damaged or stale.
+    computed = _section(baseline, "config", "retrieval").get("k_values")
+    computed_ks = (
+        computed
+        if isinstance(computed, list)
+        and computed
+        and all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in computed)
+        else []
+    )
+    whole = all(
+        str(k) not in _section(m, "session_measurable")
+        and all(_measurable_count(m, "session_measurable", v) is not None for v in computed_ks)
+        for m in (_section(baseline, "metrics"), _section(candidate, "metrics"))
+    )
     population_note: str | None = None
-    if bn is None or cn is None:
+    if whole and computed_ks and k not in computed_ks:
+        population_note = (
+            f"@{k} is not a cut-off these runs computed; they computed "
+            f"k = {', '.join(str(v) for v in computed_ks)}. Pass one of those with -k."
+        )
+    elif bn is None or cn is None:
         population_note = (
             f"one or both reports are missing a usable per-cut-off "
             f"`session_measurable` count for @{k} (absent, non-numeric or negative), "
