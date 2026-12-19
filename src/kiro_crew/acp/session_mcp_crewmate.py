@@ -21,6 +21,7 @@ def _crewmate_worker_spec(
     mcp_tool_limits_honoured: bool = False,
     native_tool_limits_honoured: bool = False,
     mounted: bool | None = None,
+    side_turn_confined: bool = False,
 ) -> dict[str, Any] | None:
     """*spec*, or for a crewmate's worker session the worker spec it runs on.
 
@@ -44,8 +45,19 @@ def _crewmate_worker_spec(
     refuses the worker, naming them.
     *mounted* is whether this session's start mounts session control, handed down
     to the seam so the conducting kit follows that start; ``None`` reads the switch.
+    A side or thread turn on a worker chat (``mate_worker._side_turn_parent_key``)
+    takes its parent's kit here only with *side_turn_confined*: its launch holds it to
+    the read built-ins with no MCP server (a claude Side Chat, ``side_read_only``). Any
+    other launch is refused, because the array built here would mount the Bot's
+    servers on a session whose gate is ``REJECT_ALL``, and codex runs a third-party
+    server's ``readOnlyHint`` tools without asking that gate.
     """
-    from kiro_crew.mate_worker import MATE_WORKER_AGENT, WorkerKitUnreadable, worker_session_spec
+    from kiro_crew.mate_worker import (
+        MATE_WORKER_AGENT,
+        WorkerKitUnreadable,
+        _side_turn_parent_key,
+        worker_session_spec,
+    )
 
     if agent != MATE_WORKER_AGENT or not session_key:
         return spec
@@ -53,6 +65,11 @@ def _crewmate_worker_spec(
         raise WorkerKitUnreadable(
             f"worker session {session_key}: the worker base spec {MATE_WORKER_AGENT!r} is "
             f"missing or unreadable, so the worker would run without its kit"
+        )
+    if not side_turn_confined and _side_turn_parent_key(session_key):
+        raise WorkerKitUnreadable(
+            f"worker session {session_key}: a side or thread turn whose launch does not "
+            f"confine it to reads gets no Bot kit, so its parent's servers stay unmounted"
         )
     return worker_session_spec(
         dict(spec),
@@ -120,6 +137,7 @@ def crewmate_worker_deny_rules(
     work_dir: str | Path | None,
     session_key: str,
     backend: str,
+    side_turn_confined: bool = False,
 ) -> list[str] | None:
     """The ``permissions.deny`` rules a crewmate worker's claude settings carry.
 
@@ -131,7 +149,8 @@ def crewmate_worker_deny_rules(
     :func:`worker_deny_rules`). A worker whose limits *backend* cannot carry is
     refused there (``capability_tool_limits_unsupported``), and an unreadable kit
     raises :class:`~kiro_crew.mate_worker.WorkerKitUnreadable`, so the seed never
-    writes a worker's settings without its limits. Blocking.
+    writes a worker's settings without its limits. *side_turn_confined* is the
+    session's ``side_read_only`` (:func:`_crewmate_worker_spec`). Blocking.
     """
     from kiro_crew.acp import session_mcp
     from kiro_crew.agent_sdk.backends import (
@@ -155,6 +174,7 @@ def crewmate_worker_deny_rules(
         worker_mcp_tool_limits_honoured=backend in ACP_BACKENDS_MATE_WORKER_MCP_TOOL_LIMITS,
         worker_native_tool_limits_honoured=backend in ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS,
         bot_app_tools_carried=carries_app_tools(agent, session_key, backend),
+        side_turn_confined=side_turn_confined,
     )
     return worker_deny_rules(projection.disabled_tools, projection.agent_spec)
 

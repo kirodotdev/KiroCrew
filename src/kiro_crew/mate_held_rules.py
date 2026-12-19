@@ -592,19 +592,24 @@ def _bot_rules(session_key: str, agent: str) -> list[Any]:
     # Every identity the session is known by: the transcript's record is written
     # by the session it describes, so it may add one but never hide the one this
     # process vouched for or the one the agent name resolves to.
+    # A side or thread turn binds no record of its own and runs under its parent
+    # chat's Bot, so the parent's record names one more identity it is held under.
     member_ids: set[str] = set()
     if session_key:
         from kiro_crew.execution_context import (
             read_session_execution,
             read_vouched_session_execution,
         )
+        from kiro_crew.mate_worker import _side_turn_parent_key
 
-        for read in (read_session_execution, read_vouched_session_execution):
-            try:
-                execution = read(session_key)
-            except Exception:  # noqa: BLE001 - an unreadable record names no Bot
-                execution = None
-            member_ids.add(str(getattr(execution, "member_id", "") or ""))
+        parent_key = _side_turn_parent_key(session_key)
+        for key in (session_key, parent_key) if parent_key else (session_key,):
+            for read in (read_session_execution, read_vouched_session_execution):
+                try:
+                    execution = read(key)
+                except Exception:  # noqa: BLE001 - an unreadable record names no Bot
+                    execution = None
+                member_ids.add(str(getattr(execution, "member_id", "") or ""))
     # A name is resolved to the Bot it names now, so a Bot made again under a
     # deleted one's name is not held under the deleted one's limits.
     member_ids.add(_member_of(agent))

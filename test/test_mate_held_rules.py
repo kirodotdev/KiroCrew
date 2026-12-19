@@ -1558,3 +1558,27 @@ def test_only_a_held_subagent_limit_is_a_held_spawn(bot_parent):
     for capability in ("shell", mate_held_rules.ANY):
         _hold_for_member(bot_parent, capability)
         assert mate_held_rules.held_spawn_limits(_PARENT) == []
+
+
+@pytest.mark.parametrize("key", ["side:chat-7:cf7104c5701e", "thread:chat-7:m-32ff8968dfae"])
+def test_a_side_or_thread_turn_on_a_worker_chat_keeps_its_parents_held_limits(
+    ledger, monkeypatch, key
+):
+    """A side or thread turn binds no record of its own, but it runs under its
+    parent chat's Bot, so that Bot's held limits ask on it too: its claude asks name
+    the read built-ins, and the gate holds a read it would otherwise approve."""
+    from types import SimpleNamespace
+
+    from kiro_crew import execution_context
+
+    rules = [{"text": "deny reading", "capability": "fs_read"}]
+    ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
+
+    def read(k):
+        return SimpleNamespace(member_id="m1") if k == "dashboard:chat-7" else None
+
+    monkeypatch.setattr(execution_context, "read_session_execution", read)
+    monkeypatch.setattr(execution_context, "read_vouched_session_execution", lambda k: None)
+
+    assert {"Read", "Grep", "Glob"} <= set(mate_held_rules.claude_ask_rules(key, []))
+    assert mate_held_rules.held_for(_event("read"), session_key=key) == ["deny reading"]

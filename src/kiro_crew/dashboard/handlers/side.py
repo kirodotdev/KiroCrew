@@ -66,6 +66,7 @@ from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
     stream_and_collect,
 )
+from kiro_crew.providers.mirrors.claude_code import side_session_builtin_tools
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.sel import sel
 from kiro_crew.session_directive import strip_quoted_markers
@@ -699,7 +700,10 @@ async def _run_side_turn(
             # session's deny rules keep them off the host's sensitive paths.
             side_agent = kiro_agent or slot_agent
             approval_policy = ToolApprovalPolicy.READ_ONLY
-            binding = (side_agent or "", project or "", "claude_read_only")
+            # The built-ins a Bot's limits keep, read again each turn, so a limit the
+            # Bot gains while this Side Chat is open rebinds the session.
+            kit = await asyncio.to_thread(side_session_builtin_tools, side_agent, side_key, project)
+            binding = (side_agent or "", project or "", "claude_read_only", *(kit or ()))
             side_session_kwargs["side_read_only"] = True
         elif tools_available:
             # The side session runs under ``<agent>--readonly``: the resolved

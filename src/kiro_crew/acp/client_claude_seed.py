@@ -15,7 +15,8 @@ Instance fields written: ``_claude_inline_project_asks``, ``_claude_inline_setti
 ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_claude_credential_asks``, ``_claude_write_asks``,
-``_model``, ``_permission_mode``, ``_seed_owner``, ``_session_key``, ``_work_dir``.
+``_model``, ``_permission_mode``, ``_seed_owner``, ``_session_key``, ``_side_read_only``,
+``_work_dir``.
 """
 
 from __future__ import annotations
@@ -414,6 +415,7 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
         work_dir=self._work_dir,
         session_key=self._session_key or "",
         backend=self.backend,
+        side_turn_confined=bool(getattr(self, "_side_read_only", False)),
     )
     if deny_rules is None:
         deny_rules = session_mcp_deny_rules(self._agent, work_dir=self._work_dir)

@@ -914,17 +914,15 @@ async def _mirrored_session_mcp(
     stubs, stub_token = await self._own_stub_session(stubs, session_key, work_dir)
 
     def _project_and_snapshot() -> tuple[Any, Any, frozenset[str], tuple[PrunedServer, ...]]:
-        # One hop, two reads of the same file: the projection the array is
-        # built from and the snapshot the unresolved-ref guard judges against.
-        # Both go through session_mcp's own resolution order, so they resolve
-        # the same spec FILE; the bytes can still differ if a save lands
-        # between the two reads. That window is accepted for the snapshot,
-        # because its only consumer is a diagnostic: a mismatch costs one
-        # possibly-wrong warning, never the array, and threading the
-        # projection's own parse through every mirror is a wider change than
-        # that warning is worth. The projection may refuse (a stale derived
-        # spec is the session's MCP surface, so refusing IS the answer); the
-        # snapshot may not, and resolves to None instead.
+        # One hop, two reads of the same file: the projection the array is built from
+        # and the snapshot the unresolved-ref guard judges against. Both go through
+        # session_mcp's own resolution order, so they resolve the same spec FILE; the
+        # bytes can still differ if a save lands between the two reads. That window is
+        # accepted for the snapshot, because its only consumer is a diagnostic: a
+        # mismatch costs one possibly-wrong warning, never the array, and threading the
+        # projection's own parse through every mirror is a wider change than that
+        # warning is worth. The projection may refuse (a stale derived spec is the session's
+        # MCP surface, so refusing IS the answer); the snapshot resolves to None instead.
         # This owner is type-checked before the class that binds it, so mypy checks the
         # closure on its own and loses the ``mirror is None`` narrowing above.
         projection = mirror.session_projection(  # type: ignore[union-attr]
@@ -945,6 +943,8 @@ async def _mirrored_session_mcp(
             # republished, so it stays right in both cases.
             session_token=stub_token,
             session_control_mounted=session_control_mounted,
+            # A Side Chat session, for a mirror whose launch confines it to reads.
+            side_read_only=bool(getattr(harness_state, "_side_read_only", False)),
         )
         withdrawn: frozenset[str] = frozenset()
         if active_agent == MATE_WORKER_AGENT:

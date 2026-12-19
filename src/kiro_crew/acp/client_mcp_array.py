@@ -27,7 +27,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``, ``_child_en
 ``_mcp_notifications``, ``_mcp_ref_spec``, ``_mcp_report``, ``_mcp_spec_dropped``,
 ``_native_skill_projection``,
 ``_pi_gate_nonce``, ``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_process``, ``_session_id``,
-``_session_key``,
+``_session_key``, ``_side_read_only``,
 ``_spawn_work_dir``, ``_stub_session_token``, ``_work_dir``,
 ``member_context``.
 """
@@ -479,6 +479,8 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
             harness_denies_in_force=self._harness_read_back().denies_in_force,
             # What this start mounts for a crewmate's worker, so its kit follows it.
             session_control_mounted=session_control_mounted,
+            # A Side Chat session, for a mirror whose launch confines it to reads.
+            side_read_only=bool(getattr(self, "_side_read_only", False)),
         )
 
     # Decided before the worker's spec is read, so the conducting kit the projection

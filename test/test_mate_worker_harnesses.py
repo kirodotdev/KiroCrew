@@ -819,3 +819,70 @@ def test_the_projection_refuses_limits_added_after_the_allocation_check(pixel_wo
         MATE_WORKER_AGENT, session_key=key, worker_tool_limits_honoured=True
     )
     assert "jira" in {e.get("name") for e in projection.servers}
+
+
+@pytest.mark.parametrize("key", ["side:chat-9:cf7104c5701e", "thread:chat-9:m-32ff8968dfae"])
+def test_codex_never_gives_a_side_or_thread_turn_its_parents_bot(pixel_worker, key):
+    """A codex side or thread turn runs ``REJECT_ALL`` on the stock worker agent, and
+    codex runs a third-party server's ``readOnlyHint`` tools without asking. So that
+    launch never reads the parent chat's Bot: the turn is refused, and ``jira`` is
+    never mounted, even when its client says the session is a Side Chat."""
+    from kiro_crew.providers.mirrors.codex import CodexMirror, codex_projection
+
+    with pytest.raises(mate_worker.WorkerKitUnreadable):
+        codex_projection(MATE_WORKER_AGENT, session_key=key)
+    with pytest.raises(mate_worker.WorkerKitUnreadable):
+        CodexMirror().session_projection(MATE_WORKER_AGENT, session_key=key, side_read_only=True)
+
+
+@pytest.mark.parametrize("key", ["side:chat-9:cf7104c5701e", "thread:chat-9:m-32ff8968dfae"])
+def test_a_confined_claude_side_turn_reads_its_parents_bot(pixel_worker, key):
+    """claude confines a Side Chat session to the read built-ins, so only that launch
+    reads the parent chat's Bot; the same key on an unconfined launch is refused."""
+    from kiro_crew.acp.session_mcp_crewmate import crewmate_worker_deny_rules
+    from kiro_crew.providers.mirrors.claude_code import ClaudeCodeMirror
+
+    def project(**kw):
+        return ClaudeCodeMirror().session_projection(
+            MATE_WORKER_AGENT, permission_surface_owned=True, session_key=key, **kw
+        )
+
+    assert "jira" in (project(side_read_only=True).agent_spec or {}).get("mcpServers", {})
+    with pytest.raises(mate_worker.WorkerKitUnreadable):
+        project()
+    deny = dict(work_dir=None, session_key=key, backend=ACP_BACKEND_CLAUDE)
+    assert crewmate_worker_deny_rules(MATE_WORKER_AGENT, side_turn_confined=True, **deny) == []
+    with pytest.raises(mate_worker.WorkerKitUnreadable):
+        crewmate_worker_deny_rules(MATE_WORKER_AGENT, **deny)
+
+
+def test_a_claude_side_chat_reads_its_bots_built_in_limits_each_time(pixel_worker):
+    """The Side Chat binding reads the parent Bot's built-in limits through the
+    projection its session start reads: ``grep`` excluded after the Side Chat opened
+    takes ``Grep`` out, and a limit that start would refuse refuses here too."""
+    from kiro_crew.providers.mirrors.claude_code import side_session_builtin_tools
+    from kiro_crew.session_capabilities import CapabilityStartupError
+
+    key = "side:chat-9:cf7104c5701e"
+
+    def limit(excluded):
+        body = {**PIXEL, "excludedTools": excluded}
+        (pixel_worker / "pixel.json").write_text(json.dumps(body), encoding="utf-8")
+
+    assert side_session_builtin_tools(MATE_WORKER_AGENT, key, None) is None
+    limit(["grep"])
+    kept = side_session_builtin_tools(MATE_WORKER_AGENT, key, None)
+    assert kept is not None and "Grep" not in kept and "Read" in kept
+    limit(["use_aws"])
+    with pytest.raises(CapabilityStartupError):
+        side_session_builtin_tools(MATE_WORKER_AGENT, key, None)
+    assert side_session_builtin_tools("kirocrew", key, None) is None
+
+
+def test_a_side_turns_spec_hooks_and_skills_still_read_its_parents_bot(pixel_worker):
+    """Only the array a launch mounts is held to the confinement. The readers that
+    narrow a side turn (its Crew-fired spec hooks, its skill scope) read the parent
+    chat's Bot whatever the launch, so a claude Side Chat's gate is not refused."""
+    scoped = mate_worker.mate_service_scope_spec(MATE_WORKER_AGENT, "side:chat-9:cf7104c5701e")
+    assert scoped is not None and scoped[0] is not None
+    assert "jira" in scoped[0]["mcpServers"]

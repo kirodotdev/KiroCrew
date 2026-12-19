@@ -967,6 +967,7 @@ def session_mcp_projection(
     default_crew_servers: bool = False,
     session_control_mounted: bool | None = None,
     bot_app_tools_carried: bool = False,
+    side_turn_confined: bool = False,
 ) -> SessionMcpProjection:
     """The array, the withhold set AND the per-tool restrictions, from ONE parse.
 
@@ -990,12 +991,10 @@ def session_mcp_projection(
     a spec that appears between this read and a helper's cannot be translated by
     one helper and ignored by another.
 
-    *session_control_mounted* is whether the start this projection is for mounts
-    session control, for a crewmate's worker whose conducting kit must follow that
-    mount (``mate_worker.worker_session_spec``'s *mounted*); ``None`` reads the switch.
-
-    Blocking (parses the spec and the global settings file once each), so callers
-    run it off the event loop.
+    *session_control_mounted* (whether this start mounts session control; ``None``
+    reads the switch) reaches a crewmate's worker as its spec's *mounted*, and
+    *side_turn_confined* lets a side turn's launch take its parent's kit. Blocking
+    (one parse each of the spec and the global settings file): run it off the loop.
     """
     own_spec, snapshot = (
         _session_spec_and_snapshot_for(agent, work_dir, default_crew_servers=default_crew_servers)
@@ -1011,6 +1010,7 @@ def session_mcp_projection(
         mcp_tool_limits_honoured=worker_mcp_tool_limits_honoured,
         native_tool_limits_honoured=worker_native_tool_limits_honoured,
         mounted=session_control_mounted,
+        side_turn_confined=side_turn_confined,
     )
     # A Bot's own chat gets its app servers only on a host that carries a per-session
     # spec (``ACP_BACKENDS_MATE_WORKER_KIT``, the caller's *bot_app_tools_carried*).
