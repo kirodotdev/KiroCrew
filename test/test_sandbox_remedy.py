@@ -709,3 +709,83 @@ class TestWrapArgvWiring:
         assert "blocks user namespace creation" in message
         assert "kirocrew-seccomp.json" in message
         assert "apparmor=unconfined" not in message
+
+
+class TestHostRefusalFollowsTheProbeToken:
+    """Off the container branch, the refusal names the fix doctor names (#52329).
+
+    The log, chat errors and Slack read the refusal text, and doctor renders
+    ``remedy_guidance(token)`` for the same verdict. Before the fix, a host that is
+    not a detected container dropped the token and got the AppArmor profile text
+    (when the AppArmor sysctl read 1) or the generic "install a backend" text.
+    """
+
+    _HOST_TOKENS = (
+        (sb.REMEDY_USERNS_DENIED, f"{sb._PROBE_STEP_NEWUSER} failed with errno 1 (EPERM)"),
+        (sb.REMEDY_NO_USER_NS, f"{sb._PROBE_STEP_NEWUSER} failed with errno 22 (EINVAL)"),
+        (
+            sb.REMEDY_MOUNT_DENIED,
+            f"{sb._PROBE_STEP_MOUNT_PRIVATE} failed with errno 13 (EACCES)",
+        ),
+    )
+
+    @staticmethod
+    def _linux_host(monkeypatch: pytest.MonkeyPatch, apparmor_sysctl: bool) -> None:
+        monkeypatch.setattr(sb.sys, "platform", "linux")
+        monkeypatch.setattr(sb, "detect_backend", lambda *_a, **_k: "none")
+        monkeypatch.setattr(sb, "_allow_unsandboxed_exec", lambda: False)
+        monkeypatch.setattr(sb, "_inside_macos_sandbox", lambda: False)
+        monkeypatch.setattr(sb, "_config_not_read", lambda: "")
+        monkeypatch.setattr(sb, "is_docker_container", lambda: False)
+        monkeypatch.setattr(sb, "_apparmor_userns_restricted", lambda: apparmor_sysctl)
+        monkeypatch.delenv("APPIMAGE", raising=False)
+
+    @staticmethod
+    def _refusal_text() -> str:
+        with pytest.raises(sb.SandboxUnavailableError) as caught:
+            sb.wrap_argv(["/bin/true"])
+        return str(caught.value)
+
+    @pytest.mark.parametrize("apparmor_sysctl", [False, True])
+    @pytest.mark.parametrize(("token", "reason"), _HOST_TOKENS)
+    def test_the_refusal_carries_the_token_s_guidance(
+        self, monkeypatch: pytest.MonkeyPatch, token: str, reason: str, apparmor_sysctl: bool
+    ) -> None:
+        self._linux_host(monkeypatch, apparmor_sysctl)
+        _plant_failure(False, reason, token)
+
+        message = self._refusal_text()
+
+        assert sb.remedy_guidance(token) in message
+        assert "kirocrew service install" not in message
+        assert "install a supported sandbox backend" not in message
+        # One opt-out sentence: mount_denied's own text names it, the others get
+        # the shared last-resort sentence.
+        assert message.count("sandbox_allow_unsandboxed_exec=true") == 1
+
+    def test_an_apparmor_verdict_keeps_the_profile_guidance(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._linux_host(monkeypatch, apparmor_sysctl=True)
+        _plant_failure(
+            False,
+            f"{sb._PROBE_STEP_NEWNS} failed with errno 1 (EPERM)",
+            sb.REMEDY_APPARMOR_USERNS,
+        )
+
+        assert sb._no_backend_guidance() in self._refusal_text()
+
+    @pytest.mark.parametrize(("token", "reason"), _HOST_TOKENS)
+    def test_a_mandating_floor_drops_the_added_opt_out(
+        self, monkeypatch: pytest.MonkeyPatch, token: str, reason: str
+    ) -> None:
+        self._linux_host(monkeypatch, apparmor_sysctl=False)
+        monkeypatch.setattr(sb, "_governance_sandbox_floor", lambda: "strict")
+        monkeypatch.setattr(sb, "_allow_unsandboxed_exec", lambda: True)
+        _plant_failure(False, reason, token)
+
+        message = self._refusal_text()
+
+        assert sb.remedy_guidance(token) in message
+        assert "This host is GOVERNED" in message
+        assert "As a last resort" not in message
