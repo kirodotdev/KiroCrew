@@ -141,6 +141,13 @@ export interface AcpBackendProbe {
    */
   found_version?: string
   /**
+   * Set only on a `'missing'` row whose ACP adapter is the missing component: the
+   * harness's own CLI, which DOES resolve on the gateway host (`codex` beside a
+   * missing `codex-acp`). The card then asks for the adapter by name, not for the
+   * harness. OPTIONAL because a gateway that predates this field sends none.
+   */
+  present_components?: string[]
+  /**
    * Installed on disk, but the RUNNING gateway already resolved its absence and
    * cached that for the process's life — so a session started now would still
    * fail. Disables the option and says restart, rather than offering a control
