@@ -1,5 +1,5 @@
 """Per-test reset of the restart's per-process state: the build the restart-resume records
-name, and the restarts held as claimed or pending.
+name, the chats its loop guard remembers, and the restarts held as claimed or pending.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -32,6 +32,23 @@ def _forget_running_build():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_loop_guard_resumes(_floor_monkeypatch):
+    """Start each test with no chat the restart's loop guard remembers.
+
+    ``dashboard.restart_resume._resumed_after_stop`` keeps, for the life of the
+    process, each chat a boot resumed after a stop that left no user-stop mark, and
+    ``_held_this_boot`` the chats that boot's take held back. One left by an earlier
+    test would make the next test's stop record a chat as held that it never resumed.
+    Each test gets empty ones and the undo puts the originals back. A run that never
+    imported the module pays one lookup.
+    """
+    module = sys.modules.get("kiro_crew.dashboard.restart_resume")
+    if module is not None:
+        _floor_monkeypatch.setattr(module, "_resumed_after_stop", {})
+        _floor_monkeypatch.setattr(module, "_held_this_boot", [])
 
 
 @per_test_guard

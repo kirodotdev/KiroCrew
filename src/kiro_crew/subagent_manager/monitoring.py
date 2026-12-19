@@ -533,9 +533,9 @@ class OrphanStallMonitor(ManagerComponent):
             await self._manager._end_leaked_processes()
         except Exception:
             logger.warning("Ending leaked subagent processes failed", exc_info=True)
-        # The runs the last planned restart (or a stop before an update) cut, taken
-        # once whether or not any is still an orphan. Imported here: an ``_impl``
-        # runs on the subagent module's globals.
+        # The runs the last planned restart (or a stop with no user-stop mark, or one
+        # before an update) cut, taken once whether or not any is still an orphan.
+        # Imported here: an ``_impl`` runs on the subagent module's globals.
         from kiro_crew import subagent_restart_resume
 
         resume_ids = await subagent_restart_resume.take_for_boot()

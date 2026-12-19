@@ -144,20 +144,53 @@ def test_the_record_leaves_runs_whose_work_would_run_twice():
 
 
 @pytest.mark.parametrize(
-    ("kind_stop", "build", "age", "expected"),
+    ("kind_stop", "build", "age", "user_stop", "expected"),
     [
-        (False, BUILD, 0, {"a"}),
-        (True, "0.9.0", 0, {"a"}),
-        (True, BUILD, 0, set()),
-        (False, BUILD, restart_resume._INTENT_MAX_AGE_SECS + 60, set()),
+        (False, BUILD, 0, "", {"a"}),
+        (True, "0.9.0", 0, "", {"a"}),
+        (True, "0.9.0", 0, "record", {"a"}),
+        # A stop nobody chose (a service manager's, a host reboot) on the same build.
+        (True, BUILD, 0, "", {"a"}),
+        # A stop the user chose, by the record or by this boot's verdict.
+        (True, BUILD, 0, "record", set()),
+        (True, BUILD, 0, "mark", set()),
+        (False, BUILD, restart_resume._INTENT_MAX_AGE_SECS + 60, "", set()),
+        (True, BUILD, restart_resume._INTENT_MAX_AGE_SECS + 60, "", set()),
     ],
 )
-def test_take_record_follows_the_chats_rules(kind_stop, build, age, expected):
-    rr.write_record(["a"], stop=kind_stop, build=build)
+def test_take_record_follows_the_chats_rules(kind_stop, build, age, user_stop, expected):
+    from kiro_crew import kept_grants
+
+    rr.write_record(["a"], stop=kind_stop, build=build, user_stop=user_stop == "record")
+    if user_stop == "mark":
+        assert kept_grants.mark_user_stop("cli")
     then = time.time() - age
     os.utime(rr.record_path(), (then, then))
     assert rr.take_record(BUILD) == frozenset(expected)
     assert rr.take_record(BUILD) == frozenset(), "a start takes the record once"
+
+
+@pytest.mark.parametrize(("kind_stop", "expected"), [(True, set()), (False, {"a"})])
+def test_a_late_mark_an_earlier_boot_consumed_still_holds_a_stops_runs(kind_stop, expected):
+    """The mark lands after the record, and the boot that consumes it dies before its
+    reconciliation: the verdict wrote the user's stop into a stop's record first,
+    keeping its age, so the boot after it resumes none of that stop's runs. A
+    restart's record is left as it is and resumes."""
+    from kiro_crew import kept_grants
+
+    rr.write_record(["a"], stop=kind_stop, build=BUILD)
+    written = os.stat(rr.record_path()).st_mtime - 600
+    os.utime(rr.record_path(), (written, written))
+    assert kept_grants.mark_user_stop("ctrl_c")
+
+    # The next boot reads the verdict (its grants' restore), then dies.
+    assert kept_grants.boot_verdict() == kept_grants.VERDICT_USER_STOP
+    record, age = json.loads(rr.record_path().read_text()), os.stat(rr.record_path()).st_mtime
+
+    kept_grants._reset_for_tests()
+    assert rr.take_record(BUILD) == frozenset(expected)
+    assert ("user_stop" in record) is kind_stop
+    assert age == pytest.approx(written, abs=1)
 
 
 @pytest.mark.asyncio
@@ -341,10 +374,13 @@ async def test_a_failed_continuation_falls_back_to_the_notice(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", [False, True])
-async def test_the_restart_record_writes_the_runs_it_cuts(monkeypatch, stop):
+@pytest.mark.parametrize(("stop", "marked"), [(False, False), (True, False), (True, True)])
+async def test_the_restart_record_writes_the_runs_it_cuts(monkeypatch, stop, marked):
+    from kiro_crew import kept_grants
     from kiro_crew.dashboard.restart_resume import record_running_slots
 
+    if marked:
+        assert kept_grants.mark_user_stop("cli")
     running = SimpleNamespace(
         done=False,
         user_stopped=False,
@@ -365,7 +401,10 @@ async def test_the_restart_record_writes_the_runs_it_cuts(monkeypatch, stop):
     )
     await record_running_slots(state, stop=stop)  # type: ignore[arg-type]
     record = json.loads(rr.record_path().read_text())
-    assert record == {"ids": ["cut1"], "kind": "stop" if stop else "restart", "build": BUILD}
+    expected = {"ids": ["cut1"], "kind": "stop" if stop else "restart", "build": BUILD}
+    if marked:
+        expected["user_stop"] = True
+    assert record == expected
 
 
 def test_a_stop_with_no_runs_keeps_the_restarts_record():

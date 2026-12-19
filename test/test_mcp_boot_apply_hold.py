@@ -169,7 +169,9 @@ async def test_a_stop_during_the_hold_records_the_held_resumes_and_starts_none(m
     written: list = []
     monkeypatch.setattr(restart_resume, "cut_slots", lambda state: ([], None))
     monkeypatch.setattr(restart_resume, "removed_install_slots", lambda state, skip: [])
-    monkeypatch.setattr(restart_resume, "write_last_stop", written.append)
+    monkeypatch.setattr(
+        restart_resume, "write_last_stop", lambda names, held=None: written.append(names)
+    )
     state = SimpleNamespace(_slots={})
     import kiro_crew
 

@@ -382,7 +382,10 @@ def test_a_deeply_nested_record_reads_as_empty():
     assert restart_resume._names(b"[" * 100_000 + b"]" * 100_000) == []
 
 
-HINT = "2 chat(s) were cut by the stop. To resume them, run: kirocrew resume"
+HINT = (
+    "2 chat(s) were cut by the stop. The gateway resumes them on its own. "
+    "For any it leaves interrupted, run: kirocrew resume"
+)
 #: What ``cli_server_restart._now`` reads as the moment the restart began.
 RESTART_BEGAN = 1_000_000.0
 
@@ -421,7 +424,7 @@ def _run_restart(cli_port):
 def test_kirocrew_restart_names_kirocrew_resume_and_never_presses_it(
     recorded, stop_record, monkeypatch, capsys
 ):
-    """A stop may have been how the operator ended those turns, so a restart only points at resume."""
+    """The boot after its stop resumes those chats, so a restart says so and presses nothing."""
     gateway = _gateway(monkeypatch)
     with _restart_writing(stop_record, monkeypatch, recorded, RESTART_BEGAN):
         _run_restart(None)
