@@ -1,0 +1,2 @@
+#48821
+ChatEmbed's composerControls, host controls drawn on the left of the embed's composer row, before the draft and Send.

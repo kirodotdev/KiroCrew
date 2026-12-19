@@ -76,6 +76,17 @@ describe('apiPathAllowed', () => {
   })
 })
 
+describe('ChatEmbed composerControls beside the attach control', () => {
+  it('puts the host controls right after the attach button, ahead of the draft', async () => {
+    await act(async () => { mount(GRANTED, { composerControls: <button type="button">Mode: Trust</button> }) })
+    const attach = screen.getByLabelText('Attach files')
+    const slot = screen.getByTestId('chat-embed-composer-controls')
+    expect(slot).toContainElement(screen.getByRole('button', { name: 'Mode: Trust' }))
+    expect(attach.nextElementSibling).toBe(slot)
+    expect(slot.compareDocumentPosition(screen.getByLabelText('Chat message')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})
+
 describe('ChatEmbed attachments without the upload grant', () => {
   it('hides the attach control and uploads nothing', async () => {
     await act(async () => { mount(UNGRANTED) })
