@@ -8071,7 +8071,10 @@ is used only once it is saved: if the metadata write fails, nothing is cached, t
 is unavailable for that call (`SnapshotNotRecorded`) and the next call tries again. A session record that exists but cannot be read (`get_metadata_status` answers unreadable) is never frozen from config, since it may hold another provider's pin: the route is unavailable for that call, neither Crew's memory nor a provider answers, and the next call reads it again (`SnapshotUnreadable`). A session created before `memory.provider.switched_at`
 freezes to `builtin`. Child work inherits its parent's choice before its first context
 build (`resolver.inherit_snapshot`, called from the subagent run; best effort, so an
-unreadable parent record leaves the child to freeze from config).
+unreadable parent record leaves the child to freeze from config). A record the
+inheritance created goes when the run's folder is removed
+(`resolver.forget_inherited_snapshot`), unless it has since gained a message or any
+other field.
 `memory.provider.id` is kept when the owner switches back to `builtin`, so frozen chats
 stay on their provider.
 

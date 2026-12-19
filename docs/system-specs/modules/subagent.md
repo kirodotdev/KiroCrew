@@ -149,7 +149,16 @@ gateway machine. Contract detail: [providers](providers.md).
 A child also inherits the memory its parent's chat is frozen to
 (`memory_provider.resolver.inherit_snapshot`, run before its first context build): a
 switch after the parent started never sends the child's reads or writes to another
-provider. A child already frozen keeps its own choice. Detail:
+provider. A child already frozen keeps its own choice. A child with no session record
+gets one holding only that choice (`sessions/subagent_<id>.jsonl`), and it leaves with
+the run folder: both removal sites (`prune_stale_tombstones`, `delete_agent_folder`)
+call `resolver.forget_inherited_snapshot`, which deletes the record while it is one
+metadata line holding nothing but the inherited choice, and keeps it otherwise. A
+delete the platform refused is tried again (`session_line_delete.delete_own_metadata_line`),
+because no later sweep finds the record once its folder is gone. Its
+`.jsonl.lock` sentinel is then the sessions janitor's (`session_staging_sweep`).
+Nothing else removes it, and the session listing reads every record in the folder.
+Pinned by `test_subagent_session_record_reclaim.py`. Detail:
 [memory-skills-hooks](memory-skills-hooks.md), "Memory providers".
 
 ## Parent execution activity
