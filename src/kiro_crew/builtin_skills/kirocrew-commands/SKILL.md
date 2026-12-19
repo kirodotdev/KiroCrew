@@ -123,7 +123,7 @@ url, scenarios).
 | `kirocrew chat` | Interactive chat (REPL mode) |
 | `kirocrew chat -m "message"` | Single message (non-interactive); `-m -` reads it from stdin (up to 1 MiB); `--json` prints one result object |
 | `kirocrew chat --model MODEL_ID` | Use a specific model (`kirocrew models` lists the names) |
-| `kirocrew chat --headless -m "task"` | Run one unattended task on this data home's gateway, exit with a result code; never reads the terminal. `--message-file PATH` (seed), `--mode conductor`, `--approval-mode trust`, `--until-done` (`--idle-grace SECS`, default 900), `--cwd DIR`, `--timeout SECS` (exit 4; default 6 h, 0 = none), `--budget CREDITS` (exit 5), `--json`. Asking a person ends the run (exit 3). `--detach`: exit 0 once the first turn runs; the gateway keeps the run. Exit 2 in an agent session: use a normal terminal or `spawn_run` |
+| `kirocrew chat --headless -m "task"` | One unattended task on this data home's gateway; exits with a result code, never reads the terminal. `--message-file PATH` (seed), `--mode conductor`, `--approval-mode trust`, `--until-done` (`--idle-grace SECS`, default 900), `--cwd DIR`, `--folder ID\|PATH` (existing folder), `--title TEXT`, `--timeout SECS` (exit 4; default 6 h, 0 = none), `--budget CREDITS` (exit 5), `--json`. Asking a person ends the run (exit 3). `--detach`: exit 0 once the first turn runs. Exit 2 in an agent session: use `spawn_run` |
 
 When `kirocrew chat` asks to run a tool, answer `y` to allow that call once or
 `n` to deny it, the same keys `kiro-cli chat` uses. `o` denies it and lets you
