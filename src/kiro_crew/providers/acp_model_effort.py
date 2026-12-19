@@ -189,7 +189,8 @@ async def _bind_unbound_effort(self: AcpProvider) -> None:
         self._effort_per_model[model] = level
         if self._resolve_effort():
             # A stored level is the one the overlay gave the spawn, unless the
-            # write was refused for size and the file does not hold it.
+            # write was refused (for size, or a file that does not parse) and the
+            # file does not hold it.
             if (
                 stored != level or self._effort_overlay_too_large
             ) and self._client.backend in ACP_BACKENDS_KIRO_FAMILY:
@@ -647,8 +648,9 @@ async def change_effort(self: AcpProvider, level: str) -> bool:
     # a change the next reset undoes. A ceiling far above projection's own
     # critical section makes losing the lock a stuck holder rather than
     # routine contention, and waiting it out on the loop would freeze every
-    # session. A write refused for size leaves the file as it was, and it cannot
-    # take the level, so the level goes live only and every spawn pushes it again.
+    # session. A write refused for size, or for a file that does not parse, leaves
+    # the file as it was, and it cannot take the level, so the level goes live only
+    # and every spawn pushes it again.
     overlay_written = await asyncio.to_thread(
         self._apply_effort_overlay, timeout=CLI_SETTINGS_LOCK_ACTION_TIMEOUT_SECS
     )
@@ -972,7 +974,8 @@ async def clear_effort(self: AcpProvider, *, every_model: bool = False) -> bool 
         # Persist before pushing live, as change_effort does: the FILE is what
         # a respawn reads, so pushing over a write that did not persist reports
         # a default the next spawn replaces with the level just cleared.
-        # A write refused for size goes live only, as in change_effort.
+        # A write refused for size, or for a file that does not parse, goes live
+        # only, as in change_effort.
         if (
             not await asyncio.to_thread(
                 self._apply_effort_overlay, timeout=CLI_SETTINGS_LOCK_ACTION_TIMEOUT_SECS
@@ -1173,8 +1176,9 @@ async def _apply_initial_effort(self: AcpProvider, *, client: Any = None) -> Non
     CHANNEL, not on ``is_acp_runtime_backend`` (harness-parity H6): codex is on the
     runtime and takes effort no other way. The kiro family reads the spawn-time
     cli.json overlay instead, KAS reads no overlay and is a member, and opencode
-    advertises no ``effort`` option. When the write was refused for size the file
-    does not hold the level, so it is pushed with ``/effort`` here; a level
+    advertises no ``effort`` option. When the write was refused (for size, or a
+    file that does not parse) the file does not hold the level, so it is pushed
+    with ``/effort`` here; a level
     requested with nothing pinned is pushed by ``_bind_unbound_effort`` instead.
 
     With no level resolved, a session KAS resumed on another level is put back on

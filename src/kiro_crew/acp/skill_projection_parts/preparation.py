@@ -21,6 +21,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import workspace_cli_publish
 from kiro_crew.acp import session_mcp
 from kiro_crew.acp.skill_projection_parts.alias_reclaim import (
     _end_projection,
@@ -571,6 +572,8 @@ def prepare_native_skill_projection(
             return None
         try:
             with workspace_cli_settings_lock(work_dir) as locked_settings:
+                # Before the read, so a save that lands after it is not overwritten.
+                expected = workspace_cli_publish.snapshot(locked_settings)
                 try:
                     local = _settings(locked_settings, may_pause=False)
                 except _UNREADABLE_SETTINGS_ERRORS as exc:
@@ -582,10 +585,13 @@ def prepare_native_skill_projection(
                         exc,
                     )
                     return None
-                _restore_inheritance(locked_settings, local)
+                _restore_inheritance(locked_settings, local, expected=expected)
         except OSError:
+            # The lock, or a file the rollback leaves as it is (a link, one
+            # saved after the read): ``workspace_cli_publish``'s refusals.
             logger.warning(
-                "skill projection: workspace settings lock unavailable during rollback",
+                "skill projection: workspace settings lock unavailable, or settings left "
+                "unchanged, during rollback",
                 exc_info=True,
             )
         return None
@@ -809,7 +815,9 @@ def prepare_native_skill_projection(
                 # This is the authoritative read for both projected resources and
                 # the write below. Every in-product workspace cli.json writer uses
                 # the same sidecar lock, so no effort or Tool Search update can land
-                # between this read and commit.
+                # between this read and commit. An editor takes no lock, so the
+                # file is snapshot first and the commit refuses one saved since.
+                expected = workspace_cli_publish.snapshot(locked_settings)
                 try:
                     local = _settings(locked_settings, may_pause=False)
                 except _UNREADABLE_SETTINGS_ERRORS as exc:
@@ -938,12 +946,20 @@ def prepare_native_skill_projection(
                         # not rewrite the setting against each other.
                         # Restore native inheritance (undoing any overlay a
                         # non-governed spawn left) so kiro-cli loads the defaults.
-                        _restore_inheritance(locked_settings, local)
+                        _restore_inheritance(locked_settings, local, expected=expected)
                     else:
                         local[_MANAGED_SETTING] = inherited
                         local[_INHERIT_SOURCE] = preference_source
                         local[_INHERIT_SETTING] = True
-                        atomic_write(locked_settings, json.dumps(local, indent=2))
+                        # A link, a file whose owner or group would change, or one
+                        # saved after the read is left as it is: an ``OSError``,
+                        # answered below with the authored agents.
+                        workspace_cli_publish.publish(
+                            locked_settings,
+                            json.dumps(local, indent=2),
+                            expected=expected,
+                            write=atomic_write,
+                        )
                     prepared = NativeSkillProjection(
                         aliases,
                         specs,
