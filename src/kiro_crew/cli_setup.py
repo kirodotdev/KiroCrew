@@ -640,7 +640,12 @@ def _setup_workspace_dir() -> None:
     the reason :func:`_prompt_verified_slack_value` gives: a re-ask would read the
     next line of a piped answer file.
     """
-    platform_default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+    try:
+        platform_default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+    except OSError:
+        # The macOS probe of /Volumes/workplace raises when /Volumes cannot be
+        # searched; setup is the step the start-up fallback warning names.
+        platform_default = Path.home() / "workplace" / _WORKSPACE_DIR_NAME
     default = platform_default
     label = "Default"
     configured = _read_saved_workspace_dir(_workspace_dir_file())
