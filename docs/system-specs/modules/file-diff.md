@@ -142,7 +142,10 @@ is not resolved, so a link there is still the open's to refuse. A
 blob spec is resolved with `rev-parse --verify --end-of-options`
 and its type checked with `cat-file -t`; a file that is not in that commit or the
 index is a side that does not exist (an untracked file against `head` is
-`status: "untracked"`, unless git ignores it: `git check-ignore -q` says so, the summary is
+`status: "untracked"`, unless git ignores it: a literal `ls-files` finds no index entry for
+the path and `git check-ignore -q --no-index` says so (without `--no-index` git also matches
+the argument against the index as a pathspec, so an untracked `*.md` beside a tracked
+`README.md` would read as not ignored); the summary is
 `clean` with no diff, as `git status` lists no change, and nothing is published for it). Absence is only git's own answer: `rev-parse --verify
 --quiet HEAD` exiting 1 (no commit yet) or a `--literal-pathspecs ls-tree` of the path
 that succeeds and lists nothing (literal, since as a pathspec a name starting with `:`
@@ -183,12 +186,14 @@ a lone carriage return, or control bytes that outnumber printable ones 128 to 1,
 end-of-file mark not counted) stays `modified`. A forced rule (`text`, `crlf`, `eol`) converts
 only CRLF to LF and keeps a NUL or a lone carriage return as data, as git does. A file with a
 `working-tree-encoding` attribute is decoded to UTF-8 first, as git does when it reads the file
-in, then follows the same line-ending rule (none when no rule applies). Only the Unicode
-encodings with an explicit byte order are read (`UTF-8`, `UTF-16LE`, `UTF-16BE`, `UTF-32LE`,
-`UTF-32BE`), where Python and git's iconv agree and the decoder holds a few bytes between
-reads; a legacy or stateful encoding (Shift JIS, UTF-7), a name with no counterpart
-(`UTF-16LE-BOM`), bytes the codec cannot decode and a CRLF the index already holds leave the
-pair `modified`. Only attributes and configuration are
+in, then follows the same line-ending rule (none when no rule applies). Only encodings where
+Python and git's iconv agree byte for byte (checked against git for every byte value) and the
+decoder holds a few bytes between reads are read: the Unicode ones with an explicit byte order
+(`UTF-8`, `UTF-16LE`, `UTF-16BE`, `UTF-32LE`, `UTF-32BE`), `ISO-8859-1` (also spelled
+`ISO8859-1`, `ISO_8859-1`, `LATIN1`), `ISO-8859-15` and `US-ASCII` (`ASCII`); a legacy multi-byte
+or stateful encoding (Shift JIS, UTF-7), a code page not checked on every iconv (CP1252), a
+name with no counterpart (`UTF-16LE-BOM`), bytes the codec cannot decode and a CRLF the index
+already holds leave the pair `modified`. Only attributes and configuration are
 read, and the one read of `core.autocrlf` (`config --type=bool-or-str --get`, so `yes` and `on`
 count as true) also sees the user's own global and system config, which every other git call of
 the engine hides; no filter driver starts, and the comparison is on the bytes already staged
@@ -246,6 +251,13 @@ loop:
    give the two halves of one diff different contents. A side over
    `HARD_CAP_BYTES` (2 GiB, memory protection only) is not copied: the summary
    carries its size, with `reason: "too_large"`, and the viewer offers the download.
+   Staging lives in the cache's disk budget (`files.diff_cache_max_bytes`): a git or
+   working side larger than what the budget leaves it (the base first, then the working
+   file gets the budget less the base's size) is over the cap the same way, before it
+   is copied, so a pair cannot fill the disk before the entry's own budget check. A
+   side whose normalized text passes git's diff limit (`engine.GIT_DIFF_MAX_BYTES`,
+   1023 MiB, xdiff's `MAX_XDIFF_SIZE`, past which `git diff` fails) is `too_large` too,
+   never `unreadable`.
    A working file whose size at open is over the cap is not read at all, and a file
    that grows past it while copied stops being read at the first chunk that passes
    it (its digest is empty), so neither spends the deadline hashing bytes no one uses.
@@ -518,7 +530,7 @@ context git adds above a change is not the target. Every other view opens at lin
 |---|---|---|
 | `timeout` | The deadline passed | Retry |
 | `unsafe_repo_driver` | The repository's config names a program a read could run | Compare with something else, or download |
-| `too_large` | A side over 2 GiB, a `hex` side over `HEX_MAX_BYTES`, or another normalizer ceiling (or, on the old route, a pair over the panel's budget) | Download |
+| `too_large` | A side over 2 GiB or over what the cache budget leaves it, a text over git's 1023 MiB diff limit, a `hex` side over `HEX_MAX_BYTES`, or another normalizer ceiling (or, on the old route, a pair over the panel's budget) | Download |
 | `not_git` | No repository holds the file (`status: "not_git"`) | Compare with something else |
 | `unreadable` | A side could not be read (`reason_detail`: the open's code, such as `symlink_refused`; `sensitive_path` is HTTP 403) | Retry or download |
 | `base_missing` | The base names nothing. `reason_detail` says which, and the viewer picks its sentence by it: `invalid_ref` or `unknown_ref` (no commit, branch or tag has that name; the sentence quotes the name typed), `unmerged` (an `index` base for a file mid-merge: conflict stages, no stage 0), `still_changing`, or a snapshot with no whole before (`no_snapshot`, `not_edited`, `no_recorded_change`) | Compare with something else |
