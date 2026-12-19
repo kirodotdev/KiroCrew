@@ -16,6 +16,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
 from kiro_crew.metrics.local_exporter import JsonlShardStore, shard_name_re
+from kiro_crew.tracing.shard_cap import MAX_SPAN_SHARD_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,8 @@ logger = logging.getLogger(__name__)
 class _SpanShards(JsonlShardStore):
     SHARD_PREFIX = "spans"
     _SHARD_RE = shard_name_re("spans")
+    #: Rotate before the reader's own byte cap, so every written span is readable.
+    MAX_SHARD_BYTES = MAX_SPAN_SHARD_BYTES
 
 
 class JsonlSpanExporter(SpanExporter):
