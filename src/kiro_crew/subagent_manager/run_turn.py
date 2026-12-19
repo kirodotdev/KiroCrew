@@ -119,6 +119,8 @@ async def _run_inner_impl(
     # an arbitrary spawn-approval wait). Must be the first statement.
     info._exec_started = time.time()
     info._exec_started_mono = time.monotonic()
+    info._exec_paused_secs = 0.0
+    info._exec_pause_started_mono = None
     info._first_stream_started = None
     info._first_stream_mono = None
     info._timed_out_start_sample = 0

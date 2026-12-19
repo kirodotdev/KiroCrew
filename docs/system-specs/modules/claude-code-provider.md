@@ -131,6 +131,41 @@ harness, and the `~/.kiro/crew/...` paths the prompt names are the real data hom
 (`KIROCREW_HOME`), which no `~/.claude/...` path stands in for. Pinned by
 `test/test_cc_prompt_branding.py`.
 
+### A named agent's own prompt
+
+Claude Code reads no Crew spec, so a named agent's `prompt` reached the model only
+through the context builder's `[AGENT SYSTEM PROMPT]` block, and a caller that
+streams a provider directly (an app's own agent runner) ran the agent with no prompt.
+The session envelope carries it (`acp/claude_spec_prompt.py`): the resolved
+prompt is `_meta.systemPrompt`, in place of
+Claude Code's coding preset when the spec declares `"tools": []` and as
+`{"append": ...}` to the preset otherwise. Left out for the default agent, a
+prompt-less spec, the managed contract pointer, a Bot's session, whose
+essentials carry the prompt, and a prompt the block's render would change (one
+carrying Crew's placeholders, such as `{bot_name}`): only the block fills those, so
+it stays the one copy. The text is recorded as the session's native
+`template://<agent>#prompt` document (the direct client's
+`_harness_native_documents`, the shared runtime's handle in `bind_session_handle`).
+A chat's first message still carries the block, so a chat on a named agent holds
+the prompt twice at its start. That copy is kept on purpose: a resumed claude
+session replays its messages and builds its envelope from the spec as it is then,
+which can leave the prompt out (one that gained a placeholder), so the
+replayed first message is what keeps it. Resume, respawn and the session record
+work as on every other harness. A caller that streams the provider directly has
+no block and gets the prompt once. After a compaction, which keeps the system
+prompt, the block is left out when the turn's own agent has a record and its
+rendered prompt, whitespace-trimmed, starts with the trimmed recorded text at a
+line boundary; a conductor suffix after that boundary still travels in the block.
+The direct client reads back only the record for the agent it runs now, so after
+an agent switch the new agent's block is sent.
+A named agent's inline or `file://` prompt is read by the block's own reader
+(`ContextBuilder._load_agent_prompt`) for the session's project and pinned spec: a
+session pin wins, otherwise the spec is resolved by name with the project checkout
+first. The prompt-less and managed-prompt gates read that same selected spec. A
+checkout's prompt file is read only inside its project root, symlinks followed, and
+never from a credential or pseudo-filesystem path. A file that reader refuses is not
+sent. Pinned by `test/test_claude_spec_prompt.py`.
+
 ### Stale cloud credentials
 
 When the adapter answers a prompt with `data.errorKind: cloud_credential_error`

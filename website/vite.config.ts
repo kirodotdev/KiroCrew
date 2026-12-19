@@ -1126,6 +1126,17 @@ export default defineConfig({
         codeSplitting: {
           groups: [
             {
+              // Vite's preload helper (`__vitePreload`, wrapped around every lazy
+              // `import()`) in a tiny chunk of its own on the first load. Without this rule
+              // the first group whose library makes an `import()` (vendor-graph-gl,
+              // via cosmos.gl) pulls the helper in as a dependency, and since main
+              // imports the helper, that lazy graph chunk and vendor-d3 join the first
+              // load (+0.9 MB with vite 8.4.4).
+              name: 'vite-preload-helper',
+              priority: 60,
+              test: (id: string) => id.includes('vite/preload-helper'),
+            },
+            {
               // React + all context-carrying singletons in ONE chunk so a single
               // module instance is guaranteed and provider/init ordering is
               // preserved (mirrors resolve.dedupe above). Splitting these apart

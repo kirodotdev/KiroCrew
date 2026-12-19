@@ -461,8 +461,8 @@ first see it: `work_brief` returns no start time. Past the budget, report
   `git add -A` or `git commit -a`: build output must not ride along.
 
 **Run independent parts of your item side by side.** Two parts are
-independent when neither needs the other's result and they do not change the
-same file. When such parts are read-only, or all land in your one pull
+independent when neither needs the other's result; readers run freely, no two
+writers share a file. When such parts are read-only, or all land in your one pull
 request, run them in one `spawn_run(tasks=[...])` batch the host's memory can
 hold, each spawned bare (no `agent`) with `model` pinned to the model you run
 on, each with its own inputs and output, and a worktree of its own for any that

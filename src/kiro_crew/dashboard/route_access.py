@@ -219,6 +219,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/session-control/worker-capabilities"): RouteAccess(
         "session_control.worker_capabilities.read", UNSTABLE
     ),
+    # Owner dashboard only (file_diff/handlers.py), refused for a remote chat's slot. The
+    # summary starts or joins a diff computation and writes its cache entry; the pages
+    # read that entry and write nothing.
+    ("GET", "/api/file-diff/summary"): RouteAccess("file_diff.summary.compute", UNSTABLE),
+    ("GET", "/api/file-diff/hunks"): RouteAccess("file_diff.hunks.read", UNSTABLE),
+    ("GET", "/api/file-diff/lines"): RouteAccess("file_diff.lines.read", UNSTABLE),
+    ("GET", "/api/file-diff/blob"): RouteAccess("file_diff.blob.read", UNSTABLE),
     # Owner dashboard only (handlers/optimizer.py); the built-in prompt text, writes nothing.
     ("GET", "/api/optimizer/instructions"): RouteAccess("optimizer.instructions.read", UNSTABLE),
     # Owner dashboard only (handlers/mcp_project_file.py); adds one server to a chat
@@ -300,6 +307,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("GET", "/v1/crew/owner/artifacts/{artifact_id}/comments"): RouteAccess(
         "crew_api.owner_artifacts.comments.list", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_owner_cards): the twin of
+    # GET /api/cards/pending, same handler, and the owner's answer to one change card.
+    # Contract test: test_crew_api_owner_cards.py.
+    ("GET", "/v1/crew/owner/cards"): RouteAccess("crew_api.owner_cards.list", PREVIEW),
+    ("POST", "/v1/crew/owner/cards/{card_id}/decision"): RouteAccess(
+        "crew_api.owner_cards.decide", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.

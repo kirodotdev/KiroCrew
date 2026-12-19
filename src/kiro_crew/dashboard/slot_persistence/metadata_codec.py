@@ -861,6 +861,8 @@ def _read_forked_from(r: _Read) -> None:
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
     cp._restore_fork_lineage(r.slot, r.meta)
+    if "fork_copy_end_mid" in r.meta:
+        r.slot.fork_copy_end_mid = cp.fork_point_text(r.meta["fork_copy_end_mid"]) or ""
 
 
 # The line is agent-writable and the client draws a marker from these values, so a
@@ -1502,6 +1504,14 @@ FIELDS: tuple[Field, ...] = (
         merge=_truthy(lambda s: s.forked_from_created_at if s.forked_from is not None else ""),
         why="validated and restored with forked_from by its leading row",
     ),
+    Field(
+        "fork_copy_end_mid",
+        _ALL,
+        attr="fork_copy_end_mid",
+        line=lambda s, f: s.fork_copy_end_mid if s.fork_copy_end_mid is not None else OMIT,
+        merge=lambda s, f: s.fork_copy_end_mid if s.fork_copy_end_mid is not None else OMIT,
+        why="read with forked_from; an empty marker means an unprovable copy boundary",
+    ),
     # Where the fork was cut, kept beside the parent it names so a restored fork
     # still marks its point in the parent's transcript.
     Field(
@@ -1686,6 +1696,7 @@ LINE_ORDER: tuple[str, ...] = (
     "queued_prompts",
     "forked_from",
     "forked_from_created_at",
+    "fork_copy_end_mid",
     "fork_point_mid",
     "fork_point_ts",
     "fork_direction",
@@ -1743,6 +1754,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "channel_origin",
     "forked_from",
     "forked_from_created_at",
+    "fork_copy_end_mid",
     "fork_point_mid",
     "fork_point_ts",
     "fork_direction",

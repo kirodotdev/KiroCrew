@@ -327,6 +327,7 @@ none of it is accepted text.
 | `work:read` | Read the work-ledger boards of channels the grant is a member of (planned, proposed amendment, 2026-12-16) | Yes | — |
 | `work:write` | Create items and change the goal on the board of a channel the grant created (planned, proposed amendment, 2026-12-16) | Yes | — |
 | `approvals:answer` | Answer approvals | **No** | — |
+| `cards:answer` | Apply, undo or dismiss the change cards Bots propose, with no dashboard (proposed amendment, 2026-12-18) | **No** | — |
 | `bots:manage`, `memory:write`, `knowledge:write` | Change Bots, write memory and lessons, add documents | **No** | — |
 | `grants:manage`, `instance:manage` | Manage grants and the instance | **No** | — |
 
@@ -566,12 +567,14 @@ concurrency or wake limit was hit).
 | 403 | `permission_error` | `file_storage_full` | Proposed, 2026-12-16: on `POST /v1/files`, the grant's files hold 512 MiB, the ceiling of one dashboard upload, each file counting at least 64 KiB. A delete makes room. Not 429: waiting does not help |
 | 403 | `permission_error` | `channel_limit_reached` | Planned, proposed amendment, 2026-12-16: on `POST /v1/crew/channels`, the app's grant keeps 1,000 channels it created. Not 429: waiting does not help |
 | 403 | `permission_error` | `not_bound` | Planned, proposed amendment, 2026-12-16: a worker reported on a work-ledger item it is not bound to |
+| 403 | `permission_error` | `lts_gate_closed` | Proposed, 2026-12-19: on `/v1/crew/owner/cards` and `/v1/crew/owner/cards/{card_id}/decision`, an LTS build whose Kiro sign-in was lost while it runs refuses every route but sign-in until the owner signs in again |
 | 404 | `not_found_error` | `not_found`, `model_not_found` | Missing, or the caller may not know it exists |
 | 404 | `not_found_error` | `idempotency_result_gone` | Proposed, 2026-12-03: the first result of this `Idempotency-Key` is no longer kept; it is not run again |
 | 405 | `invalid_request_error` | `method_not_supported` | A method this API does not support |
 | 409 | `conflict_error` | `response_in_progress` | The conversation already has a turn running |
 | 409 | `conflict_error` | `schedule_running` | Proposed, 2026-12-16: on `POST /v1/crew/schedules/{schedule_id}/run`, a run of the schedule has not ended yet |
 | 409 | `conflict_error` | `approval_already_resolved` | Someone answered first; the body's `final` carries the result |
+| 409 | `conflict_error` | `changed_since_preview`, `changed_since_apply`, `stale_revision`, `card_busy`, `file_pending_review`, `undo_incomplete` | Proposed, 2026-12-18: on `POST /v1/crew/owner/cards/{card_id}/decision`, what the card changes is no longer what it showed (nothing was written), what it wrote was changed afterwards (its undo is refused), the card was revised after the revision sent, another step of it is running, a step's write waits on a settings-file edit the owner has not reviewed, or an undo ran but what it removes is still there |
 | 409 | `conflict_error` | `idempotency_key_in_use` | Proposed, 2026-12-03: a request with the same `Idempotency-Key` and the same body is still running; with `Retry-After`. On `POST /v1/responses` the body's `response_id` names the turn once it can be read back |
 | 409 | `conflict_error` | `grant_request_already_resolved` | Owner tier only: the grant request named on `POST /v1/crew/owner/grant-requests/{request_id}/decision` was already answered |
 | 409 | `conflict_error` | `channel_paused`, `channel_closed` | Planned, proposed amendment, 2026-12-16: a Bot posted in a paused channel, or anyone posted or added a member in a closed one |

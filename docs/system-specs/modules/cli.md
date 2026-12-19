@@ -1276,8 +1276,14 @@ same check and installer prompt before opening the dashboard tunnel. A plugin
 refused inside AWS's install tree (`/usr/local/sessionmanagerplugin`) gets no
 installer prompt, `--yes` included, when an install over it does not clear the
 refusal (the ownership fix is known) or may not (any account can change the file
-or a folder above it, whose step is to uninstall it first): the command prints
-the refusal with its step and exits non-zero. Where there
+or a folder above it, whose step is to uninstall it first). Nor does a refused
+`/usr/local/bin/session-manager-plugin` that links into that tree, whatever the
+refusal and also when it is the only refused copy: the install puts that link
+back in the same folder. A refused copy in another folder, such as a cask link
+in `/opt/homebrew/bin`, keeps the prompt. With more than one refused copy, the
+one reported is the first with the ownership fix, else that link, else the
+first found. With no prompt, the command prints the refusal with its step and
+exits non-zero. Where there
 is no built-in install (Windows, or Linux with neither `dpkg` nor `rpm`) neither
 command prompts; each says so. The install steps run as they are; when one fails
 with no terminal for sudo to ask on and `sudo -n true` fails too, the installer
@@ -1286,7 +1292,9 @@ sudoers rule for the installer alone still installs. When the plugin is still
 missing (declined, failed, or no built-in install), the command says it stopped
 because the plugin is required, prints this host's install command (AWS's
 install page when there is none; the ownership fix when the install left AWS's
-install tree refused, which a reinstall does not clear) and the command to rerun
+install tree refused, which a reinstall does not clear; no install command, only
+a line to clear the refusal, when it left that link or a world-writable copy in
+that tree refused) and the command to rerun
 (`kirocrew cloud launch` or `kirocrew cloud connect`), and exits non-zero.
 
 `kirocrew cloud doctor` is read-only and exits 1 when any line is a failure
@@ -1300,6 +1308,8 @@ A refused plugin's or `aws` CLI's line names the reason the check gives, then,
 for an ownership refusal, one line per file and folder the check refuses on the
 way to it (`ssm.refused_components_to_name`), so the row names them all at once.
 Each path is terminal-escaped, because a link target's folder names are any bytes.
+On the plugin's line, every other copy the same walk refused follows as one
+`Also refused:` line with its path and reason (`PluginRefusal.other_copies`).
 When AWS is reachable and it checks the default Region `us-east-1` with no
 `--region` passed and no crew on record (`LaunchState.last_tag` empty), it reads
 the profile's own Region (`aws.configured_region`, `aws configure get region`);
@@ -1936,11 +1946,14 @@ ignores at startup, so the program a handover execs would inherit both ignored
 sets both back to their defaults inline, since its source must stay standard
 library only. The stub fallback, `kas_env_shim` and `managed_env/mint_and_attach`
 call `inherited_signal_ignores.default_interpreter_ignores()` as the last step
-before the exec. SIGINT, SIGHUP and SIGTERM are left as they are. The Linux
-namespace launcher is itself a Python process and `exec_agent` does not reset
-them, so a program started through it still starts with both ignored. A test that runs one of
+before the exec. SIGINT, SIGHUP and SIGTERM are left as they are. A test that runs one of
 these in the pytest process requests `keep_interpreter_signals`, which makes the
-call a no-op.
+call a no-op. The spawn shim and the Linux namespace launcher's `exec_agent` are
+Python processes that also run standard library only, so each sets both back
+inline right before its exec, and ignores them again when the exec fails so that
+its own failure report cannot die of SIGPIPE. The shim's terminal path resets
+every ignored signal instead, as login does.
+`test_startup_signal_ignores.py` pins both.
 
 ### Data home owned by another account
 

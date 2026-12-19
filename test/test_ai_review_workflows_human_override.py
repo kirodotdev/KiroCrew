@@ -30,6 +30,7 @@ RELEASE_RECORD_PATH = (
     Path(__file__).resolve().parents[1] / ".github" / "scripts" / "release_record.py"
 )
 release_record = load_skill_script("release_record_under_test", RELEASE_RECORD_PATH)
+AGENT_SIGNOFF_PATH = RELEASE_RECORD_PATH.with_name("agent_signoff.py")
 
 
 class TestOverrideHandlerReRunsTheBoundForkLaneRun:
@@ -759,6 +760,7 @@ class TestHumanOverrideHandler:
                     "COMMENT_AUTHOR": "someone",
                     "COMMENT_ID": "42",
                     "RELEASE_RECORD": str(RELEASE_RECORD_PATH),
+                    "AGENT_SIGNOFF": str(AGENT_SIGNOFF_PATH),
                     "COMMENT_BODY": f"/ai-review override gpt {head} false-positive: a stated reason that is long enough",
                     "GITHUB_OUTPUT": str(out_file),
                 }
@@ -800,7 +802,7 @@ class TestLineReviewHumanOverrides:
         assert '.user.login == "github-actions[bot]"' in workflow
         assert "steps.human_override.outputs.active != 'true'" in workflow
         assert "✅ human override accepted" in workflow
-        assert "Human judgment by $OVERRIDE_ACTOR overrides Opus 5.5" in workflow
+        assert "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides Opus 5.5" in workflow
         assert "/ai-review override fable $HEAD false-positive:" in workflow
 
     @pytest.mark.parametrize(
@@ -846,7 +848,7 @@ class TestLineReviewHumanOverrides:
             "GPT 6.1 completed its review of \\`$HEAD\\` and found no blocking issues." in workflow
         )
         assert "✅ human override accepted" in workflow
-        assert "Human judgment by $OVERRIDE_ACTOR overrides GPT 6.1" in workflow
+        assert "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides GPT 6.1" in workflow
         assert "/ai-review override gpt $HEAD false-positive:" in workflow
 
 
@@ -1340,6 +1342,7 @@ class TestOverrideHandlerRecordsAClass:
                     "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
                     "ISSUE_MODE": "json" if isinstance(issue, dict) else (issue or "none"),
                     "RELEASE_RECORD": str(RELEASE_RECORD_PATH),
+                    "AGENT_SIGNOFF": str(AGENT_SIGNOFF_PATH),
                     "RELEASE_RECORD_TODAY": today,
                     "GH_TOKEN": "stub",
                     "REPO": "o/r",
@@ -1594,7 +1597,8 @@ class TestOverrideHandlerRecordsAClass:
             _workflow("ai-review-human-override.yml"), "Load the release-record module"
         )
 
-        assert "contents/.github/scripts/release_record.py?ref=$WORKFLOW_SHA" in script
+        assert "for name in release_record.py agent_signoff.py; do" in script
+        assert "contents/.github/scripts/$name?ref=$WORKFLOW_SHA" in script
         assert "WORKFLOW_SHA: ${{ github.sha }}" in _workflow("ai-review-human-override.yml")
 
 

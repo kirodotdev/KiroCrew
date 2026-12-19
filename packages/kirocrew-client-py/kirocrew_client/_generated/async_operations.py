@@ -1594,6 +1594,68 @@ async def update_owner_bot_goal(
     return result
 
 
+async def list_owner_cards(
+    t: AsyncTransport,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    slot: str | None = None,
+) -> m.OwnerCardList:
+    """List the change cards that wait for the owner, and those finished in the last 24 hours
+
+    Proposed amendment, 2026-12-18. A Bot proposes a change to itself (its goal, key results, check-ins, model, approval mode, capabilities, memory, a page) as a change card, which waits for the owner. This returns the same body as GET /api/cards/pending, from the same handler: the cards that wait and those finished in the last 24 hours, each with its kind, its preview (title, risk, changes) and its plan (the apply steps and, once applied, the undo steps). A gateway with no dashboard answers them with POST /v1/crew/owner/cards/{card_id}/decision. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read.
+    """
+    result: m.OwnerCardList = await t.call(
+        "GET",
+        "/v1/crew/owner/cards",
+        path_params={},
+        query={"slot": slot},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerCardList},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+async def decide_owner_card(
+    t: AsyncTransport,
+    card_id: str,
+    body: m.OwnerCardDecision | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.OwnerCard:
+    """Apply, undo or dismiss one change card
+
+    Proposed amendment, 2026-12-18. apply runs the card's apply plan and undo its undo plan, each step through the settings route it names and through the same check the dashboard's own steps pass: the step must be the plan's step, what the card changes is read again before the first write and compared with what it showed, the step is saved before it writes, and the undo plan is made from what the write returned. A run that stopped part way goes on from the step it stopped at. dismiss declines a card that waits (the Bot that raised it is told) and hides a finished one. revision, when sent, must be the card's revision; without it the card's own revision is used. A step that needs a value only a person types or a sign-in the dashboard waits for is refused 422 capability_unavailable before any step runs. A refused step answers with that step's own status and code, and the card records the failure as the dashboard would. Each step writes an SEL row that names the caller, the card, its kind and the route, and marks a card that loosens trust (risk widen or code_exec). The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the card is read.
+    """
+    result: m.OwnerCard = await t.call(
+        "POST",
+        "/v1/crew/owner/cards/{card_id}/decision",
+        path_params={"card_id": card_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.OwnerCard},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            422: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def list_owner_grant_requests(
     t: AsyncTransport, *, crew_api_version: str | None = None, x_request_id: str | None = None
 ) -> m.GrantRequestList:

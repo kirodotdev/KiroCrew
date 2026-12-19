@@ -87,6 +87,7 @@ _KNOWN_CONFIG_SECTIONS: frozenset = frozenset(
         "cron_history",
         "decisions",
         "browser",
+        "files",
         "knowledge",
         "heartbeat",
         "monitoring",

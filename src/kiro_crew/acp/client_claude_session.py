@@ -14,12 +14,12 @@ and a patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_held_project_servers``, ``_claude_inline_project_asks``,
 ``_claude_inline_settings``, ``_claude_local_memory_held``,
-``_claude_local_settings_excluded``, ``_claude_own_asks_past_budget``,
+``_claude_local_settings_excluded``, ``_claude_own_asks_past_budget``, ``_claude_own_prompt``,
 ``_claude_project_mcp_unreadable``, ``_claude_project_memory_loaded``,
 ``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``,
 ``_claude_sent_settings_over_stdin``, ``_claude_side_read_denies``, ``_claude_start_response``,
 ``_claude_tools_withheld_reason``, ``_claude_worker_builtin_tools``,
-``claude_mode_pinned_notice``.
+``_harness_native_documents``, ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``,
@@ -49,6 +49,11 @@ from kiro_crew.acp.claude_settings_sources import (
     CLAUDE_SETTINGS_MAX_BYTES,
     project_file_keeps_its_mode,
     read_claude_settings_bytes,
+)
+from kiro_crew.acp.claude_spec_prompt import (
+    claude_spec_prompt,
+    native_prompt_key,
+    system_prompt_meta,
 )
 from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surface)
     _GITIGNORE_PATTERN_CHARS,
@@ -152,9 +157,10 @@ _CLAUDE_WITHHELD_PROJECT_FILE = (
     "folder, then start a new session.",
 )
 
-#: The system prompt a claude session whose spec declares ``"tools": []`` runs on in
-#: place of Claude Code's coding preset (``_claude_session_meta``), for every agent
-#: but ``kirocrew-lite``, which gets ``kas_prompt._KAS_FALLBACK_PROMPT``.
+#: The system prompt a claude session whose spec declares ``"tools": []`` and carries
+#: no prompt of its own runs on in place of Claude Code's coding preset
+#: (``_claude_session_meta``), for every agent but ``kirocrew-lite``, which gets
+#: ``kas_prompt._KAS_FALLBACK_PROMPT``.
 _CLAUDE_TOOL_LESS_PROMPT = (
     "You have no tools: you cannot read files, run commands or browse. Answer from "
     "the conversation alone, in the format the request asks for, and never write "
@@ -963,7 +969,8 @@ async def _prepare_claude_credential_asks(client: ClaudeAcpClient) -> None:
 
 
 async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
-    """Read the session's project-server holds and its Bot's held-limit asks off the loop.
+    """Read the session's project-server holds, its Bot's held-limit asks and the
+    agent's own prompt off the loop.
 
     ``mate_held_rules.claude_ask_rules`` reads the migration ledger and the
     session's execution record from disk. Any session attributed to a Bot with
@@ -981,6 +988,7 @@ async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
     if not key:
         self._claude_held_asks = ()
         self._claude_held_mcp = False
+        await _prepare_claude_own_prompt(self, getattr(self, "_session_agent_spec", None))
         return
     servers: list[str] = [
         str(e["name"])
@@ -990,6 +998,21 @@ async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
     asks = await asyncio.to_thread(mate_held_rules.claude_ask_rules, key, servers)
     self._claude_held_asks = tuple(asks)
     self._claude_held_mcp = await asyncio.to_thread(mate_held_rules.claude_holds_mcp, key)
+    await _prepare_claude_own_prompt(self, getattr(self, "_session_agent_spec", None))
+
+
+async def _prepare_claude_own_prompt(self: ClaudeAcpClient, spec: object) -> None:
+    """Resolve the agent's own prompt for the envelope (:func:`claude_spec_prompt`),
+    off the loop: it reads the session's execution record and a ``file://`` prompt."""
+    key = getattr(self, "_session_key", None) or ""
+    work_dir = getattr(self, "_work_dir", None)
+    self._claude_own_prompt = await asyncio.to_thread(
+        claude_spec_prompt,
+        getattr(self, "_agent", None),
+        spec,
+        key,
+        os.fspath(work_dir) if work_dir else None,
+    )
 
 
 async def _prepare_claude_project_settings_hold(client: ClaudeAcpClient) -> None:
@@ -1106,6 +1129,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     preset: on ``kirocrew-lite`` the short text-only brief KAS sends that agent
     (``kas_prompt._KAS_FALLBACK_PROMPT``), on any other agent
     :data:`_CLAUDE_TOOL_LESS_PROMPT`.
+
+    A named agent whose spec carries a prompt of its own gets it as
+    ``systemPrompt`` instead (:mod:`kiro_crew.acp.claude_spec_prompt`): in place of
+    the preset when the session has no tools, appended to it otherwise.
 
     A Bot's worker session (``members.is_crewmate_worker_session``) gets
     ``strictMcpConfig`` too, so a worker runs only the servers its spec grants.
@@ -1416,14 +1443,25 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     if raw_filter is not None:
         claude_code["emitRawSDKMessages"] = raw_filter
     meta: dict[str, Any] = {"claudeCode": claude_code}
-    if getattr(self, "_spec_zero_tools", False):
+    agent = getattr(self, "_agent", None)
+    zero_tools = bool(getattr(self, "_spec_zero_tools", False))
+    # Resolved off the loop before the envelope (_prepare_claude_own_prompt).
+    own_prompt = getattr(self, "_claude_own_prompt", "") or ""
+    # Read back by the provider and the shared runtime as the session's native
+    # documents, so the context builder leaves out the block this text already is.
+    self._harness_native_documents = (
+        {native_prompt_key(str(agent)): own_prompt} if own_prompt else {}
+    )
+    if own_prompt:
+        meta["systemPrompt"] = system_prompt_meta(own_prompt, zero_tools=zero_tools)
+    elif zero_tools:
         # The adapter's default is Claude Code's coding preset, which tells the model
         # to read files and run commands. With no tool to call, a request that names
         # a file is answered with tool-call markup written as text, until the caller
         # gives up. A string here replaces the preset (claude-agent-acp
         # ``_meta.systemPrompt``). Crew's own background agent gets the brief KAS
         # sends it.
-        if getattr(self, "_agent", None) in _KAS_FALLBACK_PROMPT_AGENTS:
+        if agent in _KAS_FALLBACK_PROMPT_AGENTS:
             meta["systemPrompt"] = _KAS_FALLBACK_PROMPT
         else:
             meta["systemPrompt"] = _CLAUDE_TOOL_LESS_PROMPT

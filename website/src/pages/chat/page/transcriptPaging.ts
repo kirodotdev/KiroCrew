@@ -4,7 +4,7 @@ import type { PinnedPromptState } from '../../../utils/pinnedPrompt'
 import { loadOlderMessages, abortActiveOlderFetch } from '../../../store/chatSlice'
 import type { DisplayItem } from '../types'
 import {
-  EARLIER_BAR_SELECTOR, earlierAffordanceInView, shouldPaginateOlder, OLDER_WALK_MAX_PAGES_PER_INPUT, shouldContinueOlderWalk, shouldAutoFillOlder,
+  EARLIER_BAR_SELECTOR, earlierAffordanceInView, inputOnEarlierBar, shouldPaginateOlder, OLDER_WALK_MAX_PAGES_PER_INPUT, shouldContinueOlderWalk, shouldAutoFillOlder,
   OLDER_TOP_POLL_MS, OLDER_WALK_ACTIVE_MS, OLDER_LANDING_SETTLE_MS, OLDER_FILL_SLACK_PX, REAL_GESTURE_AUTH_MS,
 } from '../pagination'
 import { inspectorOn, devLog } from '../../../dev/scrollInspector'
@@ -253,9 +253,13 @@ export function useTranscriptPaging({
    */
   const handleLoadEarlier = useCallback(() => {
     if (store.getState().chat.loadingOlder) return
+    // The reader asked for this one page: it also ends a walk an earlier gesture
+    // started, so a Retry after a failed automatic page brings no pages of its own.
+    walkPagesSinceInputRef.current = OLDER_WALK_MAX_PAGES_PER_INPUT
+    sentinelPagesSinceInputRef.current = OLDER_WALK_MAX_PAGES_PER_INPUT
     if (inspectorOn()) devLog('OLDER', 'manual-bar')
     void dispatch(loadOlderMessages())
-  }, [dispatch])
+  }, [dispatch, walkPagesSinceInputRef, sentinelPagesSinceInputRef])
 
   // Prices unmeasured rows from their content; one reader per width scope.
   const rowHeightModel = useMemo(() => {
@@ -439,8 +443,11 @@ export function useTranscriptPaging({
     // window: writing `scrollTop` fires neither, so an automatic scroll cannot
     // authorize itself. `keydown` is bound to the SCROLLER, not the document, so
     // typing in the composer is not mistaken for an intent to read history.
-    el?.addEventListener('keydown', noteInput, { passive: true })
-    el?.addEventListener('pointerdown', noteInput, { passive: true })
+    // A press of the earlier bar (pointer, Enter, Space) is not climbing: its click
+    // loads the one page asked for (`handleLoadEarlier`).
+    const notePress = (e: Event) => { if (!inputOnEarlierBar(e)) noteInput() }
+    el?.addEventListener('keydown', notePress, { passive: true })
+    el?.addEventListener('pointerdown', notePress, { passive: true })
     // The walk is "in progress" when the newest older-page LANDING postdates
     // the newest user input — regardless of which trigger fired the fetch.
     // (An earlier draft keyed this on the poll's own fires and never engaged:
@@ -517,8 +524,8 @@ export function useTranscriptPaging({
       el?.removeEventListener('scroll', noteScroll)
       el?.removeEventListener('wheel', noteInput)
       el?.removeEventListener('touchmove', noteInput)
-      el?.removeEventListener('keydown', noteInput)
-      el?.removeEventListener('pointerdown', noteInput)
+      el?.removeEventListener('keydown', notePress)
+      el?.removeEventListener('pointerdown', notePress)
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- listeners re-arm on these triggers only; handlers read refs
   }, [slotHasMore, dispatch, virt.scrollerRef])

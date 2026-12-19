@@ -5867,6 +5867,163 @@
         ],
         "type": "object"
       },
+      "OwnerCard": {
+        "additionalProperties": true,
+        "description": "One change card, as the dashboard reads it. A card that is running a step also has step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied with a server this gateway cannot serve until it restarts has gateway_restart_required.",
+        "properties": {
+          "changes": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "error": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "gateway_restart_required": {
+            "description": "The applied change adds an MCP server this gateway serves only after a restart.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "description": "What the card changes, such as crewmate.goal or crewmate.capabilities.",
+            "type": "string"
+          },
+          "params": {
+            "type": "object"
+          },
+          "plan": {
+            "properties": {
+              "apply": {
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "undo": {
+                "items": {
+                  "type": "object"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "apply"
+            ],
+            "type": "object"
+          },
+          "progress": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "result": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "resume": {
+            "description": "Where a run that stopped part way goes on.",
+            "type": "object"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "risk": {
+            "description": "normal, tighten, widen (the Bot may do more without asking) or code_exec.",
+            "type": "string"
+          },
+          "slot_key": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "applying",
+              "applied",
+              "partial",
+              "failed",
+              "cancelled",
+              "expired",
+              "undone"
+            ]
+          },
+          "step_running": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "undo_resume": {
+            "description": "Where an undo that stopped part way goes on.",
+            "type": "object"
+          },
+          "widen": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "revision",
+          "status",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "OwnerCardDecision": {
+        "additionalProperties": false,
+        "description": "The owner's answer to one change card.",
+        "properties": {
+          "decision": {
+            "enum": [
+              "apply",
+              "undo",
+              "dismiss"
+            ]
+          },
+          "revision": {
+            "description": "The card revision the owner saw; the card's own revision when left out or null.",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "type": "object"
+      },
+      "OwnerCardList": {
+        "description": "The change cards as GET /api/cards/pending returns them.",
+        "properties": {
+          "cards": {
+            "items": {
+              "$ref": "#/components/schemas/OwnerCard"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cards"
+        ],
+        "type": "object"
+      },
       "OwnerGoalMember": {
         "description": "The Bot's exact name, as an undo of the Goals tab sends it.",
         "properties": {
@@ -6787,7 +6944,7 @@
     }
   },
   "info": {
-    "description": "The 71 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 73 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -12239,6 +12396,219 @@
         "x-crew-status": "available",
         "x-crew-tier": "owner",
         "x-crew-wraps": "PUT /api/members/{slug}/goals/long-term"
+      }
+    },
+    "/v1/crew/owner/cards": {
+      "get": {
+        "description": "Proposed amendment, 2026-12-18. A Bot proposes a change to itself (its goal, key results, check-ins, model, approval mode, capabilities, memory, a page) as a change card, which waits for the owner. This returns the same body as GET /api/cards/pending, from the same handler: the cards that wait and those finished in the last 24 hours, each with its kind, its preview (title, risk, changes) and its plan (the apply steps and, once applied, the undo steps). A gateway with no dashboard answers them with POST /v1/crew/owner/cards/{card_id}/decision. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read.",
+        "operationId": "listOwnerCards",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "Only the cards raised in this chat (its slot key), at most 256 characters.",
+            "in": "query",
+            "name": "slot",
+            "required": false,
+            "schema": {
+              "maxLength": 256,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerCardList"
+                }
+              }
+            },
+            "description": "The cards, each with its kind, preview and plan",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "List the change cards that wait for the owner, and those finished in the last 24 hours",
+        "tags": [
+          "cards"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "cards:answer",
+        "x-crew-spec-operation-id": "get_v1_crew_owner_cards",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/cards/pending"
+      }
+    },
+    "/v1/crew/owner/cards/{card_id}/decision": {
+      "post": {
+        "description": "Proposed amendment, 2026-12-18. apply runs the card's apply plan and undo its undo plan, each step through the settings route it names and through the same check the dashboard's own steps pass: the step must be the plan's step, what the card changes is read again before the first write and compared with what it showed, the step is saved before it writes, and the undo plan is made from what the write returned. A run that stopped part way goes on from the step it stopped at. dismiss declines a card that waits (the Bot that raised it is told) and hides a finished one. revision, when sent, must be the card's revision; without it the card's own revision is used. A step that needs a value only a person types or a sign-in the dashboard waits for is refused 422 capability_unavailable before any step runs. A refused step answers with that step's own status and code, and the card records the failure as the dashboard would. Each step writes an SEL row that names the caller, the card, its kind and the route, and marks a card that loosens trust (risk widen or code_exec). The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the card is read.",
+        "operationId": "decideOwnerCard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The card's id, the id field of its row in GET /v1/crew/owner/cards.",
+            "in": "path",
+            "name": "card_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerCardDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerCard"
+                }
+              }
+            },
+            "description": "The card after the decision",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "changed_since_preview": {
+                    "summary": "The card no longer shows what is there.",
+                    "value": {
+                      "error": {
+                        "code": "changed_since_preview",
+                        "message": "this changed since the card was shown; preview it again",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "changed_since_preview: what the card changes is no longer what it showed, so nothing was written; changed_since_apply: what the card wrote was changed afterwards, so its undo is refused; stale_revision: the card was revised after the revision sent; card_busy: another step of the card is running; card_<status>, not_applied, undo_unavailable, card_open: the card is not in a state this decision answers; file_pending_review: the write of a step waits on an edit of a settings file the owner has not reviewed; undo_incomplete: the undo ran but what it removes is still there, so the card stays applied",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "capability_unavailable: a step of this card needs a value only a person types (a secret) or a sign-in the dashboard waits for, so only the dashboard can answer it",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Apply, undo or dismiss one change card",
+        "tags": [
+          "cards"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "cards:answer",
+        "x-crew-spec-operation-id": "post_v1_crew_owner_cards_card_id_decision",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner"
       }
     },
     "/v1/crew/owner/grant-requests": {

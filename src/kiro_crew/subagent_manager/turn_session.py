@@ -26,10 +26,10 @@ are plain functions the turn body calls.
 
 The manager fields this module reads (it writes none): ``_agents``, ``_await_late_start``,
 ``_create_shared_session``, ``_ctx_builder``, ``_ensure_dedicated_start_priced``,
-``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_global_approval_mode``,
-``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``, ``_parent_steering_dirs``,
-``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_shutting_down``,
-``_write_state_off_loop``, ``hook_store``.
+``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_get_parent_runtime``,
+``_global_approval_mode``, ``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``,
+``_parent_steering_dirs``, ``_provider_label_of``, ``_sessions``, ``_sharing_plan``,
+``_shutting_down``, ``_write_state_off_loop``, ``hook_store``.
 """
 
 from __future__ import annotations
@@ -606,6 +606,8 @@ async def _start_session(
 
         host = guards.planned_host_backend(self, info)
         await guards.check_start(self, info, session_key, agent, host)
+        # The parent's process this start is planned on; re-checked once the session is back.
+        planned_own = self._manager._get_parent_runtime(info.parent_session_key)
         try:
             client = await self._manager._create_shared_session(info, session_key, agent)
         except _StartTimeout as exc:
@@ -681,6 +683,16 @@ async def _start_session(
             _resumed = False
             is_cc = False
         if use_session_sharing:
+            # The parent can be marked to restart on the current sign-in while this start
+            # waits, and its next turn then replaces it: a session opened on the planned
+            # process is ended and opened again while the parent is marked or moved off it.
+            retiring = getattr(self._manager._sessions, "is_retiring", None)
+            if planned_own is not None and getattr(client, "_runtime", None) is planned_own:
+                if (
+                    callable(retiring) and retiring(info.parent_session_key) is True
+                ) or self._manager._get_parent_runtime(info.parent_session_key) is not planned_own:
+                    await client.shutdown()
+                    client = await self._manager._create_shared_session(info, session_key, agent)
             # A shared session's batch is built during its session/new; a
             # PreToolUse hook added meanwhile is not in it, and nothing else
             # re-checks a session this run owns outright. Replaced if stale.

@@ -22,7 +22,9 @@ info:
       /api/artifacts/{slug}/versions and GET /api/artifacts/{slug}/comments.
       Seven more do the same for a Bot's goals (proposed amendment, 2026-12-16): GET, PUT,
       DELETE and POST routes under /v1/crew/owner/bots/{slug}/goals wrap the Goals tab's
-      routes under /api/members/{slug}/goals.
+      routes under /api/members/{slug}/goals. One more wraps GET /api/cards/pending (proposed amendment,
+      2026-12-18): GET /v1/crew/owner/cards, beside POST /v1/crew/owner/cards/{card_id}/decision, which has no
+      /api twin and runs a card's plan through the routes the plan names.
     - x-crew-reused-routes lists the 96 existing routes the inventory assigns to the Owner tier (98
       registrations, 96 distinct method+path once 2 duplicates are removed), with only path, method,
       summary and source, no full schema; all are x-crew-stability: experimental. They are candidates,
@@ -63,6 +65,8 @@ tags:
   description: Bot roster and a Bot's goals (Owner view)
 - name: approvals
   description: Tool approvals without a dashboard (amendment, 2026-11-20)
+- name: cards
+  description: Change cards without a dashboard (proposed amendment, 2026-12-18)
 - name: artifacts
   description: An artifact's versions (Owner view; proposed amendment, 2026-12-15)
 - name: connectors
@@ -1494,6 +1498,171 @@ paths:
         approval_already_resolved refusals. An audit failure does not change the response.
         Not in this amendment: allow_always, and an answer from a Shared Crew teammate. The host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates,
         app tokens and loopback internal callers receive 403 owner_only.'
+  /v1/crew/owner/cards:
+    get:
+      operationId: get_v1_crew_owner_cards
+      summary: List the change cards that wait for the owner, and those finished in the last 24 hours
+      tags:
+      - cards
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slot
+        in: query
+        required: false
+        description: Only the cards raised in this chat (its slot key), at most 256 characters.
+        schema:
+          type: string
+          maxLength: 256
+      responses:
+        '200':
+          description: The cards, each with its kind, preview and plan
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerCardList'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: cards:answer
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: GET /api/cards/pending
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/change_cards.py (api_cards_pending)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-18. A Bot proposes a change to itself (its goal, key results,
+        check-ins, model, approval mode, capabilities, memory, a page) as a change card, which waits for the owner.
+        This returns the same body as GET /api/cards/pending, from the same handler: the cards that wait and those
+        finished in the last 24 hours, each with its kind, its preview (title, risk, changes) and its plan (the
+        apply steps and, once applied, the undo steps). A gateway with no dashboard answers them with POST
+        /v1/crew/owner/cards/{card_id}/decision. The host owner''s credential is required; authenticated remote
+        access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only,
+        before anything is read.'
+  /v1/crew/owner/cards/{card_id}/decision:
+    post:
+      operationId: post_v1_crew_owner_cards_card_id_decision
+      summary: Apply, undo or dismiss one change card
+      tags:
+      - cards
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: card_id
+        in: path
+        required: true
+        description: The card's id, the id field of its row in GET /v1/crew/owner/cards.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerCardDecision'
+      responses:
+        '200':
+          description: The card after the decision
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerCard'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
+        '409':
+          description: 'changed_since_preview: what the card changes is no longer what it showed, so nothing was
+            written; changed_since_apply: what the card wrote was changed afterwards, so its undo is refused;
+            stale_revision: the card was revised after the revision sent; card_busy: another step of the card is
+            running; card_<status>, not_applied, undo_unavailable, card_open: the card is not in a state this
+            decision answers; file_pending_review: the write of a step waits on an edit of a settings file the owner
+            has not reviewed; undo_incomplete: the undo ran but what it removes is still there, so the card stays
+            applied'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                changed_since_preview:
+                  summary: The card no longer shows what is there.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: changed_since_preview
+                      message: this changed since the card was shown; preview it again
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '422':
+          description: 'capability_unavailable: a step of this card needs a value only a person types (a secret)
+            or a sign-in the dashboard waits for, so only the dashboard can answer it'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: owner
+      x-crew-scope: cards:answer
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/change_cards.py (change_card_middleware, api_cards_cancel, api_cards_dismiss)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Proposed amendment, 2026-12-18. apply runs the card''s apply plan and undo its undo plan, each
+        step through the settings route it names and through the same check the dashboard''s own steps pass: the step
+        must be the plan''s step, what the card changes is read again before the first write and compared with what
+        it showed, the step is saved before it writes, and the undo plan is made from what the write returned. A run
+        that stopped part way goes on from the step it stopped at. dismiss declines a card that waits (the Bot that
+        raised it is told) and hides a finished one. revision, when sent, must be the card''s revision; without it
+        the card''s own revision is used. A step that needs a value only a person types or a sign-in the dashboard
+        waits for is refused 422 capability_unavailable before any step runs. A refused step answers with that
+        step''s own status and code, and the card records the failure as the dashboard would. Each step writes an SEL
+        row that names the caller, the card, its kind and the route, and marks a card that loosens trust (risk widen
+        or code_exec). The host owner''s credential is required; authenticated remote access is allowed. Shared Crew
+        teammates, app tokens and loopback internal callers receive 403 owner_only, before the card is read.'
   /v1/crew/owner/artifacts:
     get:
       operationId: get_v1_crew_owner_artifacts
@@ -2857,6 +3026,119 @@ components:
           enum:
           - allow
           - deny
+    OwnerCardList:
+      type: object
+      required:
+      - cards
+      description: The change cards as GET /api/cards/pending returns them.
+      properties:
+        cards:
+          type: array
+          items:
+            $ref: '#/components/schemas/OwnerCard'
+    OwnerCard:
+      type: object
+      required:
+      - id
+      - kind
+      - revision
+      - status
+      - plan
+      additionalProperties: true
+      description: One change card, as the dashboard reads it. A card that is running a step also has
+        step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied
+        with a server this gateway cannot serve until it restarts has gateway_restart_required.
+      properties:
+        id:
+          type: string
+        slot_key:
+          type: string
+        kind:
+          type: string
+          description: What the card changes, such as crewmate.goal or crewmate.capabilities.
+        revision:
+          type: integer
+        status:
+          enum:
+          - pending
+          - applying
+          - applied
+          - partial
+          - failed
+          - cancelled
+          - expired
+          - undone
+        title:
+          type: string
+        risk:
+          type: string
+          description: normal, tighten, widen (the Bot may do more without asking) or code_exec.
+        widen:
+          type: boolean
+        changes:
+          type: array
+          items:
+            type: object
+        reason:
+          type: string
+        params:
+          type: object
+        plan:
+          type: object
+          required:
+          - apply
+          properties:
+            apply:
+              type: array
+              items:
+                type: object
+            undo:
+              type:
+              - array
+              - 'null'
+              items:
+                type: object
+        error:
+          type:
+          - object
+          - 'null'
+        result:
+          type:
+          - object
+          - 'null'
+        progress:
+          type:
+          - object
+          - 'null'
+        step_running:
+          type: boolean
+        gateway_restart_required:
+          type: boolean
+          description: The applied change adds an MCP server this gateway serves only after a restart.
+        resume:
+          type: object
+          description: Where a run that stopped part way goes on.
+        undo_resume:
+          type: object
+          description: Where an undo that stopped part way goes on.
+    OwnerCardDecision:
+      type: object
+      required:
+      - decision
+      additionalProperties: false
+      description: The owner's answer to one change card.
+      properties:
+        decision:
+          enum:
+          - apply
+          - undo
+          - dismiss
+        revision:
+          type:
+          - integer
+          - 'null'
+          minimum: 0
+          description: The card revision the owner saw; the card's own revision when left out or null.
     OwnerArtifactList:
       type: object
       required:
