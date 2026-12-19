@@ -53,7 +53,12 @@ from kiro_crew.hooks import (
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.pinned_fs import fd_real_path
 from kiro_crew.platform.interfaces import MemoryEntry, MemoryRoots
-from kiro_crew.platform_compat import file_lock, first_linked_ancestor, is_link_or_junction
+from kiro_crew.platform_compat import (
+    file_lock,
+    first_linked_ancestor,
+    is_link_or_junction,
+    strip_extended_length_prefix,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -559,9 +564,17 @@ class LocalMemoryFiles:
                 raise OSError("Manual profile file has multiple hard links")
             if opened is None:
                 raise OSError("Cannot verify the opened manual profile file's location")
-            root = os.path.normcase(os.path.realpath(self._roots.memory_dir))
-            actual = os.path.normcase(opened)
-            expected = os.path.normcase(self._expected_opened_path(path))
+            # ``fd_real_path`` reports a Windows path without ``\\?\`` while
+            # ``realpath`` keeps it on a root spelled with it, so the prefix is
+            # folded off every operand. Lexical: a link below the root still
+            # yields a different path and is refused.
+            root = os.path.normcase(
+                strip_extended_length_prefix(os.path.realpath(self._roots.memory_dir))
+            )
+            actual = os.path.normcase(strip_extended_length_prefix(opened))
+            expected = os.path.normcase(
+                strip_extended_length_prefix(self._expected_opened_path(path))
+            )
             if actual != expected or os.path.commonpath([actual, root]) != root:
                 raise OSError("Opened manual profile file is outside its expected bound path")
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
