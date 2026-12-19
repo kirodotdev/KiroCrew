@@ -60,6 +60,8 @@
   "get_v1_crew_owner_approvals": "listOwnerApprovals",
   "get_v1_crew_owner_approvals_approval_id": "getOwnerApproval",
   "post_v1_crew_owner_approvals_approval_id_decision": "decideOwnerApproval",
+  "get_v1_crew_owner_cards": "listOwnerCards",
+  "post_v1_crew_owner_cards_card_id_decision": "decideOwnerCard",
   "get_v1_crew_owner_artifacts": "listOwnerArtifacts",
   "get_v1_crew_owner_artifacts_artifact_id_versions": "listOwnerArtifactVersions",
   "get_v1_crew_owner_artifacts_artifact_id_comments": "listOwnerArtifactComments",
