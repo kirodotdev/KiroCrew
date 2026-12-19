@@ -511,6 +511,14 @@ class SafetyOverride:
         from kiro_crew import kept_yolo
 
         kept = keep and kept_yolo.keeps(source)
+        # Set when an Off since the arm began refused it, so the audit names that.
+        overtaken: list[bool] = []
+
+        def _not_overtaken() -> bool:
+            if off_fence is None or off_fence == self._off_epoch:
+                return True
+            overtaken.append(True)
+            return False
 
         def _install() -> bool:
             nonlocal permanent, ttl
@@ -520,7 +528,7 @@ class SafetyOverride:
                 if not (
                     _yolo_policy_permitted_now()
                     and (fence is None or (fence == self._off_epoch and not self._active))
-                    and (off_fence is None or off_fence == self._off_epoch)
+                    and _not_overtaken()
                     and not (cap and left <= 0)
                 ):
                     return False
@@ -569,10 +577,11 @@ class SafetyOverride:
                     ttl=ttl,
                     at=now_wall.timestamp(),
                     install=_install_kept,
+                    fence=_not_overtaken,
                 )
                 is True
             )
-            if not committed and not tried:
+            if not committed and not tried and not overtaken:
                 # Audited "enabled" above, so the trail reads "enabled, then denied".
                 self._log_sel(
                     caller="safety_override",
@@ -584,6 +593,15 @@ class SafetyOverride:
         else:
             committed = _install()
 
+        if not committed and overtaken:
+            # Audited "enabled" above, so the trail reads "enabled, then denied".
+            self._log_sel(
+                caller="safety_override",
+                operation="safety_override:activate",
+                outcome="denied",
+                resources=f"source:{source}, scope:session, reason:off_since_arm",
+            )
+            return ActivationResult(active=False, ttl=0, source=source, activated_at_iso="")
         if not committed:
             # Audited outside the lock (it writes to the SEL). The trail reads
             # "enabled, then denied": the enabled event is written before the commit
