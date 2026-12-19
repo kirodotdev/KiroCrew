@@ -1312,7 +1312,7 @@ async def probe_server(
                     # ``proc.kill()`` ends only the root on Windows, and ``taskkill /T``
                     # finds a tree by walking down from a live root: once the root is
                     # gone its children (``npx.cmd`` / ``cmd.exe`` -> the real server)
-                    # can no longer be found. So walk the tree first, while the root
+                    # cannot be found. So walk the tree first, while the root
                     # lives. shortcut: a child whose launcher already exited on its
                     # own is still missed; a job object around the spawn would catch it.
                     tree_reaped = await _reap_windows_tree(proc.pid, server.name)

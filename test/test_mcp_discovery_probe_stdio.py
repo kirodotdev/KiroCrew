@@ -1461,7 +1461,7 @@ class TestWindowsProbeReapOrder:
 
     ``proc.kill()`` ends only the root on Windows, and ``taskkill /T`` walks down from
     a live root, so a reap that runs after the kill finds nothing and the server the
-    launcher started keeps running (#52426). Driven on this POSIX host by flipping
+    launcher started keeps running. Driven on this POSIX host by flipping
     ``IS_WINDOWS``/``IS_POSIX`` and recording the calls; no process is signaled.
     """
 
