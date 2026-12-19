@@ -171,6 +171,30 @@ def test_after_a_colon_only_an_unquoted_value_is_read_up_to_a_colon() -> None:
         assert redact(text)[0] == text
 
 
+@pytest.mark.parametrize("drive", ["$env:", "$Env:", "$ENV:"])
+def test_a_quoted_value_set_on_the_environment_drive_is_masked(drive: str) -> None:
+    value = "FAKEfake0000TESTtest1111"
+    for quote in ("'", '"'):
+        text = f"{drive}API_KEY={quote}{value}{quote}; ./deploy.ps1"
+        assert redact(text)[0] == f"{drive}API_KEY={quote}{TAG}{quote}; ./deploy.ps1"
+    # The same command inside a tool call's JSON arguments.
+    args = json.dumps({"command": f'{drive}API_KEY="{value}"'})
+    assert redact(args)[0] == json.dumps({"command": f'{drive}API_KEY="{TAG}"'})
+    # A variable is not a written value.
+    variable = f'{drive}GH_TOKEN="$env:GITHUB_TOKEN"'
+    for text in (f'{drive}API_KEY="$secret"', variable, json.dumps({"command": variable})):
+        assert redact(text)[0] == text
+    # The quote after the ``=`` closes the string the drive sits in: no value there.
+    closing = f'lines.append("{drive}GITHUB_TOKEN=" + token + ";")'
+    for text in (
+        f'Write-Host "{drive}PASSWORD=" + $pw + " done"',
+        f"Write-Output '{drive}API_KEY='; Write-Output 'ready'",
+        closing,
+        json.dumps({"command": closing}),
+    ):
+        assert redact(text)[0] == text
+
+
 @pytest.mark.parametrize(
     ("inner", "masked"),
     [
