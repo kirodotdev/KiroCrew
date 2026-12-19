@@ -80,6 +80,97 @@ class TestAMaskedCredentialLeafRefusesASecondHardLink:
             "readable under it inside the sandbox"
         )
 
+    #: A file inside a built-in's declared mask directory: the Notes PAT. It is not on the
+    #: core list; the directory declaration covers it.
+    _DECLARED_DIR_FILES = ("apps/md-notebook/data/state/pat",)
+
+    @pytest.mark.parametrize("leaf", _DECLARED_DIR_FILES)
+    def test_a_file_in_a_declared_directory_with_a_second_name_is_MASKED(self, crew_home, leaf):
+        """A hard-linking backup inside the data home: the second name is masked too."""
+        target = crew_home / leaf
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"not-a-real-value")
+        alias = crew_home / "backup-copy"
+        os.link(target, alias)
+
+        to_hide = sandbox._refuse_aliased_masked_leaves()
+
+        assert str(alias) in {m.path for m in to_hide}
+
+    @pytest.mark.parametrize("leaf", _DECLARED_DIR_FILES)
+    def test_a_file_in_a_declared_directory_linked_OUTSIDE_the_home_refuses(
+        self, crew_home, tmp_path, leaf
+    ):
+        """A snapshot tool's second name outside every data home: the spawn refuses."""
+        target = crew_home / leaf
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"not-a-real-value")
+        os.link(target, tmp_path / "rsnapshot-daily-0")
+
+        with pytest.raises(sandbox.SandboxCeilingUnsealable):
+            sandbox._refuse_aliased_masked_leaves()
+
+    @pytest.mark.parametrize("leaf", _DECLARED_DIR_FILES)
+    def test_a_second_name_inside_the_same_declared_directory_needs_no_file_mask(
+        self, crew_home, leaf
+    ):
+        """The directory mask already hides both names, so neither becomes a file mask.
+
+        A file mask on a path inside a masked directory is gone by the time the launcher
+        verifies it, so the launch would be refused while both names are hidden.
+        """
+        target = crew_home / leaf
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"not-a-real-value")
+        sibling = target.with_name("backup-copy")
+        os.link(target, sibling)
+
+        to_hide = {m.path for m in sandbox._refuse_aliased_masked_leaves()}
+
+        assert not {str(target), str(sibling)} & to_hide
+
+    def test_a_core_credential_linked_into_a_declared_directory_gets_a_file_mask(self, crew_home):
+        """The owning app's backend lifts its declared directory, so the directory mask does
+        not hide a core credential's second name inside it from that backend."""
+        key = crew_home / "token_signing.key"
+        key.write_bytes(b"not-a-real-value")
+        state = crew_home / "apps/md-notebook/data/state"
+        state.mkdir(parents=True)
+        alias = state / "backup-copy"
+        os.link(key, alias)
+
+        to_hide = {m.path for m in sandbox._refuse_aliased_masked_leaves()}
+
+        assert str(alias) in to_hide
+
+    def test_only_regular_files_in_a_declared_directory_are_judged(self, crew_home):
+        """A subdirectory or a link in a declared directory joins no list here."""
+        store = crew_home / "apps/md-notebook/data/state"
+        store.mkdir(parents=True)
+        (store / "pat").write_bytes(b"{}")
+        (store / "nested").mkdir()
+        (store / "pointer").symlink_to(store / "pat")
+
+        files = sandbox_aliases._declared_dir_files()
+
+        assert "apps/md-notebook/data/state/pat" in files
+        assert not {f for f in files if f.endswith(("/nested", "/pointer"))}
+
+    def test_a_planted_declared_directory_adds_a_bounded_number_of_files(self, crew_home):
+        """Files planted in a declared directory cannot grow the set without bound.
+
+        Each file in the set with a second link starts an alias walk of every masked home on
+        each spawn, so an unbounded count would let the agent stall every later spawn.
+        """
+        store = crew_home / "apps/md-notebook/data/state"
+        store.mkdir(parents=True)
+        for n in range(sandbox_aliases._DECLARED_DIR_SCAN_MAX_ENTRIES + 50):
+            (store / f"planted-{n:04d}").write_bytes(b"x")
+
+        files = sandbox_aliases._declared_dir_files()
+
+        assert len(files) <= sandbox_aliases._DECLARED_DIR_MAX_FILES
+
     @pytest.mark.parametrize("leaf", sorted(sandbox._CREW_HARDLINK_REFUSED_LEAVES))
     def test_one_link_is_accepted(self, crew_home, leaf):
         """The ordinary case must not refuse, or the rule is a blanket outage."""
@@ -290,7 +381,7 @@ class TestAMaskedCredentialLeafRefusesASecondHardLink:
             # live GitHub PAT, inside the masked state directory, and its old bare name
             "md-notebook-staging/pat",
             "workspace/md-notebook/pat",
-            # named secrets store
+            # the ops provider-token store's retired root name; a restored copy is live
             "ops_mission_control_secrets.json",
             # channel tokens
             ".env",
@@ -313,7 +404,9 @@ class TestAMaskedCredentialLeafRefusesASecondHardLink:
         A test rather than a module-level ``assert``, for the reason the tolerated set's own
         invariant gives: ``python -O`` strips an assert.
         """
-        hidden = set(sandbox._CREW_HIDDEN_LEAVES)
+        # An app-declared credential mask hides its leaf in every sandbox too, so a file in a
+        # declared directory (the moved ops store) is a masked leaf.
+        hidden = set(sandbox._CREW_HIDDEN_LEAVES) | set(sandbox_aliases._app_declared_leaves())
 
         def masked(leaf: str) -> bool:
             # A leaf or any directory above it: a mask on a directory hides every name in it.
