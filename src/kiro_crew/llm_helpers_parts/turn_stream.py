@@ -136,8 +136,8 @@ def _call_fingerprint(event: LLMEvent) -> str:
 
 
 def _without_retried_stalls(
-    decisions: list[tuple[str, bool, bool, str, bool, str]],
-) -> list[tuple[str, bool, bool, str, bool]]:
+    decisions: list[tuple[str, bool, bool, str, bool, str, bool]],
+) -> list[tuple[tuple[str, bool, bool, str, bool], bool]]:
     """The attempt's gate decisions minus each resolver stall a later identical
     call retried and got approved.
 
@@ -145,13 +145,14 @@ def _without_retried_stalls(
     tells the model to retry the same call. When that retry is approved the work
     happened, so reporting the stall would count a call the turn did not lose.
     One approval retires one stall. A stall with no approved identical call after
-    it is reported as before.
+    it is reported as before. Each kept decision comes paired with its last
+    field, whether the batch guard deferred it.
     """
     from kiro_crew.security import is_unverifiable_path_refusal
 
     stalls: set[int] = set()
     retries: set[int] = set()
-    for i, (_title, approved, blocked, reason, _hook_refused, fingerprint) in enumerate(decisions):
+    for i, (_title, approved, blocked, reason, _hook, fingerprint, _) in enumerate(decisions):
         if approved or not blocked or not is_unverifiable_path_refusal(reason.lstrip()):
             continue
         for j in range(i + 1, len(decisions)):
@@ -159,7 +160,7 @@ def _without_retried_stalls(
                 stalls.add(i)
                 retries.add(j)
                 break
-    return [entry[:5] for k, entry in enumerate(decisions) if k not in stalls]
+    return [(entry[:5], entry[6]) for k, entry in enumerate(decisions) if k not in stalls]
 
 
 def _join_continued(before: str, after: str) -> str:
@@ -193,7 +194,7 @@ async def stream_and_collect(
     on_steer_consumed: Callable[[str], None] | None = None,
     on_complete: Callable[[LLMEvent], None] | None = None,
     on_compaction: Callable[[LLMEvent], None] | None = None,
-    on_tool_gate: Callable[[str, bool, bool, str, bool], None] | None = None,
+    on_tool_gate: Callable[..., None] | None = None,
     retry_transient: bool = True,
     max_turns: int | None = None,
     session_key: str = "",
@@ -279,7 +280,9 @@ async def stream_and_collect(
             from an abandoned retry attempt are discarded: they describe work
             the final turn never did. A resolver-stall refusal whose identical
             call is approved later in the attempt is discarded too, since that
-            work did happen. ``tool_title`` and ``reason`` can echo
+            work did happen. A batch-guard deferral also gets ``deferred=True``:
+            the guard asks for that call again, and a caller cannot tell its
+            resend from the request. ``tool_title`` and ``reason`` can echo
             LLM-authored text: redact them before display or persistence. Raising
             from the callback is swallowed; observing a gate decision must never
             fail the turn.
@@ -468,8 +471,9 @@ async def stream_and_collect(
         # would let a refusal from a discarded attempt outvote a clean retry and fail
         # a healthy job.
         # Each entry also carries the request's fingerprint, read only to drop a
-        # resolver stall its identical retry got through (``_without_retried_stalls``).
-        gate_this_attempt: list[tuple[str, bool, bool, str, bool, str]] = []
+        # resolver stall its identical retry got through (``_without_retried_stalls``),
+        # and whether the batch guard deferred it.
+        gate_this_attempt: list[tuple[str, bool, bool, str, bool, str, bool]] = []
         # Tool calls that reached the gate, and tool calls that actually ran.
         # A tool auto-approved upstream never raises a permission request, so it
         # executes without a gate decision: correlating the two by
@@ -618,6 +622,7 @@ async def stream_and_collect(
                                 _why,
                                 _mech == "spec_hook_refused",
                                 _call_fingerprint(event),
+                                _mech == "batch_write_guard",
                             )
                         )
                         if event.tool_call_id:
@@ -648,13 +653,15 @@ async def stream_and_collect(
                             metadata={"max_turns": max_turns, "count": tool_call_count},
                         )
                         break
-                    # Fire PreToolUse hooks for auto-approved tools (informational only)
+                    # The call as issued, not a verdict: this frame comes before
+                    # the call's permission request, whose decision row
+                    # _resolve_permission writes.
                     _sel().log_tool_invocation(
                         session_key="",
                         source="llm_helpers",
                         tool_name=event.title,
                         tool_kind=event.tool_kind,
-                        outcome="auto_approved",
+                        outcome="invoked",
                     )
                     # The turn's own session names the caller, so a bot- or
                     # folder-scoped hook is judged for this turn (a cron job's
@@ -948,9 +955,12 @@ async def stream_and_collect(
                 for consumed_text in consumed_this_attempt:
                     on_steer_consumed(consumed_text)
             if not retrying and on_tool_gate:
-                for gate_decision in _without_retried_stalls(gate_this_attempt):
+                for gate_decision, deferred in _without_retried_stalls(gate_this_attempt):
                     try:
-                        on_tool_gate(*gate_decision)
+                        if deferred:
+                            on_tool_gate(*gate_decision, deferred=True)
+                        else:
+                            on_tool_gate(*gate_decision)
                     except Exception:
                         # A caller's bookkeeping must never abort the turn.
                         logger.debug("on_tool_gate callback failed", exc_info=True)
