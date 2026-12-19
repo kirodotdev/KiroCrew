@@ -368,6 +368,7 @@ async def start_background(
     task_id: str = "",
     include_memory: bool = True,
     memory_default: bool = False,
+    nesting_reservation: str = "",
 ) -> str:
     """Plan and execute *spec_path* in the background; returns the task id.
 
@@ -383,6 +384,8 @@ async def start_background(
     *include_memory* (default on) gives every step the memory group; off, steps
     get lessons and project context only. *memory_default* marks a run the
     model's ``task_run`` started without naming it: agent.subagent_memory decides.
+    *nesting_reservation* is the workflow nesting placeholder the caller holds
+    for this start, handed to the shared run that ``_workflow_begin`` publishes.
     """
     execution = await capture_admission_execution(
         self._ctx,
@@ -473,7 +476,10 @@ async def start_background(
             await self._bind_run_execution(
                 self._runs[task_id], f"{_SESSION_PREFIX}:{task_id}:runtime"
             )
-            await self._workflow_begin(self._runs[task_id])
+            await self._workflow_begin(
+                self._runs[task_id],
+                nesting_reservation=nesting_reservation,
+            )
             persist_task = asyncio.create_task(self._apersist_runs())
             try:
                 await asyncio.shield(persist_task)  # durable before background execution
