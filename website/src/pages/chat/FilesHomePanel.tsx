@@ -186,9 +186,17 @@ export default function FilesHomePanel({ projectDir, slot, title, onFileOpen, on
             ? t('pages.chat.filesHome.external_terminal_fell_back_not_installed', { app })
             : reason === 'not_local'
               ? t('pages.chat.filesHome.external_terminal_fell_back_not_local')
-              : t('pages.chat.filesHome.external_terminal_fell_back', { app }),
-        // The two notes that send the user to the picker link to it.
-        offerSettings: reason === 'unpicked' || reason === 'not_installed',
+              : reason === 'no_access'
+                ? t('pages.chat.filesHome.external_terminal_fell_back_no_access')
+                : reason === 'no_folder'
+                  ? t('pages.chat.filesHome.external_terminal_fell_back_bad_cwd')
+                  : reason === 'disabled'
+                    ? t('pages.chat.filesHome.external_terminal_fell_back_disabled')
+                    : reason === 'not_started'
+                      ? t('pages.chat.filesHome.external_terminal_fell_back_not_started', { app })
+                      : t('pages.chat.filesHome.external_terminal_fell_back', { app }),
+        // The notes that send the user to the picker link to it.
+        offerSettings: reason === 'unpicked' || reason === 'not_installed' || reason === 'not_started',
       })
       onOpenTerminal?.()
     })
