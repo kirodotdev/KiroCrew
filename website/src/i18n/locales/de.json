@@ -6297,7 +6297,16 @@
         "approval_modes_body": "Wenn die Auswahl für den Freigabemodus verfügbar ist, öffne sie im Nachrichtenfeld und wähle einen angebotenen Modus. **Normal**, **Lesen** und **Vertrauen** legen das Verhalten dieses Chats fest und können eine aktive appweite Überschreibung beenden. **YOLO** gilt, sofern angeboten, für jeden Chat.",
         "shortcuts_help_title": "Alle Tastenkürzel ansehen",
         "shortcuts_help_body": "Drücke **⌘/** (**Ctrl+/**) für die vollständige Liste der Tastenkürzel, durchsuchbar nach Name oder Tastenkombination. **⌥K** (**Alt+K**) öffnet sie ebenfalls und funktioniert auch, wenn Tastenkürzel ausgeschaltet sind — so gibt es immer einen Weg zurück per Tastatur. Belege alles unter **Einstellungen › Tastenkürzel** neu.",
-        "shortcuts_help_action": "Tastenkürzel-Einstellungen öffnen"
+        "shortcuts_help_action": "Tastenkürzel-Einstellungen öffnen",
+        "steer_or_queue_action": "Eingabefeld-Einstellungen öffnen",
+        "delegate_independent_work_action": "Subagenten-Einstellungen öffnen",
+        "local_telemetry_action": "Telemetrie-Bereich öffnen",
+        "monitor_change_action": "Sitzungs-Einstellungen öffnen",
+        "remember_preference_action": "Erinnerungs-Einstellungen öffnen",
+        "reusable_skill_action": "Fähigkeiten öffnen",
+        "interactive_widget_action": "Artefakte öffnen",
+        "interfaces_action": "Chat-Plattform-Einstellungen öffnen",
+        "approval_modes_action": "Freigabe-Einstellungen öffnen"
       }
     },
     "toolInputPreview": {

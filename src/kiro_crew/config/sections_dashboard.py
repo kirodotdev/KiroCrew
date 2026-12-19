@@ -1650,6 +1650,14 @@ class DashboardConfig:
             "Never reads your messages. No effect while tips are off.",
         ),
     )
+    tips_generated: bool = field(
+        default=False,
+        metadata=_meta(
+            "Model-written Tips",
+            "Adds tips the model writes from your recent activity. Each one costs a "
+            "model call. No effect while tips are off.",
+        ),
+    )
     github_hosts: list[str] = field(
         default_factory=list,
         metadata=_meta(
