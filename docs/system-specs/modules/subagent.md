@@ -2550,8 +2550,12 @@ with its stamp, after the pairs the parent's run recorded when the parent is
 itself a sub-agent, because a root's revocation never touches the `"auto"` a
 child's own session was created with. On every tool request `ParentPolicyAuto`
 asks `turn_session.parent_trust_revoked`, which withholds the grant while any
-key of the lineage has an outstanding stamp it did not have at the start; the
-request then takes rungs 4–5 like any request without the grant. A re-trust
+key of the lineage has an outstanding stamp it did not have at the start, or
+refuses its stored `"auto"` now (`chat_yolo.refuses_auto`), so a continuation is
+held to the chat that continued it as well as its founder; a spawn the run asks
+for loses the grant on the same `refuses_auto` veto
+(`turn_session.approval_policy_of`). The request then takes rungs 4–5 like any
+request without the grant. A re-trust
 gives it back, so the yolo ceiling's suspend-and-restore around a governance
 read withholds it only for that read, and an eviction moves no stamp. A stored
 `"auto"` on a `subagent:` key whose run holds no `"auto"` itself (its lineage is

@@ -1087,7 +1087,10 @@ class ChannelServersConfig:
             "names a Bot, whose own chat then hears the messages and gets the "
             "server's tools (the Bots page writes these), "
             "allow_senders the chat user ids the bot may hear (none means it hears "
-            "no one). The dashboard answers the bot's tool approvals. A bad "
+            "no one). Optional allow_conversations lists the conversation ids the "
+            "bot listens in (none means every conversation; on Slack a one-to-one "
+            "direct message always passes; a group direct message must be listed). "
+            "The dashboard answers the bot's tool approvals. A bad "
             "entry is skipped with a warning. Takes effect after a restart.",
             restart=True,
             sensitive=True,

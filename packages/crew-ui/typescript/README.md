@@ -108,7 +108,12 @@ function App() {
   (`CHAT_VIEW_LABELS` and so on), so an app can pass its own words.
 - The styles use only `kcui-` classes and `--kcui-*` CSS variables. Set the
   variables on an ancestor to match the app's design, for example
-  `--kcui-accent`. The default accent is Kiro purple. Light and dark follow
+  `--kcui-accent`. Set `--kcui-accent-hover` and `--kcui-accent-text` (links
+  and accent text) with it when the accent changes; both follow `--kcui-accent`
+  otherwise. The defaults match the Kiro Crew dashboard: Kiro purple, Space
+  Grotesk and JetBrains Mono when the app loads them (system fonts otherwise),
+  and `--kcui-radius-sm`, `--kcui-radius` and `--kcui-radius-lg` of 8, 12 and
+  16 px. Light and dark follow
   `prefers-color-scheme`; `data-kcui-theme="dark"` or `"light"` on an ancestor
   picks one.
 - `ChatView` labels a reply with the Bot's name from `useBots()`, and with

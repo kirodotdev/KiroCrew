@@ -75,6 +75,8 @@ export interface BotChannelConnection {
   /** The channel host accepts the entry as written. */
   valid: boolean
   allow_senders: string[]
+  /** The conversations the Bot listens in; empty is every conversation. */
+  allow_conversations?: string[]
   /** The channels policy denied this entry when Kiro Crew started; a restart does not start it. */
   denied?: boolean
   /** The host has not started this entry as it is now. */
@@ -95,6 +97,8 @@ export interface BotChannelSave {
   create: boolean
   tokens: Record<string, string>
   allow_senders: string[]
+  /** Empty is every conversation; left out keeps the stored list. */
+  allow_conversations?: string[]
 }
 
 export interface MemberRosterRow {

@@ -982,7 +982,11 @@ def _sweep_pending_approvals(
         slot_is_owners,
         turn_is_owners,
     )
-    from kiro_crew.dashboard.grant_answers import YOLO_ANSWERS_META_KEY, note_yolo_swept
+    from kiro_crew.dashboard.grant_answers import (
+        CARD_TURN_META_KEY,
+        YOLO_ANSWERS_META_KEY,
+        note_yolo_swept,
+    )
 
     _elicitations = _pending_elicitation_ids(slot)
     # Read live: a YOLO turned off while this request awaited answers nothing.
@@ -1010,11 +1014,13 @@ def _sweep_pending_approvals(
             aid in _elicitations
             or _is_deny_override_card(slot, aid)
             or _get_pattern_from_pending(slot, aid, web_ask_rule.CARD_META_KEY)
+            or _get_pattern_from_pending(slot, aid, CARD_TURN_META_KEY)
         ):
             # A server's own question to the person, a security-rule override,
-            # or a web call the organisation asks a person about
-            # (``web_ask_rule``): a trust tier is not an answer to any of them,
-            # and the card stays open.
+            # a web call the organisation asks a person about (``web_ask_rule``),
+            # or a call of a turn that takes no auto-approval (a Dashboard card's
+            # turn): a trust tier is not an answer to any of them, and the card
+            # stays open.
             continue
         if not fut.done():
             # Read while still pending: names the row the frame settles.

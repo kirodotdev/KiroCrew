@@ -210,6 +210,19 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   `bot_message`) reaches a bot only when its own id is listed, so two bots on `"*"`
   cannot answer each other without end. An `allow_senders` list over 500 ids
   skips that bot with a warning; it is never cut short.
+- **Conversation check.** In the gateway, per bot: `bots.<bot>.allow_conversations`
+  lists the conversation ids the bot takes events from, and an empty or missing
+  list is every conversation. `BotSpec.listens_in` (`channel_host/settings.py`)
+  answers it, and the delivery and Stop gates in `channel_host/boot.py` ask it per
+  event: an event of any kind from a conversation not listed is taken off the
+  queue and starts no turn, and a Stop pressed there stops nothing. A one-to-one
+  direct message always passes (on Slack, a conversation id starting with `D`):
+  its id is not known before the person writes, and `allow_senders` already says
+  who may write. A group direct message is a conversation like any other. An id
+  is matched with the spaces around it removed. A list that is not a list of up
+  to 500 ids, or that holds a blank id, skips that bot with a warning; read as
+  empty it would hear every conversation. The list limits what a bot hears, not
+  where it may post, and like the rest of the entry it is read at start.
 - **Shim.** `channel_host/shim.py`, one per (server, bot), long-polls
   `events_poll` (`{name, cursor, timeoutMs}` in, `{events, cursor, hasMore,
   nextPollMs}` out, the SEP-3415 `events/poll` shape) with a 20 s wait. It stores
@@ -660,7 +673,10 @@ the folder holding that package (found with `importlib.util.find_spec`, never
 imported, so a gateway run from a source checkout starts it too) and
 `secret://channel-slack-momo-bot_token-<rev>` / `app_token-<rev>` references (the
 server reads the bot's own user id from `auth.test`, so the page does not ask for
-it), and `bots.momo` is `{"bot": "momo", "allow_senders": [...]}`. Each save stores
+it), and `bots.momo` is `{"bot": "momo", "allow_senders": [...]}`, plus
+`"allow_conversations": [...]` when the dialog's channels field holds ids (an
+empty field writes no key: every conversation; a save that leaves the field out
+of its body keeps the stored list). Each save stores
 the tokens it was given under its own `<rev>` before the entry is written, and the
 entry is built under the config lock, keeping the reference of a token left out.
 A save the config write refuses (a second tab's create, a hand-written entry)
@@ -670,7 +686,8 @@ in the vault, listed under Settings > Secrets for the owner to delete, because a
 running host's servers resolve the references they started with on every respawn
 and a hand-written entry may reference the same name (in any `secret://` form). The
 remove confirmation says so. A read returns only `has_bot_token` /
-`has_app_token`, never a value. The entry carries `managed_by: "bots_page"` and `updated_at`; one
+`has_app_token`, never a value, and a Bot's `allow_conversations` only when the
+host takes that grant: a list the host rejects reads as empty. The entry carries `managed_by: "bots_page"` and `updated_at`; one
 without that mark is hand-written, listed read-only, and never edited or removed
 from the page. A write from anywhere but the gateway's own machine is refused
 (`403 local_only`), as every channel settings save is. Each row says
