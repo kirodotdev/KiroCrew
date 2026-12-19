@@ -393,13 +393,14 @@ async def run_bg_oneliner(
                 )
                 await session.reject_tool(event.request_id, **reject_kwargs)
             elif event.kind == EVENT_TOOL_CALL:
-                # An AUTO-APPROVED tool arrives with no permission request to
-                # reject; audit it so no invocation escapes the SEL log
-                # (backend-security-controls).
+                # Audit every announced call so no invocation escapes the SEL log
+                # (backend-security-controls). The frame precedes the permission
+                # request, which this surface may still reject, so the row records
+                # the call, not an approval.
                 _sel().log_tool_invocation(
                     session_key=sel_session_key,
                     tool_name=getattr(event, "title", "unknown") or "unknown",
-                    outcome="allowed",
+                    outcome="invoked",
                     source=sel_source or "bg_oneliner",
                 )
             elif event.kind == EVENT_COMPLETE:

@@ -6770,6 +6770,8 @@
       "copy_link": "링크 복사",
       "download": "Tailscale 다운로드",
       "hide_qr": "숨기기",
+      "phone_signed_in": "휴대폰에서 로그인되었습니다.",
+      "sign_in_check_failed": "휴대폰에서 로그인되었는지 확인하지 못했습니다.",
       "stop": "끄기",
       "recheck": "다시 확인",
       "qr_alt": "이 대시보드로 연결되는 QR 코드",

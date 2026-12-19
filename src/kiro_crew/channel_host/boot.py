@@ -192,7 +192,9 @@ async def start_channel_host(
         return await deliver_to_session(
             lambda: orch.dashboard_state,
             session_key,
-            event_text(server, event, owner=owner, trusted=trusted),
+            await asyncio.to_thread(
+                event_text, server, event, owner=owner, trusted=trusted, member=members[server]
+            ),
             trusted=trusted,
             # An untrusted turn may not start a workflow run under a grant; a turn
             # that follows the grant itself is not held (``deliver_to_session``).

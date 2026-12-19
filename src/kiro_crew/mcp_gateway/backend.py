@@ -1379,12 +1379,15 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SUBSCRIPTION_ID_META_KEY,
         _emit_call_metric,
         _listen_stream_frame,
+        _progress_frame,
         _write_metric_line,
     )
     from kiro_crew.mcp_gateway.backend_stubs import (  # noqa: F401
         _STUB_INBOX_MAXSIZE,
         _TOOL_SURFACE_PROBE_TIMEOUT_SECS,
         _relabel_stub,
+        _upstream_progress_token,
+        _with_progress_token,
     )
     from kiro_crew.mcp_gateway.backend_wire import (  # noqa: F401
         _JSONRPC_SERVER_ERROR,

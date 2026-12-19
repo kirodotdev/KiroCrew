@@ -95,6 +95,11 @@ class _PendingRequest:
     # server-emitted ``notifications/progress`` can be routed back to the
     # owning stub instead of broadcast across co-pooled tenants.
     progress_token: Any = None
+    # The token the request carries upstream in place of ``progress_token`` on a
+    # pooled backend (``backend_stubs``): unique to this request, so a progress
+    # notification names its one owner even when two stubs chose the same token.
+    # None when the token went upstream unchanged.
+    upstream_progress_token: Optional[str] = None
     # MCP Apps: captured at forward time so the response-interception path can
     # populate the spool record without the original request params (which are
     # not otherwise retained). ``session_key`` is the authoritative caller id;

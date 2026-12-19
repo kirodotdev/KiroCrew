@@ -3870,7 +3870,7 @@ Consulted at **four** chokepoints — the send gate plus EVERY write path to
 |---|---|
 | `beacon.telemetry_permitted()` | Refuses both heartbeat and receipt egress. Ranked **above** the config flag so the reported reason names the policy, not the (now irrelevant) local value |
 | `PATCH /api/config/kirocrew` (`handlers/core_config_patch.py`) | **403** on `telemetry.beacon_enabled=true` |
-| `kirocrew telemetry enable` (`cli_commands.py`) | Exits **1** without writing config.json |
+| `kirocrew telemetry enable` (`cli_commands_telemetry.py`) | Exits **1** without writing config.json |
 | `kirocrew config set [--local] …` (`cli_config.py`) | Exits **1** without writing. The *generic* setter reaches the same key, and `--local` writes the overlay that takes PRECEDENCE over the base file |
 
 Writing `false` is **always** permitted at both write chokepoints. The ceiling is a

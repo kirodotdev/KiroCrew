@@ -58,13 +58,14 @@ def _token(value: str) -> str:
     return _UNSAFE.sub("", value)[:200]
 
 
-def display_name(value: Any) -> str:
+def display_name(value: Any, *, limit: int | None = NAME_MAX) -> str:
     """A person's or a conversation's name as a line may show it, or "".
 
     A name is text its owner can change, so it is folded to its compatibility form
     (a full-width bracket becomes a bracket), stripped of control, format and line
     separator characters and of :data:`_NAME_MARKS`, its spaces collapsed, and cut
-    to :data:`NAME_MAX`. It is shown for memory and addressing; ids decide who is who.
+    to *limit* (default :data:`NAME_MAX`; ``None`` cuts nothing). It is shown for
+    memory and addressing; ids decide who is who.
     """
     folded = unicodedata.normalize("NFKC", str(value or ""))
     kept = "".join(
@@ -72,7 +73,7 @@ def display_name(value: Any) -> str:
         for ch in folded
         if not unicodedata.category(ch).startswith("C")
     )
-    return " ".join(_NAME_MARKS.sub("", kept).split())[:NAME_MAX].strip()
+    return " ".join(_NAME_MARKS.sub("", kept).split())[:limit].strip()
 
 
 def listed_message(event: dict[str, Any], listed: Callable[[str], bool]) -> bool:
@@ -112,8 +113,41 @@ def owner_message(event: dict[str, Any], is_owner: Callable[[str], bool]) -> boo
     return listed_message(event, is_owner)
 
 
+def _role_block(d: dict[str, Any], owner: bool, trusted: bool, member: str) -> str:
+    """``[role <word>] `` for a Slack sender, with the name the owner gave them, or "".
+
+    Words for the model only: no grant, mark or approval reads the role. ``owner`` is
+    *owner*, :func:`owner_message`'s answer, never a second test of the id. *member*
+    is the chat app of the server's own entry, never the event's word for it: another
+    chat app has no people record and gets no block.
+
+    A sender is looked up only for a message the host proved (*trusted*, the host's
+    one answer: a person's own post, live, from an id the Bot's list names) and only
+    in the built-in Slack's own workspace, whose member ids the people record holds.
+    Every other sender is a guest with no name and the record is not read: one heard
+    only through ``*``, a reaction or a button press, a message from another
+    workspace, and every sender while the built-in Slack is not connected. So is one
+    the record does not name.
+    """
+    if member != "slack":
+        return ""
+    if owner:
+        return "[role owner] "
+    from kiro_crew.slack.sender_label import role_and_name
+
+    role, given = role_and_name(d["user_id"], d.get("workspace", "") if trusted else "")
+    # The people record bounds names to 80 characters on read; only scrub the frame's marks.
+    name = display_name(given, limit=None)
+    return f"[role {role}, named {name} by the owner] " if name else f"[role {role}] "
+
+
 def event_text(
-    server: str, event: dict[str, Any], *, owner: bool = False, trusted: bool = False
+    server: str,
+    event: dict[str, Any],
+    *,
+    owner: bool = False,
+    trusted: bool = False,
+    member: str = "",
 ) -> str:
     """The line the model reads. Ids are stripped to plain tokens; the text is the sender's own.
 
@@ -122,7 +156,10 @@ def event_text(
     says ``owner`` only for a message :func:`owner_message` named (*owner*),
     ``allowed sender`` for another :func:`listed_message` named (*trusted*), and
     ``untrusted`` for every other. It names who sent the message; what the turn
-    may take with no approval is :func:`deliver_to_session`'s to decide.
+    may take with no approval is :func:`deliver_to_session`'s to decide. On a Slack
+    entry (*member*, the entry's ``channel_type``) the sender's role and owner-given
+    name stand before their id (:func:`_role_block`); that reads the people record
+    from disk, so the host calls this off the event loop.
     """
     d = event["data"]
     conversation = _token(d["conversation_id"])
@@ -141,7 +178,8 @@ def event_text(
     return (
         f"[Channel message, {'owner' if owner else 'allowed sender' if trusted else 'untrusted'}] "
         f"[{where}] "
-        f"[msg {_token(d['message_id'])}] {who}: {d['text'][:_TEXT_MAX]}"
+        f"[msg {_token(d['message_id'])}] "
+        f"{_role_block(d, owner, trusted, member)}{who}: {d['text'][:_TEXT_MAX]}"
     )
 
 

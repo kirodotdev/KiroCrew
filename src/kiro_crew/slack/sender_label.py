@@ -244,6 +244,33 @@ def turn_sender(user_id: object, name: str | None) -> TurnSender | None:
     )
 
 
+def role_and_name(user_id: str, workspace: str) -> tuple[str, str]:
+    """The role word and the owner-given name the people record holds for *user_id*.
+
+    For a message that carries no ``[SLACK SENDER]`` block (a channel server's): the
+    two words only, no line and no permission. *workspace* is the one the server
+    proved the message came from. The record's ids are member ids of the built-in
+    Slack's workspace, so an id from another workspace, or from one the server did
+    not prove, names nobody and no record is read. Anyone the record does not name,
+    and every look-up that fails, is a guest with no name. Never ``owner``: the
+    caller's own owner test says that.
+    """
+    from kiro_crew.slack import enterprise, handler, people
+
+    try:
+        if (
+            not isinstance(workspace, str)
+            or not workspace
+            or workspace != enterprise.validated_workspace()
+        ):
+            return people.ROLE_GUEST, ""
+        key = people.person_key(people.CHANNEL_SLACK, user_id)
+        person = people.resolve(handler.slack_cfg(), key)
+    except Exception:  # noqa: BLE001 - a look-up that fails gives the strict form
+        person = None
+    return (person.role, person.name) if person else (people.ROLE_GUEST, "")
+
+
 def label_of(row: object) -> str:
     """The line stamped on *row* (a user row or a queue entry), or ``""``.
 

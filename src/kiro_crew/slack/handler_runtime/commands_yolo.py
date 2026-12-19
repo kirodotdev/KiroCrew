@@ -81,7 +81,36 @@ async def _bang_yolo(
             await asyncio.to_thread(disable_yolo)
             await slack.post_message(channel, "YOLO mode is already off.", reply_ts)
     elif len(parts) >= 2 and parts[1].lower() == "on":
-        if not yolo_active:
+        from kiro_crew.dashboard import chat_yolo
+
+        # On the loop, as every scope read is: a lapsed timed grant's expiry
+        # callback stops background jobs through this loop.
+        yolo_scope = chat_yolo.scope()
+        # A ``--slack-only`` gateway has no Settings: there ``on`` arms the gateway grant.
+        settings = chat_yolo.settings_served()
+        if not yolo_active and yolo_scope == chat_yolo.SCOPE_CHAT:
+            # Per chat since ``applies`` was read: this channel's own YOLO only.
+            reply = await channel_yolo.run("on", channel, user_id, "!yolo")
+            await slack.post_message(channel, reply, reply_ts)
+        elif not yolo_active and settings and chat_yolo.pick_refused_off(yolo_scope):
+            # Off in Settings: only Settings turns YOLO on, after its typed confirm.
+            await asyncio.to_thread(
+                chat_yolo.audit_off_refusal, user_id, "slack.yolo_mode", "yolo_on", source="slack"
+            )
+            await slack.post_message(channel, chat_yolo.YOLO_OFF_REPLY, reply_ts)
+        elif not yolo_active and settings and yolo_scope == chat_yolo.SCOPE_OFF:
+            # A policy deny, or a verdict still resolving, also reads as Off: never armed.
+            await asyncio.to_thread(
+                chat_yolo.audit_policy_refusal,
+                user_id,
+                "slack.yolo_mode",
+                "yolo_on",
+                source="slack",
+            )
+            await slack.post_message(
+                channel, "🔒 YOLO mode is disabled by your organization's policy.", reply_ts
+            )
+        elif not yolo_active:
             # Off-loop like the sibling renew() below: activate() writes a
             # SEL event, and that filesystem I/O must not run on the loop.
             _result = await asyncio.to_thread(safety_override().activate, "slack")

@@ -1623,14 +1623,14 @@ async def _run_inner_impl(
                 },
             )
             # Fire PreToolUse hooks for auto-approved tools (informational only).
-            # On a gated turn this frame precedes the call's permission request,
-            # so nothing has approved it yet.
+            # This frame precedes the call's permission request on every turn, so
+            # it records the call, not a decision; the permission path logs the verdict.
             sel().log_tool_invocation(
                 session_key=session_key,
                 source="subagent",
                 tool_name=event.title,
                 tool_kind=event.tool_kind,
-                outcome="invoked" if _spec.gated else "auto_approved",
+                outcome="invoked",
                 metadata={"subagent_id": info.id},
             )
             # Cache tool name so PostToolUse can recover it on EVENT_TOOL_RESULT.
