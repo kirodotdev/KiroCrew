@@ -1319,7 +1319,9 @@ Stop only.
   "Started workflow <name>" row. A launch the gateway accepted whose answer
   could not be read (`AcceptedBodyUnreadable`) counts as started: the command
   clears and the chat's runs are read again, so the dock shows the run and the
-  command is not left to send twice. When it cannot launch as typed (no chat, no name, no project, no
+  command is not left to send twice. A 2xx that a proxy in front of the
+  gateway wrote (redirected away from the launch route, or an HTML page, by
+  `answeredByIntermediary`) launched nothing and is refused. When it cannot launch as typed (no chat, no name, no project, no
   workflow or several of that name, an invalid workflow, an input left out, a
   launch that fails) the command stays in the composer under the notice
   "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`, in

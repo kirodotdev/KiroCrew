@@ -141,18 +141,42 @@ describe('a /workflow-run that cannot launch as typed', () => {
     expect(vi.mocked(launchKasWorkflow).mock.calls[0][1].slot).toBe('chat-1')
   })
 
-  it('takes a launch the gateway accepted but whose answer could not be read as started, and reads the runs again', async () => {
+  /** Where an unreadable 2xx came from, as `AcceptedBodyUnreadable.response` keeps it. */
+  const answer = (contentType: string, redirected: boolean, url: string) =>
+    ({ headers: new Headers({ 'content-type': contentType }), redirected, url })
+
+  it.each([
+    ['no response kept', undefined],
+    ['a JSON answer from the launch route', answer('application/json', false, 'http://localhost/api/workflows/kas/runs')],
+  ])('takes a launch the gateway accepted but whose answer could not be read (%s) as started, and reads the runs again', async (_case, response) => {
     // Given: Kiro Workflows on, chat-1 in /work with one workflow named review, a cached run list, and a launch whose 2xx answer is cut off
     queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
     queryClient.setQueryData(KAS_STATE_KEY, { runs: [], approvals: [], revision: 0 })
     vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [recipe('review', '/work/.kiro/workflows/review.workflow.json')] } as never)
-    vi.mocked(launchKasWorkflow).mockRejectedValue(new AcceptedBodyUnreadable(new SyntaxError('Unexpected end of JSON input')))
+    vi.mocked(launchKasWorkflow).mockRejectedValue(new AcceptedBodyUnreadable(new SyntaxError('Unexpected end of JSON input'), response))
     const store = storeIn('/work')
     // When: the person sends /workflow-run review pr=1
     const result = await interceptSlashCommand('/workflow-run review pr=1', 'chat-1', store.dispatch)
     // Then: the command is done, so it is not offered again, and the chat's run list is read again to show the run
     expect(result).toEqual({ intercepted: true })
     expect(queryClient.getQueryState(KAS_STATE_KEY)?.isInvalidated).toBe(true)
+  })
+
+  it.each([
+    ['redirected to a sign-in page', answer('application/json', true, 'http://localhost/sso/login')],
+    ['answered with an HTML page', answer('text/html; charset=utf-8', false, 'http://localhost/api/workflows/kas/runs')],
+  ])('refuses a 2xx launch answer %s, which the gateway did not write, under "Couldn\'t start the run"', async (_case, response) => {
+    // Given: Kiro Workflows on, chat-1 in /work with one workflow named review, and a 2xx launch answer written by a proxy in front of the gateway
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [recipe('review', '/work/.kiro/workflows/review.workflow.json')] } as never)
+    vi.mocked(launchKasWorkflow).mockRejectedValue(new AcceptedBodyUnreadable(new SyntaxError('Unexpected token <'), response))
+    const store = storeIn('/work')
+    // When: the person sends /workflow-run review pr=1
+    const result = await interceptSlashCommand('/workflow-run review pr=1', 'chat-1', store.dispatch)
+    // Then: the run did not start, so the command stays in the composer under the refusal notice
+    expect(result).toMatchObject({ intercepted: true, failed: true, stage: 'workflow' })
+    const notice = slashRefusal(result as { stage?: 'workflow'; error?: string })
+    expect(i18nT(REFUSED_PRESS_TITLE_KEYS[notice.action])).toBe("Couldn't start the run")
   })
 
   it('launches the workflow whose quoted full path has spaces in it', async () => {

@@ -10,6 +10,7 @@ import {
 import { kasLaunchSteps, launchKasWorkflow } from '../../components/workflows/kas/launchKasWorkflow'
 import { KAS_QUERY_PREFIX, kasWorkflowsOnNow } from '../../components/workflows/kas/useKasWorkflows'
 import { AcceptedBodyUnreadable } from '../../api/apiError'
+import { answeredByIntermediary } from '../../utils/sendDelivery'
 import { i18nT } from '../../i18n/t'
 import { sendTurn, SEND_ABORT_MS } from '../../chat-core/transport/sendTurn'
 import { deliveryUnconfirmedCopy } from '../../chat-core/transport/receiptCopy'
@@ -109,6 +110,9 @@ export function agentSwitchTarget(trimmed: string): string | null {
 // into a new session) from the keyboard, with the prompt as the fork's first
 // message. A bare `/fork` only forks.
 const FORK_RE = /^\/fork(?:\s+([\s\S]+))?$/
+
+/** The route `api.kasLaunchRun` posts a `/workflow-run` launch to. */
+const KAS_LAUNCH_PATH = '/api/workflows/kas/runs'
 
 /** Sessions with a `/fork` still being made: a second Enter before the fork
  *  opens is not a second fork. */
@@ -220,6 +224,10 @@ export async function interceptSlashCommand(
               return await launchKasWorkflow(kasLaunchSteps(dispatch), { slot: chat, recipe, project, inputs })
             } catch (e: unknown) {
               if (!(e instanceof AcceptedBodyUnreadable)) throw e
+              // A 2xx an auth proxy wrote in the gateway's place (its sign-in
+              // page) launched nothing: refuse it, so the command stays. The
+              // chat send's rule, `answeredByIntermediary`.
+              if (e.response && answeredByIntermediary(e.response, KAS_LAUNCH_PATH)) throw e
               // A 2xx whose body was lost: the run started. Read the chat's runs
               // again so the dock shows it, and treat the command as done, since
               // sending it again would start a second run.
