@@ -621,8 +621,10 @@ def record_kind_routing_in_transaction(
     """Write *routing*'s counters and refusals inside the caller's transaction.
 
     The caller holds ``store._db_lock`` and an open transaction, and commits. The
-    log runs under its own savepoint and never raises, so a log that cannot be
-    written leaves the caller's writes, and its transaction, as they were.
+    log runs under its own savepoint, so a log that cannot be written leaves the
+    caller's writes, and its transaction, as they were, and the answer is False.
+    It raises in one case: SQLite has ended the transaction itself (a full disk,
+    an I/O error). The caller's writes went with it, so the error is the answer.
     Returns whether anything was written.
     """
     if routing.mode == MODE_OFF or not routing.decisions:
@@ -634,11 +636,14 @@ def record_kind_routing_in_transaction(
         _bump_counts(db, routing, instant)
         _audit_refusals(db, routing, source)
     except Exception:
+        if not db.in_transaction:
+            raise
         db.execute("ROLLBACK TO memory_kind_log")
         logger.warning("Could not record memory kind routing", exc_info=True)
         return False
     finally:
-        db.execute("RELEASE memory_kind_log")
+        if db.in_transaction:
+            db.execute("RELEASE memory_kind_log")
     return True
 
 

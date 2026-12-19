@@ -126,6 +126,8 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | [`GET /v1/crew/owner/approvals`](owner-approvals.md#get-v1crewownerapprovals) | List tool approvals | Available now: owner only | stable |
 | [`GET /v1/crew/owner/approvals/{approval_id}`](owner-approvals.md#get-v1crewownerapprovalsapproval_id) | Read one tool approval | Available now: owner only | stable |
 | [`POST /v1/crew/owner/approvals/{approval_id}/decision`](owner-approvals.md#post-v1crewownerapprovalsapproval_iddecision) | Answer a tool approval | Available now: owner only | stable |
+| [`GET /v1/crew/owner/cards`](owner-cards.md#get-v1crewownercards) | List the change cards that wait for the owner, and those finished in the last 24 hours | Available now: owner only | experimental |
+| [`POST /v1/crew/owner/cards/{card_id}/decision`](owner-cards.md#post-v1crewownercardscard_iddecision) | Apply, undo or dismiss one change card | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/artifacts`](owner-artifacts.md#get-v1crewownerartifacts) | The artifact library (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/artifacts/{artifact_id}/versions`](owner-artifacts.md#get-v1crewownerartifactsartifact_idversions) | An artifact's versions (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/artifacts/{artifact_id}/comments`](owner-artifacts.md#get-v1crewownerartifactsartifact_idcomments) | An artifact's comments (Owner view) | Available now: owner only | experimental |

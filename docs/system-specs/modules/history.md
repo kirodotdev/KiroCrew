@@ -1823,7 +1823,7 @@ no longer destroy older turns.
   older than the chat's newest `session.file_changes_keep_turns` rows carrying
   `meta.file_changes` (default `0`, which turns the bound off and keeps every
   row's copies) loses each entry's `before`/`after`
-  text and keeps everything else, with `content_omitted: true` and
+  text and its `before_blob`/`after_blob` snapshot-store ids, and keeps everything else, with `content_omitted: true` and
   `omitted_reason: "older_turn"`, which the card renders as "File only" plus one
   sentence. Rows in the in-memory window count towards the newest N and are
   never changed. The changed rows' original lines are written to the session
@@ -3370,7 +3370,18 @@ writer:
   it cannot handle (no row after line 0, a line 0 that is not UTF-8 or holds
   another line boundary, rows with a `\r` not followed by `\n` or with bytes that
   are not UTF-8) writes nothing there and takes the whole-file path. A line 0
-  ending in `\r\n` is read as ending in `\n`. The full save's frozen-prefix and
+  ending in `\r\n` is read as ending in `\n`. A non-durable merge whose new line 0
+  is byte-equal to the stored line re-serialized (the bytes a rewrite would
+  publish) has its callback return `history_rewrite.KEEP_HEAD`: the rows are read
+  through the same checks the copy makes, without writing them, and a body the
+  copy would refuse takes the whole-file path, which raises on it as a rewrite
+  does. Otherwise the merge writes nothing at all and returns True, so `require_write` callers and
+  `after_commit_under_lock` still see the fields as committed: opening a Bot chat
+  and admitting a turn merge fields that are usually there already, and a copy of
+  a long transcript under the session lock otherwise costs seconds per merge. A
+  durable merge still rewrites, because the line it read may not be synced yet;
+  a value JSON tells apart from the stored one (`1` against `true`) is a change.
+  Pinned by `test/test_history_metadata_noop_skip.py`. The full save's frozen-prefix and
   rewrite-archive reads split the file the same way, and its frozen prefix takes
   the rows after an undecodable first line by position, so the rows older than
   the in-memory window survive the heal. The first `append` likewise creates a
