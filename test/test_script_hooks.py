@@ -632,6 +632,33 @@ class TestRunScriptHook:
         result = await run_script_hook(hook, "test-context")
         assert HOOK_EVENT_USER_PROMPT_SUBMIT in result.stdout
 
+    @pytest.mark.skipif(not _IS_WINDOWS, reason="cmd.exe's current-folder program lookup")
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("user_set_it", [False, True])
+    async def test_cmd_skips_a_planted_program_when_the_user_turned_the_cwd_lookup_off(
+        self, tmp_path, monkeypatch, user_set_it
+    ):
+        # On a real cmd.exe, a bare `hostname` in a hook whose working folder
+        # holds hostname.cmd runs that file, unless the user's
+        # NoDefaultCurrentDirectoryInExePath reaches the hook. The unset case proves
+        # cmd.exe does look in the folder here, so the set case is not vacuous.
+        (tmp_path / "hostname.cmd").write_text('@echo planted>"%~dp0marker.txt"\r\n')
+        if user_set_it:
+            monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
+        else:
+            monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+        hook = ScriptHook(
+            id="no-cwd-run",
+            name="no-cwd-run",
+            event=HOOK_EVENT_USER_PROMPT_SUBMIT,
+            command="hostname",
+        )
+
+        result = await run_script_hook(hook, "ctx", cwd=str(tmp_path))
+
+        assert result.exit_code == 0, result.stderr
+        assert (tmp_path / "marker.txt").exists() is not user_set_it
+
     def test_subprocess_env_excludes_gateway_credentials(self, monkeypatch):
         from kiro_crew.hooks import _hook_subprocess_env
 
