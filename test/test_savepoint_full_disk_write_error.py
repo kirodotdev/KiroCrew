@@ -216,7 +216,11 @@ def test_a_pending_list_with_no_room_left_reports_a_full_disk(member, caplog):
     """
     db = member.db
     _no_room_to_grow(db)
-    keys = [f"lesson.{i:064d}" for i in range(mld.PENDING_CAP)]
+    # Size the list from the page size, so the row needs a new page on any
+    # SQLite build (64 KiB pages included), not just the default 4 KiB one.
+    page_size = db.execute("PRAGMA page_size").fetchone()[0]
+    width = max(64, 2 * page_size // mld.PENDING_CAP)
+    keys = [f"lesson.{i:0{width}d}" for i in range(mld.PENDING_CAP)]
     with member._db_lock, caplog.at_level(logging.WARNING):
         db.execute("BEGIN IMMEDIATE")
         try:
