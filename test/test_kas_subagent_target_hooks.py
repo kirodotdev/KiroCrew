@@ -592,7 +592,9 @@ async def test_the_shared_hook_stops_a_registered_targets_call(
     from kiro_crew.hooks import HookManager, HooksConfig
 
     seen: list[tuple[str, dict]] = []
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
     monkeypatch.setattr(
         cli_chat, "sel", lambda: types.SimpleNamespace(log_tool_invocation=lambda **kw: None)
     )

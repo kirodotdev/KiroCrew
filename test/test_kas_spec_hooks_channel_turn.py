@@ -94,7 +94,9 @@ class _Runs:
 @pytest.fixture
 def runs(tmp_path, monkeypatch) -> _Runs:
     record = _Runs()
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
 
     async def run(hook, context="", hook_event=None, **_kwargs):
         record.seen.append(

@@ -414,7 +414,9 @@ def _blocking_runner(monkeypatch) -> list:
         )
 
     monkeypatch.setattr(hooks_mod, "run_script_hook", fake_run)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
     return ran
 
 
@@ -653,7 +655,9 @@ async def test_kiro_cli_a_chat_tool_call_still_fires_its_informational_hook(
     # A real Hooks-page PreToolUse hook that writes the event it was sent to a file.
     monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
     monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
     # The real spawner's default cwd is the test runner's (the checkout), so the
     # child runs in tmp_path instead.
     real_run = hooks_mod.run_script_hook

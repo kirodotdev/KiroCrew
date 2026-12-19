@@ -32,8 +32,9 @@ matcher on the session agent's entry is not counted as cover.
 The policy's ``hooks`` list judges a hook by its agent's name, so the session
 agent's entry being permitted says nothing about the target's. Each target hook
 must be one the list lets run under the target's own name, numbered or stable,
-stamped with ``spec_origin`` as its own turn stamps it
-(``hook_event_governance.hook_refusal_without_audit``). A refusal, or an answer
+stamped with ``spec_origin`` as its own turn stamps it, and on its event as the
+target's own profile judges it (``hook_event_governance.hook_refusal_without_audit``).
+An entry the two agents' profiles judge differently is two records. A refusal, or an answer
 that cannot be had, leaves the target out. With no ``hooks`` list and the
 capability on, every name is permitted. The projection and the claim-time check
 ask without writing a decision row per hook.
@@ -115,16 +116,16 @@ def declared_hooks(
 
 
 def _policy_permitted(hook: object, session_key: str) -> bool:
-    """Whether the policy's ``hooks`` list would let *hook* run under its own name.
+    """Whether the policy's events and ``hooks`` lists would let *hook* run under its own name.
 
     Asked as the hook runner asks it, without the decision row a run writes: the
     projection and each claim ask, and neither runs the hook. An answer that
     cannot be had reads as a refusal.
     """
-    from kiro_crew.hook_event_governance import hook_refusal_without_audit
+    from kiro_crew.hook_event_governance import hook_agent, hook_refusal_without_audit
 
     try:
-        return hook_refusal_without_audit(session_key, hook) is None
+        return hook_refusal_without_audit(session_key, hook, hook_agent(hook)) is None
     except Exception:  # noqa: BLE001 - an unproven permission covers nothing
         logger.warning("sub-agent hook policy could not be checked; it covers no sub-agent")
         return False

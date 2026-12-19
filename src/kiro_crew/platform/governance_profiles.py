@@ -28,13 +28,14 @@ Resolution principles (from the design + the grounding analysis):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import logging
 import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Iterator, Optional, Tuple
 
 from kiro_crew.config.paths import config_dir
 from kiro_crew.platform.context import PlatformCompositionError
@@ -1100,6 +1101,71 @@ def _store() -> ProfileStore:
     return held[1]
 
 
+@dataclass(frozen=True)
+class ProfilePin:
+    """One read of a profile store: its snapshot, or ``None`` while it was unloaded.
+
+    Made by :func:`profile_pin` and entered with :func:`pinned_profile_snapshot`,
+    so one decision split across several calls reads one state.
+    """
+
+    store: "ProfileStore"
+    snapshot: "Optional[_Snapshot]"
+
+
+#: The pin a :func:`pinned_profile_snapshot` block reads.
+_PINNED_SNAPSHOT: "contextvars.ContextVar[Optional[ProfilePin]]" = contextvars.ContextVar(
+    "kiro_crew_pinned_profile_snapshot", default=None
+)
+
+
+def profile_pin() -> ProfilePin:
+    """The caller's store as it reads now; the pin in force when one is.
+
+    An unloaded store is pinned as unloaded, so every lookup under the pin denies,
+    even one made after the first load completes. Blocking: it may load the store.
+    """
+    store = _store()
+    held = _PINNED_SNAPSHOT.get()
+    if held is not None and held.store is store:
+        return held
+    return ProfilePin(store, store.snapshot() if store.resolved() else None)
+
+
+@contextlib.contextmanager
+def pinned_profile_snapshot(pin: "Optional[ProfilePin]" = None) -> Iterator[None]:
+    """Read every profile lookup in the block from *pin* (default: :func:`profile_pin`).
+
+    For a decision that picks profiles and then asks them: a reload between the
+    two would otherwise pick by one state and ask by the next. A block inside
+    another on the same store keeps the outer pin; a pin of another store (another
+    scope's) is not entered.
+    """
+    store = _store()
+    held = _PINNED_SNAPSHOT.get()
+    if held is not None and held.store is store:
+        yield
+        return
+    if pin is None:
+        pin = profile_pin()
+    if pin.store is not store:
+        yield
+        return
+    token = _PINNED_SNAPSHOT.set(pin)
+    try:
+        yield
+    finally:
+        _PINNED_SNAPSHOT.reset(token)
+
+
+def _resolved_snapshot(store: ProfileStore) -> "Optional[_Snapshot]":
+    """*store*'s pinned snapshot, else its current one once resolved, else ``None``."""
+    held = _PINNED_SNAPSHOT.get()
+    if held is not None and held.store is store:
+        return held.snapshot
+    return store.snapshot() if store.resolved() else None
+
+
 def bound_surfaces() -> Tuple[str, ...]:
     """Surface ids that have a profile bound to them, sorted.
 
@@ -1608,10 +1674,10 @@ def resolve_task_bound_profile(agent: str) -> Optional[Profile]:
     """
     if not agent:
         return None
-    if not _store().resolved():
+    snap = _resolved_snapshot(_store())
+    if snap is None:
         logger.warning("profile store not yet loaded; denying task bind %r this call", agent)
         return deny_all_profile(f"_deny_all_unloaded:task:{agent}")
-    snap = _store().snapshot()
     name = snap.by_bind.get(("task", agent))
     return snap.by_name.get(name) if name else None
 
@@ -1650,7 +1716,8 @@ def resolve_active_scope(
       chain could mix bindings from two different states.
     """
     surface = _infer_surface(session_key)
-    if not _store().resolved():
+    snap = _resolved_snapshot(_store())
+    if snap is None:
         # The store has never loaded and another thread owns that first load. An
         # empty snapshot is indistinguishable from a genuine no-profiles host, so
         # reporting "no profile bound" here would let governance_permits answer
@@ -1662,7 +1729,6 @@ def resolve_active_scope(
             surface,
         )
         return deny_all_profile(f"_deny_all_unloaded:{surface}")
-    snap = _store().snapshot()
 
     def _for_bind(bind: Bind) -> Optional[Profile]:
         name = snap.by_bind.get((bind.type, bind.id))

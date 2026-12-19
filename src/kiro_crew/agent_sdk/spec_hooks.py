@@ -1146,8 +1146,12 @@ def _user_dir_origin(agents_dir: Path) -> str:
     agent-writable and keeps its hooks deny-list vetted. Any symlink counts, even
     one that resolves inside the tree today: a link it passes through may be
     agent-writable and retargeted after the spec was read. Whether an entry IS a
-    symlink cannot change, because the directory itself is read-only.
+    symlink cannot change, because the directory itself is read-only. A spec file
+    is named as the spec loader names one, case-insensitively
+    (``agent_spec_format.spec_suffix``), so a ``Foo.JSON`` link a case-insensitive
+    filesystem serves as ``foo.json`` counts too.
     """
+    from kiro_crew.agent_spec_format import spec_suffix
     from kiro_crew.config.paths import kiro_agents_dir
 
     try:
@@ -1155,7 +1159,7 @@ def _user_dir_origin(agents_dir: Path) -> str:
         if root != kiro_agents_dir().resolve(strict=True):
             return "project"  # only the kiro agents tree is sealed read-only
         for entry in agents_dir.iterdir():
-            if entry.suffix not in (".json", ".md"):
+            if spec_suffix(entry) is None:
                 continue
             if entry.is_symlink():
                 return "project"

@@ -61,7 +61,9 @@ def _fresh_cache():
 @pytest.fixture
 def fired(tmp_path, monkeypatch) -> list[tuple[str, str]]:
     """``(event, hook name)`` for every spec hook the turn loop runs."""
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
     seen: list[tuple[str, str]] = []
     _OUTPUTS.clear()
 

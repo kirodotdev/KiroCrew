@@ -50,7 +50,9 @@ def _fresh_cache():
 def runs(monkeypatch) -> list[tuple[str, bool]]:
     """``(command, from the spec)`` of every hook run; ``guard`` exits 2."""
     seen: list[tuple[str, bool]] = []
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
 
     async def run(hook, context="", hook_event=None, **_kwargs):
         seen.append((hook.command, hook.id.startswith("spec:")))

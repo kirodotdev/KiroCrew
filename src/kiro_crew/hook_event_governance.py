@@ -12,6 +12,10 @@ check (``hook_runtime.governance_gate._script_hooks_capability_denied``), which
 already decides whether hooks run at all and, in an LTS build, that only
 the policy can turn them on. A list the policy does not name permits every event,
 so with no policy nothing changes.
+
+Every one of these checks takes the agent the hook belongs to (:func:`hook_agent`)
+and its spec's origin, so a profile bound to that agent (``{"type": "task", "id":
+"<agent>"}``) that names ``capabilities.script_hooks`` has a say (:func:`deciding_agents`).
 """
 
 from __future__ import annotations
@@ -19,8 +23,11 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Callable, Sequence
+from typing import TypeVar
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 #: The governed row whose inner ``events`` ruleset names the permitted events.
 SCRIPT_HOOKS_SCOPE = "capabilities.script_hooks"
@@ -46,41 +53,139 @@ class PolicyRefusal(str):
         return self
 
 
-def event_refusal(session_key: str, event: str) -> "str | None":
+class HookDecision:
+    """Runs every check of one hook decision against one profile snapshot.
+
+    A hook is judged by several checks (the capability gate, its event, its names
+    and command), often in separate worker hops. Each :meth:`ask` reads the pin the
+    first one took, so a profile reload between two checks cannot make them answer
+    from different states. A store that was unloaded at the first ask stays
+    unloaded for the whole decision, which denies.
+    """
+
+    def __init__(self) -> None:
+        self._pin: object = None
+
+    def ask(self, check: "Callable[..., _T]", /, *args: object, **kwargs: object) -> "_T":
+        """``check(*args, **kwargs)`` under the decision's pin. Blocking."""
+        from kiro_crew.platform.governance_profiles import pinned_profile_snapshot, profile_pin
+
+        if self._pin is None:
+            try:
+                self._pin = profile_pin()
+            except Exception:  # noqa: BLE001 - the check answers a store error itself
+                logger.debug("hook decision could not pin the profile store", exc_info=True)
+                return check(*args, **kwargs)
+        with pinned_profile_snapshot(self._pin):  # type: ignore[arg-type]
+            return check(*args, **kwargs)
+
+
+#: The spec origin whose hooks a ``task`` profile may widen past the surface's.
+WIDENING_ORIGIN = "user"
+
+
+def user_specs_sealed() -> bool:
+    """Whether agents on this host run under Kiro Crew's own sandbox, which seals the
+    kiro agents tree read-only against them (``sandbox_seals``).
+
+    ``_user_dir_origin`` labels a spec ``user`` by its folder and links alone and
+    trusts that seal to keep agents from writing it. Windows has no backend, an
+    ``agent.sandbox`` of ``off`` (after the governance clamp) defers to kiro-cli's
+    own sandbox or to none, and a host with no backend runs agents unconfined: in
+    each an agent can rewrite a ``user`` spec, so none of them counts. Any error
+    reads as unsealed.
+    """
+    from kiro_crew import platform_compat, sandbox
+
+    if platform_compat.IS_WINDOWS:
+        return False
+    try:
+        mode = sandbox.effective_sandbox_mode(sandbox.configured_sandbox_mode())
+        return mode != "off" and sandbox.detect_backend(mode) != "none"
+    except Exception:  # noqa: BLE001 - an unproven seal widens nothing
+        logger.debug("could not tell whether the kiro agents tree is sealed", exc_info=True)
+        return False
+
+
+def deciding_agents(agent: str, spec_origin: str = "") -> "tuple[str, ...]":
+    """The agents a ``capabilities.script_hooks`` check asks with; any refusal refuses.
+
+    ``("",)`` (the surface alone) unless *agent*'s ``task`` profile names the row:
+    one that leaves it out says nothing about hooks, so the surface profile, or the
+    deny-all an unattended surface gets without one, still decides. A ``user``
+    spec's hook is then asked of that profile in place of the surface's,
+    ``(agent,)``, as the agent's tool calls are, but only while
+    :func:`user_specs_sealed` holds: the spec and the profile both sit where only
+    the owner writes. A hook of any other origin, a ``project`` spec's included,
+    or a ``user`` spec's on a host where agents could write it, is asked of the
+    surface and then of the profile alone, ``("", agent)``, so a spec an agent or
+    a repository could write cannot inherit a widening the owner gave the agent's
+    name.
+    """
+    if not agent:
+        return ("",)
+    from kiro_crew.platform.governance_profiles import resolve_task_bound_profile
+
+    profile = resolve_task_bound_profile(agent)
+    if profile is None or profile.get(SCRIPT_HOOKS_SCOPE) is None:
+        return ("",)
+    if spec_origin == WIDENING_ORIGIN and user_specs_sealed():
+        return (agent,)
+    return ("", agent)
+
+
+def event_refusal(
+    session_key: str, event: str, agent: str = "", spec_origin: str = ""
+) -> "str | None":
     """Why the policy refuses a script hook on *event*; ``None`` when it permits.
 
-    Asked on *session_key*, as the capability check is. An empty *event* is not
+    Asked on *session_key* with each of :func:`deciding_agents`, as the capability
+    check is. An empty *event* is not
     asked. An evaluation error refuses in an LTS build and permits in an
     ``oss`` one, matching the capability check. Blocking: call off the event loop.
     """
-    if not event:
-        return None
     from kiro_crew.edition_locks import locked_off
     from kiro_crew.platform.context import PlatformCompositionError
 
     lts = locked_off()
     try:
-        from kiro_crew.platform.governance_profiles import governance_permits
-
-        decision = governance_permits(
-            SCRIPT_HOOKS_SCOPE,
-            f"events:{event}",
-            session_key=session_key,
-            log_warning=False,
-            fail_closed=lts,
-        )
+        return _event_refusal(session_key, event, agent, spec_origin, fail_closed=lts)
     except PlatformCompositionError:
         raise
     except Exception:
         logger.debug("hook event governance unavailable", exc_info=True)
         return "script_hooks governance unavailable (fail-closed)" if lts else None
-    if not getattr(decision, "permitted", False):
-        return PolicyRefusal(f"hook event {event!r} refused by the security policy", decision)
+
+
+def _event_refusal(
+    session_key: str, event: str, agent: str, spec_origin: str, *, fail_closed: bool
+) -> "str | None":
+    if not event:
+        return None
+    from kiro_crew.platform.governance_profiles import (
+        governance_permits,
+        pinned_profile_snapshot,
+    )
+
+    with pinned_profile_snapshot():
+        for asked in deciding_agents(agent, spec_origin):
+            decision = governance_permits(
+                SCRIPT_HOOKS_SCOPE,
+                f"events:{event}",
+                session_key=session_key,
+                agent=asked,
+                log_warning=False,
+                fail_closed=fail_closed,
+            )
+            if not getattr(decision, "permitted", False):
+                return PolicyRefusal(
+                    f"hook event {event!r} refused by the security policy", decision
+                )
     return None
 
 
-def _spec_place(hook: object) -> "tuple[str, int] | None":
-    """``(<agent>/<Event>, n)`` for an agent spec's own hook, else ``None``."""
+def _spec_parts(hook: object) -> "tuple[str, str, int] | None":
+    """``(agent, Event, n)`` for a hook converted from a spec or hook file, else ``None``."""
     hook_id = str(getattr(hook, "id", "") or "")
     if getattr(hook, "spec_origin", "") and hook_id.startswith("spec:"):
         # The id is ``spec:<agent>:<Event>:<index>`` (``agent_sdk.spec_hooks._hook``);
@@ -89,8 +194,31 @@ def _spec_place(hook: object) -> "tuple[str, int] | None":
         if len(parts) == 3:
             agent, event, index = parts
             if agent and event and index.isascii() and index.isdigit():
-                return f"{agent}/{event}", int(index) + 1
+                return agent, event, int(index) + 1
     return None
+
+
+def _spec_place(hook: object) -> "tuple[str, int] | None":
+    """``(<agent>/<Event>, n)`` for an agent spec's own hook, else ``None``."""
+    parts = _spec_parts(hook)
+    return None if parts is None else (f"{parts[0]}/{parts[1]}", parts[2])
+
+
+#: A hook file's hook carries another origin: its ``userfile:``/``projectfile:`` "agent" is no agent.
+_AGENT_SPEC_ORIGINS = frozenset({"user", "project"})
+
+
+def hook_agent(hook: object) -> str:
+    """The agent whose spec supplied *hook*, or ``""`` for a hook no agent owns.
+
+    Read from the hook's id only when its in-memory ``spec_origin`` says a spec
+    supplied it, so a ``hooks.json`` entry whose id copies the spec shape names no
+    agent. A sub-agent's hook names the sub-agent, whichever session it is judged on.
+    """
+    if getattr(hook, "spec_origin", "") not in _AGENT_SPEC_ORIGINS:
+        return ""
+    parts = _spec_parts(hook)
+    return parts[0] if parts is not None else ""
 
 
 def hook_policy_name(hook: object) -> str:
@@ -152,10 +280,12 @@ def _binds(decision: object) -> bool:
     )
 
 
-def hook_refusal(session_key: str, hook: object, command: "str | None" = None) -> "str | None":
+def hook_refusal(
+    session_key: str, hook: object, command: "str | None" = None, agent: str = ""
+) -> "str | None":
     """Why the policy's ``hooks`` list refuses *hook*; ``None`` when it permits.
 
-    Asked as ``hooks:<name>`` (:func:`hook_policy_name`) on *session_key*, after
+    Asked as ``hooks:<name>`` (:func:`hook_policy_name`) on *session_key* and *agent*, after
     :func:`event_refusal`, and, for a hook with a :func:`hook_stable_name`, as
     ``hooks:<that name>`` too. Each name is judged by the policy and the profile
     together. A refusal of either name that :func:`_binds` refuses; short of
@@ -164,37 +294,43 @@ def hook_refusal(session_key: str, hook: object, command: "str | None" = None) -
     ``commands:<its command>``, and a refusal there refuses it
     (:func:`_command_refusal`); *command* is the string the caller will run,
     read once, and defaults to ``hook.command``. Errors follow
-    :func:`event_refusal`. Blocking: call off the event loop.
+    :func:`event_refusal`; so is *agent*, with the hook's own ``spec_origin``
+    (:func:`deciding_agents`). Blocking: call off the event loop.
     """
     from kiro_crew.edition_locks import locked_off
     from kiro_crew.platform.context import PlatformCompositionError
 
     lts = locked_off()
 
-    def ask(item: str, label: str) -> object:
-        from kiro_crew.platform.governance_profiles import governance_permits, vet_and_audit
+    def ask_as(asked: str) -> Callable[[str, str], object]:
+        def ask(item: str, label: str) -> object:
+            from kiro_crew.platform.governance_profiles import governance_permits, vet_and_audit
 
-        if item.startswith("commands:"):
-            decision = governance_permits(
+            if item.startswith("commands:"):
+                decision = governance_permits(
+                    SCRIPT_HOOKS_SCOPE,
+                    item,
+                    session_key=session_key,
+                    agent=asked,
+                    log_warning=False,
+                    fail_closed=lts,
+                )
+                _audit_command_decision(session_key, hook, label, decision, asked)
+                return decision
+            return vet_and_audit(
                 SCRIPT_HOOKS_SCOPE,
                 item,
                 session_key=session_key,
+                tool_name=f"run_script_hook:{label}",
+                agent=asked,
                 log_warning=False,
                 fail_closed=lts,
             )
-            _audit_command_decision(session_key, hook, label, decision)
-            return decision
-        return vet_and_audit(
-            SCRIPT_HOOKS_SCOPE,
-            item,
-            session_key=session_key,
-            tool_name=f"run_script_hook:{label}",
-            log_warning=False,
-            fail_closed=lts,
-        )
+
+        return ask
 
     try:
-        return _name_refusal(hook, ask, command)
+        return _refusal_by_each(hook, agent, ask_as, command)
     except PlatformCompositionError:
         raise
     except Exception:
@@ -202,29 +338,77 @@ def hook_refusal(session_key: str, hook: object, command: "str | None" = None) -
         return "script_hooks governance unavailable (fail-closed)" if lts else None
 
 
-def hook_refusal_without_audit(session_key: str, hook: object) -> "str | None":
-    """What :func:`hook_refusal` answers, without a decision row per name.
+def hook_refusal_without_audit(session_key: str, hook: object, agent: str = "") -> "str | None":
+    """What :func:`event_refusal` and then :func:`hook_refusal` answer, without a
+    decision row per name.
 
-    An evaluation error refuses in every edition. Blocking: call off the event loop.
+    The event is the hook's own, so two hooks that differ only in their agent's
+    events list do not read as the same permission. An evaluation error refuses
+    in every edition. The event and the names are asked from one profile snapshot.
+    Blocking: call off the event loop.
     """
+    return HookDecision().ask(_unaudited_refusal, session_key, hook, agent)
 
-    def ask(item: str, label: str) -> object:
-        from kiro_crew.platform.governance_profiles import governance_permits
 
-        return governance_permits(
-            SCRIPT_HOOKS_SCOPE,
-            item,
-            session_key=session_key,
-            log_warning=False,
+def _unaudited_refusal(session_key: str, hook: object, agent: str) -> "str | None":
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    try:
+        refusal = _event_refusal(
+            session_key,
+            str(getattr(hook, "event", "") or ""),
+            agent,
+            str(getattr(hook, "spec_origin", "") or ""),
             fail_closed=True,
         )
+    except PlatformCompositionError:
+        raise
+    except Exception:  # noqa: BLE001 - an unanswered event check refuses here
+        return "script_hooks governance unavailable (fail-closed)"
+    if refusal:
+        return refusal
 
-    return _name_refusal(hook, ask, None)
+    def ask_as(asked: str) -> Callable[[str, str], object]:
+        def ask(item: str, label: str) -> object:
+            from kiro_crew.platform.governance_profiles import governance_permits
+
+            return governance_permits(
+                SCRIPT_HOOKS_SCOPE,
+                item,
+                session_key=session_key,
+                agent=asked,
+                log_warning=False,
+                fail_closed=True,
+            )
+
+        return ask
+
+    return _refusal_by_each(hook, agent, ask_as, None)
 
 
-def _name_refusal(
-    hook: object, ask: Callable[[str, str], object], command: "str | None"
+def _refusal_by_each(
+    hook: object,
+    agent: str,
+    ask_as: Callable[[str], Callable[[str, str], object]],
+    command: "str | None",
 ) -> "str | None":
+    """The first of :func:`deciding_agents`' answers that refuses *hook*, else ``None``.
+
+    The agents are picked and asked from one profile snapshot.
+    """
+    from kiro_crew.platform.governance_profiles import pinned_profile_snapshot
+
+    if command is None:
+        command = str(getattr(hook, "command", "") or "")
+    with pinned_profile_snapshot():
+        for asked in deciding_agents(agent, str(getattr(hook, "spec_origin", "") or "")):
+            refusal = _name_refusal(hook, ask_as(asked), command)
+            if refusal:
+                return refusal
+    return None
+
+
+def _name_refusal(hook: object, ask: Callable[[str, str], object], command: str) -> "str | None":
     name = hook_policy_name(hook)
     stable = hook_stable_name(hook)
     decisions = [ask(f"hooks:{asked}", asked) for asked in ((name, stable) if stable else (name,))]
@@ -236,8 +420,6 @@ def _name_refusal(
             f"hook {name!r}{also} is not in the security policy's hooks list",
             (binding or decisions)[0],
         )
-    if command is None:
-        command = str(getattr(hook, "command", "") or "")
     from kiro_crew.platform.governance_parts.matching import SHELL_BLANKS
 
     if not command.strip(SHELL_BLANKS):
@@ -253,7 +435,9 @@ def _name_refusal(
 COMMANDS_LIST = f"{SCRIPT_HOOKS_SCOPE}.scopes.commands"
 
 
-def _audit_command_decision(session_key: str, hook: object, name: str, decision: object) -> None:
+def _audit_command_decision(
+    session_key: str, hook: object, name: str, decision: object, agent: str = ""
+) -> None:
     """Record a ``commands`` decision by the hook's name and event, never its command.
 
     The decision's own item and reason quote the command, which can carry a
@@ -268,6 +452,7 @@ def _audit_command_decision(session_key: str, hook: object, name: str, decision:
 
         sel().log_governance_decision(
             session_key=session_key,
+            agent=agent or "kirocrew",
             tool_name=f"run_script_hook:{name}",
             scope=SCRIPT_HOOKS_SCOPE,
             item=f"commands:{name}",

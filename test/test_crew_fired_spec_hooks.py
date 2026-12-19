@@ -747,7 +747,7 @@ def test_a_stored_hook_edited_while_it_runs_still_injects_its_script_once(tmp_pa
         {"name": "stored", "event": HOOK_EVENT_AGENT_SPAWN, "command": commands["a"]}
     )
 
-    def edit_then_allow(sk=""):
+    def edit_then_allow(sk="", agent="", spec_origin=""):
         # The dashboard's edit, on the worker thread the governance check runs on.
         store.update(stored.id, {"command": commands["b"]})
         return None
@@ -763,7 +763,9 @@ def test_a_stored_hook_edited_while_it_runs_still_injects_its_script_once(tmp_pa
 
 def test_a_spec_pre_tool_use_hook_exit_2_blocks(tmp_path, agents_dir, monkeypatch, notices):
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
     script = tmp_path / "deny.py"
     script.write_text(
         "import os, sys\nsys.stderr.write(os.getcwd())\nsys.exit(2)\n", encoding="utf-8"
@@ -842,7 +844,9 @@ def test_every_spec_hook_event_gets_the_session_id_as_kiro_cli_names_it(
     the hook even when the gateway's env has none, as kiro-cli's hooks inherit it.
     """
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
     monkeypatch.setenv("KIRO_SESSION_ID", "ambient_bogus")
     monkeypatch.setenv("KC_TEST_HOOK_SECRET", "s3cret")
     monkeypatch.delenv("KIROCREW_SPAWNED", raising=False)
@@ -861,7 +865,9 @@ def test_every_spec_hook_event_gets_the_session_id_as_kiro_cli_names_it(
 def test_no_session_id_means_no_key_and_no_env_on_every_event(tmp_path, monkeypatch, event, sid):
     """No id: both stdin keys absent, KIRO_SESSION_ID unset, the ambient one not leaked."""
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
     monkeypatch.setenv("KIRO_SESSION_ID", "ambient_bogus")
     seen = _fire_one(tmp_path, event, sid)
     assert seen["env"] is None
@@ -872,7 +878,9 @@ def test_no_session_id_means_no_key_and_no_env_on_every_event(tmp_path, monkeypa
 def test_a_spec_hook_gets_the_acp_session_id_and_a_stored_hook_does_not(tmp_path, monkeypatch):
     """On KAS a spec hook sees the session id kiro-cli gives it as KIRO_SESSION_ID."""
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
     monkeypatch.delenv("KIRO_SESSION_ID", raising=False)
     store = ScriptHookStore(tmp_path)
     store._hooks["stored"] = ScriptHook(
@@ -908,7 +916,9 @@ def test_a_spec_hook_gets_the_acp_session_id_and_a_stored_hook_does_not(tmp_path
 
 def test_an_unknown_acp_session_id_leaves_kiro_session_id_unset(tmp_path, monkeypatch):
     _passthrough_sandbox(monkeypatch)
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
     monkeypatch.delenv("KIRO_SESSION_ID", raising=False)
     spec = ScriptHook(
         id="spec:a1:x",
@@ -1134,7 +1144,9 @@ def test_a_subagent_run_hands_its_spec_hooks_its_own_session_id(sid, expected):
 
 
 def test_a_governance_denied_spec_hook_does_not_spawn(tmp_path, monkeypatch):
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": "off")
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": "off"
+    )
 
     async def no_spawn(*a, **k):
         raise AssertionError("a denied hook must not spawn")

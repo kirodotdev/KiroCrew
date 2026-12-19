@@ -90,7 +90,9 @@ async def test_the_hook_a_run_carries_runs_on_the_runs_own_call_and_stops_it(
 
     monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
     monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
-    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", lambda sk="": None)
+    monkeypatch.setattr(
+        hooks_mod, "_script_hooks_capability_denied", lambda sk="", agent="", spec_origin="": None
+    )
     script = tmp_path / "deny.py"
     script.write_text("import sys\nsys.exit(2)\n", encoding="utf-8")
     entry = {"matcher": "execute_bash", "command": f'"{sys.executable}" "{script}"'}
