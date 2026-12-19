@@ -229,13 +229,16 @@ function enabledControls(row: Element): HTMLButtonElement[] {
  * branch is reached only when NO pane is resolved at all, which is the single-pane
  * page -- it mounts no `[data-chat-pane]`.
  *
+ * A caller that already knows its pane (the footer's "Waiting for approval"
+ * press) passes it as *scope*; the same rules apply inside it.
+ *
  * Probed by `data-approval-actions`, not by button text or aria-label, for the
  * reason spelled out on `queryComposer`: every catalog translates those, so a
  * text-based selector would work in English and silently no-op in the other
  * eleven languages.
  */
-export function queryPendingApprovalAction(): HTMLElement | null {
-  const rows = approvalRows(focusedPane() ?? document)
+export function queryPendingApprovalAction(scope: ParentNode | null = focusedPane()): HTMLElement | null {
+  const rows = approvalRows(scope ?? document)
   const primary = rows
     .flatMap(row => [...row.querySelectorAll('[data-approval-primary]')])
     .find((el): el is HTMLButtonElement => el instanceof HTMLButtonElement)

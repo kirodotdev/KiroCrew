@@ -9,7 +9,7 @@ import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from 
 import { useUserRowSpeaker } from './chat/shared-crew/MessageByline'
 import {
   switchSlot, openActivityPanel, openActivityToTab, selectSubagent, mcpAppKey, selectSlotToolLog, setPendingInput, selectPageLoaded, abortActiveOlderFetch,
-  crewItemsRows,
+  crewItemsRows, selectSlotPendingSpawnApprovals,
 } from '../store/chatSlice'
 import { isDraftApplied, mergeReplyIntoDraft } from '../utils/chatDrafts'
 import type { ComposeSendOutcome, ComposeSendResult } from '../components/chat/GrillCard'
@@ -218,6 +218,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const pendingInputSend = useAppSelector(s => s.chat.pendingInputSend)
   const mainComposerAppend = useAppSelector(s => s.chat.mainComposerAppend)
   const footerToolsReturned = useAppSelector(s => allToolCallsReturned(selectSlotToolLog(s, activeSlot)))
+  const footerSpawnAwaiting = useAppSelector(s => selectSlotPendingSpawnApprovals(s, activeSlot).length > 0)
 
   const [chatConfig, setChatConfig] = useState<ChatConfig>(loadChatConfig)
   useEffect(() => {
@@ -1372,6 +1373,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               footerSentHere={turnSentHere(messages)}
               footerToolsReturned={footerToolsReturned}
               tipTurnId={tipTurnId}
+              footerSpawnAwaiting={footerSpawnAwaiting}
               liveFoot={<EngineSubagentLiveCard slot={activeSlot} running={slotRunning} turnMark={`${currentSlot?.turn_gen ?? ''}:${currentSlot?.turn ?? ''}`} />}
               toggleAct={toggleAct} renderedDisplayItems={renderedDisplayItems} stableMsgKey={stableMsgKey} virtualKey={virtualKey} handleLoadEarlier={handleLoadEarlier}
               barSpinner={pinned || pageWalkShown ? null : olderSpinner} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement} announcement={announcement}
