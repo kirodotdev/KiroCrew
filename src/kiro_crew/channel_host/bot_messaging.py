@@ -97,7 +97,14 @@ def state_root() -> Path:
 
 
 #: Told after a message the feed cut short, so the Bot reads the rest.
-TRUNCATED_NOTE = "(cut short here: read_history has the whole message)"
+def truncated_note(message_id: str) -> str:
+    """Told after message *message_id* the feed cut short: read_history with
+    ``before`` one past it reaches it even once newer messages pushed it off the
+    latest page."""
+    if message_id.isascii() and message_id.isdigit():
+        before = int(message_id) + 1
+        return f"(cut short here: read_history with before={before} has the whole message)"
+    return "(cut short here: read_history has the whole message)"
 
 
 def event_text(server: str, event: dict[str, Any]) -> str:
@@ -126,7 +133,7 @@ def event_text(server: str, event: dict[str, Any]) -> str:
     if len(scrubbed) > EVENT_TEXT_MAX:
         # The host's words, after the sender's: the Bot reads only the start of a
         # long message, and this one's rest may hold the question.
-        text += f"\n{TRUNCATED_NOTE}"
+        text += "\n" + truncated_note(str(data.get("message_id") or ""))
     return text
 
 

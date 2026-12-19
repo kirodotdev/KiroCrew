@@ -146,14 +146,21 @@ def create_server(env: Mapping[str, str]) -> MCPServer[Any]:
         return {"conversations": rows}
 
     @mcp.tool(
-        description="Read the latest messages of a channel you are in, newest first.",
+        description="Read the latest messages of a channel you are in, newest first; with "
+        "before, the ones older than that message id (to page back, or to reach a message "
+        "a note names).",
         annotations=READ_ONLY,
     )
-    async def read_history(ctx: Context, conversation: str, limit: int = 20) -> dict[str, Any]:
+    async def read_history(
+        ctx: Context, conversation: str, limit: int = 20, before: int = 0
+    ) -> dict[str, Any]:
         bot = w.caller(ctx, AUDIENCE_MODEL)
         if store.member_kind(conversation, bot) != "bot":
             raise ToolError(f"{bot} is not a member of {conversation}")
-        found = {"messages": store.history(conversation, max(1, min(limit, HISTORY_MAX)))}
+        if before < 0:
+            raise ToolError("before must be a message id")
+        rows = store.history(conversation, max(1, min(limit, HISTORY_MAX)), before or None)
+        found = {"messages": rows}
         if gate is None:
             return found  # a test: no gate, nothing asked
         # Scrubbed as the delivered turn and the dashboard are: a person's post is

@@ -236,6 +236,15 @@ def _remove(queue: list[dict[str, Any]], item: dict[str, Any]) -> None:
             return
 
 
+def _skipped_note(count: int, first: str) -> str:
+    """What a Bot reads for *count* messages it was not given one by one, from
+    message *first* on: read_history pages back to it with ``before``."""
+    text = f"{count} messages arrived while this session was busy and were not delivered one by one"
+    if first.isascii() and first.isdigit():
+        return f"{text}, from message {first} on; read_history has them (page back with before)."
+    return f"{text}; read_history has them."
+
+
 class Delivery:
     """A durable queue and one delivering task per session."""
 
@@ -476,8 +485,7 @@ class Delivery:
                     "conversation_id": data.get("conversation_id", ""),
                     "message_id": "",
                     "user_id": "channel-host",
-                    "text": f"{skipped['count']} messages arrived while this session was busy "
-                    "and were not delivered one by one; read_history has them.",
+                    "text": _skipped_note(skipped["count"], str(data.get("message_id") or "")),
                 },
             }
             item = {"bot": skipped["bot"], "event": note, "queued_at": time.time()}

@@ -306,6 +306,10 @@ def test_two_bots_and_a_person_talk_and_a_removed_bot_cannot_send(
 
     # Everyone's view of the channel agrees.
     history = rusty.tools.invoke("read_history", conversation=C)["messages"]
+    # before pages back: only what is older than that message, newest first.
+    newest = int(history[0]["message_id"])
+    older = rusty.tools.invoke("read_history", conversation=C, before=newest)["messages"]
+    assert older == history[1:]
     assert [(m["user"], m["text"]) for m in history] == [
         ("rusty", "rusty too"),
         ("momo", "momo here"),

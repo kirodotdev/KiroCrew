@@ -27,9 +27,10 @@ def test_a_message_the_feed_cut_short_tells_the_bot_to_read_the_rest() -> None:
         }
     }
     text = bot_messaging.event_text("bot-messaging", event)
-    assert text.endswith("\n" + bot_messaging.TRUNCATED_NOTE)
+    assert text.endswith("\n" + bot_messaging.truncated_note("1"))
+    assert "read_history with before=2" in text
     whole = {"data": {**event["data"], "text": "x" * bot_messaging.EVENT_TEXT_MAX}}
-    assert bot_messaging.TRUNCATED_NOTE not in bot_messaging.event_text("bot-messaging", whole)
+    assert "cut short" not in bot_messaging.event_text("bot-messaging", whole)
 
 
 @pytest.mark.asyncio
@@ -256,7 +257,7 @@ def test_a_credential_across_the_cut_reaches_the_bot_scrubbed() -> None:
         }
         line = bot_messaging.event_text("bot-messaging", event)
         assert secret[:10] not in line, line[-80:]
-        assert line.endswith("\n" + bot_messaging.TRUNCATED_NOTE)
+        assert line.endswith("\n" + bot_messaging.truncated_note("1"))
 
 
 def test_no_bot_takes_the_owner_s_id(monkeypatch: pytest.MonkeyPatch) -> None:

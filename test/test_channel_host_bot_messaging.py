@@ -982,6 +982,8 @@ class TestRouting:
         await await_until(delivery._running["dashboard:a"], what="the drain")
         assert fail["left"] == 0 and len(got) == 1
         assert "3 messages arrived while this session was busy" in got[0]
+        # It names the first of them, so read_history can page back to it.
+        assert "from message " in got[0] and "before" in got[0]
         await delivery.stop()
 
     @pytest.mark.asyncio

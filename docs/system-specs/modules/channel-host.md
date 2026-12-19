@@ -154,7 +154,7 @@ longer its parent.
   whole text and then cuts it to `bot_messaging.EVENT_TEXT_MAX` for the Bot's
   turn, so no cut splits a credential from the label the scrub finds it by; a
   message cut short reaches the Bot's turn with the host's
-  note to read the rest with `read_history` (`bot_messaging.TRUNCATED_NOTE`). A Bot set to hear mentions only gets a `message.posted` only when it names
+  note to read the rest with `read_history` and `before` one past its id (`bot_messaging.truncated_note`), which reaches it however many messages came since; `read_history` pages back with `before`, and the overflow notice names the first message it stands for. A Bot set to hear mentions only gets a `message.posted` only when it names
   `@bot`. A poll for `message.received`, which the shim sends, gets every kind
   under that name with `data.kind` telling them apart.
 - **Switches.** Kiro bot messaging has its own Feature Preview, `bot_messaging`
