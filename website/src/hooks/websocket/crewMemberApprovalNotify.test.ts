@@ -17,11 +17,11 @@ import type { StreamBuffers } from './streamBuffers'
 import type { VoicePlayback } from './voicePlayback'
 import { bindSlotReadSender, emitSlotRead, flushSlotRead, _resetSlotReadRelayForTest } from '../../lib/slotReadRelay'
 
-const toasts = vi.hoisted(() => ({ posted: [] as { title: string; tag?: string }[] }))
+const toasts = vi.hoisted(() => ({ posted: [] as { title: string; tag?: string; slot?: string }[] }))
 vi.mock('../../lib/nativeNotify', async importOriginal => ({
   ...(await importOriginal<typeof import('../../lib/nativeNotify')>()),
   nativeNotificationPermitted: () => true,
-  postNativeNotification: (title: string, opts?: { tag?: string }) => { toasts.posted.push({ title, tag: opts?.tag }) },
+  postNativeNotification: (title: string, opts?: { tag?: string; data?: { slot?: string } }) => { toasts.posted.push({ title, tag: opts?.tag, slot: opts?.data?.slot }) },
 }))
 vi.mock('../windowAway', () => ({ isWindowAway: () => true }))
 
@@ -85,7 +85,7 @@ describe("a crew member's approval alerts the person, pointed at its conductor",
     const { result } = renderHook(() => useChatStream({ dispatch: store.dispatch, queryClient: new QueryClient(), buffers, voice, reconnectingRef: { current: false } }))
     result.current.onChatMessage({ slot: 'w1', role: 'permission', content: 'Shell', ts: '2026-10-29T16:10:00Z', meta: { approval_id: 'r1' } })
     expect(chimes).toEqual([APPROVAL_KIND])
-    expect(toasts.posted).toEqual([{ title: 'Flag A', tag: 'kirocrew-approval:w1:r1' }])
+    expect(toasts.posted).toEqual([{ title: 'Flag A', tag: 'kirocrew-approval:w1:r1', slot: 'root' }])
     // The conductor, the row the person's lists show, is marked unread too.
     expect(store.getState().dashboard.unreadSlots).toContain('root')
   })
