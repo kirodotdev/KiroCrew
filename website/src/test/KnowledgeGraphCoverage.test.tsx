@@ -5,6 +5,7 @@
  * it; the layout (graphology, Louvain, ForceAtlas2) runs for real.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { useState } from 'react'
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { GraphData, KnowledgeItem, Source } from '../pages/knowledge/types'
@@ -512,6 +513,75 @@ describe('KnowledgeGraph', () => {
     expect(await screen.findByTestId('knowledge-graph-canvas')).toBeInTheDocument()
     expect(screen.queryByTestId('knowledge-graph-canvas-error')).toBeNull()
     expect(cosmos.instances[1].positions).toHaveLength(6)
+  })
+
+  it('names two entities whose long names shorten to the same words, and one whose name holds a "…"', async () => {
+    const lead = 'Alpha Bravo Charlie Delta Echo Foxtrot Golf Hotel India Juliet Kilo Lima Mike November Oscar Papa'
+    mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/graph')
+      ? Promise.resolve({ nodes: [{ id: 'a', name: `${lead} One`, type: 'service' }, { id: 'b', name: `${lead} Two`, type: 'service' }, { id: 'c', name: 'Wait… what', type: 'concept' }], edges: [] })
+      : api(path))
+    renderGraph()
+    await canvas()
+    const names = await screen.findByTestId('memory-graph-labels')
+    await waitFor(() => {
+      const shown = [...names.querySelectorAll(':scope > span[style]')].map(el => el.textContent ?? '')
+      expect(shown.filter(t => t.startsWith('Alpha'))).toHaveLength(2)
+      expect(shown).toContain('Wait… what')
+    }, CHAIN)
+  })
+
+  it('keeps a fitted graph on screen when its canvas narrows with nothing open', async () => {
+    view.reduced = true
+    const observers: ResizeObserverCallback[] = []
+    vi.stubGlobal('ResizeObserver', class { constructor(cb: ResizeObserverCallback) { observers.push(cb) } observe() {} unobserve() {} disconnect() {} })
+    let width = 800
+    const w = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => width)
+    const h = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(500)
+    try {
+      mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/graph')
+        ? Promise.resolve({ nodes: [{ id: 'a', name: 'Left', type: 'service' }, { id: 'b', name: 'Right', type: 'service' }], edges: [] })
+        : api(path))
+      renderGraph()
+      const g = await canvas()
+      await waitFor(() => expect(observers.length).toBeGreaterThan(0), CHAIN)
+      const l = layoutKnowledgeGraph({ nodes: [{ id: 'a', name: 'Left', type: 'service' }, { id: 'b', name: 'Right', type: 'service' }], edges: [] })
+      width = 320
+      const before = g.transforms.length
+      act(() => { for (const cb of observers) cb([], {} as ResizeObserver) })
+      await waitFor(() => expect(g.transforms.length).toBeGreaterThan(before))
+      const t = g.transforms[g.transforms.length - 1], o = COSMOS_SPACE / 2, H = 500
+      // KnowledgeGraph's applyView, inverted, for the 320 x 500 canvas.
+      const v = { k: t.k, cx: (width / 2 + t.k * o - (t.k * width) / 2 - t.x) / t.k, cy: (t.y - H / 2 + t.k * o + (t.k * H) / 2) / t.k }
+      for (const n of l.nodes) {
+        const at = toScreen(v, { width, height: H }, n)
+        expect(at.x).toBeGreaterThanOrEqual(0)
+        expect(at.x).toBeLessThanOrEqual(width)
+        expect(at.y).toBeGreaterThanOrEqual(0)
+        expect(at.y).toBeLessThanOrEqual(H)
+      }
+    } finally { w.mockRestore(); h.mockRestore(); vi.unstubAllGlobals() }
+  })
+
+  it('on a phone, one Escape closes the sheet of a documents read that failed after Details opened it', async () => {
+    view.phone = true
+    let fail: (e: Error) => void = () => {}
+    mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/entities/by-name/') ? new Promise<KnowledgeItem[]>((_r, j) => { fail = j }) : api(path))
+    function Host() {
+      const [open, setOpen] = useState<string | null>('Kiro Crew')
+      return <KnowledgeGraph selectedEntity={open} onSelectEntity={setOpen} onOpenItem={() => {}} />
+    }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><Host /></QueryClientProvider>)
+    await canvas()
+    const peek = await screen.findByTestId('memory-graph-peek', {}, CHAIN)
+    fireEvent.click(within(peek).getByRole('button', { name: /Details/ }))
+    await screen.findByRole('dialog', {}, CHAIN)
+    await act(async () => { fail(new Error('entity lookup failed')) })
+    const sheet = await screen.findByRole('dialog', {}, CHAIN)
+    expect(await within(sheet).findByTestId('knowledge-entity-items-error', {}, CHAIN)).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.queryByTestId('memory-graph-peek')).toBeNull()
   })
 })
 

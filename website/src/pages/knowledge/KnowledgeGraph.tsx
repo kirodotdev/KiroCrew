@@ -266,7 +266,7 @@ function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSele
       const at = toScreen(view, size, n)
       if (at.x < 0 || at.y < 0 || at.x > size.width || at.y > size.height) return []
       const { lines, cut } = nameLines(n.name, size)
-      return [{ id: n.id, at, text: lines.join(' '), lines, cut, rank: (keep?.has(i) ? 1e6 : 0) + (i === selectedRef.current ? 1e6 : 0) + n.degree, mark: px * markSize(n.degree) }]
+      return [{ id: n.id, at, text: lines.join(' '), lines, cut, byId: true, rank: (keep?.has(i) ? 1e6 : 0) + (i === selectedRef.current ? 1e6 : 0) + n.degree, mark: px * markSize(n.degree) }]
     })
     const placed = placeLabels(cands, size, phoneRef.current ? NAMES.phone : NAMES.wide, widthOf, [], undefined, [CONTROLS_BOX(size, touchRef.current)])
     labelsRef.current = placed
@@ -385,7 +385,7 @@ function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSele
             const n = layout.nodes[index]
             if (!n || labelsRef.current.some(l => l.id === n.id)) { setHover(null); return }
             const at = toScreen(viewRef.current, sizeRef.current, n), { lines, cut } = nameLines(n.name, sizeRef.current)
-            setHover(placeLabels([{ id: 'hover', at, text: lines.join(' '), lines, cut, rank: 1, mark: dotPx() * markSize(n.degree) }], sizeRef.current, 1, widthOf, [], undefined, [CONTROLS_BOX(sizeRef.current, false)])[0] ?? null)
+            setHover(placeLabels([{ id: 'hover', at, text: lines.join(' '), lines, cut, byId: true, rank: 1, mark: dotPx() * markSize(n.degree) }], sizeRef.current, 1, widthOf, [], undefined, [CONTROLS_BOX(sizeRef.current, false)])[0] ?? null)
           },
           onPointMouseOut: () => { hoveredRef.current = null; setHover(null) },
           onPointClick: (index: number) => {
@@ -446,9 +446,14 @@ function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSele
           raf = 0
           if (disposed || !el.clientWidth) return
           const was = sizeRef.current
+          // Read at the old size: a camera resting on the whole graph keeps resting on it.
+          const fitted = atFloor(viewRef.current.k, floorK(layout.bounds, restArea().free))
           sizeRef.current = { width: el.clientWidth, height: el.clientHeight }
-          // A new size moves the panel's edge: the opened entity is fitted beside it again.
-          const to = was.width !== el.clientWidth || was.height !== el.clientHeight ? selectedView() : null
+          // A new size moves the panel's edge: the opened entity is fitted beside it again. With
+          // none opened, a fitted graph is fitted again, and a zoomed-in one stays inside the new floor.
+          const to = was.width !== el.clientWidth || was.height !== el.clientHeight
+            ? selectedView() ?? (fitted || restingView(viewRef.current, layout.bounds, restArea().free) ? restFit(layout.bounds) : null)
+            : null
           if (to) { stopFlight(); viewRef.current = to }
           applyView(); placeNames()
         })

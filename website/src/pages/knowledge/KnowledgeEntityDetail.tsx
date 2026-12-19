@@ -59,10 +59,12 @@ export function KnowledgeEntityDetail({ name, type, phone, peekHost, top, touch 
   const [localExpanded, setLocalExpanded] = useState(false)
   const expanded = sheet ? sheet.open : localExpanded
   const setExpanded = sheet ? sheet.onOpen : setLocalExpanded
-  // Escape on the sheet goes back to the card, before the graph's own layer ends the open.
-  useEscapeLayer(phone && expanded, () => setExpanded(false), ESCAPE_PRIORITY.flyout)
   // Rows stay listed under the notice; a failed refresh over cached rows says they may be stale.
   const failure = read.error
+  // Escape does what the sheet's own close does: back to the card when one is shown, before the
+  // graph's own layer ends the open; with no card (a failed read, no box for it) the open ends.
+  const overCard = !!peekHost && !failure
+  useEscapeLayer(phone && expanded, () => (overCard ? setExpanded(false) : onClose()), ESCAPE_PRIORITY.flyout)
   const error = failure && <ErrorNotice askAgent testId="knowledge-entity-items-error" className="mb-2"
     title={i18nT('pages.knowledge.index.entity_items_load_failed')}
     message={errMessage(failure) || i18nT('pages.knowledge.index.error_no_reason')} />
