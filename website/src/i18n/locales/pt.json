@@ -6408,7 +6408,16 @@
         "approval_modes_body": "Quando o seletor de modo de aprovação estiver disponível, abra-o na caixa de mensagem e escolha um dos modos oferecidos. **Normal**, **Leituras** e **Confiança** definem a postura deste chat e podem encerrar uma substituição ativa em todo o app. **YOLO**, quando oferecido, vale para todos os chats.",
         "shortcuts_help_title": "Veja todos os atalhos de teclado",
         "shortcuts_help_body": "Pressione **⌘/** (**Ctrl+/**) para ver a lista completa de atalhos, pesquisável por nome ou por combinação de teclas. **⌥K** (**Alt+K**) também a abre e continua funcionando quando os atalhos estão desativados — assim sempre há um caminho de volta pelo teclado. Reatribua qualquer atalho em **Configurações › Atalhos**.",
-        "shortcuts_help_action": "Abrir as configurações de Atalhos"
+        "shortcuts_help_action": "Abrir as configurações de Atalhos",
+        "steer_or_queue_action": "Abrir as configurações do Compositor",
+        "delegate_independent_work_action": "Abrir as configurações de Subagentes",
+        "local_telemetry_action": "Abrir o painel de Telemetria",
+        "monitor_change_action": "Abrir as configurações de Sessões",
+        "remember_preference_action": "Abrir as configurações de Memória",
+        "reusable_skill_action": "Abrir Habilidades",
+        "interactive_widget_action": "Abrir Artefatos",
+        "interfaces_action": "Abrir as configurações de Plataformas de chat",
+        "approval_modes_action": "Abrir as configurações de Aprovação"
       }
     },
     "toolInputPreview": {

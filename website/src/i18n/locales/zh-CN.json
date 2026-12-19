@@ -6186,7 +6186,16 @@
         "approval_modes_body": "审批模式选择器可用时，在消息框中打开它并选择一个可用模式。**常规**、**读取**和**信任**设定此聊天的审批方式，并可结束当前生效的全局覆盖。若提供 **YOLO**，它会作用于所有聊天。",
         "shortcuts_help_title": "查看所有键盘快捷键",
         "shortcuts_help_body": "按 **⌘/**（**Ctrl+/**）查看完整的快捷键列表，可按名称或按键组合搜索。**⌥K**（**Alt+K**）也能打开它，且关闭快捷键后仍然可用 — 所以总有一条键盘路径可以返回。在**设置 › 快捷键**中可重新绑定任意快捷键。",
-        "shortcuts_help_action": "打开快捷键设置"
+        "shortcuts_help_action": "打开快捷键设置",
+        "steer_or_queue_action": "打开输入框设置",
+        "delegate_independent_work_action": "打开子代理设置",
+        "local_telemetry_action": "打开遥测面板",
+        "monitor_change_action": "打开会话设置",
+        "remember_preference_action": "打开记忆设置",
+        "reusable_skill_action": "打开技能",
+        "interactive_widget_action": "打开产物",
+        "interfaces_action": "打开聊天平台设置",
+        "approval_modes_action": "打开审批设置"
       }
     },
     "toolInputPreview": {

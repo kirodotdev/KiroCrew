@@ -1571,6 +1571,7 @@
           "values": [
             "ack",
             "dismiss",
+            "expanded",
             "helpful",
             "optin",
             "optout",
