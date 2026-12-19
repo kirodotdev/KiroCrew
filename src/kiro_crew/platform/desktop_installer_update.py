@@ -20,9 +20,10 @@ desktop install updates from its gateway"):
   in the scope the install was made in, checks the installed version, writes a
   result record, and starts the gateway again with the arguments it had.
 
-Nothing here runs while a gateway serves: the hand-off happens at the next
-start, one a person caused or the overnight update's one restart (decision
-entry "a headless Windows desktop install updates overnight"). Every
+The hand-off happens at the next start, one a person caused or the overnight
+update's one restart (decision entry "a headless Windows desktop install updates
+overnight"); that night stages and verifies the installer first, while the
+gateway serves, and the start reuses the file. Every
 check fails closed: an error leaves the old install in place, and the helper's
 own failure is reported at the next start as ``pending_apply_error``.
 """
@@ -40,6 +41,7 @@ import re
 import struct
 import subprocess
 import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -380,7 +382,7 @@ _APP_PROBE_SCRIPT = (
 
 
 def desktop_app_running(root: Path | None = None) -> bool:
-    """Whether the desktop app runs from this install now. Unknown counts as running.
+    """Whether the desktop app runs from this install now. Unknown counts as running, and warns.
 
     The app owns this install while it runs: it hosts its own gateway, its own
     updater installs updates, and the helper would wait for it to exit before
@@ -407,12 +409,17 @@ def desktop_app_running(root: Path | None = None) -> bool:
             env=windows_powershell_env(os.environ, KC_APP_PATHS=paths),
             stdin=subprocess.DEVNULL,
         )
-    except (OSError, subprocess.SubprocessError, DesktopUpdateError):
-        return True
-    count = proc.stdout.strip()
-    if proc.returncode != 0 or not count.isdigit():
-        return True
-    return int(count) > 0
+    except (OSError, subprocess.SubprocessError, DesktopUpdateError) as exc:
+        failure = str(exc) or type(exc).__name__
+    else:
+        count = proc.stdout.strip()
+        if proc.returncode == 0 and count.isdigit():
+            return int(count) > 0
+        failure = f"exit {proc.returncode}" if proc.returncode else "no count in its output"
+    logger.warning(
+        "Desktop app probe did not answer (%s): counting the desktop app as running", failure
+    )
+    return True
 
 
 def source_overridden() -> bool:
@@ -709,16 +716,25 @@ async def stage(
     """Download (unless already staged) and verify the installer; return its path.
 
     A staged file that fails verification is deleted, so the next try downloads
-    it again rather than trusting it.
+    it again rather than trusting it. Two stagers of one release (the night's and
+    a terminal's ``kirocrew update``) each download to a part of their own; a
+    rename that fails while the other's file is at the target verifies that file.
     """
     target = staged_path(release)
     await asyncio.to_thread(lambda: target.parent.mkdir(parents=True, exist_ok=True))
     have = await asyncio.to_thread(target.is_file)
     if not have:
-        part = target.with_name(target.name + ".part")
+        part = target.with_name(f"{target.name}.{uuid.uuid4().hex}.part")
         try:
             await download(release, part)
-            await asyncio.to_thread(os.replace, part, target)
+            try:
+                await asyncio.to_thread(os.replace, part, target)
+            except OSError as exc:
+                # The other stager pruned our part, or Windows holds the target open.
+                if not await asyncio.to_thread(target.is_file):
+                    raise DesktopUpdateError(
+                        ERR_DOWNLOAD, f"The installer could not be staged: {exc}"
+                    ) from exc
         finally:
             await asyncio.to_thread(_unlink_quietly, part)
         await asyncio.to_thread(_prune_staging, target)
