@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
-import { usePanelTabs, openPanelView, __resetPanelTabs, useAnyLiveAppTab, useAllAppTabs, evictDocumentBodies, purgeDocumentBodiesForRedactionChange, documentBodyEpochNow, takePlainPanelShow, notePanelStoppedShowing, notePanelShown } from '../hooks/usePanelTabs'
+import { usePanelTabs, openPanelView, __resetPanelTabs, useAnyLiveAppTab, useAllAppTabs, evictDocumentBodies, purgeDocumentBodiesForRedactionChange, documentBodyEpochNow, takePlainPanelShow, notePanelStoppedShowing, notePanelShown, type ViewKind } from '../hooks/usePanelTabs'
 import * as panelTabsModule from '../hooks/usePanelTabs'
 import { shouldMountSidePanel, isSidePanelHidden } from '../pages/chat/sidePanelMount'
 
@@ -781,13 +781,22 @@ describe('usePanelTabs — per-slot isolation', () => {
     }
   })
 
-  it('syncPinned adds content-gated views at the front, in PINNED_VIEWS order', () => {
+  it('syncPinned adds content-gated views at the front, in the order it is handed', () => {
     const { result } = renderHook(() => usePanelTabs(null, mock.descriptors))
     act(() => result.current.openView('logs'))
     act(() => result.current.syncPinned(['files', 'changes']))
-    // Pinned views are ordered per PINNED_VIEWS (changes, artifacts, files),
+    // The caller's order is the person's dragged order (pinnedViewOrder.ts),
     // always ahead of dynamic tabs.
+    expect(result.current.tabs.map(t => t.id)).toEqual(['files', 'changes', 'logs'])
+    // A later order moves the block and leaves the dynamic tabs alone.
+    act(() => result.current.syncPinned(['changes', 'files']))
     expect(result.current.tabs.map(t => t.id)).toEqual(['changes', 'files', 'logs'])
+  })
+
+  it('syncPinned ignores ids outside the pinned block and repeated ones', () => {
+    const { result } = renderHook(() => usePanelTabs(null, mock.descriptors))
+    act(() => result.current.syncPinned(['files', 'logs' as ViewKind, 'files', 'changes']))
+    expect(result.current.tabs.map(t => t.id)).toEqual(['files', 'changes'])
   })
 
   it('syncPinned removes a pinned view when its content goes away, refocusing if needed', () => {

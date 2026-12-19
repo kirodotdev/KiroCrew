@@ -1,0 +1,177 @@
+/**
+ * The side panel's pinned views (Changes / Artifacts / Files) reorder among
+ * themselves by drag, and the order is one per browser (`pinnedViewOrder.ts`).
+ *
+ * jsdom has no layout, so framer never measures a neighbour to swap with and a
+ * real drag cannot complete here. These cases pin the parts that decide the
+ * result instead: the order helpers, the strip following a stored order (the
+ * write a finished drag makes), the press that arms a drag on a pinned chip,
+ * and the two checks that used to assume Changes is always first.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, renderHook, act } from '@testing-library/react'
+import { Provider } from 'react-redux'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createTestStore } from './helpers'
+
+vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
+vi.mock('../components/DiffPanel', () => ({ default: () => null }))
+vi.mock('../components/DetailPanel', () => ({ default: () => null }))
+vi.mock('../components/MarkdownPanel', () => ({ default: () => null }))
+vi.mock('../components/ArtifactPanel', () => ({ default: () => null }))
+vi.mock('../pages/chat/FolderPanel', () => ({ default: () => null }))
+vi.mock('../components/WebPreviewPanel', () => ({ default: () => null }))
+vi.mock('../components/McpAppFrame', () => ({ default: () => null }))
+vi.mock('../components/LazyCliPanel', () => ({ default: () => null }))
+vi.mock('../components/terminalSessions', () => ({
+  disposeTerminalSession: vi.fn(),
+  useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
+}))
+vi.mock('../utils/terminalRegistry', () => ({
+  useTerminalEnabled: () => false,
+  useTerminalTitle: () => 'Terminal',
+}))
+vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => false }))
+
+globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as never
+
+import SidePanel from '../pages/chat/SidePanel'
+import { PINNED_VIEWS, usePanelTabs, offerPanelView, __resetPanelTabs, type PanelTab } from '../hooks/usePanelTabs'
+import {
+  PINNED_VIEW_ORDER_KEY, applyVisiblePinnedOrder, resolvePinnedViewOrder, usePinnedViewOrder, writePinnedViewOrder,
+} from '../pages/chat/pinnedViewOrder'
+import { usePinnedViews } from '../pages/chat/usePinnedViews'
+
+const LABEL: Record<string, string> = { changes: 'Changes', artifacts: 'Artifacts', files: 'Files' }
+
+function Harness() {
+  const tabsCtl = usePanelTabs('slot-a')
+  return <SidePanel tabsCtl={tabsCtl} slot="slot-a" onFileSave={async () => {}} onClose={() => {}} />
+}
+
+function renderPanel() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <Provider store={createTestStore()}>
+        <Harness />
+      </Provider>
+    </QueryClientProvider>,
+  )
+}
+
+const chipNames = () => screen.getAllByRole('tab').map(el => el.getAttribute('aria-label'))
+
+// The order store reads storage on every snapshot, so clearing it is a reset.
+beforeEach(() => { localStorage.clear(); __resetPanelTabs() })
+
+describe('pinned view order helpers', () => {
+  it('reads a missing or corrupt value as the default order', () => {
+    expect(resolvePinnedViewOrder(null)).toEqual(PINNED_VIEWS)
+    expect(resolvePinnedViewOrder('not json')).toEqual(PINNED_VIEWS)
+    expect(resolvePinnedViewOrder('{"a":1}')).toEqual(PINNED_VIEWS)
+  })
+
+  it('keeps a stored order, drops unknown and repeated ids, and appends a missing view', () => {
+    expect(resolvePinnedViewOrder('["files","changes","artifacts"]')).toEqual(['files', 'changes', 'artifacts'])
+    expect(resolvePinnedViewOrder('["files","logs","files",7]')).toEqual(['files', 'changes', 'artifacts'])
+  })
+
+  it('puts a drag of the visible views back into their slots, leaving a hidden one in place', () => {
+    // The Members page withholds Changes: the drag sees only Artifacts and Files.
+    expect(applyVisiblePinnedOrder(['changes', 'artifacts', 'files'], ['files', 'artifacts'])).toEqual(['changes', 'files', 'artifacts'])
+    expect(applyVisiblePinnedOrder(['artifacts', 'changes', 'files'], ['files', 'artifacts'])).toEqual(['files', 'changes', 'artifacts'])
+  })
+
+  it('ignores a drag list that is not made of the stored views', () => {
+    expect(applyVisiblePinnedOrder(['changes', 'artifacts', 'files'], ['files', 'summary'])).toEqual(['changes', 'artifacts', 'files'])
+  })
+
+  it('persists a reorder and hands every reader the new order', () => {
+    const a = renderHook(() => usePinnedViewOrder())
+    const b = renderHook(() => usePinnedViewOrder())
+    act(() => a.result.current[1](['files', 'changes', 'artifacts']))
+    expect(b.result.current[0]).toEqual(['files', 'changes', 'artifacts'])
+    expect(JSON.parse(localStorage.getItem(PINNED_VIEW_ORDER_KEY) ?? 'null')).toEqual(['files', 'changes', 'artifacts'])
+  })
+})
+
+describe('the side panel strip follows the pinned order', () => {
+  it('renders the pinned chips in a stored order', () => {
+    localStorage.setItem(PINNED_VIEW_ORDER_KEY, JSON.stringify(['files', 'changes', 'artifacts']))
+    renderPanel()
+    expect(chipNames()).toEqual([LABEL.files, LABEL.changes, LABEL.artifacts])
+  })
+
+  it('moves the chips when a drag stores a new order', () => {
+    renderPanel()
+    expect(chipNames()).toEqual([LABEL.changes, LABEL.artifacts, LABEL.files])
+    act(() => writePinnedViewOrder(['artifacts', 'files', 'changes']))
+    expect(chipNames()).toEqual([LABEL.artifacts, LABEL.files, LABEL.changes])
+  })
+
+  it('arms a drag on a pinned chip from a primary press, and keeps it unclosable', () => {
+    renderPanel()
+    const item = screen.getByTestId('side-panel-pinned-chip-files')
+    fireEvent.pointerDown(item, { clientX: 150, clientY: 10, pointerId: 1, button: 0, pointerType: 'mouse' })
+    expect(item.getAttribute('data-dragging')).toBe('true')
+    fireEvent.pointerUp(window, { clientX: 150, clientY: 10, pointerId: 1, pointerType: 'mouse' })
+    expect(item.getAttribute('data-dragging')).toBeNull()
+    expect(item.querySelectorAll('button')).toHaveLength(0)
+  })
+
+  it('swallows a contextmenu while a mouse drag holds a pinned chip', () => {
+    renderPanel()
+    const item = screen.getByTestId('side-panel-pinned-chip-files')
+    expect(fireEvent.contextMenu(item)).toBe(true) // no drag held: the event is left alone
+    fireEvent.pointerDown(item, { clientX: 150, clientY: 10, pointerId: 1, button: 0, pointerType: 'mouse' })
+    expect(item.getAttribute('data-dragging')).toBe('true')
+    // fireEvent returns false when a handler prevented the default.
+    expect(fireEvent.contextMenu(item)).toBe(false)
+    fireEvent.pointerUp(window, { clientX: 150, clientY: 10, pointerId: 1, pointerType: 'mouse' })
+  })
+
+  it("holds Android's long-press contextmenu off a pinned chip before the drag arms", () => {
+    renderPanel()
+    const item = screen.getByTestId('side-panel-pinned-chip-files')
+    fireEvent.pointerDown(item, { clientX: 150, clientY: 10, pointerId: 1, button: 0, pointerType: 'touch' })
+    expect(item.getAttribute('data-dragging')).toBeNull() // the 450 ms hold has not armed yet
+    // Not swallowed, Android cancels the touch and the hold never arms a drag.
+    expect(fireEvent.contextMenu(item)).toBe(false)
+    fireEvent.pointerUp(window, { clientX: 150, clientY: 10, pointerId: 1, pointerType: 'touch' })
+    expect(fireEvent.contextMenu(item)).toBe(true)
+  })
+})
+
+describe('checks that assumed Changes leads the block', () => {
+  it('reads Summary ahead of a reordered block as still pinned while the flag loads', () => {
+    const tabs = ['summary', 'files', 'changes', 'artifacts'].map(id => ({ id, kind: id, title: id }) as PanelTab)
+    const tabsCtl = { tabs, syncPinned: vi.fn(), openView: vi.fn() }
+    const { result } = renderHook(() => usePinnedViews({
+      tabsCtl, slot: 's', panelHidden: false, pinSummary: true, summaryOn: undefined, summaryWithheld: false,
+    }))
+    expect(result.current.summaryPinned).toBe(true)
+  })
+
+  it('lets a conductor chat land on the Board when a reordered block wrote the first focus', () => {
+    const slot = 'crew'
+    const hook = renderHook(() => usePanelTabs(slot, []))
+    // syncPinned writes the block's first view as the focus nobody picked.
+    act(() => hook.result.current.syncPinned(['files', 'changes', 'artifacts']))
+    expect(hook.result.current.activeId).toBe('files')
+    act(() => offerPanelView(slot, 'workers'))
+    expect(hook.result.current.activeId).toBe('workers')
+  })
+
+  it('still reads a Changes focus written before the reorder as one nobody picked', () => {
+    const slot = 'older'
+    const hook = renderHook(() => usePanelTabs(slot, []))
+    act(() => hook.result.current.syncPinned([...PINNED_VIEWS]))
+    expect(hook.result.current.activeId).toBe('changes')
+    // The person drags Files first; the stored focus stays on Changes.
+    act(() => hook.result.current.syncPinned(['files', 'changes', 'artifacts']))
+    expect(hook.result.current.activeId).toBe('changes')
+    act(() => offerPanelView(slot, 'pins'))
+    expect(hook.result.current.activeId).toBe('pins')
+  })
+})

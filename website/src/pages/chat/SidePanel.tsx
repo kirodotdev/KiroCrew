@@ -38,7 +38,7 @@ import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import type { usePanelTabs, ViewKind, PanelTab, TabKind } from '../../hooks/usePanelTabs'
-import { offerPanelView, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
+import { offerPanelView, PINNED_VIEWS, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
 import { usePinnedViews } from './usePinnedViews'
 import { usePanelTabDescriptors, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { appIcon } from '../../apps/appIcons'
@@ -69,7 +69,7 @@ import PinnedMemoryTab, { PINNED_MEMORY_VIEW, useChatPinnedMemoryShown } from '.
 import BackgroundTasksPanel, { BackgroundTasksLauncherBadge } from './backgroundTasks/BackgroundTasksPanel'
 import { useBackgroundTasksRead } from './backgroundTasks/backgroundTasksData'
 import { AddMenuItem, NEW_MENU_DESC_KEY, NEW_MENU_LABEL_KEY, newMenuSections, type AddMenuKind, type SidePanelWithholdable } from './SidePanelAddMenu'
-import { DraggableTabItem, TabChip } from './SidePanelTabChip'
+import { DraggablePinnedChip, DraggableTabItem, TabChip } from './SidePanelTabChip'
 import type { MarkdownPanelHandle } from '../../components/MarkdownPanel'
 import type { ArtifactPanelHandle } from '../../components/ArtifactPanel'
 import { AppPanelTabBody, AppPanelTabsErrorNotice, McpAppTabBody, TabBody } from './SidePanelTabBodies'
@@ -477,7 +477,7 @@ export default function SidePanel({
     return !!row && !row.messages && !row.crew_root
   })
   useEffect(() => { if (crewMode && slot) offerPanelView(slot, 'workers') }, [crewMode, slot])
-  const { pinnedViews, summaryPinned } = usePinnedViews({
+  const { pinnedViews, summaryPinned, reorderPinned } = usePinnedViews({
     tabsCtl, slot, panelHidden: !!panelHidden, pinSummary,
     summaryOn: summaryMeta ? summaryMeta.enabled === true : undefined, summaryWithheld: !!hiddenViews?.has('summary'),
     crewFirst: (crewMode || (freshChat && tabs.some(t => t.id === 'workers'))) && crewModeOffered && !hiddenViews?.has('workers'),
@@ -580,6 +580,12 @@ export default function SidePanel({
   }, [onClose, activeId])
   const pinnedTabs = useMemo(() => visibleTabs.filter(t => (pinnedViews as readonly string[]).includes(t.id)), [visibleTabs, pinnedViews])
   const dynamicTabs = useMemo(() => visibleTabs.filter(t => !(pinnedViews as readonly string[]).includes(t.id)), [visibleTabs, pinnedViews])
+  // The pinned tabs split again: the ones a setting puts ahead of the block
+  // (Crew, Summary) hold their place, and the permanent block's chips
+  // (Changes / Artifacts / Files) reorder among themselves.
+  const leadingPinnedTabs = useMemo(() => pinnedTabs.filter(t => !(PINNED_VIEWS as readonly string[]).includes(t.id)), [pinnedTabs])
+  const blockTabs = useMemo(() => pinnedTabs.filter(t => (PINNED_VIEWS as readonly string[]).includes(t.id)), [pinnedTabs])
+  const blockIds = useMemo(() => blockTabs.map(t => t.id), [blockTabs])
   // Edge cues for the dynamic session-tab group — the real overflow site when
   // many sessions are open. It hides its scrollbar, so a gradient is the only
   // signal that tabs continue past the clipped edge. remeasure on the tab
@@ -853,8 +859,9 @@ export default function SidePanel({
           would sit under them, covered and unclickable. Bottom-docked the strip
           is nowhere near that corner, so it takes no reserve. */}
       <div data-dynamic-active={dynamicActive ? 'true' : undefined} data-testid="side-panel-strip" className={`side-panel-strip side-panel-strip-cq flex items-end gap-1.5 shrink-0 px-2 pt-2 pb-0 min-h-10 rounded-tl-xl bg-bg-elevated border-b border-border${isBottom ? '' : ' focus-caption-reserve'}${summaryPinned ? ' side-panel-strip-summary-pinned' : ''}${bareActive ? ' !hidden' : ''}`}>
-        {/* Pinned views (Changes / Files / Artifacts): always present, fixed at
-            the front, non-closable, not draggable, compact. The group's 8px gap
+        {/* Pinned views (Changes / Files / Artifacts): always present, at the
+            front, non-closable, compact, and dragged into any order among
+            themselves, never past the dynamic tabs. The group's 8px gap
             matches the active chip's corner-piece width, so a piece lands in the
             gap instead of over a neighbour.
 
@@ -904,9 +911,26 @@ export default function SidePanel({
               ))}
             </div>
           )}
-          {pinnedTabs.map(t => (
+          {leadingPinnedTabs.map(t => (
             <TabChip key={t.id} chipId={t.id} tab={t} active={t.id === activeId} closable={false} pinned={t.id !== 'workers'} onSelect={() => { void requestActive(t.id, activeId) }} onClose={() => {}} />
           ))}
+          {/* Its own Reorder group, so a drag cannot carry a pinned view past
+              the Crew or Summary chip or into the dynamic tabs. The fixed
+              scroller above is its scrollable ancestor, which framer's drag
+              auto-scroll needs. */}
+          {blockTabs.length > 0 && (
+            <Reorder.Group as="div" axis="x" values={blockIds} onReorder={reorderPinned} className="flex items-end gap-2 shrink-0" data-testid="side-panel-pinned-views">
+              {blockTabs.map(t => (
+                <DraggablePinnedChip
+                  key={t.id}
+                  tab={t}
+                  active={t.id === activeId}
+                  instantLayout={resizing || slotSwitched || dimAnimating}
+                  onSelect={() => { void requestActive(t.id, activeId) }}
+                />
+              ))}
+            </Reorder.Group>
+          )}
         </div>
         {/* from-bg-elevated matches the side-panel-strip surface. */}
         {fixedEdges.left && (
