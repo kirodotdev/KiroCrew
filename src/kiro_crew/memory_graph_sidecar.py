@@ -1120,6 +1120,22 @@ class LayoutSidecar:
                     db.execute(f"DELETE FROM name_rows WHERE id {in_gone}", (gone,))
                 _unname(db, "SELECT k FROM temp.d", (), bool(meta.get(gl.NAME_ROWS)))
                 db.execute(f"DELETE FROM links WHERE a {in_gone} OR b {in_gone}", (gone, gone))
+                # Its place leaves the sums of the tokens it carried (each found in tg by
+                # its index), which place a later row with no vector; a token no row carries goes.
+                db.execute(
+                    "CREATE TEMP TABLE tg AS SELECT t.value AS token, COUNT(*) AS c, "
+                    "SUM(n.x) AS sx, SUM(n.y) AS sy FROM nodes AS n, json_each(n.tokens) AS t "
+                    f"WHERE n.id {in_gone} GROUP BY t.value",
+                    (gone,),
+                )
+                db.execute("CREATE INDEX temp.tg_token ON tg (token)")
+                db.execute(
+                    "UPDATE tokens SET n = n - (SELECT c FROM temp.tg WHERE tg.token = tokens.token), "
+                    "sx = sx - (SELECT sx FROM temp.tg WHERE tg.token = tokens.token), "
+                    "sy = sy - (SELECT sy FROM temp.tg WHERE tg.token = tokens.token) "
+                    "WHERE token IN (SELECT token FROM temp.tg)"
+                )
+                db.execute("DELETE FROM tokens WHERE n <= 0")
                 # A forgotten memory's redacted id and label leave with it.
                 db.execute(f"DELETE FROM redacted WHERE node {in_gone}", (gone,))
                 # The page drops each row at once when it next asks what left
@@ -1254,22 +1270,23 @@ class LayoutSidecar:
         try:
             model = self._load_model(db)
             n_rows = max(int(meta.get("n") or 0), 1)
-            # The whole batch's reads are three aggregated values (see _one):
-            # the rows' current topics and the sums of the tokens they carry.
-            # Each row's current place: its topic and (x, y), exact (_real).
-            old: dict[str, tuple[int, float, float]] = {
-                rid: (int(c), float(x), float(y))
-                for rid, (c, x, y) in json.loads(
-                    _one(
-                        db,
-                        f"SELECT json_group_object(id, json_array(cluster, {_real('x')}, "
-                        f"{_real('y')})) FROM nodes WHERE id {in_ids}",
-                        (ids,),
-                    )
-                ).items()
-            }
+            # The whole batch's reads are aggregated values (see _one): the rows'
+            # current topics and the sums of the tokens they carry or carried.
+            # Each row's current place: its topic and (x, y), exact (_real), and its tokens.
+            old: dict[str, tuple[int, float, float]] = {}
+            old_toks: dict[str, list[str]] = {}
+            for rid, (c, x, y, was_toks) in json.loads(
+                _one(
+                    db,
+                    f"SELECT json_group_object(id, json_array(cluster, {_real('x')}, "
+                    f"{_real('y')}, json(tokens))) FROM nodes WHERE id {in_ids}",
+                    (ids,),
+                )
+            ).items():
+                old[rid] = (int(c), float(x), float(y))
+                old_toks[rid] = [str(t) for t in was_toks]
             toks_of = {item.id: gl.row_tokens(item.id, item.kind, item.tags) for item in items}
-            wanted = sorted({t for toks in toks_of.values() for t in toks})
+            wanted = sorted({t for toks in (*toks_of.values(), *old_toks.values()) for t in toks})
             token_rows: dict[str, tuple[int, float, float]] = {
                 t: (int(n), float(sx), float(sy))
                 for t, (n, sx, sy) in json.loads(
@@ -1281,7 +1298,28 @@ class LayoutSidecar:
                     )
                 ).items()
             }
+            # A token the file does not count yet starts from the rows it is on here, so
+            # one the build left out as too common (gl.token_cap) is not a rare one of 1.
+            new = [t for t in wanted if t not in token_rows]
+            if new:
+                for t, (n, sx, sy) in json.loads(
+                    _one(
+                        db,
+                        "SELECT json_group_object(token, json_array(n, sx, sy)) FROM "
+                        f"(SELECT t.value AS token, COUNT(*) AS n, {_real('SUM(nodes.x)')} AS sx, "
+                        f"{_real('SUM(nodes.y)')} AS sy FROM nodes, json_each(nodes.tokens) AS t "
+                        "WHERE t.value IN (SELECT value FROM json_each(?)) GROUP BY t.value)",
+                        (json.dumps(new),),
+                    )
+                ).items():
+                    token_rows[t] = (int(n), float(sx), float(sy))
             by_vector = self._vector_places(items, model)
+            # A file built with no usable vector has no projection: the first row to
+            # bring one clears its width, so the next look builds it again (needs_rebuild).
+            dim = int(meta.get("embed_dim") or 0)
+            first = model.proj is None and any(
+                gl.usable_vector(item.embedding, dim) is not None for item in items
+            )
             # Occupancy read from this same connection, before any write of the
             # batch: each row placed again is still at its old place here.
             counts = meta.get("slots") or derived_slots(model)
@@ -1318,6 +1356,13 @@ class LayoutSidecar:
                         # reaches the topic it moved to (remove clears that one).
                         unname.add(was[0])
                         left_from.append([was[0], item.id])
+                    # Once placed (its tokens still counting it there, as a build
+                    # counts every row), its old place leaves the sums they hold.
+                    for t in old_toks[item.id]:
+                        if t in token_rows:
+                            n, sx, sy = token_rows[t]
+                            token_rows[t] = (n - 1, sx - was[1], sy - was[2])
+                            touched.add(t)
                 delta[cid] = delta.get(cid, 0) + 1
                 # Any vector, placed by it or not: the reconcile compares it with the live one.
                 fp = gl.vector_fingerprint(item.embedding) if item.embedding else ""
@@ -1390,6 +1435,10 @@ class LayoutSidecar:
                     "ON CONFLICT(token) DO UPDATE SET n = excluded.n, sx = excluded.sx, sy = excluded.sy",
                     (json.dumps([[t, *token_rows[t]] for t in sorted(touched)]),),
                 )
+                # A token no row carries any more places nothing.
+                db.execute("DELETE FROM tokens WHERE n <= 0")
+                if first:
+                    db.execute("UPDATE meta SET value = '0' WHERE key = 'embed_dim'")
                 incr = int(meta.get("incr_count") or 0) + len(placed)
                 db.execute(
                     "UPDATE meta SET value = ? WHERE key = 'incr_count'", (json.dumps(incr),)
@@ -1495,7 +1544,7 @@ class LayoutSidecar:
         idf = {
             t: math.log(n_rows / token_rows[t][0])
             for t in toks
-            if t in token_rows and token_rows[t][0] <= cap and token_rows[t][0] < n_rows
+            if t in token_rows and 0 < token_rows[t][0] <= cap and token_rows[t][0] < n_rows
         }
         pos = gl.token_position(toks, token_rows, idf)
         if pos is not None:

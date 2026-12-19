@@ -11273,9 +11273,10 @@
         "off_lead": "Nachrichten in diesem Chat werden gerade nicht gespeichert.",
         "off_lead_entries": "Neue Nachrichten in diesem Chat werden gerade nicht gespeichert. Die unten bleiben erhalten.",
         "off_body": "Entferne KIROCREW_CREW_LOG aus {{file}} (oder dort, wo die Umgebung des Gateways es setzt) und starte das Gateway neu. Der Wert ist „{{value}}“. Siehe {{link}}.",
-        "off_body_unrecognised": "KIROCREW_CREW_LOG hat dort, wo das Gateway startet, einen unbekannten Wert, „{{value}}“, deshalb ist das Crew-Log aus. Entferne diese Einstellung (sieh auch in {{file}} nach) und starte das Gateway neu, damit Nachrichten gespeichert werden. Siehe {{link}}.",
+        "off_body_unrecognised": "Das Gateway kennt den KIROCREW_CREW_LOG-Wert „{{value}}“ nicht. Entferne ihn dort, wo das Gateway startet, oder aus {{file}}, und starte das Gateway dann neu. Siehe {{link}}.",
         "off_body_unknown": "Entferne KIROCREW_CREW_LOG aus {{file}} (oder dort, wo die Umgebung des Gateways es setzt) und starte das Gateway neu. Siehe {{link}}.",
         "off_link": "was das Crew-Log speichert",
+        "off_restart_link": "Einstellungen → Über öffnen",
         "unaddressable_title": "Seit dem letzten Reset dieses Chats ist nichts gespeichert",
         "unaddressable_body": "Starte einen Durchlauf, damit wieder Nachrichten gespeichert werden. Dieser Chat wurde zurückgesetzt, auf ein anderes Modell oder einen anderen Agenten umgestellt oder durch eine Verdichtung neu gestartet, oder er hat noch keinen Durchlauf ausgeführt. Nachrichten von vor dem Reset bleiben gespeichert; dieses Panel zeigt die Nachrichten seitdem.",
         "folded_through": "aktuell bis Eintrag {{seq}}",
@@ -18801,7 +18802,10 @@
           "stop_phrase_normal": "Fragt nur in Normal",
           "stop_phrase_approve_for_me": "Fragt bis Approve for me",
           "stop_phrase_trust": "Fragt bis Trust",
-          "stop_phrase_yolo": "Fragt auch in YOLO"
+          "stop_phrase_yolo": "Fragt auch in YOLO",
+          "min_lock": "Die Richtlinie deiner Organisation hält diese Regel auf {{stop}} oder höher, solange sie aktiv ist. Die durchgestrichenen Stufen sind gesperrt.",
+          "min_lock_top": "Die Richtlinie deiner Organisation hält diese Regel auf {{stop}}, solange sie aktiv ist. Die durchgestrichenen Stufen sind gesperrt.",
+          "set_all_held": "Regeln, die die Richtlinie deiner Organisation höher hält und die stattdessen zu „{{phrase}}“ wechseln: {{count}}."
         },
         "section_group_danger": "Gefahrenzone",
         "yolo_type_to_confirm": "Zum Einschalten YOLO eingeben",

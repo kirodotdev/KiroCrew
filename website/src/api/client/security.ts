@@ -69,6 +69,9 @@ export interface DeniedCommandRule {
   /** True when the rule has no override card (a floor, a pin, a self-guard or
    *  overlay rule): it refuses in every mode and has no stop to move. */
   scope_fixed?: boolean
+  /** The lowest stop the organization's policy lets the rule sit at while it is
+   *  on ('normal' when the policy sets none); Off stays open. */
+  scope_min?: DenyScopeStop
 }
 
 /** A rule's scope stop, lowest first: the order of the Settings slider. */
@@ -89,6 +92,7 @@ export interface DeniedUserRule {
   /** As on DeniedCommandRule. */
   scope?: DenyScopeStop
   scope_fixed?: boolean
+  scope_min?: DenyScopeStop
 }
 
 /** What a paid AWS service would bill, and whether the operator confirmed it. */

@@ -6476,9 +6476,10 @@
         "off_lead": "Messages in this chat are not being saved.",
         "off_lead_entries": "New messages in this chat are not being saved. The ones below stay.",
         "off_body": "Remove KIROCREW_CREW_LOG from {{file}} (or wherever the gateway’s environment sets it) and restart the gateway. It is set to “{{value}}”. See {{link}}.",
-        "off_body_unrecognised": "KIROCREW_CREW_LOG has a value that is not recognised, “{{value}}”, where the gateway starts, so the crew log is off. Remove that setting (also check {{file}}) and restart the gateway to save messages. See {{link}}.",
+        "off_body_unrecognised": "The gateway does not know the KIROCREW_CREW_LOG value “{{value}}”. Remove it where the gateway starts or from {{file}}, then restart the gateway. See {{link}}.",
         "off_body_unknown": "Remove KIROCREW_CREW_LOG from {{file}} (or wherever the gateway’s environment sets it) and restart the gateway. See {{link}}.",
         "off_link": "what the crew log stores",
+        "off_restart_link": "Open Settings → About",
         "unaddressable_title": "Nothing saved since this chat’s last reset",
         "unaddressable_body": "Run a turn to start saving messages again. This chat was reset, switched to another model or agent, or restarted by a compaction, or it has not run a turn yet. Messages saved before the reset stay saved; this panel shows messages since then.",
         "folded_through": "up to date through entry {{seq}}",
@@ -10658,7 +10659,10 @@
           "stop_phrase_normal": "Asks only in Normal",
           "stop_phrase_approve_for_me": "Asks up to Approve for me",
           "stop_phrase_trust": "Asks up to Trust",
-          "stop_phrase_yolo": "Asks even in YOLO"
+          "stop_phrase_yolo": "Asks even in YOLO",
+          "min_lock": "Your organization's policy keeps this rule at {{stop}} or higher while it is on. The crossed-out stops are locked.",
+          "min_lock_top": "Your organization's policy keeps this rule at {{stop}} while it is on. The crossed-out stops are locked.",
+          "set_all_held": "Rules your organization's policy holds higher, which change to “{{phrase}}” instead: {{count}}."
         },
         "section_group_danger": "Danger zone",
         "yolo_type_to_confirm": "Type YOLO to turn it on",

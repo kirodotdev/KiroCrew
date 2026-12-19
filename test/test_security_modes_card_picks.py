@@ -80,6 +80,17 @@ async def test_a_card_pick_is_left_alone_by_a_later_all_chats_press(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["trust_reads", "trust"])
+async def test_a_card_pick_that_took_effect_leaves_no_provisional_share(
+    tmp_path, action: str
+) -> None:
+    state, slot, _fut = _chat_with_a_card(tmp_path)
+    assert await _press(state, action) == 200
+    assert slot._mode_own_pick is True
+    assert mode_scope._provisional_picks(state) == {}
+
+
+@pytest.mark.asyncio
 async def test_an_all_chats_press_in_flight_yields_to_a_card_pick(tmp_path) -> None:
     state, slot, _fut = _chat_with_a_card(tmp_path)
     key = mode_scope._session_of(slot)
