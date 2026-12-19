@@ -3677,6 +3677,26 @@ the page's answers from the file takes 46 ms. A node page is sent compressed (`e
 is about 1.3 MB of JSON and 0.3 MB gzipped, so a whole 23,015-memory store is
 15 MB uncompressed and about 3.6 MB to a browser that accepts gzip. The store's vector
 width is read again only when its files change.
+Full screen (`memoryGraph/useGraphFullScreen.ts`): Refresh's own bordered button with an
+icon only, after Refresh in the graph's title row, over a drawn graph only (lucide
+`Maximize`, four corners; `Minimize` and "Exit full screen" while on; its hint opens below it and to the
+right, inside the card, closes on the press, and a phone shows none). Fit to view draws a crosshair (`LocateFixed`), so no
+second control looks like full screen. A tab switch that hides the graph (Show in
+Memories) ends full screen. On, the card is laid over the
+page area (`<main>`'s measured box, `position: fixed`, so the rail and the top bar stay
+and the canvas is never remounted); it follows that box on a resize or a phone's
+rotation, and the canvas fits the new size. It is a CSS overlay, not the browser's
+Fullscreen API, which an iPhone does not offer for an element. Search, the kind pills,
+selection and the detail stay inside it; the rest of `<main>` is inert while it is on (what mounts there later too), and
+the card's height is held in the page so leaving does not scroll it. Escape leaves it only
+after what is open inside it (its layer ranks with a docked panel), and never takes an
+IME's Escape, a typed search box's, or the canvas's while a memory is focused there. Like
+ArtifactPanel's panel layer, it yields a press from a dialog (the command bar, a Modal, one
+opened inside the card), from an open menu, from an editable field outside the card, a held
+key's repeats, and any press while a dialog outside the card is open. The graph's other
+Escape layers (the selection, the select switch, an opened memory) yield the same presses
+(`escapeOwnedElsewhere`), the canvas keys (arrows, Enter, +, -, 0) skip an IME's key, and
+the search box empties itself on Escape (Firefox does not) except for an IME's.
 The + and − buttons (and keys) zoom about the centre, and Fit to view
 (key `0`) shows the whole store. At the bottom right, Fit to view has its own
 group above a vertical +/− group, with a gap between them. That fit view (the
