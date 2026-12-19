@@ -6581,7 +6581,9 @@ at most five seconds, as the start did before
   `secret://` env reference, left out by a registry), at once for a name no report holds, and after
   `MCP_SERVER_WAIT_SECS` (90 s) otherwise. A name no report holds is never
   called missing: some hosts report none of their servers, so the answer sends
-  the model to its tool list. The
+  the model to its tool list, and to load the server's tools first as the
+  `[TOOL NAMES]` block says when that list lacks them (a host that loads tools
+  on demand lists none until loaded). The
   ping doubles as the keepalive, the liveness watchdog knows the tool as one that
   pings (`_KEEPALIVE_TOOL_NAMES`), and a Stop drops the parked call like any
   other deferred tool. No new listener, route or credential.
