@@ -94,7 +94,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from aiohttp import web
 
@@ -309,9 +309,7 @@ async def api_acp_backend_status(request: web.Request) -> web.Response:
     if denial is not None:
         return denial
     backends = await asyncio.to_thread(_snapshot)
-    runs_on_kas = await asyncio.to_thread(_kiro_selection_runs_on_kas)
-    cli_runs_on_kas = await asyncio.to_thread(_kiro_cli_runs_on_kas)
-    crewmates = await asyncio.to_thread(_crewmate_harness)
+    runs_on_kas, cli_runs_on_kas, crewmates = await asyncio.to_thread(_sign_in_fields)
     # ``kiro_selection_runs_on_kas``: the stored pick is Kiro CLI and sessions run it
     # on KAS (``agent_sdk.backends.KIRO_SELECTION_BACKEND``). The panel offers the
     # one-click save of KAS on it, so the setting says what runs.
@@ -329,6 +327,19 @@ async def api_acp_backend_status(request: web.Request) -> web.Response:
     if crewmates is not None:
         body["crewmate_harness"] = crewmates
     return web.json_response(body)
+
+
+def _sign_in_fields() -> Tuple[bool, bool, Dict[str, Any] | None]:
+    """BLOCKING: the reply's three fields that ask about the sign-in, from one read.
+
+    Each of them can read kiro-cli's sign-in store, and each read writes a
+    synchronous SEL audit row; the dashboard polls this reply, so they share one
+    read (``lts_sign_in.one_kiro_cli_store_read``).
+    """
+    from kiro_crew.lts_sign_in import one_kiro_cli_store_read
+
+    with one_kiro_cli_store_read():
+        return _kiro_selection_runs_on_kas(), _kiro_cli_runs_on_kas(), _crewmate_harness()
 
 
 def _crewmate_harness() -> Dict[str, Any] | None:
