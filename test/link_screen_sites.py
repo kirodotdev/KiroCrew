@@ -226,6 +226,7 @@ DECLARED_SITES = frozenset(
         ("memory_files.py", "LocalMemoryFiles._open_lock_nofollow"),
         ("memory_files.py", "LocalMemoryFiles.read_text"),
         ("memory_files.py", "LocalMemoryFiles.read_text_for_rewrite"),
+        ("memory_undecodable.py", "_undecodable"),
         ("messaging/outbound_files.py", "read_admitted_file"),
         ("messaging/outbound_files.py", "session_scratch_root"),
         ("node_modules_txn.py", "_gone"),
