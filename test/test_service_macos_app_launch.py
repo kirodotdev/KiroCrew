@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import selectors
+import shlex
 import shutil
 import signal
 import subprocess
@@ -34,8 +35,9 @@ def _app(
     bundle_id: str = svc.APP_BUNDLE_ID,
     body: str | None = None,
     electron: bool = True,
+    name: str = "KiroCrew.app",
 ) -> Path:
-    bundle = tmp_path / "Applications" / "KiroCrew.app"
+    bundle = tmp_path / "Applications" / name
     (bundle / "Contents").mkdir(parents=True, exist_ok=True)
     if electron:
         (bundle / "Contents" / "Frameworks" / "Electron Framework.framework").mkdir(
@@ -128,6 +130,67 @@ class TestAppDetection:
         assert svc.service_app_executable() is None
 
 
+_FAMILIES = {
+    "stable": ("1.2.3", False, "KiroCrew.app"),
+    "nightly": ("1.2.3-nightly.20261219", False, "KiroCrew Nightly.app"),
+    "lts": ("1.2.3", True, "KiroCrew LTS.app"),  # brand-ok -- product name
+}
+
+
+def _in_family(monkeypatch, family: str) -> str:
+    from kiro_crew import edition, release_channel
+
+    version, lts, name = _FAMILIES[family]
+    monkeypatch.setattr(release_channel, "__version__", version)
+    monkeypatch.setattr(edition, "is_lts", lambda: lts)
+    return name
+
+
+class TestAppFamily:
+    def test_the_app_names_are_the_desktop_product_names(self):
+        from kiro_crew.cli_desktop import PRODUCT_NAMES
+
+        assert sorted(name for _, _, name in _FAMILIES.values()) == sorted(
+            f"{product}.app" for product in PRODUCT_NAMES
+        )
+
+    @pytest.mark.parametrize("family", sorted(_FAMILIES))
+    def test_each_install_looks_only_for_its_own_app(self, monkeypatch, tmp_path, family):
+        name = _in_family(monkeypatch, family)
+        roots = (tmp_path / "Applications", tmp_path / "home" / "Applications")
+        assert svc.family_app_bundles(roots) == tuple(root / name for root in roots)
+
+    @pytest.mark.parametrize(
+        ("version", "name"),
+        [("1.2.3rc4", "KiroCrew.app"), ("1.2.3.dev20261219", "KiroCrew Nightly.app")],
+    )
+    def test_the_wheel_spellings_pick_their_family(self, monkeypatch, tmp_path, version, name):
+        from kiro_crew import edition, release_channel
+
+        monkeypatch.setattr(release_channel, "__version__", version)
+        monkeypatch.setattr(edition, "is_lts", lambda: False)
+        assert svc.family_app_bundles((tmp_path,)) == (tmp_path / name,)
+
+    @pytest.mark.parametrize("family", sorted(_FAMILIES))
+    def test_each_install_finds_its_own_app(self, monkeypatch, tmp_path, family):
+        name = _in_family(monkeypatch, family)
+        exe = _app(tmp_path, name=name)
+        bundles = svc.family_app_bundles((tmp_path / "Applications",))
+        monkeypatch.setattr(svc, "APP_BUNDLES", bundles)
+        assert svc.service_app_executable() == str(exe)
+
+    @pytest.mark.parametrize(
+        ("family", "other"),
+        [(f, o) for f in sorted(_FAMILIES) for o in sorted(_FAMILIES) if f != o],
+    )
+    def test_an_install_never_uses_another_familys_app(self, monkeypatch, tmp_path, family, other):
+        _app(tmp_path, name=_FAMILIES[other][2])
+        _in_family(monkeypatch, family)
+        bundles = svc.family_app_bundles((tmp_path / "Applications",))
+        monkeypatch.setattr(svc, "APP_BUNDLES", bundles)
+        assert svc.service_app_executable() is None
+
+
 class TestAdoptAppLaunch:
     def _launcher(self, monkeypatch, tmp_path, contents: str) -> Path:
         launcher = tmp_path / "live-gateway"
@@ -213,31 +276,84 @@ class TestAdoptAppLaunch:
         assert launcher.read_text() == svc.render_live_program(str(stable), app_executable=app)
 
 
+TRUSTED_LAUNCHCTL = "/bin/launchctl"
+
+
 class TestRestartIntoAppLaunch:
-    def test_restarts_when_this_process_is_the_launchd_job(self, monkeypatch):
+    @pytest.fixture(autouse=True)
+    def _trusted(self, monkeypatch):
+        from kiro_crew import platform_compat
+
+        monkeypatch.setattr(
+            platform_compat,
+            "trusted_system_bin",
+            lambda name: TRUSTED_LAUNCHCTL if name == "launchctl" else None,
+        )
+
+    def _job_pid(self, monkeypatch, pid: int) -> None:
         from kiro_crew.service import gateway_identity
+
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [pid])
+
+    def test_restarts_when_this_process_is_the_launchd_job(self, monkeypatch):
+        calls = []
+        self._job_pid(monkeypatch, os.getpid())
+        monkeypatch.setattr(svc, "restart", lambda **kw: calls.append(kw) or True)
+        assert svc.restart_into_app_launch() is True
+        assert calls == [{"launchctl": TRUSTED_LAUNCHCTL, "timeout": svc._KICKSTART_TIMEOUT_SECS}]
+
+    def test_the_kickstart_runs_the_trusted_launchctl_with_a_deadline(self, monkeypatch, tmp_path):
+        from unittest.mock import MagicMock, patch
+
+        plist = tmp_path / "dev.kirocrew.gateway.plist"
+        plist.write_bytes(b"")
+        monkeypatch.setattr(svc, "PLIST_PATH", plist)
+        self._job_pid(monkeypatch, os.getpid())
+        ok = MagicMock(returncode=0, stdout="", stderr="")
+        with patch("kiro_crew.service.macos.subprocess.run", return_value=ok) as run:
+            assert svc.restart_into_app_launch() is True
+        argv = run.call_args.args[0]
+        assert argv[:3] == [TRUSTED_LAUNCHCTL, "kickstart", "-k"]
+        assert run.call_args.kwargs["timeout"] == svc._KICKSTART_TIMEOUT_SECS
+
+    def test_a_stalled_kickstart_lets_startup_continue(self, monkeypatch, tmp_path, caplog):
+        from unittest.mock import patch
+
+        plist = tmp_path / "dev.kirocrew.gateway.plist"
+        plist.write_bytes(b"")
+        monkeypatch.setattr(svc, "PLIST_PATH", plist)
+        self._job_pid(monkeypatch, os.getpid())
+        stalled = subprocess.TimeoutExpired([TRUSTED_LAUNCHCTL], svc._KICKSTART_TIMEOUT_SECS)
+        with (
+            patch("kiro_crew.service.macos.subprocess.run", side_effect=stalled) as run,
+            caplog.at_level("WARNING"),
+        ):
+            assert svc.restart_into_app_launch() is False
+        run.assert_called_once()
+        assert run.call_args.args[0][:3] == [TRUSTED_LAUNCHCTL, "kickstart", "-k"]
+        assert any("did not answer the restart" in r.getMessage() for r in caplog.records)
+
+    def test_no_trusted_launchctl_means_no_restart(self, monkeypatch):
+        from kiro_crew import platform_compat
 
         calls = []
-        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getpid()])
-        monkeypatch.setattr(svc, "restart", lambda: calls.append("restart") or True)
-        assert svc.restart_into_app_launch() is True
-        assert calls == ["restart"]
+        monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda name: None)
+        self._job_pid(monkeypatch, os.getpid())
+        monkeypatch.setattr(svc, "restart", lambda **kw: calls.append(kw) or True)
+        assert svc.restart_into_app_launch() is False
+        assert calls == []
 
     def test_a_refused_restart_is_reported(self, monkeypatch, caplog):
-        from kiro_crew.service import gateway_identity
-
-        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getpid()])
-        monkeypatch.setattr(svc, "restart", lambda: False)
+        self._job_pid(monkeypatch, os.getpid())
+        monkeypatch.setattr(svc, "restart", lambda **kw: False)
         with caplog.at_level("WARNING"):
             assert svc.restart_into_app_launch() is False
         assert any("refused the restart" in r.getMessage() for r in caplog.records)
 
     def test_leaves_a_gateway_the_job_did_not_start(self, monkeypatch):
-        from kiro_crew.service import gateway_identity
-
         calls = []
-        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getpid() + 1])
-        monkeypatch.setattr(svc, "restart", lambda: calls.append("restart") or True)
+        self._job_pid(monkeypatch, os.getpid() + 1)
+        monkeypatch.setattr(svc, "restart", lambda **kw: calls.append(kw) or True)
         assert svc.restart_into_app_launch() is False
         assert calls == []
 
@@ -342,7 +458,6 @@ fs.writeFileSync(process.env.SHIM_VERDICTS, JSON.stringify({
 """
 
 _SHIM_TARGET = (
-    f"#!{sys.executable}\n"
     "import json, os, signal, sys\n"
     "signal.signal(signal.SIGTERM, lambda *_: os._exit(7))\n"
     "print(json.dumps({'argv': sys.argv[1:], 'node': os.environ.get('ELECTRON_RUN_AS_NODE'),"
@@ -388,7 +503,12 @@ def shim_run(tmp_path_factory):
     preload.write_text(_SHIM_SCENARIOS, encoding="utf-8")
     verdicts = tmp / "verdicts.json"
     fake_app = _exe(tmp / "app" / "main", f'#!/bin/sh\nexec "{NODE}" --require "{preload}" "$@"\n')
-    target = _exe(tmp / "target", _SHIM_TARGET)
+    script = tmp / "target.py"
+    script.write_text(_SHIM_TARGET, encoding="utf-8")
+    target = _exe(
+        tmp / "target",
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))} "$@"\n',
+    )
     launcher = tmp / "live-gateway"
     svc.write_live_program(
         svc.render_live_program(str(target), app_executable=str(fake_app)), launcher

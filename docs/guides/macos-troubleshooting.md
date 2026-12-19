@@ -229,19 +229,27 @@ install`), agent reads and shell commands in a project under `~/Documents`,
 The same project works outside those folders.
 
 macOS decides folder access by the process responsible for the reader. When
-`KiroCrew.app` is in `/Applications` or `~/Applications`, the service starts
-the gateway through the app, so the app is that process and the access you
-gave it applies. Check which launch your service uses:
+the app of your install's release family is in `/Applications` or
+`~/Applications` (`KiroCrew.app` for stable or insider, `KiroCrew Nightly.app`
+for nightly, `KiroCrew LTS.app` for LTS), the service starts the gateway
+through the app, so the app is that process and the access you gave it
+applies. Check which launch the running service used:
 
 ```bash
-grep -c ELECTRON_RUN_AS_NODE "$HOME/Library/Application Support/KiroCrew/live-gateway"
+pid="$(launchctl print "gui/$(id -u)/dev.kirocrew.gateway" | awk '$1 == "pid" {print $3}')"; ps -o command= -p "$pid"
 ```
 
-A count of `0` means the gateway starts without the app. That is the case when
-the app is not installed in either folder, or when the gateway has not started
-since an update. Install the app, then run `kirocrew restart`. Granting Full
-Disk Access to the gateway's Python is not needed and gives it more access than
-it needs.
+If `launchctl` can't find the service, it may have been installed while nobody
+was logged in at the desktop (for example over SSH). Use `user/$(id -u)` in
+place of `gui/$(id -u)`.
+
+A command that starts with the app's `Contents/MacOS` executable means the
+gateway runs through the app. Anything else means it started without the app.
+That is the case when your family's app is not installed in either folder, when
+it moved after the service last wrote its launcher, or when the gateway has not
+started since an update. Install the app, then run `kirocrew restart`. Granting
+Full Disk Access to the gateway's Python is not needed and gives it more access
+than it needs.
 
 ---
 
