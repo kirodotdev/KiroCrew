@@ -1739,12 +1739,13 @@ async def test_one_deeply_nested_skill_does_not_cost_the_other_copies(home, lang
 def screened(home, monkeypatch):
     """The default-tree skill folders each screened read opened, in call order.
 
-    Facts are kept from a file this test just wrote (no age floor).
+    Facts are kept from a file this test just wrote (no age floor), on any host.
     """
     import kiro_crew.hooks as hooks
 
     kiro, _checkout, _package = home
     monkeypatch.setattr(kas_skill_scope, "_SETTLED_NS", 0)
+    monkeypatch.setattr(kas_skill_scope, "_CTIME_IS_CREATION", False)
     seen: list[str] = []
     real = hooks.safe_read_prefix
     tree = str(kiro / "skills")
