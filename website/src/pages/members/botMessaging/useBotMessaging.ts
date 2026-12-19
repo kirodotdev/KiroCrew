@@ -134,8 +134,11 @@ export function useTimeline(channelId: string, latest: Msg[] | undefined) {
       // The new latest page starts past every row held: rows in between were
       // never read, so the pages above no longer join it.
       if (latest[0].id > newest) return fresh(channelId)
+      // The refreshed copies replace the held ones (an edit or a reaction since),
+      // so a row that later leaves the latest page keeps what was last read.
       const rows = union(p.rows, latest)
-      return rows.length === p.rows.length ? p : { ...p, rows }
+      const same = rows.length === p.rows.length && rows.every((r, i) => r === p.rows[i] || JSON.stringify(r) === JSON.stringify(p.rows[i]))
+      return same ? p : { ...p, rows }
     })
   }, [channelId, latest])
   const rows = useMemo(() => union(mine.rows, latest ?? []), [mine.rows, latest])

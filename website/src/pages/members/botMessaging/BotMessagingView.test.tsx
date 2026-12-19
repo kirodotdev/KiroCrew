@@ -577,6 +577,27 @@ describe('Bot messaging channel pane', () => {
     expect(screen.getByTestId('bot-messaging-show-older')).toBeInTheDocument()
   })
 
+  it('an edit seen on the latest page stays once that row leaves it', async () => {
+    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
+    let latest = rows(101, 300)
+    vi.spyOn(botMessagingApi, 'listMessages').mockImplementation(async (_id, before) => (before ? rows(51, 100) : latest))
+    let live: () => void = () => {}
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => { live = cb; return () => {} })
+    renderPane()
+    await screen.findByText('m300')
+    await act(async () => { fireEvent.click(screen.getByTestId('bot-messaging-show-older')) })
+    await screen.findByText('m51')
+    // Row 101 is edited: same ids, same count.
+    latest = [{ ...latest[0], text: 'm101 edited' }, ...latest.slice(1)]
+    await act(async () => { live() })
+    await screen.findByText('m101 edited')
+    // A new post pushes it off the latest page; the edit stays.
+    latest = [...rows(102, 300), { id: 301, by: 'momo', ts: 1801, text: 'm301', reacts: {} }]
+    await act(async () => { live() })
+    await screen.findByText('m301')
+    expect(screen.getByText('m101 edited')).toBeInTheDocument()
+  })
+
   it('a page still loading for one channel does not hold another channel\'s control', async () => {
     const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([TEAM, OPS])
