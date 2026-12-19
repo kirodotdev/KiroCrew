@@ -392,3 +392,17 @@ def test_a_grants_session_removes_a_source_only_under_read_write(library, settin
     gone = store.db.execute("SELECT 1 FROM sources WHERE id = ?", (ids["a"],)).fetchone() is None
     assert gone is removed
     assert answer.status == (200 if removed else 403)
+
+
+@pytest.mark.parametrize("bad_id", [7, ["x"]])
+def test_a_non_string_member_id_is_no_bot(bad_id):
+    from kiro_crew.dashboard.handlers import knowledge_access
+
+    agents = {
+        "ada": SimpleNamespace(member_id=bad_id, display_name="Ada"),
+        "bram": SimpleNamespace(member_id="m-bram", display_name=""),
+    }
+    with patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=SimpleNamespace(agents=agents)):
+        assert knowledge_access.audience_bot_names() == {"m-bram": "bram"}
+        assert knowledge_access.audience_bot_choices() == [{"name": "bram", "label": "bram"}]
+    assert audience.for_member(bad_id) is audience.GLOBAL_ONLY

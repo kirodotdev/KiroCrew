@@ -121,7 +121,7 @@ def audience_bot_names() -> dict[str, str]:
 
     names: dict[str, str] = {}
     for name, agent in KiroCrewConfig.load().agents.items():
-        member_id = getattr(agent, "member_id", "") or ""
+        member_id = audience.bot_member_id(getattr(agent, "member_id", None))
         if member_id:
             names[member_id] = name
     return names
@@ -133,7 +133,7 @@ def audience_bot_choices() -> list[dict[str, str]]:
 
     choices = []
     for name, agent in KiroCrewConfig.load().agents.items():
-        if getattr(agent, "member_id", "") or "":
+        if audience.bot_member_id(getattr(agent, "member_id", None)):
             label = (getattr(agent, "display_name", "") or "").strip() or name
             choices.append({"name": name, "label": label})
     return sorted(choices, key=lambda c: c["label"].casefold())

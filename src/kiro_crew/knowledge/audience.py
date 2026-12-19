@@ -60,8 +60,18 @@ OWNER = KnowledgeReader(owner=True)
 GLOBAL_ONLY = KnowledgeReader()
 
 
+def bot_member_id(value: object) -> str | None:
+    """*value* as a bot's member id: a non-empty ``str``, else None (no bot).
+
+    The store's column holds strings, so a number or a list from a hand-edited
+    config would never match a row; it reads as no bot instead.
+    """
+    return value if isinstance(value, str) and value else None
+
+
 def for_member(member_id: str | None) -> KnowledgeReader:
     """The reader for one bot, or Global only when there is no bot."""
+    member_id = bot_member_id(member_id)
     return KnowledgeReader(member_id=member_id) if member_id else GLOBAL_ONLY
 
 
