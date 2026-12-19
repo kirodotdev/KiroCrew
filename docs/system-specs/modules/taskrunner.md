@@ -1720,8 +1720,10 @@ an explicitly malformed field does not take that fallback. Existing crash recove
 resets interrupted task states and withdraws active runs' auto-approve grants.
 
 `save_progress` writes `TASK_PROGRESS.md` beside a spec only for persistent runs
-with a spec path. Ad-hoc saved plans have no spec file and create no project-visible
-progress file. Progress writes are best-effort; `load_checkpoint` returns no
+with a spec path. Its elapsed time runs from the run's `started_at` to its
+`finished_at`, or to now while the run has none: a resume clears `finished_at`
+as it stamps a new `started_at`, as a restart does. Ad-hoc saved
+plans have no spec file and create no project-visible progress file. Progress writes are best-effort; `load_checkpoint` returns no
 checkpoint when it cannot read one and otherwise recognizes completed task titles.
 A resume reads the same lines through `load_checkpoint_steps`, which names each
 completed task by the number and the title on its line, and `run` skips a step only
