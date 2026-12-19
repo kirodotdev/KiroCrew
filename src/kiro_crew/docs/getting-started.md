@@ -137,8 +137,8 @@ before its next turn.
 again. When the gateway's own environment already sets `KIRO_API_KEY`, the form
 has no key field: its **Use this key** button turns the same settings on for that
 key and writes nothing to `.env`. The form opens for such a key only when neither
-machine mode nor a workload identity is in use. While you are signed in, the form's **Use this key instead of my sign-in**
-box (`agent.kas_api_key_first`) puts the key ahead of your sign-in, which is kept
+machine mode nor a workload identity is in use. While you are signed in and neither machine mode nor a workload identity is in
+use, the form's **Use this key instead of my sign-in** box (`agent.kas_api_key_first`) puts the key ahead of your sign-in, which is kept
 for later. While the key comes first and your sign-in is still valid, **Use my
 sign-in instead** puts the sign-in first again and keeps the key saved. With the
 key not first, a stored sign-in wins even once it expires: the key takes over only
@@ -150,9 +150,12 @@ workload identity is in use: it puts the key ahead of your sign-in
 **Remove key** takes it out of `.env` and turns both key settings off. A key set
 in the gateway's own environment cannot be replaced or removed here: in place of
 **Remove key** it shows **Stop using key** while the engine uses it, which turns
-both key settings off and leaves the key set. A save that changes which sign-in
-the engine uses lets running work finish and starts agents on the new sign-in at
-their next turn; a save that leaves your sign-in first changes nothing for them. **Remove key** and **Stop using key** act like **Sign out**: the
+both key settings off and leaves the key set. A save that moves the engine between
+your sign-in and the key lets running work finish and starts agents on the new
+sign-in at their next turn. Replacing a key the engine already uses does the same
+for a chat in the middle of a turn, but stops an idle chat's agent at once, which
+ends any background job it still runs; that chat starts on the new key at its
+next turn. A save that leaves your sign-in first changes nothing for them. **Remove key** and **Stop using key** act like **Sign out**: the
 running sub-agents of an idle Kiro chat are cancelled, even ones that ran on your
 sign-in and never used the key. A teammate and a
 relayed remote pane do not see the form.
