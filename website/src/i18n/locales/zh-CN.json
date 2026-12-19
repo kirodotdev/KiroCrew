@@ -11926,6 +11926,7 @@
       "drop_into_folder": "放入 {{name}}",
       "drop_to_reference_session": "拖到此处可引用该会话",
       "duplicate": "分叉对话",
+      "fork_in_progress": "正在分叉…",
       "expand_folder_name": "展开文件夹 {{name}}",
       "expand_group_results": "展开 {{group}} 的结果",
       "failed_to_load_preview": "加载预览失败。",

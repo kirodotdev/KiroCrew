@@ -12199,6 +12199,7 @@
       "drop_into_folder": "{{name}}-এ ছাড়ুন",
       "drop_to_reference_session": "এই সেশনের রেফারেন্স যোগ করতে এখানে ছাড়ুন",
       "duplicate": "চ্যাট ফর্ক করো",
+      "fork_in_progress": "ফর্ক করা হচ্ছে…",
       "expand_folder_name": "{{name}} ফোল্ডার প্রসারিত করো",
       "expand_group_results": "{{group}} ফলাফল প্রসারিত করো",
       "failed_to_load_preview": "প্রিভিউ লোড করা যায়নি।",
