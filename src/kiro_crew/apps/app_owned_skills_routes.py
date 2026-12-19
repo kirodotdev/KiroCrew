@@ -81,9 +81,7 @@ def _refused(code: str, error: str, status: int) -> web.Response:
 
 
 async def _read_json(request: web.Request) -> dict[str, Any]:
-    from kiro_crew.dashboard.handlers._shared_request_body import (  # noqa: PLC0415
-        read_capped_body,
-    )
+    from kiro_crew.dashboard.handlers._shared import read_capped_body  # noqa: PLC0415
 
     raw = await read_capped_body(request, _MAX_BODY_BYTES)
     if raw is None:
