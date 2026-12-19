@@ -7001,6 +7001,8 @@
       "copy_link": "Copiar enlace",
       "download": "Descargar Tailscale",
       "hide_qr": "Ocultar",
+      "phone_signed_in": "Tu teléfono ha iniciado sesión.",
+      "sign_in_check_failed": "No se pudo comprobar si tu teléfono ha iniciado sesión.",
       "stop": "Desactivar",
       "recheck": "Volver a comprobar",
       "qr_alt": "Código QR que enlaza a este panel",

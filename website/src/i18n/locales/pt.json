@@ -7001,6 +7001,8 @@
       "copy_link": "Copiar link",
       "download": "Baixar o Tailscale",
       "hide_qr": "Ocultar",
+      "phone_signed_in": "Seu telefone está conectado.",
+      "sign_in_check_failed": "Não foi possível verificar se seu telefone está conectado.",
       "stop": "Desativar",
       "recheck": "Verificar",
       "qr_alt": "Código QR com link para este painel",
