@@ -422,11 +422,11 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
     return () => onShowAddChange?.(false)
   }, [showAdd, onShowAddChange])
   // Whom a new source is for ('' is Global), held by the page so a tab switch
-  // that remounts this list keeps it. Set only when a closed form opens: to a
-  // listed failed upload's choice, so a retry goes where the upload was meant
-  // to, else to the page picker's own value, never from the loaded bot list,
-  // so it does not depend on when that list arrives. While the form is open
-  // only the person changes it, never an async result.
+  // that remounts this list keeps it. Set only when a closed form opens: by
+  // the person, to the page picker's own value, never from the loaded bot
+  // list, so it does not depend on when that list arrives; by a failed upload
+  // (the effect below), to that upload's choice. While the form is open only
+  // the person changes it, never an async result.
   // A name that is no bot is refused by the server at save, and the form shows
   // that refusal. Without the page's pair (a list rendered on its own) the
   // list holds it itself.
@@ -440,11 +440,10 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
   const addForUnlisted = addFor !== '' && !audienceBots.some(b => b.name === addFor)
   const addForOptions = ['', ...audienceBots.map(b => b.name), ...(addForUnlisted ? [addFor] : [])]
   const addForLabels = [i18nT('pages.knowledge.audience.global'), ...audienceBots.map(b => b.label), ...(addForUnlisted ? [addFor] : [])]
-  const failedUpload = ingestionJobs.find(j => j.status === 'error')
   const openAdd = () => {
     if (!showAdd) {
       draft.current.open = true
-      setAddFor(failedUpload ? failedUpload.bot ?? '' : addAudienceBot(audience) ?? '')
+      setAddFor(addAudienceBot(audience) ?? '')
     }
     setShowAdd(true)
   }
@@ -468,6 +467,7 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
   // A file the server refused (an unsupported format, say) is known only once
   // the drop has closed the panel, so a new failed upload row opens a closed
   // form with that upload's choice. An open form is left as it is.
+  const failedUpload = ingestionJobs.find(j => j.status === 'error')
   useEffect(() => {
     if (!failedUpload) {
       // A remount with no failed row shows the form closed; say so, so a

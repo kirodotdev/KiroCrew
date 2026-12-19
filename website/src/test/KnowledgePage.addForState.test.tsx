@@ -7,10 +7,10 @@ import { MemoryRouter } from 'react-router-dom'
 /**
  * The Add Source form's For value is set only when a closed form opens, and
  * after that only the person changes it (GPT 6.1 on PR #53649). The real page
- * and the real SourcesList: a form opened after an upload failed (by the
- * failure, or by the person while the failed row is listed) takes that
- * upload's choice; a failure or a page picker change while the form is open
- * must not rewrite it; a picker naming
+ * and the real SourcesList: a form the person opens starts from the page
+ * picker; only a failure that reopens a closed form takes that upload's
+ * choice; a failure or a page picker change while the form is open must not
+ * rewrite it; a picker naming
  * a bot that no list holds keeps that name, so the For value never depends on
  * when the bot list arrives; the server refuses a name that is no bot at save
  * and the form shows that refusal.
@@ -194,18 +194,22 @@ describe('KnowledgePage — the Add Source For value belongs to the person', () 
     expect(ingestUrls()[1]).toContain('audience_bot=ada')
   })
 
-  it('restores the failed upload\'s bot when the person reopens the form while that row is listed', async () => {
+  it('starts a form the person reopens from the page picker, even while a failed Global upload is listed', async () => {
     ingestFails = 1
     await renderPage('')
     fireEvent.click(screen.getByText('+ Add Source'))
-    await pick('Available to', 'Ada')
     dropFile('a.md')
+    // The failed Global upload reopens the form; the person closes it.
     await screen.findByText('temporary failure')
+    expect(forTrigger()).toHaveTextContent('Global')
     closeForm()
+    await pick('Bot', 'Ada')
     fireEvent.click(screen.getByText('+ Add Source'))
     expect(forTrigger()).toHaveTextContent('Ada')
     fireEvent.click(screen.getByRole('radio', { name: 'Files and folders' }))
-    dropFile('a.md')
+    // The failed row is still listed in the form.
+    expect(screen.getByText('temporary failure')).toBeInTheDocument()
+    dropFile('b.md')
     await waitFor(() => expect(ingestUrls()).toHaveLength(2))
     expect(ingestUrls()[1]).toContain('audience_bot=ada')
   })
