@@ -6,7 +6,7 @@ created: 2026-11-13
 last-audited: 2026-12-19
 audited-at: 36df3353e4
 doc-pr: 36964
-implementation-prs: [37108]
+implementation-prs: [37108, 55609]
 tracking-issues: [36928, 41994]
 supersedes: []
 superseded-by: []
@@ -151,7 +151,7 @@ the resume message, the same check answered correctly. A chat whose first turn
 carried the block in its message is not affected, so no chat pays for the block
 twice.
 
-### 4.5 Kiro Crew's own engine (added 2026-12-19, #41994)
+### 4.5 Kiro Crew's own engine (added 2026-12-19, #41994, #55609)
 
 This document first left Kiro Crew's own engine on the first-message path "until a
 capture shows it applies a client prompt". It gets the head from
