@@ -175,7 +175,11 @@ def _write_semantic(
             metadata_changed = bool(
                 existing
                 and metadata
-                and any(current.get(field, "") != value for field, value in metadata.items())
+                and any(
+                    current.get(field, "") != value
+                    for field, value in metadata.items()
+                    if field not in record_meta._PROPOSAL_PROVENANCE
+                )
             )
             changed = bool(
                 existing

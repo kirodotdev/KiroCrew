@@ -395,6 +395,46 @@ def test_legacy_escaped_row_reaffirmed_with_identical_value_is_a_no_op(
     assert store.get_semantic("user.work_email")["value_json"] == json.dumps(value)
 
 
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_reaffirmed_fact_with_new_provenance_does_not_create_conflict_proposal(store):
+    fact(store, value="aurora")
+    result = store.set_semantic(
+        "user.work_email",
+        "aurora",
+        0.9,
+        "consolidation:chat:alice",
+        metadata={"source_ref": "span-2", "observed_at": "2026-12-19T10:00:00Z"},
+    )
+    assert result is None
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
+        ).fetchone()[0]
+        == 0
+    )
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM memory_revisions WHERE operation='observe'"
+        ).fetchone()[0]
+        == 1
+    )
+    # A non-provenance metadata change still creates a conflict proposal.
+    proposal = store.set_semantic(
+        "user.work_email",
+        "aurora",
+        0.9,
+        "consolidation:chat:alice",
+        metadata={"source_ref": "span-3", "scope": "work"},
+    )
+    assert proposal is not None
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
+        ).fetchone()[0]
+        == 1
+    )
+
+
 def test_fabricated_assistant_ambiguous_or_stale_corrections_cannot_replace(store):
     before = fact(store)
     assert correction(before, role="assistant") is None
