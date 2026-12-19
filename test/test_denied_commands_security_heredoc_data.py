@@ -65,6 +65,12 @@ def _floor(cmd: str) -> "str | None":
         f"python3 - <<'EOF'\n# coding: utf-8 (was: coding: latin-1)\nprint('`{_CLOUD}` \u00e9')\nEOF",
         f"python3 - <<'EOF'\n# coding:\nprint('`{_CLOUD}`')\nEOF",
         f"python3 - <<'EOF'\n# coding: \u672a\u6307\u5b9a\nprint('`{_CLOUD}`')\nEOF",
+        # The codec decodes the body as submitted, not the floor's lower-cased copy
+        # (a capital letter whose lower case cp1252 cannot decode).
+        f"python3 - <<'EOF'\n# coding: cp1252\n# \u010cesky\nprint('`{_CLOUD}`')\nEOF",
+        # Lines end where Python's tokenizer ends them: a ``\\r`` puts this cookie on
+        # line 3, where Python reads none.
+        f"python3 - <<'EOF'\n# note\n# note\r# coding: ascii\nprint('`{_CLOUD}` \u2014')\nEOF",
         f"python3 - <<'EOF'\n# -*- coding: latin-1 -*-\nprint('`{_CLOUD}`')\nEOF",
         # A codec that reads the body as other text that is inert too (Python runs
         # that text, and it only prints).
@@ -178,6 +184,7 @@ def test_executed_heredoc_body_is_still_refused(cmd):
         "# coding:\nprint('\u00e9')",
         "# Encoding: (plain text)\nprint('\u00e9')",
         "# coding: \u672a\u6307\u5b9a\nprint('\u00e9')",
+        "# note\n# note\r# coding: ascii\nprint('\u2014')",
         # A codec that reads the body as the same text, as latin-1 does an ASCII one.
         "# -*- coding: latin-1 -*-\nprint('x')",
         "# coding: iso-8859-1\nprint('x')",
