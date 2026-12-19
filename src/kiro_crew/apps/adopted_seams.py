@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import inspect
 import logging
 import sys
 from pathlib import Path
@@ -121,6 +122,18 @@ def _load_hook(name: str, tree: Path, hook: str) -> Callable[..., Any]:
     return found
 
 
+def _takes_registry(hook: Callable[..., Any]) -> bool:
+    """Whether *hook* accepts the registry as a positional argument.
+
+    A tree adopted at an earlier pin ships ``register()`` with no parameter, which
+    registers through ``kiro_crew.apps.seams`` itself; it is called with none.
+    """
+    parameters = inspect.signature(hook).parameters.values()
+    return any(
+        p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL) for p in parameters
+    )
+
+
 def _activation_refusal(name: str) -> str:
     """Why governance or admission keeps *name*'s code from running, or ``""``.
 
@@ -187,7 +200,7 @@ def register_adopted_seams(name: str, registry: ModuleType) -> list[str]:
         register = _load_hook(name, tree, registry.ADOPTED_SEAMS_HOOK)
     except FileNotFoundError:
         return []
-    answer = register(OwnIdRegistry(name, registry))
+    answer = register(OwnIdRegistry(name, registry)) if _takes_registry(register) else register()
     problems = (
         [p for p in answer if isinstance(p, str)] if isinstance(answer, (list, tuple)) else []
     )
