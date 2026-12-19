@@ -149,6 +149,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SHELL_RESERVED_WORDS,
         _git_publish_floor_tags,
         _git_push_args,
+        _git_push_name_may_run,
         _git_push_view,
         _git_push_views,
         _has_git_push_word_pair,
@@ -581,7 +582,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.security import inline_payload as _inline_payload  # noqa: F401
     from kiro_crew.security import shell_commands as _shell_commands  # noqa: F401
     from kiro_crew.security import shell_normalizer as _shell_normalizer  # noqa: F401
-    from kiro_crew.security.call_views import substitution_budget  # noqa: F401
+    from kiro_crew.security.call_views import once_per_call, substitution_budget  # noqa: F401
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _GIT_PUBLISH_UNGATED,
     )

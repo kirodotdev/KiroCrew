@@ -434,6 +434,8 @@ The implicit form (`--force-with-lease` with no SHA) silently accepts a
 just-fetched remote-tracking ref, so a maintainer commit pushed between iterations is
 overwritten without the lease firing. The pin must record the remote tip *before*
 any fetch/rebase/squash that could advance the ref.
+The push names the recorded SHA itself, not a shell variable: the push floor
+refuses any `$` expansion in a push, because it cannot verify the target.
 
 The pre-squash ancestor check (`git merge-base --is-ancestor origin/<branch> HEAD`)
 is not re-run after the squash because it can never pass on a rewritten branch — the
