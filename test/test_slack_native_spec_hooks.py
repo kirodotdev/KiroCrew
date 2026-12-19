@@ -13,15 +13,18 @@ check and the user's own hook files are stubbed out.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from slack_handler_helpers import FakeProvider, FakeSessionManager
 
 import kiro_crew.config.paths as paths_mod
 import kiro_crew.hooks as hooks_mod
+from conftest import MockSlackClient
 from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
@@ -36,7 +39,13 @@ from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import KiroCrewAgentConfig
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, ScriptHookResult, ToolHookResult
-from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, LLMEvent
+from kiro_crew.providers.base import (
+    EVENT_PERMISSION_REQUEST,
+    EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
+    LLMEvent,
+)
 from kiro_crew.slack import handler
 from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
@@ -312,3 +321,306 @@ async def test_an_unreadable_started_spec_refuses_though_a_bot_shares_its_name(
     assert runs == []
     client.reject_tool.assert_awaited_once_with("r1")
     client.approve_tool.assert_not_awaited()
+
+
+# ── the spec's other events on a whole native turn ────────────────────────────
+
+
+def _write_observer_spec() -> None:
+    agents = paths_mod.kiro_agents_dir()
+    agents.mkdir(parents=True, exist_ok=True)
+    hooks = {
+        "agentSpawn": [{"command": "spawn"}],
+        "userPromptSubmit": [{"command": "prompt"}],
+        "postToolUse": [{"matcher": "execute_bash", "command": "post"}],
+        "stop": [{"command": "stop"}],
+    }
+    spec = {"name": _AGENT, "prompt": "p", "tools": ["*"], "hooks": hooks}
+    (agents / f"{_AGENT}.json").write_text(json.dumps(spec), encoding="utf-8")
+
+
+class _KasProvider(FakeProvider):
+    """A KAS session running the spec's agent that runs one shell call and replies."""
+
+    capabilities = capabilities_for(ACP_BACKEND_KAS)
+    session_id = "acp-1"
+    kas_projected_agent = _AGENT
+    _agent = _AGENT
+
+    def __init__(self, cwd: str) -> None:
+        super().__init__(
+            [
+                LLMEvent(
+                    kind=EVENT_TOOL_CALL,
+                    tool_call_id="t1",
+                    title="Running: echo hi",
+                    tool_kind="execute",
+                    is_shell=True,
+                    harness_tool_id="run_command",
+                ),
+                LLMEvent(
+                    kind=EVENT_TOOL_RESULT,
+                    tool_call_id="t1",
+                    tool_status="completed",
+                    tool_output="hi",
+                ),
+                LLMEvent(kind=EVENT_TEXT_CHUNK, text="Ran it."),
+            ]
+        )
+        self.cwd = cwd
+        self.prompts: list[str] = []
+
+    async def stream(self, message, timeout=120.0):
+        self.prompts.append(str(message))
+        async for event in super().stream(message, timeout):
+            yield event
+
+
+def test_a_native_turn_fires_the_specs_other_four_events(tmp_path, runs, monkeypatch):
+    """The repro: a review-mode channel's turn ran only the spec's preToolUse hooks."""
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+    provider = _KasProvider(str(tmp_path))
+    sessions = FakeSessionManager(provider)
+
+    async def turn(text: str, ts: str) -> None:
+        await handler.handle_message(MockSlackClient(), sessions, "C1", text, None, ts, "U_OWNER")
+
+    asyncio.run(turn("run echo hi", "m1"))
+    assert runs == ["spawn", "prompt", "post", "stop"]
+    assert "run echo hi" in provider.prompts[0]
+
+    # A later message on the same session starts none: no agentSpawn.
+    runs.clear()
+    asyncio.run(turn("again", "m2"))
+    assert runs == ["prompt", "post", "stop"]
+
+
+def test_a_stop_during_the_specs_prompt_hooks_never_opens_the_stream(tmp_path, runs, monkeypatch):
+    """A channel turn runs no Hooks-page hook, so the spec's prompt hooks are the only
+    await before the stream: a Stop pressed while they run still drops the message."""
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+    provider = _KasProvider(str(tmp_path))
+
+    class _Sessions(FakeSessionManager):
+        stops = 0
+        rearmed: list[str] = []
+
+        def stop_generation(self, key):
+            return self.stops
+
+        def rearm_first_turn(self, key, provider, *, resumed):
+            self.rearmed.append(key)
+
+    sessions = _Sessions(provider)
+    sessions.rearmed = []
+    hook_run = hooks_mod.run_script_hook
+
+    async def run(hook, context="", hook_event=None, **kwargs):
+        if hook.command == "prompt":
+            sessions.stops += 1  # the person presses Stop while the hook runs
+        return await hook_run(hook, context, hook_event, **kwargs)
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", run)
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(), sessions, "C1", "run echo hi", None, "m1", "U_OWNER"
+        )
+    )
+    assert runs == ["spawn", "prompt"]
+    assert provider.prompts == []
+    # The new session's first turn never reached the model, so it is handed back.
+    assert len(sessions.rearmed) == 1
+
+
+def test_an_owner_dm_with_context_building_hands_the_spec_hook_the_senders_text(
+    tmp_path, runs, monkeypatch
+):
+    """The owner's 1:1 DM runs the Hooks page's hooks, which get the sender's text; the
+    spec's ``userPromptSubmit`` gets the same text, not the context-built prompt."""
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+    provider = _KasProvider(str(tmp_path))
+    sessions = FakeSessionManager(provider)
+    prompts: list[str] = []
+    hook_run = hooks_mod.run_script_hook
+
+    async def run(hook, context="", hook_event=None, **kwargs):
+        if hook.command == "prompt":
+            prompts.append(context)
+        return await hook_run(hook, context, hook_event, **kwargs)
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", run)
+    context_builder = MagicMock()
+    context_builder.build_message = MagicMock(
+        side_effect=lambda text, *_a, **_k: ("[built context]\n\n" + text, MagicMock())
+    )
+    context_builder.conversation_log = None
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(),
+            sessions,
+            "D1",
+            "deploy staging",
+            None,
+            "m1",
+            "U_OWNER",
+            context_builder=context_builder,
+        )
+    )
+    assert runs == ["spawn", "prompt", "post", "stop"]
+    assert prompts == ["deploy staging"]
+    # The backend still gets the built prompt.
+    assert "[built context]" in provider.prompts[0]
+
+
+def test_a_script_that_is_a_saved_hook_and_a_spec_hook_runs_once_on_the_owners_dm(
+    tmp_path, runs, monkeypatch
+):
+    """One userPromptSubmit fire runs the Hooks page's hooks and the spec's, so the same
+    command registered both ways runs, and is injected, once."""
+    import kiro_crew.messaging.script_hooks as messaging_hooks
+    from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT, ScriptHook, ScriptHookStore
+
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+    saved = ScriptHookStore(load=False)
+    saved._path = tmp_path / "hooks.json"
+    saved._hooks = {
+        "p": ScriptHook(id="p", name="p", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command="prompt")
+    }
+    monkeypatch.setattr(hooks_mod, "get_global_hook_store", lambda: saved)
+    monkeypatch.setattr(messaging_hooks, "get_global_hook_store", lambda: saved)
+    hook_run = hooks_mod.run_script_hook
+
+    async def run(hook, context="", hook_event=None, **kwargs):
+        result = await hook_run(hook, context, hook_event, **kwargs)
+        if hook.command == "prompt":
+            # Ran to an exit with output, as a real run records it.
+            result.command, result.stdout = hook.command, "PROMPT-HOOK-OUTPUT"
+        return result
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", run)
+    provider = _KasProvider(str(tmp_path))
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(),
+            FakeSessionManager(provider),
+            "D1",
+            "run echo hi",
+            None,
+            "m1",
+            "U_OWNER",
+        )
+    )
+    assert runs.count("prompt") == 1
+    assert provider.prompts[0].count("PROMPT-HOOK-OUTPUT") == 1
+
+
+def test_a_lost_session_replay_does_not_fire_user_prompt_submit_again(tmp_path, runs, monkeypatch):
+    """A backend that lost the session replays the message once on a re-loaded one:
+    the replay carries the first attempt's spec turn, so userPromptSubmit fires once."""
+    from kiro_crew.acp.client import AcpError
+
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+
+    class _LosesFirst(_KasProvider):
+        async def stream(self, message, timeout=120.0):
+            self.prompts.append(str(message))
+            if len(self.prompts) == 1:
+                raise AcpError("Session not found: 3f2a-backend-sid")
+            async for event in FakeProvider.stream(self, message, timeout):
+                yield event
+
+    provider = _LosesFirst(str(tmp_path))
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(),
+            FakeSessionManager(provider),
+            "C1",
+            "run echo hi",
+            None,
+            "m1",
+            "U_OWNER",
+        )
+    )
+    assert len(provider.prompts) == 2
+    assert runs.count("prompt") == 1
+    assert runs[-2:] == ["post", "stop"]
+    assert "run echo hi" in provider.prompts[1]
+
+
+def test_a_transient_compaction_replay_does_not_fire_user_prompt_submit_again(
+    tmp_path, runs, monkeypatch
+):
+    """A turn abandoned on a transient compaction failure is replayed on a reset
+    session: the replay carries the first attempt's spec turn, so userPromptSubmit
+    fires once."""
+    from kiro_crew.acp.types import STOP_REASON_COMPACTION_FAILED
+
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+
+    class _CompactionFailsFirst(_KasProvider):
+        last_compaction_transient = True
+
+        async def stream(self, message, timeout=120.0):
+            self.prompts.append(str(message))
+            if len(self.prompts) == 1:
+                yield LLMEvent(kind="complete", stop_reason=STOP_REASON_COMPACTION_FAILED)
+                return
+            async for event in FakeProvider.stream(self, message, timeout):
+                yield event
+
+    provider = _CompactionFailsFirst(str(tmp_path))
+    sessions = FakeSessionManager(provider)
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(), sessions, "C1", "run echo hi", None, "m1", "U_OWNER"
+        )
+    )
+    assert len(provider.prompts) == 2
+    assert any(r.startswith("reset:") for r in sessions.removed)
+    assert runs.count("prompt") == 1
+    # The abandoned first attempt did not land, so only the replay fires stop.
+    assert runs.count("stop") == 1
+    assert runs[-2:] == ["post", "stop"]
+    assert "run echo hi" in provider.prompts[1]
+
+
+def test_a_channel_turn_runs_no_hooks_page_hook_on_the_other_four_events(
+    tmp_path, runs, monkeypatch
+):
+    """A channel turn fires only the spec's hooks: a Hooks page hook saved on the same
+    four events stays out of it."""
+    from kiro_crew.hooks import (
+        HOOK_EVENT_AGENT_SPAWN,
+        HOOK_EVENT_POST_TOOL_USE,
+        HOOK_EVENT_STOP,
+        HOOK_EVENT_USER_PROMPT_SUBMIT,
+        ScriptHookStore,
+    )
+
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    hooks_dir = tmp_path / "hooks"
+    hooks_dir.mkdir()
+    store = ScriptHookStore(hooks_dir)
+    for event in (
+        HOOK_EVENT_AGENT_SPAWN,
+        HOOK_EVENT_USER_PROMPT_SUBMIT,
+        HOOK_EVENT_POST_TOOL_USE,
+        HOOK_EVENT_STOP,
+    ):
+        store.create({"name": f"page-{event}", "event": event, "command": f"page-{event}"})
+    monkeypatch.setattr(hooks_mod, "_global_script_hook_store", store)
+    _write_observer_spec()
+    provider = _KasProvider(str(tmp_path))
+    sessions = FakeSessionManager(provider)
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(), sessions, "C1", "run echo hi", None, "m1", "U_OWNER"
+        )
+    )
+    assert runs == ["spawn", "prompt", "post", "stop"]

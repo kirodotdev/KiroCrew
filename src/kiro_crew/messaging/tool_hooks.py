@@ -136,13 +136,23 @@ class ChannelTurnHooks:
         sid = getattr(self._provider, "session_id", "")
         return sid if isinstance(sid, str) else ""
 
-    async def prompt_context(self, *, is_new: bool) -> list[str]:
-        """Fire ``AgentSpawn`` (on a new session) and ``UserPromptSubmit``; their context."""
+    async def prompt_context(
+        self, *, is_new: bool, prompt_turn: ScriptHookTurn | None = None
+    ) -> list[str]:
+        """Fire ``AgentSpawn`` (on a new session) and ``UserPromptSubmit``; their context.
+
+        *prompt_turn* is the Hooks page's turn on the same message when its hooks
+        run beside this one's (a native Slack turn on the owner's DM): its
+        ``UserPromptSubmit`` fires instead, with the spec's hooks in the same fire, so
+        a script that is both a saved hook and a spec hook runs once.
+        """
         sid = self._acp_session_id()
         spawned = (
             await fire_agent_spawn(self.turn, self.observed, acp_session_id=sid) if is_new else []
         )
-        return spawned + await fire_prompt_submit(self.turn, self.observed, acp_session_id=sid)
+        return spawned + await fire_prompt_submit(
+            prompt_turn or self.turn, self.observed, acp_session_id=sid
+        )
 
     async def stop(self, reply: str) -> None:
         await fire_stop(self.turn, reply, self.observed, acp_session_id=self._acp_session_id())
