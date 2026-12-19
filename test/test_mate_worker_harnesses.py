@@ -329,6 +329,35 @@ def test_a_pinned_bots_chat_row_names_the_pin_not_the_member_setting(monkeypatch
     assert "this bot's settings" not in picked
 
 
+@pytest.mark.asyncio
+async def test_the_tool_limits_row_sends_a_bot_to_its_harness_setting(monkeypatch):
+    """A bot's chat gets the bot's harness setting and its button; a chat that
+    picked its own harness gets the start-anew step and no button."""
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin("")
+    exc = RuntimeError("capability_tool_limits_unsupported")
+
+    text, meta = await turn_failures._tool_limits_row("dashboard:member-pinbot", exc)
+    assert meta["member"] == "pinbot"
+    assert "picked" not in meta["notice_args"]
+    assert "In this bot's settings, pick an agent harness that can" in text
+
+    member_sessions.note_session_backend_pick("dashboard:chat-7", ACP_BACKEND_CODEX)
+    text, meta = await turn_failures._tool_limits_row("dashboard:chat-7", exc)
+    assert "member" not in meta
+    assert meta["notice_args"]["picked"] == 1
+    assert "Start a new chat on an agent harness that can." in text
+
+    # A chat that is not a bot's own follows no bot setting, pick or not.
+    text, meta = await turn_failures._tool_limits_row("dashboard:chat-8", exc)
+    assert "member" not in meta
+    assert meta["notice_args"]["picked"] == 1
+    assert "Start a new chat on an agent harness that can." in text
+
+
 def test_the_tool_limits_row_names_the_harness_the_session_runs_on(monkeypatch):
     """The ``capability_tool_limits_unsupported`` row names the harness, not the
     member setting a pin outranks, and a session's own pick outranks the pin."""

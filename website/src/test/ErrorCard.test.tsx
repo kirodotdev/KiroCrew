@@ -968,3 +968,22 @@ describe('a card that stands for a run of identical failures (#38910)', () => {
     expect(screen.getByTestId('error-card-continue')).toBeVisible()
   })
 })
+
+describe('a tool-limits refusal with a bot named', () => {
+  afterEach(() => cleanup())
+
+  it('offers the bot\'s settings button and no Resume', () => {
+    const open = vi.fn()
+    render(
+      <Provider store={createTestStore()}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ErrorCard content="x" meta={{ notice: 'capability_tool_limits_unsupported', member: 'reviewer' } as ChatMessage['meta']} onOpenToolLimits={open} onContinue={() => undefined} />
+        </QueryClientProvider>
+      </Provider>,
+    )
+    fireEvent.click(screen.getByTestId('error-card-open-bot'))
+    expect(screen.getByTestId('error-card-open-bot')).toHaveTextContent(i18nT('pages.chat.errorCard.open_crewmate', { name: 'reviewer' }))
+    expect(open).toHaveBeenCalledOnce()
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+  })
+})

@@ -12,6 +12,7 @@ import { selectContinuable, selectResumeInterrupted, selectTrailingSendUnconfirm
 import type { ChatMessage } from '../../../types'
 import { KIRO_SIGN_IN_PATH } from '../../developer/kiroSignInLink'
 import type { CapabilityFix, FreshSessionState, RepairImagesState } from '../ErrorCard'
+import type { OpenMateSessionsState } from '../../../lib/crewMode'
 import { authRequiredIsNewest, newestErrorOwnsRecovery } from '../transcriptRenderers'
 
 /** A slot's repair-images state and the error row it was pressed for. */
@@ -130,6 +131,12 @@ export function useTurnRecovery({
   // whose Built from field picks the agent (`foreign_private_copy`,
   // `parent_identity_changed`).
   const openMemberCapabilities = useCallback((member: string, fix: CapabilityFix = 'capabilities') => {
+    if (fix === 'profile') {
+      // The bot's Agent harness setting, on its Profile tab's Settings page.
+      const state: OpenMateSessionsState = { openMateSessions: true, tab: 'profile', setting: 'acp_backend' }
+      navigate(`/members?member=${encodeURIComponent(member)}`, { state })
+      return
+    }
     const pane = fix === 'capabilities' ? '&pane=capabilities' : ''
     navigate(`/capabilities?tab=crews&crew=${encodeURIComponent(member)}${pane}`)
   }, [navigate])

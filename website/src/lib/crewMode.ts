@@ -59,11 +59,15 @@ export function mateRootOf(row: { mate_root?: string | null } | null | undefined
 /** Navigation state asking the Mates page to open the named member's Profile
  *  card once that member is active: on Sessions (a mate session's breadcrumb)
  *  unless the opener names a `tab` (the sidebar bot row menu's Profile). */
-export interface OpenMateSessionsState { openMateSessions: true; tab?: ProfileTab }
+export interface OpenMateSessionsState { openMateSessions: true; tab?: ProfileTab; setting?: 'acp_backend' }
 export function wantsMateSessions(state: unknown): boolean {
   return !!state && typeof state === 'object' && (state as Partial<OpenMateSessionsState>).openMateSessions === true
 }
 /** The `tab` an `OpenMateSessionsState` names, unchecked: the page validates it against its own tabs. */
+/** The Profile setting an `OpenMateSessionsState` asks to open, when it names the one it may. */
+export function requestedMateSetting(state: unknown): 'acp_backend' | undefined {
+  return wantsMateSessions(state) && (state as Partial<OpenMateSessionsState>).setting === 'acp_backend' ? 'acp_backend' : undefined
+}
 export function requestedMateProfileTab(state: unknown): unknown {
   return wantsMateSessions(state) ? (state as Partial<OpenMateSessionsState>).tab : undefined
 }

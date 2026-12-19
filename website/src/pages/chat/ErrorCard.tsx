@@ -34,7 +34,7 @@ import { useRestartRefusal } from '../../hooks/useRestartRefusal'
 /** Where a capability refusal's fix lives: the member's Approvals section in
  *  the crewmate editor, or the editor itself (its Built from field picks the
  *  agent). */
-export type CapabilityFix = 'capabilities' | 'member'
+export type CapabilityFix = 'capabilities' | 'member' | 'profile'
 
 /** Session-start refusals the backend stamps (`meta.code`) from
  *  `agent_capabilities.prepare_member_capabilities`
@@ -428,6 +428,8 @@ export interface ErrorCardProps {
    * (embed, popout) and for a code whose fix is outside the dashboard.
    */
   onOpenCapabilities?: () => void
+  /** Opens the bot's settings, where its agent harness is picked, for a tool-limits refusal. */
+  onOpenToolLimits?: () => void
   /**
    * For a `private_template_shadowed` row: open the project agent file that
    * hides the member's own one, in the side panel. Omitted when no absolute
@@ -778,6 +780,7 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
     onRestartGateway,
     onOpenCapabilities,
     onOpenFile,
+    onOpenToolLimits,
     onOpenTurnLimit,
     turnLimitSlot,
     onFreshSession,
@@ -1188,6 +1191,25 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
               {i18nT('pages.chat.errorCard.default_model')}
             </button>
           )}
+        </div>
+      </div>
+    )
+  }
+  if (onOpenToolLimits) {
+    return (
+      <div
+        className="bg-danger-subtle ring-1 ring-inset forced-colors:border ring-danger/20 rounded-md self-center w-full max-w-full min-w-0 px-3 py-2 flex flex-col gap-2 animate-scale-in"
+        data-testid="error-card"
+        data-tool-limits="true"
+      >
+        <div className="text-danger text-[13px] leading-5 min-w-0" style={{ overflowWrap: 'anywhere' }}>
+          {withOriginLink(displayText)}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Btn primary type="button" onClick={onOpenToolLimits} className={ACTION_BTN} data-testid="error-card-open-bot">
+            <Settings size={12} className="lucide-inline shrink-0" aria-hidden="true" />
+            {i18nT('pages.chat.errorCard.open_crewmate', { name: String((meta as { member?: unknown } | undefined)?.member ?? '') })}
+          </Btn>
         </div>
       </div>
     )
