@@ -205,6 +205,9 @@ export interface CustomThemeData {
   light: Record<string, string>
   /** Capability tier: 0 color · 1 branded · 2 experience. Absent ⇒ 0. */
   level?: number
+  /** `'palette'` when an installed pack's theme.json opts its Settings icon
+   *  tiles into its palette (`buildCustomThemeCss`). Absent: the fixed hues. */
+  settingsTiles?: 'palette'
   /** L1/L2 asset descriptor from the backend (installed themes only). */
   assets?: ThemeAssets
 }
