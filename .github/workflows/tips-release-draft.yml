@@ -248,6 +248,15 @@ jobs:
             git push origin "$BRANCH"
           fi
           if gh pr view "$BRANCH" --json state --jq .state 2>/dev/null | grep -q OPEN; then
+            # The description keeps its frozen sections and any reviewer text; the new report
+            # and test verdict go in a comment, so nothing stale sits beside the new diff.
+            {
+              echo "The draft branch was replaced by a new run. Report for this head:"
+              echo
+              sed -n '/^## What changed/,/^## Backwards compatibility/p' "$body" | sed '$d'
+              echo "Tips tests in the drafting job: $TESTS"
+            } > "$RUNNER_TEMP/refresh-note.md"
+            gh pr comment "$BRANCH" --body-file "$RUNNER_TEMP/refresh-note.md"
             echo "::notice::The open pull request for $BRANCH is updated; close and reopen it to test the new head."
             exit 0
           fi

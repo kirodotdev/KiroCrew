@@ -753,6 +753,14 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _encodable(row: object) -> bool:
+    try:
+        json.dumps(row, ensure_ascii=False).encode("utf-8")
+    except (UnicodeEncodeError, TypeError, ValueError):
+        return False
+    return True
+
+
 def clean_drafts(drafts: object, res: "Result") -> dict:
     """Keep only well-shaped rows of a model reply, and say what was dropped. A reply is
     JSON the model wrote from untrusted notes, so nothing in it is trusted to have a type."""
@@ -774,6 +782,8 @@ def clean_drafts(drafts: object, res: "Result") -> dict:
                 res.dropped.append((f"{kind} row", "needs a string id"))
             elif kind == "update" and not isinstance(row.get("fields"), dict):
                 res.dropped.append((f"update {row.get('id')}", "needs an object of fields"))
+            elif not _encodable(row):
+                res.dropped.append((f"{kind} row", "text that cannot be written as UTF-8"))
             else:
                 if kind == "add":  # untyped extras must not reach the code that iterates them
                     when = row.get("when")
@@ -798,6 +808,13 @@ def _control_removed(old: tf.Snapshot, new: tf.Snapshot, route: str) -> bool:
         ):
             return True
     return False
+
+
+def _gone_now(tip: dict, snap: tf.Snapshot, corpus: str) -> bool:
+    """True when something the tip names, or the control its button highlights, is missing on
+    this checkout. A removal found in the release tags is only a candidate until this holds."""
+    route = str((tip.get("action") or {}).get("route", ""))
+    return bool(_live_problems(tip, snap, corpus) or (route and highlight_problems(snap, route)))
 
 
 def _live_problems(tip: dict, snap: tf.Snapshot, corpus: str) -> list[str]:
@@ -934,7 +951,7 @@ def apply_drafts(root: Path, ctx: dict, drafts: dict) -> Result:
     ]
     for tid in dict.fromkeys([*by_release, *nominated]):
         found = next(((n, t) for n, tips in banks.items() for t in tips if t["id"] == tid), None)
-        if found is None or not (tid in by_release or _live_problems(found[1], new, corpus)):
+        if found is None or not _gone_now(found[1], new, corpus):
             res.dropped.append((f"retire {tid}", "no such tip, or nothing it names is gone"))
             continue
         bank, tip = found
@@ -1005,8 +1022,11 @@ def apply_drafts(root: Path, ctx: dict, drafts: dict) -> Result:
             else:
                 res.dropped.append((f"when for {entry['id']}", "unknown trigger token"))
         res.added.append({**entry, "_bank": bank_key, "_ref": _text(draft.get("ref"))})
+    rendered = {
+        name: render_bank(data[name]).encode("utf-8") for name in bank_paths
+    }  # before any write
     for name, p in bank_paths.items():
-        p.write_text(render_bank(data[name]), encoding="utf-8")
+        p.write_bytes(rendered[name])
     if has_context:
         context_path.write_text(render_bank(context), encoding="utf-8")
     return res

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from scripts import tips_freshness as tf
 from scripts import tips_from_release as tr
 
@@ -25,7 +26,7 @@ LOCALES = "website/src/i18n/locales"
 def _git(root: Path, *args: str) -> None:
     subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-        cwd=root, check=True, capture_output=True,
+        cwd=root, check=True, capture_output=True, timeout=FALLBACK_TIMEOUT_SECS,
     )  # fmt: skip
 
 
@@ -529,6 +530,35 @@ class TestRules:
         entry = {"title": "T", "body": "Do **a**.", "action": {"label": "Open"}}
         bad = {"de": {"title": ["Titel"], "body": "Tue **a**.", "action": "Offnen"}}
         assert any("not a string" in m for m in tr.check_translations(entry, bad, ["de"]))
+
+    def test_a_removal_in_the_tags_is_not_enough_when_the_button_works_here(
+        self, tmp_path: Path
+    ) -> None:
+        root = _tree(tmp_path)
+        ctx = _ctx(root)
+        ctx["changes"]["routes_removed"].append(
+            "/apps"
+        )  # removed in the release tags, present on this checkout
+        apps_tip = {
+            "id": "apps-tip",
+            "title": "Apps",
+            "body": "Open it.",
+            "action": {"kind": "route", "label": "Open", "route": "/apps"},
+        }
+        _write(root, tf.BANK_FILES["curated"], _bank([apps_tip]))
+        res = tr.apply_drafts(root, ctx, {})
+        assert not any("apps-tip" in r for r in res.retired)
+
+    def test_text_that_cannot_be_written_never_empties_a_bank(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path)
+        _write(root, tf.BANK_FILES["exploratory"], _bank([]))
+        tip = {"id": "side", "body": "Bad \ud800 text.", "requires": []}
+        res = tr.apply_drafts(root, _ctx(root), {"add": [{"bank": "thinking", "tip": tip}]})
+        assert not res.added
+        assert (
+            json.loads((root / tf.BANK_FILES["exploratory"]).read_text(encoding="utf-8"))["tips"]
+            == []
+        )
 
     def test_a_malformed_button_url_is_dropped_not_fatal(self, tmp_path: Path) -> None:
         root = _tree(tmp_path)
