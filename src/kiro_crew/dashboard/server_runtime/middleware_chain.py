@@ -276,8 +276,9 @@ def _install_dashboard_middlewares(
     app.middlewares[:] = [
         # Outermost: privacy-safe per-route latency. Times the FULL
         # in-gateway handling (all middleware + handler). Labels are limited to
-        # method / bounded route_template / status_class — never a real path,
-        # query, id, or body — so it cannot leak content or explode cardinality.
+        # method / bounded route_template / status_class, plus the constant
+        # ``path`` a session-control route marks — never a real path, query, id,
+        # or body — so it cannot leak content or explode cardinality.
         make_route_latency_middleware(),
         # Next, before any layer that awaits: whether the caller's session runs a
         # Dashboard card turn as the request arrives, so stopping that turn while the
