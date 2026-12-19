@@ -748,8 +748,8 @@ so every later admission charges a row at the price it was admitted at:
   line per run, `Subagent <id> session shared: ...` or `... dedicated: <reason>`.
   When `is_session_sharing_eligible` says no, the reason names the check that
   failed, read from the session manager's `session_sharing_refusal`: the parent
-  session is not open, it loaded member capabilities, its harness hosts no
-  sub-agent sessions, or, on KAS, the first term of
+  session is not open, it loaded member capabilities, it is marked to restart on
+  the current sign-in, its harness hosts no sub-agent sessions, or, on KAS, the first term of
   `kas_subagent_sharing.subagent_host_refusal` that fails.
   Only a real `True` prices a start shared; an unknown answer is priced dedicated. Native
   subtasks (kiro-cli `use_subagent` and similar) never reach this gate.
@@ -6471,7 +6471,15 @@ Decision + lifecycle:
 - `_create_shared_session()` resolves the parent's `AcpRuntime` via
   `_get_parent_runtime()` (falling back to `SessionManager.get_subagent_runtime()`
   — a companion runtime), calls `runtime.create_session()`, and wraps the handle
-  in `AcpSessionProvider`. `SubagentInfo._session_sharing` / `_shared_provider`
+  in `AcpSessionProvider`. A parent marked to restart on the current sign-in
+  (`is_retiring`) hosts no new session: `_create_shared_session()` checks before
+  `create_session()`, and `turn_session._start_session` checks again once the session
+  comes back, answered at once or adopted late (`_await_late_start`). A session it
+  finds on the parent runtime the start was planned on, while the parent is marked or
+  no longer on that runtime (its next turn replaced it), is shut down before any turn
+  and `_create_shared_session()` runs once more, which opens it on the companion
+  runtime or the parent's new one.
+  `SubagentInfo._session_sharing` / `_shared_provider`
   record the shared path. That provider is outside the session registry, and
   the run's turn goes on after its parent's has ended, so when no registered
   turn is in flight the prevent-sleep poll's turn signal

@@ -527,6 +527,186 @@ class TestSpawnIdentityStamp:
         assert smap._draining_bg_runtimes == []
 
     @pytest.mark.asyncio
+    async def test_a_sign_in_priority_switch_parks_live_stamped_companion_runtimes(
+        self,
+    ) -> None:
+        """A LOGIN/API_KEY priority switch can keep the fingerprint unchanged.
+
+        Every companion runtime then matches the live stamp, so the spare would keep
+        it claimable on the previous credential. ``defer_sessions`` parks each one
+        to drain, busy or idle, never killing it, so new work spawns a fresh one.
+        """
+
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.session import SessionManager
+
+        smap = SessionManager(KiroCrewConfig())
+        bg = self._fake_runtime("cli-a", busy=True)
+        sub = self._fake_runtime("cli-a")
+        foreign = self._fake_runtime("cli-a", kiro=False)
+        smap._bg_runtime = bg  # type: ignore[assignment]
+        smap._subagent_runtimes["parent"] = sub  # type: ignore[index]
+        smap._subagent_runtimes["claude"] = foreign  # type: ignore[index]
+
+        await smap.retire_kiro_identity_sessions(
+            fingerprint="cli-a", spare_children=True, defer_sessions=True
+        )
+
+        assert bg.killed == [] and sub.killed == []
+        assert smap._bg_runtime is None and bg in smap._draining_bg_runtimes
+        assert "parent" not in smap._subagent_runtimes
+        assert sub in smap._draining_subagent_runtimes
+        assert smap._subagent_runtimes["claude"] is foreign
+
+    @pytest.mark.asyncio
+    async def test_a_sign_in_priority_switch_parks_a_companion_still_starting(self) -> None:
+        """A companion launched before the switch can publish after the park pass.
+
+        Its start holds the per-parent lock until it publishes, so the sweep waits for
+        that lock and the park takes the runtime instead of leaving it claimable.
+        """
+
+        from typing import Literal
+
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.session import SessionManager
+        from kiro_crew.testing.wait import await_until, finished
+
+        class _StartLock(asyncio.Lock):
+            def __init__(self) -> None:
+                super().__init__()
+                self.contended = asyncio.Event()
+
+            async def acquire(self) -> Literal[True]:
+                if self.locked():
+                    self.contended.set()
+                return await super().acquire()
+
+        smap = SessionManager(KiroCrewConfig())
+        sub = self._fake_runtime("cli-a")
+        lock = _StartLock()
+        smap._subagent_runtime_locks["parent"] = lock
+        await lock.acquire()
+
+        async def _publish_once_waited_for() -> None:
+            await lock.contended.wait()
+            smap._subagent_runtimes["parent"] = sub  # type: ignore[index]
+            lock.release()
+
+        start = asyncio.create_task(_publish_once_waited_for())
+        await finished(
+            smap.retire_kiro_identity_sessions(
+                fingerprint="cli-a", spare_children=True, defer_sessions=True
+            ),
+            "the priority-switch sweep",
+        )
+        # A sweep that never waited lets the start publish only now, after it returned.
+        lock.contended.set()
+        await await_until(start, what="the companion start")
+
+        assert "parent" not in smap._subagent_runtimes
+        assert sub in smap._draining_subagent_runtimes and sub.killed == []
+
+    @pytest.mark.asyncio
+    async def test_a_sign_in_priority_switch_parks_registered_companions_before_waiting(
+        self,
+    ) -> None:
+        """A registered companion leaves the registry before the sweep waits for a start.
+
+        That wait lasts as long as the start's spawn, and a companion still registered
+        meanwhile is handed to new sub-agent work on the previous sign-in.
+        """
+
+        from typing import Literal
+
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.session import SessionManager
+        from kiro_crew.testing.wait import await_until, finished
+
+        class _StartLock(asyncio.Lock):
+            def __init__(self) -> None:
+                super().__init__()
+                self.contended = asyncio.Event()
+
+            async def acquire(self) -> Literal[True]:
+                if self.locked():
+                    self.contended.set()
+                return await super().acquire()
+
+        smap = SessionManager(KiroCrewConfig())
+        registered = self._fake_runtime("cli-a")
+        starting = self._fake_runtime("cli-a")
+        smap._subagent_runtimes["registered"] = registered  # type: ignore[index]
+        lock = _StartLock()
+        smap._subagent_runtime_locks["starting"] = lock
+        await lock.acquire()
+        claimable_during_wait: list[bool] = []
+
+        async def _publish_once_waited_for() -> None:
+            await lock.contended.wait()
+            claimable_during_wait.append("registered" in smap._subagent_runtimes)
+            smap._subagent_runtimes["starting"] = starting  # type: ignore[index]
+            lock.release()
+
+        start = asyncio.create_task(_publish_once_waited_for())
+        await finished(
+            smap.retire_kiro_identity_sessions(
+                fingerprint="cli-a", spare_children=True, defer_sessions=True
+            ),
+            "the priority-switch sweep",
+        )
+        lock.contended.set()
+        await await_until(start, what="the companion start")
+
+        assert claimable_during_wait == [False]
+        assert "registered" not in smap._subagent_runtimes
+        assert "starting" not in smap._subagent_runtimes
+        assert registered in smap._draining_subagent_runtimes and registered.killed == []
+        assert starting in smap._draining_subagent_runtimes and starting.killed == []
+
+    @pytest.mark.asyncio
+    async def test_a_sign_in_priority_switch_closes_kiro_chat_processes_to_joins(self) -> None:
+        """A new chat must not join a process a Kiro chat started before the switch.
+
+        Under chat runtime sharing the join key carries the unchanged fingerprint, so
+        ``defer_sessions`` closes every Kiro engine process to joins, one whose founding
+        chat has not registered yet included. A process on another harness stays open.
+        """
+
+        from test_chat_runtime_sharing import FakeRuntime, a_key, spawner
+
+        import kiro_crew.runtime_ownership as ro
+        from kiro_crew.config import KiroCrewConfig
+        from kiro_crew.session import SessionManager, _Session
+        from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+        ro._reset_for_tests()
+        try:
+            live = ro.RUNTIME_OWNERSHIP
+            founded, other, fresh = (FakeRuntime(pid=UNALLOCATABLE_PID) for _ in range(3))
+            founded.uses_kiro_identity_store = True  # type: ignore[attr-defined]
+            # Published by its founder, whose chat registers only after the sweep's scan.
+            await live.acquire(a_key(), "dashboard:chat-1-1", spawner(founded), cap=10)
+            await live.acquire(a_key(agent="other"), "dashboard:chat-2-1", spawner(other), cap=10)
+            smap = SessionManager(KiroCrewConfig())
+            kiro, other_harness = _FakeProvider(""), _FakeProvider("claude")
+            smap._sessions["kiro"] = _Session(provider=kiro)  # type: ignore[arg-type]
+            smap._sessions["claude"] = _Session(provider=other_harness)  # type: ignore[arg-type]
+
+            await smap.retire_kiro_identity_sessions(
+                fingerprint="cli-a", spare_children=True, defer_sessions=True
+            )
+
+            new = await live.acquire(a_key(), "dashboard:chat-3-1", spawner(fresh), cap=10)
+            assert new.runtime is fresh and new.joined is False
+            kept = await live.acquire(a_key(agent="other"), "dashboard:chat-4-1", spawner(), cap=10)
+            assert kept.runtime is other and kept.joined is True
+            assert smap._sessions["kiro"].retire_on_identity_change is True
+            assert smap._sessions["claude"].retire_on_identity_change is False
+        finally:
+            ro._reset_for_tests()
+
+    @pytest.mark.asyncio
     async def test_matching_unstamped_or_foreign_runtimes_are_never_retired(self) -> None:
         """The healthy-host invariant extends to the registries.
 

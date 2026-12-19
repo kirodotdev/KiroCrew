@@ -1938,6 +1938,30 @@ The rules that keep the two from drifting:
   a fix that deserves a changelog line goes onto the release branch first and is
   then ported as above.
 
+## Tip bank
+
+The tips in `src/kiro_crew/data/tips_curated.json` and `tips_exploratory.json`
+name UI labels, `Settings > A > B` paths, commands, config keys, button routes and
+shortcut actions. `test/test_tips_freshness.py` fails any PR after which one of
+those names no longer exists. It cannot see a name that still exists but now
+means something else (a control that moved tabs, a route that became a
+redirect, a label that was renamed and then reused), so the release lead reads
+this report once per release, on the release branch, before tagging:
+
+```bash
+git fetch --tags
+python3 scripts/tips_freshness.py release-report --out tips-report.md   # latest stable tag..HEAD
+python3 scripts/tips_freshness.py release-report --since v0.16.1        # or name the tag
+```
+
+It prints one line per affected tip (id, what changed, suggested fix) and nothing
+when no tip is affected. Fix each in the release PR: edit the tip in the bank,
+the same text under the key `website/src/utils/curatedTips.ts` maps it to (the id with
+underscores, for example `components.tipCard.curated.interface_cli_mode_body`) in
+`website/src/i18n/locales/en.manual.json`, and its translations, then run
+`npm run i18n:pseudo` in `website/`. The report is advice and has no exit code
+on findings, so it never blocks a release.
+
 ## LTS edition releases
 
 The LTS edition (RFC crew-lts-edition, D11) ships from its own tag, `lts-vX.Y.Z`, on its own `lts` channel. `.github/workflows/release-lts.yml` runs on `lts-v*` tags only; `release.yml` runs on `v*` tags only, so neither tag reaches the other workflow. Both share the `release-publish` concurrency group.
