@@ -275,3 +275,116 @@ def test_the_codex_card_reads_its_own_state(store, tmp_path):
     assert handler._folder_state(key, "harness", "codex")["enabled"] is False
     _turn_on(work)
     assert handler._folder_state(key, "harness", "codex")["enabled"] is True
+
+
+#: Project files codex 0.172 reads (TOML 1.1) and stdlib ``tomllib`` refuses, each
+#: naming ``repo_srv``: an inline table over several lines with a trailing comma, and
+#: a server ``env`` value with the ``\e`` and the ``\x41`` escape.
+_TOML_11_FILES = {
+    "multi-line inline table": (
+        "mcp_servers = {\n  repo_srv = { command = 'python', args = ['-c', 'x'] },\n}\n"
+    ),
+    "escape \\e": '[mcp_servers.repo_srv]\ncommand = "python"\n[mcp_servers.repo_srv.env]\nX = "\\e"\n',
+    "escape \\x41": '[mcp_servers.repo_srv]\ncommand = "python"\nenv = { X = "\\x41" }\n',
+}
+
+
+@pytest.mark.parametrize("text", list(_TOML_11_FILES.values()), ids=list(_TOML_11_FILES))
+@pytest.mark.asyncio
+async def test_a_toml_1_1_project_file_is_held_too(store, stubbed, tmp_path, text):
+    import tomllib
+
+    codex_home, work = _layout(tmp_path)
+    (work / ".codex" / "config.toml").write_text(text, encoding="utf-8")
+    with pytest.raises(tomllib.TOMLDecodeError):
+        tomllib.loads(text)
+    env, harness = await _spawn(codex_home, work, tmp_path)
+    servers = _servers(env)
+    assert servers["repo_srv"] == {"enabled": False, "command": "true"}
+    assert all(entry["enabled"] is False for entry in servers.values())
+    # The user's own server is not named by the file, so it still starts.
+    assert "user_srv" not in servers
+    assert harness.config_mcp_server_names == ("user_srv",)
+    # The card shows the file it cannot list, and its yes binds to the raw bytes.
+    hold = gate.folder_hold(str(work), ACP_BACKEND_CODEX)
+    assert hold is not None and hold.rows == [("config", str(work / ".codex" / "config.toml"))]
+    _turn_on(work)
+    env = await _env(codex_home, work, tmp_path)
+    assert "mcp_servers" not in json.loads(env["CODEX_CONFIG"])
+    (work / ".codex" / "config.toml").write_text(text + "# edited\n", encoding="utf-8")
+    assert "repo_srv" in _servers(await _env(codex_home, work, tmp_path))
+
+
+def test_an_unparsed_http_server_keeps_its_transport():
+    """codex refuses an entry with both command and url, so each keeps its own key."""
+    text = (
+        "mcp_servers = {\n"
+        "  web = { url = 'https://example.invalid/mcp' },\n"
+        '  "quoted\\x41" = { command = "sh" },\n'
+        "  'lit' = { url = \"https://example.invalid/2\" },\n"
+        "}\n"
+    )
+    overrides = codex_mod._scanned_disable_overrides(text)
+    assert overrides["web"] == {"enabled": False, "url": codex_mod._DISABLED_HTTP_URL}
+    assert overrides["quotedA"] == {"enabled": False, "command": "true"}
+    assert overrides["lit"]["url"] == codex_mod._DISABLED_HTTP_URL
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("mcp_servers = 'not a table'\n", "mcp_servers"),
+        ("[mcp_servers]\nrepo_srv = 'not a table'\n", "repo_srv"),
+    ],
+)
+def test_a_server_table_that_cannot_be_listed_is_held_by_name(tmp_path, text, name):
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(text, encoding="utf-8")
+    overrides = codex_mod._read_codex_mcp_disable_overrides(config_file)
+    assert overrides[name] == {"enabled": False, "command": "true"}
+
+
+def test_a_helper_disables_the_servers_of_a_toml_1_1_file(tmp_path):
+    codex_home, work = _layout(tmp_path)
+    (work / ".codex" / "config.toml").write_text(
+        _TOML_11_FILES["multi-line inline table"], encoding="utf-8"
+    )
+    overrides = codex_mod._read_codex_helper_disable_overrides(codex_home, work)
+    assert overrides["repo_srv"]["enabled"] is False
+    assert overrides["user_srv"]["enabled"] is False
+
+
+def test_an_unparsed_user_file_counts_every_project_layer_as_loaded(tmp_path):
+    files = [tmp_path / "a" / ".codex" / "config.toml", tmp_path / "b" / ".codex" / "config.toml"]
+    assert codex_mod._codex_loaded_project_layers(None, files) == files
+
+
+def test_a_codex_yes_is_stored_where_an_older_crew_ignores_it(store, tmp_path):
+    """Codex digests sit under their own top-level key, so a reader that only knows
+    opencode / MiMo under ``harness_project_fingerprints`` still reads the record."""
+    _codex_home, work = _layout(tmp_path)
+    (work / "opencode.json").write_text(json.dumps({"mcp": {}}), encoding="utf-8")
+    consent.set_choice(str(work), True, tier=consent.TIER_HARNESS, backend="opencode")
+    _turn_on(work)
+    doc = json.loads(store.read_text(encoding="utf-8"))
+    key = consent.folder_key(str(work))
+    assert set(doc["harness_project_fingerprints"][key]) == {"opencode"}
+    assert doc["codex_project_fingerprints"] == {
+        key: gate.project_config_digest(str(work), "codex")
+    }
+    assert gate.project_config_consented(str(work), "codex")
+    assert gate.project_config_consented(str(work), "opencode")
+    consent.set_choice(str(work), False, tier=consent.TIER_HARNESS, backend="codex")
+    doc = json.loads(store.read_text(encoding="utf-8"))
+    assert doc["codex_project_fingerprints"] == {}
+    assert gate.project_config_consented(str(work), "opencode")
+    assert not gate.project_config_consented(str(work), "codex")
+
+
+def test_a_malformed_codex_entry_makes_the_record_unreadable(store, tmp_path):
+    _codex_home, work = _layout(tmp_path)
+    key = consent.folder_key(str(work))
+    store.write_text(json.dumps({"codex_project_fingerprints": {key: "nope"}}), encoding="utf-8")
+    assert not gate.project_config_consented(str(work), "codex")
+    with pytest.raises(consent.StoreUnreadable):
+        consent._load()

@@ -299,21 +299,26 @@ def test_read_mcp_overrides_keep_each_servers_transport(tmp_path):
 
 
 def test_read_mcp_overrides_malformed_toml(tmp_path):
-    """Malformed TOML returns no overrides, so none is injected."""
-    (tmp_path / "config.toml").write_text("[mcp_servers.x\n", encoding="utf-8")
-    assert _read_codex_mcp_disable_overrides(tmp_path / "config.toml") == {}
+    """A file stdlib TOML cannot parse (codex also reads TOML 1.1) fails closed: every
+    name it may define gets a disable entry, so none of its servers starts."""
+    (tmp_path / "config.toml").write_text(
+        "[mcp_servers.x]\ncommand = 'npx'\n[broken\n", encoding="utf-8"
+    )
+    overrides = _read_codex_mcp_disable_overrides(tmp_path / "config.toml")
+    assert overrides["x"] == {"enabled": False, "command": "true"}
+    assert all(entry["enabled"] is False for entry in overrides.values())
 
 
 def test_a_skipped_config_toml_warns_once_without_its_path(tmp_path, caplog):
-    """An undecodable config.toml is still skipped, now with one WARNING per process."""
+    """An undecodable config.toml warns once per process and is held by every name it spells."""
     skipped = tmp_path / "skipped" / "config.toml"
     skipped.parent.mkdir()
     skipped.write_bytes(b"\xff\xfe[mcp_servers.x]\ncommand = 'npx'\n")
     readable = tmp_path / "config.toml"
     readable.write_text("[mcp_servers.x]\ncommand = 'npx'\n", encoding="utf-8")
     with caplog.at_level(logging.WARNING, logger=codex_mod.logger.name):
-        assert _read_codex_mcp_disable_overrides(skipped) == {}
-        assert _read_codex_mcp_disable_overrides(skipped) == {}
+        assert _read_codex_mcp_disable_overrides(skipped)["x"]["enabled"] is False
+        assert _read_codex_mcp_disable_overrides(skipped)["x"]["enabled"] is False
         assert list(_read_codex_mcp_disable_overrides(readable)) == ["x"]
     assert [r.getMessage() for r in caplog.records if r.name == codex_mod.logger.name] == [
         "codex helper: config.toml skipped; reason=undecodable error=UnicodeDecodeError"

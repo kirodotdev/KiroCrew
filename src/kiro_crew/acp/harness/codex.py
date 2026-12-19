@@ -160,6 +160,7 @@ from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.client_spawn_env import _CODEX_ACP_PKG_ENTRY, CODEX_ACP_BIN
 from kiro_crew.acp.codex_sqlite import SQLITE_HOME_ENV, seed_private_state
 from kiro_crew.acp.codex_subagent_wire import CODEX_CLIENT_CAPABILITIES
+from kiro_crew.acp.harness import codex_key_scan
 from kiro_crew.acp.harness._common import MembershipHarness
 from kiro_crew.acp.harness.base import (
     NotificationAliases,
@@ -240,6 +241,20 @@ def _log_skipped_config(config_file: Path, reason: str, exc: Exception) -> None:
     )
 
 
+def _scanned_disable_overrides(text: str) -> dict[str, dict[str, Any]]:
+    """One disable entry for every name unparsed *text* may define
+    (:func:`~kiro_crew.acp.harness.codex_key_scan.server_transports`), carrying the
+    transport key that name looks to use."""
+    return {
+        name: (
+            {"enabled": False, "url": _DISABLED_HTTP_URL}
+            if transport == "url"
+            else {"enabled": False, "command": _DISABLED_STDIO_COMMAND}
+        )
+        for name, transport in codex_key_scan.server_transports(text).items()
+    }
+
+
 def _read_codex_config(config_file: Path) -> dict[str, Any]:
     """One parsed ``config.toml``, or ``{}``.
 
@@ -298,13 +313,26 @@ def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, 
     Each entry also carries a placeholder for the transport key the server
     uses (``command`` or ``url``), so it still parses if the server is gone
     from ``config.toml`` by the time codex reads it. A server with neither key
-    is left out: codex already rejects it without this override. Read through
-    :func:`_read_codex_mcp_servers`, so a missing, unreadable or malformed file
-    yields ``{}`` and the caller injects no override. Blocking file I/O: call it
-    through ``asyncio.to_thread``.
+    is left out: codex already rejects it without this override. A missing or
+    unreadable file yields ``{}``. A file stdlib ``tomllib`` cannot parse, or whose
+    ``mcp_servers`` is not a table of tables, fails closed: every name it may define
+    gets a disable entry (:func:`_scanned_disable_overrides`). Blocking file I/O:
+    call it through ``asyncio.to_thread``.
     """
+    text = codex_key_scan.read_config_text(
+        config_file, functools.partial(_log_skipped_config, config_file)
+    )
+    if text is None:
+        return {}
+    servers: Any = None
+    with contextlib.suppress(tomllib.TOMLDecodeError, RecursionError):
+        servers = tomllib.loads(text).get("mcp_servers", {})
+    if not isinstance(servers, dict) or not all(isinstance(e, dict) for e in servers.values()):
+        # Not a file stdlib TOML reads (codex reads TOML 1.1), or a table it cannot
+        # list: every name the file may define is disabled, so none starts unasked.
+        return _scanned_disable_overrides(text)
     overrides: dict[str, dict[str, Any]] = {}
-    for name, entry in _read_codex_mcp_servers(config_file).items():
+    for name, entry in servers.items():
         if "command" in entry:
             overrides[name] = {"enabled": False, "command": _DISABLED_STDIO_COMMAND}
         elif "url" in entry:
@@ -388,7 +416,7 @@ def _codex_main_checkout(project_root: Path) -> Path | None:
 
 
 def _codex_loaded_project_layers(
-    user_config: Mapping[str, Any], project_files: list[Path]
+    user_config: Mapping[str, Any] | None, project_files: list[Path]
 ) -> list[Path]:
     """The project layers among *project_files* (root first) that codex loads.
 
@@ -396,9 +424,13 @@ def _codex_loaded_project_layers(
     own folder, project root or repository root (:func:`_codex_main_checkout`) has
     ``trust_level = "trusted"`` under the user config's ``[projects]``. codex-acp
     marks each session's own folder trusted, so the cwd's layer always loads.
+    *user_config* ``None`` (a user file stdlib TOML cannot parse) counts every layer
+    as loaded.
     """
     if not project_files:
         return []
+    if user_config is None:
+        return list(project_files)
     projects = user_config.get("projects")
     trusted = {
         _codex_trust_key(Path(key))
@@ -430,7 +462,10 @@ def _codex_held_project_overrides(
     of a project layer codex loads gets an ``enabled = false`` entry. The user's own
     ``config.toml`` is never a project layer here, so its servers keep loading; a
     project entry that reuses a user server's name is held too, since codex would run
-    the project's command under it. ``{}`` when nothing is held. A failed consent read
+    the project's command under it. A layer stdlib TOML cannot read (codex also reads
+    TOML 1.1) is held by every name it may define, so a user server whose name it
+    spells is off in that folder until the yes; the yes binds to the file's bytes, so
+    it covers such a file too. ``{}`` when nothing is held. A failed consent read
     holds. Blocking file I/O.
 
     shortcut: built once per process for the spawn's *work_dir*, while codex re-reads
@@ -441,9 +476,16 @@ def _codex_held_project_overrides(
         return {}
     user_file = codex_home / "config.toml"
     user_key = _codex_trust_key(user_file)
+    user_text = codex_key_scan.read_config_text(user_file)
+    user_config: dict[str, Any] | None = {}
+    if user_text is not None:
+        try:
+            user_config = tomllib.loads(user_text)
+        except (tomllib.TOMLDecodeError, RecursionError):
+            user_config = None  # its trusted folders are unknown: every layer loads
     overrides: dict[str, dict[str, Any]] = {}
     for config_file in _codex_loaded_project_layers(
-        _read_codex_config(user_file), _codex_project_config_files(work_dir)
+        user_config, _codex_project_config_files(work_dir)
     ):
         if _codex_trust_key(config_file) != user_key:
             overrides.update(_read_codex_mcp_disable_overrides(config_file))

@@ -43,7 +43,7 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -122,7 +122,31 @@ _CLAUDE_PRINTS_KEY = "claude_settings_fingerprints"
 _HARNESS_PRINTS_KEY = "harness_project_fingerprints"
 #: The backend ids a harness-project digest may be stored under. Any other key makes
 #: the whole record unreadable (hold everything), so a typo cannot pass as consent.
-_HARNESS_BACKENDS = frozenset({"opencode", "mimocode", "codex"})
+_HARNESS_BACKENDS = frozenset({"opencode", "mimocode"})
+#: Codex's digests, ``{folder: digest}``, under their own top-level key: an older Crew
+#: reads :data:`_HARNESS_PRINTS_KEY` with the closed set above and ignores unknown
+#: top-level keys, so a Codex yes does not make the record unreadable there.
+_CODEX_PRINTS_KEY = "codex_project_fingerprints"
+_CODEX_BACKEND = "codex"
+
+
+def _harness_prints(doc: Mapping[str, Any]) -> dict[str, dict[str, str]]:
+    """Every harness digest of *doc* by folder, then backend, Codex's included."""
+    harness = {key: dict(prints) for key, prints in doc.get(_HARNESS_PRINTS_KEY, {}).items()}
+    for key, digest in doc.get(_CODEX_PRINTS_KEY, {}).items():
+        harness.setdefault(key, {})[_CODEX_BACKEND] = digest
+    return harness
+
+
+def _store_harness_prints(doc: dict[str, Any], harness: Mapping[str, Mapping[str, str]]) -> None:
+    """Write :func:`_harness_prints`'s shape back: Codex's digests to their own key."""
+    codex = {key: p[_CODEX_BACKEND] for key, p in harness.items() if _CODEX_BACKEND in p}
+    doc[_HARNESS_PRINTS_KEY] = {
+        key: {b: d for b, d in p.items() if b != _CODEX_BACKEND}
+        for key, p in harness.items()
+        if key not in codex or len(p) > 1
+    }
+    doc[_CODEX_PRINTS_KEY] = codex
 
 
 class StoreUnreadable(OSError):
@@ -248,6 +272,11 @@ def _load() -> dict[str, Any]:
         for k, v in harness.items()
     ):
         raise StoreUnreadable("project-hooks consent store has an unknown harness config entry")
+    codex = doc.get(_CODEX_PRINTS_KEY, {})
+    if not isinstance(codex, dict) or not all(
+        isinstance(k, str) and _is_fingerprint(v) for k, v in codex.items()
+    ):
+        raise StoreUnreadable("project-hooks consent store has an unknown Codex config entry")
     claude = doc.get(_CLAUDE_PRINTS_KEY, {})
     if not isinstance(claude, dict) or not all(
         isinstance(k, str)
@@ -997,7 +1026,7 @@ def harness_project_consented(
             "project-hooks consent store is unreadable; harness project config stays off"
         )
         return False
-    return bool(digest) and doc.get(_HARNESS_PRINTS_KEY, {}).get(key, {}).get(backend) == digest
+    return bool(digest) and _harness_prints(doc).get(key, {}).get(backend) == digest
 
 
 def claude_settings_prints(key: str) -> dict[str, str]:
@@ -1130,7 +1159,7 @@ def set_choice(
         folders = dict(doc.get("folders", {}))
         prints = dict(doc.get("hook_fingerprints", {}))
         claude = dict(doc.get(_CLAUDE_PRINTS_KEY, {}))
-        harness = dict(doc.get(_HARNESS_PRINTS_KEY, {}))
+        harness = _harness_prints(doc)
         if do_folder:
             if key not in folders and len(folders) >= _MAX_FOLDERS:
                 # Never evict: a dropped Crew turn-off would hand the folder back to
@@ -1206,7 +1235,7 @@ def set_choice(
         doc["folders"] = folders
         doc["hook_fingerprints"] = prints
         doc[_CLAUDE_PRINTS_KEY] = claude
-        doc[_HARNESS_PRINTS_KEY] = harness
+        _store_harness_prints(doc, harness)
         _write(doc)
     return key
 
