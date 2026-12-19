@@ -115,7 +115,7 @@ class TestCuratedTips:
             ("computer-use", ("supported macOS or Windows host", "policy allows"), ()),
             (
                 "interfaces",
-                ("terminal", "Slack"),
+                ("Slack", "chat app"),
                 ("phone", "Getting Started", "Discord", "Telegram"),
             ),
             (

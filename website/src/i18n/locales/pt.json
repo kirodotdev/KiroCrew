@@ -6413,7 +6413,7 @@
         "always_on_service_title": "Mantenha a Crew disponível na sua ausência",
         "always_on_service_body": "Precisa do {{productName}} enquanto está fora? No Linux com systemd ou no macOS com launchd, execute **kirocrew service install**.",
         "interfaces_title": "Continue a partir de outra interface",
-        "interfaces_body": "Quer a Crew em um terminal ou no Slack?",
+        "interfaces_body": "Quer a Crew no Slack ou em outro app de chat?",
         "approval_modes_title": "Escolha um modo de aprovação",
         "approval_modes_body": "Quando o seletor de modo de aprovação estiver disponível, abra-o na caixa de mensagem e escolha um dos modos oferecidos. **Normal**, **Leituras** e **Confiança** definem a postura deste chat e podem encerrar uma substituição ativa em todo o app. **YOLO**, quando oferecido, vale para todos os chats.",
         "shortcuts_help_title": "Veja todos os atalhos de teclado",

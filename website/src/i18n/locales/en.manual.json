@@ -4875,7 +4875,7 @@
         "always_on_service_title": "Keep Crew available while away",
         "always_on_service_body": "Need {{productName}} while you're away? On Linux with systemd or macOS with launchd, run **kirocrew service install**.",
         "interfaces_title": "Continue from another interface",
-        "interfaces_body": "Want Crew in a terminal or Slack?",
+        "interfaces_body": "Want Crew in Slack or another chat app?",
         "approval_modes_title": "Choose an approval mode",
         "approval_modes_body": "When the approval-mode picker is available, open it in the message box and choose an offered mode. **Normal**, **Reads**, and **Trust** set this chat's posture and can end an active app-wide override. **YOLO**, when offered, applies to every chat.",
         "shortcuts_help_title": "See every keyboard shortcut",

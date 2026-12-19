@@ -6302,7 +6302,7 @@
         "always_on_service_title": "दूर रहने पर भी Crew उपलब्ध रखो",
         "always_on_service_body": "तुम्हारे दूर रहने पर भी {{productName}} चाहिए? systemd वाले Linux या launchd वाले macOS पर **kirocrew service install** चलाओ।",
         "interfaces_title": "किसी दूसरे इंटरफ़ेस से जारी रखो",
-        "interfaces_body": "Crew को टर्मिनल या Slack में चाहते हो?",
+        "interfaces_body": "Crew को Slack या किसी दूसरे चैट ऐप में चाहते हो?",
         "approval_modes_title": "अनुमोदन मोड चुनो",
         "approval_modes_body": "जब अनुमोदन-मोड पिकर उपलब्ध हो, तो उसे संदेश बॉक्स में खोलो और दिया गया कोई मोड चुनो। **सामान्य**, **रीड्स** और **ट्रस्ट** इस चैट का रुख तय करते हैं और पूरे ऐप पर चल रहा कोई सक्रिय ओवरराइड खत्म कर सकते हैं। **YOLO**, जब दिया गया हो, हर चैट पर लागू होता है।",
         "shortcuts_help_title": "हर कीबोर्ड शॉर्टकट देखो",
