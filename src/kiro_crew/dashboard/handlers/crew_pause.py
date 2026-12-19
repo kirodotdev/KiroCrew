@@ -206,9 +206,10 @@ async def _pause(request: web.Request) -> web.Response:
         else:
             asked = [*asked, *late]
     settled = True
+    #: Typed turns whose early write failed: written again once the stops settled.
+    unwritten: list[str] = []
 
     async def _stop_and_record(key: str) -> tuple[bool, bool]:
-        nonlocal settled
         ok, wake = await _stop_reading_wake(state, key)
         if ok and not wake and key in wakes:
             # A Bot's typed turn that stopped, and was not a job wake nor read one:
@@ -219,14 +220,8 @@ async def _pause(request: web.Request) -> web.Response:
             try:
                 await asyncio.shield(asyncio.to_thread(crew_pause.pause, root, [], [key]))
             except OSError:
-                # Unrecorded, the typed turn is not continued; nothing a wake read is.
-                logger.warning(
-                    "crew pause: could not record the typed turn %s of %s",
-                    key,
-                    root,
-                    exc_info=True,
-                )
-                settled = False
+                # Tried again below, once ``settle_stopped`` may have freed room.
+                unwritten.append(key)
         return ok, wake
 
     results = await asyncio.gather(*(_stop_and_record(key) for key in asked))
@@ -235,6 +230,15 @@ async def _pause(request: web.Request) -> web.Response:
     # compaction declined the cancel) stays held when it ends, like the rest.
     if len(really) != len(asked):
         await asyncio.to_thread(crew_pause.settle_stopped, root, asked, really, earlier)
+    if unwritten:
+        try:
+            await asyncio.to_thread(crew_pause.pause, root, [], unwritten)
+        except OSError:
+            # Unrecorded, the typed turn is not continued; nothing a wake read is.
+            logger.warning(
+                "crew pause: could not record the typed turns of %s", root, exc_info=True
+            )
+            settled = False
     workers_stopped = [key for key in really if key != root]
     slot = state.get_slot(root)
     if slot is not None:

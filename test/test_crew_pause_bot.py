@@ -801,14 +801,47 @@ async def test_a_typed_bot_turn_is_recorded_before_a_slower_stop_ends(routes, mo
 
     monkeypatch.setattr(crew_pause, "pause", _spy_pause)
     real_stop = chat_handlers.stop_slot_turn
+    seen: list[bool] = []
 
     async def _slow_worker_stop(state, slot, **kw):
         if slot.key == "w1":
-            await await_until(recorded, what="the Bot's typed turn recorded")
+            # The pause's stop swallows an expired wait, so the outcome is kept here.
+            try:
+                await await_until(recorded, what="the Bot's typed turn recorded")
+            except AssertionError:
+                seen.append(False)
+            else:
+                seen.append(True)
         return await real_stop(state, slot, **kw)
 
     monkeypatch.setattr(chat_handlers, "stop_slot_turn", _slow_worker_stop)
     resp = await routes.handler.api_crew_pause(_req(_state(rows, slots), BOT))
+    assert resp.status == 200, resp.text
+    assert seen == [True]
+    assert BOT in crew_pause.record(BOT)["stopped"]
+
+
+@pytest.mark.asyncio
+async def test_a_typed_turn_whose_early_write_fails_is_written_after_the_stops(routes, monkeypatch):
+    # A full pause file can refuse the early write until ``settle_stopped`` frees
+    # room; the typed turn is written again after it, as it was before.
+    rows = _bot_tree()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in rows}
+    slots[BOT] = _bot_slot()
+    slots[BOT].linked_session_key = ""
+    slots[BOT]._turn_kas_wake_sid = ""
+    real_pause = crew_pause.pause
+    refused: list[bool] = []
+
+    def _refuse_first_typed_write(root, tree, stopped):
+        if BOT in stopped and not tree and not refused:
+            refused.append(True)
+            raise OSError("the pause file would exceed its cap")
+        return real_pause(root, tree, stopped)
+
+    monkeypatch.setattr(crew_pause, "pause", _refuse_first_typed_write)
+    resp = await routes.handler.api_crew_pause(_req(_state(rows, slots), BOT))
+    assert refused == [True]
     assert resp.status == 200, resp.text
     assert BOT in crew_pause.record(BOT)["stopped"]
 
