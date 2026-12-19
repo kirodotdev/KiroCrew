@@ -135,6 +135,12 @@ MIRROR_OPT_OUT_FLAG = "mirror_opt_out"
 #: it is consumed, by the first cold start that honours it.
 SUPPRESS_REPLAY_FLAG = "suppress_replay"
 
+#: Set on a conversation whose session started from a reset that replayed nothing:
+#: its transcript still holds the rows the reset dropped, so background compaction
+#: must not summarize them back in. Persisted so a gateway restart and a native
+#: resume keep it; cleared by the next cold start that replays the transcript.
+BG_COMPACTION_AFTER_RESET_FLAG = "bg_compaction_after_reset"
+
 #: The on-disk copy of a session's post-compaction re-injection flag: a restart
 #: drops the in-memory flag, and the resume that follows still owes the context
 #: the compaction took. Cleared once the turn that consumed it lands, and when a
