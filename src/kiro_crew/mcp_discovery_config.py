@@ -671,6 +671,15 @@ def list_servers() -> list[McpServerInfo]:
             ):
                 s.auth_crew_held = True
                 s.auth_grant_present = crew_oauth.holds_grant(key)
+            elif s.headers and (
+                key := crew_oauth.custom_sign_in_key(
+                    s.name, {"url": s.url, "headers": s.headers, "type": s.declared_type}
+                )
+            ):
+                # An owner server whose extra headers ride beside Crew's bearer:
+                # the grant is under the custom key, so the row keeps its Sign in.
+                s.auth_crew_held = True
+                s.auth_grant_present = crew_oauth.holds_grant(key)
         # A registry pointer never has a probe result of its own, so without this
         # it reads "unknown" until the first probe pass -- the same row the probe
         # reports, stated without waiting for one. See ``probe_server``.
