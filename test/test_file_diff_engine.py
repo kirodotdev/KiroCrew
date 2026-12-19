@@ -1977,3 +1977,18 @@ def test_a_pass_that_replaced_nothing_counts_none():
     # A placeholder already in the text (a capture-time pass) is not counted again.
     masking("[REDACTED: credential] plain")
     assert masking.replaced == 2
+
+
+def test_a_new_engine_version_gives_a_new_content_key(monkeypatch) -> None:
+    """A summary the older normalizers wrote is never reused after an upgrade."""
+    side = sides.Side(exists=True, raw=None, size=1, sha256="a" * 64, mode="100644")
+
+    def key() -> str:
+        return engine.content_key(
+            side, side, base="head", kind="notebook", view="cells", mode="none"
+        )
+
+    current = key()
+    monkeypatch.setattr(engine, "ENGINE_VERSION", "3")
+    older = key()
+    assert len(older) == len(current) == 64 and older != current
