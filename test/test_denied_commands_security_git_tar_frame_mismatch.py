@@ -88,6 +88,80 @@ class TestFrameMismatchFailsClosed:
         ):
             assert _denied_by(lead + dial) == _RULE, dial
 
+    # An ``||`` list, then an upper-case variable built from itself in a loop and
+    # handed to a script: the readings fill the variable in alike and pair, so the
+    # line is allowed with or without git in it. The same line that also dials
+    # this host, or keeps the host in the variable, is still refused.
+    @pytest.mark.parametrize(
+        "lead",
+        [
+            '[ "$(git -C r rev-parse HEAD)" = "x" ] || exit 1; ',
+            "true || exit 1; ",
+            '[ "$(git -C r rev-parse --short=10 HEAD)" = "x" ] || exit 1; '
+            '[ "$(git -C r branch --show-current)" = "main" ] || exit 1; ',
+        ],
+        ids=["git-check", "no-git", "two-git-checks"],
+    )
+    def test_a_loop_built_uppercase_variable_pairs_the_readings(self, lead):
+        line = lead + 'S=""; for n in 0 1; do S="$S //p/src:g0${n}_v"; done; hs -- bash r.sh $S'
+        assert is_denied(line) is None, line
+        for dial in (
+            f"; git clone {_S}:/r x",
+            f"; sudo -H git clone {_S}:/r",
+            f"; S={_S}; git clone $S:/srv/repo x",
+            f"; if true; then S={_S}; fi; git clone $S:/srv/repo x",
+        ):
+            assert _denied_by(line + dial) == _RULE, dial
+
+    # Two names that differ only in case are two variables as typed, and an option
+    # held in a variable keeps the case bash gives it: the written reading puts in
+    # only the empty value of a name the line assigns once, so a value set in a
+    # subshell or inside quotes, where bash does not see it, gives no option its
+    # case, and the dial is refused.
+    @pytest.mark.parametrize(
+        "line",
+        [
+            f"X=-C && sudo $x git clone {_S}:/r",
+            f"O=-H; o=-h; sudo $O git clone {_S}:/x | cat",
+            f"S=-C; s=-c; env $S /srv git clone {_S}:/x && true",
+            f"(G=-C) && sudo $G git clone {_S}:/x",
+            f"(g=-C) && sudo $g git clone {_S}:/x",
+            f"echo 'a G=-C b' && sudo $G git clone {_S}:/x",
+            f"(G=-D) && doas $G git clone {_S}:/x",
+            f"G=-H; (G=-h) && sudo $G git clone {_S}:/x",
+            f"G=-H; echo 'a G=-h b'; sudo $G git clone {_S}:/x",
+            f"O=-H; (O=-h) && sudo $O git clone {_S}:/x | cat",
+        ],
+    )
+    def test_names_that_differ_only_in_case_are_read_apart(self, line):
+        assert _denied_by(line) == _RULE, line
+        assert is_denied(line.replace(_S, "github.com")) is None, line
+
+    # Where the lowered text puts another value in for a name, the written reading
+    # is the line's own, as before, so such names on a line that dials nothing
+    # are read as before and the line is allowed.
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'S=""; s=w; bash -c "echo a$S" && bash -c "echo a" && git status',
+            "s=bash; s=BASH; $s -c 'git status'",
+            'S=-c; s=x; bash $S "ls"',
+            'S=""; Q=""; q=w; bash -c "echo $S$Q" ; q=v; bash -c "echo $Q" ; git status',
+        ],
+    )
+    def test_names_that_differ_only_in_case_on_a_local_line_are_allowed(self, line):
+        assert is_denied(line) is None, line
+
+    # A value the same-line reading takes where bash does not use it (in a quoted
+    # word, a substitution body or a subshell) is not put in the written text, so
+    # the two readings disagree and the line is refused, as before.
+    @pytest.mark.parametrize(
+        "decoy", ["echo 'a S=github.com b'", "echo $(S=github.com)", "(S=github.com)"]
+    )
+    def test_a_value_bash_does_not_use_leaves_the_written_use_as_typed(self, decoy):
+        line = f'S={_S}; {decoy}; bash -c "git clone $S:/x" ; bash -c "git clone github.com:/x"'
+        assert _denied_by(line) == _RULE, line
+
     # The same disagreeing shape on a line that runs no git/tar and carries no
     # self-dial signal is ordinary shell, so it is allowed: the refusal needs a
     # self-dial signal, as the floor's other fail-closed reads do.

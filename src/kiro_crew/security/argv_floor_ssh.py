@@ -656,15 +656,22 @@ def _ssh_floor_source_text(text_lower: str, cased: "str | None" = None) -> str:
     return _mask_quoted_separators(_ssh_floor_unmasked_text(text_lower, cased))
 
 
-def _ssh_floor_unmasked_text(text_lower: str, cased: "str | None" = None) -> str:
+def _ssh_floor_unmasked_text(
+    text_lower: str, cased: "str | None" = None, *, typed: bool = False
+) -> str:
     """:func:`_ssh_floor_source_text` before its quoted separators are masked.
 
     *cased*, when given, is *text_lower* in its submitted case; the same-line assignment
     resolver uses it to match a name case-sensitively. Without it, names match lowered,
-    as on main.
+    as on main. *typed* says *text_lower* is the line as typed: the result keeps that
+    case and is the lowered line's reading where the two cases splice alike and each
+    name it fills is spelt as the one assignment the line makes it, to nothing
+    (:func:`_resolve_line_assignments`), else the typed line read on its own
+    (*cased* is then unused).
     """
     # Collapse empty expansions in the SOURCE so the gate and tokenization both
     # read the spliced-out spelling (``s$()sh localhost`` -> ``ssh localhost``).
+    typed_line = text_lower
     text_lower = _EMPTY_EXPANSION_RE.sub("", text_lower)
 
     # A flat command substitution whose output is statically decidable
@@ -679,6 +686,12 @@ def _ssh_floor_unmasked_text(text_lower: str, cased: "str | None" = None) -> str
     # escaped backtick stays unspliced here; one level down the ``_MAIN_READING``
     # pass splices it.
     spliced = _splice_static_substitutions(text_lower)
+    # Only where it equals the lowered line's own input is the typed reading that one's.
+    lowered = spliced.lower() if typed and len(spliced.lower()) == len(spliced) else None
+    if lowered is not None and lowered == _splice_static_substitutions(
+        _EMPTY_EXPANSION_RE.sub("", typed_line.lower())
+    ):
+        return _resolve_line_assignments(lowered, None, spliced)
     # The caller's lowered pass always runs, so this exact read can only add a refusal.
     aligned = (
         cased

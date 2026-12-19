@@ -1,0 +1,17 @@
++33
+The git/tar-to-self floor walks a line lowered and as typed and pairs the two
+walks frame for frame. The typed walk resolved only same-line variables whose
+name and value were both lower case, so an upper-case variable the lowered walk
+filled in stayed a `$NAME` reference there, the walks found different frames,
+and the floor refused a line that dials nothing (an `||` list, then
+`S=""; for n in 0 1; do S="$S //p:g${n}"; done; bash r.sh $S`). The typed walk
+now reads the lowered walk's same-line reading in its own case when the two
+cases splice alike and every use that reading fills is of a name the line
+assigns exactly once, in any case, to an empty value, spelt as that assignment
+spells it; otherwise it reads the typed line as before. An empty value is the
+same whether or not bash applies the assignment, so no use takes a value the
+reading takes without scope or quoting (an option's case, a host) or one
+another assignment of the name set, and it adds nothing to the substitution
+budget. The resolver builds its result in one loop over the references instead
+of `re.sub`, which can only return pieces of the text it matched. The ssh floor
+and the lowered walks call the resolver unchanged.

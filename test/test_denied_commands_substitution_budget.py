@@ -97,6 +97,60 @@ class TestTheLineResolverStopsAtTheBudget:
         _, spent = _in_one_call(lambda: (_line(text), _line(text.replace("echo", "ls"))))
         assert spent
 
+    def test_the_typed_reading_puts_in_only_an_empty_value(self):
+        # 13 uses of 1,500 characters fit the budget once, in the lowered reading. The
+        # git/tar floor's typed reading puts in no value but an empty one, so it leaves
+        # these uses as typed and adds nothing to the budget.
+        text = "S=" + "a" * 1500 + "; ECHO " + " ".join(["$S"] * 13)
+        lowered = text.lower()
+        typed, spent = _in_one_call(
+            lambda: (
+                _line(lowered),
+                argv_floor_ssh_assign._resolve_line_assignments(lowered, None, text),
+            )[1]
+        )
+        assert typed == text and not spent
+
+    # An empty value is put in at a use spelt as the one assignment of its name; a
+    # second assignment of the name, in any case, or another spelling of the use reads
+    # the typed line on its own, ``$S`` as written, as on main.
+    @pytest.mark.parametrize(
+        ("text", "typed"),
+        [
+            ('S=""; ECHO $S ${S}', 'S=""; ECHO  '),
+            ('S=""; ECHO $S; (S="")', 'S=""; ECHO $S; (S="")'),
+            ("S=; s=; ECHO $S", "S=; s=; ECHO $S"),
+            ("S=''; ECHO $s", "S=''; ECHO $s"),
+        ],
+    )
+    def test_an_empty_value_is_put_in_only_where_the_name_is_assigned_once(self, text, typed):
+        assert argv_floor_ssh_assign._resolve_line_assignments(text.lower(), None, text) == typed
+
+    # ``$(ECHO b)`` is spliced only lowered, and a capital sigma lowers by what follows
+    # it, which the collapsed ``$()`` changes: the lowered reading is not the typed one's
+    # input, so the typed line is read on its own, ``$S`` as written, as on main, even
+    # where its value is the empty one the typed reading would otherwise put in.
+    @pytest.mark.parametrize("value", ["", "a" * 1500])
+    @pytest.mark.parametrize("middle", ["$(ECHO b)", "A\u03a3$()B"])
+    def test_a_typed_line_that_splices_apart_is_read_on_its_own(self, middle, value):
+        from kiro_crew.security import argv_floor_ssh
+
+        text = "S=" + value + "; echo " + middle + " " + " ".join(["$S"] * 14)
+        typed, spent = _in_one_call(
+            lambda: argv_floor_ssh._ssh_floor_unmasked_text(text, typed=True)
+        )
+        assert typed == text.replace("$()", "") and not spent
+
+    def test_a_typed_reading_that_does_not_pair_is_the_line_on_its_own(self):
+        # ``s`` is assigned twice, to ``B`` as typed: the typed reading is the
+        # line's own, 1,500 characters at each of 14 uses, charged as on main.
+        text = "s=" + "a" * 1500 + "; s=B; echo " + " ".join(["$s"] * 14)
+        typed, spent = _in_one_call(
+            lambda: argv_floor_ssh_assign._resolve_line_assignments(text.lower(), None, text)
+        )
+        assert typed == _in_one_call(lambda: _line(text))[0]
+        assert spent
+
 
 #: One token list per place the token-level resolver puts a value in, each past the budget.
 _TOKEN_SITES = {

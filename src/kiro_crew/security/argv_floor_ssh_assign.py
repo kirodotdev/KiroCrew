@@ -111,32 +111,47 @@ def _exact_read_may_add_refusal(text_lower: str, cased: "str | None") -> bool:
     )
 
 
-def _resolve_line_assignments(text: str, cased: "str | None" = None) -> str:
+def _resolve_line_assignments(
+    text: str, cased: "str | None" = None, written: "str | None" = None
+) -> str:
     """Substitute ``$var``/``${var}`` from literal same-line assignments.
 
     With aligned *cased* (same length, same transforms) a name is matched
     case-exactly, so ``H`` and ``h`` are two names; without it names fall back to
     the lowered match, exactly as on main. The caller judges BOTH readings and
     refuses on either, so this resolves one reading at a time: the exact-case
-    reading only ever ADDS a refusal to main's.
+    reading only ever ADDS a refusal to main's. *written*, when given, is *text* as
+    typed (it lowers to *text* character for character; *cased* is then unused):
+    the result is the lowered reading in the typed case where each use it fills is
+    of a name the line assigns once, in any case, to nothing, and is spelt as that
+    assignment spells it (``S=""; ... $S``): the line shows no other value for such
+    a use whether or not bash applies the assignment. Otherwise it is *written* read
+    on its own, as on main, so no use takes a value bash may not give it: one with a
+    case (``(G=-C) && sudo $G``), a host bash does not keep (``S=x; (S=github.com);
+    ... $S``) or one another assignment of the name set (``O=-H; o=-h; sudo $O``).
     """
-    aligned = cased if cased is not None and len(cased) == len(text) else None
+    aligned = cased if written is None and cased is not None and len(cased) == len(text) else None
+    source = text if written is None else written
     assignments: "list[tuple[int, str, str]]" = []
+    # Each name's spelling as typed when the line assigns it once, to nothing.
+    borrowed: "dict[str, str | None]" = {}
     for m in _LINE_ASSIGNMENT_RE.finditer(text):
         name = aligned[m.start(1) : m.end(1)] if aligned is not None else m.group(1)
         assignments.append((m.end(), name, m.group(3)))
+        once = name not in borrowed and not m.group(3)
+        borrowed[name] = source[m.start(1) : m.end(1)] if once else None
     if not assignments:
-        return text
+        return source
     charge = substitution_budget(("line", text, aligned))
 
     # bash resolves a reference to the LAST same-line assignment of that name, so
     # one forward pointer over the assignments gives each reference its value as
-    # ``re.sub`` calls back in increasing match order.
+    # the references are read in increasing match order.
     last_value: "dict[str, str]" = {}
     swept = 0
-
-    def _substitute(match: "re.Match[str]") -> str:
-        nonlocal swept
+    pieces: "list[str]" = []
+    read = 0
+    for match in _VAR_REFERENCE_RE.finditer(text):
         while swept < len(assignments) and assignments[swept][0] <= match.start():
             _, a_name, a_value = assignments[swept]
             swept += 1
@@ -144,9 +159,12 @@ def _resolve_line_assignments(text: str, cased: "str | None" = None) -> str:
         start = match.start(1) if match.group(1) is not None else match.start(2)
         end = match.end(1) if match.group(1) is not None else match.end(2)
         name = aligned[start:end] if aligned is not None else (match.group(1) or match.group(2))
-        if name not in last_value:
-            return match.group(0)
-        value = last_value[name]
-        return value if charge(len(value) - len(match.group(0))) else match.group(0)
-
-    return _VAR_REFERENCE_RE.sub(_substitute, text)
+        value = last_value.get(name)
+        if value is not None and written is not None and borrowed[name] != written[start:end]:
+            return _resolve_line_assignments(written)
+        reference = source[match.start() : match.end()]
+        if value is not None and charge(len(value) - len(reference)):
+            reference = value
+        pieces += (source[read : match.start()], reference)
+        read = match.end()
+    return "".join(pieces) + source[read:]

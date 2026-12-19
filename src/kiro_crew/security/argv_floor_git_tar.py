@@ -1178,21 +1178,24 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
     if typed and raw is not None and raw == raw.lower():
         cased_walk = payload_frames
     elif typed and raw is not None:
-        # The lowered text holds each same-line variable's value where the typed
-        # line holds ``$NAME`` when the name or the value has upper case, so the
-        # typed line is the shorter text. A payload built from the words (an
-        # ``xargs`` rebuild) holds the value either way and can be longer than the
-        # typed line alone; the walk would then drop it there and keep it lowered,
-        # and the two walks would not pair. Only then is the typed line walked
-        # again, waiving the length test for a payload that lowers to one of the
-        # lowered walk's frames (``_shell_payload_walk``'s *kept*). That walk is
-        # read only when it keeps every frame of the first and lines up with the
-        # lowered walk frame for frame: each frame's words agree once lowered (the
-        # top frame's test below), and so does each payload frame's source.
+        # The typed line is the lowered line's pre-walk in its own case where each
+        # use it fills is of a name the line assigns once, to nothing, spelt as
+        # typed (``S=""; ... $S``), so the two walks see the same words. Otherwise
+        # (any other value, ``(G=-C) && sudo $G``, a name assigned again in any
+        # case, or the two cases splice apart) it is the typed line's own pre-walk,
+        # as on main, and the typed line is the shorter: a payload built
+        # from the words (an ``xargs`` rebuild) holds the value either way and can
+        # be longer than the typed line alone; the walk would then drop it there and
+        # keep it lowered, and the two walks would not pair. Only then is the typed
+        # line walked again, waiving the length test for a payload that lowers to
+        # one of the lowered walk's frames (``_shell_payload_walk``'s *kept*). That
+        # walk is read only when it keeps every frame of the first and lines up with
+        # the lowered walk frame for frame: each frame's words agree once lowered
+        # (the top frame's test below), and so does each payload frame's source.
         # Otherwise the first typed walk is read, as it is when it already has the
         # lowered walk's frame count.
         try:
-            typed_source = _ssh_floor_source_text(raw)
+            typed_source = _mask_quoted_separators(_ssh_floor_unmasked_text(raw, typed=True))
             cased_walk = _shell_payload_walk(typed_source)
             if len(cased_walk) != len(payload_frames):
                 again = _shell_payload_walk(
@@ -1247,9 +1250,8 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
     if typed and raw is not None and raw != raw.lower() and len(cased_frames) != len(reads):
         replay_left = _GIT_TAR_REPLAY_WORK_CAP
         # The top frame pairs by index when its words agree once lowered: its
-        # source text can differ only through the pre-walk's lowercase-only
-        # rewrites (``VERSION=1; echo $VERSION`` keeps ``$VERSION`` written but
-        # reads ``1`` lowered), which the walk's words already resolve.
+        # source text can differ where a pre-walk step reads the two cases apart
+        # (``$(ECHO a)`` is spliced only lowered), and the words are what is read.
         top_paired = bool(cased_walk) and tuple(w.lower() for w in cased_walk[0][1]) == tuple(
             payload_frames[0][1]
         )
