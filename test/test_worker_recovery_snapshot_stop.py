@@ -23,7 +23,8 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 def _slot(name: str) -> Any:
-    return SimpleNamespace(key=name, _turns_started=0, messages=[], turn_running=True)
+    # A running turn that streamed a reply (``_chunk_seq`` past the send's 0).
+    return SimpleNamespace(key=name, _turns_started=0, messages=[], turn_running=True, _chunk_seq=1)
 
 
 def _rec(monkeypatch: pytest.MonkeyPatch, names: list[str]) -> Any:

@@ -841,10 +841,13 @@ land is a miss (below): it is tried again, and the bell rings from the
   uses. A canary that fails signed out is parked again; once one does not, every
   parked worker resumes. A poll waits while the canary's turn has not started (its
   resume still to be sent, queued, or admitted but not running), for one poll at
-  most. Once its turn runs, or that one poll has passed, the next poll with no
-  refusal resumes the rest; a refusal that comes later than that is a new sign-out
-  with its own bell. The sign-out ends with its last worker,
-  whether its canary came back fine, it was stopped, or its chat closed, so the
+  most, and while its turn runs with no reply streamed yet (the chat's `_chunk_seq`
+  has not moved since the send), for six polls in all at most: a respawned engine
+  spends up to 240 s on `initialize` and 90 s on `session/new` before the prompt
+  can be refused signed out. Once the turn ended with no refusal, streamed a
+  reply, or the bound has passed, the next poll resumes the rest; a refusal that
+  comes later than that is a new sign-out with its own bell. The sign-out ends
+  with its last worker, whether its canary came back fine, it was stopped, or its chat closed, so the
   next sign-out rings its own bell and starts with one canary. A stopped canary
   is no test: the next poll sends another. A sign-out spends no tries.
 - The sign-in poll runs under its own guard: the next poll is set before anything can
