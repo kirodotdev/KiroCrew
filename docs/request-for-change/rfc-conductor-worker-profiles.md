@@ -195,8 +195,8 @@ Above all three: the governance ceiling, the sandbox tier and approval mode.
 No layer here can change them.
 
 Existing global keys stay as they are and keep governing normal chat:
-`agent.subagent_max_turns`, `agent.subagent_timeout_secs`,
-`agent.subagent_memory`, `model`, `role_models`, `reasoning_effort`.
+`agent.subagent_timeout_secs`, `agent.subagent_memory`, `model`,
+`role_models`, `reasoning_effort`.
 
 ## Safety
 
