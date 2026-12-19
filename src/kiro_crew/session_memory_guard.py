@@ -256,11 +256,11 @@ _CGROUP_ROOT = "/sys/fs/cgroup"
 
 def _proc_cgroup(pid: int) -> str:
     """The text of ``/proc/<pid>/cgroup``, empty when it cannot be read."""
-    # Deferred for the reason ``_scope_dir`` gives.
-    from kiro_crew.acp.scope_admission import read_proc_cgroup
-
+    # Its own read: ``acp.scope_admission.read_proc_cgroup`` is in the ACP layer,
+    # which the agent-SDK import boundary keeps application code out of.
     try:
-        return read_proc_cgroup(pid)
+        with open(f"/proc/{pid}/cgroup", "rb") as handle:
+            return handle.read(8192).decode("utf-8", "replace")
     except OSError:
         return ""
 
