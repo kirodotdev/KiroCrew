@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew import autonudge as _an
+from kiro_crew import platform_compat
 from kiro_crew.autonudge import AutoNudgeService, NudgeAdmissionRefused, NudgeLoop
 from kiro_crew.autonudge_service import firing, model, subject_reads, timers
 from kiro_crew.autonudge_service.model import (
@@ -134,6 +135,8 @@ def _pin_clock(monkeypatch, now: float) -> None:
     monkeypatch.setattr(timers, "time", pinned)
     monkeypatch.setattr(subject_reads, "time", pinned)
     monkeypatch.setattr(model, "time", pinned)
+    # The budget's awake clock (``runtime_elapsed``) is pinned with them.
+    monkeypatch.setattr(platform_compat, "awake_now", lambda: now)
 
 
 class _SuspendClock:
@@ -197,6 +200,7 @@ async def test_a_suspend_before_declaration_keeps_the_monotonic_runtime_remainde
     clock = _SuspendClock()
     for module in (firing, timers, subject_reads, model):
         monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     await svc.start()
     loop = await svc.add(
         slot_key=SLOT,
@@ -511,6 +515,7 @@ async def test_a_host_suspended_past_the_expiry_ends_the_hold_at_its_next_tick(s
     clock = _SuspendClock()
     for module in (firing, timers, subject_reads, model):
         monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     resumed = asyncio.Event()
     never = asyncio.Event()
 
@@ -653,6 +658,7 @@ def _pin_ticking_clock(monkeypatch, start: float) -> None:
     pinned.monotonic = _read
     for module in (firing, timers, subject_reads, model):
         monkeypatch.setattr(module, "time", pinned)
+    monkeypatch.setattr(platform_compat, "awake_now", _read)
 
 
 @pytest.mark.asyncio
