@@ -128,7 +128,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "export_all": ("function", "07128394bed8", "bundle_transfer"),
     "export_item": ("function", "7e52befa88f7", "bundle_transfer"),
     "find_doc_by_content_hash": ("function", "4ae4f07bd6e4", "item_rows"),
-    "find_entity": ("function", "88e313dd364c", "entity_graph"),
+    "find_entity": ("function", "5d5db4538bae", "entity_graph"),
     "get_entity_subgraph": ("function", "e16a0a6a1be5", "entity_graph"),
     "get_item": ("function", "c968aad76a4e", "item_rows"),
     "get_neighbors": ("function", "40ac2c67dd9c", "entity_graph"),
