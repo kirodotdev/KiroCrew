@@ -418,6 +418,20 @@ reaps what a cut close left running. `_restart_gateway` also logs each step at
 INFO as it starts, with the time since the first one, so a restart that stalls
 names its step.
 
+**A planned restart stops the sub-agent runs after the sessions close**
+(`restart_session_close.stop_subagents_for_restart`). `close_all()` does not end a
+run on its parent's shared runtime: the run's turn holds a tenancy on that process,
+so the close's kill of it is refused, and the run would keep calling tools through
+the MCP broker stop until the exec or exit. Each in-process restart therefore calls
+`SubagentManager.cancel_all()`, the call the gateway's `_shutdown` makes, once the
+cut turns have unwound and before the broker stop (`_restart_gateway`, step
+`stopping sub-agent runs`) or the exit (the Slack `/kirocrew restart`). The run's
+last tenancy release ends the runtime (`AcpSessionProvider._end_shared_turn`). A
+run under an open tab or a channel conversation is left for the next start's orphan
+sweep, which resumes it from the record below; any other run is filed and reported
+as on a stop. The wait is bounded by `GRACEFUL_SHUTDOWN_SECS` (10 s), the share the
+shutdown gives it, with the same cut, warning and INFO line as the session close.
+
 **A planned restart resumes the chats it cuts** (`dashboard/restart_resume.py`).
 Each planned in-app restart (`_restart_gateway` and the Slack `/kirocrew restart`) calls
 `record_running_slots` right before `close_all()`: it writes the names of the
