@@ -173,12 +173,12 @@ class EventsShim:
         for _ in range(STOP_PAGES_MAX):
             out = await self._poll(client, STOP_QUERY, after, 0)
             for event in out.get("events") or []:
-                if valid_event(event):
-                    # A Stop is never the owner's message.
-                    event["data"]["live"], event["vouched"] = "false", None
+                if not valid_event(event):
+                    continue
+                # A Stop is never the owner's message.
+                event["data"]["live"], event["vouched"] = "false", None
                 if (
-                    valid_event(event)
-                    and event["data"].get("kind") == "stop"
+                    event["data"].get("kind") == "stop"
                     and event["eventId"] not in self._seen
                     and await self.deliver(event)
                 ):
