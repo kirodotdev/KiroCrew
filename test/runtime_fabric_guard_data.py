@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "77474d3d2baf"
+MAIN_BASE = "ef5650576234"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -60,6 +60,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.mcp_ask_watch": "L5b-2",
     "kiro_crew.mcp_gateway.crew_placement": "L5a",
     "kiro_crew.mcp_gateway.http_front": "L5a",
+    "kiro_crew.mcp_gateway.http_front_stream": "L5a",
     "kiro_crew.mcp_gateway.http_listener": "L5a",
     "kiro_crew.mcp_gateway.http_per_chat": "L5a",
     "kiro_crew.mcp_gateway.http_session": "L5a",
@@ -1157,6 +1158,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/mcp_gateway/gatewayd.py": "L5a",
     "src/kiro_crew/mcp_gateway/host_budget.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_front.py": "L5a",
+    "src/kiro_crew/mcp_gateway/http_front_stream.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_listener.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_per_chat.py": "L5a",
     "src/kiro_crew/mcp_gateway/http_session.py": "L5a",
