@@ -346,7 +346,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _isolate_member_identity_cache,
     _isolate_member_records_seal,
     _ledger_create_ignores_live_memory,
-    _no_boot_heap_freeze,
     _no_boot_sandbox_sweep,
     _no_carried_auto_update_effect,
     _no_host_posture_published,
@@ -523,6 +522,9 @@ from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and
 )
 from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_cutover_service_reads,
+)
+from conftest_resets_gc import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_boot_heap_freeze,
 )
 from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_gh_pr_run_workflows,
