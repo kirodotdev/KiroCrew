@@ -280,7 +280,12 @@ def propagate_locales(root: Path, old_read: tf.Reader, edit: Edit) -> tuple[list
                 old_value = now.get(
                     edit.old_key, ""
                 )  # a language added since the tag; a moved tab keeps its old name
-        m = re.search(rf'^(\s*)"{body_key}": (".*?")(,?)$', text, re.M)
+        block = _curated_block(text.splitlines(keepends=True))
+        offset = (
+            sum(len(ln) for ln in text.splitlines(keepends=True)[: block.start]) if block else 0
+        )
+        scope = "".join(text.splitlines(keepends=True)[block.start : block.stop]) if block else ""
+        m = re.search(rf'^(\s*)"{body_key}": (".*?")(,?)$', scope, re.M)
         swapped = (
             _swap_in_span(json.loads(m.group(2)), old_value, new_value)
             if m and old_value and new_value
@@ -288,7 +293,9 @@ def propagate_locales(root: Path, old_read: tf.Reader, edit: Edit) -> tuple[list
         )
         if m and swapped:
             path.write_text(
-                text[: m.start(2)] + json.dumps(swapped, ensure_ascii=False) + text[m.end(2) :],
+                text[: offset + m.start(2)]
+                + json.dumps(swapped, ensure_ascii=False)
+                + text[offset + m.end(2) :],
                 encoding="utf-8",
             )
             touched.append(path.name)
@@ -411,12 +418,12 @@ def call_bedrock(system: str, user: str, models: str) -> str:
             "messages": [{"role": "user", "content": [{"text": user}]}],
             "inferenceConfig": {"maxTokens": 16000},
         }
-        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as fh:
-            json.dump(req, fh)
-            fh.flush()
+        with tempfile.TemporaryDirectory() as scratch:
+            request = Path(scratch) / "request.json"
+            request.write_text(json.dumps(req), encoding="utf-8")  # closed before the CLI reads it
             try:
                 done = subprocess.run(
-                    ["aws", "bedrock-runtime", "converse", "--cli-read-timeout", "240", "--cli-input-json", f"file://{fh.name}"],
+                    ["aws", "bedrock-runtime", "converse", "--cli-read-timeout", "240", "--cli-input-json", request.as_uri()],
                     capture_output=True, text=True, encoding="utf-8", check=False,
                 )  # fmt: skip
             except OSError as exc:  # no aws CLI on this machine
@@ -604,6 +611,18 @@ def _pinning_text(root: Path, body: str) -> list[str]:
     return [f for f in done.stdout.split() if not any(x in f for x in skip)]
 
 
+def _curated_block(lines: list[str]) -> range:
+    """Line indexes of the `tipCard.curated` block of a locale file: from its opening line to the
+    closing brace at the same indent. Nothing outside it belongs to a card tip."""
+    start = next((i for i, ln in enumerate(lines) if ln.startswith('      "curated": {')), None)
+    if start is None:
+        return range(0)
+    end = next(
+        (i for i in range(start + 1, len(lines)) if lines[i].startswith("      }")), len(lines)
+    )
+    return range(start + 1, end)
+
+
 def _drop_catalog_lines(root: Path, tip_id: str) -> None:
     """Remove a localized card tip's catalog keys and its curatedTips.ts map rows."""
     snake = tip_id.replace("-", "_")
@@ -618,8 +637,9 @@ def _drop_catalog_lines(root: Path, tip_id: str) -> None:
             else rf"^\s*'{tip_id}': "
         )
         keep: list[str] = []
-        for line in lines:
-            if pattern.match(line):
+        inside = _curated_block(lines) if path.suffix == ".json" else range(len(lines))
+        for number, line in enumerate(lines):
+            if number in inside and pattern.match(line):
                 if not line.rstrip().endswith(",") and keep and keep[-1].rstrip().endswith(","):
                     keep[-1] = keep[-1].rstrip()[:-1] + "\n"
                 continue
@@ -661,8 +681,13 @@ def check_translations(entry: dict, translations: object, locales: list[str]) ->
                 out.append(f"{code} {field_name} is empty or holds braces")
             elif text.strip() == source.strip() and re.search(r"[A-Za-z]", source):
                 out.append(f"{code} {field_name} is still English")
-        if len(_spans(str(t.get("body") or ""))) != len(_spans(entry["body"])):
+        en_spans, loc_spans = _spans(entry["body"]), _spans(str(t.get("body") or ""))
+        if len(loc_spans) != len(en_spans):
             out.append(f"{code} body keeps a different number of bold spans")
+        else:
+            for e_span, l_span in zip(en_spans, loc_spans):
+                if len(re.split(r"\s*[›>]\s*", e_span)) != len(re.split(r"\s*[›>]\s*", l_span)):
+                    out.append(f"{code} body shortens or lengthens the path {e_span!r}")
     return out
 
 
@@ -679,6 +704,11 @@ def highlight_problems(snap: tf.Snapshot, route: str) -> list[str]:
             out.append(f"a highlight only works on a Settings page, not on {parsed.path}")
         elif parts[0] == "settings":
             sub = _pane(entry)
+            needed = {k: v for k, v in (entry.get("params") or {}).items() if k not in _PANE_KEYS}
+            query = parse_qs(parsed.query)
+            for k, v in needed.items():
+                if query.get(k) != [str(v)]:
+                    out.append(f"{anchor!r} needs {k}={v} on the link")
             if parts[1:2] != [entry["tab"]] or (sub and parts[2:3] != [sub]):
                 out.append(f"{anchor!r} lives on {entry['tab']}/{sub or ''}, not on {parsed.path}")
     return out
@@ -810,13 +840,22 @@ def _control_removed(old: tf.Snapshot, new: tf.Snapshot, route: str) -> bool:
     return False
 
 
-def _gone_now(tip: dict, snap: tf.Snapshot, corpus: str) -> bool:
+def _gone_now(tip: dict, snap: tf.Snapshot, corpus: str, old: tf.Snapshot | None = None) -> bool:
     """True when something the tip names, or the control its button highlights, is missing on
     this checkout. A removal found in the release tags is only a candidate until this holds."""
     route = str((tip.get("action") or {}).get("route", ""))
     anchors = parse_qs(urlparse(route).query).get("highlight", [])
     # A control on another pane is a button to correct, not a reason to retire the tip.
-    return bool(_live_problems(tip, snap, corpus) or any(snap.entry(a) is None for a in anchors))
+    if _live_problems(tip, snap, corpus):
+        return True
+    for anchor in anchors:
+        before = old.entry(anchor) if old else None
+        # An old row whose label still lives on some tab moved or was renamed: repair the button.
+        if snap.entry(anchor) is None and not (
+            before and snap.registry_tabs(str(before.get("label", "")))
+        ):
+            return True
+    return False
 
 
 def _live_problems(tip: dict, snap: tf.Snapshot, corpus: str) -> list[str]:
@@ -954,7 +993,7 @@ def apply_drafts(root: Path, ctx: dict, drafts: dict) -> Result:
     ]
     for tid in dict.fromkeys([*by_release, *nominated]):
         found = next(((n, t) for n, tips in banks.items() for t in tips if t["id"] == tid), None)
-        if found is None or not _gone_now(found[1], new, corpus):
+        if found is None or not _gone_now(found[1], new, corpus, old):
             res.dropped.append((f"retire {tid}", "no such tip, or nothing it names is gone"))
             continue
         bank, tip = found
@@ -996,7 +1035,7 @@ def apply_drafts(root: Path, ctx: dict, drafts: dict) -> Result:
             continue
         label = f"add {_text(draft['tip'].get('id')) or '?'}"
         ref = draft.get("ref")
-        if ref not in items or res.classes.get(ref, ("new", ""))[0] == "skip":
+        if ref not in items or res.classes.get(ref, ("", ""))[0] not in ("new", "changed"):
             res.dropped.append((label, "cites no release item that is new or changed"))
             continue
         entry, why = validate_add(draft, ctx, banks, new, corpus, reserved)

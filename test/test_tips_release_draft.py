@@ -336,7 +336,14 @@ class TestRules:
         ctx = _ctx(root)
         tip = {"id": "split-view", "title": "Split a chat", "body": "Turn on **Settings > Chat > Split**.", "translations": _DE,
                "action": {"kind": "route", "label": "Open Split", "route": "/settings/chat/sessions?highlight=chat.split"}}  # fmt: skip
-        res = tr.apply_drafts(root, ctx, {"add": [{"bank": "card", "ref": "R1", "tip": tip}]})
+        res = tr.apply_drafts(
+            root,
+            ctx,
+            {
+                "items": [{"ref": "R1", "class": "new"}],
+                "add": [{"bank": "card", "ref": "R1", "tip": tip}],
+            },
+        )
         assert [e["id"] for e in res.added] == ["split-view"]
         manual = json.loads((root / f"{LOCALES}/en.manual.json").read_text(encoding="utf-8"))[
             "components"
@@ -451,7 +458,12 @@ class TestRules:
             "translations": _DE,
         }
         res = tr.apply_drafts(
-            root, _ctx(root), {"add": [{"bank": "card", "ref": "R1", "tip": tip}]}
+            root,
+            _ctx(root),
+            {
+                "items": [{"ref": "R1", "class": "new"}],
+                "add": [{"bank": "card", "ref": "R1", "tip": tip}],
+            },
         )
         assert not res.added and any("is taken" in why for _, why in res.dropped)
 
@@ -606,6 +618,72 @@ class TestRules:
         res = tr.apply_drafts(root, _ctx(root), drafts)
         assert not res.added and len(res.dropped) == 3
 
+    def test_a_link_must_carry_the_params_its_control_needs(self, tmp_path: Path) -> None:
+        snap = tf.load_snapshot(tf.worktree_reader(_tree(tmp_path)))
+        snap.registry.append(
+            {
+                "id": "memory.pinned",
+                "tab": "memory",
+                "label": "Pinned",
+                "params": {"focus": "settings"},
+            }
+        )
+        assert tr.highlight_problems(snap, "/settings/memory?highlight=memory.pinned")
+        assert not tr.highlight_problems(
+            snap, "/settings/memory?highlight=memory.pinned&focus=settings"
+        )
+
+    def test_a_shortened_translated_path_is_rejected(self) -> None:
+        entry = {
+            "title": "T",
+            "body": "Open **Settings > Chat > Split**.",
+            "action": {"label": "Open"},
+        }
+        short = {
+            "de": {"title": "Titel", "body": "Offne **Einstellungen > Chat**.", "action": "Offnen"}
+        }
+        assert any("path" in m for m in tr.check_translations(entry, short, ["de"]))
+
+    def test_an_add_for_a_removed_item_is_dropped(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path)
+        tip = {"id": "side", "body": "Ask a side question.", "requires": []}
+        drafts = {
+            "items": [{"ref": "R1", "class": "removed"}],
+            "add": [{"bank": "thinking", "ref": "R1", "tip": tip}],
+        }
+        assert not tr.apply_drafts(root, _ctx(root), drafts).added
+
+    def test_retiring_a_tip_leaves_the_same_named_keys_outside_the_curated_block(
+        self, tmp_path: Path
+    ) -> None:
+        root = _tree(tmp_path)
+        de = json.loads((root / f"{LOCALES}/de.json").read_text(encoding="utf-8"))
+        de["app"] = {"old_tip_title": "Kopfzeile bleibt"}
+        _write(root, f"{LOCALES}/de.json", json.dumps(de, indent=2))
+        tr.apply_drafts(root, _ctx(root), {})  # the removed /old route retires old-tip
+        assert "Kopfzeile bleibt" in (root / f"{LOCALES}/de.json").read_text(encoding="utf-8")
+
+    def test_a_nominated_tip_whose_control_only_moved_is_kept(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path)
+        route = "/settings/chat/transcript?highlight=chat.interface"
+        tip = {
+            "id": "iface",
+            "title": "I",
+            "body": "Open it.",
+            "action": {"kind": "route", "label": "Open", "route": route},
+        }
+        _write(root, tf.BANK_FILES["curated"], _bank([tip]))
+        other = {
+            "id": "chat.other",
+            "tab": "chat",
+            "label": "Other",
+            "params": {"sub": "transcript"},
+        }
+        moved = _registry([_LANG, other, {**_CHAT, "tab": "display", "id": "display.interface"}])
+        _write(root, "website/src/components/commandPalette/settingsRegistry.gen.ts", moved)
+        res = tr.apply_drafts(root, _ctx(root), {"retire": [{"id": "iface"}]})
+        assert not res.retired
+
     def test_a_malformed_button_url_is_dropped_not_fatal(self, tmp_path: Path) -> None:
         root = _tree(tmp_path)
         tip = {
@@ -616,7 +694,12 @@ class TestRules:
             "action": {"kind": "route", "label": "Go", "route": "//[bad/x"},
         }
         res = tr.apply_drafts(
-            root, _ctx(root), {"add": [{"bank": "card", "ref": "R1", "tip": tip}]}
+            root,
+            _ctx(root),
+            {
+                "items": [{"ref": "R1", "class": "new"}],
+                "add": [{"bank": "card", "ref": "R1", "tip": tip}],
+            },
         )
         assert not res.added and res.dropped
 
