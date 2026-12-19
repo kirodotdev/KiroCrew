@@ -87,7 +87,9 @@ export function AudiencePicker({ value, onChange, bots }: {
       options={['', GLOBAL_VIEW, ...bots.map(b => b.name)]}
       optionLabels={[
         i18nT('pages.knowledge.audience.all_sources'),
-        i18nT('pages.knowledge.audience.global'),
+        // "Global only", not the cards' "Global (every bot)": beside "All sources"
+        // the picker must say it narrows to the shared sources.
+        i18nT('pages.knowledge.audience.global_only'),
         ...bots.map(b => b.label),
       ]}
       value={value}

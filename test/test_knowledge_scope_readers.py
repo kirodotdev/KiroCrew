@@ -402,7 +402,9 @@ def test_a_non_string_member_id_is_no_bot(bad_id):
         "ada": SimpleNamespace(member_id=bad_id, display_name="Ada"),
         "bram": SimpleNamespace(member_id="m-bram", display_name=""),
     }
-    with patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=SimpleNamespace(agents=agents)):
+    with patch(
+        "kiro_crew.config.loader.KiroCrewConfig.load", return_value=SimpleNamespace(agents=agents)
+    ):
         assert knowledge_access.audience_bot_names() == {"m-bram": "bram"}
         assert knowledge_access.audience_bot_choices() == [{"name": "bram", "label": "bram"}]
     assert audience.for_member(bad_id) is audience.GLOBAL_ONLY

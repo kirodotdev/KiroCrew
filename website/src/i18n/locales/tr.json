@@ -15038,8 +15038,9 @@
         "word_count_other": "{{n}} sözcük"
       },
       "audience": {
-        "all_sources": "Tüm Bot'lar",
+        "all_sources": "Tüm kaynaklar",
         "global": "Genel (tüm Bot'lar)",
+        "global_only": "Yalnızca genel",
         "show_documents_for": "Bot",
         "bots_failed": "Bot'lar yüklenemedi.",
         "for_bot": "Yalnızca Bot {{name}} için",

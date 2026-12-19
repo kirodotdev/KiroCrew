@@ -89,14 +89,14 @@ describe('KnowledgePage — the Bot picker and the open document', () => {
     await openDocument('Team docs', 'Global guide')
     await userEvent.click(screen.getByRole('button', { name: 'edit' }))
     await userEvent.type(screen.getByRole('textbox', { name: /tags/i }), 'draft-tag')
-    await pickBot('Global (every bot)')
+    await pickBot('Global only')
     expect(screen.getByText('Global guide body.')).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: /tags/i })).toHaveValue('draft-tag')
   })
 
   it('closes a document the new filter hides', async () => {
     await openDocument('Ada notes', 'Ada plan')
-    await pickBot('Global (every bot)')
+    await pickBot('Global only')
     expect(screen.queryByText('Ada plan body.')).not.toBeInTheDocument()
   })
 })

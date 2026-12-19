@@ -13897,8 +13897,9 @@
         "effort_model_unknown_hint": "模型在运行时才确定，因此只有当解析出的模型支持 effort 时才会应用。默认使用 High effort。"
       },
       "audience": {
-        "all_sources": "所有 Bot",
+        "all_sources": "所有来源",
         "global": "全局（所有 Bot）",
+        "global_only": "仅全局",
         "show_documents_for": "Bot",
         "bots_failed": "无法加载 Bot 列表。",
         "for_bot": "仅限 Bot {{name}}",

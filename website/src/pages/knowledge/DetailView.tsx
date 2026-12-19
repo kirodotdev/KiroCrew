@@ -88,7 +88,12 @@ function dropItemFrom(itemId: string) {
   }
 }
 
-function TagEditor({ itemId, currentTags, onDirtyChange }: { itemId: string; currentTags: string; onDirtyChange: (dirty: boolean) => void }) {
+function TagEditor({ itemId, currentTags, onDirtyChange, locked = false }: {
+  itemId: string; currentTags: string; onDirtyChange: (dirty: boolean) => void
+  /** Another write on this item is in flight (archive, unarchive, delete): its
+   *  answer can close the view, so no tag text may be typed meanwhile. */
+  locked?: boolean
+}) {
   const ime = useImeGuard()
   const queryClient = useQueryClient()
   const [editing, setEditing] = useState(false)
@@ -105,6 +110,7 @@ function TagEditor({ itemId, currentTags, onDirtyChange }: { itemId: string; cur
   useEffect(() => () => onDirtyChange(false), [onDirtyChange])
   // Saving the field as it opened writes nothing.
   const save = () => {
+    if (readOnly) return
     if (value === prefill) close()
     else saveMutation.mutate(tagsFromField(value))
   }
@@ -138,6 +144,14 @@ function TagEditor({ itemId, currentTags, onDirtyChange }: { itemId: string; cur
       close()
     },
   })
+  // While a write on this item is in flight its answer may close the field or
+  // the whole view, so the field takes no new text until the answer is in: a
+  // draft can only exist when no write can drop it.
+  const readOnly = locked || saveMutation.isPending
+  // Cancel and Escape wait for a save in flight: closing would reset the save's
+  // observer and lift the lock while its PATCH still runs, and its answer would
+  // then close a field reopened with a new draft.
+  const cancel = () => { if (!saveMutation.isPending) close() }
 
   if (!editing) {
     return (
@@ -150,7 +164,9 @@ function TagEditor({ itemId, currentTags, onDirtyChange }: { itemId: string; cur
             ))}
           </div>
         ) : <span className="text-muted">{i18nT('pages.knowledge.detailView.no_tags')}</span>}
-        <button ref={triggerRef} onClick={() => { setValue(prefill); setEditing(true) }} className="text-accent text-[11px] bg-transparent border-none cursor-pointer hover:underline">{i18nT('pages.knowledge.detailView.edit')}</button>
+        <button ref={triggerRef} onClick={() => { if (readOnly) return; setValue(prefill); setEditing(true) }}
+          aria-disabled={readOnly || undefined}
+          className="text-accent text-[11px] bg-transparent border-none cursor-pointer hover:underline aria-disabled:opacity-50 aria-disabled:cursor-default aria-disabled:no-underline">{i18nT('pages.knowledge.detailView.edit')}</button>
       </div>
     )
   }
@@ -159,16 +175,18 @@ function TagEditor({ itemId, currentTags, onDirtyChange }: { itemId: string; cur
     <>
     <div className="flex items-center gap-2">
       <Tag size={11} className="text-muted shrink-0" />
-      <input aria-label={i18nT('pages.knowledge.detailView.comma_separated_tags')} value={value} onChange={e => setValue(e.target.value)} placeholder={i18nT('pages.knowledge.detailView.tag1_tag2_tag3')}
-        className="flex-1 px-2 py-1 text-[12px] bg-bg-elevated border border-border rounded outline-hidden focus-ring"
-        {...ime.bindEnter({ onEnter: save, onEscape: close })}
+      <input aria-label={i18nT('pages.knowledge.detailView.comma_separated_tags')} value={value} onChange={e => { if (!readOnly) setValue(e.target.value) }} placeholder={i18nT('pages.knowledge.detailView.tag1_tag2_tag3')}
+        readOnly={readOnly}
+        className="flex-1 px-2 py-1 text-[12px] bg-bg-elevated border border-border rounded outline-hidden focus-ring read-only:opacity-60"
+        {...ime.bindEnter({ onEnter: save, onEscape: cancel })}
         autoFocus />
       {/* `aria-disabled` plus the guard, NOT `disabled`, which leaves the tab
           order and drops a keyboard user's focus while the save is in flight. */}
       <button type="button" onClick={() => { if (!saveMutation.isPending) save() }}
         aria-disabled={saveMutation.isPending || undefined} aria-busy={saveMutation.isPending || undefined}
         className="text-[11px] text-accent bg-transparent border-none cursor-pointer aria-disabled:opacity-50 aria-disabled:cursor-default">{i18nT('pages.knowledge.detailView.save')}</button>
-      <button onClick={close} className="text-[11px] text-muted bg-transparent border-none cursor-pointer">{i18nT('pages.knowledge.detailView.cancel')}</button>
+      <button onClick={cancel} aria-disabled={saveMutation.isPending || undefined}
+        className="text-[11px] text-muted bg-transparent border-none cursor-pointer aria-disabled:opacity-50 aria-disabled:cursor-default">{i18nT('pages.knowledge.detailView.cancel')}</button>
     </div>
     {/* No hand-off: the tag field holds the unsaved tag draft. */}
     <ErrorNotice
@@ -313,7 +331,8 @@ export default function DetailView({ itemId, onBack, onEntityClick, audience = '
       </div>
 
       <div className="mb-4">
-        <TagEditor itemId={item.id} currentTags={item.tags || ''} onDirtyChange={reportTagDraft} />
+        <TagEditor itemId={item.id} currentTags={item.tags || ''} onDirtyChange={reportTagDraft}
+          locked={archiveMutation.isPending || deleteMutation.isPending} />
       </div>
 
       {item.summary && (

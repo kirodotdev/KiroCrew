@@ -13897,8 +13897,9 @@
         "effort_model_unknown_hint": "モデルは実行時に選択されるため、effort は解決されたモデルが対応している場合にのみ適用されます。デフォルトは High の effort で動きます。"
       },
       "audience": {
-        "all_sources": "すべての Bot",
+        "all_sources": "すべてのソース",
         "global": "グローバル（すべての Bot）",
+        "global_only": "グローバルのみ",
         "show_documents_for": "Bot",
         "bots_failed": "Bot の一覧を読み込めませんでした。",
         "for_bot": "Bot {{name}} 専用",

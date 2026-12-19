@@ -14245,8 +14245,9 @@
         "effort_model_unknown_hint": "मॉडल रनटाइम पर चुना जाता है, इसलिए effort तभी लागू होता है जब चुना गया मॉडल उसे सपोर्ट करता हो। डिफ़ॉल्ट High effort चलता है।"
       },
       "audience": {
-        "all_sources": "सभी Bot",
+        "all_sources": "सभी स्रोत",
         "global": "वैश्विक (सभी Bot)",
+        "global_only": "सिर्फ़ वैश्विक",
         "show_documents_for": "Bot",
         "bots_failed": "Bot सूची लोड नहीं हो सकी।",
         "for_bot": "केवल Bot {{name}} के लिए",
