@@ -338,8 +338,9 @@ def stored_auto_permitted(session: str = "") -> bool:
     A ``gateway --approval yolo`` grant (``is_cli_launch``) reaches dashboard chats
     only, so it keeps no ``"auto"`` here. A chat's own YOLO (``chat_yolo``) keeps it
     for that chat's *session* only, and the ``"auto"`` that one wrote holds only while it
-    reads live (``chat_yolo.refuses_auto``), whatever ``trust`` is: a ceiling install
-    masks it from before the new ceiling publishes until its ``yolo`` verdict resolves.
+    reads live (``chat_yolo.refuses_auto``), whatever ``trust`` is, unless the chat's own
+    Trust, permitted now, wrote it too: a ceiling install masks the YOLO from before the
+    new ceiling publishes until its ``yolo`` verdict resolves.
     shortcut: a CLI launch keeps none, a dashboard session included; check the
     session's channel if that ever needs to differ.
     """
