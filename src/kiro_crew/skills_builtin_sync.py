@@ -22,7 +22,12 @@ from typing import Callable
 from kiro_crew import pinned_fs
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
-from kiro_crew.hooks import FileTooLargeError, safe_read_file, safe_read_file_bytes_nolink
+from kiro_crew.hooks import (
+    FileTooLargeError,
+    safe_read_file_bytes_nolink,
+    safe_read_file_bytes_with_identity,
+    validate_file_path,
+)
 from kiro_crew.owner_only_files import ensure_directory
 from kiro_crew.platform_compat import (
     ensure_owner_rwx_dirs,
@@ -44,8 +49,10 @@ from kiro_crew.skills_builtin_provenance import (
 )
 from kiro_crew.skills_discovery import (
     _BUILTIN_SKILLS_DIR,
+    _decode_skill_text,
     _installed_package_bytes_match,
     _iter_skill_files,
+    _normalize_skill_text,
     _project_skills_dir,
     skills_dir,
 )
@@ -436,26 +443,52 @@ def _linked_component(base: Path, name: str) -> Path | None:
 
 
 def _dest_opted_out_of_injection(dest_dir: Path) -> bool:
-    """Did the user flip the Context-budget switch OFF on this installed builtin?
+    """Did the user flip the Context-budget switch OFF on this installed copy?
 
     The switch writes ``inject_on_trigger: false`` into the installed
     ``SKILL.md`` frontmatter (``skill_runtime.authoring.set_inject_on_trigger``),
-    the one user-mutable setting on a built-in skill. Read it from the
-    destination BEFORE the update claims the directory, so the opt-out can be
-    carried onto the freshly installed packaged copy.
+    the one user-mutable setting on a built-in skill. This is the one reader of it
+    for both installers that replace a copy: the builtin sync asks it of the tree
+    it claimed, the deploy layer's ``_register_core_skills`` of its managed copy,
+    each before the copy goes, so the opt-out can be carried onto the freshly
+    installed packaged copy.
 
-    Returns False on any read/parse failure: a carry is a best-effort
+    It reads ``SKILL.md`` itself and nothing that file links to. An ``lstat`` of the
+    name, which follows no link there, must find a regular file with one link; the
+    read (``safe_read_file_bytes_with_identity``) then accepts the opened descriptor
+    only when its ``(st_dev, st_ino)`` is that file's. So a link to a draft beside
+    it, or to any other file, is refused, and so is a hardlinked file, whatever the
+    path's spelling: the check compares inodes, never path strings, so a data home
+    named in another letter case on a case-insensitive volume reads the same. The
+    directory and the file both pass the Windows path screen before anything
+    resolves, so a link to a share is refused without being probed. The bytes are
+    decoded as the loader decodes a ``SKILL.md`` (``_decode_skill_text``: one
+    leading BOM dropped, newlines folded), so a copy saved with a BOM keeps its
+    opt-out.
+
+    Returns False on any refusal or read/parse failure: a carry is a best-effort
     convenience, never a reason to abort an install. Only a top-level
     ``inject_on_trigger: false`` counts, matching the writer and
     ``_parse_frontmatter`` (an indented occurrence is prose, not the setting).
     """
-    skill_file = dest_dir / "SKILL.md"
+    canonical_dir = validate_file_path(str(dest_dir))
+    if canonical_dir is None:
+        return False
+    skill_file = os.path.join(canonical_dir, "SKILL.md")
     try:
-        content = safe_read_file(str(skill_file))
-    except (OSError, PermissionError, ValueError):
+        named = os.lstat(skill_file)
+    except OSError:
+        return False
+    if not stat.S_ISREG(named.st_mode) or named.st_nlink != 1:
         return False
     try:
-        meta = parse_frontmatter(content, SKILL_LOADER)
+        data = safe_read_file_bytes_with_identity(skill_file, {(named.st_dev, named.st_ino)})
+    except (OSError, ValueError, FileTooLargeError):
+        return False
+    if data is None:
+        return False
+    try:
+        meta = parse_frontmatter(_decode_skill_text(data), SKILL_LOADER)
     except (OSError, ValueError):
         return False
     return str(meta.get("inject_on_trigger", "")).strip().lower() == "false"
@@ -497,7 +530,9 @@ def _carried_skill_md(src_dir: Path) -> bytes | None:
     except UnicodeDecodeError:
         return None
     try:
-        packaged_meta = parse_frontmatter(content, SKILL_LOADER)
+        # Read as the loader reads it, a leading BOM dropped, so a packaged copy
+        # that already opts out is recognised; the rewrite below keeps the mark.
+        packaged_meta = parse_frontmatter(_normalize_skill_text(content), SKILL_LOADER)
     except (OSError, ValueError):
         return None
     if str(packaged_meta.get("inject_on_trigger", "")).strip().lower() == "false":

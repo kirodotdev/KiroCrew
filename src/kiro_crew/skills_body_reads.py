@@ -32,8 +32,11 @@ from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, vali
 from kiro_crew.metrics.feature_usage import SKILL_LAZY_LOAD_COUNT, skill_label
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.sel import sel
-from kiro_crew.skills_discovery import _installed_package_bytes_match, _within_any
-from kiro_crew.user_json import strip_utf8_bom
+from kiro_crew.skills_discovery import (
+    _decode_skill_text,
+    _installed_package_bytes_match,
+    _within_any,
+)
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
 logger = logging.getLogger("kiro_crew.skills")
@@ -228,46 +231,6 @@ _SHELL_READ_VERBS = frozenset({"cat", "bat", "head", "tail", "less", "more", "vi
 #: read-KIND but return matches and names, not bodies, so they are excluded for
 #: the same reason ``grep`` is above.
 _CONTENT_READ_TOOLS = frozenset({"fs_read", "read", "read_file", "readFile"})
-
-
-def _decode_skill_text(raw: bytes, *, strict: bool = True) -> str:
-    """Decode SKILL.md bytes with ``read_text``'s newline handling.
-
-    These reads take bytes rather than ``read_text`` so containment can be checked
-    on the descriptor actually opened. ``read_text`` opens in TEXT mode and
-    performs universal-newline translation; a bytes read does not. Git checks out
-    CRLF on Windows, so without this every frontmatter key would carry a trailing
-    ``\r``, nothing would match ``always`` or ``pinned``, and skill bodies would
-    silently stop being injected there while Linux and macOS looked fine.
-
-    ``utf-8-sig`` for the same reason: a UTF-8 file saved "with BOM" (Notepad and
-    other Windows editors) is valid UTF-8 whose first character is U+FEFF, which
-    is not content. Left in, it sits in front of the ``---`` fence, so the
-    frontmatter grammar (column 0, position 0) finds no block and the skill lists
-    with no metadata -- and the mark itself lands in the injected body. The codec
-    strips one leading mark and is otherwise plain UTF-8: a file without one
-    decodes byte-for-byte as before, and a file that is not UTF-8 at all (UTF-16,
-    which opens with ``0xFF``) still raises under *strict*.
-
-    *strict* decoding propagates invalid UTF-8, which a WRITER must hear
-    (``update_auto_skill`` carries version metadata across a rewrite). Callers
-    that only render text pass ``strict=False``.
-    """
-    return _normalize_skill_text(
-        raw.decode("utf-8") if strict else raw.decode("utf-8", errors="replace")
-    )
-
-
-def _normalize_skill_text(text: str) -> str:
-    """The SKILL.md text every reader sees: one leading BOM dropped, newlines folded.
-
-    The single definition :func:`_decode_skill_text` applies to bytes, for a
-    reader that already holds decoded text (``read_auto_skill_body`` reads
-    through ``safe_read_file``). Dropping exactly one leading U+FEFF is what the
-    ``utf-8-sig`` codec does.
-    """
-    # Universal newlines, matching TEXT-mode reads: CRLF and lone CR both fold.
-    return strip_utf8_bom(text).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _trusted_project_key(self, project_dir: str | Path | None) -> str:

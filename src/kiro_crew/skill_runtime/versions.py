@@ -107,7 +107,7 @@ def read_auto_skill_body(loader: SkillsLoader, name: str) -> str | None:
         # Normalised like every other SKILL.md read: a leading BOM would hide
         # the fence from the update path's frontmatter readers. Read off the
         # owner module at call time, so a patch of it there is honoured.
-        return sk._body_reads._normalize_skill_text(sk.safe_read_file(real))
+        return sk._discovery._normalize_skill_text(sk.safe_read_file(real))
     except OSError:
         return None
 

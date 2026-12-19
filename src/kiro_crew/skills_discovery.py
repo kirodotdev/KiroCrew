@@ -38,6 +38,7 @@ from kiro_crew.platform_compat_links import is_link_or_junction, strip_extended_
 from kiro_crew.release_channel import distribution_name
 from kiro_crew.security import is_sensitive_path, is_sensitive_resolved_path
 from kiro_crew.skill_runtime import catalog as _catalog
+from kiro_crew.user_json import strip_utf8_bom
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
 logger = logging.getLogger("kiro_crew.skills")
@@ -140,6 +141,46 @@ _RECORD_HASHES = frozenset({"sha256", "sha384", "sha512"})
 #: manifest declares are the other kind of hardlinked file a RECORD digest can admit
 #: (:func:`_builtin_app_file_admission`).
 _BUILTIN_APPS_PARTS = ("apps", "builtins")
+
+
+def _decode_skill_text(raw: bytes, *, strict: bool = True) -> str:
+    """Decode SKILL.md bytes with ``read_text``'s newline handling.
+
+    These reads take bytes rather than ``read_text`` so containment can be checked
+    on the descriptor actually opened. ``read_text`` opens in TEXT mode and
+    performs universal-newline translation; a bytes read does not. Git checks out
+    CRLF on Windows, so without this every frontmatter key would carry a trailing
+    ``\r``, nothing would match ``always`` or ``pinned``, and skill bodies would
+    silently stop being injected there while Linux and macOS looked fine.
+
+    ``utf-8-sig`` for the same reason: a UTF-8 file saved "with BOM" (Notepad and
+    other Windows editors) is valid UTF-8 whose first character is U+FEFF, which
+    is not content. Left in, it sits in front of the ``---`` fence, so the
+    frontmatter grammar (column 0, position 0) finds no block and the skill lists
+    with no metadata -- and the mark itself lands in the injected body. The codec
+    strips one leading mark and is otherwise plain UTF-8: a file without one
+    decodes byte-for-byte as before, and a file that is not UTF-8 at all (UTF-16,
+    which opens with ``0xFF``) still raises under *strict*.
+
+    *strict* decoding propagates invalid UTF-8, which a WRITER must hear
+    (``update_auto_skill`` carries version metadata across a rewrite). Callers
+    that only render text pass ``strict=False``.
+    """
+    return _normalize_skill_text(
+        raw.decode("utf-8") if strict else raw.decode("utf-8", errors="replace")
+    )
+
+
+def _normalize_skill_text(text: str) -> str:
+    """The SKILL.md text every reader sees: one leading BOM dropped, newlines folded.
+
+    The single definition :func:`_decode_skill_text` applies to bytes, for a
+    reader that already holds decoded text (``read_auto_skill_body`` reads
+    through ``safe_read_file``). Dropping exactly one leading U+FEFF is what the
+    ``utf-8-sig`` codec does.
+    """
+    # Universal newlines, matching TEXT-mode reads: CRLF and lone CR both fold.
+    return strip_utf8_bom(text).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _is_builtin_app_json(parts: tuple[str, ...]) -> bool:

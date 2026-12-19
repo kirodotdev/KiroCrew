@@ -41,11 +41,16 @@ def _register_core_skills(only: str | None = None) -> None:
     Safety: only removes/replaces directories that contain a `.kirocrew-managed`
     marker file (written by us on creation). User-placed directories with the
     same name are left untouched with a warning.
+
+    The Context-budget switch (``inject_on_trigger: false`` in the installed
+    ``SKILL.md``) is carried onto the fresh copy, as the builtin sync does, so
+    a restart does not turn full-body injection back on behind the user's back.
     """
     target = config_dir() / "skills"
     target.mkdir(parents=True, exist_ok=True)
     # Imported here, not at the top: ``kiro_crew.deploy`` loads on mcp-core's tool-list
     # path, which test_mcp_listing_import_budget holds to a module ceiling.
+    from kiro_crew import skills_builtin_sync as _builtin_sync
     from kiro_crew.skills_uninstalled import read_uninstalled
 
     # Same contract as the builtin sync: a deploy skill the user deleted from
@@ -60,6 +65,7 @@ def _register_core_skills(only: str | None = None) -> None:
         if skill_dir.name in uninstalled:
             continue
         link = target / skill_dir.name
+        carry_opt_out = False
 
         # Migration: if an existing entry is a LINK (from older versions, or
         # an app whose skill shares this name -- apps/bridges_skills.py publishes
@@ -85,6 +91,10 @@ def _register_core_skills(only: str | None = None) -> None:
                     link,
                 )
                 continue
+            # The switch lives only in this copy's SKILL.md (a packaged one
+            # never carries it), so read it before the copy is removed, through
+            # the reader the builtin sync uses.
+            carry_opt_out = _builtin_sync._dest_opted_out_of_injection(link)
             # A managed copy made from a read-only source carries read-only
             # FILES (copytree preserves file modes), which plain rmtree
             # refuses on Windows -- and this runs at startup, so that refusal
@@ -94,9 +104,20 @@ def _register_core_skills(only: str | None = None) -> None:
             if not rmtree_force(link):
                 raise OSError(f"could not remove managed deploy-skill copy {link}")
 
+        # The packaged SKILL.md with the user's opt-out line applied, published
+        # by the copy itself, or None to copy the packaged file verbatim.
+        carried = _builtin_sync._carried_skill_md(skill_dir) if carry_opt_out else None
+
         # Always copy (not symlink) so realpath stays within skill root.
         try:
-            shutil.copytree(skill_dir, link)
+            if carried is None:
+                shutil.copytree(skill_dir, link)
+            else:
+                shutil.copytree(
+                    skill_dir,
+                    link,
+                    copy_function=_builtin_sync._copy_with_carried_skill_md(link, carried),
+                )
             # copytree preserves source modes verbatim, so a read-only
             # install source (0o555 -- a Nix store path, a read-only mount)
             # yields a copy whose directories reject the marker write below,
