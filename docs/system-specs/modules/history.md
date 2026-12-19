@@ -905,6 +905,15 @@ to a closed session (`shell/nav/openInAppPath.ts`) switches first and, on the
 server's 404, checks and resumes the session the same way: `noLaterPick` counts from
 its own switch, and a session the person asks for by a link or from another window
 (`pick`) supersedes a check, the chip's included.
+A Bot's thread on the Bots page offers the same chip
+(`pages/members/MembersPageSidePanel.tsx`). Its click checks the session the same
+way; once the check finds it, the click goes through the page's whole leave guard
+(it asks about an unsaved draft or the bot-edit modal's edits, and refuses during a
+write in flight), then resumes the session and opens the Chat page. A kept draft
+resumes nothing, and a session gone or a failed check asks nothing. A later chip
+click, another Bot, a session opened in the side panel or picked anywhere
+(`noLaterPick`), another question asked on the page, or leaving the Bots page
+supersedes a click that has not resumed yet.
 The collapsed sidebar's session flyout (`pages/chat/SessionFlyout.tsx`), a row's
 scroll stub (`chat-sidebar/rows.ts`) and the two cleanup lists
 (`chat-sidebar/sessionCleanup.tsx`, `chat-sidebar/FolderCleanupPanel.tsx`) read

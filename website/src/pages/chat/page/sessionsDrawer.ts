@@ -10,8 +10,7 @@ import { useShellSlot } from '../../../hooks/useShellSlot'
 import { isTouchDevice } from '../../../utils/isTouchDevice'
 import { safeAreaLeft, registerDrawerTargets, animateDrawer, takeOverDrawer, useDrawerSwipe } from '../../../hooks/useDrawerSwipe'
 import { requestFolderReveal, openActivityPanel, openActivityToTab } from '../../../store/chatSlice'
-import { openClosedSession, noLaterPick } from '../../../lib/openClosedSession'
-import { api } from '../../../api/client'
+import { openClosedSession, noLaterPick, lookupClosedSession } from '../../../lib/openClosedSession'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import type { ClosedSessionActions, SidebarFolderActions } from '../../../components/markdown/contexts'
@@ -266,14 +265,7 @@ export function useSessionsDrawer({
   const pickStore = useStore<RootState>()
   const chipClickRef = useRef(0)
   const closedSessionActions = useMemo<ClosedSessionActions>(() => ({
-    // Background: a failure leaves the text plain and says nothing, since the
-    // reader did not ask for anything yet.
-    lookup: async (key: string) => {
-      const row = await api.sessionMeta(key)
-      // The raw title ('' when untitled): the chip caches this row for the
-      // page's life, so it localizes the label at render, never here.
-      return row ? { key: row.key, title: row.title || '' } : null
-    },
+    lookup: lookupClosedSession,
     // The click: ask again, because the session may have been deleted since
     // the chip appeared. A failed check is said by the chip itself, inline at
     // the spot clicked, with a retry (`ClosedSessionNotice`). A create, fork,
