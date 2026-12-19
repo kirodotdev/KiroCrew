@@ -344,6 +344,12 @@ def chat_sharing_ineligible_reason(
             return "mcp_registry_governed"
     if remote_workspace:
         return "session_environment"
+    # A conversation's own folders and tier are masks of its process: a shared
+    # process was spawned without them (``session_mounts``).
+    from kiro_crew import session_mounts
+
+    if session_mounts.confined(session_key):
+        return "session_workspace"
     if memory_mode not in _SHAREABLE_MEMORY_MODES:
         return "memory_mode_not_shareable"
     if telemetry_channel_of(session_key) != "dashboard":

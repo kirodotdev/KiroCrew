@@ -54,7 +54,12 @@ from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY, _sync_dashboa
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.crew_api_app_turn import GRANT_SLOT_PREFIX, session_memory_mode
 from kiro_crew.dashboard.crew_api_bots import _bot_identities
-from kiro_crew.dashboard.crew_api_conversations import OWNER, Caller, ConversationStore
+from kiro_crew.dashboard.crew_api_conversations import (
+    OWNER,
+    WORKSPACE_FIELD,
+    Caller,
+    ConversationStore,
+)
 from kiro_crew.dashboard.crew_api_grant_turn import GrantTurn
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
 from kiro_crew.dashboard.crew_api_response_records import (
@@ -421,6 +426,15 @@ async def _turn(
         prompt = parsed.prompt
         if conversation_id is not None:
             try:
+                record = await asyncio.to_thread(conversations.load, conversation_id, caller)
+                if record is not None and WORKSPACE_FIELD in record:
+                    # A run here binds no folders or tier, so it never continues one
+                    # that was made with crew.
+                    raise Refusal(
+                        400,
+                        "invalid_request",
+                        "a conversation made with crew cannot run on a schedule",
+                    )
                 prompt = await asyncio.to_thread(
                     _continued, parsed, conversation_id, conversations, store, caller
                 )

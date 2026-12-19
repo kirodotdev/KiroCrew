@@ -301,7 +301,9 @@ components:
         (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields
         that only tune generation or do bookkeeping, and list them in the response''s `crew.ignored_parameters`.
         Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities`
-        reports; when the agent does not support one, 422 `capability_unavailable`.'
+        reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null
+        included, is 400 unsupported_parameter, never ignored: a turn runs in the sandbox and folders of its conversation, set
+        on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).'
       properties:
         model:
           type: string
@@ -815,6 +817,18 @@ components:
               - idle
               - running
               - needs_approval
+            sandbox:
+              const: strict
+              description: Present when the conversation was made with crew (workspace amendment, 2026-12-18,
+                proposed).
+            mounts:
+              type: array
+              items:
+                $ref: '#/components/schemas/ConversationMount'
+              description: The conversation's folders as stored, each path canonical.
+            workdir:
+              type: string
+              description: The turn's working directory as stored.
     CreateConversationRequest:
       type: object
       properties:
@@ -825,6 +839,47 @@ components:
           maxItems: 0
           items: {}
           description: Initial items are not accepted (they would put a conversation that never happened into history).
+        crew:
+          $ref: '#/components/schemas/ConversationWorkspace'
+    ConversationWorkspace:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: The sandbox tier and folders every turn of the conversation runs in, fixed when it is made
+        (workspace amendment, 2026-12-18, proposed).
+      properties:
+        sandbox:
+          const: strict
+          description: Runs every turn at the strict tier or stricter; never lowers the tier.
+        mounts:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            $ref: '#/components/schemas/ConversationMount'
+          description: Folders every turn sees, each strictly inside a folder the caller's grant gives; a
+            conversation with mounts always runs at strict.
+        workdir:
+          type: string
+          maxLength: 1024
+          description: The turn's working directory, one of the read_write mounts; by default the first
+            read_write mount. A read mount is never the working directory (400 invalid_request, param crew.workdir).
+            Only with mounts.
+    ConversationMount:
+      type: object
+      additionalProperties: false
+      required:
+      - path
+      properties:
+        path:
+          type: string
+          maxLength: 1024
+          description: An absolute path written without . or .., an existing directory, through no symbolic link.
+        access:
+          enum:
+          - read
+          - read_write
+          default: read
     UpdateConversationRequest:
       type: object
       required:
@@ -2732,6 +2787,14 @@ components:
       description: 'The app''s view of its own grant: which scopes it has, which Bots it may use, its quota and
         status, and the reason when it is paused. Only this grant; other apps are not visible.'
       properties:
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: The folders this grant's conversations may mount (POST /v1/conversations `crew.mounts`).
+            An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the
+            gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18,
+            proposed).
         id:
           type: string
           pattern: ^grt_

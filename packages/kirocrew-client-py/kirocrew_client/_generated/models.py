@@ -230,17 +230,48 @@ class Author(BaseModel):
     name: str | None = None
 
 
-class Crew(BaseModel):
-    latest_seq: int | None = None
+class ConversationMount(BaseModel):
+    access: str | None = "read"
     """
-    This conversation stream's latest seq (for resync).
+    Known values: read, read_write. Open set: a later server may send others.
     """
-    model: str | None = None
-    status: str | None = None
+    path: Annotated[str, Field(max_length=1024)]
     """
-    Known values: idle, running, needs_approval. Open set: a later server may send others.
+    An absolute path written without . or .., an existing directory, through no symbolic link.
     """
-    title: str | None = None
+
+
+class ConversationMountInput(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    access: Literal["read", "read_write"] | None = "read"
+    path: Annotated[str, Field(max_length=1024)]
+    """
+    An absolute path written without . or .., an existing directory, through no symbolic link.
+    """
+
+
+class ConversationWorkspace(BaseModel):
+    """
+    The sandbox tier and folders every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    mounts: Annotated[list[ConversationMountInput] | None, Field(max_length=8, min_length=1)] = None
+    """
+    Folders every turn sees, each strictly inside a folder the caller's grant gives; a conversation with mounts always runs at strict.
+    """
+    sandbox: Literal["strict"] | None = None
+    """
+    Runs every turn at the strict tier or stricter; never lowers the tier.
+    """
+    workdir: Annotated[str | None, Field(max_length=1024)] = None
+    """
+    The turn's working directory, one of the read_write mounts; by default the first read_write mount. A read mount is never the working directory (400 invalid_request, param crew.workdir). Only with mounts.
+    """
 
 
 class CreateArtifactRequest(BaseModel):
@@ -1435,6 +1466,31 @@ class CommentList(BaseModel):
     object: Literal["list"]
 
 
+class Crew(BaseModel):
+    latest_seq: int | None = None
+    """
+    This conversation stream's latest seq (for resync).
+    """
+    model: str | None = None
+    mounts: list[ConversationMount] | None = None
+    """
+    The conversation's folders as stored, each path canonical.
+    """
+    sandbox: Literal["strict"] | None = None
+    """
+    Present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed).
+    """
+    status: str | None = None
+    """
+    Known values: idle, running, needs_approval. Open set: a later server may send others.
+    """
+    title: str | None = None
+    workdir: str | None = None
+    """
+    The turn's working directory as stored.
+    """
+
+
 class Conversation(BaseModel):
     created_at: int
     """
@@ -1459,6 +1515,7 @@ class ConversationList(BaseModel):
 
 
 class CreateConversationRequest(BaseModel):
+    crew: ConversationWorkspace | None = None
     items: Annotated[list[Any] | None, Field(max_length=0)] = None
     """
     Initial items are not accepted (they would put a conversation that never happened into history).
@@ -2357,6 +2414,10 @@ class GrantSelf(BaseModel):
     """
     After a revocation the token stops working and this object cannot be read (401 token_revoked). Known values: active, throttled, paused. Open set: a later server may send others.
     """
+    workspace_roots: list[str] | None = None
+    """
+    The folders this grant's conversations may mount (POST /v1/conversations `crew.mounts`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed).
+    """
 
 
 class InputItemList(BaseModel):
@@ -2407,7 +2468,7 @@ class ScheduleList(BaseModel):
 
 class CreateResponseRequest(BaseModel):
     """
-    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
+    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the sandbox and folders of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
     """
 
     background: bool | None = False

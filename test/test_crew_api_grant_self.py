@@ -159,6 +159,8 @@ async def test_an_app_reads_its_own_grant_in_the_contract_shape(store, clock) ->
         "rate_limit_per_minute": 600,
         # The grant is made when the code is exchanged, the clock's last step.
         "created_at": int(clock.now),
+        # A local grant gives no folder a conversation can mount.
+        "workspace_roots": [],
     }
 
 

@@ -464,8 +464,20 @@ export type Conversation = {
          */
         latest_seq?: number;
         model?: string;
+        /**
+         * The conversation's folders as stored, each path canonical.
+         */
+        mounts?: Array<ConversationMount>;
+        /**
+         * Present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed).
+         */
+        sandbox?: 'strict';
         status?: 'idle' | 'running' | 'needs_approval';
         title?: string | null;
+        /**
+         * The turn's working directory as stored.
+         */
+        workdir?: string;
     };
     id: string;
     metadata?: Metadata;
@@ -496,6 +508,32 @@ export type ConversationList = {
     object: 'list';
 };
 
+export type ConversationMount = {
+    access?: 'read' | 'read_write';
+    /**
+     * An absolute path written without . or .., an existing directory, through no symbolic link.
+     */
+    path: string;
+};
+
+/**
+ * The sandbox tier and folders every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed).
+ */
+export type ConversationWorkspace = {
+    /**
+     * Folders every turn sees, each strictly inside a folder the caller's grant gives; a conversation with mounts always runs at strict.
+     */
+    mounts?: Array<ConversationMount>;
+    /**
+     * Runs every turn at the strict tier or stricter; never lowers the tier.
+     */
+    sandbox?: 'strict';
+    /**
+     * The turn's working directory, one of the read_write mounts; by default the first read_write mount. A read mount is never the working directory (400 invalid_request, param crew.workdir). Only with mounts.
+     */
+    workdir?: string;
+};
+
 /**
  * The `webapp` and `dashboard` kinds are not open to third parties.
  */
@@ -516,6 +554,7 @@ export type CreateCommentRequest = {
 };
 
 export type CreateConversationRequest = {
+    crew?: ConversationWorkspace;
     /**
      * Initial items are not accepted (they would put a conversation that never happened into history).
      */
@@ -570,7 +609,7 @@ export type CreateNotificationRequest = {
 };
 
 /**
- * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
+ * Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the sandbox and folders of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
  */
 export type CreateResponseRequest = {
     /**
@@ -1134,6 +1173,10 @@ export type GrantSelf = {
      * After a revocation the token stops working and this object cannot be read (401 token_revoked).
      */
     status: 'active' | 'throttled' | 'paused';
+    /**
+     * The folders this grant's conversations may mount (POST /v1/conversations `crew.mounts`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed).
+     */
+    workspace_roots?: Array<string>;
 };
 
 /**

@@ -457,6 +457,7 @@ async def wrap_argv_async(
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
+    extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
     extra_readonly_windows: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     extra_expose_files: tuple[str, ...] = (),
@@ -489,6 +490,8 @@ async def wrap_argv_async(
         options["extra_visible_dirs"] = extra_visible_dirs
     if extra_private_dirs:
         options["extra_private_dirs"] = extra_private_dirs
+    if extra_private_dir_ids:
+        options["extra_private_dir_ids"] = extra_private_dir_ids
     if extra_readonly_windows:
         options["extra_readonly_windows"] = extra_readonly_windows
     if extra_writable_dirs:

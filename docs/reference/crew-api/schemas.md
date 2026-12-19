@@ -728,6 +728,23 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 | `last_id` | string or null | no |  |
 | `has_more` | boolean | yes |  |
 
+## ConversationMount
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | yes | An absolute path written without . or .., an existing directory, through no symbolic link. |
+| `access` | `read`, `read_write` (default `read`) | no |  |
+
+## ConversationWorkspace
+
+The sandbox tier and folders every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sandbox` | `strict` | no | Runs every turn at the strict tier or stricter; never lowers the tier. |
+| `mounts` | array of [ConversationMount](schemas.md#conversationmount) | no | Folders every turn sees, each strictly inside a folder the caller's grant gives; a conversation with mounts always runs at strict. |
+| `workdir` | string | no | The turn's working directory, one of the read_write mounts; by default the first read_write mount. A read mount is never the working directory (400 invalid_request, param crew.workdir). Only with mounts. |
+
 ## CreateArtifactRequest
 
 The `webapp` and `dashboard` kinds are not open to third parties.
@@ -762,6 +779,7 @@ Create a helper Bot. The prompt and tools come from a template in the manifest t
 |---|---|---|---|
 | `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
 | `items` | array of any | no | Initial items are not accepted (they would put a conversation that never happened into history). |
+| `crew` | [ConversationWorkspace](schemas.md#conversationworkspace) | no |  |
 
 ## CreateEntryGrantRequest
 
@@ -795,7 +813,7 @@ Dashboard bell only; the panel always labels it "from \<app name>" and the app c
 
 ## CreateResponseRequest
 
-Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
+Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the sandbox and folders of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1096,6 +1114,7 @@ The app's view of its own grant: which scopes it has, which Bots it may use, its
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `workspace_roots` | array of string | no | The folders this grant's conversations may mount (POST /v1/conversations `crew.mounts`). An installed App's grant has one, its own work folder `\<workspace root>/apps/\<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed). |
 | `id` | string | yes |  |
 | `object` | `grant` | yes |  |
 | `client_id` | string | yes |  |

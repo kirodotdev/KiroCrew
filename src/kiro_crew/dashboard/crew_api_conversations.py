@@ -61,6 +61,9 @@ import asyncio
 import json
 import logging
 import os
+import stat
+import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -70,8 +73,13 @@ from typing import Any, Final
 
 from aiohttp import web
 
-from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
+from kiro_crew import platform_compat, session_mounts
+from kiro_crew.atomic_write import (
+    atomic_write,
+    fsync_dir,
+    read_bytes_with_retry,
+    rename_with_retry,
+)
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
@@ -103,6 +111,9 @@ logger = logging.getLogger(__name__)
 
 #: The record kind under ``member-records/``; one of ``member_records.RECORD_KINDS``.
 CONVERSATIONS_KIND: Final = "crew-api-conversations"
+#: The member-records kind that lists, per App, every work folder the gateway made.
+#: A sealed store: a sandboxed process could otherwise name a folder for a purge.
+WORK_FOLDERS_KIND: Final = "app-work-folders"
 #: Where the routes find the gateway's store on the application.
 CONVERSATIONS_KEY: Final = "crew_api_conversation_store"
 
@@ -138,6 +149,10 @@ FIELDS: Final = (
     "created_by_grant",
     "namespace",
 )
+#: The one field a record holds only when its conversation has its own folders or
+#: tier (``session_mounts``). A build that predates it reads such a record as damaged
+#: and sets it aside, so after a downgrade the conversation is gone, never unconfined.
+WORKSPACE_FIELD: Final = "workspace"
 _SUFFIX: Final = ".json"
 _ASIDE: Final = ".damaged-"
 
@@ -193,8 +208,10 @@ def metadata_refusal(given: Any) -> str | None:
 
 def _checked(raw: Any, conversation_id: str) -> dict[str, Any]:
     """A stored record, or ``ValueError``: a record is never half believed."""
-    if not isinstance(raw, dict) or set(raw) != set(FIELDS):
+    if not isinstance(raw, dict) or set(raw) - {WORKSPACE_FIELD} != set(FIELDS):
         raise ValueError("conversation record has the wrong fields")
+    if WORKSPACE_FIELD in raw:
+        session_mounts.from_record(raw[WORKSPACE_FIELD])
     grant, model, turns = raw["created_by_grant"], raw["model"], raw["turns"]
     if not (
         raw["id"] == conversation_id
@@ -283,7 +300,10 @@ class ConversationStore:
     # ── the records ─────────────────────────────────────────────────────────
 
     def _write(self, record: dict[str, Any]) -> None:
-        serialized = json.dumps({name: record[name] for name in FIELDS}) + "\n"
+        kept = {name: record[name] for name in FIELDS}
+        if WORKSPACE_FIELD in record:
+            kept[WORKSPACE_FIELD] = record[WORKSPACE_FIELD]
+        serialized = json.dumps(kept) + "\n"
         if len(serialized) > MAX_FILE_BYTES:
             # ASCII, so characters are bytes. Never a file that could not be read back.
             raise ValueError("the conversation record is too large to keep")
@@ -311,9 +331,15 @@ class ConversationStore:
             )
 
     def create(
-        self, metadata: dict[str, str], caller: Caller, *, conversation_id: str | None = None
+        self,
+        metadata: dict[str, str],
+        caller: Caller,
+        *,
+        conversation_id: str | None = None,
+        workspace: session_mounts.SessionWorkspace | None = None,
     ) -> dict[str, Any]:
-        """Make and keep a conversation of *caller* with no turn in it."""
+        """Make and keep a conversation of *caller* with no turn in it, running every
+        turn in *workspace* when one is given."""
         now = int(self.clock())
         record = {
             "id": conversation_id if conversation_id is not None else "conv_" + uuid.uuid4().hex,
@@ -325,6 +351,8 @@ class ConversationStore:
             "created_by_grant": caller.grant,
             "namespace": NAMESPACE,
         }
+        if workspace is not None:
+            record[WORKSPACE_FIELD] = session_mounts.to_record(workspace)
         instance = self.instance
         with RETENTION_LOCK, instance.change():
             # Written first: a record that is not written is announced to nobody.
@@ -594,6 +622,8 @@ def served(record: dict[str, Any], busy: bool) -> dict[str, Any]:
     crew: dict[str, Any] = {"title": None, "status": "running" if busy else "idle"}
     if record["model"] is not None:
         crew["model"] = record["model"]
+    if WORKSPACE_FIELD in record:
+        crew.update(session_mounts.served(session_mounts.from_record(record[WORKSPACE_FIELD])))
     return {
         "id": record["id"],
         "object": "conversation",
@@ -662,11 +692,468 @@ async def _create(request: web.Request) -> web.StreamResponse:
     refusal = metadata_refusal(metadata)
     if refusal is not None:
         return _bad(request, refusal)
-    return await idempotency.run_once(request, body, lambda: _created(request, metadata))
+    # Judged inside the call ``run_once`` makes, so a retry of a request that was
+    # answered is answered the same, whatever the folders are now.
+    return await idempotency.run_once(
+        request, body, lambda: _created(request, metadata, body.get("crew"), "crew" in body)
+    )
+
+
+#: The status each workspace refusal is answered with; any other code is a 400.
+_WORKSPACE_STATUS: Final = {
+    "workspace_not_granted": 403,
+    "mount_outside_grant": 403,
+    "mount_forbidden": 403,
+    "capability_unavailable": 422,
+}
+#: What ``crew`` may hold on ``POST /v1/conversations``.
+_CREW_FIELDS: Final = frozenset({"sandbox", "mounts", "workdir"})
+
+
+#: The file the gateway writes into an App's work folder when it makes it.
+WORK_FOLDER_MARK: Final = ".kiro-crew-app-work-folder"
+#: The name a purge moves a work folder aside under before it deletes it; no App's.
+_PURGED_PREFIX: Final = ".purged-"
+#: One first use at a time makes a work folder and its mark (``workspace_roots``).
+_WORK_FOLDER_LOCK: Final = threading.Lock()
+#: Windows has no ``O_NOFOLLOW``; mounts are Linux only, the mark is checked everywhere.
+_NOFOLLOW: Final = getattr(os, "O_NOFOLLOW", 0)
+_NONBLOCK: Final = getattr(os, "O_NONBLOCK", 0)
+
+
+def _real_directory(path: str) -> bool:
+    """Whether *path* is a directory of its own: not a link, and on Windows not a
+    junction, which ``lstat`` reports as a directory while it names another one."""
+    info = os.lstat(path)
+    return stat.S_ISDIR(info.st_mode) and not platform_compat.lstat_is_name_surrogate(info)
+
+
+def _work_folder_mark(app: str) -> str:
+    """What the mark holds: the App and the data home of the gateway that made it, so a
+    second gateway with its own data home never takes the folder over."""
+    from kiro_crew.config.paths import config_dir
+
+    return f"{app}\n{os.path.realpath(config_dir())}\n"
+
+
+def _work_folder_record(app: str) -> str:
+    """The sealed record that lists every work folder made for *app*. Raises
+    ``OSError`` when the member records cannot be read yet."""
+    from kiro_crew import member_records
+
+    return os.path.join(str(member_records.records_dir(WORK_FOLDERS_KIND)), app)
+
+
+def _recorded_entries(app: str, *, strict: bool = False) -> dict[str, set[tuple[int, int]]]:
+    """The work folders recorded for *app*: each absolute path with the
+    ``(st_dev, st_ino)`` of every folder the gateway made there. Empty when there is
+    no record; an unreadable one is empty too, or ``OSError`` when *strict*."""
+    try:
+        with open(_work_folder_record(app), encoding="utf-8") as handle:
+            # One entry per "\n", "<path>\t<dev>\t<ino>"; a path holding a line
+            # break or a tab is never recorded.
+            lines = handle.read(1 << 20).split("\n")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        if strict:
+            raise OSError("the work folder record cannot be read") from None
+        return {}
+    entries: dict[str, set[tuple[int, int]]] = {}
+    for line in lines:
+        path, _, rest = line.partition("\t")
+        dev, _, ino = rest.partition("\t")
+        if os.path.isabs(path) and dev.isdigit() and ino.isdigit():
+            entries.setdefault(path, set()).add((int(dev), int(ino)))
+    return entries
+
+
+def _recorded_work_folders(app: str, *, strict: bool = False) -> list[str]:
+    """The paths of :func:`_recorded_entries`."""
+    return list(_recorded_entries(app, strict=strict))
+
+
+def _is_recorded(folder: str, app: str, *, refresh: bool = False) -> bool:
+    """Whether *folder* is, by name and by identity, a folder the gateway recorded for
+    *app*: a copy, or another folder put at the name, is not.
+
+    ``st_dev`` is not stable across remounts (btrfs subvolumes, NFS, some container
+    bind mounts), so with *refresh* a recorded folder whose inode still matches is
+    recorded again under its new device number. Only for a caller that holds the lock
+    and has checked the folder carries the App's mark."""
+    try:
+        info = os.lstat(folder)
+    except OSError:
+        return False
+    identities = _recorded_entries(app).get(folder, set())
+    if (info.st_dev, info.st_ino) in identities:
+        return True
+    if refresh and any(ino == info.st_ino for _, ino in identities):
+        _remember_work_folder(folder, app, (info.st_dev, info.st_ino))
+        return True
+    return False
+
+
+def _remember_work_folder(folder: str, app: str, identity: tuple[int, int] | None = None) -> None:
+    """Add *folder*, with its identity (read now unless given), to *app*'s record, or
+    raise ``OSError``. Caller holds the lock."""
+    if "\n" in folder or "\t" in folder:
+        raise OSError("a work folder path holds a line break or a tab")
+    if identity is None:
+        info = os.lstat(folder)
+        identity = (info.st_dev, info.st_ino)
+    if identity in _recorded_entries(app).get(folder, set()):
+        return
+    record = _work_folder_record(app)
+    os.makedirs(os.path.dirname(record), mode=0o700, exist_ok=True)
+    with open(record, "a", encoding="utf-8") as handle:
+        handle.write(f"{folder}\t{identity[0]}\t{identity[1]}\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _mark_work_folder(folder: str, app: str) -> None:
+    """Make sure *folder* carries this gateway's mark for *app*, or raise ``OSError``.
+
+    The mark is written only into a folder that holds nothing else yet: one this call
+    just made, or one a first use left when it stopped before the mark was in place.
+    It is written whole beside its final name and linked in, so no reader ever sees a
+    mark half written and no mark already there is replaced. A staged file a cut-off
+    first use left behind stays; it holds only the mark's text."""
+    mark = os.path.join(folder, WORK_FOLDER_MARK)
+    want = _work_folder_mark(app)
+    stage_prefix = WORK_FOLDER_MARK + ".new."
+    present = os.listdir(folder)
+    if not os.path.lexists(mark) and all(name.startswith(stage_prefix) for name in present):
+        # Each writer stages its own file, so no two writers ever share one.
+        staged = os.path.join(folder, stage_prefix + uuid.uuid4().hex)
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(want)
+            # Recorded before it is marked, so an uninstall finds it even after the
+            # workspace root moves (``purge_work_folder``).
+            _remember_work_folder(folder, app)
+            try:
+                os.link(staged, mark)
+            except FileExistsError:
+                raise
+            except OSError:
+                # A filesystem without hard links (exFAT, FAT, some shares): created
+                # exclusively instead, so it never replaces another gateway's mark;
+                # one read while it is being written mismatches and is refused.
+                fd = os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(want)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+        except FileExistsError:
+            pass  # another gateway marked it first; checked below
+        finally:
+            if os.path.lexists(staged):
+                os.unlink(staged)
+    # Never waits on a pipe planted at the name: the type is checked before any read.
+    fd = os.open(mark, os.O_RDONLY | _NOFOLLOW | _NONBLOCK)
+    with os.fdopen(fd, encoding="utf-8") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode) or handle.read(4096) != want:
+            raise OSError("the work folder is not marked as this gateway's App's")
+    # A mark is copied with its folder; only the sealed record says the gateway made it here.
+    if not _is_recorded(folder, app, refresh=True):
+        raise OSError("the work folder is not one this gateway recorded")
+
+
+def workspace_roots(credential: Any) -> tuple[str, ...]:
+    """The folders *credential*'s grant may show a conversation; ``()`` for none.
+
+    An installed App's grant gives its own work folder, ``<workspace root>/apps/<App>``,
+    which the gateway makes for it: outside the Kiro Crew data home, where a Bot's
+    project may live, and given to no other App. The owner approved the App; the folder
+    holds only what that App puts there, so a mount in it shows its session nothing
+    another App or the owner keeps. No other caller has a folder yet. Blocking; makes
+    the folder when it is missing, and ``GET /v1/crew/grant`` reports it.
+    """
+    from kiro_crew.dashboard.local_authorization import KIND_INSTALLED
+
+    if credential is None or getattr(credential, "kind", "") != KIND_INSTALLED:
+        return ()
+    app = str(getattr(credential, "app", "") or "")
+    if not app or os.sep in app or app in (".", ".."):
+        return ()
+    from kiro_crew.config.loader_locations import workspace_root
+
+    try:
+        base = os.path.join(str(workspace_root()), "apps")
+        folder = os.path.join(base, app)
+        with _WORK_FOLDER_LOCK:
+            for path in (base, folder):
+                try:
+                    os.mkdir(path, 0o700)
+                except FileExistsError:
+                    pass
+                # Never through a link: a folder made through one would sit elsewhere.
+                if not _real_directory(path):
+                    raise OSError("not a real directory")
+            # The folder is the App's only when this gateway made it for the App: a
+            # folder at the name with files and no such mark is somebody else's.
+            _mark_work_folder(folder, app)
+    except (OSError, ValueError):
+        raise session_mounts.WorkspaceRefused(
+            "workspace_not_granted", "this app's work folder cannot be made now"
+        ) from None
+    # Spelled as made, never resolved: a link anywhere below the workspace root makes
+    # the folder fail ``session_mounts.checked_roots``.
+    return (os.path.join(base, app),)
+
+
+def purge_work_folder(app: str) -> bool:
+    """Delete *app*'s work folders, each one this gateway made for *app*: the purge of
+    an uninstall, so a later App under the name starts with an empty one. Blocking.
+
+    It deletes the folders the sealed record lists, and only those: every folder the
+    gateway made is recorded before it is marked, one made under an earlier workspace
+    root included, and a copy of one is not. Each is first moved
+    aside under a name no App can have, then deleted with its mark last, so a reinstall
+    never sees part of it and a later purge can finish one that stopped partway. A
+    folder without this gateway's mark for *app*, or one that is a link, is left alone.
+    ``False`` when some of the App's files stay; a failure never raises.
+    """
+    if not app or os.sep in app or app in (".", ".."):
+        return True
+    try:
+        folders = _recorded_work_folders(app, strict=True)
+    except OSError:
+        logger.warning("could not read an uninstalled app's work folder record", exc_info=True)
+        return False
+    done = True
+    for folder in folders:
+        done = _purge_one_work_folder(folder, app) and done
+    if done:
+        try:
+            os.unlink(_work_folder_record(app))
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("could not clear an uninstalled app's work folder record", exc_info=True)
+    return done
+
+
+def _carries_mark(folder: str, app: str) -> bool:
+    """Whether *folder*, a real directory, holds this gateway's mark for *app*. Raises
+    ``OSError`` when that cannot be read, so a purge keeps the folder's record."""
+    try:
+        if not _real_directory(folder):
+            return False
+        fd = os.open(os.path.join(folder, WORK_FOLDER_MARK), os.O_RDONLY | _NOFOLLOW | _NONBLOCK)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    try:
+        with os.fdopen(fd, encoding="utf-8") as handle:
+            return stat.S_ISREG(os.fstat(handle.fileno()).st_mode) and (
+                handle.read(4096) == _work_folder_mark(app)
+            )
+    except (IsADirectoryError, ValueError):
+        return False
+
+
+def _purge_one_work_folder(folder: str, app: str) -> bool:
+    """Delete *folder* when it is *app*'s; ``False`` when some of it stays. A missing
+    or unmarked folder is ``True``: nothing of the App's is left there. A marked one
+    that is not the folder the gateway recorded stays, and is ``False``."""
+    base = os.path.dirname(folder)
+    if os.path.basename(folder).startswith(_PURGED_PREFIX):
+        # A tree an earlier purge moved aside and could not finish deleting.
+        return _delete_moved_aside(folder, app)
+    try:
+        with _WORK_FOLDER_LOCK:
+            if not _real_directory(base) or not _carries_mark(folder, app):
+                return True
+            # Only the very folder the gateway made: a copy or a folder put at the name
+            # since holds somebody's files, and they stay, so the purge is not done.
+            if not _is_recorded(folder, app, refresh=True):
+                return False
+            info = os.lstat(folder)
+            doomed = os.path.join(base, f"{_PURGED_PREFIX}{uuid.uuid4().hex}")
+            # Recorded first, so a delete that stops partway is retried by the next purge.
+            _remember_work_folder(doomed, app, (info.st_dev, info.st_ino))
+            rename_with_retry(folder, doomed)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        logger.warning("could not delete an uninstalled app's work folder", exc_info=True)
+        return False
+    return _delete_moved_aside(doomed, app)
+
+
+def _delete_moved_aside(doomed: str, app: str) -> bool:
+    """Delete a tree :func:`_purge_one_work_folder` moved aside, its mark last, so a
+    tree that still holds the mark is one a retry may finish. ``False`` when some of
+    it stays. A tree without the mark is left alone."""
+    from kiro_crew.platform_compat import rmtree_force
+
+    try:
+        with _WORK_FOLDER_LOCK:
+            if not _carries_mark(doomed, app):
+                return True
+            if not _is_recorded(doomed, app, refresh=True):
+                return False
+    except OSError:
+        logger.warning("could not read an uninstalled app's work folder mark", exc_info=True)
+        return False
+    clear = True
+    try:
+        names = os.listdir(doomed)
+    except OSError:
+        names = []
+        clear = False
+    for name in names:
+        if name == WORK_FOLDER_MARK:
+            continue
+        path = os.path.join(doomed, name)
+        try:
+            if _real_directory(path):
+                clear = rmtree_force(path) and clear
+            elif platform_compat.is_link_or_junction(path):
+                # Removed as a link, never walked: its target is not the App's.
+                platform_compat.unlink_link_or_junction(path)
+            else:
+                os.unlink(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            clear = False
+    if clear:
+        try:
+            os.unlink(os.path.join(doomed, WORK_FOLDER_MARK))
+            os.rmdir(doomed)
+            return True
+        except OSError:
+            pass
+    logger.warning("could not delete all of an uninstalled app's work folder %s", app)
+    return False
+
+
+def workspace_screens(roots: tuple[str, ...]) -> tuple[str, ...]:
+    """The folders a mounted turn hides whole, of which its mounts are reopened, for
+    the grant *roots* that ``workspace_roots`` gave: every App's work folder, the
+    container ``<workspace root>/apps``, so a turn sees no other App's checkouts.
+    Derived from the same roots, never looked up again, so both name one workspace
+    root. Every ``apps`` container an earlier workspace root left, which the record
+    names and is still a real folder, is hidden too. Blocking."""
+    screens = [os.path.dirname(root) for root in roots]
+    if screens:
+        screens.extend(_recorded_apps_containers())
+    return tuple(dict.fromkeys(screens))
+
+
+def _recorded_apps_containers() -> list[str]:
+    """The ``apps`` folders that hold a recorded work folder of any App, real folders only."""
+    from kiro_crew import member_records
+
+    out: list[str] = []
+    try:
+        names = os.listdir(member_records.records_dir(WORK_FOLDERS_KIND))
+    except (OSError, ValueError):
+        return out
+    for name in names:
+        for folder in _recorded_work_folders(name):
+            container = os.path.dirname(folder)
+            try:
+                if os.path.realpath(container) == container and stat.S_ISDIR(
+                    os.lstat(container).st_mode
+                ):
+                    out.append(container)
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def workspace_forbidden(credential: Any) -> tuple[str, ...]:
+    """Folders no mount of *credential*'s may hold or sit inside: the data home's masked
+    and read-only leaves and the masks its App declares. Blocking."""
+    from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES, _CREW_READONLY_LEAVES
+    from kiro_crew.sandbox_tiers import _relocated_crew_targets
+
+    leaves = (*_CREW_HIDDEN_LEAVES, *_CREW_READONLY_LEAVES)
+    app = str(getattr(credential, "app", "") or "")
+    if app:
+        from kiro_crew.apps.credential_masks import declared_crew_leaves_for
+
+        leaves = (*leaves, *declared_crew_leaves_for(app, builtin=False))
+    from kiro_crew.config.paths import config_dir
+
+    home = str(config_dir())
+    targets = [os.path.join(home, leaf) for leaf in leaves] + list(_relocated_crew_targets(leaves))
+    return tuple(dict.fromkeys(os.path.realpath(t) for t in targets))
+
+
+def workspace_sealed(credential: Any) -> tuple[str, ...]:
+    """The folders *credential*'s App declares read-only for agents (``agentReadOnlyDirs``),
+    which a ``read_write`` mount may not reopen. Blocking."""
+    app = str(getattr(credential, "app", "") or "")
+    if not app:
+        return ()
+    from kiro_crew.sandbox_tiers import app_declared_readonly_targets
+
+    targets = app_declared_readonly_targets(app, builtin=False, mode=session_mounts.TIER)
+    return tuple(dict.fromkeys((*targets, *(os.path.realpath(t) for t in targets))))
+
+
+def workspace_requested(crew: Any, credential: Any) -> session_mounts.SessionWorkspace:
+    """The workspace ``crew`` asks for, judged against *credential*'s grant. Blocking.
+
+    Raises :class:`session_mounts.WorkspaceRefused`. ``sandbox`` alone is the tier
+    only, which any caller may ask for: it takes nothing away from the owner.
+    """
+    from kiro_crew.sandbox import credential_mask_applies
+
+    if not isinstance(crew, dict) or not crew or set(crew) - _CREW_FIELDS:
+        raise session_mounts.WorkspaceRefused(
+            "invalid_request", "crew may hold sandbox, mounts and workdir, and must hold one"
+        )
+    # A field that is given is judged, a null included: nothing given is dropped.
+    if "sandbox" in crew and crew["sandbox"] != session_mounts.TIER:
+        raise session_mounts.WorkspaceRefused("invalid_request", "crew.sandbox must be strict")
+    if "workdir" in crew and "mounts" not in crew:
+        raise session_mounts.WorkspaceRefused("invalid_request", "crew.workdir needs crew.mounts")
+    if "workdir" in crew and not isinstance(crew["workdir"], str):
+        raise session_mounts.WorkspaceRefused("invalid_request", "crew.workdir must be a path")
+    if "mounts" in crew and (not isinstance(crew["mounts"], list) or not crew["mounts"]):
+        raise session_mounts.WorkspaceRefused(
+            "invalid_request", "crew.mounts must be a non-empty list"
+        )
+    if not credential_mask_applies(session_mounts.TIER):
+        raise session_mounts.WorkspaceRefused(
+            "capability_unavailable", "this Kiro Crew cannot run a conversation in its sandbox"
+        )
+    if sys.platform == "darwin":
+        from kiro_crew.sandbox_delegation import kiro_internal_sandbox_enabled
+
+        # kiro-cli's own sandbox cannot start inside Kiro Crew's Seatbelt, so every turn
+        # of a kiro-family Bot would be refused at launch (``acp.launch``).
+        if kiro_internal_sandbox_enabled():
+            raise session_mounts.WorkspaceRefused(
+                "capability_unavailable",
+                "kiro-cli's own sandbox is on, and it cannot run inside Kiro Crew's "
+                "sandbox; turn it off to run a conversation in the strict sandbox",
+            )
+    if "mounts" not in crew:
+        return session_mounts.SessionWorkspace()
+    readonly = session_mounts.readonly_layer()
+    return session_mounts.check_workspace(
+        crew["mounts"],
+        crew.get("workdir"),
+        workspace_roots(credential),
+        forbidden=workspace_forbidden(credential),
+        readonly=readonly,
+        sealed=workspace_sealed(credential),
+    )
 
 
 def _create_within_limit(
-    store: ConversationStore, metadata: dict[str, Any], caller: Caller
+    store: ConversationStore,
+    metadata: dict[str, Any],
+    caller: Caller,
+    workspace: session_mounts.SessionWorkspace | None = None,
 ) -> dict[str, Any] | None:
     """A new conversation of *caller*; ``None``, with nothing written, when *caller* is a
     grant that already keeps :data:`GRANT_EMPTY_CONVERSATIONS_MAX` with no turn in them.
@@ -678,13 +1165,35 @@ def _create_within_limit(
         empty = sum(1 for record in store.listed(caller) if not record["turns"])
         if empty >= GRANT_EMPTY_CONVERSATIONS_MAX:
             return None
-    return store.create(metadata, caller)
+    if workspace is None:
+        return store.create(metadata, caller)
+    return store.create(metadata, caller, workspace=workspace)
 
 
-async def _created(request: web.Request, metadata: dict[str, Any]) -> web.Response:
+async def _created(
+    request: web.Request, metadata: dict[str, Any], crew: Any = None, given: bool = False
+) -> web.Response:
     store: ConversationStore = request.app[CONVERSATIONS_KEY]
+    workspace: session_mounts.SessionWorkspace | None = None
+    if given:
+        try:
+            # Off the loop: each folder is read from disk.
+            workspace = await asyncio.to_thread(
+                workspace_requested, crew, request.get(CREDENTIAL_KEY)
+            )
+        except session_mounts.WorkspaceRefused as refused_ws:
+            await audit(request, CREATE_OPERATION, "status=refused", refused_ws.code)
+            return contract_error(
+                _WORKSPACE_STATUS.get(refused_ws.code, 400),
+                refused_ws.code,
+                refused_ws.message,
+                request_id_for(request),
+                param=refused_ws.param,
+            )
     try:
-        record = await asyncio.to_thread(_create_within_limit, store, metadata, caller_of(request))
+        record = await asyncio.to_thread(
+            _create_within_limit, store, metadata, caller_of(request), workspace
+        )
     except (OSError, ValueError) as exc:
         logger.warning("Crew API conversation was not recorded: %s", type(exc).__name__)
         return unavailable(request)

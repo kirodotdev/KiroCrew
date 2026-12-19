@@ -107,12 +107,14 @@ def contract_error(
     request_id: str,
     headers: dict[str, str] | None = None,
     extra: Mapping[str, str | int] | None = None,
+    param: str | None = None,
 ) -> web.Response:
     """A Crew API error response, with its request id and version headers set.
 
     *extra* holds the fields the contract adds to one code's body, such as
     ``entitlement`` on ``entitlement_required`` and the two ``seq`` numbers on
-    ``resync_required``. It never replaces a fixed field.
+    ``resync_required``. It never replaces a fixed field. *param* names the request
+    field the error is about, when there is one.
     """
     if status == 401:
         message = f"{message} {CREDENTIAL_HINT}".strip()
@@ -122,7 +124,7 @@ def contract_error(
             "type": error_type(status, code),
             "code": code,
             "message": message,
-            "param": None,
+            "param": param,
             "request_id": request_id,
         }
     }

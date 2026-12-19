@@ -60,6 +60,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew import session_mounts
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
@@ -78,6 +79,7 @@ from kiro_crew.dashboard.chat_utils import (
     CARRIED_USER_SEGMENT_META_KEY,
     TEXT_INJECTED_META_KEY,
     _sync_dashboard_slots,
+    session_key_for,
 )
 from kiro_crew.dashboard.crew_api_app_turn import GRANT_SLOT_PREFIX, session_memory_mode
 from kiro_crew.dashboard.crew_api_approvals import (
@@ -89,10 +91,15 @@ from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
     OWNER,
+    WORKSPACE_FIELD,
     Caller,
     ConversationStore,
     busy_is_callers,
     metadata_refusal,
+    workspace_forbidden,
+    workspace_roots,
+    workspace_screens,
+    workspace_sealed,
 )
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
@@ -444,6 +451,14 @@ def parse_request(body: object, files: FileReader | None = None) -> ParsedReques
         raise Refusal(400, "unsupported_parameter", f"{name} is not supported")
     if body.get("store") is not None and body.get("store") is not True:
         raise _invalid("store must be true")
+    if "crew" in body:
+        # Never accepted and ignored: a turn that asked for folders or a tier and ran
+        # without them would run looser than its caller meant.
+        raise Refusal(
+            400,
+            "unsupported_parameter",
+            "crew is set on POST /v1/conversations; a turn runs in its conversation's",
+        )
     for name in ("conversation", "previous_response_id"):
         if body.get(name) is not None and not isinstance(body[name], str):
             raise _invalid(f"{name} must be a string")
@@ -1335,12 +1350,17 @@ async def _respond_parsed(
         raise Refusal(409, "response_in_progress", "the conversation already has a turn running")
     try:
         try:
+            # Judged before the continuation renews the conversation's retention: a
+            # turn refused here keeps nothing alive.
+            workspace = await asyncio.to_thread(
+                _workspace_of, request, conversations, conversation_id, caller
+            )
             prompt = await asyncio.to_thread(
                 _continued, parsed, conversation_id, conversations, store, caller
             )
         except OSError:
             raise _records_unreadable() from None
-        return await _run(request, parsed, prompt, items, conversation_id, caller, grant)
+        return await _run(request, parsed, prompt, items, conversation_id, caller, grant, workspace)
     finally:
         # Every way out, a refusal, a failure and a cancelled handler included: a
         # conversation left taken would answer 409 until the gateway restarts.
@@ -1357,6 +1377,70 @@ _GRANT_ROW_MARKS: Final = (
 )
 
 
+#: The releases in flight, held so the loop does not drop them.
+_RELEASING: set["asyncio.Future[None]"] = set()
+
+
+async def _release_workspace(state: Any, session_key: str, task: Any) -> None:
+    """Close *session_key*'s session once its turn has ended, then forget its workspace.
+
+    The binding outlives every process of the session: a process still alive after the
+    turn keeps being refused the gateway's internal routes. A close that fails keeps
+    the binding, which only refuses more.
+    """
+    if task is not None and not task.done():
+        await asyncio.wait({task})
+    try:
+        await state.sessions.destroy(session_key)
+    except Exception as exc:  # noqa: BLE001 - kept bound: the fail-closed direction
+        logger.warning(
+            "Crew API session %s was not closed (%s); its workspace stays bound",
+            session_key,
+            type(exc).__name__,
+        )
+        return
+    session_mounts.unbind(session_key)
+
+
+def _workspace_of(
+    request: web.Request,
+    conversations: ConversationStore,
+    conversation_id: str,
+    caller: Caller,
+) -> session_mounts.SessionWorkspace | None:
+    """The workspace *conversation_id*'s turns run in, judged again against the caller's
+    grant as it is now; ``None`` for a conversation with none. Blocking.
+
+    Raises :class:`Refusal` when the grant does not give its folders now or one of them
+    changed, and ``OSError`` when the record cannot be read.
+    """
+    record = conversations.load(conversation_id, caller)
+    if record is None or WORKSPACE_FIELD not in record:
+        return None
+    workspace = session_mounts.from_record(record[WORKSPACE_FIELD])
+    if not workspace.mounts:
+        # The tier alone asks for no folder, so no grant folder is looked up.
+        return workspace
+    credential = request.get(CREDENTIAL_KEY)
+    try:
+        roots = workspace_roots(credential)
+        return session_mounts.recheck(
+            workspace,
+            roots,
+            workspace_forbidden(credential),
+            workspace_sealed(credential),
+            workspace_screens(roots),
+        )
+    except session_mounts.WorkspaceRefused as refused:
+        if refused.code in ("workspace_not_granted", "mount_outside_grant", "mount_forbidden"):
+            status = 403
+        elif refused.code == "capability_unavailable":
+            status = 422
+        else:
+            status = 409
+        raise Refusal(status, refused.code, refused.message) from None
+
+
 async def _run(
     request: web.Request,
     parsed: ParsedRequest,
@@ -1365,6 +1449,7 @@ async def _run(
     conversation_id: str | None,
     caller: Caller,
     grant: GrantTurn | None,
+    workspace: session_mounts.SessionWorkspace | None = None,
 ) -> web.StreamResponse:
     """Run the one turn of a request on a session of its own, and answer it.
 
@@ -1386,14 +1471,27 @@ async def _run(
             429, "concurrency_limit", "too many sessions are live", extra={"limit": "turns"}
         )
     response_id = "resp_" + uuid.uuid4().hex
-    if grant is None:
-        slot = state.get_or_create_slot("resp-" + response_id.removeprefix("resp_"))
-    else:
-        slot = state.get_or_create_slot(
-            GRANT_SLOT_PREFIX + response_id.removeprefix("resp_"),
-            app=grant.claim,
-            memory_mode=session_memory_mode(grant.memory),
-        )
+    slot_key = ("resp-" if grant is None else GRANT_SLOT_PREFIX) + response_id.removeprefix("resp_")
+    # Bound before the slot exists, so no process of this session can start without
+    # the conversation's folders and tier; unbound once the slot is gone (below).
+    bound_key = session_key_for(slot_key, "") if workspace is not None else ""
+    if workspace is not None:
+        session_mounts.bind(bound_key, workspace)
+    try:
+        if grant is None:
+            slot = state.get_or_create_slot(slot_key)
+        else:
+            slot = state.get_or_create_slot(
+                slot_key,
+                app=grant.claim,
+                memory_mode=session_memory_mode(grant.memory),
+            )
+    except BaseException:
+        if bound_key:
+            session_mounts.unbind(bound_key)
+        raise
+    if workspace is not None and workspace.workdir:
+        slot.project = workspace.workdir
     # One request's session, removed when it returns: nobody views its card.
     slot._dashboard_card_exempt = True
     slot.agent = parsed.model
@@ -1542,6 +1640,12 @@ async def _run(
             task.cancel()
         if state._slots.pop(slot.key, None) is not None:
             _sync_dashboard_slots(state)
+        if bound_key:
+            # Kept until the session's processes are gone, so nothing still running in
+            # them reaches the gateway unconfined.
+            released = asyncio.ensure_future(_release_workspace(state, bound_key, task))
+            _RELEASING.add(released)
+            released.add_done_callback(_RELEASING.discard)
 
 
 async def _create_response(request: web.Request) -> web.StreamResponse:

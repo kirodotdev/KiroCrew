@@ -563,10 +563,16 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # a pod's data home is its ``KIROCREW_HOME``, the relocated spelling here, so no window
     # or ``KIROCREW_SCRATCH`` is ever under the remapped one. Only the launcher seals a
     # stand-in.
+    # A bound conversation's roots (``session_mounts``) too: its mounts are its only
+    # write surface, so a write beside them fails with EROFS instead of vanishing with
+    # the stand-in. A spawn that does not hide a root is not changed by its entry.
+    from kiro_crew import session_mounts
+
     sealed_mask_dirs = (
         (
             *(os.path.join(home, rel) for rel in _crew_home_entries(_CREW_SEALED_MASK_LEAVES)),
             *_relocated_crew_targets(_CREW_SEALED_MASK_LEAVES),
+            *session_mounts.bound_roots(),
         )
         if namespace
         else ()
@@ -1674,7 +1680,7 @@ def sandbox_exec_argv(
     # residual instead of implying it. A window gets that same treatment, rather than being
     # dropped: dropping a pinned window would deny the caller the directory it pinned.
     for path_, dev, ino in extra_private_dir_ids:
-        if path_ not in extra_private_dirs:
+        if path_ not in extra_private_dirs and path_ not in extra_readonly_windows:
             continue
         try:
             win_st = os.lstat(path_)
