@@ -10102,6 +10102,8 @@
         "live": "লাইভ",
         "more_actions": "আরও কাজ",
         "open_in": "{{browser}}-এ খোলো",
+        "open_in_new_tab": "নতুন ট্যাবে খোলো",
+        "open_in_new_tab_unavailable": "এই ঠিকানা এখানে খোলা যায় না",
         "open_live": "লাইভ খোলো",
         "replay_steps_one": "{{count}}টি ধাপ আবার দেখো",
         "replay_steps_other": "{{count}}টি ধাপ আবার দেখো",

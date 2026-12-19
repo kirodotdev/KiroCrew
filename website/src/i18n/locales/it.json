@@ -10295,6 +10295,8 @@
         "live": "In diretta",
         "more_actions": "Altre azioni",
         "open_in": "Apri in {{browser}}",
+        "open_in_new_tab": "Apri in una nuova scheda",
+        "open_in_new_tab_unavailable": "Questo indirizzo non si può aprire qui",
         "open_live": "Apri dal vivo",
         "replay_steps_many": "Riproduci {{count}} passaggi",
         "replay_steps_one": "Riproduci {{count}} passaggio",

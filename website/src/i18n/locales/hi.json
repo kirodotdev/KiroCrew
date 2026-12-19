@@ -10102,6 +10102,8 @@
         "live": "लाइव",
         "more_actions": "और कार्य",
         "open_in": "{{browser}} में खोलो",
+        "open_in_new_tab": "नए टैब में खोलो",
+        "open_in_new_tab_unavailable": "यह पता यहाँ नहीं खुल सकता",
         "open_live": "लाइव खोलो",
         "replay_steps_one": "{{count}} चरण फिर चलाओ",
         "replay_steps_other": "{{count}} चरण फिर चलाओ",
