@@ -4831,9 +4831,13 @@ me, native crew) steps aside and the call reaches the approval card. Decision:
   was drawn leaves it for a person; one moved below YOLO since is answered. The
   answer's own re-check of the saved stop still refuses a call whose rule reached
   YOLO between the sweep and the answer. The sub-agent override sweep
-  (`child_deny_override.sweep_yolo_override_cards`) reads the same saved stops. A
-  card whose rule key it shows redacted (`deny_override.deny_override_key_fields`
-  sets `deny_override_key_redacted`) is read by its real rule: the lookup maps the
+  (`child_deny_override.sweep_yolo_override_cards`) reads the same saved stops.
+  Both sweeps read a card by the exact refusal key that drew it
+  (`deny_override.override_card_stop`): the card's future keeps that key in memory
+  only (`deny_override.hold_exact_key`), while the card, its saved row and the
+  coordinator's record show it redacted. A card with no key held whose rule key it
+  shows redacted (`deny_override.deny_override_key_fields` sets
+  `deny_override_key_redacted`) is read by the key it shows: the lookup maps the
   shown key back to every rule key shown that way, the strictest stop winning, and
   a shown key it cannot map reads as YOLO, so that card waits for a person. In `apply_approval_mode` the stops are read in the same
   worker call that arms the grant, so the request yields to the loop once, as before,
