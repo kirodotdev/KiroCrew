@@ -846,10 +846,15 @@ land is a miss (below): it is tried again, and the bell rings from the
   spends up to 240 s on `initialize` and 90 s on `session/new` before the prompt
   can be refused signed out. Once the turn ended with no refusal, streamed a
   reply, or the bound has passed, the next poll resumes the rest; a refusal that
-  comes later than that is a new sign-out with its own bell. The sign-out ends
-  with its last worker, whether its canary came back fine, it was stopped, or its chat closed, so the
-  next sign-out rings its own bell and starts with one canary. A stopped canary
-  is no test: the next poll sends another. A sign-out spends no tries.
+  comes later than that is a new sign-out with its own bell. The wait reads the
+  canary's chat, not its turn: a next turn on that chat (a queued prompt that
+  starts after the canary's turn) holds the rest too, within the same six polls.
+  The sign-out ends with its last worker, whether its canary came back fine, it
+  was stopped, or its chat closed, so the next sign-out rings its own bell and
+  starts with one canary. A canary stopped before its turn runs is no test: the
+  next poll sends another. A Stop while its turn runs ends the turn with no
+  refusal, so the next poll resumes the rest; a refusal after that is a new
+  sign-out with its own bell. A sign-out spends no tries.
 - The sign-in poll runs under its own guard: the next poll is set before anything can
   raise, a raise is logged and the next poll tries again, and a parked worker leaves
   the wait only once its resume was handed to the pacer, so a send that raised leaves

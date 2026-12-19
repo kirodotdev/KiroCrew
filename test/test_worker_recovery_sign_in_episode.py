@@ -230,7 +230,7 @@ def _lift_times(monkeypatch, polls: int) -> tuple[float, dict[str, float]]:
     return at["a"], {n: at[n] - at["a"] for n in ("b", "c", "d")}
 
 
-def test_the_others_go_on_one_poll_after_the_canarys_turn_started(monkeypatch) -> None:
+def test_the_others_go_on_one_poll_after_the_canarys_turn_answered(monkeypatch) -> None:
     """A canary whose turn answers and runs three polls: the other parked workers do not
     wait for its whole turn. One poll after it answered, they go on."""
     _sent_at, after = _lift_times(monkeypatch, polls=3)
@@ -341,3 +341,14 @@ def test_a_silent_probe_turn_holds_the_others_only_to_the_bound(monkeypatch) -> 
     sent, _rung = _probe_run(monkeypatch, 100.0, ends="never")
     first = min(at for name, at in sent if name != "a")
     assert 6 * wr.SIGN_IN_POLL_SECS <= first <= 8 * wr.SIGN_IN_POLL_SECS, sent
+
+
+def test_a_running_probe_that_streams_a_reply_lets_the_others_go_at_the_next_poll(
+    monkeypatch,
+) -> None:
+    """The reply is the signal: the probe's turn still runs, but its chat's ``_chunk_seq``
+    moved past the send's, so the next poll sends the others without waiting for the end."""
+    sent, rung = _probe_run(monkeypatch, 2.5, ends="fine", answers=True)
+    others = [at for name, at in sent if name != "a"]
+    assert len(others) == 2 and max(others) < 2 * wr.SIGN_IN_POLL_SECS, sent
+    assert rung == ["chat_stopped_signed_out"]
