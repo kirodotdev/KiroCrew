@@ -307,12 +307,12 @@ class TestEveryDeclaredDatabaseIsCovered:
     def test_the_refusal_precedes_the_mutation_call(self):
         """Structural: ordering is the property, so pin it in the source.
 
-        The mutation entrypoints now carry an `allow_unpinned` argument, so match the
-        call by its leading `(snap, mc, components` rather than a hardcoded closing paren.
+        The mutation entrypoints carry keyword arguments that can wrap the call over
+        lines, so match the call by its name and opening paren alone.
         """
         import inspect
 
         src = inspect.getsource(snap.restore_main)
         pre = src.index("_refuse_corrupt_source_databases(")
-        assert pre < src.index("_do_replace(snap, mc, components")
-        assert pre < src.index("_do_merge(snap, mc, components")
+        assert pre < src.index("_do_replace(")
+        assert pre < src.index("_do_merge(")
