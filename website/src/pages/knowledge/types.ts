@@ -136,6 +136,8 @@ export interface NamespaceInfo {
 export interface IngestionJob {
   name: string
   status: 'uploading' | 'done' | 'error'
+  /** Audience to restore for a retry; undefined means Global. */
+  bot?: string
   /** The failure message, when the upload failed with one. */
   error?: string
 }

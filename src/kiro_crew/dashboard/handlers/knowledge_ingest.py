@@ -20,7 +20,12 @@ from pathlib import Path
 from aiohttp import web
 
 from kiro_crew.dashboard import part_stream
-from kiro_crew.dashboard.handlers._shared import next_part, open_multipart, read_bounded_json
+from kiro_crew.dashboard.handlers._shared import (
+    next_part,
+    open_multipart,
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.files import _ZIP_CONTAINER_EXTS, _content_matches_ext
 from kiro_crew.dashboard.handlers.knowledge_access import (
     _audited_write,
@@ -30,7 +35,6 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     caller_hides_source,
     hidden_source_refusal,
     requested_audience,
-    require_library_reader,
 )
 from kiro_crew.dashboard.handlers.knowledge_sync import (
     _add_source_unique,
@@ -61,7 +65,7 @@ _UPLOAD_ROW_LOCKS = _KeyedLocks()
 
 async def ingest_text(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/ingest-text -- agent submits fetched text."""
-    owner_denied = await require_library_reader(request, "knowledge.source.ingest_text")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.ingest_text")
     if owner_denied is not None:
         return owner_denied
     unseen = await hidden_source_refusal(
@@ -242,7 +246,7 @@ def _inspect_zip_archive(path: str) -> str | None:
 
 async def ingest_file(request: web.Request) -> web.Response:
     """POST /api/knowledge/ingest -- multipart file upload."""
-    owner_denied = await require_library_reader(request, "knowledge.ingest")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.ingest")
     if owner_denied is not None:
         return owner_denied
     pipeline = _pipeline(request)
@@ -545,7 +549,7 @@ async def ingest_file(request: web.Request) -> web.Response:
 
 async def get_job(request: web.Request) -> web.Response:
     """GET /api/knowledge/jobs/{id}."""
-    owner_denied = await require_library_reader(request, "knowledge.job.read")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.job.read")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)

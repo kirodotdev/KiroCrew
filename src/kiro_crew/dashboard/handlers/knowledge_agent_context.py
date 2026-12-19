@@ -29,7 +29,6 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _store,
     knowledge_reader,
     knowledge_writer,
-    require_library_reader,
 )
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.knowledge import audience
@@ -152,7 +151,9 @@ async def search_for_context(request: web.Request) -> web.Response:
     Returns top results formatted for chat injection cards.
     Each result includes token count so frontend can show budget.
     """
-    owner_denied = await require_library_reader(request, "knowledge.search_for_context.read")
+    owner_denied = await require_owner_for_dashboard_caller(
+        request, "knowledge.search_for_context.read"
+    )
     if owner_denied is not None:
         return owner_denied
     q = request.query.get("q", "").strip()

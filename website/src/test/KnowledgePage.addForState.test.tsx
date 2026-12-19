@@ -116,6 +116,27 @@ describe('KnowledgePage — the Add Source For value belongs to the person', () 
     expect(ingestUrls()[1]).toContain('audience_bot=ada')
   })
 
+  it('restores the submitted bot if the form was reopened before the upload failed', async () => {
+    await renderPage('')
+    fireEvent.click(screen.getByText('+ Add Source'))
+    await pick('Available to', 'Ada')
+    let failUpload!: (error: Error) => void
+    const pending = new Promise<void>((_, reject) => { failUpload = reject })
+    mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/ingest') ? pending : api(path))
+    dropFile('private.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(1))
+    fireEvent.click(screen.getByText('+ Add Source'))
+    expect(forTrigger()).toHaveTextContent('Global')
+
+    mockKnowledgeApi.mockImplementation(api)
+    failUpload(new Error('Upload interrupted'))
+    await screen.findByText('Upload interrupted')
+    await waitFor(() => expect(forTrigger()).toHaveTextContent('Ada'))
+    dropFile('private.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(2))
+    expect(ingestUrls()[1]).toContain('audience_bot=ada')
+  })
+
   it('keeps For when a tab switch remounts the list and the failed upload reopens the form', async () => {
     ingestFails = 1
     await renderPage('ada')

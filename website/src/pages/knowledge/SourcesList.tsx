@@ -411,7 +411,7 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
   // Whom a new source is for ('' is Global), held by the page so a tab switch
   // that remounts this list keeps it. Set once when a closed form opens, from
   // the page picker's own value, never from the loaded bot list, so it does not
-  // depend on when that list arrives; after that only the person changes it.
+  // depend on when that list arrives. A retry restores the submitted choice.
   // A name that is no bot is refused by the server at save, and the form shows
   // that refusal. Without the page's pair (a list rendered on its own) the
   // list holds it itself.
@@ -442,8 +442,13 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
   }
   // A file the server refused (an unsupported format, say) is known only once
   // the drop has closed the panel, so a failed upload row opens it again.
-  const uploadFailed = ingestionJobs.some(j => j.status === 'error')
-  useEffect(() => { if (uploadFailed) setShowAdd(true) }, [uploadFailed])
+  const failedUpload = ingestionJobs.find(j => j.status === 'error')
+  useEffect(() => {
+    if (failedUpload) {
+      setAddFor(failedUpload.bot ?? '')
+      setShowAdd(true)
+    }
+  }, [failedUpload, setAddFor])
   // Files and folders share one view (#26892): files upload at once, and a
   // folder opens the watched-folder form below the drop zone.
   const [addType, setAddType] = useState<'local' | 'url' | 'bedrock_kb'>('local')
@@ -945,10 +950,10 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
               holds no items at all, so neither offers a namespace picker. */}
           {/* A remote knowledge base is always Global, so it has no choice here. */}
           {addType !== 'bedrock_kb' && (
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <span className="text-[12px] text-muted shrink-0" id="knowledge-add-for-label">{i18nT('pages.knowledge.audience.add_for')}</span>
               <SimpleSelect
-                style={{ minWidth: 'min(180px, 100%)' }}
+                style={{ minWidth: 'min(180px, 100%)', maxWidth: '100%' }}
                 options={addForOptions}
                 optionLabels={addForLabels}
                 truncateLabels

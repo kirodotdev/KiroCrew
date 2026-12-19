@@ -27,6 +27,7 @@ from aiohttp import web
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.chat_utils import drained_to_thread
+from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
 from kiro_crew.dashboard.handlers.files import _PathProbeBusy, _run_path_probe
 from kiro_crew.dashboard.handlers.knowledge_access import (
     _pipeline,
@@ -34,7 +35,6 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _store,
     _task_registry,
     hidden_source_refusal,
-    require_library_reader,
 )
 from kiro_crew.knowledge.agent_source import AGENT_SOURCE_URI
 from kiro_crew.knowledge.artifact_ingest import ARTIFACT_SOURCE_URI, ArtifactKnowledgeSync
@@ -476,7 +476,7 @@ async def _hand_off_under_gate(  # type: ignore[no-untyped-def]
 
 async def sync_source(request: web.Request) -> web.Response:
     """POST /api/knowledge/sources/{id}/sync -- trigger sync for a source."""
-    owner_denied = await require_library_reader(request, "knowledge.source.sync")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.source.sync")
     if owner_denied is not None:
         return owner_denied
     if (unseen := await hidden_source_refusal(request, request.match_info["id"])) is not None:

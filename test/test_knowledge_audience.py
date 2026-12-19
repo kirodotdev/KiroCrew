@@ -421,26 +421,6 @@ async def test_the_owner_still_reads_every_source_on_the_page(library):
             assert "Secretname" in body
 
 
-def test_every_page_route_takes_the_library_gate_and_only_the_agent_add_skips_it():
-    import importlib
-    import inspect
-
-    from kiro_crew.dashboard.handlers import knowledge
-
-    skipping = []
-    for owner in knowledge._OWNERS:
-        if owner.endswith("knowledge_access"):
-            continue
-        source = inspect.getsource(importlib.import_module(owner))
-        skipping += [owner] * source.count("await require_owner_for_dashboard_caller(")
-    assert skipping == ["kiro_crew.dashboard.handlers.knowledge_agent_context"]
-    agent_context = inspect.getsource(
-        importlib.import_module("kiro_crew.dashboard.handlers.knowledge_agent_context")
-    )
-    add_route = agent_context[agent_context.index("async def add_agent_document_route") :]
-    assert "await require_owner_for_dashboard_caller(" in add_route.split("\nasync def ")[0]
-
-
 def _remove(store, source_id, member):
     from kiro_crew.dashboard.handlers import knowledge
 

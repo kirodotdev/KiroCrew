@@ -63,7 +63,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         page_scope,
         page_view_member,
         requested_audience,
-        require_library_reader,
     )
     from kiro_crew.dashboard.handlers.knowledge_agent_context import _estimate_tokens  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_agent_context import (  # noqa: F401

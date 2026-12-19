@@ -200,18 +200,6 @@ async def page_view_member(
     return (True, member_id), None
 
 
-async def require_library_reader(request: web.Request, operation: str) -> web.Response | None:
-    """The gate of every Knowledge page route.
-
-    The owner gate every knowledge route always had
-    (``require_owner_for_dashboard_caller``). It refuses nobody for a source
-    being for one bot: an app or an agent's tool still reads the page routes,
-    and each route narrows what it answers to that caller's scope
-    (``caller_scope``), so a bot's own sources stay invisible to it.
-    """
-    return await require_owner_for_dashboard_caller(request, operation)
-
-
 async def caller_scope(request: web.Request) -> audience.Scope:
     """What a page route leaves out for this caller, whatever it asks.
 

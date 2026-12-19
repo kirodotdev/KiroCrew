@@ -471,7 +471,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
             await knowledgeApi<{ job_id: string }>(`/ingest?namespace=${encodeURIComponent(namespace)}${bot ? `&audience_bot=${encodeURIComponent(bot)}` : ''}`, { method: 'POST', body: fd })
             jobs[i] = { name: jobs[i].name, status: 'done' }
           } catch (e: unknown) {
-            jobs[i] = { name: jobs[i].name, status: 'error', error: e instanceof Error ? e.message : undefined }
+            jobs[i] = { name: jobs[i].name, status: 'error', bot, error: e instanceof Error ? e.message : undefined }
           }
           ingestion.update(batch, [...jobs])
           // Refresh sources/items after each file so they appear immediately

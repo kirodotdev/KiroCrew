@@ -274,7 +274,6 @@ source, one matching document each.
 | import naming a bot's item, app token | n/a | n/a | n/a | 400, nothing written | allowed | same test |
 | graph and stats, app token | n/a | n/a | n/a | only entities and edges from readable documents | all | same test |
 | every page route, owner | n/a | n/a | n/a | n/a | every source | `test_the_owner_still_reads_every_source_on_the_page` |
-| every page route takes the gate | | | | | | `test_every_page_route_takes_the_library_gate_and_only_the_agent_add_skips_it` |
 | Crew API search | n/a | n/a | n/a | Global | all | `test_the_crew_api_searches_global_only_for_an_app_credential` |
 | `knowledge_remove_source` | own: removed; B's: 404; Global: 403 | | not a bot: 403 | | | `test_a_bot_removes_only_its_own_source` |
 | remove a row with a remote registration | 403 | | | | | `test_a_bot_cannot_remove_a_source_with_a_remote_registration` |

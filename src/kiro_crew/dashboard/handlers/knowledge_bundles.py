@@ -15,13 +15,15 @@ import re
 from aiohttp import web
 
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.dashboard.handlers._shared import read_bounded_json
+from kiro_crew.dashboard.handlers._shared import (
+    read_bounded_json,
+    require_owner_for_dashboard_caller,
+)
 from kiro_crew.dashboard.handlers.knowledge_access import (
     _sel_log,
     _store,
     caller_scope,
     hidden_item_refusal,
-    require_library_reader,
 )
 from kiro_crew.dashboard.session_export import content_disposition
 from kiro_crew.knowledge import audience
@@ -170,7 +172,7 @@ def _visible_bundle(store, bundle: dict, scope: audience.Scope) -> dict:
 
 async def export_item(request: web.Request) -> web.Response:
     """GET /api/knowledge/items/{id}/export -- .knowledge JSON bundle."""
-    owner_denied = await require_library_reader(request, "knowledge.item.export")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.item.export")
     if owner_denied is not None:
         return owner_denied
     store = _store(request)
@@ -191,7 +193,7 @@ async def export_item(request: web.Request) -> web.Response:
 
 async def export_all(request: web.Request) -> web.Response:
     """GET /api/knowledge/export -- full .knowledge JSON bundle, optionally filtered by namespace."""
-    owner_denied = await require_library_reader(request, "knowledge.export")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.export")
     if owner_denied is not None:
         return owner_denied
     namespace = request.query.get("namespace")
@@ -208,7 +210,7 @@ async def export_all(request: web.Request) -> web.Response:
 
 async def import_bundle(request: web.Request) -> web.Response:
     """POST /api/knowledge/import -- accept .knowledge JSON bundle."""
-    owner_denied = await require_library_reader(request, "knowledge.import")
+    owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.import")
     if owner_denied is not None:
         return owner_denied
     body, body_err = await read_bounded_json(request, max_bytes=None)
