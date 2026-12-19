@@ -783,6 +783,31 @@ def test_the_read_back_child_is_sandbox_wrapped_with_the_adapter_mask(
     assert plan.extra_expose_files == expose
 
 
+def test_a_windows_npm_shim_is_replaced_by_its_exe_in_every_child(monkeypatch, tmp_path) -> None:
+    """A ``.cmd`` shim starts through ``cmd.exe``, which drops a UNC work dir.
+
+    The version probe, the read-back and the session must all run the ``opencode.exe``
+    the shim launches, so all three resolve config out of the session's own folder.
+    """
+    npm_dir = tmp_path / "npm"
+    exe = npm_dir / "node_modules" / "opencode-ai" / "bin" / "opencode.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"MZ")
+    shim = npm_dir / "opencode.cmd"
+    shim.write_text("@echo off\n", encoding="utf-8")
+    monkeypatch.setattr(launch_mod.platform_compat, "IS_WINDOWS", True)
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path)
+    rig.BIN = str(shim)
+    plan = rig.run()
+    exe = exe.resolve()
+    assert rig.args_of("wrap_version")[0] == [str(exe), "--version"]
+    assert rig.args_of("wrap_readback")[0] == [
+        str(exe),
+        *acp_client._OPENCODE_CONFIG_READBACK_ARGS,
+    ]
+    assert plan.argv == [str(exe), "acp"]
+
+
 def _hold_store(monkeypatch, tmp_path):
     """Point the consent store at an empty temp file so a folder with config reads held."""
     import kiro_crew.project_hooks_consent as phc
@@ -1201,7 +1226,7 @@ def _version_refusal(client: AcpClient, binary: str) -> tuple[str, str]:
 
     async def _go():
         return await opencode_mod._opencode_version_refusal(
-            client, binary, sandbox_mode="standard", hidden=(), expose=()
+            client, [binary], sandbox_mode="standard", hidden=(), expose=()
         )
 
     return asyncio.run(_go())

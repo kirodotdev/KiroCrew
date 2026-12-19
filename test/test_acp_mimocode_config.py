@@ -410,7 +410,7 @@ def _version_refusal(monkeypatch, tmp_path, run, *, extra_env: dict[str, str] | 
     verdict = asyncio.run(
         asyncio.wait_for(
             mimocode_mod._mimocode_version_refusal(
-                client, "/opt/bin/mimo", sandbox_mode="standard", hidden=(), expose=()
+                client, ["/opt/bin/mimo"], sandbox_mode="standard", hidden=(), expose=()
             ),
             timeout=60,
         )
