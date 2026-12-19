@@ -208,7 +208,7 @@ async def _maybe_audit_tool_call(self: AcpClient, tool_event: "AcpEvent") -> Non
                     source=audit_source,
                     tool_name=tool_event.title or "unknown",
                     tool_kind=tool_event.tool_kind or "",
-                    outcome="auto_approved",
+                    outcome="invoked",
                 ),
             ),
             timeout=_SEL_AUDIT_TIMEOUT_SECONDS,

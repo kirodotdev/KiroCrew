@@ -965,15 +965,15 @@ async def execute_task(
                 elif event.kind == EVENT_TOOL_CALL:
                     _attempt_emitted = True
                     # Fire PreToolUse hooks for auto-approved tools (informational only).
-                    # On a gated turn this frame precedes the call's permission request,
-                    # so nothing has approved it yet.
+                    # This frame precedes the call's permission request on every turn, so
+                    # it records the call, not a decision; the permission path logs the verdict.
                     sel().log_tool_invocation(
                         session_key=session_key,
                         agent=agent or "kirocrew",
                         source="taskrunner",
                         tool_name=event.title,
                         tool_kind=event.tool_kind,
-                        outcome="invoked" if _spec.gated else "auto_approved",
+                        outcome="invoked",
                         metadata={"task": task.index, "task_id": run.task_id},
                     )
                     # A gated turn runs them on the permission request instead.
