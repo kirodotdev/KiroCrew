@@ -132,7 +132,7 @@ The audit only reports. It never stages, approves, dismisses or edits a skill, s
 
 ## Skills an App Writes for You
 
-An app you installed may write skills of its own for you, if it asked for that at install (the trust prompt says "This app can also write skills for you"). They live in `~/.kiro/crew/skills/<app>/user/`. Each new or changed one appears in the Skills tab's pending review marked **From <app>**, and no agent reads it until you approve it; until then an earlier approved version stays in use. Dismissing keeps what you approved before. The app can turn one of its skills off or delete it without asking, and it can never touch another app's skills or your own. While the app is disabled its skills are not loaded. Uninstalling it moves them to `~/.kiro/crew/skills/.app-skill-backups/<app>-<time>/`, so nothing you approved is lost.
+An app you installed may write skills of its own for you, if it asked for that at install (the trust prompt says "This app can also write skills for you"). They live in `~/.kiro/crew/skills/<app>/user/`. Each new or changed one appears in the Skills tab's pending review marked **From <app>**, and no agent reads it until you approve it; until then an earlier approved version stays in use. Dismissing keeps what you approved before. The app can turn one of its skills off or delete it without asking, and it can never touch another app's skills or your own. While the app is disabled its skills are not loaded. Uninstalling it moves them to `~/.kiro/crew/skills/.app-skill-backups/<app>-<time>/`, so nothing you approved is lost. Reinstalling the app does not bring them back: copy a skill's folder from the backup into `~/.kiro/crew/skills/` yourself if you want it again.
 
 ## Built-in Skills
 

@@ -2231,10 +2231,13 @@ body; `.disabled/<slug>/` the whole skill folder while the app has turned it off
 there as it was, so files the owner keeps beside `SKILL.md` come back on turn-on, and
 refused `app_skill_has_nested` when the owner keeps skills inside it);
 `.pending/<slug>.md` and `.json` the candidate and its record; `.dismissed/<slug>.json`
-the dismissed candidate's hash; `.owned/<slug>.json` the marker an approval writes when
-it makes `<slug>/` live, and the only thing that makes a live folder the app's (a folder
-there without it is the owner's: the app never lists, changes, turns off, deletes or
-backs it up, and an approval of a candidate of that slug is refused `live_exists`).
+the dismissed candidate's hash; and `<slug>/.kirocrew-app-skill.json`
+(`OWNER_MARK`), naming the app, which an approval writes inside the folder it makes
+live. The mark is the only thing that makes a live folder the app's, and it lives and
+dies with that folder: it moves with it on turn-off and turn-on, and a folder the owner
+keeps or later remakes at that path has none, so it is the owner's (the app never lists,
+changes, turns off, deletes or backs it up, and an approval of a candidate of that slug
+is refused `live_exists`).
 Discovery skips dot directories, so only live, turned-on
 bodies are in the catalog. A create or a changed body is staged; until approval an
 update leaves the approved body live, and an update back to it drops the candidate.
@@ -2266,13 +2269,20 @@ loader's own pinned `create_skill` / `update_skill` / `delete_skill`.
 **Loading and lifecycle.** A live skill's catalog key is `<app>/user/<slug>`, so an
 app agent's `skill://…/skills/<app>/*/SKILL.md` mapping covers it (fnmatch's `*`
 crosses `/`), and `_hidden_by_app` withholds it while the app is disabled, as its
-packaged skills. `_deregister_skills` keeps `user/` (a real directory). An uninstall,
-once committed, moves the app's own skills under `<app>/user/` to
-`<skills>/.app-skill-backups/<app>-<UTC stamp>/`
-(`manager_uninstall._back_up_own_skills`), best-effort and logged with one SEL row. Only
-a folder the store wrote is touched (it holds a state folder, since every app write
-stages a candidate first), and only its state folders and the live folders `.owned`
-marks move; a person's own skill at that path or beside the app's stays.
+packaged skills. `_deregister_skills` keeps `user/` (a real directory). An uninstall
+moves the app's own skills under `<app>/user/` to
+`<skills>/.app-skill-backups/<app>-<UTC stamp>/` (`manager_uninstall._back_up_own_skills`)
+as its first step, before anything is removed, so an uninstalled app's skills never stay
+in the catalog: a failed move fails the uninstall, a later failure puts them back
+(`app_owned_skills.restore_backup`), and only once the uninstall commits are the moved
+candidates' notices retired and one SEL row written. Only a folder the store wrote is
+touched (it holds a state folder, since every app write stages a candidate first), and
+the namespace is screened as the store screens it (an `<app>` that is a link is left
+alone; a linked `user` or state folder is unlinked, never followed). Only the state
+folders and the marked live folders move; a marked folder that holds the owner's nested
+skills keeps them at their paths and only its `SKILL.md` and mark move; a person's own
+skill at that path or beside the app's stays. A reinstall does not bring the backup
+back: the owner copies a skill back by hand if they want it.
 
 Not in this level: an owner's per-app "trust" that auto-approves, and a
 `skills.changed` event to the app (the app reads `GET` instead).

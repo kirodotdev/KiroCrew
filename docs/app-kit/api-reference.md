@@ -3674,7 +3674,7 @@ turning it off keeps its folder whole, and is refused `409` `app_skill_has_neste
 the person keeps skills inside it.
 Your agent's `skill://` mapping of `skills/<app>/*/SKILL.md` covers these skills, and they
 are withheld while your app is disabled. Uninstalling your app moves them to a backup
-the person keeps.
+the person keeps; a reinstall starts with none of them.
 
 ### Shared embedder (`ctx.embed`)
 

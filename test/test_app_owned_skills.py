@@ -541,6 +541,119 @@ def test_an_uninstall_moves_only_the_apps_skills(loader: SkillsLoader) -> None:
     assert not (loader._dir / APP / "user" / "weekly").exists()
 
 
+def test_a_skill_the_owner_remade_at_the_apps_old_path_is_the_owners(
+    loader: SkillsLoader,
+) -> None:
+    import shutil
+
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    shutil.rmtree(loader._dir / APP / "user" / "weekly")  # the owner deletes it
+    mine = _owners_skill(loader, "weekly")  # and makes their own there
+    assert store.entry("weekly") is None
+    assert store.delete("weekly") is False
+    with pytest.raises(store_mod.AppSkillError) as err:
+        store.set_enabled("weekly", False)
+    assert err.value.code == "app_skill_not_live"
+    assert mine.read_text("utf-8") == _body("weekly", "the owner's own")
+
+
+def test_an_uninstall_never_follows_a_linked_app_folder(
+    loader: SkillsLoader, tmp_path: Path
+) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "user" / ".pending").mkdir(parents=True)
+    (elsewhere / "user" / ".pending" / "weekly.md").write_text("not the app's", "utf-8")
+    loader._dir.mkdir(parents=True, exist_ok=True)
+    make_dir_link(loader._dir / APP, elsewhere)
+    backups = loader._dir / store_mod.BACKUPS_DIR_NAME
+    assert store_mod.backup_and_remove(loader._dir, APP, backups) is None
+    assert (elsewhere / "user" / ".pending" / "weekly.md").read_text("utf-8") == "not the app's"
+    assert not backups.exists()
+
+
+def test_an_uninstall_leaves_the_owners_nested_skills_at_their_paths(
+    loader: SkillsLoader,
+) -> None:
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    nested = loader._dir / APP / "user" / "weekly" / "mine"
+    nested.mkdir()
+    (nested / "SKILL.md").write_text(_body("mine"), "utf-8")
+    dest = store_mod.backup_and_remove(loader._dir, APP, loader._dir / store_mod.BACKUPS_DIR_NAME)
+    assert dest is not None
+    assert (dest / "weekly" / "SKILL.md").read_text("utf-8") == _body("weekly")
+    assert (nested / "SKILL.md").read_text("utf-8") == _body("mine")
+    assert f"{APP}/user/weekly/mine" in _catalog(loader)
+    assert f"{APP}/user/weekly" not in _catalog(loader)
+
+
+def test_a_backup_that_fails_midway_puts_back_what_moved(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    store = store_mod.AppSkillStore(loader, APP)
+    store.create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    store.create("draft", _body("draft"))
+    real_move = shutil.move
+    calls: list[str] = []
+
+    def flaky(src: str, dst: str) -> Any:
+        calls.append(src)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(store_mod.shutil, "move", flaky)
+    with pytest.raises(OSError):
+        store_mod.backup_and_remove(loader._dir, APP, loader._dir / store_mod.BACKUPS_DIR_NAME)
+    monkeypatch.setattr(store_mod.shutil, "move", real_move)
+    assert _catalog(loader)[f"{APP}/user/weekly"] == _body("weekly")
+    assert store.entry("draft")["status"] == store_mod.STATUS_PENDING  # type: ignore[index]
+
+
+def test_a_failed_uninstall_puts_the_apps_skills_back(
+    loader: SkillsLoader, monkeypatch: pytest.MonkeyPatch, rows: _Sel
+) -> None:
+    from kiro_crew.apps import bridges, manager, manager_records, manager_uninstall
+    from kiro_crew.apps.manager_records import InstalledApp
+
+    monkeypatch.setattr(bridges, "_skills_dir", lambda: loader._dir)
+    monkeypatch.setattr(manager, "sel", lambda: rows)
+    store_mod.AppSkillStore(loader, APP).create("weekly", _body("weekly"))
+    _approve(loader, APP, "weekly")
+    manager_records.app_dir(APP).mkdir(parents=True, exist_ok=True)
+    manager_records._write_installed(
+        APP,
+        InstalledApp(name=APP, version="1.0.0", enabled=True, installedAt="2026-11-08T00:00:00Z"),
+    )
+    (manager_records.app_dir(APP) / "data").mkdir()
+    # A linked data directory refuses the uninstall after the skills moved out.
+    real_is_link = manager_uninstall.platform_compat.is_link_or_junction
+    monkeypatch.setattr(
+        manager_uninstall.platform_compat,
+        "is_link_or_junction",
+        lambda path: Path(path).name == "data" or real_is_link(path),
+    )
+    restored: list[Any] = []
+    real_restore = manager_uninstall._restore_own_skills
+
+    def spy(name: str, backup: Any) -> None:
+        restored.append(backup)
+        real_restore(name, backup)
+
+    monkeypatch.setattr(manager_uninstall, "_restore_own_skills", spy)
+    assert not manager_uninstall.uninstall_app(APP, keep_data=True).ok
+    assert len(restored) == 1 and restored[0] is not None  # they had moved out first
+    assert _catalog(loader)[f"{APP}/user/weekly"] == _body("weekly")
+    backups = loader._dir / store_mod.BACKUPS_DIR_NAME
+    assert not backups.exists() or list(backups.iterdir()) == []
+
+
 def test_the_app_agents_skill_glob_matches_its_own_skills(loader: SkillsLoader) -> None:
     from kiro_crew.skill_runtime.catalog import _matches_any
 
@@ -1143,7 +1256,9 @@ def test_every_way_a_candidate_leaves_the_queue_retires_its_notice(
         "approved", _body("approved"), store_mod.content_hash(_body("approved", "changed"))
     )
     store.create("left", _body("left"))
-    store_mod.backup_and_remove(loader._dir, APP, loader._dir / store_mod.BACKUPS_DIR_NAME)
+    dest = store_mod.backup_and_remove(loader._dir, APP, loader._dir / store_mod.BACKUPS_DIR_NAME)
+    assert dest is not None
+    store_mod.retire_backed_up_notices(APP, dest)  # once the uninstall commits
     assert [(c["slug"], c["outcome"]) for c in consumed] == [
         (store_mod.pending_id(APP, "approved"), "approved"),
         (store_mod.pending_id(APP, "dismissed"), "dismissed"),

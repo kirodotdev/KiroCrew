@@ -19,10 +19,11 @@ Layout, all under ``<skills>/<app>/user/``:
   approved yet and its record (``kind``, ``created_at``).
 * ``.dismissed/<slug>.json``: the hash of the candidate the owner dismissed, so the
   app can show that it was dismissed. Cleared by the app's next write.
-* ``.owned/<slug>.json``: written when an approval makes ``<slug>/`` live, and the
-  only thing that makes a live folder the app's. A folder at that path with no
-  marker is a skill the owner keeps, and the app can neither read, change, turn off,
-  delete nor back it up.
+* ``<slug>/.kirocrew-app-skill.json``: written inside the folder when an approval
+  makes it live, and the only thing that makes a live folder the app's. It moves
+  with the folder when the app turns the skill off and on, and goes when the folder
+  goes, so a folder the owner makes at that path later, or keeps there now, is the
+  owner's: the app can neither read, change, turn off, delete nor back it up.
 
 The packaged ``<skills>/<app>/<skill>`` links ``bridges_skills`` makes are never
 touched, and a packaged skill named ``user`` is refused at validation for an app that
@@ -75,9 +76,12 @@ USER_DIR = "user"
 _PENDING_DIR = ".pending"
 _DISABLED_DIR = ".disabled"
 _DISMISSED_DIR = ".dismissed"
-_OWNED_DIR = ".owned"
 #: Every state folder under ``user/``. A dot folder, so skill discovery never walks it.
-_STATE_DIRS = (_PENDING_DIR, _DISABLED_DIR, _DISMISSED_DIR, _OWNED_DIR)
+_STATE_DIRS = (_PENDING_DIR, _DISABLED_DIR, _DISMISSED_DIR)
+#: The file an approval writes inside the skill folder it makes live, naming the app.
+#: Kept in the folder, so it is gone when the owner deletes that folder and is never on
+#: a folder the owner makes later at the same path.
+OWNER_MARK = ".kirocrew-app-skill.json"
 
 #: A slug: lowercase letters, digits and inner hyphens, at most 64 characters.
 SLUG_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
@@ -493,17 +497,15 @@ class AppSkillStore:
 
     def _owns(self, slug: str) -> bool:
         """Whether ``<slug>/`` was made live by an approval of this app's candidate."""
-        return _read_file(self.ns / _OWNED_DIR / f"{slug}.json", _MAX_RECORD_BYTES) is not None
+        return _owned_folder(self.ns / slug, self.app)
 
     def _foreign(self, slug: str) -> bool:
         """Whether something the app did not make holds ``<slug>`` in the namespace."""
         return os.path.lexists(self.ns / slug) and not self._owns(slug)
 
     def _mark_owned(self, slug: str) -> None:
-        self._write(_OWNED_DIR, f"{slug}.json", json.dumps({"approved_at": _now_iso()}))
-
-    def _unmark_owned(self, slug: str) -> None:
-        _remove_file(self.ns / _OWNED_DIR / f"{slug}.json")
+        mark = {"app": self.app, "approved_at": _now_iso()}
+        _write_file(self.ns / slug, OWNER_MARK, json.dumps(mark))
 
     def _live(self, slug: str) -> _Live | None:
         skill_dir = self.ns / slug
@@ -693,11 +695,9 @@ class AppSkillStore:
                         409,
                         "the owner keeps a skill of this name; it was left untouched",
                     )
-                self._mark_owned(slug)
                 try:
                     _move_dir(parked, live_dir)
                 except (OSError, AppSkillError):
-                    self._unmark_owned(slug)
                     raise AppSkillError(
                         "namespace_unavailable", 409, "the skill could not be turned on"
                     ) from None
@@ -724,7 +724,6 @@ class AppSkillStore:
                     raise AppSkillError(
                         "namespace_unavailable", 409, "the skill could not be turned off"
                     ) from None
-                self._unmark_owned(slug)
             invalidate_catalogs(self.root)
         return self.entry(slug) or {}
 
@@ -747,8 +746,6 @@ class AppSkillStore:
                     409,
                     "the owner keeps other skills inside this skill's folder",
                 ) from None
-        if live is not None and live.enabled and removed:
-            self._unmark_owned(slug)
         if live is not None and not live.enabled:
             removed = self._remove_parked(slug) or removed
         if self._drop_pending(slug):
@@ -883,10 +880,14 @@ class AppSkillStore:
             raise PendingApprovalRefused("live_exists")
         try:
             if live is None:
-                self._mark_owned(slug)
                 if not self.loader.create_skill(name, text):
-                    self._unmark_owned(slug)
                     raise PendingApprovalRefused("promotion_failed")
+                try:
+                    self._mark_owned(slug)
+                except (OSError, AppSkillError):
+                    # Unmarked, the folder would read as the owner's: take it back out.
+                    self.loader.delete_skill(name)
+                    raise
             elif live.enabled:
                 if not self.loader.update_skill(name, text):
                     raise PendingApprovalRefused("promotion_failed")
@@ -1062,21 +1063,35 @@ def list_all_pending(loader: SkillsLoader) -> list[dict[str, Any]]:
     return rows
 
 
+def _owned_folder(folder: Path, app_name: str) -> bool:
+    """Whether the real directory *folder* carries *app_name*'s approval mark."""
+    if not _is_real_dir(folder):
+        return False
+    return _read_record(folder / OWNER_MARK).get("app") == app_name
+
+
 def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> Path | None:
     """Move *app_name*'s own skills out of the catalog into *backups_root*, on uninstall.
 
     These are the person's own words, so they are kept: the state folders and every
-    live folder an approval marked as the app's (``.owned``) move to
+    live folder carrying the app's approval mark move to
     ``<backups_root>/<app>-<UTC stamp>/``. Returns where they went, or ``None`` when
-    there was nothing to move. A ``user`` entry that is a link is unlinked, never
-    followed. A ``user`` folder the store never wrote (no state folder in it: every
-    app write stages a candidate first) is a skill of the person's that only shares
-    the path, and stays, as does any skill of theirs beside the app's. Raises
-    ``OSError`` when a move fails.
+    there was nothing to move. The namespace is screened as the store screens it: an
+    ``<app>`` entry that is a link or not a directory is left untouched, and a
+    ``user`` or state-folder entry that is a link is unlinked, never followed. A
+    ``user`` folder the store never wrote (no state folder in it: every app write
+    stages a candidate first) is a skill of the person's that only shares the path,
+    and stays, as does any skill of theirs beside the app's. A marked folder that
+    holds the person's own nested skills keeps them where they are: only its
+    ``SKILL.md`` and mark move. Raises ``OSError`` when a move fails, after putting
+    back what already moved.
     """
     if not _app_name_ok(app_name):
         return None
-    ns = skills_root / app_name / USER_DIR
+    app_dir = skills_root / app_name
+    if not os.path.lexists(app_dir) or not _is_real_dir(app_dir):
+        return None
+    ns = app_dir / USER_DIR
     if not os.path.lexists(ns):
         return None
     if platform_compat.is_link_or_junction(ns):
@@ -1086,21 +1101,11 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
         return None
     if not any(_is_real_dir(ns / sub) for sub in _STATE_DIRS):
         return None
-    waiting = [
-        entry[:-3]
-        for entry in _list_names(ns / _PENDING_DIR)
-        if entry.endswith(".md") and SLUG_RE.fullmatch(entry[:-3])
-    ]
-    # Only what the store made moves: its state folders and the live folders an
-    # approval marked as the app's. A skill the owner keeps beside them stays.
     owned = [
         name
         for name in _list_names(ns)
-        if SLUG_RE.fullmatch(name)
-        and _is_real_dir(ns / name)
-        and _read_file(ns / _OWNED_DIR / f"{name}.json", _MAX_RECORD_BYTES) is not None
+        if SLUG_RE.fullmatch(name) and _owned_folder(ns / name, app_name)
     ]
-    moving = owned + [sub for sub in _STATE_DIRS if os.path.lexists(ns / sub)]
     stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backups_root.mkdir(parents=True, exist_ok=True)
     if not _is_real_dir(backups_root):
@@ -1111,23 +1116,78 @@ def backup_and_remove(skills_root: Path, app_name: str, backups_root: Path) -> P
         suffix += 1
         dest = backups_root / f"{app_name}-{stamp}-{suffix}"
     os.mkdir(dest, 0o700)
-    for name in moving:
-        if platform_compat.is_link_or_junction(ns / name):
-            platform_compat.unlink_link_or_junction(ns / name)
-            continue
-        shutil.move(str(ns / name), str(dest / name))
+    from kiro_crew.skills import SkillHasNestedSkills
+
+    try:
+        for name in owned:
+            folder = ns / name
+            try:
+                SkillHasNestedSkills.refuse_if_any(name, folder)
+                nested = False
+            except SkillHasNestedSkills:
+                nested = True
+            if nested:
+                # The person keeps skills inside this one: they stay at their paths.
+                os.mkdir(dest / name, 0o700)
+                for leaf in ("SKILL.md", OWNER_MARK):
+                    if os.path.lexists(folder / leaf):
+                        shutil.move(str(folder / leaf), str(dest / name / leaf))
+                continue
+            shutil.move(str(folder), str(dest / name))
+        for sub in _STATE_DIRS:
+            if platform_compat.is_link_or_junction(ns / sub):
+                platform_compat.unlink_link_or_junction(ns / sub)
+            elif _is_real_dir(ns / sub):
+                shutil.move(str(ns / sub), str(dest / sub))
+    except OSError:
+        # Nothing half-moved is left out of the catalog and out of the owner's queue.
+        restore_backup(skills_root, app_name, dest)
+        raise
     # Uninstall deregistration keeps a ``<app>`` folder that still held ``user/``;
     # drop both now when nothing else is in them.
-    for folder in (ns, skills_root / app_name):
+    for folder in (ns, app_dir):
         try:
             os.rmdir(folder)
         except OSError:
             pass
     invalidate_catalogs(skills_root)
-    # The candidates left the owner's queue with the folder: retire their notices.
-    for slug in waiting:
-        _emit_consumed(app_name, slug, "uninstalled")
     return dest
+
+
+def restore_backup(skills_root: Path, app_name: str, dest: Path) -> None:
+    """Put a :func:`backup_and_remove` backup back where it came from (a failed uninstall).
+
+    Each entry goes back to ``<skills>/<app>/user/`` unless something now holds its
+    name; a folder whose nested skills stayed in place gets its moved files back.
+    The backup folder is removed once empty. Raises ``OSError`` when a move fails.
+    """
+    ns = skills_root / app_name / USER_DIR
+    os.makedirs(ns, exist_ok=True)
+    for name in _list_names(dest):
+        src, target = dest / name, ns / name
+        if not os.path.lexists(target):
+            shutil.move(str(src), str(target))
+        elif _is_real_dir(target) and _is_real_dir(src):
+            for leaf in _list_names(src):
+                if not os.path.lexists(target / leaf):
+                    shutil.move(str(src / leaf), str(target / leaf))
+            try:
+                os.rmdir(src)
+            except OSError:
+                pass
+    try:
+        os.rmdir(dest)
+    except OSError:
+        pass
+    invalidate_catalogs(skills_root)
+
+
+def retire_backed_up_notices(app_name: str, dest: Path) -> None:
+    """Retire the review notice of every candidate a committed uninstall backed up."""
+    for entry in _list_names(dest / _PENDING_DIR):
+        slug = entry[:-3] if entry.endswith(".md") else ""
+        if slug and SLUG_RE.fullmatch(slug):
+            _emit_consumed(app_name, slug, "uninstalled")
 
 
 __all__ = [
@@ -1139,6 +1199,7 @@ __all__ = [
     "NOT_DECLARED",
     "NOT_ENABLED",
     "OWN",
+    "OWNER_MARK",
     "PENDING_ID_PREFIX",
     "PERMISSION",
     "SLUG_RE",
@@ -1161,6 +1222,8 @@ __all__ = [
     "owner_pending_detail",
     "parse_pending_id",
     "pending_id",
+    "restore_backup",
+    "retire_backed_up_notices",
     "validate_content",
     "validate_slug",
 ]
