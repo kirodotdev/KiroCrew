@@ -1,4 +1,4 @@
-"""Per-test floor for the skill catalog's cold-start wait.
+"""Per-test floor for the skill catalog's cold-start wait and its shared walks.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -6,6 +6,8 @@ never collected.
 """
 
 from __future__ import annotations
+
+import sys
 
 from conftest_guards import per_test_guard
 
@@ -28,3 +30,15 @@ def _patient_cold_skill_catalog(_floor_monkeypatch):
     import kiro_crew.skills as skills
 
     _floor_monkeypatch.setattr(skills, "_COLD_CATALOG_WAIT_SECS", default_timeout())
+
+
+@per_test_guard
+def _forget_shared_skill_walks():
+    """No walk an earlier test's stub produced (``skill_runtime.shared_walk._SHARED_WALKS``).
+
+    A loader reuses a walk of its root set that started less than a TTL ago, so a later
+    test's loader over a same-named temp tree could serve the rows a stub made up.
+    """
+    shared_walk = sys.modules.get("kiro_crew.skill_runtime.shared_walk")
+    if shared_walk is not None:
+        shared_walk._SHARED_WALKS.clear()

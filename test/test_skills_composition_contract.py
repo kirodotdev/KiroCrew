@@ -62,6 +62,7 @@ RUNTIME_MODULES = frozenset(
         "listing",
         "read_credit",
         "search",
+        "shared_walk",
         "versions",
     }
 )
