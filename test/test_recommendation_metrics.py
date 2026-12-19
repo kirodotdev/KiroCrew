@@ -266,11 +266,18 @@ def test_record_functions_close_every_value(rec):
                 "source": "catalog",
                 "feature": "monitor-loops.md",
                 "pick": "other",
+                "arm": "other",
             },
         },
         {
             "name": fu.TIPS_FEEDBACK,
-            "attrs": {"action": "other", "source": "other", "feature": "other", "pick": "other"},
+            "attrs": {
+                "action": "other",
+                "source": "other",
+                "feature": "other",
+                "pick": "other",
+                "arm": "other",
+            },
         },
         {
             "name": fu.FEATURE_VIDEO_STATUS,
@@ -507,6 +514,7 @@ async def test_tips_feedback_counts_and_feeds_attribution(rec, metrics: list) ->
                 "source": "catalog",
                 "feature": "monitor-loops.md",
                 "pick": "other",
+                "arm": "other",
             },
         }
     ]
@@ -545,6 +553,7 @@ async def test_tips_feedback_labels_each_source(rec, tip_id, action, source, fea
         "source": source,
         "feature": feature,
         "pick": "other",
+        "arm": "other",
     }
 
 
@@ -579,6 +588,7 @@ async def test_an_edition_listed_tip_is_named_by_its_id(rec) -> None:
         "source": "curated",
         "feature": "edition-only-tip",
         "pick": "other",
+        "arm": "other",
     }
 
 
@@ -600,6 +610,7 @@ async def test_a_clicked_curated_tip_is_credited_when_its_feature_is_reached(
         "source": "curated",
         "feature": "schedule-repeated-work",
         "pick": "other",
+        "arm": "other",
     }
     await async_wait_until(lambda: "scheduled-task" in m.load()["recommended"], off_loop=True)
     await asyncio.to_thread(m.record, "scheduled-task")
@@ -700,6 +711,7 @@ async def test_the_offered_tip_source_is_read_from_the_pool(rec, in_pool, source
         "source": source,
         "feature": "subagents.md",
         "pick": "other",
+        "arm": "other",
     }
 
 
@@ -763,4 +775,5 @@ async def test_the_tip_that_was_served_is_labelled_not_its_regenerated_namesake(
         "source": "other",
         "feature": "monitor-loops.md",
         "pick": "other",
+        "arm": "other",
     }

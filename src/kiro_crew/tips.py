@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
-from kiro_crew import tips_context
+from kiro_crew import tips_context, tips_rotation
 from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.background_failure_log import log_background_failure
@@ -1284,6 +1284,27 @@ def _is_eligible(
     return True
 
 
+def _pick_counts(st: TipsState, tips: list[dict]) -> dict[str, int]:  # type: ignore[type-arg]
+    """How often each of *tips* was picked in the active pool, by tip id.
+
+    ``shown`` keys follow :func:`_scoped`, so a tip id two pools both use keeps one
+    count per pool, and the public pool's keys stay bare.
+    """
+    return {
+        tid: st.shown.get(_scoped(st, tid), 0)
+        for t in tips
+        if isinstance(tid := t.get("id", ""), str)
+    }
+
+
+def _active_pool_shown(st: TipsState) -> list[str]:
+    """The active pool's picked tip ids, with the pool scope stripped (generator prompt only)."""
+    prefix = "" if st.pool_id == PUBLIC_POOL_ID else f"{st.pool_id}{_SCOPE_SEP}"
+    if prefix:
+        return [k[len(prefix) :] for k in st.shown if k.startswith(prefix)]
+    return [k for k in st.shown if _SCOPE_SEP not in k]
+
+
 def _active_pool_dismissals(st: TipsState) -> list[str]:
     """The active pool's dismissed tip ids, with the pool scope stripped.
 
@@ -1320,7 +1341,7 @@ async def generate_tips(state: DashboardState) -> list[dict]:  # type: ignore[ty
         max_tips=_MAX_GENERATED_TIPS,
         catalog=catalog_text,
         context=context or "(no user context available)",
-        shown_ids=", ".join(st.shown.keys()) or "none",
+        shown_ids=", ".join(_active_pool_shown(st)) or "none",
         dismissed_ids=", ".join(_active_pool_dismissals(st)) or "none",
         language=_LANGUAGE_TEMPLATE.format(lang=ui_language) if ui_language else "",
     )
@@ -1441,6 +1462,15 @@ async def api_tips_next(request: web.Request) -> web.Response:
             None, tips_context.read_signals, explore_visible, getattr(state, "sessions", None)
         )
 
+    # Which arm of the rotation this install is in (see tips_rotation): read off
+    # the loop, and whenever the cadence is open: a saved offer found ineligible
+    # under the lock is replaced by a fresh pick, which needs the arm too.
+    arm = tips_rotation.ARM_OTHER
+    if now - st.last_shown_ts >= cadence_hours * 3600:
+        arm = await loop.run_in_executor(
+            None, tips_rotation.current_arm, cfg.dashboard.tips_rotation is True
+        )
+
     # Hold the lock across the whole inspect→select→persist transaction so two
     # concurrent tabs cannot both observe "no offered tip + cadence open" and
     # overwrite each other's selection (single-offer contract). Everything under
@@ -1488,13 +1518,24 @@ async def api_tips_next(request: web.Request) -> web.Response:
         # Contextual pick (setting on): a curated tip whose trigger matches wins.
         # A tip that introduces a feature whose Explore row is open is held back.
         # No match leaves the blend below as it was.
-        match = None
         if signals is not None:
             held = tips_context.held_ids(cache.context_rules, signals)
             kept = [t for t in candidates if t.get("id") not in held]
             if kept:  # never hold back every tip
                 candidates = kept
                 curated_candidates = [t for t in curated_candidates if t.get("id") not in held]
+
+        # Rotation (treatment arm): a tip already picked twice waits while any
+        # other tip is eligible. It follows the Explore holdback, and the curated
+        # subset follows the merged list, so a contextual match cannot bring a
+        # held or capped tip back.
+        if arm == tips_rotation.ARM_TREATMENT:
+            candidates = tips_rotation.under_cap(candidates, _pick_counts(st, candidates))
+            kept_ids = {t.get("id", "") for t in candidates}
+            curated_candidates = [t for t in curated_candidates if t.get("id", "") in kept_ids]
+
+        match = None
+        if signals is not None:
             match = tips_context.best_match(curated_candidates, cache.context_rules, signals)
 
         # Exploration blend: with probability explore_ratio, pick uniformly at
@@ -1506,6 +1547,11 @@ async def api_tips_next(request: web.Request) -> web.Response:
         tip: dict | None = None  # type: ignore[type-arg]
         if match is not None:
             tip = _select_tip(match[0], cache.catalog, recency_decay=recency_decay)
+        elif arm == tips_rotation.ARM_TREATMENT:
+            # Unseen tips first, best first-showing click rate first; no random blend.
+            tip = tips_rotation.pick_unseen_first(
+                candidates, _pick_counts(st, candidates), rng, curated_ids
+            )
         elif rng.random() < explore_ratio:
             explore_pool = curated_candidates or [
                 t
@@ -1529,7 +1575,7 @@ async def api_tips_next(request: web.Request) -> web.Response:
         tip_id = tip.get("id", "")
         if tip_id:
             st.offered = tip
-            st.shown[tip_id] = st.shown.get(tip_id, 0) + 1
+            st.shown[_scoped(st, tip_id)] = st.shown.get(_scoped(st, tip_id), 0) + 1
             await loop.run_in_executor(None, _save_state, st)
             record_context_pick(cache, tip_id, signals is not None, match)
 
@@ -1704,11 +1750,24 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
         if cfg.dashboard.tips_contextual is not True:
             client_pick = None
 
+    # A card tip's reaction from an install in the rotation's holdout arm reads
+    # ``pick=holdout``. The arm comes from the install id, so the label survives a
+    # gateway restart between the pick and the reaction.
+    reaction_arm = tips_rotation.ARM_OTHER
+    if tip_id and action not in ("optout", "optin"):
+        reaction_arm = await asyncio.get_running_loop().run_in_executor(
+            None, tips_rotation.feedback_arm
+        )
+
     async with cache._lock:
         # Labelled BEFORE the action mutates state: "shown" and "ack" clear the
         # offered tip, which is one of the places the doc is read from.
         tip_source, tip_doc = tip_metric_labels(cache, st, tip_id)
         tip_pick = tip_metric_pick(cache, tip_source, tip_id, client_pick)
+        if tip_source == "exploratory":
+            reaction_arm = tips_rotation.ARM_OTHER
+        elif reaction_arm == tips_rotation.ARM_HOLDOUT and tip_pick != "context":
+            tip_pick = "holdout"
         # An exploratory dismissal that could not be saved is taken back out,
         # so the route never serves state the file does not hold.
         unsaved_dismissal: str | None = None
@@ -1800,7 +1859,9 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
             if unsaved_dismissal is not None:
                 st.dismissed.remove(unsaved_dismissal)
             raise
-    record_tip_feedback_metric(action, tip_source, tip_doc, tip_id, cache.metric_tip_ids, tip_pick)
+    record_tip_feedback_metric(
+        action, tip_source, tip_doc, tip_id, cache.metric_tip_ids, tip_pick, reaction_arm
+    )
     if tip_source == "exploratory" and action == "shown" and tip_pick != "other":
         tips_context.note_thinking_pick(tip_pick)
     return web.json_response({"ok": True})

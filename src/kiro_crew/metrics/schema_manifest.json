@@ -1606,6 +1606,23 @@
       }
     },
     {
+      "name": "kirocrew.tips.arm",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "arm": {
+          "values": [
+            "holdout",
+            "other",
+            "treatment"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.tips.context_pick",
       "kind": "counter",
       "unit": "1",
@@ -1665,9 +1682,17 @@
             "tips"
           ]
         },
+        "arm": {
+          "values": [
+            "holdout",
+            "other",
+            "treatment"
+          ]
+        },
         "pick": {
           "values": [
             "context",
+            "holdout",
             "other",
             "rotation"
           ]
