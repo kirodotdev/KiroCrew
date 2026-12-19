@@ -15,15 +15,15 @@ comment) carries an emoji or a pictograph glyph (``✅ ⚠ ★ ● ▸ ✕ ✓``
 * The rule's own exceptions, where the emoji IS the data: the folder icon
   picker (``FolderConfigModal.tsx``), its renderer (``FolderGlyph.tsx``),
   ``hooks/useTheme.tsx`` and ``themeEditor.tsx`` (theme display names).
-* The Bot messaging reaction set (``reactionEmoji.ts``): reactions are user
-  content; owner decision on #54437.
 * Generated files (``*.gen.ts``) — judged at their source.
 * Arrows (``→``), the middle dot, the bullet ``•`` and keyboard glyphs
   (``⌘ ⌥ ⇧``): typography in copy and shortcut hints, not icons. A ``•`` drawn
   as a status mark is therefore caught only by review.
 * A line carrying an ``emoji-ok: <reason>`` comment: code that MATCHES text
   someone else wrote — a gateway notice prefix such as ``🔧`` or ``⚠``, a
-  terminal prompt — rather than drawing a glyph. Say whose text it is.
+  terminal prompt — rather than drawing a glyph. Say whose text it is. The
+  marker also covers a declared data set whose emoji are user content, such as
+  the Bot messaging reactions: the one declaration line carries it.
 
 ## Why diff-scoped and not whole-tree
 
@@ -71,9 +71,7 @@ GLYPH = re.compile(
 )
 
 EXEMPT_PATHS = ("website/src/hooks/useTheme.tsx",)
-EXEMPT_NAMES = frozenset(
-    {"FolderConfigModal.tsx", "FolderGlyph.tsx", "themeEditor.tsx", "reactionEmoji.ts"}
-)
+EXEMPT_NAMES = frozenset({"FolderConfigModal.tsx", "FolderGlyph.tsx", "themeEditor.tsx"})
 TEST_PATH = re.compile(r"(?:\.(?:test|spec)\.tsx?$|/__tests__/|^website/src/test/)")
 
 # After one of these a `/` starts a regex literal rather than a division.
@@ -306,8 +304,6 @@ def self_test() -> int:
         ("website/src/hooks/useTheme.tsx", False),
         ("website/src/components/themeEditor.tsx", False),
         ("website/src/pages/chat-sidebar/FolderGlyph.tsx", False),
-        ("website/src/pages/members/botMessaging/reactionEmoji.ts", False),
-        ("website/src/pages/members/botMessaging/BotMessagingView.tsx", True),
         ("website/src/pages/ChannelPage.test.tsx", False),
         ("website/src/test/foo.tsx", False),
         ("website/src/components/commandPalette/settingsRegistry.gen.ts", False),
