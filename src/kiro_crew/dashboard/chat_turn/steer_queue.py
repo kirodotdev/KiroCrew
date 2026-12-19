@@ -34,6 +34,8 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_WIRE_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
+    SUBAGENT_HEALTH_META,
+    SUBAGENT_HEALTH_PROMPT_KIND,
     TEXT_INJECTED_META_KEY,
 )
 from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
@@ -688,6 +690,9 @@ _QUEUE_KIND_ACTORS: dict[str, str] = {
     # A re-routed automation or person-only refusal is the runtime talking, so
     # the turn it rides is attributed to the autonudge actor, never the person.
     AUTOMATION_NOTICE_KIND: "autonudge",
+    # A sub-agent health notice is the runtime talking too: the crew log and the
+    # turn's sound read it as automation, and no person-only path runs for it.
+    SUBAGENT_HEALTH_PROMPT_KIND: "autonudge",
 }
 
 
@@ -940,6 +945,55 @@ def _drop_stale_resource_wakes(state: DashboardState, slot: _ChatSlot) -> None:
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": entry["id"]})
     if doomed:
         logger.info("Dropped %d stale queued resource wake(s) for slot %s", len(doomed), slot.key)
+
+
+def _drop_stale_health_notices(state: DashboardState, slot: _ChatSlot) -> None:
+    """Drop queued sub-agent health notices whose fact has passed.
+
+    A notice says a child of this slot's session is running and, for a stall, silent.
+    The child can end or stream again while the entry waits for the slot's lock, so this
+    runs beside the resource-wake sweep at the drain's last synchronous point before the
+    dequeue: a notice that becomes a turn is still true then, about a run that is still
+    this session's child. A person's Stop that landed in that wait holds the tab
+    (``stop_report_hold``), and every notice queued there is dropped with it.
+    """
+    if not any(entry.get("kind") == SUBAGENT_HEALTH_PROMPT_KIND for entry in slot._queue):
+        return
+    # Imported here: ``stop_report_hold`` imports the chat runner, which imports this.
+    from kiro_crew.dashboard import stop_report_hold
+    from kiro_crew.subagent_manager.health_notice import notice_fact_holds
+
+    held = stop_report_hold.holds(slot)
+    subs = state.subagents
+    session_key = effective_session_key(slot)
+    doomed: list[dict] = []
+    for entry in slot._queue:
+        if entry.get("kind") != SUBAGENT_HEALTH_PROMPT_KIND:
+            continue
+        meta = entry.get("meta")
+        fact = meta.get(SUBAGENT_HEALTH_META) if isinstance(meta, dict) else None
+        run_id, reason = (
+            (fact.get("id"), fact.get("reason")) if isinstance(fact, dict) else ("", "")
+        )
+        run = None
+        if subs is not None and isinstance(run_id, str) and run_id:
+            try:
+                run = subs.get(run_id)
+            except Exception:
+                run = None
+        if (
+            held
+            or run is None
+            or not notice_fact_holds(run, reason if isinstance(reason, str) else "")
+            or run.parent_session_key != session_key
+        ):
+            doomed.append(entry)
+    for entry in doomed:
+        slot.queue_remove_by_id(entry["id"])
+        _remove_queued_by_id(slot.messages, entry["id"])
+        state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": entry["id"]})
+    if doomed:
+        logger.info("Dropped %d stale queued health notice(s) for slot %s", len(doomed), slot.key)
 
 
 async def _on_steer_dropped(turn: _ChatTurn, event) -> None:

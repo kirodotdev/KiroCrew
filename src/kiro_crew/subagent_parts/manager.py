@@ -150,6 +150,7 @@ class SubagentManager:
         defer_queue_dispatch: bool = False,
         hold_orphan_notices: bool = False,
         default_max_credits: float = _MAX_CREDITS,
+        on_health_notice: Callable[..., Awaitable[bool]] | None = None,
     ):
         self._sessions = sessions
         # Run ids a parent-end teardown stopped, read by the delivery gate. Keyed by
@@ -222,6 +223,9 @@ class SubagentManager:
         # success); ``on_orphan_dm`` is the owner-DM / notification fallback.
         self._on_orphan_notify = on_orphan_notify
         self._on_orphan_dm = on_orphan_dm
+        #: Delivers a run's health notice to its parent (``subagent_manager/health_notice``);
+        #: None where no gateway installed one, which sends none.
+        self._on_health_notice = on_health_notice
         # Set by cancel_all() so shutdown-driven task cancellations never
         # trigger the one-shot unexpected-cancel auto-continue.
         self._shutting_down = False

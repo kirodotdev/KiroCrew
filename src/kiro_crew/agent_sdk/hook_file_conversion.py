@@ -9,7 +9,9 @@ The caches stay in :mod:`kiro_crew.agent_sdk.spec_hooks`, bounded there.
 
 Only these files may hold a tool matcher written as a regular expression, as the
 engine reads one (:func:`_regex_matcher_ok`); such hooks come after their file's
-other hooks in numbering, names, the cap and fire order.
+other hooks in numbering, names, the cap and fire order. A document dropped for a
+matcher neither rule reads is kept beside the file's hooks, so a dashboard chat can
+name it (:data:`unread_hook_file_matchers`).
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ import dataclasses
 import logging
 import re
 from collections.abc import Iterable, Sequence
+from contextvars import ContextVar
 from typing import Any, Callable
 
 from kiro_crew.hook_event_governance import with_stable_names
@@ -33,6 +36,13 @@ _REGEX_SYNTAX = frozenset("^$()[]{}|+\\")
 
 #: The hook-document triggers whose matcher may be read as a regex.
 _TOOL_TRIGGERS = ("PreToolUse", "PostToolUse")
+
+#: While a dashboard chat's turn folds in the hook files, ``(file name, trigger,
+#: matcher)`` of each enabled document in a loaded file that was dropped for its
+#: matcher, so the chat can say which hooks do not run. Unset everywhere else.
+unread_hook_file_matchers: ContextVar[list[tuple[str, str, str]] | None] = ContextVar(
+    "kirocrew_unread_hook_file_matchers", default=None
+)
 
 
 def _regex_matcher_ok(matcher: object) -> bool:
@@ -53,6 +63,34 @@ def _regex_matcher_ok(matcher: object) -> bool:
     except (re.error, RecursionError, OverflowError):
         return False
     return True
+
+
+def _unread_matchers(docs: Sequence[Any]) -> tuple[tuple[str, str], ...]:
+    """``(trigger, matcher)`` of each enabled document of a known trigger in *docs*
+    whose matcher neither the name/glob rule nor, on a tool trigger, the regex rule
+    reads: the documents the conversion drops for their matcher.
+
+    Only the documents the normalizer reads (``_MAX_SPEC_HOOK_DOCUMENTS``) count, and
+    each matcher is kept to the regex cap (``_PATTERN_MAX_LEN``): a longer one is never
+    read, and a notice shows less of it.
+    """
+    # circular import: spec_hooks imports this module at load time.
+    from kiro_crew.agent import _KAS_TRIGGER_CANONICAL, _MAX_SPEC_HOOK_DOCUMENTS
+    from kiro_crew.agent_sdk.spec_hooks import _matcher_ok
+
+    unread = []
+    for doc in docs[:_MAX_SPEC_HOOK_DOCUMENTS]:
+        if not isinstance(doc, dict) or doc.get("matcher") is None or doc.get("enabled") is False:
+            continue
+        raw = doc.get("trigger")
+        trigger = _KAS_TRIGGER_CANONICAL.get(raw.lower()) if isinstance(raw, str) else None
+        matcher = doc["matcher"]
+        if trigger is None or _matcher_ok(matcher):
+            continue
+        if trigger in _TOOL_TRIGGERS and _regex_matcher_ok(matcher):
+            continue
+        unread.append((trigger, str(matcher)[:_PATTERN_MAX_LEN]))
+    return tuple(unread)
 
 
 def _regex_only(doc: dict) -> bool:
@@ -107,13 +145,16 @@ def convert_hook_file(
     agent_id: str,
     origin: str,
     documents: Callable[[], list[Any] | None],
+    file_name: str = "",
 ) -> tuple[tuple[ScriptHook, ...], bool]:
     """One file's hooks, converted once per *key* (path and content digest), and
     whether its own per-file cap cut a hook it would have converted.
 
     *documents* is called only when the file is not cached. ``_from_documents`` runs
     the screening a spec array gets; a disabled, confirm-only, unknown-trigger or
-    bad-matcher document takes its own reject path and is never a cap overflow.
+    bad-matcher document takes its own reject path and is never a cap overflow. The
+    bad-matcher ones are added to :data:`unread_hook_file_matchers`, under
+    *file_name*, on every call, cached or not, while a chat's turn has it set.
     """
     # circular import: spec_hooks imports this module's callers at load time.
     from kiro_crew.agent_sdk import spec_hooks
@@ -134,8 +175,12 @@ def convert_hook_file(
             spec_hooks._user_file_cache.clear()
             spec_hooks._user_file_doc_counts.clear()
         spec_hooks._user_file_cache[key] = cached
-        spec_hooks._user_file_doc_counts[key] = bool(overflow)
-    return cached, bool(spec_hooks._user_file_doc_counts.get(key))
+        spec_hooks._user_file_doc_counts[key] = (bool(overflow), _unread_matchers(docs or ()))
+    over_cap, unread = spec_hooks._user_file_doc_counts.get(key, (False, ()))
+    sink = unread_hook_file_matchers.get()
+    if sink is not None:
+        sink.extend((file_name, trigger, matcher) for trigger, matcher in unread)
+    return cached, over_cap
 
 
 def audit_cap_truncation(
