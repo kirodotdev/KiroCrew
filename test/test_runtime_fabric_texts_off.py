@@ -70,8 +70,8 @@ HASHES = {
         "7216592d8e6ab4c425ce21003f89603055a53cf9273537dbb3c22a26fe79baa0",
     ),
     "crewmate:worker.conducts": (
-        "16e25956d70e180fe78280232181b6744b3ea50df62e8543ab469c43e4121c7f",
-        "494f4a9ca7adb51cb9d1f98c9f5fe77af14ba22a9c241719ef32f09aaed34a59",
+        "a9b96f9359892b2cf027e05d4f916b87bf2f9f4de6640df50059e23b80ee1bd8",
+        "b149995e7932d2e5bcd1c6848c4f58ad385abe4c0260574038bd54a0d982b38e",
     ),
     "crewmate:worker.principles": (
         "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
@@ -107,7 +107,7 @@ RECORDED = {
 #: last brought up to date (``test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against``).
 MAINS_TEXT_SHAS = {
     "crewmate:conductor.patrol": "851f0a2ebce43a89bb371580642dc9e7378fbe488f206ce700c76b47783e3675",
-    "crewmate:worker.conducts": "16e25956d70e180fe78280232181b6744b3ea50df62e8543ab469c43e4121c7f",
+    "crewmate:worker.conducts": "a9b96f9359892b2cf027e05d4f916b87bf2f9f4de6640df50059e23b80ee1bd8",
     "crewmate:worker.principles": "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
     "desc:accept_eval": "3c38025179bfe30893705770309575cbee4ae64f3b764bd18e3e5025cc5231ba",
     "desc:accept_eval.items": "2257dd13ccc70a6bf23b1a8a5270dde6e252377d5229ee9f516d5e5e52b3ebf3",
@@ -342,22 +342,22 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # Each value is sha256 of `git show <rev>:src/kiro_crew/<path>`. docs/agent-spec-fields.md,
 # docs/subagents.md and docs/work-ledger.md are main a22f1735424's;
-# docs/configuration.md is main 36df3353e44's; docs/memory-and-learning.md is main 77474d3d2ba's;
+# docs/configuration.md is main 803b78efb25's; docs/memory-and-learning.md is main 77474d3d2ba's;
 # goal-conductor/references/patrol-statuses.md is bbada8bc9ac0's (main 50336802860);
 # config/prompt.md is 3b5a03a20bf's; docs/session-control.md is main 4240bfcd4aa's;
-# builtin_skills/goal-conductor/SKILL.md is bc9af61eb55's;
+# builtin_skills/goal-conductor/SKILL.md is main 66cfa8a183c's;
 # the other files are a0c32180523's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "8c7fc8c3c61b10ad5f41e3902e278ce9b0fb1f8bb788a2908108bb838202c93d",
-    "builtin_skills/goal-conductor/SKILL.md": "b5e25b86f23e875e008df11ed0c4c545c15a4661091751a623cced881c690598",
+    "builtin_skills/goal-conductor/SKILL.md": "e57352f64faf9f11114eb7a9d1d5300d3bc0a1a864daaa6007115f50beb76ef6",
     "builtin_skills/goal-conductor/references/dispatch.md": "31eb1701c9cddb7317f30340110e0ec8de96c267a0bd0185f9f433427c97ec57",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "f997b166408cfa52c630f2c42a68addc45e614cb092cfb1c5efba0ef84d1b42f",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
     "docs/agent-spec-fields.md": "eaed686ecf1d67ec9d564aa69863d3b98125599dece682c95f6ad1d56019a775",
-    "docs/configuration.md": "f5730d18aa8c030fffb793da462f09f062458e01044fe2678eea79d8b1c23c8b",
+    "docs/configuration.md": "c1619bc48880d7af6d6a74369cd0c5e7cfbc234963650eff4b44a52365a255fe",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "1868db80e26b0827e9a22d3e9847b60a44d3966327b1b59bf408e8a42061583c",
     "docs/session-control.md": "b9e02c47c1fa5fc6ab28226eabc8fcaf445810e5aea2792b77fabd4b01ad1828",
