@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from kiro_crew import _sqlite_compat
 from kiro_crew.knowledge.store_parts.entity_graph import index_entity_aliases
 from kiro_crew.knowledge.store_parts.item_ownership import _DOC_STATE_KEY_COL
 from kiro_crew.knowledge.store_parts.source_rows import (
@@ -828,7 +829,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             entities_created -= 1
         self.db.execute("COMMIT")
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     self._load_graph()
     return {

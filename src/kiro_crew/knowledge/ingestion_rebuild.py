@@ -20,6 +20,7 @@ import time as _time
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+from kiro_crew import _sqlite_compat
 from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_NORMAL, bulk_pace_delay
 
 from .embedder import embedder_signature, floats_to_bytes
@@ -191,7 +192,7 @@ def start_rebuild_job(store, *, now: datetime | None = None) -> str | None:
         store.db.execute("COMMIT")
         return job_id
     except Exception:
-        store.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(store.db)
         raise
 
 

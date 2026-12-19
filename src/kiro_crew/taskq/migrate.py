@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from kiro_crew import _sqlite_compat
+
 from .model import (
     KIND_SUBAGENT,
     KIND_TASKRUNNER_STEP,
@@ -179,7 +181,7 @@ def apply_schema(conn: sqlite3.Connection) -> int:
         )
         conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(conn)
         raise
     return SCHEMA_VERSION
 
