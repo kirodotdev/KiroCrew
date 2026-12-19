@@ -555,6 +555,15 @@ def _pyproject(*, pin: str = "1.0", line_length: int = 100, other: str = "a==1")
     )
 
 
+def _included(*, include: bool = True) -> str:
+    """``dev`` takes black from ``dev-base`` through ``include-group``, as the real file does."""
+    entry = '{include-group = "dev-base"}' if include else '"a==1"'
+    return (
+        f"[dependency-groups]\ndev = [\n    {entry},\n]\n"
+        'dev-base = [\n    "black==1.0",\n]\n\n[tool.black]\nline-length = 100\n'
+    )
+
+
 @pytest.mark.parametrize(
     ("base", "head", "reason"),
     [
@@ -562,8 +571,22 @@ def _pyproject(*, pin: str = "1.0", line_length: int = 100, other: str = "a==1")
         (_pyproject(), _pyproject(pin="2.0"), "the black pin or [tool.black] changed"),
         (None, _pyproject(), "pyproject.toml at the base could not be read"),
         ("not = [toml", _pyproject(), "the black pin or [tool.black] changed"),
+        # The pin text stays in the file but moves to a group `dev` does not include.
+        (_included(), _included(include=False), "the black pin or [tool.black] changed"),
+        (
+            _pyproject(pin="x").replace('"black==x",', ""),
+            _pyproject(pin="x").replace('"black==x",', ""),
+            "the black pin or [tool.black] changed",
+        ),
     ],
-    ids=["black-table", "black-pin", "base-unreadable", "base-unparsable"],
+    ids=[
+        "black-table",
+        "black-pin",
+        "base-unreadable",
+        "base-unparsable",
+        "pin-leaves-ci-group",
+        "no-pin-in-ci-group",
+    ],
 )
 def test_a_pyproject_edit_to_black_settings_measures_the_whole_tree(
     monkeypatch: pytest.MonkeyPatch,
@@ -605,6 +628,31 @@ def test_a_pyproject_edit_outside_black_settings_stays_scoped(
     monkeypatch.setattr(gate, "_base_pyproject", lambda label: _pyproject())
     assert gate.main(argv) == 0
     assert calls == [("src/a.py",)]
+
+
+def test_a_pin_reached_through_include_group_stays_scoped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls, argv = _scoped_gate(
+        monkeypatch,
+        tmp_path,
+        changed={"src/a.py", "pyproject.toml"},
+        unformatted=set(),
+        baseline=[],
+        files=["src/a.py"],
+    )
+    head = _included().replace('"black==1.0",', '"black==1.0",\n    "b==2",')
+    (tmp_path / "pyproject.toml").write_text(head, encoding="utf-8")
+    monkeypatch.setattr(gate, "_base_pyproject", lambda label: _included())
+    assert gate.main(argv) == 0
+    assert calls == [("src/a.py",)]
+
+
+def test_the_real_pyproject_resolves_the_ci_black_pin() -> None:
+    text = (gate.ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    settings = gate._black_settings(text)
+    assert settings is not None
+    assert settings[1] == [f"black=={gate.BLACK_PIN.search(text).group(1)}"]
 
 
 def test_the_base_pyproject_is_read_at_the_scope_base(monkeypatch: pytest.MonkeyPatch) -> None:

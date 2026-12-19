@@ -58,7 +58,8 @@ for files the diff never names: an undeterminable scope, ``RATCHET_SCOPE_WHOLE_T
 (the main-branch audit), and an edit to anything in ``FULL_TREE_TRIGGERS`` (the
 black pin and config in ``pyproject.toml``, or the exemption list in
 ``.github/black-baseline.txt``). A ``pyproject.toml`` edit counts only when the
-``black==`` pin or the ``[tool.black]`` table differs from the base: a dependency
+black requirement CI installs (``--group dev``, through its ``include-group``
+entries) or the ``[tool.black]`` table differs from the base: a dependency
 pin elsewhere in the file cannot change how black formats, and treating it as a
 trigger made such a PR run ~20 min of black on a hosted runner and time out. An
 unreadable base keeps it a trigger. A baseline edit that only deletes entries is the
@@ -93,6 +94,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = ROOT / ".github" / "black-baseline.txt"
 BASELINE_REL = ".github/black-baseline.txt"
 PYPROJECT_REL = "pyproject.toml"
+# The dependency group CI installs (`--group dev` in ci.yml); black comes from it.
+CI_GROUP = "dev"
 DEFAULT_TARGETS = ("src", "test")
 # Pinned so the gate cannot start disagreeing with the documented command when a
 # contributor's black defaults differ. Matches ci.yml and AGENTS.md.
@@ -247,14 +250,30 @@ def _base_baseline(scope_label: str) -> set[str] | None:
     return {line for line in lines if line and not line.startswith("#")}
 
 
-def _black_settings(text: str) -> tuple[object, str | None] | None:
-    """The parts of pyproject.toml black reads: ``[tool.black]`` and the pin, or None."""
+def _group_black_pins(groups: dict, name: str, seen: frozenset[str] = frozenset()) -> list[str]:
+    """Every ``black`` requirement the dependency group *name* installs, through its
+    ``include-group`` entries; a cycle or a missing group adds nothing."""
+    if name in seen or not isinstance(groups.get(name), list):
+        return []
+    pins: list[str] = []
+    for item in groups[name]:
+        if isinstance(item, dict) and isinstance(item.get("include-group"), str):
+            pins += _group_black_pins(groups, item["include-group"], seen | {name})
+        elif isinstance(item, str) and re.match(r"\s*black\s*(?:[=<>!~;\[@]|$)", item):
+            pins.append(item.strip())
+    return pins
+
+
+def _black_settings(text: str) -> tuple[object, list[str]] | None:
+    """What black's verdict reads from pyproject.toml: ``[tool.black]`` and the black
+    requirement(s) CI installs (``--group dev``, resolved through its includes), or None."""
     try:
-        table = tomllib.loads(text).get("tool", {}).get("black")
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError:
         return None
-    pin = BLACK_PIN.search(text)
-    return table, pin.group(1) if pin else None
+    groups = data.get("dependency-groups")
+    pins = _group_black_pins(groups, CI_GROUP) if isinstance(groups, dict) else []
+    return data.get("tool", {}).get("black"), pins
 
 
 def _base_pyproject(scope_label: str) -> str | None:
@@ -277,7 +296,7 @@ def _rescope_pyproject(changed: set[str], scope_label: str) -> tuple[set[str], s
     head = ROOT / PYPROJECT_REL
     before = _black_settings(old)
     after = _black_settings(head.read_text(encoding="utf-8")) if head.is_file() else None
-    if before is None or before != after:
+    if before is None or before != after or not before[1]:
         return changed, "the black pin or [tool.black] changed"
     return changed - {PYPROJECT_REL}, None
 
