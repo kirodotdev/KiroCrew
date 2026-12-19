@@ -488,6 +488,58 @@ class TestCuratedTips:
         # The off setting also keeps the model-written generator from running.
         assert refreshes == []
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("generated", [True, False])
+    async def test_the_real_config_file_decides_whether_model_written_tips_join(
+        self, tmp_path: Path, generated: bool
+    ) -> None:
+        """``{"dashboard": {"tips_generated": ...}}`` through the real loader and the real route.
+
+        With it on, the background refresh runs and a stored model-written tip is served
+        once every hand-written tip is dismissed; with it off the refresh does not run
+        and that tip is never served.
+        """
+        import types
+        from unittest.mock import patch as mpatch
+
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.tips import _load_curated_tips, _save_state, api_tips_next
+
+        refreshes: list[int] = []
+
+        async def record_refresh(*a: object, **k: object) -> None:
+            refreshes.append(1)
+
+        (tmp_path / "config.json").write_text(
+            json.dumps({"dashboard": {"tips_generated": generated, "tips_cadence_hours": 0}}),
+            encoding="utf-8",
+        )
+        gen = {
+            "id": "model-wrote-this",
+            "feature": "F",
+            "title": "T",
+            "body": "B",
+            "why": "",
+            "doc": "",
+            "cta_prompt": "",
+        }
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            assert KiroCrewConfig.load().dashboard.tips_generated is generated
+            _save_state(TipsState(tips=[gen], dismissed=[t["id"] for t in _load_curated_tips()]))
+            req = make_mocked_request("GET", "/api/tips/next")
+            req.app["state"] = types.SimpleNamespace()
+            with mpatch("kiro_crew.tips.maybe_refresh", record_refresh):
+                resp = await api_tips_next(req)
+        assert resp.status == 200
+        tip = json.loads(resp.text)["tip"]
+        assert refreshes == ([1] if generated else [])
+        if generated:
+            assert tip["id"] == "model-wrote-this"
+        else:
+            assert tip is None or tip["id"] != "model-wrote-this"
+
     def test_sanitize_tip_action_valid_and_invalid(self) -> None:
         from kiro_crew.tips import _sanitize_tip_action
 
