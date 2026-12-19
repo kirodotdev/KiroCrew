@@ -63,7 +63,7 @@ DECLARED_SITES = frozenset(
         ("appearance_packs/store.py", "AppearanceStore._read_pack_file"),
         ("appearance_packs/store.py", "AppearanceStore.delete_pack"),
         ("apple_speech/__init__.py", "_active_developer_dir"),
-        ("apps/app_owned_skills.py", "_read_file"),
+        ("apps/app_owned_skills.py", "AppSkillStore._remove_parked"),
         ("apps/app_owned_skills.py", "backup_and_remove"),
         ("apps/backend_runtime/provisioning.py", "_PinnedDir.__init__"),
         ("apps/backend_runtime/provisioning.py", "_PinnedDir.verify"),
