@@ -260,6 +260,7 @@ Moved by: `ledger/recorded`.
 | `phase` | `string` | no |
 | `schema` | `number` | no |
 | `tried` | `array` | no |
+| `written_at` | `object` | no |
 
 ## `work`
 

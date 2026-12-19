@@ -58,7 +58,7 @@ read. Write only what changed to your own session ledger.
 what the composer renders:
 
 - **The injected snapshot is a teaser, not the record.** On a nudge-driven turn
-  the composer prefixes a `[work ledger]` block capped at **1600 chars**, each
+  the composer prefixes a `[session ledger]` block capped at **1600 chars**, each
   field truncated to **300 chars**, only the **last 3** `tried` entries. It tells
   you *what you were doing*; `work_ledger_read` is how you get *the items*.
 - **The snapshot only arrives on nudge turns.** When the USER messages you

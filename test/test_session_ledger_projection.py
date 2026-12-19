@@ -28,7 +28,8 @@ from kiro_crew import session_ledger as sl
 from kiro_crew.crew_log import CrewLog
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log import projection as crew_log
-from kiro_crew.crew_log import store
+from kiro_crew.crew_log import store, store_paths
+from kiro_crew.crew_log.projection_ledger import _ledger_iso
 
 # record -> fold
 
@@ -236,7 +237,8 @@ def test_the_slot_index_notices_a_unit_that_appears_after_a_read():
 
 
 def test_the_folded_record_carries_exactly_the_fields_the_document_carried():
-    """Readers of the ledger did not have to learn a new shape."""
+    """Readers of the ledger did not have to learn a new shape; ``written_at`` is the
+    one key added since, which a reader that does not know it ignores."""
     _unit()
     sl.record(SLOT, session_id=SESSION, goal="g")
     assert set(sl.read_state(SLOT)) == {
@@ -250,11 +252,19 @@ def test_the_folded_record_carries_exactly_the_fields_the_document_carried():
         "created_at",
         "last_progress_at",
         "finished_at",
+        "written_at",
     }
 
 
-def test_the_injected_snapshot_is_byte_identical_to_the_stored_document_s():
-    """The block a nudge cycle carries every wake, pinned line by line."""
+def test_the_injected_snapshot_is_pinned_line_by_line(monkeypatch, manual_clock):
+    """The block a nudge cycle carries every wake, pinned line by line.
+
+    It names itself the SESSION ledger and points at ``work_ledger_read``, and every
+    field says when it was written: the record moves only on
+    ``session_ledger_record``, so a work ledger's goal can be newer than it.
+    """
+    manual_clock.install(monkeypatch, store_paths)
+    at = _ledger_iso(store_paths.now_ms())
     _unit()
     sl.record(
         SLOT,
@@ -270,13 +280,34 @@ def test_the_injected_snapshot_is_byte_identical_to_the_stored_document_s():
     )
 
     assert sl.render_snapshot(SLOT).splitlines() == [
-        "[work ledger — durable state for this session; authoritative over memory of prior cycles]",
-        "goal: ship it",
-        "phase: implementing",
-        "next: add the fold test",
-        "tried: a second document (rejected: it can disagree with the log)",
+        "[session ledger — what this session last recorded with session_ledger_record; "
+        "if it has a work ledger, work_ledger_read has the current goal]",
+        f"goal: ship it (written {at})",
+        f"phase: implementing (written {at})",
+        f"next: add the fold test (written {at})",
+        f"tried: a second document (rejected: it can disagree with the log) (written {at})",
         "artifact worktree: /w",
     ]
+
+
+def test_each_snapshot_field_carries_its_own_write_time(monkeypatch, manual_clock):
+    """A goal written long ago says so, even when a later entry moved ``next``."""
+    manual_clock.install(monkeypatch, store_paths)
+    _unit()
+    goal_at = _ledger_iso(store_paths.now_ms())
+    sl.record(SLOT, session_id=SESSION, goal="old goal", next_step="first")
+    assert_drained()
+    manual_clock.advance(86_400)
+    next_at = _ledger_iso(store_paths.now_ms())
+    sl.record(SLOT, session_id=SESSION, next_step="second")
+    assert_drained()
+
+    state = sl.read_state(SLOT)
+    assert goal_at != next_at
+    assert state["written_at"] == {"goal": goal_at, "next": next_at}
+    lines = sl.render_snapshot(SLOT).splitlines()
+    assert f"goal: old goal (written {state['written_at']['goal']})" in lines
+    assert f"next: second (written {state['written_at']['next']})" in lines
 
 
 def test_a_terminal_phase_stops_the_snapshot():

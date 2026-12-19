@@ -53,7 +53,7 @@ Three mechanics decide whether that record is still there next cycle, and all
 three fail silently.
 
 **Read the ledger at the TOP of every cycle, before the probe.** The
-`[work ledger]` block prefixed onto a nudge turn is a teaser, not the record:
+`[session ledger]` block prefixed onto a nudge turn is a teaser, not the record:
 **1600 chars total**, every field truncated to **300 chars**, and only the
 **last 3** `tried` entries. A fleet's item table does not fit in that. "PROBE
 FIRST" ranks the probe above worker transcripts, not above the ledger — a fired

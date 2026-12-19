@@ -120,6 +120,7 @@ from kiro_crew.session_ledger_layout import (
     _SEQ_READ_ATTEMPTS,
     _SEQ_READ_BACKOFF_SECS,
     _STATE_FILE,
+    CARRY_NOTE,
     EVENT_KINDS,
     LEDGER_ENTRY_TYPE,
     TERMINAL_PHASES,
@@ -764,7 +765,7 @@ def _legacy_carry_payload(slot_key: str, legacy: dict[str, Any]) -> dict[str, An
             left.append(f"{dropped_artifacts} artifact(s)")
         if dropped_events > 0:
             left.append(f"{dropped_events} event(s)")
-        note = "carried forward from this slot's pre-projection ledger document"
+        note = CARRY_NOTE
         if left:
             note += "; not carried: " + " and ".join(left)
         data["event"] = _clamp(note)
@@ -1216,10 +1217,13 @@ _SNAPSHOT_TRIED_TAIL = 3
 
 
 def render_snapshot(slot_key: str) -> str:
-    """Compact ``[work ledger]`` block for per-cycle injection, or ``""``.
+    """Compact ``[session ledger]`` block for per-cycle injection, or ``""``.
 
     Empty when the session has recorded nothing, or when the workstream is
-    finished — a terminal ledger has nothing to steer. ONE fold, not a probe
+    finished — a terminal ledger has nothing to steer. Each of goal, phase and next
+    says when it was last written, and the header points at ``work_ledger_read``:
+    this record moves only on ``session_ledger_record``, so a conductor's work
+    ledger goal can have been rewritten since. ONE fold, not a probe
     followed by a read: the record has no file to stat, so asking whether it
     exists and asking what it says are the same question. Callers on an event loop
     must dispatch this to a worker thread — it reads files.
@@ -1234,18 +1238,21 @@ def render_snapshot(slot_key: str) -> str:
         v = " ".join(v.split())
         return v[:_SNAPSHOT_FIELD_MAX]
 
+    written_at = state.get("written_at") or {}
+
+    def _at(stamp: str) -> str:
+        return f" (written {stamp})" if stamp else ""
+
     lines = [
-        "[work ledger — durable state for this session; authoritative over memory of prior cycles]"
+        "[session ledger — what this session last recorded with session_ledger_record; "
+        "if it has a work ledger, work_ledger_read has the current goal]"
     ]
-    if state["goal"]:
-        lines.append(f"goal: {_field(state['goal'])}")
-    if state["phase"]:
-        lines.append(f"phase: {_field(state['phase'])}")
-    if state["next"]:
-        lines.append(f"next: {_field(state['next'])}")
+    for name in ("goal", "phase", "next"):
+        if state[name]:
+            lines.append(f"{name}: {_field(state[name])}{_at(written_at.get(name, ''))}")
     for item in state["tried"][-_SNAPSHOT_TRIED_TAIL:]:
         why = f" (rejected: {_field(item['rejected_because'])})" if item["rejected_because"] else ""
-        lines.append(f"tried: {_field(item['approach'])}{why}")
+        lines.append(f"tried: {_field(item['approach'])}{why}{_at(item.get('at', ''))}")
     for k, v in state["artifacts"].items():
         lines.append(f"artifact {k}: {_field(v)}")
     block = "\n".join(lines)

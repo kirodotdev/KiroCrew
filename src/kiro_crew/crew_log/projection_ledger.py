@@ -21,6 +21,7 @@ from kiro_crew.session_ledger import _MAX_EVENTS as LEDGER_EVENT_LIMIT
 from kiro_crew.session_ledger import _MAX_PHASE as LEDGER_PHASE_LIMIT
 from kiro_crew.session_ledger import _MAX_TEXT as LEDGER_TEXT_LIMIT
 from kiro_crew.session_ledger import _MAX_TRIED as LEDGER_TRIED_LIMIT
+from kiro_crew.session_ledger import CARRY_NOTE as LEDGER_CARRY_NOTE
 from kiro_crew.session_ledger import EVENT_KINDS as LEDGER_EVENT_KINDS
 from kiro_crew.session_ledger import LEDGER_ENTRY_TYPE
 from kiro_crew.session_ledger import SCHEMA_VERSION as LEDGER_SCHEMA_VERSION
@@ -75,6 +76,9 @@ def _ledger_start() -> dict[str, Any]:
         "created_at": "",
         "last_progress_at": "",
         "finished_at": "",
+        # When ``goal``, ``phase`` and ``next`` were each last written: a record whose
+        # other fields moved on can still carry a goal written weeks ago.
+        "written_at": {},
     }
 
 
@@ -89,6 +93,7 @@ def _ledger_copy(state: dict[str, Any]) -> dict[str, Any]:
     grown["tried"] = list(state["tried"])
     grown["artifacts"] = dict(state["artifacts"])
     grown["events"] = list(state["events"])
+    grown["written_at"] = dict(state["written_at"])
     return grown
 
 
@@ -102,6 +107,13 @@ def _ledger_step(state: dict[str, Any], entry: Entry) -> None:
     # An ABSENT field means unchanged, which is what lets a partial update be one
     # entry; only a present one is applied. ``isinstance`` rather than truthiness,
     # so a caller clearing a field to "" is applied rather than ignored.
+    # A new map rather than an edit: a carry read with the empty default shares it.
+    # The upgrade carry's fields are left undated: its time is not when they were written.
+    event = data.get("event")
+    dated = not (isinstance(event, str) and event.startswith(LEDGER_CARRY_NOTE))
+    written = [name for name in ("goal", "phase", "next") if isinstance(data.get(name), str)]
+    if written and dated:
+        state["written_at"] = {**state["written_at"], **dict.fromkeys(written, stamp)}
     if isinstance(data.get("goal"), str):
         state["goal"] = _ledger_field(data["goal"])
     if isinstance(data.get("phase"), str):
@@ -119,7 +131,7 @@ def _ledger_step(state: dict[str, Any], entry: Entry) -> None:
             {
                 "approach": _ledger_field(tried["approach"]),
                 "rejected_because": _ledger_field(tried.get("rejected_because")),
-                "at": stamp,
+                "at": stamp if dated else "",
             }
         )
         # Bounded like every other fold state here: the oldest rejected approach
@@ -141,7 +153,6 @@ def _ledger_step(state: dict[str, Any], entry: Entry) -> None:
             merged[folded] = _ledger_field(value)
         while len(merged) > LEDGER_ARTIFACT_LIMIT:
             merged.pop(next(iter(merged)))
-    event = data.get("event")
     if isinstance(event, str) and event.strip():
         kind = data.get("event_kind")
         # The kind is a FILTER over the text, not the fact, so an unrecognized one
@@ -160,9 +171,10 @@ def _ledger_step(state: dict[str, Any], entry: Entry) -> None:
 def _ledger_render(state: dict[str, Any]) -> dict[str, Any]:
     """The state RECORD, in the shape every reader of the ledger already expects.
 
-    Deliberately the same ten keys the ledger's document carried when it was a file
-    of its own, so the MCP tool, the route and the injected snapshot did not have to
-    learn a new shape to stop being a second copy of the truth. ``schema`` describes
+    The ten keys the ledger's document carried when it was a file of its own, so the
+    MCP tool, the route and the injected snapshot did not have to learn a new shape
+    to stop being a second copy of the truth, plus ``written_at``, which a reader
+    that does not know it ignores. ``schema`` describes
     the RECORD, which is unchanged; where the record lives is not something a
     consumer of it branches on.
     """
@@ -177,4 +189,5 @@ def _ledger_render(state: dict[str, Any]) -> dict[str, Any]:
         "created_at": state["created_at"],
         "last_progress_at": state["last_progress_at"],
         "finished_at": state["finished_at"],
+        "written_at": dict(state["written_at"]),
     }
