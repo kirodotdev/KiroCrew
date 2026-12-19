@@ -3,8 +3,8 @@ title: "Computer use on Wayland: capture and input through the desktop portals"
 status: draft
 author: lummi-ch23
 created: 2026-10-28
-last-audited: 2026-10-28
-audited-at: 3ae7e876
+last-audited: 2026-12-19
+audited-at: bb39289f99
 doc-pr: 25230
 implementation-prs: []
 tracking-issues: [25221]
@@ -14,9 +14,10 @@ superseded-by: []
 
 # RFC: Computer use on Wayland: capture and input through the desktop portals
 
-The Linux driver proposed in [#25222](https://github.com/kirodotdev/KiroCrew/pull/25222)
-drives the full tool set on X11 and a tree-only subset on Wayland: AT-SPI is a D-Bus
-protocol and works on both, but Wayland gives an unprivileged client no window
+Kiro Crew's built-in Linux driver on main (`computer_use/linux_driver.py`, first
+proposed in [#25222](https://github.com/kirodotdev/KiroCrew/pull/25222))
+drives the full tool set on X11 and an observe-only subset on Wayland
+(`linux_wayland`): AT-SPI is a D-Bus protocol and works on both, but Wayland gives an unprivileged client no window
 capture and no synthetic input. That covers cloud workstations and XFCE/MATE
 desktops, and leaves out the default desktop of every current GNOME and KDE
 distribution. This document proposes closing the gap through the two portals the
@@ -27,7 +28,7 @@ the compositor's own dialog, and kept as a restore token the gateway stores.**
 
 ## 1. Problem
 
-On a Wayland desktop with #25222 applied, a model can read every window's tree and
+On a Wayland desktop with the driver on main, a model can read every window's tree and
 act on any element by index, but:
 
 - `computer_get_state` returns no screenshot, so canvases, charts and anything an
@@ -50,8 +51,9 @@ Goals:
 - Screenshots, keystrokes and pointer gestures on GNOME (Mutter) and KDE Plasma 6
   Wayland sessions, behind a consent the person at the desktop gives once per
   window, with the same chokepoint, policy floors and secure-field rules as X11.
-- No new compiled dependency in the gateway for the D-Bus side (`jeepney` already
-  carries it).
+- No new compiled dependency in the gateway for the D-Bus side (the in-tree
+  D-Bus client `kiro_crew.dbus_client` over `kiro_crew.dbus_wire`, which the AT-SPI
+  code in `computer_use/atspi_bus.py` and `atspi_tree.py` already uses, carries it).
 - A refusal that names the portal and the step the operator must take whenever a
   consent is missing, revoked or unsupported.
 
@@ -77,8 +79,8 @@ on `SelectDevices` only: inside a remote desktop session the portal does not acc
 them on `ScreenCast.SelectSources`, and the persisted grant covers the selected
 sources through the RemoteDesktop session. `multiple=false` gives one stream per
 grant, which §3.3 relies on. Every portal call is a
-Request/Response pair over D-Bus; `jeepney` handles the signal subscription the same
-way `linux_atspi.py` already batches calls.
+Request/Response pair over D-Bus; the in-tree `kiro_crew.dbus_client` reads the
+Response signal the same way `computer_use/atspi_bus.py` already makes its calls.
 
 `Start` shows the compositor's dialog. The person picks the window(s) and allows
 remote control. The verb that triggered it waits for the Response with a bound
