@@ -42,8 +42,9 @@ import { registerModuleStateReset } from '../../lib/moduleStateReset'
  *  reason as a failure: the question must stay recoverable), but the report is
  *  not an error — the side panel's own standing "delivery not confirmed"
  *  notice is set here, the SideChat transport policy for the same receipt.
- *  A second `/fork` from a session whose fork is still being made reads the
- *  same way: the first is still running, so the command stays, unreported. */
+ *  A second `/fork` from a session whose fork is still being made, or a second
+ *  `/workflow-run` from a chat whose launch has not answered, reads the same
+ *  way: the first is still running, so the command stays, unreported. */
 export type SlashInterceptResult =
   | { intercepted: true; failed?: boolean; error?: string; stage?: SlashStage; unconfirmed?: boolean }
   | { intercepted: false }
@@ -117,9 +118,14 @@ const KAS_LAUNCH_PATH = '/api/workflows/kas/runs'
 /** Sessions with a `/fork` still being made: a second Enter before the fork
  *  opens is not a second fork. */
 const forking = new Set<string>()
-/** Test seam: no fork being made, as at load. */
+/** Chats with a `/workflow-run` still launching: the composer keeps the
+ *  command meanwhile, so a second Send or Enter before the launch answers is
+ *  not a second run. */
+const launching = new Set<string>()
+/** For tests: no fork being made and no run launching, as at load. */
 function __resetForkingForTests(): void {
   forking.clear()
+  launching.clear()
 }
 registerModuleStateReset(__resetForkingForTests)
 
@@ -193,6 +199,11 @@ export async function interceptSlashCommand(
   // goes to the model as it does on a gateway without them.
   const kasCmd = kasWorkflowsOnNow() ? parseKasWorkflowCommand(trimmed) : null
   if (kasCmd !== null) {
+    // Claimed before the first await below and released when the command
+    // settles, as a second `/fork` is.
+    const launchKey = kasCmd.verb === 'run' ? slot ?? '' : null
+    if (launchKey !== null && launching.has(launchKey)) return { intercepted: true, failed: true, unconfirmed: true }
+    if (launchKey !== null) launching.add(launchKey)
     // The chat's project is where its recipes live and where a launched run
     // runs; read it from the store (the slot carries it).
     const project = slot
@@ -250,6 +261,8 @@ export async function interceptSlashCommand(
       return result.failed ? { intercepted: true, failed: true, error: result.error, stage } : { intercepted: true }
     } catch (e: unknown) {
       return { intercepted: true, failed: true, error: failureMessage(e), stage }
+    } finally {
+      if (launchKey !== null) launching.delete(launchKey)
     }
   }
   const agent = agentSwitchTarget(trimmed)
