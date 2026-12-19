@@ -212,6 +212,7 @@
       "runtime/window/linux-captions.js",
       "runtime/window/browser-panels.js",
       "runtime/window/relaunch-windows.js",
+      "runtime/window/resize-settle.js",
       "ipc-registrar.js",
       "app-window-error-latch.js",
       "app-menu.js",
