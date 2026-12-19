@@ -2536,7 +2536,7 @@ contract is also shared:
 `DISPATCHED`, `BUSY`, or `UNAVAILABLE`; BUSY is an ordinary durable retry of the
 same claimed wake, while only UNAVAILABLE terminates the monitor.
 
-Background task approvals (subagent, cron, task runner, and AutoNudge) post approval buttons to Slack DM via `_interactive_approval()`, racing with dashboard approval:
+Background task approvals (subagent, cron, task runner, and AutoNudge) post approval buttons to Slack DM via `_interactive_approval()`, racing with dashboard approval. The dashboard prompt opens on the tab running the parent session's turn (`_displaying_slot`), else the published tab name (`dashboard_tab_name`), so two result tabs on one closed chat show the card in the tab in use; Trust still reads the authorization slot `approval_slot` (`dashboard_slot_key`):
 
 1. Posts ✅ Approve / 🚫 Reject buttons to owner DM
 2. Creates `_PendingApproval` entry for interactive handler

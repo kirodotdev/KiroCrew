@@ -236,13 +236,19 @@ def ask_env(tmp_path, monkeypatch):
     return SimpleNamespace(state=state, rt=rt, audits=records)
 
 
-def _start_call(env: Any, tool: str = "save_copy") -> "asyncio.Task[Any]":
+def _start_call(
+    env: Any,
+    tool: str = "save_copy",
+    *,
+    session_key: str = "dashboard:sess-cb",
+    caller_session: str = "dashboard:sess-cb",
+) -> "asyncio.Task[Any]":
     sid = write_spool(
         {
             "origin": "kas",
             "server": "drawio",
             "tool": "create_diagram",
-            "session_key": "dashboard:sess-cb",
+            "session_key": session_key,
             "agent": "kirocrew",
             "html": "<p>d</p>",
             "kas_session_id": "sess-1",
@@ -259,7 +265,7 @@ def _start_call(env: Any, tool: str = "save_copy") -> "asyncio.Task[Any]":
             callback_secret=record["callback_secret"],
             tool=tool,
             arguments={},
-            caller_session="dashboard:sess-cb",
+            caller_session=caller_session,
             redact=lambda v: v,
         )
     )
@@ -300,6 +306,28 @@ async def test_a_view_calls_ask_is_drawn_in_its_chat_and_answered_by_the_person(
         ("accept", "resolved")
     ]
     assert ask_env.rt._mcp_app_ask_routes == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,key",
+    [
+        ("task-review-tok", "taskrunner:task-7c2e:chat:tok"),
+        ("workflow-r1", "dashboard:chat-closed-42"),
+    ],
+    ids=["task-review", "workflow-result"],
+)
+async def test_an_ask_opens_in_an_open_result_tab(ask_env, name, key) -> None:
+    slot = ask_env.state.get_or_create_slot(name, linked_session_key=key)
+    call = _start_call(ask_env, session_key=key, caller_session=key)
+    await async_wait_until(lambda: ask_env.rt.call is not None)
+    assert kas_mcp_apps.take_app_ask(ask_env.rt, "sess-1", _ask()) is True
+    await async_wait_until(lambda: "7" in slot._approval_futures)
+    assert _card(slot)["tool_call_id"] == "tc-1"
+    assert ask_env.rt.call is not None
+    ask_env.rt.call.set_result({"content": [], "isError": True})
+    await await_until(call)
+    assert ask_env.rt.responses == [(7, {"action": "cancel"})]
 
 
 @pytest.mark.asyncio
