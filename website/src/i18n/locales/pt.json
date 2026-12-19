@@ -5369,6 +5369,15 @@
       "title": "Isto criará um site acessível publicamente"
     },
     "publishHub": {
+      "unpublish": "Despublicar",
+      "unpublishing": "Despublicando…",
+      "unpublish_failed": "Falha ao despublicar",
+      "unpublish_expired": "Remover cópia expirada",
+      "unpublish_expired_confirm_title": "Remover a cópia expirada?",
+      "unpublish_failed_next_step": "Verifique se {{provider}} está acessível e tente de novo.",
+      "unpublish_confirm_title": "Despublicar este artefato?",
+      "unpublish_confirm_body": "O link “{{link}}” deixará de funcionar. O artefato em si é mantido, e você pode publicá-lo novamente em qualquer destino.",
+      "unpublish_confirm_body_no_link": "Isso remove a cópia publicada em “{{provider}}”. O artefato em si é mantido, e você pode publicá-lo novamente em qualquer destino.",
       "panel_load_failed": "Não foi possível carregar as opções de publicação. Verifique a conexão com o gateway e tente novamente.",
       "existing_link_check_failed": "Não foi possível verificar se já existe um link público",
       "existing_link_check_failed_hint": "Se este artefato já estiver na web pública, publicar aqui pode não atualizar essa página.",

@@ -5274,6 +5274,15 @@
       "title": "Dies erstellt eine öffentlich zugängliche Website"
     },
     "publishHub": {
+      "unpublish": "Veröffentlichung aufheben",
+      "unpublishing": "Veröffentlichung wird aufgehoben…",
+      "unpublish_failed": "Aufheben der Veröffentlichung fehlgeschlagen",
+      "unpublish_expired": "Abgelaufene Kopie entfernen",
+      "unpublish_expired_confirm_title": "Abgelaufene Kopie entfernen?",
+      "unpublish_failed_next_step": "Prüfe, ob {{provider}} erreichbar ist, und versuche es dann erneut.",
+      "unpublish_confirm_title": "Veröffentlichung dieses Artefakts aufheben?",
+      "unpublish_confirm_body": "Der Link „{{link}}“ funktioniert dann nicht mehr. Das Artefakt selbst bleibt erhalten, und du kannst es erneut an einem beliebigen Ziel veröffentlichen.",
+      "unpublish_confirm_body_no_link": "Damit wird die in „{{provider}}“ veröffentlichte Kopie entfernt. Das Artefakt selbst bleibt erhalten, und du kannst es erneut an einem beliebigen Ziel veröffentlichen.",
       "panel_load_failed": "Die Veröffentlichungsoptionen konnten nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es dann erneut.",
       "existing_link_check_failed": "Vorhandener öffentlicher Link konnte nicht geprüft werden",
       "existing_link_check_failed_hint": "Ist dieses Artefakt bereits im öffentlichen Web, aktualisiert eine Veröffentlichung von hier diese Seite möglicherweise nicht.",

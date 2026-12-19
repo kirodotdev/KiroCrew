@@ -5179,6 +5179,15 @@
       "title": "一般公開されるウェブサイトが作成されます"
     },
     "publishHub": {
+      "unpublish": "公開を取り消す",
+      "unpublishing": "公開を取り消しています…",
+      "unpublish_failed": "公開の取り消しに失敗",
+      "unpublish_expired": "期限切れのコピーを削除",
+      "unpublish_expired_confirm_title": "期限切れのコピーを削除しますか？",
+      "unpublish_failed_next_step": "{{provider}} に接続できることを確認してから、もう一度お試しください。",
+      "unpublish_confirm_title": "このアーティファクトの公開を取り消しますか？",
+      "unpublish_confirm_body": "リンク「{{link}}」は使えなくなります。アーティファクト自体は残り、任意の公開先にもう一度公開できます。",
+      "unpublish_confirm_body_no_link": "「{{provider}}」に公開されたコピーを削除します。アーティファクト自体は残り、任意の公開先にもう一度公開できます。",
       "panel_load_failed": "公開オプションを読み込めませんでした。ゲートウェイへの接続を確認してから、もう一度お試しください。",
       "existing_link_check_failed": "既存の公開リンクを確認できませんでした",
       "existing_link_check_failed_hint": "このアーティファクトがすでに公開ウェブにある場合、ここからパブリッシュしてもそのページは更新されない可能性があります。",
