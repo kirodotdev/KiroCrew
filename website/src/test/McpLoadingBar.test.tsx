@@ -97,7 +97,9 @@ describe('McpLoadingBar: the ring and the count', () => {
     renderBar([slot('slot-1', report({ ready: ['a', 'b'], states: { connecting: ['c', 'd', 'e'] } }))])
     expect(segments()).toEqual([2, 5])
     expect(count()).toBe('2 / 5 MCP')
-    expect(pill()).toHaveAccessibleName('2 of 5 MCP servers ready')
+    // The name starts with the visible text (WCAG 2.5.3), then the full sentence.
+    expect(pill()).toHaveAccessibleName('2 / 5 MCP, 2 of 5 MCP servers ready')
+    expect(pill()!.getAttribute('aria-label')!.startsWith(count()!)).toBe(true)
   })
 
   it('leaves failed, sign-in, switched-off and left-out servers out of the ring and both numbers', () => {

@@ -5989,7 +5989,7 @@
         "chip_stalled_other": "{{count}} agents possibly stalled"
       },
       "mcpLoadingBar": {
-        "ready_of_total": "{{ready}} of {{total}} MCP servers ready",
+        "ready_of_total": "{{ready}} / {{total}} MCP, {{ready}} of {{total}} MCP servers ready",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Switched off",
         "state_registry_dropped": "Left out by policy",

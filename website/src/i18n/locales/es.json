@@ -10889,7 +10889,7 @@
         "state_queued": "En cola"
       },
       "mcpLoadingBar": {
-        "ready_of_total": "{{ready}} de {{total}} servidores MCP listos",
+        "ready_of_total": "{{ready}} / {{total}} MCP, {{ready}} de {{total}} servidores MCP listos",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Desactivado",
         "state_registry_dropped": "Excluido por la política",

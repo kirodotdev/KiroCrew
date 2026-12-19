@@ -10657,7 +10657,7 @@
         "state_queued": "कतार में"
       },
       "mcpLoadingBar": {
-        "ready_of_total": "{{total}} में से {{ready}} MCP सर्वर तैयार",
+        "ready_of_total": "{{ready}} / {{total}} MCP, {{total}} में से {{ready}} MCP सर्वर तैयार",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "बंद किया गया",
         "state_registry_dropped": "नीति के कारण छोड़ा गया",

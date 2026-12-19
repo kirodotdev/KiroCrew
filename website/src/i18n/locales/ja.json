@@ -10425,7 +10425,7 @@
         "state_queued": "待機中"
       },
       "mcpLoadingBar": {
-        "ready_of_total": "MCP サーバー {{total}} 件中 {{ready}} 件が準備完了",
+        "ready_of_total": "{{ready}} / {{total}} MCP、MCP サーバー {{total}} 件中 {{ready}} 件が準備完了",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "オフ",
         "state_registry_dropped": "ポリシーにより除外",

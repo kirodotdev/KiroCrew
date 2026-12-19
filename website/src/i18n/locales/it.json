@@ -10889,7 +10889,7 @@
         "state_queued": "In coda"
       },
       "mcpLoadingBar": {
-        "ready_of_total": "{{ready}} di {{total}} server MCP pronti",
+        "ready_of_total": "{{ready}} / {{total}} MCP, {{ready}} di {{total}} server MCP pronti",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Disattivato",
         "state_registry_dropped": "Escluso dai criteri",

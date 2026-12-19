@@ -10696,7 +10696,7 @@
         "state_some_no_final_reply": "[Şøɱè èñðèð ẁìţĥøùţ à ƒìñàĺ ŕèþĺý ················]"
       },
       "mcpLoadingBar": {
-        "ready_of_total": "[{{ready}} øƒ {{total}} ṀÇÞ şèŕṽèŕş ŕèàðý ···············]",
+        "ready_of_total": "[{{ready}} / {{total}} ṀÇÞ, {{ready}} øƒ {{total}} ṀÇÞ şèŕṽèŕş ŕèàðý ················]",
         "ring_count": "[{{ready}} / {{total}} ṀÇÞ ···········]",
         "state_disabled": "[Şẁìţçĥèð øƒƒ ···········]",
         "state_registry_dropped": "[Ĺèƒţ øùţ ƀý þøĺìçý ················]",
