@@ -30,6 +30,11 @@ function profileFlag(name: string): string {
   const word = shlexQuote(name)
   return name.startsWith('-') ? `${AWS_PROFILE_FLAG}=${word}` : `${AWS_PROFILE_FLAG} ${word}`
 }
+export const AWS_CONFIGURE_PROFILE_COMMAND = 'aws configure --profile <name>'
+// The token goes into the credentials file by hand: a command line would put it
+// in the process arguments and the shell history.
+export const AWS_SESSION_TOKEN_LINE = 'aws_session_token = <token>'
+export const AWS_CREDENTIALS_FILE = '~/.aws/credentials'
 
 /** The credentials row's sentence when the AWS CLI could not find the
  *  credential_process helper by its bare name: the edit to make first, then why. */
@@ -81,8 +86,18 @@ export function awsCredentialCauseCopy(
 }
 
 /** The credentials row's sentence when the gateway's AWS credentials are
- *  environment variables: the profile to create first, then why. */
-export function envCredentialsSentence(): string {
+ *  environment variables: the profile to create first, then why. Temporary
+ *  ones (a session token is set) need the token stored as well, which the
+ *  interactive `aws configure` never asks for. */
+export function envCredentialsSentence(sessionToken = false): string {
+  if (sessionToken) {
+    return i18nT('pages.settings.remoteCrewPanel.credentials_env_vars_session_token', {
+      sso: AWS_CONFIGURE_SSO_COMMAND,
+      configure: AWS_CONFIGURE_PROFILE_COMMAND,
+      setToken: AWS_SESSION_TOKEN_LINE,
+      credentialsFile: AWS_CREDENTIALS_FILE,
+    })
+  }
   return i18nT('pages.settings.remoteCrewPanel.credentials_env_vars', {
     sso: AWS_CONFIGURE_SSO_COMMAND,
     configure: AWS_CONFIGURE_COMMAND,

@@ -20282,6 +20282,7 @@
         "copy_word": "Copiar",
         "credentials_bad": "Não foi possível conectar à AWS com este perfil. Confira suas credenciais e verifique de novo.",
         "credentials_env_vars": "Crie um perfil da AWS: execute {{sso}} ou {{configure}} em um terminal no computador em que o {{productName}} roda, digite o nome do perfil no campo “Perfil da AWS” e verifique de novo. Suas credenciais estão em variáveis de ambiente, e o {{productName}} não repassa de lá chaves secretas nem tokens de sessão da AWS para a AWS CLI.",
+        "credentials_env_vars_session_token": "O {{productName}} não repassa credenciais temporárias da AWS para a AWS CLI. Em um terminal no computador em que ele roda, execute {{configure}} e depois adicione {{setToken}} com seu AWS_SESSION_TOKEN a esse perfil em {{credentialsFile}}, digite o nome do perfil no campo “Perfil da AWS” e verifique de novo. Para o IAM Identity Center, execute {{sso}}.",
         "credentials_helper_missing": "Escreva o caminho completo de {{name}} na linha credential_process do seu arquivo de configuração da AWS (normalmente {{file}}) e verifique de novo. A AWS CLI não o encontrou no PATH do gateway. Para ver o caminho completo, execute {{command}} em um terminal no computador em que o {{productName}} roda, com a conta que o executa.",
         "aws_cli_install_page": "Abrir o guia de instalação da AWS CLI",
         "credentials_cli_missing": "A AWS CLI não está instalada no computador que executa {{productName}}.",
