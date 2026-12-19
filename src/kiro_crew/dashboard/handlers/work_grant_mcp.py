@@ -368,16 +368,17 @@ async def _answer(state: Any, key: str, item: Any, names: list[str]) -> str:
 
     Best-effort: ``""`` when written, else why not; the grant stands either way. Skipped
     when, under the board lock, the item is closed or bound to another worker, holds an
-    ask, or was decided since the grant read it: no answer replaces another.
+    ask, or was decided or reported on since the grant read it: no answer replaces another.
     """
 
     async def same() -> web.Response | None:
         now = await asyncio.to_thread(grant_routes.read_own_item, key, item.item_id)
-        seen = (item.decision, item.decided_at, item.worker_session_key)
+        marks = ("decision", "decided_at", "worker_session_key", "last_report_at")
+        marks += ("summary", "status", "reason")
         if now is None or now.is_terminal or now.ask:
             return routes._refuse_409(ITEM_CHANGED, "the item closed or holds an ask")
-        if (now.decision, now.decided_at, now.worker_session_key) != seen:
-            return routes._refuse_409(ITEM_CHANGED, "the item was decided or rebound since")
+        if [getattr(now, m) for m in marks] != [getattr(item, m) for m in marks]:
+            return routes._refuse_409(ITEM_CHANGED, "the item was decided, reported on or rebound")
         return None
 
     try:

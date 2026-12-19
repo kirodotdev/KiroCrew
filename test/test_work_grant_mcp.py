@@ -1081,6 +1081,65 @@ async def test_an_ask_filed_in_the_gap_is_not_cleared(records, delivered, monkey
     assert _granted(records) == ("puppeteer",)
 
 
+async def test_a_question_reported_in_the_gap_stays_unanswered(records, delivered, monkeypatch):
+    """The grant stands; its answer is skipped, so the newer question is still open."""
+    item_id = _open_item()
+    wl.apply_worker_report(CONDUCTOR, item_id, status="question", summary="Q1: need puppeteer")
+    _in_the_gap(
+        monkeypatch,
+        lambda: wl.apply_worker_report(CONDUCTOR, item_id, status="question", summary="Q2"),
+    )
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 200 and body["servers_added"] == ["puppeteer"], body
+    assert grant.ITEM_CHANGED in body["note"], body
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert (item.status, item.summary) == ("question", "Q2"), item
+    assert not item.decision and item.decided_at is None, item
+    assert _granted(records) == ("puppeteer",) and delivered
+
+
+def _stamp(monkeypatch, at: str) -> None:
+    """Every report's ``last_report_at`` is *at* from now on."""
+    monkeypatch.setattr("kiro_crew.work_ledger_writes._now_iso", lambda: at)
+
+
+def _report_in_the_gap(monkeypatch, item_id: str, status: str, summary: str, at: str) -> None:
+    def write() -> None:
+        _stamp(monkeypatch, at)
+        wl.apply_worker_report(CONDUCTOR, item_id, status=status, summary=summary)
+
+    _in_the_gap(monkeypatch, write)
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        # Same status and summary one second later: only ``last_report_at`` tells them apart.
+        (("question", "2026-12-18T22:00:00-08:00"), ("question", "2026-12-18T22:00:01-08:00")),
+        # Same summary in the same second: only ``status`` tells them apart.
+        (("progress", "2026-12-18T22:00:00-08:00"), ("question", "2026-12-18T22:00:00-08:00")),
+    ],
+    ids=["later_second", "progress_then_question"],
+)
+async def test_a_same_summary_report_in_the_gap_stays_unanswered(
+    first, second, records, delivered, monkeypatch
+):
+    item_id = _open_item()
+    _stamp(monkeypatch, first[1])
+    wl.apply_worker_report(CONDUCTOR, item_id, status=first[0], summary="need puppeteer")
+    _report_in_the_gap(monkeypatch, item_id, second[0], "need puppeteer", second[1])
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 200 and grant.ITEM_CHANGED in body.get("note", ""), body
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert (item.status, item.last_report_at) == second, item
+    assert not item.decision, item
+    assert _granted(records) == ("puppeteer",)
+
+
 async def test_an_item_with_an_open_ask_is_refused_and_keeps_its_ask(records, delivered):
     """A grant's decide would clear the ask to the person: the grant is refused."""
     item_id = _open_item()
