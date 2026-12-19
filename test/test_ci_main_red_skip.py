@@ -293,6 +293,8 @@ def test_a_closed_red_the_base_carries_adds_to_an_unrelated_open_one() -> None:
     plan, reason = run_decide([issue(THREE[1:])], closed=rows)
     assert plan == {"issue": 900, "nodeids": THREE[1:] + THREE[:1]}
     assert f"{REPO}/issues/900, https://github.com/{REPO}/issues/800" in reason
+    # The open issue's red is not described as one the run's base carried.
+    assert "red on main or on this run's base (closed since)" in reason
     assert run_decide([issue(THREE[1:])], closed=rows, pr_body="Fixes #800")[0] is None
     many = [f"test/test_many.py::test_{n}" for n in range(SKIP.MAX_DESELECT)]
     assert run_decide([issue(many)], closed=rows)[0] is None

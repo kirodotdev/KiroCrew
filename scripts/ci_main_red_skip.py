@@ -306,12 +306,19 @@ def decide(
     picked = [watch.pick_issue(as_watcher_rows(issues))]
     picked = [issue for issue in picked if issue is not None]
     seen = {int(issue["number"]) for issue in picked}
-    source = "red on main"
+    from_open = bool(picked)
     for row in closed or []:
         if watch.pick_issue([row]) is not None and int(row["number"]) not in seen:
             seen.add(int(row["number"]))
             picked.append(row)
-            source = "red on this run's base (closed since)"
+    # Each source is named only when it contributed: an open issue's newer red is never
+    # described as one the run's base already carried.
+    from_closed = len(picked) > int(from_open)
+    source = {
+        (True, False): "red on main",
+        (False, True): "red on this run's base (closed since)",
+        (True, True): "red on main or on this run's base (closed since)",
+    }.get((from_open, from_closed), "red on main")
     if not picked:
         return None, "No open main-red issue filed by the watcher: full suite."
     number = int(picked[0]["number"])
