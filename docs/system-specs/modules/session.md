@@ -1625,7 +1625,11 @@ that proves neither the live account nor another, such as an empty stamp, a stor
 vault source empty on one side, or an API key that differs on a child that receives the
 key. Such a process forces another sweep,
 which retires it once idle. A busy companion or background runtime forces that sweep
-only once it is idle, because the sweep cannot retire it before then. The holder guard
+only once it is idle, because the sweep cannot retire it before then, unless it was
+handed a Kiro API key that has been replaced since and both its spawn-time and the live
+account readings include the key: the sweep takes that one out of the slot new work
+claims (`spawned_on_other_credential`) while the sweep's own account change is still the
+pending one. The holder guard
 covers both an in-flight result and a
 recorded result. It is checked after each store read, since a process can register
 during that read. The pending marker is also checked after the recorded result's
@@ -1848,8 +1852,10 @@ by a timeout — a parent with a long-running (hours-long) child stays deferred,
 re-checked at each dashboard chat turn and normally at most once a minute by another
 acquire for the child's whole life. A claimable Kiro process whose stamp proves neither
 the live account nor another causes an earlier retry, because the stamp check cannot
-judge it. A busy companion or background runtime does so only once it is idle, because
-the sweep cannot retire it before then. The account change is not
+judge it. A busy companion or background runtime does so only once it is idle (unless it
+was handed a Kiro API key replaced since and both its spawn-time and the live account
+readings include the key: the sweep takes such a runtime out of the slot new work
+claims), because the sweep cannot retire it before then. The account change is not
 reconciled for that key until then. This is accepted because the alternative the
 deferral replaces is worse: without it the parent is retired and its children are
 cancelled as `provider shutdown` on EVERY turn, not deferred on every turn. The
@@ -4939,9 +4945,9 @@ Two exemptions from the release-site rule, each on a fact about itself:
 
 - `close_all` — gateway shutdown runs `SubagentManager.cancel_all`, which also drains
   follow-up watchers and announces undelivered messages.
-- `_retire_kiro_subagent_runtimes` — it reaps only IDLE companion runtimes, skipping any
-  that answer `has_active_or_initializing_sessions()`, so it has no running child to end
-  and the parent conversation continues.
+- `_retire_kiro_subagent_runtimes` — it reaps only IDLE companion runtimes: one that
+  answers `has_active_or_initializing_sessions()` is skipped, or parked to drain and ended
+  only once idle, so it has no running child to end and the parent conversation continues.
 
 A ratchet in `test_session_parent_end_teardown.py` reads that off the source on the AST: a method that releases
 a companion runtime without calling both halves fails it, the two exemptions are named
