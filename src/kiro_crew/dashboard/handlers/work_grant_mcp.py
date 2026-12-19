@@ -373,8 +373,8 @@ async def _answer(state: Any, key: str, item: Any, names: list[str]) -> str:
 
     async def same() -> web.Response | None:
         now = await asyncio.to_thread(grant_routes.read_own_item, key, item.item_id)
-        marks = ("decision", "decided_at", "worker_session_key", "last_report_at")
-        marks += ("summary", "status", "reason")
+        marks = ("decision", "decided_at", "worker_session_key", *routes._WORKER_REPORT_FIELDS)
+        marks += ("verdict", "received_at")  # apply_worker_report writes these too
         if now is None or now.is_terminal or now.ask:
             return routes._refuse_409(ITEM_CHANGED, "the item closed or holds an ask")
         if [getattr(now, m) for m in marks] != [getattr(item, m) for m in marks]:

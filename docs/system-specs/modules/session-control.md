@@ -1311,8 +1311,8 @@ route's one commit-and-record path (`_record_conductor_write`: the board lock an
 crew-log entry). Its `before_write` skips it (`item_changed`) when the item closed,
 holds an ask, was decided, reported on or rebound since the grant read it, so no answer
 replaces a person's ask or a newer decision, or marks a newer report answered. A report
-is seen by its `last_report_at`, `summary`, `status` and `reason` against the grant's
-read; the report route writes under the same board lock, so none lands between that
+is seen by every field a report writes (the report route's `_WORKER_REPORT_FIELDS`, plus
+`verdict` and `received_at`) against the grant's read; the report route writes under the same board lock, so none lands between that
 check and the `decide`. A report the worker makes after the grant's own notice reached
 it skips the answer too, when it lands before the answer takes the board lock; the
 question, if one is open, then stays the conductor's. A skipped or refused answer (`crew_log_off`,
@@ -1326,9 +1326,9 @@ A board flagged dirty is refused (`cache_dirty`) under the board lock before the
 record write, as every write on it is, and nothing is written. The grant's `ok` audit
 row is written with the record write, in the same drained step, so a cancel that lets
 the write land does not skip it.
-Limit: `last_report_at` has seconds precision, so a report identical to the one the
-grant read (same status, reason and summary) in the same second is not seen and reads
-answered by the grant's `decide`.
+Limit: `last_report_at` has seconds precision, so only a report equal to the one the
+grant read in every report field, in the same second, is not seen and reads answered
+by the grant's `decide`.
 Limit: a `spawn_continue(mcp_servers=)` cancelled while its grant is being written keeps
 the added servers on the run's record (the cancel skips the put-back); they stay for
 the rest of the conversation, as a granted continue's names do, until `spawn_release`

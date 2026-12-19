@@ -1140,6 +1140,31 @@ async def test_a_same_summary_report_in_the_gap_stays_unanswered(
     assert _granted(records) == ("puppeteer",)
 
 
+async def test_a_revised_discussion_in_the_same_second_stays_unanswered(
+    records, delivered, monkeypatch
+):
+    """Same status, reason and summary in the same second; only ``discussion`` differs."""
+    item_id = _open_item()
+    _stamp(monkeypatch, "2026-12-18T22:00:00-08:00")
+    wl.apply_worker_report(CONDUCTOR, item_id, status="question", summary="need puppeteer")
+    revised = {"phase": "talking", "round": 2, "agreed": ["ship A"]}
+
+    def write() -> None:
+        wl.apply_worker_report(
+            CONDUCTOR, item_id, status="question", summary="need puppeteer", discussion=revised
+        )
+
+    _in_the_gap(monkeypatch, write)
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 200 and grant.ITEM_CHANGED in body.get("note", ""), body
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item.discussion and item.last_report_at == "2026-12-18T22:00:00-08:00", item
+    assert not item.decision, item
+    assert _granted(records) == ("puppeteer",)
+
+
 async def test_an_item_with_an_open_ask_is_refused_and_keeps_its_ask(records, delivered):
     """A grant's decide would clear the ask to the person: the grant is refused."""
     item_id = _open_item()
