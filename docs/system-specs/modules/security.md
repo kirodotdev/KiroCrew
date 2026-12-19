@@ -2450,9 +2450,12 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   Overlapping Secret hits are masked as their union (`engine.resolve`), so the
   second pass only adds masking to what the text as written gets; the open units
   of both passes hold the stream. `headers.py` reads an `Authorization` or API-key
-  header (`x-api-key`) the same way: a text that holds a full-width form is read a
-  second time through `charsets.fold_wide` (`Ａｕｔｈｏｒｉｚａｔｉｏｎ：Ｂｅａｒｅｒ`, a
-  full-width value), and that pass only adds hits and open units. A stream window
+  header, a `Cookie` or `Set-Cookie` header, `mysql -p`, `docker login` and a
+  `.netrc` entry the same way: a text that holds a full-width form is read a second
+  time through `charsets.fold_wide` (`Ａｕｔｈｏｒｉｚａｔｉｏｎ：Ｂｅａｒｅｒ`, `Cookie：`, a
+  full-width value), and that pass only adds hits and open units. It reads a CJK value
+  outside quotes as `known_key` does: one that starts with a Han, kana or Hangul
+  character is a sentence, and CJK punctuation such as `。` or `、` ends one. A stream window
   that ends right on a header's scheme (`Bearer`) holds it for the next character,
   so a blank run between the name and the scheme longer than the look-behind keeps
   the name with its value.
@@ -2466,7 +2469,8 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   hit drops it, and a Secret hit wins any other overlap. Every unit has a size bound and fails closed past it, so
   `stream.py` yields the whole-text result for any split (a stream's look-behind
   keeps a running `Cookie:` line's name and separator in front of its latest pairs,
-  read raw and in the ignorable view, so later pairs read from it while decided ones
+  read raw, in the ignorable view and through the full-width fold, a name the text as
+  written reads first, so later pairs read from it while decided ones
   commit). The one exception is a
   header, cookie or command-line value still running past 4 KiB at the end of a
   stream window (`headers._HOLD_MAX`): both streams (`stream.StreamRedactor` and
