@@ -400,8 +400,8 @@ async def drop_grants(state: Any, worker_key: str) -> None:
     """Drop the grants on *worker_key*'s record, back to its dispatch set.
 
     Called when its item closes and when a new item binds to it. Best-effort: the
-    ledger write already committed, and a record that cannot be written keeps the
-    grant only until the next close or bind.
+    ledger write already committed, and a record that cannot be read or written keeps
+    the grant until a new item binds to this worker or a History resume or revive.
     """
     try:
         slot, session_key = _live_worker(state, worker_key)
@@ -454,11 +454,11 @@ def _clear(session_key: str, slot: Any) -> str | None:
     from kiro_crew.execution_context import bind_session_execution, read_session_execution
     from kiro_crew.worker_mcp_selection import selection_of
 
-    execution = read_session_execution(session_key)
-    # ``selection_of`` is None off: an on run's grant is carried as found, never dropped.
-    if execution is None or not execution.mcp_granted or selection_of(execution) is None:
-        return None
     try:
+        execution = read_session_execution(session_key)
+        # ``selection_of`` is None off: an on run's grant is carried as found, never dropped.
+        if execution is None or not execution.mcp_granted or selection_of(execution) is None:
+            return None
         bind_session_execution(
             session_key,
             replace(execution, mcp_granted=()),
@@ -466,7 +466,7 @@ def _clear(session_key: str, slot: Any) -> str | None:
             expected=execution,
             vouch=False,
         )
-    except Exception:  # another writer won: the next close, bind or revive drops it
+    except Exception:  # unreadable, or another writer won: the next bind or revive drops it
         routes._audit(session_key, OPERATION, "error", f"grants_not_dropped {session_key}")
         raise
     return _slot_backend(slot, execution)[0] if slot is not None else None
