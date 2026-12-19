@@ -7682,9 +7682,10 @@ is read from the `tool_call` frame only; a backend that sends it on a later
 `tool_call_update` (opencode, Claude) is not claimed on a channel turn.
 
 The route's reply also carries `turn_wrote_text`: whether the caller's running
-turn has already streamed reply text, read from the session's dashboard tab
-(`_ChatSlot._turn_wrote_text`, set by a non-blank text chunk and reset at each
-outermost turn's open and exit; a session with no tab reports False). It is the
+turn has already streamed reply text, read from the open tab showing the session
+(`_displaying_slot`, so a Task Runner result chat and a workflow result tab are
+found; `_ChatSlot._turn_wrote_text`, set by a non-blank text chunk and reset at
+each outermost turn's open and exit; a session with no tab reports False). It is the
 one way the stateless tool learns what the turn wrote. `nothing_to_do` passes
 `QUIET_END_AFTER_TEXT_REMINDER` as `_emit_directive`'s `after_text`, so a quiet
 end called after text tells the model, in its own tool result, that the text was

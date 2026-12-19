@@ -52,7 +52,6 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     TEXT_INJECTED_META_KEY,
     resource_inject_row,
 )
-from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
 from kiro_crew.dashboard.recovery_replays import replays_of
 from kiro_crew.dashboard.session_directive_apply import (
     REFUSAL_SELF_WAKE_META_KEY,
@@ -64,7 +63,11 @@ from kiro_crew.dashboard.slot_queue_repository import (
     RESTORED_SEND_CHOSEN_KEY,
     source_channels_of,
 )
-from kiro_crew.dashboard.state import CRON_NOTIFY_RE, SUBAGENT_COMPLETION_PREFIXES
+from kiro_crew.dashboard.state import (
+    CRON_NOTIFY_RE,
+    SUBAGENT_COMPLETION_PREFIXES,
+    _displaying_slot,
+)
 from kiro_crew.history_schema import DELAYED_DELIVERY_META_KEY, HUMAN_TURN_META_KEY
 
 if TYPE_CHECKING:
@@ -283,8 +286,10 @@ def read_tab_notices(
     settle makes. They stay queued until that call says the turn landed, which takes
     them off the front and writes their delivery debts, so a turn that never landed,
     or never settled, leaves them for the next one. ``None`` when nothing is queued.
+    The tab is the open one showing the session (``_displaying_slot``), so a Task
+    Runner result chat and a workflow result tab drain their notices too.
     """
-    slot = state.get_slot(dashboard_slot_key(session_key))
+    slot = _displaying_slot(state, session_key)
     pending = getattr(slot, "_pending_subagent_failures", None)
     if not pending:
         return None
