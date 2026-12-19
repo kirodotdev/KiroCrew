@@ -22669,7 +22669,10 @@
     "copy_reason_provider_active": "Detenida: un proveedor de memoria reemplaza la memoria de {{target}}.",
     "copy_reason_bot_deleted": "{{target}} se eliminó. Para deshacer esto, crea un bot con su memoria.",
     "copy_reason_restored": "Detenida: la memoria de {{store}} se restauró desde una copia de seguridad. Copia de nuevo para continuar.",
-    "copy_reason_repeated_error": "Detenida: falló 3 veces seguidas. Copia de nuevo para continuar."
+    "copy_reason_repeated_error": "Detenida: falló 3 veces seguidas. Copia de nuevo para continuar.",
+    "undecodable_files_title": "Fuera de la memoria: no es UTF-8 válido",
+    "undecodable_files_fix": "Guarda cada archivo de la carpeta de memoria como texto UTF-8: {{files}}",
+    "undecodable_files_more": "+{{more}} más"
   },
   "uiLocations": {
     "description": {

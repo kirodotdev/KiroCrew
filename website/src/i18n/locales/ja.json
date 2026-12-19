@@ -21633,7 +21633,10 @@
     "copy_reason_provider_active": "停止：メモリプロバイダーが {{target}} の記憶を置き換えています。",
     "copy_reason_bot_deleted": "{{target}} は削除されました。元に戻すには、その記憶を使うボットを作成してください。",
     "copy_reason_restored": "停止：{{store}} の記憶がバックアップから復元されました。もう一度コピーすると続けられます。",
-    "copy_reason_repeated_error": "停止：3 回続けて失敗しました。もう一度コピーすると続けられます。"
+    "copy_reason_repeated_error": "停止：3 回続けて失敗しました。もう一度コピーすると続けられます。",
+    "undecodable_files_title": "記憶から除外：有効な UTF-8 ではありません",
+    "undecodable_files_fix": "記憶フォルダー内の各ファイルを UTF-8 テキストとして保存してください：{{files}}",
+    "undecodable_files_more": "他 {{more}} 件"
   },
   "uiLocations": {
     "description": {

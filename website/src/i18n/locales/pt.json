@@ -22669,7 +22669,10 @@
     "copy_reason_provider_active": "Parada: um provedor de memória substitui a memória de {{target}}.",
     "copy_reason_bot_deleted": "{{target}} foi excluído. Para desfazer isto, crie um bot com a memória dele.",
     "copy_reason_restored": "Parada: a memória de {{store}} foi restaurada de um backup. Copie de novo para continuar.",
-    "copy_reason_repeated_error": "Parada: falhou 3 vezes seguidas. Copie de novo para continuar."
+    "copy_reason_repeated_error": "Parada: falhou 3 vezes seguidas. Copie de novo para continuar.",
+    "undecodable_files_title": "Fora da memória: não é UTF-8 válido",
+    "undecodable_files_fix": "Salve cada arquivo da pasta de memória como texto UTF-8: {{files}}",
+    "undecodable_files_more": "+{{more}} mais"
   },
   "uiLocations": {
     "description": {

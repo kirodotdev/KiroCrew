@@ -776,6 +776,8 @@
     "memoryAudit.why": "Heading in the Audit tab's detail panel above one sentence that explains the rule a refused memory write broke. A noun heading (the reason), not a question.",
     "memoryEditing.restore_now": "Column heading in the restore-to-earlier-version preview of a memory record, over the value the record holds at this moment; paired with the \"After restoring\" column. An adverb of time meaning \"currently\", not a \"do it now\" button.",
     "memoryPage.sort_key": "Memory page sort menu: sort the list by each memory's key (its stored name, e.g. lesson.abc123), A to Z.",
+    "memoryPage.undecodable_files_fix": "Memory page notice telling the user how to repair memory files the gateway skips: {{files}} is a comma-separated list of file names inside the memory folder, such as preferences.md or history/2026-01-01.md; keep them as written.",
+    "memoryPage.undecodable_files_more": "Last item of the file list in the memory UTF-8 notice, when the list names only the first files: {{more}} is how many more files are not valid UTF-8, as digits.",
     "memoryV2.edit_action": "Verb on the private member memory action that opens an editor; it does not save or approve a fact immediately.",
     "memoryV2.filter_all": "Memory browser filter that includes facts, rules and experiences from the currently selected store.",
     "memoryV2.group_crew": "Memory facet label (column header and detail term) naming the bot a memory record belongs to.",

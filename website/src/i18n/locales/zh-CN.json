@@ -21633,7 +21633,10 @@
     "copy_reason_provider_active": "已停止：记忆提供方接管了 {{target}} 的记忆。",
     "copy_reason_bot_deleted": "{{target}} 已被删除。要撤销，请用它的记忆新建一个 bot。",
     "copy_reason_restored": "已停止：{{store}} 的记忆已从备份恢复。再复制一次即可继续。",
-    "copy_reason_repeated_error": "已停止：连续失败 3 次。再复制一次即可继续。"
+    "copy_reason_repeated_error": "已停止：连续失败 3 次。再复制一次即可继续。",
+    "undecodable_files_title": "未纳入记忆：不是有效的 UTF-8",
+    "undecodable_files_fix": "将记忆文件夹中的每个文件保存为 UTF-8 文本：{{files}}",
+    "undecodable_files_more": "还有 {{more}} 个"
   },
   "uiLocations": {
     "description": {

@@ -21633,7 +21633,10 @@
     "copy_reason_provider_active": "멈춤: 메모리 제공자가 {{target}}의 기억을 대신합니다.",
     "copy_reason_bot_deleted": "{{target}} 봇이 삭제되었습니다. 실행 취소하려면 그 기억으로 봇을 만드세요.",
     "copy_reason_restored": "멈춤: {{store}}의 기억이 백업에서 복원되었습니다. 다시 복사하면 이어서 진행됩니다.",
-    "copy_reason_repeated_error": "멈춤: 3번 연속 실패했습니다. 다시 복사하면 이어서 진행됩니다."
+    "copy_reason_repeated_error": "멈춤: 3번 연속 실패했습니다. 다시 복사하면 이어서 진행됩니다.",
+    "undecodable_files_title": "메모리에서 제외됨: 올바른 UTF-8이 아님",
+    "undecodable_files_fix": "메모리 폴더의 각 파일을 UTF-8 텍스트로 저장하세요: {{files}}",
+    "undecodable_files_more": "외 {{more}}건"
   },
   "uiLocations": {
     "description": {

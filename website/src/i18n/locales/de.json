@@ -22151,7 +22151,10 @@
     "copy_reason_provider_active": "Angehalten: Ein Memory-Anbieter ersetzt den Speicher von {{target}}.",
     "copy_reason_bot_deleted": "{{target}} wurde gelöscht. Um das rückgängig zu machen, erstelle einen Bot mit seinem Speicher.",
     "copy_reason_restored": "Angehalten: Der Speicher von {{store}} wurde aus einer Sicherung wiederhergestellt. Kopiere erneut, um weiterzumachen.",
-    "copy_reason_repeated_error": "Angehalten: Es ist 3-mal hintereinander fehlgeschlagen. Kopiere erneut, um weiterzumachen."
+    "copy_reason_repeated_error": "Angehalten: Es ist 3-mal hintereinander fehlgeschlagen. Kopiere erneut, um weiterzumachen.",
+    "undecodable_files_title": "Nicht im Speicher: kein gültiges UTF-8",
+    "undecodable_files_fix": "Speichere jede Datei im Speicherordner als UTF-8-Text: {{files}}",
+    "undecodable_files_more": "+{{more}} weitere"
   },
   "uiLocations": {
     "description": {

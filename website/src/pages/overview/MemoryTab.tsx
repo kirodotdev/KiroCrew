@@ -23,6 +23,7 @@ import {
   useMemoryStores,
 } from './MemoryStoreCard'
 import { MemoryEmbeddedLine } from './memoryPage/MemoryEmbeddedLine'
+import { MemoryUndecodableNotice } from './memoryPage/MemoryUndecodableNotice'
 import { MemoryGraphPanel } from './memoryPage/MemoryGraphPanel'
 import MemoryRetiredCard from './MemoryRetiredCard'
 import MemoryBackupsCard from './MemoryBackupsCard'
@@ -829,7 +830,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
   }
   const globalLabel = i18nT('memoryPage.global_memory')
   return (<>
-    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={notices} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={keptTab ?? (focusFailures ? 'failures' : focusGraph ? 'graph' : focusSettings ? 'settings' : 'memories')} onTabChange={onTabChange} canCreate canRecall onCreated={() => { void showLessons('load') }}
+    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={<>{notices}<MemoryUndecodableNotice gate={leave} /></>} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={keptTab ?? (focusFailures ? 'failures' : focusGraph ? 'graph' : focusSettings ? 'settings' : 'memories')} onTabChange={onTabChange} canCreate canRecall onCreated={() => { void showLessons('load') }}
       memories={controls => <>
         {/* With vector memory off the store has no records to list; its lessons are the card below. */}
         {!(vectorSettled && !vectorActive) && <MemoryList jump={controls.jump} store="default" storeName={globalLabel} privateMemory={false} focusKey={focusLessons ? focusLessonKey : undefined} focusLessons={focusLessons}

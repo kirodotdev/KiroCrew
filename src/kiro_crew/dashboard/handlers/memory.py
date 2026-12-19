@@ -1188,10 +1188,11 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     """GET /api/memory/stats — statistics for the store named by ``?store=``, else the
     GLOBAL store.
 
-    Only the counts are per store. The three fields appended below stay
-    INSTALL-wide: the ``memory.*`` embedding provider, the migration flag and the
-    legacy-markdown probe describe one machine's configuration rather than one
-    store's rows, so a ``?store=`` does not change them.
+    Only the counts are per store. The four fields appended below stay
+    INSTALL-wide: the ``memory.*`` embedding provider, the migration flag, the
+    legacy-markdown probe and the global memory folder's files that are not valid
+    UTF-8 describe one machine's configuration rather than one store's rows, so a
+    ``?store=`` does not change them.
     """
     state: DashboardState = request.app["state"]
     store, _store_name, denial = await _vector_tier_for_request(request, state, "stats.read")
@@ -1212,6 +1213,13 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     from kiro_crew.memory import legacy_memory_present  # noqa: F811
 
     stats["has_legacy_memory"] = await asyncio.to_thread(legacy_memory_present)
+    # Every markdown reader skips such a file with only a log line; the Memory
+    # page names them from this. Offloaded like the probe above: it reads each file.
+    from kiro_crew.memory_undecodable import undecodable_memory_files
+
+    undecodable = await asyncio.to_thread(undecodable_memory_files)
+    stats["undecodable_files"] = undecodable.names
+    stats["undecodable_files_more"] = undecodable.more
     return web.json_response(stats)
 
 

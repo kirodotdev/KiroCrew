@@ -22151,7 +22151,10 @@
     "copy_reason_provider_active": "रुकी: एक मेमोरी प्रदाता {{target}} की मेमोरी की जगह काम कर रहा है।",
     "copy_reason_bot_deleted": "{{target}} हटा दिया गया। इसे पूर्ववत करने के लिए, उसकी मेमोरी के साथ एक बॉट बनाओ।",
     "copy_reason_restored": "रुकी: {{store}} की मेमोरी बैकअप से वापस लाई गई। जारी रखने के लिए फिर से कॉपी करो।",
-    "copy_reason_repeated_error": "रुकी: लगातार 3 बार विफल हुई। जारी रखने के लिए फिर से कॉपी करो।"
+    "copy_reason_repeated_error": "रुकी: लगातार 3 बार विफल हुई। जारी रखने के लिए फिर से कॉपी करो।",
+    "undecodable_files_title": "मेमोरी से बाहर: मान्य UTF-8 नहीं",
+    "undecodable_files_fix": "मेमोरी फ़ोल्डर की हर फ़ाइल को UTF-8 टेक्स्ट के रूप में सहेजो: {{files}}",
+    "undecodable_files_more": "और {{more}}"
   },
   "uiLocations": {
     "description": {

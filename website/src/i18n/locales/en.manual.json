@@ -12573,7 +12573,10 @@
     "copy_reason_provider_active": "Stopped: a memory provider replaces {{target}}'s memory.",
     "copy_reason_bot_deleted": "{{target}} was deleted. To undo this, create a bot with its memory.",
     "copy_reason_restored": "Stopped: {{store}}'s memory was restored from a backup. Copy again to continue.",
-    "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue."
+    "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue.",
+    "undecodable_files_title": "Left out of memory: not valid UTF-8",
+    "undecodable_files_fix": "Save each file in the memory folder as UTF-8 text: {{files}}",
+    "undecodable_files_more": "+{{more}} more"
   },
   "sessionEnvironments": {
     "title": "Session Environments",

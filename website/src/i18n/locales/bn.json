@@ -22151,7 +22151,10 @@
     "copy_reason_provider_active": "থেমেছে: একটি মেমোরি প্রদানকারী {{target}}-এর মেমোরির জায়গা নিয়েছে।",
     "copy_reason_bot_deleted": "{{target}} মুছে ফেলা হয়েছে। এটি ফেরাতে, এর মেমোরি নিয়ে একটি বট তৈরি করো।",
     "copy_reason_restored": "থেমেছে: {{store}}-এর মেমোরি ব্যাকআপ থেকে ফিরিয়ে আনা হয়েছে। চালিয়ে যেতে আবার কপি করো।",
-    "copy_reason_repeated_error": "থেমেছে: পরপর 3 বার ব্যর্থ হয়েছে। চালিয়ে যেতে আবার কপি করো।"
+    "copy_reason_repeated_error": "থেমেছে: পরপর 3 বার ব্যর্থ হয়েছে। চালিয়ে যেতে আবার কপি করো।",
+    "undecodable_files_title": "মেমোরি থেকে বাদ: বৈধ UTF-8 নয়",
+    "undecodable_files_fix": "মেমোরি ফোল্ডারের প্রতিটি ফাইল UTF-8 টেক্সট হিসেবে সেভ করো: {{files}}",
+    "undecodable_files_more": "আরও {{more}}টি"
   },
   "uiLocations": {
     "description": {

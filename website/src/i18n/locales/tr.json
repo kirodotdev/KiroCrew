@@ -9322,7 +9322,10 @@
     "topic_memories_other": "{{formatted}} bellek kaydı",
     "topics": "Konular",
     "updated_on": "{{date}} tarihinde güncellendi",
-    "weaker_hidden": "Gizlenen zayıf eşleşmeler: {{count}}"
+    "weaker_hidden": "Gizlenen zayıf eşleşmeler: {{count}}",
+    "undecodable_files_title": "Belleğe alınmadı: geçerli UTF-8 değil",
+    "undecodable_files_fix": "Bellek klasöründeki her dosyayı UTF-8 metin olarak kaydedin: {{files}}",
+    "undecodable_files_more": "+{{more}} tane daha"
   },
   "memoryRecall": {
     "at_start": "Oturum başlangıcında",

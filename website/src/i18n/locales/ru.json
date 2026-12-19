@@ -23187,7 +23187,10 @@
     "copy_reason_provider_active": "Остановлено: провайдер памяти заменяет память {{target}}.",
     "copy_reason_bot_deleted": "{{target}} удалён. Чтобы это отменить, создай бота с его памятью.",
     "copy_reason_restored": "Остановлено: память {{store}} восстановлена из резервной копии. Скопируй снова, чтобы продолжить.",
-    "copy_reason_repeated_error": "Остановлено: 3 неудачи подряд. Скопируй снова, чтобы продолжить."
+    "copy_reason_repeated_error": "Остановлено: 3 неудачи подряд. Скопируй снова, чтобы продолжить.",
+    "undecodable_files_title": "Не включено в память: недопустимый UTF-8",
+    "undecodable_files_fix": "Сохрани каждый файл в папке памяти как текст UTF-8: {{files}}",
+    "undecodable_files_more": "+{{more}} ещё"
   },
   "uiLocations": {
     "description": {
