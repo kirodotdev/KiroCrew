@@ -12,14 +12,32 @@ import io
 from typing import Any
 
 from kiro_crew.artifact_docx import MAX_CHARS, _xml_safe
+from kiro_crew.messaging.graphemes import joins_previous
 
 #: Largest workbook written, checked before the parser builds a table. MAX_CELLS is the
 #: table rule's own limit on padded cells (0x10000), so no table under it is cut short.
 MAX_TABLES = 50
 MAX_CELLS = 0x10000
 MAX_CELL_CHARS = 32_767  # the longest text one cell holds in the common spreadsheet format
-_TITLE_CHARS = 31  # the longest sheet title
+_TITLE_CHARS = 31  # the longest sheet title, in UTF-16 units: an emoji counts two
 _TITLE_FORBIDDEN = "[]:*?/\\"  # the characters a sheet title cannot hold
+
+
+def _cut(text: str, units: int) -> str:
+    """The longest start of *text* within *units* UTF-16 units, cut between whole characters.
+
+    The cut steps back to the start of a grapheme cluster (a ZWJ emoji, a flag, a mark), unless
+    the first cluster alone is longer than *units*.
+    """
+    used = 0
+    for index, ch in enumerate(text):
+        used += 2 if ord(ch) > 0xFFFF else 1
+        if used > units:
+            boundary = index
+            while boundary > 0 and joins_previous(text, boundary):
+                boundary -= 1
+            return text[: boundary or index]
+    return text
 
 
 class XlsxTooLarge(ValueError):
@@ -101,14 +119,14 @@ def _tables(text: str) -> list[tuple[str, list[list[str]]]]:
 def _title(heading: str, number: int, taken: set[str]) -> str:
     """A sheet title for the *number*th table: unique among *taken* without regard to case."""
     title = "".join(" " if ch in _TITLE_FORBIDDEN or ch < " " else ch for ch in heading)
-    title = title.strip().strip("'").strip()[:_TITLE_CHARS].strip().strip("'").strip()
+    title = _cut(title.strip().strip("'").strip(), _TITLE_CHARS).strip().strip("'").strip()
     if not title or title.lower() == "history":
         title = f"Table {number}"
     base, suffix = title, 1
     while title.lower() in taken:
         suffix += 1
         tail = f" {suffix}"
-        title = base[: _TITLE_CHARS - len(tail)].rstrip() + tail
+        title = _cut(base, _TITLE_CHARS - len(tail)).rstrip() + tail
     taken.add(title.lower())
     return title
 
