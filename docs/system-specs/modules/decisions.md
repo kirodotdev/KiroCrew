@@ -77,6 +77,27 @@ design -- a decision must not fail because its row did. JSON serialization keeps
 characters encoded as data; this feature has no terminal report renderer. Logging
 is best effort, not proof that a selection reached the assembled context.
 
+### 5.1 Usage metrics
+
+The log stays on the machine, so the gate also counts its calls through the
+metrics layer (`metrics/decision_calls.py`), behind the same `telemetry.enabled`
+switch as every other product metric. `kirocrew.decisions.calls` adds one for
+every row `decide` hands to `_write` (counted before the append, so a row the
+journal drops at its daily cap or on a write error still counts), with `point`, `lane` (`endpoint` / `llm`),
+`provider_kind` (`hosted` / `local` / `session_llm` / `edition`) and `outcome`
+(the row's `error` folded to `ok` / `timeout` / `provider` / `refused` /
+`scrubbed` / `invalid`), each with `other` as the remainder. A refusal that
+returns before `_write` counts nothing. `kirocrew.decisions.latency` times each answered
+call. `kirocrew.decisions.burst` counts the one-second windows in which at least
+1, 2, 5, 10, 20 or 50 provider attempts started, per `provider_kind`, counted in
+start order at dispatch (an attempt the provider then stops locally still counts),
+so a reader gets a lower bound on the peak one-second dispatch rate reached
+around each export interval without a per-request export. The provider
+kind is selected the same way the provider that answers is. None of the three
+carries a session, a model id, an endpoint, a refusal reason or text, and a
+failing metrics layer never changes a decision. The metric rules are in
+[`metrics.md`](metrics.md#instrumented-signals).
+
 ## 6. The decision strip on the message
 
 A decision is made during prompt assembly, on a worker thread, before the reply it shapes exists; the strip has to ride that reply's message record. `decisions.outcomes` is the only connection between the two: `publish(session_key, outcome)` stores at most one outcome per POINT per session and `consume(session_key)` POPS the list. Per point, because two points decide the same turn -- `skills.select` during prompt assembly and `model.route` before the prompt is sent -- and both describe the SAME reply, so one slot per session would make the second publish erase the first. A second publish for the same point still replaces, since there is one such decision per turn. The registry is in-process memory, not a file: producer and consumer are the same turn in the same process, and the durable record is the log in section 5. It is bounded four ways because a published outcome is not guaranteed a reader -- one entry per (session, point), at most `MAX_POINTS_PER_SESSION` (8) points per session evicting oldest-published-first, a 600-second TTL, and a 1000-session ceiling evicting oldest-published-first -- so a cancelled turn leaks nothing and a caller publishing under an invented point name bounds itself. The TTL ages the whole session entry from its newest publish, because the reply the list rides on is one event. `publish` runs on the executor thread and `consume` on the event loop, so both hold one lock over dict operations only; neither raises, because the producer is inside a turn and the consumer is inside the message finalizer.
