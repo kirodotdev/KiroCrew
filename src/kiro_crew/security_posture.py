@@ -1095,6 +1095,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/handlers/core_stt_speech.py",
         "dashboard/handlers/cron_board.py",
         "dashboard/handlers/cron_jobs.py",
+        # The contradiction sweep's removal row in the saving chat: the stored rule
+        # text, redacted as cron_lessons.py redacts the same text in its `swept`
+        # notice, on the same dashboard chat surface as mcp_session.py's notice row.
+        "dashboard/handlers/cron_lesson_supersede.py",
         "dashboard/handlers/cron_lessons.py",
         "dashboard/handlers/cron_runs.py",
         "dashboard/handlers/cron_script_source.py",

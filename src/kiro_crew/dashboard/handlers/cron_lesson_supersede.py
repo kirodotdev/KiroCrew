@@ -15,8 +15,9 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.dashboard.handlers._shared import _redact_memory_field
 from kiro_crew.dashboard.handlers.cron_shared import _sel
-from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.state import DashboardState, append_and_surface
 from kiro_crew.lesson_events import LESSON_SOURCE_USER, lesson_writer_is_automatic
 from kiro_crew.llm_helpers import run_bg_oneliner
 
@@ -32,11 +33,17 @@ def _candidate_sweepable_source(candidate: object) -> bool:
     return isinstance(candidate, dict) and lesson_writer_is_automatic(candidate.get("source"))
 
 
+# A verdict deletes a lesson, so the reply must name the one situation both rules
+# cover and what each says to do there; anything else keeps it (``_contradiction_verdict``).
 _CONTRADICTION_PROMPT = (
-    "Given an OLD rule and a NEW rule, determine if they contradict each other "
-    "(following both simultaneously is impossible or produces conflicting behavior).\n\n"
+    "OLD and NEW are two saved rules an AI agent follows. They contradict only when one "
+    "situation falls under both and doing what NEW says there means not doing what OLD "
+    "says. Rules about different subjects or different situations do not contradict, even "
+    "when they share words, and neither do rules that can both be followed.\n\n"
     "OLD: {old_rule}\n\nNEW: {new_rule}\n\n"
-    "Respond with exactly one word: CONTRADICTORY, COMPLEMENTARY, or UNRELATED."
+    "If they contradict, answer on one line: CONTRADICTORY | <the situation both cover> | "
+    "<what OLD says to do there> | <what NEW says to do there>\n"
+    "Otherwise answer with the one word KEEP."
 )
 
 _CONTRADICTION_MODEL = "auto"  # inherit the governed default; a hardcoded id 400s where unavailable
@@ -53,6 +60,9 @@ _CONTRADICTION_TIMEOUT = 60.0
 _CONTRADICTION_NOTICES = "_lesson_contradiction_notices"
 _CONTRADICTION_NOTICES_DROPPED = "_lesson_contradiction_notices_dropped"
 _CONTRADICTION_NOTICE_CAP = 50
+#: ``meta.kind`` of the chat row that names a sweep removal. ``TurnBlock.isAlwaysVisible``
+#: keeps it out of a collapsed turn's steps.
+LESSON_SWEPT_KIND = "lesson_contradiction_removed"
 
 
 def _record_contradiction_notice(state: DashboardState, sk: str, notice: dict[str, str]) -> None:
@@ -94,6 +104,41 @@ def _take_contradiction_notices(request: web.Request, sk: str) -> dict[str, Any]
     return {"swept": swept, **({"swept_dropped": dropped} if dropped else {})}
 
 
+async def _show_removal_in_saving_chat(
+    state: DashboardState, sk: str, removed: str, cause: str
+) -> None:
+    """Name a sweep removal in the chat that saved *cause*, when it happens. Never raises.
+
+    The notice above waits for that chat's next lesson call, which may never come, so the
+    person is shown the removal here as well. Called only when ``show_in_chat`` is set: the
+    agent's own save (the ``internal_auth`` test ``_surface_lesson_saved`` uses) on the
+    default store. A key with no live chat (the Memory tab's own ``dashboard:ui``, a
+    sub-agent, a cron turn) draws nothing.
+    """
+    if not sk or sk == "dashboard:ui":
+        return
+    try:
+        from kiro_crew.dashboard import chat_cards
+        from kiro_crew.dashboard.session_control import caller_slot_key
+
+        slot_key = caller_slot_key(state, sk)
+        if not slot_key:
+            return
+        await chat_cards.load_conversation_window(state, {"slot_key": slot_key})
+        slot = state.get_slot(slot_key)
+        if slot is None:
+            return
+        text = _redact_memory_field(
+            f'Removed a saved lesson because a new lesson contradicts it. Removed: "{removed}"; '
+            f'new: "{cause}"'
+        )
+        append_and_surface(
+            state, slot, "notice", text, "msg msg-warn", meta={"kind": LESSON_SWEPT_KIND}
+        )
+    except Exception:
+        logger.warning("could not show a contradiction-sweep removal in its chat", exc_info=True)
+
+
 async def _classify_contradiction(state: DashboardState, prompt: str) -> str:
     """Run one contradiction classification on the shared ``_bg`` runtime.
 
@@ -105,8 +150,8 @@ async def _classify_contradiction(state: DashboardState, prompt: str) -> str:
     keeps each verdict a clean binary classification — no cross-candidate turn
     history — and avoids the unbounded context growth of a single long-lived
     session reused across every ``learn_add``. Bounded by
-    ``_CONTRADICTION_TIMEOUT``. Returns the first upper-cased token of the
-    model's reply (e.g. ``"CONTRADICTORY"``), or ``""`` on empty output.
+    ``_CONTRADICTION_TIMEOUT``. Returns the reply's verdict
+    (``_contradiction_verdict``).
     """
     text = await run_bg_oneliner(
         state.sessions,
@@ -115,8 +160,22 @@ async def _classify_contradiction(state: DashboardState, prompt: str) -> str:
         sel_source="contradiction_check",
         timeout=_CONTRADICTION_TIMEOUT,
     )
-    stripped = text.strip()
-    return stripped.upper().split()[0] if stripped else ""
+    return _contradiction_verdict(text)
+
+
+def _contradiction_verdict(text: str) -> str:
+    """``CONTRADICTORY`` only for a reply in the prompt's full shape, else ``KEEP``.
+
+    The reply's first non-blank line must be the verdict and three filled fields: the shared
+    situation and what each rule says to do there. A bare or loosely worded verdict, or
+    a reply that cannot be read, keeps the lesson. A ``|`` inside the last field (a rule
+    about a shell pipe) stays in that field.
+    """
+    line = next((ln for ln in text.splitlines() if ln.strip()), "")
+    fields = [field.strip() for field in line.split("|", 3)]
+    if len(fields) == 4 and fields[0].upper() == "CONTRADICTORY" and all(fields[1:]):
+        return "CONTRADICTORY"
+    return "KEEP"
 
 
 async def _resolve_contradictions(
@@ -165,6 +224,7 @@ async def _resolve_and_supersede(
     vs: Any,
     *,
     announce: bool = False,
+    show_in_chat: bool = False,
 ) -> None:
     """Resolve V1 contradictions and delete superseded lessons in background.
 
@@ -242,6 +302,8 @@ async def _resolve_and_supersede(
                 from kiro_crew.lesson_events import LESSON_REMOVED, emit_lessons_changed
 
                 emit_lessons_changed(LESSON_REMOVED, LESSON_SOURCE_USER)
+            if show_in_chat:
+                await _show_removal_in_saving_chat(state, sk, rules[key], rule)
         except Exception:
             # per-key so one bad/already-deleted key doesn't abort the batch (a
             # concurrent sweep may have deleted it — candidates are a write-time snapshot).

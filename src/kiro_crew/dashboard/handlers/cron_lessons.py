@@ -671,8 +671,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             candidates = await asyncio.to_thread(
                 vs.find_contradiction_candidates, rule, 0.4, 0.85, rule_emb, repo_scope
             )
-            # A second deletion route, and it ends in delete_semantic on a one-word
-            # LLM verdict. The invariant is on the CANDIDATE, not on the submission:
+            # A second deletion route, and it ends in delete_semantic on an LLM
+            # verdict. The invariant is on the CANDIDATE, not on the submission:
             # a model-guessed contradiction may retire only a finding (on_topic). A
             # standing (always) candidate is always protected, and an unstated
             # candidate is protected too -- injection serves it AS a standing rule,
@@ -708,9 +708,18 @@ async def api_lessons_create(request: web.Request) -> web.Response:
                 # the one just written (self-match scores ~1.0, above the 0.85
                 # candidate ceiling), so deferring it is safe. No retry/queue: a
                 # missed sweep self-heals on the next learn_add touching the topic.
+                # The removal row goes only to the agent's own chat on the default
+                # store: a browser or app call may carry another chat's key, and
+                # post_notice keeps a named store's lessons out of the transcript too.
                 task = asyncio.create_task(
                     _resolve_and_supersede(
-                        state, sk, rule, candidates, vs, announce=not _lesson_silo
+                        state,
+                        sk,
+                        rule,
+                        candidates,
+                        vs,
+                        announce=not _lesson_silo,
+                        show_in_chat=request.get("internal_auth") is True and not _lesson_silo,
                     )
                 )
                 state._background_tasks.add(task)
