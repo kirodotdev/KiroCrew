@@ -578,11 +578,25 @@ def _holds_crew_seed_claude_code_resaved(path: Path) -> bool:
         return False
 
 
+def _linux_arg_limit() -> int:
+    """Linux's one-argument limit (``MAX_ARG_STRLEN``): 32 pages, its NUL included.
+
+    131,071 bytes, the 4 KiB-page value, when the page size cannot be read.
+    """
+    try:
+        page = os.sysconf("SC_PAGESIZE")
+    except (AttributeError, OSError, ValueError):
+        return 131_071
+    return 32 * page - 1 if page > 0 else 131_071
+
+
 #: The longest ``settings`` one spawn takes on the command line: Linux's one-argument
-#: limit (``MAX_ARG_STRLEN``, 128 KiB with its NUL), Windows' whole command line, and
-#: macOS's ``ARG_MAX``, which caps the arguments together rather than one at a time.
+#: limit, Windows' whole command line in UTF-16 code units, and macOS's ``ARG_MAX``,
+#: which caps the arguments together rather than one at a time.
 _CLAUDE_SETTINGS_ARG_LIMIT = (
-    32_767 if platform_compat.IS_WINDOWS else 131_071 if platform_compat.IS_LINUX else 1_048_576
+    32_767
+    if platform_compat.IS_WINDOWS
+    else _linux_arg_limit() if platform_compat.IS_LINUX else 1_048_576
 )
 
 
@@ -605,7 +619,11 @@ def _resaved_seed_asks_kept(
     ):
         return set()
     text = json.dumps(inline, ensure_ascii=False, separators=(",", ":"))
-    if len(text.encode("utf-8", "surrogatepass")) > _CLAUDE_SETTINGS_ARG_LIMIT:
+    if platform_compat.IS_WINDOWS:
+        size = len(text.encode("utf-16-le", "surrogatepass")) // 2
+    else:
+        size = len(text.encode("utf-8", "surrogatepass"))
+    if size > _CLAUDE_SETTINGS_ARG_LIMIT:
         return set()
     found = _project_settings_restrictions(path) or []
     return {rule for kind, rule in found if kind == "ask"} & _own_claude_file_asks(client)
