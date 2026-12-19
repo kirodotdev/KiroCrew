@@ -220,7 +220,7 @@ class TestAnotherHomesGatewayOnTheDefaultPort:
         assert snap._is_gateway_running() is False
         assert probed == [("127.0.0.1", configured)]
 
-    @pytest.mark.parametrize("suffix", [".bin", ".pid"])
+    @pytest.mark.parametrize("suffix", [".bin", ".pid", ".secret"])
     def test_a_gateway_this_home_recorded_on_the_default_port_is_seen(
         self,
         home: Path,
