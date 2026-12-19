@@ -110,3 +110,42 @@ async def test_every_status_writes_the_audit_event(
     assert [(e["session_key"], e["tool_name"], e["outcome"]) for e in events] == [
         ("cron:j1", "prompt_expansion", status)
     ]
+
+
+@pytest.mark.asyncio
+async def test_an_apps_job_runs_as_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app-authored chat turn expands no mention, and neither does an app's job."""
+    seen: list[Any] = []
+    _resolver(monkeypatch, "ok", seen)
+
+    out = await expand_cron_prompt_mention(
+        "@agent-sop:x a b", "/p", job_id="j", job_name="n", app_owned=True
+    )
+
+    assert out == "@agent-sop:x a b"
+    assert seen == []
+
+
+def test_a_package_prompt_body_goes_out_as_context_but_the_typed_words() -> None:
+    from kiro_crew.cron_service.prompt_mention import body_as_context, typed_beside_mention
+    from kiro_crew.prompt_segments import (
+        SOURCE_INJECTED,
+        SOURCE_USER,
+        SegmentedPrompt,
+        segments_of,
+    )
+
+    body = "Look at /tmp/diagram.png first."
+    expanded = SegmentedPrompt([(SOURCE_INJECTED, body), (SOURCE_USER, "pipeline 42")])
+    typed = typed_beside_mention(expanded)
+    assert typed == "pipeline 42"
+    assert typed_beside_mention("@here hi") is None
+
+    # build_message marks the whole request as the person's.
+    built = SegmentedPrompt([(SOURCE_USER, f"{body}\n\nAdditional context from user: {typed}")])
+    out = body_as_context(built, typed)
+
+    user = "".join(text for source, text in segments_of(out) if source == SOURCE_USER)
+    assert body not in user
+    assert user.endswith("pipeline 42")
+    assert body_as_context(built, None) is built

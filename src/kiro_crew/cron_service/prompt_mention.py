@@ -17,9 +17,17 @@ logger = logging.getLogger("kiro_crew.cron")
 
 
 async def expand_cron_prompt_mention(
-    message: str, project_dir: str | None, *, job_id: str, job_name: str
+    message: str,
+    project_dir: str | None,
+    *,
+    job_id: str,
+    job_name: str,
+    app_owned: bool = False,
 ) -> str:
     """Return *message* with a leading ``@name`` mention expanded, else unchanged.
+
+    An app's job (*app_owned*) runs as written: an app-authored chat turn expands no
+    mention either, so an app cannot pull an owner's saved prompt into its own run.
 
     *project_dir* is the directory the run's agent session starts in, which is where
     a ``.kiro/prompts`` project prompt is looked up, as a chat turn looks in its
@@ -30,7 +38,7 @@ async def expand_cron_prompt_mention(
 
     The file reads run on a worker thread, as they do for a chat turn.
     """
-    if not message.startswith("@"):
+    if app_owned or not message.startswith("@"):
         return message
     # Through the runner: it is the one import path to a chat-turn owner.
     from kiro_crew.dashboard.chat_runner import _resolve_prompt_mention
@@ -64,3 +72,30 @@ async def expand_cron_prompt_mention(
             status,
         )
     return expanded
+
+
+def typed_beside_mention(expanded: str) -> str | None:
+    """The words typed beside the mention when *expanded* is a package prompt, else None.
+
+    A package's prompt body comes back as a ``SegmentedPrompt`` whose body is
+    injected and whose user segment is the typed words, as on a chat turn.
+    """
+    from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt
+
+    if not isinstance(expanded, SegmentedPrompt):
+        return None
+    return "".join(text for source, text in expanded.segments if source == SOURCE_USER)
+
+
+def body_as_context(full_message: str, typed: str | None) -> str:
+    """*full_message* with a package prompt's body as context, but the typed words.
+
+    ``build_message`` marks the whole request as the person's; the chat path
+    re-segments it so a picture the body names stays a path. None leaves it as built.
+    """
+    if typed is None:
+        return full_message
+    # Through the runner: it is the one import path to a chat-turn owner.
+    from kiro_crew.dashboard.chat_runner import _context_but_typed_words
+
+    return _context_but_typed_words(full_message, typed)

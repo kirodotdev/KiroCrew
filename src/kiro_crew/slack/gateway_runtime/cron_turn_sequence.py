@@ -477,11 +477,21 @@ async def _cron_run_sequence(
                     # The previous run's result and the results the user
                     # acknowledged, both framed as data, ahead of the request.
                     _seq_prefix = cap.prior_result + cron_acked_items_context(job)
-                    from kiro_crew.cron_service.prompt_mention import expand_cron_prompt_mention
+                    from kiro_crew.cron_service.prompt_mention import (
+                        body_as_context,
+                        expand_cron_prompt_mention,
+                        typed_beside_mention,
+                    )
+                    from kiro_crew.slack.gateway_runtime.cron_fire import _job_owning_app
 
                     # Per step: a project prompt resolves against the step's own cwd.
+                    # An app's job runs as written, as on the single-agent path.
                     _step_msg = await expand_cron_prompt_mention(
-                        msg, step.cwd, job_id=job.id, job_name=job.name
+                        msg,
+                        step.cwd,
+                        job_id=job.id,
+                        job_name=job.name,
+                        app_owned=bool(_job_owning_app(self, job, cron_execution)),
                     )
                     # Off-loop: build_message embeds the episodic query.
                     full_message, _ = await run_in_embed_pool(
@@ -505,6 +515,8 @@ async def _cron_run_sequence(
                         # prompt, as on the single-agent path.
                         skill_trigger_text=msg,
                     )
+                    # A package prompt's body is context, as on the single-agent path.
+                    full_message = body_as_context(full_message, typed_beside_mention(_step_msg))
                     # The step agent's own spec hooks on a backend that never runs
                     # them (KAS): AgentSpawn and UserPromptSubmit before the prompt,
                     # PreToolUse on each permission request, Stop once it lands.

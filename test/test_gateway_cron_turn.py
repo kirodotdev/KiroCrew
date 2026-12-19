@@ -1202,6 +1202,55 @@ async def test_a_leading_prompt_mention_in_the_job_message_is_expanded(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sequence", [False, True], ids=["single", "sequence"])
+async def test_an_apps_job_keeps_its_leading_mention_literal(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, sequence: bool
+) -> None:
+    """An app cannot pull an owner's saved prompt into its own run, as in chat."""
+    # The agent check before the turn is not what this pins: an app's job that names
+    # one of the app's own agents passes it.
+    monkeypatch.setattr(gw_mod, "_app_job_lacks_agent", lambda *_a: False)
+    job = _sequence_job() if sequence else _make_llm_job()
+    job.project_path = _project_with_prompt(tmp_path, "cron-sop", "Owner's steps.")
+    job.message = "@cron-sop go"
+    job.created_by = "app:demo"
+
+    await fire.fire(job)
+
+    calls = gw_mod.run_in_embed_pool.await_args_list
+    assert calls, "build_message was never called"
+    assert all(call.args[1] == "@cron-sop go" for call in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sequence", [False, True], ids=["single", "sequence"])
+async def test_a_package_prompt_body_is_sent_as_context(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch, sequence: bool
+) -> None:
+    """Both sites re-segment the built message with the words typed beside the mention."""
+    from kiro_crew.cron_service import prompt_mention
+    from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt
+
+    async def expand(message: str, *_a: Any, **_kw: Any) -> str:
+        return SegmentedPrompt([(SOURCE_INJECTED, "the SOP"), (SOURCE_USER, "typed")])
+
+    seen: list[Any] = []
+
+    def context(full_message: str, typed: Any) -> str:
+        seen.append(typed)
+        return full_message
+
+    monkeypatch.setattr(prompt_mention, "expand_cron_prompt_mention", expand)
+    monkeypatch.setattr(prompt_mention, "body_as_context", context)
+    job = _sequence_job() if sequence else _make_llm_job()
+    job.message = "@agent-sop:x typed"
+
+    await fire.fire(job)
+
+    assert seen and all(typed == "typed" for typed in seen)
+
+
+@pytest.mark.asyncio
 async def test_an_unknown_leading_mention_runs_as_written(fire: _Fire, tmp_path: Any) -> None:
     job = _make_llm_job()
     job.project_path = str(tmp_path)
