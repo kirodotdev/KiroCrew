@@ -453,6 +453,20 @@ describe('MarkdownPanel image box comment drafts, guarded like a text draft', ()
     expect(screen.getByLabelText('Comment on the boxed area')).toHaveValue('typed')
   })
 
+  it('closes only the box on Escape at its close button in full screen (#25202)', async () => {
+    mount()
+    fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Full screen' }))
+    await screen.findByRole('button', { name: 'Exit full screen' })
+    await drawBox('Fully configured')
+    // Tab to the box's close button: the press starts on a button, not a field.
+    const close = within(composer() as HTMLElement).getByRole('button', { name: 'Close' })
+    act(() => close.focus())
+    fireEvent.keyDown(close, { key: 'Escape' })
+    await waitFor(() => expect(composer()).toBeNull())
+    expect(screen.getByRole('button', { name: 'Exit full screen' })).toBeInTheDocument()
+  })
+
   it('raises the Exit full screen button\'s discard prompt above the full-screen view', async () => {
     mount()
     fireEvent.click(screen.getByTestId('markdown-panel-more-options'))
