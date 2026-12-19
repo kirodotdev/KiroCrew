@@ -195,7 +195,7 @@ def _fields(raw: bytes, grant_id: str | None) -> dict[str, Any]:
     """
     try:
         body = json.loads(raw)
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise _Invalid("the body must be JSON") from exc
     if not isinstance(body, dict):
         raise _Invalid("the body must be a JSON object")

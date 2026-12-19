@@ -98,7 +98,7 @@ def _update_fields(raw: bytes) -> dict[str, Any]:
     """
     try:
         body = json.loads(raw)
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise _Invalid("the body must be JSON") from exc
     if not isinstance(body, dict) or not body:
         raise _Invalid("the body must be a JSON object with at least one field")

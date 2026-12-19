@@ -1275,7 +1275,7 @@ def _file_reader(request: web.Request) -> FileReader | None:
 async def _respond(request: web.Request) -> web.StreamResponse:
     try:
         body = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         raise _invalid("the body must be JSON") from None
     # Off the loop: an input_file part reads a file from disk.
     parsed = await asyncio.to_thread(parse_request, body, _file_reader(request))
