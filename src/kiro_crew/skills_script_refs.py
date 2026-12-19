@@ -11,7 +11,9 @@ legitimately mention a project file by name (``history.py``) without asking
 anyone to run it:
 
 - ``scripts/<name>.py`` / ``scripts/<name>.sh`` not inside a longer path, the
-  layout every auto-skill ships its scripts under;
+  layout every auto-skill ships its scripts under, and ``./scripts/<name>``
+  where it starts a word (at the line start or after a space, a quote, a
+  backtick or an opening bracket);
 - an interpreter invocation of a bare name: ``python3 <name>.py``,
   ``bash <name>.sh`` (flags between the two allowed);
 - ``./<name>.py`` / ``./<name>.sh``;
@@ -33,7 +35,7 @@ from kiro_crew.skills_auto_model import _PENDING_DOCUMENT_MAX_BYTES
 _NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:py|sh)(?![\w-]|\.\w)"
 
 _REFERENCE_PATTERNS = (
-    re.compile(rf"(?<![\w./-])scripts/({_NAME})"),
+    re.compile(rf"(?:(?<![\w./-])|(?<![^\s`'\"(\[<])\./)scripts/({_NAME})"),
     re.compile(rf"(?<![\w./-])(?:python3?|bash|sh|zsh)\s+(?:-{{1,2}}[\w-]+\s+)*({_NAME})"),
     re.compile(rf"(?<![\w./-])\./({_NAME})"),
     re.compile(rf"(?i)\b(?:run|execute|invoke)\s+`?({_NAME})"),
