@@ -8,6 +8,7 @@ import { render, screen, act, waitFor, cleanup, fireEvent, within } from '@testi
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
+import { ApiError } from '../../../api/apiError'
 import { api } from '../../../api/client'
 import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS } from '../../../utils/previewFlags'
 import { botMessagingApi, type Conversation, type Msg } from './botMessagingApi'
@@ -151,6 +152,19 @@ describe('Bot messaging channel pane', () => {
     await act(async () => { fireEvent.keyDown(box(), { key: 'Enter' }) })
     await waitFor(() => expect(box().value).toBe(''))
     expect(screen.queryByTestId('bot-messaging-send-error')).toBeNull()
+  })
+
+  it('a send the server refuses says why, and the draft stays to shorten', async () => {
+    const tooLong = new ApiError(400, 'text is 9000 characters; the most is 8000', '{"error":{"code":"invalid_request"}}')
+    vi.spyOn(botMessagingApi, 'postMessage').mockRejectedValueOnce(tooLong)
+    renderPane()
+    await screen.findByText('hi')
+    await typeInBox('long log')
+    await act(async () => { fireEvent.keyDown(screen.getByTestId('bot-messaging-input'), { key: 'Enter' }) })
+    const notice = await screen.findByTestId('bot-messaging-send-error')
+    expect(notice).toHaveTextContent('Not sent. Your message is still in the box.')
+    expect(notice).toHaveTextContent('text is 9000 characters; the most is 8000')
+    await waitFor(() => expect((screen.getByTestId('bot-messaging-input') as HTMLTextAreaElement).value).toBe('long log'))
   })
 
   it('a draft survives a switch to another channel and back, and goes once sent', async () => {

@@ -16,6 +16,7 @@ import { useEscapeLayer } from '../../../hooks/useEscapeLayer'
 import { useImeGuard } from '../../../hooks/useImeGuard'
 import Modal from '../../../components/Modal'
 import SegmentedControl from '../../../components/SegmentedControl'
+import { ApiError } from '../../../api/apiError'
 import { fmtTime } from '../../../i18n/format'
 import { reportForError } from '../../../utils/errorReport'
 import type { Conversation as Channel, Msg } from './botMessagingApi'
@@ -224,6 +225,9 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   const [query, setQuery] = useState<string | null>(null)
   const [sel, setSel] = useState(0)
   const [sending, setSending] = useState(false)
+  // What the server said when it refused the last send (too long, for one), so
+  // the owner knows what to change; '' when it gave no reason.
+  const [refusal, setRefusal] = useState('')
   // Per channel, outside this box: a send that fails while the box is away still
   // shows its notice when the channel is back.
   const sendFailed = useBotMessagingSendFailed(c.id)
@@ -294,12 +298,14 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
     const sent = text
     setSending(true)
     setSendFailed(false)
+    setRefusal('')
     setText('')
     setBotMessagingDraft(c.id, '')
     setQuery(null)
     try {
       await actions.post(c.id, v)
-    } catch {
+    } catch (e) {
+      setRefusal(e instanceof ApiError && e.status === 400 ? e.message : '')
       const now = getBotMessagingDraft(c.id)
       const back = now.trim() ? `${sent}\n${now}` : sent
       // Both: the store for a box since remounted, the state for this one.
@@ -313,7 +319,13 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   return (
     <div className="relative border-t border-border px-4 py-3">
       {/* No hand-off: the unsent message is still in the box below. */}
-      <ErrorNotice variant="inline" message={sendFailed ? t('pages.botMessaging.send_failed') : null} className="mb-2" testId="bot-messaging-send-error" />
+      <ErrorNotice
+        variant="inline"
+        title={sendFailed && refusal ? t('pages.botMessaging.send_failed') : undefined}
+        message={sendFailed ? refusal || t('pages.botMessaging.send_failed') : null}
+        className="mb-2"
+        testId="bot-messaging-send-error"
+      />
       {matches.length > 0 && (
         <div role="listbox" aria-label={t('pages.botMessaging.members')} className="absolute bottom-full left-4 mb-1 min-w-[240px] overflow-hidden rounded-lg border border-border bg-bg-elevated shadow-lg" data-testid="bot-messaging-autocomplete">
           {matches.map((id, k) => (
