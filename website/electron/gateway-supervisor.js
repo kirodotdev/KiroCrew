@@ -331,6 +331,7 @@ function createGatewaySupervisor({
     lsofListenPids,
     lsofHoldsFile,
     psCommand,
+    psIdentity,
     psPpid,
     psGroup,
     isLaunchdJob,
@@ -560,7 +561,7 @@ function createGatewaySupervisor({
   } = createShutdown({
     fs, path, http, processObj, port: PORT, backendUrl: BACKEND_URL, isWindows: IS_WIN, log: glog,
     setTimeoutFn, waitForPortFree, probeGatewayPortBinding, snapshotGatewayPortPids, psCommand,
-    posixDescendantPids, isTrustedWindowsGatewayCommand, sameHomeGatewayPid, runGatewayStop,
+    posixDescendantPids, psIdentity, isTrustedWindowsGatewayCommand, sameHomeGatewayPid, runGatewayStop,
     isCurrentBundleGateway: isCurrentBundleGatewayForUpdate, getRunLocalGateway, getGatewayOwnership,
     getGatewayProcess: () => gatewayProcess,
     setGatewayProcess: setOwnedChild,
