@@ -17,9 +17,19 @@ KAS engine process of its own (:func:`kas_connect_entry`):
 2. The session reports the server. Connected means the vault already holds a
    working sign-in, or the server needs none: the row is ``granted``.
 3. A server that needs authorization is sent ``_kiro/mcp/resetServer`` with
-   ``startOAuth``. Its consent URL arrives as ``_kiro/openExternalUrl`` and runs
-   the discovery step and credential gate a kiro-cli URL runs before the row
-   shows it.
+   ``startOAuth``, and so is one whose saved tokens failed. A server with saved
+   tokens that reports no state within ``_SAVED_SIGN_IN_SETTLE_SECONDS`` signs in
+   on a second engine, because the first one's sign-in would wait on the connect
+   that may still be refreshing them. The first engine is kept for the refresh
+   it may have sent, until it reports a state or the mint's deadline passes, and
+   from then on writes only over the entries it read. The saved sign-in is not
+   removed: the second engine keeps the url's sign-in entries apart from the
+   vault, so it reads none and its reset deletes none of the vault's, and its
+   completed sign-in is written to the vault, replacing the old one only then.
+   A row cancelled or replaced by then ends before its link is shown, and a
+   sign-in left unfinished leaves the saved one as it was. The consent URL
+   arrives as ``_kiro/openExternalUrl`` and runs the discovery step and
+   credential gate a kiro-cli URL runs before the row shows it.
 4. The process is held while the user consents: the engine's callback listener
    and its PKCE verifier live in it. The row turns ``granted`` once the vault holds
    the server's ``tokens`` entry from this sign-in (a sign-in that is not saved:
@@ -66,6 +76,10 @@ _SETTLE_SECONDS = 0.5
 _SESSION_DESTROY_TIMEOUT_SECONDS = 3.0
 #: The report buckets that end the wait for the server's first state.
 _REPORTED_STATES = ("ready", "awaiting_auth", "failed")
+#: How long a server with saved tokens may report none of ``_REPORTED_STATES``
+#: before the sign-in starts anyway: a refresh the token endpoint never answers
+#: holds it connecting for minutes, past the row's wait for an approval link.
+_SAVED_SIGN_IN_SETTLE_SECONDS = 20.0
 #: ``kasChatSignIn`` on an MCP Servers row (:func:`kas_sign_in_routes`): a sign-in
 #: made from the row is not saved where a KAS chat reads it (it runs on kiro-cli,
 #: or on a KAS engine that keeps it in memory), so a KAS chat signs in from the chat.
@@ -340,6 +354,14 @@ class _KasMintProcess:
     def _pid(self) -> int:
         return self.pid or 0
 
+    @property
+    def secret_server(self) -> Any:
+        """The runtime's secret storage server, or ``None`` with sign-in saving off.
+
+        Reached through the attribute: application code does not import ``kiro_crew.acp``.
+        """
+        return getattr(self.runtime, "_mcp_secret_server", None)
+
     def is_process_alive(self) -> bool:  # pid-owner-ok: the mint owns this engine
         try:
             return bool(self.runtime.is_alive())
@@ -347,10 +369,23 @@ class _KasMintProcess:
             logger.debug("KAS mint liveness check failed", exc_info=True)
             return False
 
-    async def open(self, agent: str) -> None:
-        """Start the engine with *agent* and open the session that mounts its server."""
+    async def open(self, agent: str, kept_apart: tuple[str, ...] = ()) -> None:
+        """Start the engine with *agent* and open the session that mounts its server.
+
+        *kept_apart*: vault entry names this process keeps apart from the vault
+        (``SecretStorageServer.keep_apart``). A process spawned with no secret
+        server, as once sign-in saving was turned off, fails the start then: its
+        sign-in would not be saved, and the old tokens would read as its proof.
+        """
         priority = person_priority(True)
         await self.runtime.spawn(start_priority=priority)
+        # The engine reads the saved sign-in as the session mounts the server, so
+        # the names are kept apart before the session opens.
+        if kept_apart:
+            server = self.secret_server
+            if server is None:
+                raise _KasMintFailed("mint_server_failed")
+            server.keep_apart(kept_apart)
         # An explicit empty array: the mint spec's one server is all this session
         # mounts, never the gateway's pooled servers.
         self.handle = await self.runtime.create_session(
@@ -385,12 +420,15 @@ class _KasMintProcess:
         await self.runtime.kill(expected=True, reason="connections mint teardown")
 
 
-async def _start_process(slug: str, entry: dict[str, Any], holdings: MintState) -> _KasMintProcess:
+async def _start_process(
+    slug: str, entry: dict[str, Any], holdings: MintState, kept_apart: tuple[str, ...] = ()
+) -> _KasMintProcess:
     """Write the mint spec, start the engine on it and open its session.
 
-    Every holding is recorded on *holdings* as soon as it exists, so the caller's
-    release covers a start that fails or is cancelled part way. The PID claim races
-    the start for the reason the kiro-cli mint gives (``_claim_mint_pid``).
+    *kept_apart* goes to :meth:`_KasMintProcess.open`. Every holding is recorded on
+    *holdings* as soon as it exists, so the caller's release covers a start that
+    fails or is cancelled part way. The PID claim races the start for the reason
+    the kiro-cli mint gives (``_claim_mint_pid``).
     """
     work_dir = await asyncio.to_thread(data_home)
     agent_name, spec_path = await asyncio.to_thread(_mint._write_mint_agent_spec, slug, entry)
@@ -411,7 +449,9 @@ async def _start_process(slug: str, entry: dict[str, Any], holdings: MintState) 
         _mint._claim_mint_pid_when_spawned(process, holdings)
     )
     try:
-        await asyncio.wait_for(process.open(agent_name), timeout=_mint._MINT_READY_TIMEOUT_SECONDS)
+        await asyncio.wait_for(
+            process.open(agent_name, kept_apart), timeout=_mint._MINT_READY_TIMEOUT_SECONDS
+        )
     finally:
         claim.cancel()
         _mint._claim_mint_pid(process, holdings)
@@ -427,6 +467,61 @@ async def _first_server_state(process: _KasMintProcess, alias: str) -> str:
         if not process.is_process_alive():  # pid-owner-ok: the mint owns this engine
             raise _KasMintFailed("mint_process_gone")
         await process.settle()
+
+
+async def _settled_state(process: _KasMintProcess, alias: str, saved: bool) -> str:
+    """*alias*'s first state, or ``""`` when *saved* and it reports none in the bound.
+
+    *saved*: the vault held its tokens as the engine started. Without them, a
+    server that never settles raises at the mint's deadline.
+    """
+    deadline = _mint._MINT_READY_TIMEOUT_SECONDS
+    try:
+        return await asyncio.wait_for(
+            _first_server_state(process, alias),
+            timeout=min(deadline, _SAVED_SIGN_IN_SETTLE_SECONDS) if saved else deadline,
+        )
+    except TimeoutError:
+        if not saved:
+            raise
+        return ""
+
+
+#: The releases :func:`_release_after_refresh` started, held so the loop keeps them.
+_refresh_releases: set[asyncio.Task[None]] = set()
+
+
+async def _release_after_refresh(
+    process: _KasMintProcess, holdings: MintState, alias: str, started: float
+) -> None:
+    """Hand *process* and its *holdings* to a release that waits for its refresh.
+
+    A refresh token the server takes once is spent by a refresh it answers late, so
+    the process is kept until it reports a state or the mint's deadline, counted
+    from *started*, passes. Its vault writes land only over the entries it last read
+    or wrote, so a sign-in completed meanwhile is never replaced.
+    """
+    server = process.secret_server
+    if server is None:
+        # Its writes never reach the vault, so there is no refresh to keep.
+        await _mint._dispose_mint(holdings)
+        return
+    server.write_over_seen_only()
+
+    async def _release() -> None:
+        try:
+            await asyncio.wait_for(
+                _first_server_state(process, alias),
+                timeout=max(0.0, started + _mint._MINT_READY_TIMEOUT_SECONDS - time.monotonic()),
+            )
+        except Exception:  # noqa: BLE001 -- a release that cannot wait still releases
+            logger.debug("KAS mint wait for a pending refresh ended", exc_info=True)
+        finally:
+            await _mint._dispose_mint(holdings)
+
+    task = asyncio.get_running_loop().create_task(_release())
+    _refresh_releases.add(task)
+    task.add_done_callback(_refresh_releases.discard)
 
 
 async def _consent_url(process: _KasMintProcess, alias: str) -> str:
@@ -575,15 +670,43 @@ async def mint_on_kas(slug: str, mcp_url: str, token: str, entry: dict[str, Any]
         oauth_url = ""
         tokens_before: bool | None = None
         process: _KasMintProcess | None = None
+        # The url's sign-in entries an engine keeps apart from the vault, once saved
+        # tokens were found to hang: a retry after a rejected URL starts that way too.
+        kept_apart: tuple[str, ...] = ()
         for attempt in range(_mint._MINT_URL_REJECTION_ATTEMPTS):
             oauth_url = ""
-            process = await _start_process(slug, entry, holdings)
-            state = await asyncio.wait_for(
-                _first_server_state(process, alias), timeout=_mint._MINT_READY_TIMEOUT_SECONDS
+            # Whether this engine starts on tokens the vault holds for the url.
+            on_saved_tokens = (
+                saved
+                and not kept_apart
+                and (await asyncio.to_thread(mcp_grant_kas.kas_grant_presence, grant_url)) is True
             )
+            process = await _start_process(slug, entry, holdings, kept_apart)
+            started = time.monotonic()
+            state = await _settled_state(process, alias, on_saved_tokens)
+            if not state:
+                # The engine's sign-in would join the connect still waiting on the
+                # saved tokens' refresh, so a second process signs in instead, and
+                # the first is kept for that refresh (:func:`_release_after_refresh`).
+                await _release_after_refresh(process, holdings, alias, started)
+                holdings = {}
+                # The saved sign-in is every KAS chat's and stays in the vault. The
+                # second process keeps its entries apart: it reads none, its reset
+                # deletes none of the vault's, and only its completed sign-in is
+                # written there, replacing the old one.
+                kept_apart = mcp_grant_kas.kas_saved_sign_in_names(grant_url)
+                process = await _start_process(slug, entry, holdings, kept_apart)
+                state = await asyncio.wait_for(
+                    _first_server_state(process, alias),
+                    timeout=_mint._MINT_READY_TIMEOUT_SECONDS,
+                )
             if state == "ready":
                 break
-            if saved:
+            if kept_apart:
+                # This engine read no saved tokens, so the vault's entry proves
+                # nothing about it, and only its own "ready" grants the row.
+                tokens_before = True
+            elif saved:
                 tokens_before = await asyncio.to_thread(mcp_grant_kas.kas_grant_presence, grant_url)
             else:
                 tokens_before = False
@@ -593,6 +716,7 @@ async def mint_on_kas(slug: str, mcp_url: str, token: str, entry: dict[str, Any]
             # refused with an error the engine does not read as a lost grant: it
             # keeps the dead tokens and asks for no sign-in. An explicit Connect
             # replaces them, since the sign-in below resets every credential first.
+            # A kept-apart engine's failed start goes the same way.
             oauth_url = await asyncio.wait_for(
                 _consent_url(process, alias), timeout=_mint._MINT_READY_TIMEOUT_SECONDS
             )
