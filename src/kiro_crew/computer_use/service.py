@@ -95,6 +95,7 @@ from kiro_crew.computer_use.types import (
     Snapshot,
     SnapshotRequest,
     StaleIndex,
+    WindowRef,
 )
 
 logger = logging.getLogger(__name__)
@@ -386,6 +387,16 @@ class ComputerUseService:
             # later address the wrong process.
             raise ComputerUseError(f"the driver resolved '{query}' to no application")
         return result.app
+
+    def list_windows_noted(self, app: AppRef) -> "tuple[tuple[WindowRef, ...], str]":
+        """The on-screen windows of *app* (no walk), and the note the driver gave.
+
+        The note says the driver could not read all of *app*'s windows, so one it
+        leaves out may still be open; it is empty otherwise.
+        """
+        result = self.backend.list_windows(app)
+        self._require_ok(result)
+        return result.windows, result.text
 
     def launch_app(
         self,
