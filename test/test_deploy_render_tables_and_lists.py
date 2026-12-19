@@ -42,9 +42,9 @@ class TestPipeTables:
     def test_a_table_without_outer_pipes_and_with_alignment_is_a_table(self):
         assert _md("a | b\n--- | :---:\n1 | 2\n") == _table(["a", "b"], ["1", "2"])
 
-    def test_an_escaped_pipe_stays_in_its_cell_and_rows_take_the_header_width(self):
+    def test_an_escaped_pipe_stays_in_its_cell_and_no_cell_is_dropped(self):
         body = _md("| a | b |\n|---|---|\n| x \\| y |\n| 1 | 2 | 3 |\n")
-        assert body == _table(["a", "b"], ["x | y", ""], ["1", "2"])
+        assert body == _table(["a", "b"], ["x | y", ""], ["1", "2", "3"])
 
     def test_a_pipe_after_an_escaped_backslash_ends_its_cell(self):
         assert _md("| a | b |\n|---|---|\n|C:\\\\|ready|\n") == _table(
@@ -68,16 +68,20 @@ class TestPipeTables:
         assert _md(rows + "```py|\nx\n```\nafter\n") == (
             _table(["a"], ["1"]) + "\n<pre><code>\nx\n</code></pre>\n<p>after</p>"
         )
+        assert _md(rows + "---\nResult: pass | retest required\n") == (
+            _table(["a"], ["1"]) + "<p>--- Result: pass | retest required</p>"
+        )
 
     def test_a_table_stops_padding_short_rows_at_the_cell_budget(self):
         width = 300
         kept = render._MAX_PADDED_CELLS // (width - 1)
         rows = kept + 5
         md = "|" + "|".join("h" * width) + "|\n|" + "|".join("-" * width) + "|\n" + "| x |\n" * rows
-        body = _md(md)
-        assert body.count("<tr>") == kept + 1
-        assert body.count("<td>") == kept * width
-        assert body.endswith("</tbody></table><p>" + " ".join(["| x |"] * 5) + "</p>")
+        body = _md(md + "\n| a | b |\n|---|---|\n| 1 | 2 |\n")
+        assert body.count("<tr>") == kept + 3
+        assert body.count("<td>") == kept * width + 2
+        tail = "</tbody></table><p>" + " ".join(["| x |"] * 5) + "</p>\n"
+        assert body.endswith(tail + _table(["a", "b"], ["1", "2"]))
 
     def test_a_table_right_after_a_bullet_list_closes_the_list(self):
         assert _md("- item\n| a |\n|---|\n| 1 |\n") == (
@@ -164,6 +168,7 @@ class TestContentScan:
             f"1. AWS secret key:\n2. {value}\n",
             f"- a\nAWS secret key:\n1. {value}\n",
             f"- a\nAWS secret key:\n| k |\n|---|\n| {value} |\n",
+            f"| k |\n|---|\n| {value} | AWS secret key: |\n",
         ):
             assert _credentials(md) == ["credential"], md
 

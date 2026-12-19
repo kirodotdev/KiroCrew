@@ -48,6 +48,8 @@ _SHELL = (
 #: The empty cells a published page adds to short pipe-table rows before a table stops.
 _MAX_PADDED_CELLS = 0x10000
 
+_THEMATIC_BREAK_RE = re.compile(r"(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}")
+
 _HTML_DOC_RE = re.compile(r"<html[\s>]", re.IGNORECASE)
 
 #: An ``http(s)`` Markdown link. Its URL holds no whitespace, and a parenthesis
@@ -138,15 +140,21 @@ def _render_markdown(md: str) -> str:
 
     def table_ends(line: str) -> bool:
         # A body row runs to a blank line or the start of another block (fence, heading,
-        # list item or quote), as GFM's does.
+        # list item, quote or thematic break), as GFM's does.
         content = line.strip()
-        return not content or content.startswith("```") or _is_markdown_block_starter(content)
+        return (
+            not content
+            or content.startswith("```")
+            or _is_markdown_block_starter(content)
+            or _THEMATIC_BREAK_RE.fullmatch(content) is not None
+        )
 
     def render_table(index: int) -> int:
         # A pipe line directly followed by a delimiter row of the same width (cells of
-        # dashes, each with an optional alignment colon: accepted, not applied). Rows are
-        # padded or cut to the header's width; as markdown-it does, a table stops once
-        # _MAX_PADDED_CELLS empty cells were added, so the output stays linear in the input.
+        # dashes, each with an optional alignment colon: accepted, not applied). A short
+        # row is padded to the header's width and a long one keeps every cell, so no text
+        # the content scan reads is dropped. A page pads at most _MAX_PADDED_CELLS empty
+        # cells; a table stops at a row that would pass it, so the output stays linear.
         nonlocal padded_cells
         head = cells(lines[index])
         parts = ["<table><thead><tr>"]
@@ -155,10 +163,11 @@ def _render_markdown(md: str) -> str:
         index += 2
         while index < len(lines) and not table_ends(lines[index]):
             row = cells(lines[index])
-            padded_cells += max(0, len(head) - len(row))
-            if padded_cells > _MAX_PADDED_CELLS:
+            padding = max(0, len(head) - len(row))
+            if padded_cells + padding > _MAX_PADDED_CELLS:
                 break
-            row = (row + [""] * len(head))[: len(head)]
+            padded_cells += padding
+            row += [""] * padding
             parts.append("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in row) + "</tr>")
             index += 1
         parts.append("</tbody></table>")
