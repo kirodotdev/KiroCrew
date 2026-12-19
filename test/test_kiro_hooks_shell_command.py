@@ -6,8 +6,8 @@ the hook-path class admits comes out byte for byte, and a path holding shell syn
 would still run as the one script it names if the class ever admitted it. On Windows a
 ``.sh`` script is handed to Git for Windows' bash through ``cmd.exe /d /c call``, a
 path with a space is handed to ``cmd.exe /d /c`` double-quoted, and any other path is
-written as it is. Each Windows form ends with a second line, ``exit $LASTEXITCODE``,
-that only PowerShell runs.
+written as it is. Each Windows form ends with a second line, an ``exit`` that hands
+back ``$LASTEXITCODE`` (or 1 when no program started), that only PowerShell runs.
 """
 
 from __future__ import annotations
@@ -199,6 +199,28 @@ def test_a_hook_returns_its_exit_code_in_each_windows_hook_shell(
         )
         assert done.returncode == code, (name, done)
         assert b"hook ran" in done.stderr, (name, done)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell")
+def test_a_missing_hook_still_fails_under_powershell(tmp_path: Path) -> None:
+    """A hook file that is gone starts no program, so ``$LASTEXITCODE`` is unset:
+    the exit line must still report a failure (1), never 0, so kiro-cli v2 warns."""
+    hook = tmp_path.resolve() / "gone.cmd"
+    hook.write_text("@exit /b 0\r\n", newline="")
+    command = _written(hook)  # the writer only admits a hook file that exists
+    hook.unlink()
+    for name, args, shell in _windows_runs(command):
+        if not isinstance(args, list):
+            continue
+        done = subprocess.run(
+            args,
+            shell=shell,
+            cwd=tmp_path,
+            capture_output=True,
+            timeout=default_timeout(),
+            stdin=subprocess.DEVNULL,
+        )
+        assert done.returncode == 1, (name, done)
 
 
 def test_crew_reads_a_windows_spec_hook_as_the_line_cmd_runs(

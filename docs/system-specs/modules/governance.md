@@ -2845,11 +2845,11 @@ read-your-writes should add it deliberately, with its own tests.
   written; for an agent spec hook that is the form `_spec_hook_command` writes
   into the spec (a `.sh` script as `<System32>\cmd.exe /d /c call "<bash>"
   "<path>"` when Git for Windows' bash is in its install folder), not the bare
-  script path, and without the `exit $LASTEXITCODE` line that follows it for
+  script path, and without the `exit` line (`_WINDOWS_EXIT_CODE_LINE`) that follows it for
   PowerShell (`_spec_hook_line`). `~user`, `$HOME`, `%VAR%` and a quoted
   `~` match only as written, any added word, separator, space or newline is
   another command, and `*`, `?` and `[` match themselves. The single exception
-  is that trailing `exit $LASTEXITCODE` line on Windows: `_hook` strips exactly
+  is that trailing `exit` line on Windows: `_hook` strips exactly
   that suffix (`_spec_hook_line`) before it vets or matches the command, for
   agent spec hooks, `~/.kiro/hooks` files and Hooks-page hooks alike, so the
   entry names the first line only. It ANDs with the `hooks` list: neither lifts a refusal of the
