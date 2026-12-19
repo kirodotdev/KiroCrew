@@ -138,7 +138,7 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     render(<PublishHub artifact={artifact(publication())} />, { wrapper })
     expect(await screen.findByText(/no publish providers available/i)).toBeTruthy()
     // No listing names the destination, so the card falls back to its id.
-    expect(screen.getByText('Published to markbin')).toBeTruthy()
+    expect(await screen.findByText('Published to markbin')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /unpublish/i }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
     await waitFor(() => expect(deletes(fetchSpy)).toHaveLength(1))
@@ -156,7 +156,7 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     await waitFor(() => expect(row.disabled).toBe(true))
     fireEvent.click(row)
     // Still on the list: the click did not open the destination's publish step.
-    expect(screen.getByText('Published to MarkBin')).toBeTruthy()
+    expect(await screen.findByText('Published to MarkBin')).toBeTruthy()
     settle(new Response(JSON.stringify({ slug: 'test-doc', publication: null }), { status: 200 }))
     await waitFor(() => expect(screen.queryByText('Published to MarkBin')).toBeNull())
     await waitFor(() => expect((screen.getByText('MarkBin').closest('button') as HTMLButtonElement).disabled).toBe(false))
@@ -195,7 +195,7 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /cancel/i }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(deletes(fetchSpy)).toEqual([])
-    expect(screen.getByText('Published to MarkBin')).toBeTruthy()
+    expect(await screen.findByText('Published to MarkBin')).toBeTruthy()
   })
 
   it('keeps the publication and shows why when the destination refuses', async () => {
@@ -209,9 +209,9 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     expect(await screen.findByText(/destination is not reachable/)).toBeTruthy()
     // The reason comes with a next step that claims nothing about the remote copy: a
     // refusal can follow a partial delete.
-    expect(screen.getByText('Check that MarkBin is reachable, then try again.')).toBeTruthy()
+    expect(await screen.findByText('Check that MarkBin is reachable, then try again.')).toBeTruthy()
     expect(screen.queryByText(/nothing was removed|still published/i)).toBeNull()
-    expect(screen.getByText('Published to MarkBin')).toBeTruthy()
+    expect(await screen.findByText('Published to MarkBin')).toBeTruthy()
 
     rerender(<PublishHub artifact={{ ...artifact(publication({ artifact_id: 'def456' })), slug: 'other-doc' }} />)
     expect(await screen.findByText('Published to MarkBin')).toBeTruthy()
@@ -265,14 +265,14 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     rerender(<Host open />)
     // Reopened mid-DELETE: still pending, so no second withdrawal and no publish can start.
     expect(await screen.findByRole('button', { name: /unpublishing/i })).toBeTruthy()
-    expect((screen.getByText('MarkBin').closest('button') as HTMLButtonElement).disabled).toBe(true)
+    expect(((await screen.findByText('MarkBin')).closest('button') as HTMLButtonElement).disabled).toBe(true)
 
     rerender(<Host open={false} />)
     settle(new Response(JSON.stringify({ error: 'destination is not reachable' }), { status: 503 }))
     await waitFor(() => expect(qc.getMutationCache().getAll().at(-1)?.state.status).toBe('error'))
     rerender(<Host open />)
     expect(await screen.findByText(/destination is not reachable/)).toBeTruthy()
-    expect(screen.getByText('Check that MarkBin is reachable, then try again.')).toBeTruthy()
+    expect(await screen.findByText('Check that MarkBin is reachable, then try again.')).toBeTruthy()
     expect(deletes(fetchSpy)).toHaveLength(1)
   })
 
@@ -510,8 +510,11 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     expect(await screen.findByRole('button', { name: /unpublishing/i })).toBeTruthy()
 
     // The old panel's publish response arrives now.
+    // The DELETE is still held, so only the publish handler can refresh the artifact:
+    // that call proves the handler (and its withdrawal cleanup) has run.
+    const invalidate = vi.spyOn(qc, 'invalidateQueries')
     finishPublish(new Response(JSON.stringify({ slug: 'test-doc', publication: publication({ visibility: 'PRIVATE' }) }), { status: 200 }))
-    await new Promise(r => setTimeout(r, 50))
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['artifact', 'test-doc'] }))
     expect(qc.getMutationCache().findAll({ mutationKey: ['artifact-unpublish', 'test-doc'] })).toHaveLength(1)
     expect(screen.getByRole('button', { name: /unpublishing/i })).toBeTruthy()
 
@@ -555,8 +558,8 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     await waitFor(() => expect(qc.getMutationCache().getAll().at(-1)?.state.status).toBe('error'))
     rerender(<Host open />)
     expect(await screen.findByRole('button', { name: /back/i })).toBeTruthy()
-    expect(screen.getByText(/destination is not reachable/)).toBeTruthy()
-    expect(screen.getByText('Check that MarkBin is reachable, then try again.')).toBeTruthy()
+    expect(await screen.findByText(/destination is not reachable/)).toBeTruthy()
+    expect(await screen.findByText('Check that MarkBin is reachable, then try again.')).toBeTruthy()
   })
 
   it('keeps the refusal on screen when the refetch finds no publication', async () => {

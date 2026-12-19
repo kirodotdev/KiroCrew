@@ -141,9 +141,10 @@ async function main() {
   // Pending: the DELETE is held open, so the panel shows the withdrawal in flight.
   await dialog.getByRole('button', { name: UNPUBLISH, exact: true }).click()
   await page.getByRole('button', { name: UNPUBLISHING }).waitFor({ timeout: 10000 })
+  // Detached means the exit animation is over; then wait for the rows themselves.
   await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 10000 })
-  await page.waitForTimeout(500)
   const rows = page.getByRole('button').filter({ hasText: /^(MarkBin|Ephy)$/ })
+  await rows.nth(1).waitFor({ timeout: 10000 })
   const rowCount = await rows.count()
   let disabledRows = 0
   for (let i = 0; i < rowCount; i++) if (await rows.nth(i).isDisabled()) disabledRows++
@@ -188,11 +189,10 @@ async function main() {
   await reason.waitFor({ timeout: 10000 })
   // Photograph only after the confirm's exit animation has finished.
   await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 10000 })
-  await page.waitForTimeout(500)
   // Full frame: the notice (title, reason, next step) and the card together in view.
+  // An instant scroll, so the frame is settled once the call returns.
   const failed = page.getByText(FAILED, { exact: true })
-  await failed.evaluate(el => el.scrollIntoView({ block: 'center' }))
-  await page.waitForTimeout(300)
+  await failed.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
   const kept = await card.getByRole('button', { name: UNPUBLISH_EXPIRED }).count()
   const nextStep = await page.getByText(NEXT_STEP).count()
   const vh = page.viewportSize().height
