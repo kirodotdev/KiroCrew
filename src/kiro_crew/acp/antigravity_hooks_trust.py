@@ -35,12 +35,17 @@ def _names_mcp(tool_call: Any) -> bool:
 
 def is_hooks_trust_ask(harness_backend: str, params: object) -> bool:
     """Whether *params* (a ``session/request_permission``'s) is Antigravity's hooks-trust question."""
-    if harness_backend != ACP_BACKEND_ANTIGRAVITY or not isinstance(params, dict):
+    is_antigravity = harness_backend == ACP_BACKEND_ANTIGRAVITY
+    if not is_antigravity or not isinstance(params, dict):
         return False
     if _names_mcp(params.get("toolCall")):
         return False
     options = params.get("options")
     if not isinstance(options, list):
         return False
-    kinds = {opt.get("optionId"): opt.get("kind") for opt in options if isinstance(opt, dict)}
+    kinds = {
+        opt.get("optionId"): opt.get("kind")
+        for opt in options
+        if isinstance(opt, dict) and isinstance(opt.get("optionId"), str)
+    }
     return kinds.get(TRUST_OPTION_ID) == "allow_once" and "allow_always" not in kinds.values()

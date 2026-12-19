@@ -100,6 +100,11 @@ def test_a_look_alike_request_is_not_the_question(backend, options, tool_call) -
     assert not is_hooks_trust_ask(backend, _frame(options, tool_call).params)
 
 
+def test_an_option_with_an_unhashable_id_is_skipped_not_raised() -> None:
+    options = [{"optionId": ["x"], "kind": "allow_once"}, *_TRUST_OPTIONS]
+    assert is_hooks_trust_ask(ACP_BACKEND_ANTIGRAVITY, _frame(options).params)
+
+
 @pytest.mark.asyncio
 async def test_person_ask_holds_it_past_every_approval_mode() -> None:
     held = LLMEvent(kind="permission_request", title=_QUESTION, antigravity_hooks_trust=True)
