@@ -504,6 +504,8 @@ export function InfoPanel({ channelId, bot, className = '', onClose }: { channel
 }
 
 /** The messages and composer of one channel or DM. */
+const NO_SHOWN: ReadonlySet<number> = new Set()
+
 export function Conversation({ channelId, bot, onToggleInfo, infoOpen, headerLead }: {
   channelId: string
   bot: string
@@ -521,17 +523,16 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, headerLea
   const [markFailed, setMarkFailed] = useState(false)
   const draftHeld = useBotMessagingDraftHeld()
   const unread = c?.unread ?? 0
-  // Read only through the newest message the owner has reached in the scroll pane
-  // (ConversationBody reports it), never through one still below the fold; and
-  // `low`, the oldest row the pane has shown, so a page loaded above is not read
-  // until the owner scrolls up to it.
-  const [reached, setReached] = useState({ ch: channelId, id: 0, low: Infinity })
-  const shownThrough = reached.ch === channelId ? reached.id : 0
-  const shownFrom = reached.ch === channelId ? reached.low : Infinity
-  const onReached = useCallback((id: number, low: number) => {
+  // The rows the scroll pane has shown (ConversationBody reports each view): a
+  // page loaded above, a row still below the fold, or rows a jump skipped are not
+  // among them.
+  const [reached, setReached] = useState<{ ch: string; shown: ReadonlySet<number> }>({ ch: channelId, shown: new Set() })
+  const shown = reached.ch === channelId ? reached.shown : NO_SHOWN
+  const onReached = useCallback((ids: number[]) => {
     setReached(r => {
-      if (r.ch !== channelId) return { ch: channelId, id, low }
-      return id > r.id || low < r.low ? { ch: channelId, id: Math.max(id, r.id), low: Math.min(low, r.low) } : r
+      const base = r.ch === channelId ? r.shown : NO_SHOWN
+      if (ids.every(id => base.has(id))) return r.ch === channelId ? r : { ch: channelId, shown: base }
+      return { ch: channelId, shown: new Set([...base, ...ids]) }
     })
   }, [channelId])
   // One try per message shown: a refused mark is not sent again until a newer
@@ -543,17 +544,20 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, headerLea
   // a mark through the newest would clear them too. No mark until they are loaded.
   const others = msgs.filter(m => !m.system && m.by !== me)
   const unreadHidden = paging.hasOlder && unread > others.length
-  // The oldest unread message, loaded: a mark is a cursor that reads everything at
-  // or below it, so none goes until the pane has shown that one too.
-  const oldestUnread = unread > 0 ? others[others.length - unread]?.id ?? 0 : 0
-  const unreadShown = shownFrom <= oldestUnread
+  // A mark is a cursor that reads everything at or below it, so it goes only
+  // through the unbroken run of unread messages, oldest first, the pane has shown.
+  let shownThrough = 0
+  for (const m of unread > 0 ? others.slice(-unread) : []) {
+    if (!shown.has(m.id)) break
+    shownThrough = m.id
+  }
   useEffect(() => {
     const key = `${channelId}:${shownThrough}`
-    if (unread > 0 && isMember && !unreadHidden && unreadShown && history.isSuccess && shownThrough > 0 && tried.current !== key) {
+    if (unread > 0 && isMember && !unreadHidden && history.isSuccess && shownThrough > 0 && tried.current !== key) {
       tried.current = key
       markRead(channelId, shownThrough).then(() => setMarkFailed(false), () => setMarkFailed(true))
     }
-  }, [channelId, unread, isMember, unreadHidden, unreadShown, history.isSuccess, shownThrough]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [channelId, unread, isMember, unreadHidden, history.isSuccess, shownThrough]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!c) return null
   return (
     <ConversationBody
@@ -587,9 +591,8 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
   infoOpen?: boolean
   headerLead?: ReactNode
   notice?: ReactNode
-  /** Told the newest message id whose row the scroll pane has shown in full, and
-   *  the oldest one it shows now. */
-  onReached?: (id: number, low: number) => void
+  /** Told the ids of the message rows the scroll pane shows now. */
+  onReached?: (ids: number[]) => void
 }) {
   const { t } = useTranslation()
   const title = useTitle(c, bot)
@@ -614,17 +617,17 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
     const bottom = el.scrollTop + el.clientHeight
     const atBottom = bottom >= el.scrollHeight - 8
     setBelow(!atBottom)
-    // Every row shows when they all fit; else the ones whose box meets the view.
+    // Every row shows when they all fit; else a row whose end is in the view (a
+    // row taller than the pane counts once its end has been seen).
     const fits = el.scrollHeight <= el.clientHeight
-    let seen = 0
-    let low = Infinity
+    const ids: number[] = []
     el.querySelectorAll<HTMLElement>('[data-msg-id]').forEach(row => {
-      const id = Number(row.dataset.msgId)
-      if (fits || (row.offsetTop < bottom && row.offsetTop + row.offsetHeight > el.scrollTop)) low = Math.min(low, id)
-      if (row.offsetTop + row.offsetHeight <= bottom) seen = Math.max(seen, id)
+      const end = row.offsetTop + row.offsetHeight
+      if (fits || (end > el.scrollTop && end <= bottom)) ids.push(Number(row.dataset.msgId))
     })
-    if (atBottom) seen = real[real.length - 1].id
-    if (seen > 0) onReached(seen, low)
+    // At the end (within the 8px slack), the newest row is shown.
+    if (atBottom) ids.push(real[real.length - 1].id)
+    if (ids.length > 0) onReached(ids)
   }, [msgs, onReached, infoOpen])
   useEffect(() => { report() }, [report])
   useEffect(() => {

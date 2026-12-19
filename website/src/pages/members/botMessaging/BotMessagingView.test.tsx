@@ -691,7 +691,32 @@ describe('Bot messaging channel pane', () => {
       pane.scrollTop = 0
       fireEvent.scroll(pane)
     })
-    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 300))
+    // Only the unbroken run from the oldest unread one: 51, not past rows never shown.
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 51))
+    expect(mark).not.toHaveBeenCalledWith('team', 300)
+  })
+
+  it('a jump to the newest reply reads no reply it skipped', async () => {
+    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 10 }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue(rows(1, 10))
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue(undefined)
+    // 100px rows in a 100px pane: one reply on screen at a time.
+    const isPane = (el: HTMLElement) => el.dataset.testid === 'bot-messaging-messages'
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return isPane(this) ? 1000 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return isPane(this) ? 100 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? (Number(this.dataset.msgId) - 1) * 100 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? 100 : 0 })
+    renderPane()
+    await screen.findByText('m10')
+    const pane = screen.getByTestId('bot-messaging-messages')
+    let top = 0
+    Object.defineProperty(pane, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v } })
+    await act(async () => { fireEvent.scroll(pane) })
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 1))
+    await act(async () => { fireEvent.click(screen.getByTestId('bot-messaging-new-below')) })
+    // Replies 2-9 were never on screen: the mark stays at 1.
+    expect(mark).not.toHaveBeenCalledWith('team', 10)
   })
 
   it('an unread reply below the fold is marked read only once the pane reaches it', async () => {
@@ -710,8 +735,8 @@ describe('Bot messaging channel pane', () => {
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? 100 : 0 })
     renderPane()
     await screen.findByText('below the fold')
-    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 1))
-    expect(mark).not.toHaveBeenCalledWith('team', 2)
+    // The unread reply has not been shown: nothing to mark yet.
+    expect(mark).not.toHaveBeenCalled()
     const pane = screen.getByTestId('bot-messaging-messages')
     // jsdom keeps no scroll position: this pane's is a plain value here.
     let top = 0
