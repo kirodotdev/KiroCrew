@@ -77,6 +77,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import (
     crew_api_approvals,
+    crew_api_bot_messaging_routes,
     crew_api_conversations,
     crew_api_embed,
     crew_api_entry_grants,
@@ -306,6 +307,9 @@ def register(app: web.Application) -> None:
     app.router.add_get(CHATS_PATH, api_chats)
     app.router.add_get(CHAT_ITEMS_PATH, api_chat_items)
     app.router.add_get(CHAT_STREAM_PATH, api_chat_stream)
+    # Bot messaging for the Bot page, owner only: a light table whose handlers
+    # import crew_api_bot_messaging only once the preview is on.
+    crew_api_bot_messaging_routes.register(app)
     app.router.add_get("/v1/crew/artifacts", api_artifact_list)
     app.router.add_post("/v1/crew/artifacts", api_artifact_create)
     app.router.add_get("/v1/crew/artifacts/{artifact_id}", api_artifact_read)

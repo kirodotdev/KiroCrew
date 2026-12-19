@@ -2,8 +2,10 @@
 
 Called once the built-in channel transports have started, and again at exit.
 With the ``slack_v2`` Feature Preview off (the default), or with ``mcp_events``,
-which it requires, off, neither does anything, and the built-in channels never
-depend on this package.
+which it requires, off, the configured servers do not start. ``bot_messaging``,
+which requires ``mcp_events`` too, runs bot messaging on a host of its own
+(:mod:`kiro_crew.channel_host.bot_messaging_boot`), with no server entry. With
+them off nothing starts, and the built-in channels never depend on this package.
 """
 
 from __future__ import annotations
@@ -17,6 +19,10 @@ logger = logging.getLogger(__name__)
 
 #: The data-home folder holding the key files, cursors and each server's state.
 STATE_DIRNAME = "channel-host"
+#: Kiro bot messaging's own folder under it: the built-in server's key files,
+#: cursors, queue and store never share a path with a configured server, even
+#: one named ``bot-messaging``.
+BUILTIN_DIRNAME = "builtin"
 
 #: ``dashboard.feature_previews.<this>``: the host's on/off switch, read at start.
 #: It runs only while ``mcp_events`` is on too (``FEATURE_PREVIEW_REQUIRES``).
@@ -41,6 +47,21 @@ host_denied: frozenset[str] = frozenset()
 host_grants: dict[str, dict[str, dict[str, Any]]] = {}
 
 
+def workflows_on(orch: Any) -> bool:
+    """Whether Kiro Workflows can run at all, read per message from the live config
+    (else *orch*'s): every channel server's delivery passes it as ``hold_under_grants``.
+
+    A workflow step follows its chat's Trust or YOLO whatever turn started the
+    run, so while the switch is on a chat message is held under either grant.
+    shortcut: holds every chat under a grant, not only one that starts a run;
+    drop it once a run keeps the mark of the turn that started it.
+    """
+    from kiro_crew.config import live
+    from kiro_crew.kas_workflows.engine import kas_workflows_enabled
+
+    return kas_workflows_enabled(live.snapshot() or orch._cfg)
+
+
 def preview_at_start() -> bool:
     """Whether this gateway started with the ``slack_v2`` switch on and in force."""
     return started_with_preview
@@ -54,6 +75,53 @@ def config_applied() -> dict[str, str]:
 def config_denied() -> frozenset[str]:
     """The server names the ``channels`` policy denied at start (:data:`host_denied`)."""
     return host_denied
+
+
+async def admit(
+    permitted: Callable[[str], bool], member: str, event: dict[str, Any]
+) -> "bool | str":
+    """True when the policy lets *event* in now; False to hold it, or ``host.DROPPED``.
+
+    Asked per message, as the built-in channels do: a deny added after the start
+    holds new messages without a restart (the cursor stays put).
+    """
+    from kiro_crew.channel_host.host import DROPPED
+    from kiro_crew.channel_host.posture_gate import conversation_permitted
+
+    if not await asyncio.to_thread(permitted, member):
+        logger.info("channel host: %s is denied by the channels policy; held", member)
+        return False
+    conversation = str(event.get("data", {}).get("conversation_id") or "")
+    # Asked for an empty id too: a pinned allowlist refuses it, an unpinned
+    # leaf lets it through.
+    if not await asyncio.to_thread(conversation_permitted, member, conversation):
+        # Dropped, as the built-in channel drops a message from a conversation
+        # the policy's posture does not list: taken, never delivered.
+        logger.info("channel host: %s conversation refused by the policy; dropped", member)
+        return DROPPED
+    return True
+
+
+async def bot_permitted(session: str, member: str) -> bool:
+    """Whether one bot session may post through chat app *member* now.
+
+    The two gates the core send_message tool asks, for the bot's own session. With
+    no session there is no identity to judge, so the answer is no.
+    """
+    if not session:
+        return False
+    from kiro_crew.mcp_core_parts.governance import (
+        _vet_channel_governance,
+        _vet_messaging_governance,
+    )
+
+    def ask() -> bool:
+        return (
+            _vet_messaging_governance(session, "channel_server") is None
+            and _vet_channel_governance(session, member, "channel_server") is None
+        )
+
+    return await asyncio.to_thread(ask)
 
 
 async def start_channel_host(
@@ -85,6 +153,9 @@ async def start_channel_host(
     root = getattr(orch, "_cfg", None)
     cfg = getattr(root, "channel_servers", None)
     started_with_preview = root is not None and preview_gate(PREVIEW_NAME, root, logger)
+    from kiro_crew.channel_host.bot_messaging_boot import start_bot_messaging
+
+    await start_bot_messaging(orch, permitted)
     # shortcut: read at start only, so a switch takes effect after a restart (its
     # Settings row says so); a live start/stop needs the dashboard to reach the
     # orchestrator, which config_watch cannot today.
@@ -153,19 +224,6 @@ async def start_channel_host(
             event, lambda user_id: user_id != "*" and user_id in named
         )
 
-    def workflows_on() -> bool:
-        """Whether Kiro Workflows can run at all, read per message from the live config.
-
-        A workflow step follows its chat's Trust or YOLO whatever turn started the
-        run, so while the switch is on a chat message is held under either grant.
-        shortcut: holds every chat under a grant, not only one that starts a run;
-        drop it once a run keeps the mark of the turn that started it.
-        """
-        from kiro_crew.config import live
-        from kiro_crew.kas_workflows.engine import kas_workflows_enabled
-
-        return kas_workflows_enabled(live.snapshot() or orch._cfg)
-
     bots = {(s.name, b.name): b for s in allowed for b in s.bots}
 
     async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
@@ -204,7 +262,7 @@ async def start_channel_host(
             trusted=trusted,
             # An untrusted turn may not start a workflow run under a grant; a turn
             # that follows the grant itself is not held (``deliver_to_session``).
-            hold_under_grants=workflows_on(),
+            hold_under_grants=workflows_on(orch),
         )
 
     async def conversation_ok(member: str, conversation: str) -> bool:
@@ -221,21 +279,6 @@ async def start_channel_host(
         if not await conversation_ok(members[server], conversation):
             return
         await stop_session(lambda: orch.dashboard_state, session_key)
-
-    async def bot_permitted(session: str, member: str) -> bool:
-        # The two gates the core send_message tool asks, for the bot's own session.
-        from kiro_crew.mcp_core_parts.governance import (
-            _vet_channel_governance,
-            _vet_messaging_governance,
-        )
-
-        def ask() -> bool:
-            return (
-                _vet_messaging_governance(session, "channel_server") is None
-                and _vet_channel_governance(session, member, "channel_server") is None
-            )
-
-        return await asyncio.to_thread(ask)
 
     async def permitted_now(server: str) -> bool:
         # Asked again by each server's loop, so a policy change since the start counts.
@@ -277,8 +320,11 @@ async def start_channel_host(
 
 
 async def stop_channel_host(orch: Any) -> None:
-    """Stop the host and its servers; safe to call again (the pre-exec stops may)."""
+    """Stop the host and its servers, bot messaging's too; safe to call again (the pre-exec stops may)."""
+    from kiro_crew.channel_host.bot_messaging_boot import stop_bot_messaging
+
     global host_entries, host_denied, host_grants
+    await stop_bot_messaging(orch)
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():
         task.cancel()

@@ -200,6 +200,126 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "create_bot_messaging_channel": Operation(
+        "createBotMessagingChannel",
+        "post_v1_crew_bot_messaging_channels",
+        "POST",
+        "/v1/crew/bot-messaging/channels",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "list_bot_messaging_conversations": Operation(
+        "listBotMessagingConversations",
+        "get_v1_crew_bot_messaging_conversations",
+        "GET",
+        "/v1/crew/bot-messaging/conversations",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "update_bot_messaging_listen_mode": Operation(
+        "updateBotMessagingListenMode",
+        "put_v1_crew_bot_messaging_conversations_conversation_id_bots_bot_listen",
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "create_bot_messaging_member": Operation(
+        "createBotMessagingMember",
+        "put_v1_crew_bot_messaging_conversations_conversation_id_members_member",
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "delete_bot_messaging_member": Operation(
+        "deleteBotMessagingMember",
+        "delete_v1_crew_bot_messaging_conversations_conversation_id_members_member",
+        "DELETE",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "list_bot_messaging_messages": Operation(
+        "listBotMessagingMessages",
+        "get_v1_crew_bot_messaging_conversations_conversation_id_messages",
+        "GET",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "create_bot_messaging_message": Operation(
+        "createBotMessagingMessage",
+        "post_v1_crew_bot_messaging_conversations_conversation_id_messages",
+        "POST",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "create_bot_messaging_reaction": Operation(
+        "createBotMessagingReaction",
+        "put_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name",
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "delete_bot_messaging_reaction": Operation(
+        "deleteBotMessagingReaction",
+        "delete_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name",
+        "DELETE",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "update_bot_messaging_read": Operation(
+        "updateBotMessagingRead",
+        "post_v1_crew_bot_messaging_conversations_conversation_id_read",
+        "POST",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/read",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "get_bot_messaging_status": Operation(
+        "getBotMessagingStatus",
+        "get_v1_crew_bot_messaging_status",
+        "GET",
+        "/v1/crew/bot-messaging/status",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
+    "list_bot_messaging_users": Operation(
+        "listBotMessagingUsers",
+        "get_v1_crew_bot_messaging_users",
+        "GET",
+        "/v1/crew/bot-messaging/users",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
     "list_bots": Operation(
         "listBots", "get_v1_crew_bots", "GET", "/v1/crew/bots", "public", "1b", "available", None
     ),
@@ -1287,6 +1407,377 @@ def list_artifact_versions(
             403: m.Error,
             404: m.Error,
             429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def create_bot_messaging_channel(
+    t: Transport,
+    body: None | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Make a channel"""
+    result: httpx.Response = t.call(
+        "POST",
+        "/v1/crew/bot-messaging/channels",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def list_bot_messaging_conversations(
+    t: Transport, *, crew_api_version: str | None = None, x_request_id: str | None = None
+) -> httpx.Response:
+    """List the Kiro bot messaging channels"""
+    result: httpx.Response = t.call(
+        "GET",
+        "/v1/crew/bot-messaging/conversations",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def update_bot_messaging_listen_mode(
+    t: Transport,
+    conversation_id: str,
+    bot: str,
+    body: None | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Set what a Bot hears in a channel"""
+    result: httpx.Response = t.call(
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen",
+        path_params={"conversation_id": conversation_id, "bot": bot},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def create_bot_messaging_member(
+    t: Transport,
+    conversation_id: str,
+    member: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Add a person or Bot to a channel"""
+    result: httpx.Response = t.call(
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}",
+        path_params={"conversation_id": conversation_id, "member": member},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def delete_bot_messaging_member(
+    t: Transport,
+    conversation_id: str,
+    member: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Remove a member from a channel"""
+    result: httpx.Response = t.call(
+        "DELETE",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}",
+        path_params={"conversation_id": conversation_id, "member": member},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def list_bot_messaging_messages(
+    t: Transport,
+    conversation_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    before: str | None = None,
+) -> httpx.Response:
+    """Read a channel's messages"""
+    result: httpx.Response = t.call(
+        "GET",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages",
+        path_params={"conversation_id": conversation_id},
+        query={"before": before},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def create_bot_messaging_message(
+    t: Transport,
+    conversation_id: str,
+    body: None | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Post the owner's message in a channel"""
+    result: httpx.Response = t.call(
+        "POST",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages",
+        path_params={"conversation_id": conversation_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def create_bot_messaging_reaction(
+    t: Transport,
+    conversation_id: str,
+    message_id: str,
+    name: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Add the owner's reaction"""
+    result: httpx.Response = t.call(
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+        path_params={"conversation_id": conversation_id, "message_id": message_id, "name": name},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def delete_bot_messaging_reaction(
+    t: Transport,
+    conversation_id: str,
+    message_id: str,
+    name: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Remove the owner's reaction"""
+    result: httpx.Response = t.call(
+        "DELETE",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+        path_params={"conversation_id": conversation_id, "message_id": message_id, "name": name},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def update_bot_messaging_read(
+    t: Transport,
+    conversation_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    through: int | None = None,
+) -> httpx.Response:
+    """Mark a channel read for the owner"""
+    result: httpx.Response = t.call(
+        "POST",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/read",
+        path_params={"conversation_id": conversation_id},
+        query={"through": through},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def get_bot_messaging_status(
+    t: Transport, *, crew_api_version: str | None = None, x_request_id: str | None = None
+) -> httpx.Response:
+    """Kiro bot messaging's server and delivery status"""
+    result: httpx.Response = t.call(
+        "GET",
+        "/v1/crew/bot-messaging/status",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def list_bot_messaging_users(
+    t: Transport, *, crew_api_version: str | None = None, x_request_id: str | None = None
+) -> httpx.Response:
+    """List the Kiro bot messaging people and Bots"""
+    result: httpx.Response = t.call(
+        "GET",
+        "/v1/crew/bot-messaging/users",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
             500: m.Error,
             503: m.Error,
         },

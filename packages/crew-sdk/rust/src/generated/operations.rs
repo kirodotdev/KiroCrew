@@ -43,6 +43,18 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "list_artifact_comments", id: "listArtifactComments", spec_id: "get_v1_crew_artifacts_artifact_id_comments", method: "GET", path: "/v1/crew/artifacts/{artifact_id}/comments", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_artifact_comment", id: "createArtifactComment", spec_id: "post_v1_crew_artifacts_artifact_id_comments", method: "POST", path: "/v1/crew/artifacts/{artifact_id}/comments", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_artifact_versions", id: "listArtifactVersions", spec_id: "get_v1_crew_artifacts_artifact_id_versions", method: "GET", path: "/v1/crew/artifacts/{artifact_id}/versions", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_bot_messaging_channel", id: "createBotMessagingChannel", spec_id: "post_v1_crew_bot_messaging_channels", method: "POST", path: "/v1/crew/bot-messaging/channels", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "list_bot_messaging_conversations", id: "listBotMessagingConversations", spec_id: "get_v1_crew_bot_messaging_conversations", method: "GET", path: "/v1/crew/bot-messaging/conversations", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "update_bot_messaging_listen_mode", id: "updateBotMessagingListenMode", spec_id: "put_v1_crew_bot_messaging_conversations_conversation_id_bots_bot_listen", method: "PUT", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_bot_messaging_member", id: "createBotMessagingMember", spec_id: "put_v1_crew_bot_messaging_conversations_conversation_id_members_member", method: "PUT", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "delete_bot_messaging_member", id: "deleteBotMessagingMember", spec_id: "delete_v1_crew_bot_messaging_conversations_conversation_id_members_member", method: "DELETE", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "list_bot_messaging_messages", id: "listBotMessagingMessages", spec_id: "get_v1_crew_bot_messaging_conversations_conversation_id_messages", method: "GET", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/messages", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_bot_messaging_message", id: "createBotMessagingMessage", spec_id: "post_v1_crew_bot_messaging_conversations_conversation_id_messages", method: "POST", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/messages", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_bot_messaging_reaction", id: "createBotMessagingReaction", spec_id: "put_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name", method: "PUT", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "delete_bot_messaging_reaction", id: "deleteBotMessagingReaction", spec_id: "delete_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name", method: "DELETE", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "update_bot_messaging_read", id: "updateBotMessagingRead", spec_id: "post_v1_crew_bot_messaging_conversations_conversation_id_read", method: "POST", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/read", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "get_bot_messaging_status", id: "getBotMessagingStatus", spec_id: "get_v1_crew_bot_messaging_status", method: "GET", path: "/v1/crew/bot-messaging/status", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "list_bot_messaging_users", id: "listBotMessagingUsers", spec_id: "get_v1_crew_bot_messaging_users", method: "GET", path: "/v1/crew/bot-messaging/users", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bots", id: "listBots", spec_id: "get_v1_crew_bots", method: "GET", path: "/v1/crew/bots", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bot_goals", id: "listBotGoals", spec_id: "get_v1_crew_bots_bot_id_goals", method: "GET", path: "/v1/crew/bots/{bot_id}/goals", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bot_reports", id: "listBotReports", spec_id: "get_v1_crew_bots_bot_id_reports", method: "GET", path: "/v1/crew/bots/{bot_id}/reports", tier: "public", phase: "1b", status: "available", stream_event: None },
@@ -473,6 +485,219 @@ pub async fn list_artifact_versions(crew: &Crew, artifact_id: &str, params: &Lis
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     if let Some(one) = &params.after { call.query.push(("after", one.to_string())); }
     if let Some(one) = &params.limit { call.query.push(("limit", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_bot_messaging_channel`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateBotMessagingChannelParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Make a channel
+///
+/// `POST /v1/crew/bot-messaging/channels`.
+pub async fn create_bot_messaging_channel(crew: &Crew, body: &serde_json::Value, params: &CreateBotMessagingChannelParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("POST", "/v1/crew/bot-messaging/channels", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[201]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`list_bot_messaging_conversations`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListBotMessagingConversationsParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// List the Kiro bot messaging channels
+///
+/// `GET /v1/crew/bot-messaging/conversations`.
+pub async fn list_bot_messaging_conversations(crew: &Crew, params: &ListBotMessagingConversationsParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("GET", "/v1/crew/bot-messaging/conversations", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`update_bot_messaging_listen_mode`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpdateBotMessagingListenModeParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Set what a Bot hears in a channel
+///
+/// `PUT /v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen`.
+pub async fn update_bot_messaging_listen_mode(crew: &Crew, conversation_id: &str, bot: &str, body: &serde_json::Value, params: &UpdateBotMessagingListenModeParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen", vec![("conversation_id", conversation_id.to_string()), ("bot", bot.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`create_bot_messaging_member`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateBotMessagingMemberParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Add a person or Bot to a channel
+///
+/// `PUT /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}`.
+pub async fn create_bot_messaging_member(crew: &Crew, conversation_id: &str, member: &str, params: &CreateBotMessagingMemberParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}", vec![("conversation_id", conversation_id.to_string()), ("member", member.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`delete_bot_messaging_member`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeleteBotMessagingMemberParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Remove a member from a channel
+///
+/// `DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}`.
+pub async fn delete_bot_messaging_member(crew: &Crew, conversation_id: &str, member: &str, params: &DeleteBotMessagingMemberParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}", vec![("conversation_id", conversation_id.to_string()), ("member", member.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`list_bot_messaging_messages`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListBotMessagingMessagesParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The id of the oldest row already shown; the page of up to 200 rows above it. Without it, the latest page. A full page means older rows may be left.
+    pub before: Option<String>,
+}
+
+/// Read a channel's messages
+///
+/// `GET /v1/crew/bot-messaging/conversations/{conversation_id}/messages`.
+pub async fn list_bot_messaging_messages(crew: &Crew, conversation_id: &str, params: &ListBotMessagingMessagesParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("GET", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages", vec![("conversation_id", conversation_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.before { call.query.push(("before", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_bot_messaging_message`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateBotMessagingMessageParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Post the owner's message in a channel
+///
+/// `POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages`.
+pub async fn create_bot_messaging_message(crew: &Crew, conversation_id: &str, body: &serde_json::Value, params: &CreateBotMessagingMessageParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages", vec![("conversation_id", conversation_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[201]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_bot_messaging_reaction`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateBotMessagingReactionParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Add the owner's reaction
+///
+/// `PUT /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}`.
+pub async fn create_bot_messaging_reaction(crew: &Crew, conversation_id: &str, message_id: &str, name: &str, params: &CreateBotMessagingReactionParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}", vec![("conversation_id", conversation_id.to_string()), ("message_id", message_id.to_string()), ("name", name.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`delete_bot_messaging_reaction`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeleteBotMessagingReactionParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Remove the owner's reaction
+///
+/// `DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}`.
+pub async fn delete_bot_messaging_reaction(crew: &Crew, conversation_id: &str, message_id: &str, name: &str, params: &DeleteBotMessagingReactionParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}", vec![("conversation_id", conversation_id.to_string()), ("message_id", message_id.to_string()), ("name", name.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`update_bot_messaging_read`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpdateBotMessagingReadParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The newest message id the reader has on screen; read up to it. Unset, up to the latest.
+    pub through: Option<i64>,
+}
+
+/// Mark a channel read for the owner
+///
+/// `POST /v1/crew/bot-messaging/conversations/{conversation_id}/read`.
+pub async fn update_bot_messaging_read(crew: &Crew, conversation_id: &str, params: &UpdateBotMessagingReadParams) -> Result<reqwest::Response, Error> {
+    let mut call = Call::new("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/read", vec![("conversation_id", conversation_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.through { call.query.push(("through", one.to_string())); }
+    let expect = Expect::Raw(&[204]);
+    Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`get_bot_messaging_status`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GetBotMessagingStatusParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Kiro bot messaging's server and delivery status
+///
+/// `GET /v1/crew/bot-messaging/status`.
+pub async fn get_bot_messaging_status(crew: &Crew, params: &GetBotMessagingStatusParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("GET", "/v1/crew/bot-messaging/status", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`list_bot_messaging_users`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListBotMessagingUsersParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// List the Kiro bot messaging people and Bots
+///
+/// `GET /v1/crew/bot-messaging/users`.
+pub async fn list_bot_messaging_users(crew: &Crew, params: &ListBotMessagingUsersParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("GET", "/v1/crew/bot-messaging/users", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }

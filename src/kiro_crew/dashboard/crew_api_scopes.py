@@ -147,6 +147,31 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", crew_api_chat_names.ITEMS_PATH): _pub(),
     # No scope yet: the machine owner alone follows a chat's running turn.
     ("GET", crew_api_chat_names.PATH + "/{chat_id}/stream"): _pub(),
+    # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
+    ("GET", "/v1/crew/bot-messaging/users"): _pub("bots:chat"),
+    ("GET", "/v1/crew/bot-messaging/conversations"): _pub("bots:chat"),
+    ("GET", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): _pub("bots:chat"),
+    ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): _pub("bots:chat"),
+    ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/read"): _pub("bots:chat"),
+    (
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+    ): _pub("bots:chat"),
+    (
+        "DELETE",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+    ): _pub("bots:chat"),
+    ("POST", "/v1/crew/bot-messaging/channels"): _pub("bots:chat"),
+    ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"): _pub(
+        "bots:chat"
+    ),
+    ("DELETE", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"): _pub(
+        "bots:chat"
+    ),
+    ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen"): _pub(
+        "bots:chat"
+    ),
+    ("GET", "/v1/crew/bot-messaging/status"): _pub("bots:chat"),
     ("GET", "/v1/crew/artifacts"): _pub("artifacts:read"),
     ("POST", "/v1/crew/artifacts"): _pub("artifacts:write"),
     ("GET", "/v1/crew/artifacts/{artifact_id}"): _pub("artifacts:read"),
