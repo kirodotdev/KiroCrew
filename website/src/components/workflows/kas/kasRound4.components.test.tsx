@@ -125,6 +125,23 @@ describe('gap 26 — workflow tool line', () => {
     expect(screen.queryByText('generic')).toBeNull()
   })
 
+  it('a completed Inspect Workflow opens its recorded input and output beside Open run', () => {
+    // Given: an Inspect Workflow call that recorded its input and Kiro Agent's answer
+    const input = '{"workflowId": "wf_da58766a3e2f4f6d"}'
+    const output = '{"workflowId": "wf_da58766a3e2f4f6d", "status": "running", "steps": 3}'
+    renderWithProviders(<KasWorkflowToolLine message={msg({ content: 'Tool: Inspect Workflow', meta: { input, output } })} kind="inspect" fallback={<p>generic</p>} />)
+    const line = screen.getByRole('button', { name: /checked workflow/i })
+    expect(line).toHaveAttribute('aria-expanded', 'false')
+    // When: the person opens the line
+    fireEvent.click(line)
+    // Then: the tool row's Input and Output panel shows the answer, and Open run stays the row's only other control
+    expect(line).toHaveAttribute('aria-expanded', 'true')
+    const details = screen.getByTestId('kas-tool-details')
+    expect(details).toHaveTextContent('running')
+    expect(within(details).getByRole('radio', { name: 'Input' })).toBeInTheDocument()
+    expect(within(screen.getByTestId('kas-tool-row')).getAllByRole('button')).toHaveLength(2)
+  })
+
   it('falls back to the generic line with nothing richer to say', () => {
     renderWithProviders(<KasWorkflowToolLine message={msg({ content: '🔧 Inspect Workflow', meta: {} })} kind="inspect" fallback={<p>generic</p>} />)
     expect(screen.getByText('generic')).toBeInTheDocument()

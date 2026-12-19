@@ -1279,7 +1279,9 @@ Stop only.
   short lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`; a Validate
   Workflow result Kiro Agent judged invalid reads invalid, and its line opens
   the errors Kiro Agent wrote, or the raw output when it lists none, kept open
-  or closed as a tool row's details are), a step's note to the chat draws as one line that opens the step (its status as the steps tree
+  or closed as a tool row's details are; a line whose call recorded its input or
+  output opens them in the tool row's own Input and Output panel, `ToolDetails`,
+  under any errors), a step's note to the chat draws as one line that opens the step (its status as the steps tree
   draws it, a green check once the step completed, then the step, its agent and
   the note's first line cut to fit, and Needs you while a waiting note's step is
   parked; an error note is the error notice), and an edit of an earlier

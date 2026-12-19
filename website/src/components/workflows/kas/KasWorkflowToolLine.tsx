@@ -10,11 +10,12 @@
  * on the row. A row this cannot
  * classify falls through to the generic line, so a miss never breaks a row.
  *
- * An invalid validate result's line opens and closes its errors, as the
- * generic line opens its details, with the open state held by the transcript
- * host so a row the virtualised list mounts again stays as the person left it.
+ * The line opens and closes the call's recorded input and output in the
+ * generic line's own panel (`ToolDetails`), with an invalid validate result's
+ * errors above it, and the open state is held by the transcript host so a row
+ * the virtualised list mounts again stays as the person left it.
  */
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { CheckCircle2, ChevronDown, ChevronRight, FileCog, FileSearch, Workflow, XCircle } from 'lucide-react'
 
 import type { ChatMessage } from '../../../types'
@@ -23,6 +24,8 @@ import { openActivityToTab } from '../../../store/chatSlice'
 import { useSlotId } from '../../../providers/SlotContext'
 import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
+import { ToolDetails } from '../../../pages/chat/ToolDetails'
+import { toolRailColor } from '../../../utils/toolRailColor'
 import { setKasSelection } from './kasSelection'
 import type { KasWorkflowToolKind } from './kasChatParts'
 
@@ -113,6 +116,7 @@ export function KasWorkflowToolLine({
   const dispatch = useAppDispatch()
   const slotId = useSlotId()
   const [localOpen, setLocalOpen] = useState(false)
+  const detailsId = useId()
   const workflowId = workflowIdOf(message)
   const verdict = kind === 'validate' ? verdictOf(message) : null
   // Nothing to add over the generic pill: no run to open and no verdict.
@@ -124,8 +128,11 @@ export function KasWorkflowToolLine({
     dispatch(openActivityToTab('workflows'))
   }
   const errors = verdict && !verdict.valid ? verdict.errors : null
+  const input = typeof message.meta?.input === 'string' ? message.meta.input : ''
+  const output = typeof message.meta?.output === 'string' ? message.meta.output : ''
+  const hasPayload = !!(input || output)
   const open = disclosure ?? localOpen
-  const toggleErrors = () => {
+  const toggle = () => {
     setLocalOpen(!open)
     if (onDisclosureChange && disclosureKey) onDisclosureChange(disclosureKey, !open)
   }
@@ -154,14 +161,15 @@ export function KasWorkflowToolLine({
       data-testid="kas-workflow-tool-line"
       data-kind={kind}
     >
-      <div className="flex items-center gap-2">
-        {errors ? (
+      {/* At most two controls: the line's own toggle and Open run. */}
+      <div className="flex items-center gap-2" data-testid="kas-tool-row">
+        {errors || hasPayload ? (
           <Btn
             type="button"
             className="gap-2 min-w-0 p-0 border-0 rounded-none text-left text-[13px] text-text hover:bg-transparent transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-            onClick={toggleErrors}
+            onClick={toggle}
             aria-expanded={open}
-            data-testid="kas-tool-errors-toggle"
+            data-testid="kas-tool-toggle"
           >
             {open ? (
               <ChevronDown size={12} className="text-muted shrink-0" aria-hidden="true" />
@@ -191,6 +199,24 @@ export function KasWorkflowToolLine({
             <li key={i}>{text}</li>
           ))}
         </ul>
+      ) : null}
+      {hasPayload && open ? (
+        <div className="mt-1.5" data-testid="kas-tool-details">
+          <ToolDetails
+            purpose=""
+            pillLabel={kindLabel(kind)}
+            input={input}
+            output={output}
+            auto={false}
+            pending={false}
+            ts={0}
+            hasEntry
+            fmtTime={() => ''}
+            barColor={toolRailColor({ isRejected: false, isAutoDenied: false, isDone: true, hasPendingPerm: false })}
+            layoutId={`kas-tool-detail-${detailsId}`}
+            flush
+          />
+        </div>
       ) : null}
     </div>
   )
