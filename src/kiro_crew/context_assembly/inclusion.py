@@ -324,6 +324,16 @@ def _folder_steering_delivery_snapshot(
     return skip_delivered_roots, native_launch_sources
 
 
+def _declared_by_project(agent: str | None, project: str | Path | None) -> bool:
+    """Whether *project*'s checkout declares *agent*, the spec ``agent_skill_globs`` reads."""
+    if not (agent and project):
+        return False
+    from kiro_crew.agent_discovery import SCOPE_PROJECT, list_agents
+
+    row = next((r for r in list_agents(project_dir=str(project)) if r.name == agent), None)
+    return row is not None and row.scope == SCOPE_PROJECT
+
+
 def skill_parts(
     builder: ContextBuilder,
     *,
@@ -331,20 +341,39 @@ def skill_parts(
     project: str | Path | None,
     caps: _budgets._ResolvedCaps,
     lazy_skills: bool,
+    provider_type: str | None = None,
+    agent: str | None = None,
 ) -> tuple[list[str], str]:
     """``(required skill bodies, bounded discovery block)`` for one injection.
 
     Session start and post-compaction re-injection both call this, so the two
     cannot drift in budget, scoping or the discovery-only choice: a mapped agent
-    receives only its mapped set, and a pinned body is never sliced.
+    receives only its mapped set, and a pinned body is never sliced. A mapped
+    agent on a harness that lists its ``skill://`` resources itself
+    (``SessionCapabilities.lists_skills_natively``; *provider_type* is its ACP
+    label) gets the short pointer, never a second full index. An unmapped agent
+    keeps the index: its catalog includes trees that harness does not load. So
+    does an *agent* declared by the *project* checkout: KAS is not handed a
+    checkout spec's ``resources`` (``kas_spec_projection.PROJECT_SPEC_HONOURED_KEYS``),
+    so it lists none of that mapping.
     """
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.kas_tool_names import backend_of_provider_label
+
+    backend = backend_of_provider_label(provider_type)
+    native_index = (
+        bool(globs)
+        and backend is not None
+        and capabilities_for(backend).lists_skills_natively
+        and not _declared_by_project(agent, project)
+    )
     required_skills: list[str] = []
     skills_ctx = builder.skills.get_context(
         budget=caps.skills,
         only=globs or None,
         project_dir=project,
         project_body_budget=caps.project_skill_bodies,
-        discovery_only=not lazy_skills and not globs,
+        discovery_only=native_index or (not lazy_skills and not globs),
         required_parts_out=required_skills,
     )
     return required_skills, skills_ctx
