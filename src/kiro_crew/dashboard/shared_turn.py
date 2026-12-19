@@ -262,6 +262,14 @@ async def api_history_access(request: web.Request) -> web.Response:
     """``POST /api/sessions/history-access``: the conversation tools may read history.
 
     Internal callers only (``server_internal_paths``). A marked session never gets
-    here: :func:`shared_turn_owner_data_middleware` answers it first.
+    here: :func:`shared_turn_owner_data_middleware` answers it first. For a caller
+    whose session runs on KAS the answer also carries ``read_budget``, a bound under
+    that engine's tool-result cut, which ``get_chat_session`` fits its reply to.
     """
-    return web.json_response({"ok": True})
+    from kiro_crew.skills_body_reads import kas_read_budget
+
+    budget = kas_read_budget(
+        getattr(request.app.get("state"), "sessions", None),
+        request.headers.get("X-Session-Key", ""),
+    )
+    return web.json_response({"ok": True, **budget})
