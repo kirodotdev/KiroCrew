@@ -333,6 +333,9 @@ class AcpProvider(LLMProvider):
         # carried only for a harness that clears effort live (the factory's
         # ``inherited_effort``): such a clear must land where a cold start does.
         self._inherited_effort: str = inherited_effort or ""
+        # The process ``apply_turn_effort`` last pushed a turn-kind level to.
+        self._turn_effort_client: Any = None
+        self._turn_effort_restore: str = ""
         self._effort_defaults = effort_defaults
         # The spelling the factory keyed ``effort_per_model`` under.
         self._configured_model: str = model or ""
@@ -1366,6 +1369,18 @@ class AcpProvider(LLMProvider):
             return None
         return await call(command, params)
 
+    async def kas_job_call(
+        self, method: str, params: dict[str, Any], timeout: float
+    ) -> dict[str, Any] | None:
+        """The inner client's KAS job client method (``_kiro/job/*``), or None.
+
+        Only the session provider (KAS through the shared runtime) carries one.
+        """
+        call = getattr(self._client, "kas_job_call", None)
+        if call is None:
+            return None
+        return await call(method, params, timeout)
+
     async def new_conversation(self) -> None:
         """Clean-slate reset on the SAME warm process (no cold start).
 
@@ -1624,6 +1639,7 @@ class AcpProvider(LLMProvider):
     _set_effort_config_option = _acp_model_effort._set_effort_config_option
     change_effort = _acp_model_effort.change_effort
     reapply_live_effort = _acp_model_effort.reapply_live_effort
+    apply_turn_effort = _acp_model_effort.apply_turn_effort
     set_model = _acp_model_effort.set_model
     clear_effort = _acp_model_effort.clear_effort
     forget_effort = _acp_model_effort.forget_effort

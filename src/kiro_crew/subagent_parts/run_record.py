@@ -157,6 +157,10 @@ class SubagentInfo:
     # cards draw in its tab, since a ``subagent:<id>`` parent names none. Set at
     # admission from the spawning run's record; "" reads as the parent's own key.
     root_session_key: str = field(default="", kw_only=True)
+    # The agent noted for the cron turn streaming on the parent key when this run
+    # registered (``cron_turn_agents``); the report turn into that cron session
+    # is judged as it. "" when no cron turn was noted then.
+    parent_agent: str = field(default="", kw_only=True)
     memory_mode: str = field(default="persistent", kw_only=True)
     _memory_mode_ready: bool = field(default=True, init=False, repr=False)
     agent: str = ""
@@ -469,11 +473,20 @@ class SubagentInfo:
     # The run's reasoning so far, stream-redacted and bounded
     # (``cap_streaming_text``); shown in its live status read, never the result.
     streaming_thinking: str = ""
+    # The run's newest finished tool calls, each the redacted, bounded row its card's
+    # ``subagent_tool_result`` frame carried, with the call's title
+    # (``subagent_manager.card_tool_results``); read back by its live status read.
+    tool_calls: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
+    # Writes to the run folder's record of those calls since it was last rewritten to them.
+    tool_call_appends: int = field(default=0, repr=False, compare=False)
     elapsed: float = 0.0
     # Deadline captured when execution starts (``0`` until then). A config
     # reload changes the manager default for future runs only; it never
     # rewrites this run's deadline.
     timeout_secs: int = 0
+    # Whether that capture happened: a captured ``0`` is "no deadline", which a
+    # later start of the same record (a recovery) and the reaper must keep.
+    _deadline_captured: bool = False
     # Cumulative across every attempted turn, including transient retries that
     # consumed credits before failing. Providers that do not bill in credits
     # report zero through the shared TurnUsage contract.
@@ -764,6 +777,14 @@ class SubagentInfo:
     # chain member can start. ``""`` when no runtime hop is in flight.
     _failover_verdict: str = ""
     _failover_detail: str = ""
+    # The running execution deadline (``asyncio.timeout`` around ``_run_inner``),
+    # so a wait for a spent usage limit's reset can move it out by the time it parks
+    # (``subagent_manager/usage_limit_park``). ``None`` while not executing.
+    _exec_timeout: Any = None
+    # True while the run waits for a spent usage limit's reset: the stall flag skips it.
+    _usage_limit_wait: bool = False
+    # True while the run waits for its own background jobs to end: the stall flag skips it.
+    _jobs_wait: bool = False
     _force_dedicated: bool = False
     # Why the last sharing check said no ("" when it said yes), for the run's
     # placement log line (``run_start._should_use_session_sharing_impl``).
@@ -925,10 +946,22 @@ class SubagentInfo:
     # The line saying this run's backend runs without its agent's guards, when no
     # dashboard tab of its origin could show it; its completion carries it.
     guard_note: str = ""
+    # The (agent, backend, guards) set of that line until the run's outcome reaches
+    # its parent, which records it as said (``subagent_backend_guards.note_reached``).
+    _guard_said: tuple | None = None
     # Continue-nudges already spent recovering a ``stalled`` / ``recovering``
     # completion in place (``STOP_RECOVERY_MAX_RETRIES`` budget, shared with
     # the main chat's ``slot._tool_stall_retries``).
     _stop_recovery_used: int = 0
+
+    def reap_deadline(self, live_default: float) -> float:
+        """The deadline the reaper holds this run to, in seconds; 0 is none.
+
+        A run that captured its deadline keeps it, a captured 0 included, so a
+        deadline set later is for the next run. Only a run that has not captured
+        one yet (parked before its first start) reads *live_default*.
+        """
+        return self.timeout_secs or (0 if self._deadline_captured else live_default)
 
     @property
     def made_no_tool_calls(self) -> bool:

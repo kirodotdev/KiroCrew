@@ -74,6 +74,9 @@ from kiro_crew.dashboard.cron_note_ack import (  # noqa: F401
     cron_note_transition,
     recorded_cron_item,
 )
+from kiro_crew.dashboard.grep_lines import (  # noqa: F401 -- read by messaging_api.run_views
+    grep_line_indexes,
+)
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _pip_install_channel_available,
     body_not_object_error,
@@ -242,11 +245,13 @@ from kiro_crew.dashboard.messaging_api.run_views import (  # noqa: F401
     _answer_finished,
     _apply_result_view,
     _awaiting_spawn_approval,
+    _disk_tool_calls_field,
     _failover_fields,
     _parent_turn_holding,
     _redact,
     _session_turn_holding,
     _spawn_result_view,
+    _tool_calls_field,
     _worktree_field,
     api_spawn_list,
     api_spawn_status,
@@ -413,6 +418,10 @@ from kiro_crew.subagent_manager.admission.types import (  # noqa: F401
     QueuedReadUnavailable,
     QueuedRun,
     QueuedRunListing,
+)
+from kiro_crew.subagent_manager.card_tool_results import (  # noqa: F401 -- read by run_views
+    TOOL_CALLS_FILE,
+    read_tool_calls,
 )
 from kiro_crew.subagent_persistence import (  # noqa: F401
     DISMISSAL_FAILED,

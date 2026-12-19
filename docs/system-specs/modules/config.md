@@ -52,6 +52,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections.py` | The facade other specs and tests name for the section DTOs below and for the three domain owners after them: it re-exports every name they define as the same object, and defines nothing of its own. |
 | `config/sections_defaults.py` | `SectionReader`, which resolves a builder's omitted key and coercer fallback to the DTO field's declared default, and the named defaults a DTO field and a load fallback share (`DEFAULT_MODEL`, `DEFAULT_POOL_SIZE`, ...). |
 | `config/sections_agent_env.py` | The environment an agent process receives: the `agent.env` name policy and its refusals, `agent.child_env_defaults` and `agent.deepseek_env`, and the keyed dashboard writes of `agent.strands_env` and `agent.deepseek_env` (`DASHBOARD_KEYED_ENV_MAPS`: one validator per map over a shared body, one merge). |
+| `config/strands_providers.py` | `agent.strands_providers`, the user's own Strands provider list: type coercion, the entry rules (id, wire, base URL, region, key, extra headers) checked at dashboard save and at spawn, the dashboard's change keyed by entry id and its merge, the plaintext-key and plaintext-header-value check the publish floor runs, and the entry's key-file names. Not on the `sections` facade; consumers import it directly. |
 | `config/sections_agent_fields.py` | Field coercion for `agent` and the crew records: model pins, role maps, effort, the context-token map, approval modes, the avatar record and bot-name filter, the jail, ACP-backend, YOLO-duration and completion-keep readers, and the KAS bundle url. |
 | `config/sections_agent.py` | `AgentConfig`, and the readers that resolve against its declared defaults. |
 | `config/sections_session.py` | `session`, the crew record `KiroCrewAgentConfig`, `workspaces`, `session_environments` (its DTOs; validation lives in `config/session_environments.py`) and a session's `ResolvedBindings`. |
@@ -195,7 +196,9 @@ pending edit, which would then be lost. Saves of the other files are unaffected.
 save handlers answer that code (a handler with no catch of its own is answered `409` with it by
 the chain's `spa_fallback` layer, and one whose broad `except` would catch it hands it there
 after that arm's own rollback or audit) and the frontend shows its translation with a link to the
-pending card; the CLI prints the sentence, which names `kirocrew config pending` for a gateway
+pending card (a screen drawn before the app, or a first-run chapter while first run is owed, names
+its own way out instead, `OutsideAppExit`, because a new tab would draw that screen again over the
+card); the CLI prints the sentence, which names `kirocrew config pending` for a gateway
 without the dashboard, and exits 1 (`cli.main`'s `_exit_on_pending_save`, for every subcommand); the migration write-back each load retries is refused too and logged once per
 pending version (`log_writeback_refused_once`); an app uninstall whose grant would need
 that save is refused by its precondition (`trust_grant_removal_blocked`) before any destructive
@@ -590,6 +593,38 @@ Resolution order:
 
 Values from (1) and (2) lose one surrounding quote pair and have `~` expanded; a non-absolute result is logged and replaced by (3).
 
+With neither (1) nor (2), nobody chose a root, so a default (3) that cannot be
+created (a `~/workplace` link to a volume that is gone, a file in the way, no
+permission, a read-only filesystem: any `OSError`) does not stop the start: it is
+replaced by `fallback_workspace_root()`, `<data home>-workspace` (for the default
+data home `~/.kiro/crew-workspace`), with one warning that names the default, its
+error, the folder used and the fix (run `kirocrew setup` or set
+`KIROCREW_WORKSPACE`). The folder sits beside the data home, not inside it, because
+the essential-context guard refuses paths under the data home as managed state; it
+is one per data home, so `_home_runs_file()` needs no new base. The switch holds for
+the rest of the process: a volume that mounts later does not move session folders,
+the outbox or run directories, and `workspace_root(create=False)` returns the same
+root, so the callers that match paths against it agree. A process that has not
+switched answers `create=False` with the default and creates nothing. Nothing is
+saved, so the next start uses the default again once it can be created; task runs
+started on a fallback start are then listed only on starts that use the fallback, as
+runs under a saved root are only on starts that use it. The switch also sets
+`KIROCREW_WORKSPACE` to the fallback in the switching process, so every process it
+starts afterwards (MCP backends, helpers) resolves the same root and writes to the
+same outbox even when the volume mounts later; a process started some other way (a
+CLI command in the person's own terminal) resolves the default. An in-app restart
+(`reexec_python_module`, `reexec_launcher`) unsets that export before the exec, so
+the successor resolves a saved root and the default again and runs the saved-root
+boot wait, like any start; a value the person set is kept. A gateway that
+`kirocrew restart` spawns (`_spawn_detached_gateway`) drops an inherited value that
+names this data home's fallback (`env_without_workspace_fallback`), since a shell
+the fallen-back gateway started carries it. Choosing the default
+can fail too (the macOS probe of `/Volumes/workplace` raises when `/Volumes` cannot
+be searched); that error falls back the same way. When the
+fallback cannot be created either, `workspace_root()` raises an `OSError` of the
+default's own type that names both. A root that was chosen keeps its error: an
+override (1) never falls back, and a saved root (2) falls back only to (3), as below.
+
 A saved root (2) that cannot be created or resolved (a component is a file, a
 permission refusal, a volume that is not mounted yet) is replaced by (3), with a
 warning that names the saved root, its error and the root used instead. When (3)
@@ -930,10 +965,11 @@ whose stored value equals the old default, comparing type as well as value so a
 stored `0` is not read as `False`.
 
 Every registered row is listed once, in the table under *Auto-adoption* below,
-with its change and the reason it adopts or only reports. **Five** carry
-`auto_adopt` -- the agent timeout budgets, the spawn memory floor, the KAS
-MCP sign-in vault and the Windows unsandboxed-exec acknowledgement -- and every
-other row is report-only.
+with its change and the reason it adopts or only reports (a key with two old
+defaults has two rows). The rows that carry `auto_adopt` are the ones the table
+marks `adopts` -- the chat-turn ceiling, the spawn memory floor, the KAS MCP
+sign-in vault, the Windows unsandboxed-exec acknowledgement and the memory index
+mode -- and every other row is report-only.
 `test_the_spec_table_lists_every_registered_row` keeps that table equal to the
 registry.
 
@@ -983,10 +1019,12 @@ an operator's deliberate cap. The three-hour execution timeout remains separate.
 ### Auto-adoption, and the line it does not cross
 
 Reporting is the right answer only while the two readings of a stored value are
-indistinguishable AND holding the old value is survivable. On the two agent timeout
-budgets neither holds: an install carrying `agent.subagent_timeout_secs: 1800` reaps
-every subagent at 30 minutes on a build whose default is 10800, and its operator
-sees timeouts instead of results having never chosen 1800. Nor on the spawn
+indistinguishable AND holding the old value is survivable. On the chat-turn ceiling
+neither holds: an install carrying `agent.chat_turn_timeout_secs: 7200` cuts a turn at
+two hours, below the longest turn the shipped budgets produce, and its operator sees
+the agent stop mid-work having never chosen 7200. (The sub-agent deadline adopted
+the same way until its default became no deadline at all; a row whose adoption would
+remove a limit outright is report-only.) Nor on the spawn
 memory floor: a materialized `agent.spawn_min_memory_gb: 4.0` keeps 4 GB free after
 every start, which a 16 GB laptop rarely has, so its subagents wait in the queue
 and essentially never start. The existing mechanism's
@@ -1002,7 +1040,6 @@ names that test; every other report-only row gives its plain reason:
 
 | Key | Change | | Pinned by, or why |
 |---|---|---|---|
-| `agent.subagent_timeout_secs` | 1800 -> 10800, #8891 | adopts | -- |
 | `agent.chat_turn_timeout_secs` | 7200 -> 14400, #8949 | adopts | -- |
 | `agent.spawn_min_memory_gb` | 4.0 -> 2.0, #15890 | adopts | -- (the 4.0 inputs in the admission tests set a floor, they do not pin a stored 4.0 as supported; the opt-out is `0`, not the old default) |
 | `agent.kas_persist_mcp_sign_in` | false -> true, #28630 | adopts | -- (false was the default until this change, so the only value an owner had reason to write was true; a false set back after the one-shot adoption is kept as the opt-out) |
@@ -1014,7 +1051,8 @@ names that test; every other report-only row gives its plain reason:
 | `mcp_gateway.forward_declared_env` | false -> true, #4566 | reports | `test_a_real_false_still_turns_it_off` |
 | `stt.model` | "turbo" -> "base", 0.5.0 | reports | a picker value; adopting changes transcription accuracy |
 | `instances.warm_set_cap` | 5 -> 0, #7248 | reports | 5 is an ordinary deliberate cap |
-| `agent.subagent_max_turns` | 100 -> 1000, #12203 | reports | an explicitly stored 100 is a supported cost/turn cap |
+| `agent.subagent_timeout_secs` | 1800 -> 0, #8891 | reports | a stored 1800 adopted onto 10800 until the default became no deadline; adopting it now leaves the run with none, so an unacknowledged 1800 (possibly typed after the ledger was written) is reported. Installs already adopted keep their ledger record |
+| `agent.subagent_timeout_secs` | 10800 -> 0, #54932 | reports | a stored 10800 may be a deadline the operator chose; adopting it removes the deadline, which only the operator decides |
 | `agent.session_control` | false -> true, #8375 | reports | false is the supported withdrawal of peer-session tools from ordinary agents; crew members and the owner-tab Conductor keep a creator-fenced dispatch bypass unless `agent.member_dispatch` is also false; its `note` reaches the load line too (`meaning_moved`, above) |
 | `skills.lazy_load` | false -> true, #12131 | reports | false is the supported switch to the short skill entry; its `note` reaches the load line too (`meaning_moved`, above) |
 | `agent.subagent_spawn_stagger_secs` | 2.0 -> 0.25, #12203 | reports | the knob to raise when the host or provider is the bottleneck |
@@ -1032,6 +1070,12 @@ names that test; every other report-only row gives its plain reason:
 | `instances.enabled` | false -> true, #39300 | reports | false is the owner's way to keep this gateway from opening SSH or SSM tunnels to remote crews; adopting would open them without consent. Its `note` says what the setting does and how to turn it on |
 | `memory.index.mode` | "off" -> "on", 0.16.0 | adopts | -- (only in a `config.json` whose `meta.lastTouchedVersion` stamp (`applies`) names a build before 0.16.0, its dev, rc, insider and nightly pre-releases included: those builds materialized the old default (main said 0.16.0 and still shipped `off`), and holding it makes every recall on a large store read the whole store. An `off` that a 0.16.0 release or later wrote, a hand-written one with no stamp, one that `config set`, a Settings save or `kirocrew config defaults --keep` acknowledged, and one set after the one-shot adoption are kept. `config defaults` holds every load it makes before it runs, so they adopt nothing and write nothing back, and `--keep` reaches the stored value. The gateway's stamp refresh keeps the old stamp while the adoption is due; a delta writer or a `save()` that lands between a deferred load and the adoption still restamps the file, and its `off` is then kept. The ledger is written before the config, so a failure after the ledger write (a disk error between the two writes) is not retried; `doctor` and `kirocrew config defaults` still list the drift and `--adopt` applies it. Replaced once, with the restore command in the load-path warning: a pre-0.16 owner's deliberate `off` (the same bytes as the materialized default); a hand edit to `off` on a file still stamped pre-0.16, made before the first load; and, on a pre-release built after this change, an `off` nobody acknowledged. The base `off` is removed even where `config.local.json` supplies `off`; the overlay still runs. A stable 0.16.0 promoted from a candidate's rc-stamped bytes (`release.yml` `promote_mode`) carries the same pre-release limit) |
 | `memory.lesson_origin_gate` | "off" -> "enforce", #48470 | reports | `off` is the gate's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test: `refresh_config_meta_stamp` restamps `config.json` on every gateway start and holds only for an auto-adopting row, so a stamp-gated report would end before anyone answered it. A stored `off` is reported until `--keep` acknowledges it or the value changes. Its `note` names the rollback and what `off` lets through |
+| `memory.fact_origin_gate` | "off" -> "enforce", #53167 | reports | `off` is the gate's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` lets through |
+| `memory.member_lesson_dedup` | "off" -> "enforce", #53167 | reports | `off` is the dedup's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.kind_routing` | "off" -> "enforce", #40085 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.lesson_fold` | "off" -> "enforce", #40085 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.rule_authority_order` | "off" -> "enforce", #40085 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `memory.relevance_rule` | "off" -> "enforce", #43098 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
 
 A row whose old value is a supported configuration is not stale noise, whatever
 its type. `test_only_unpinned_broken_budgets_adopt_themselves` pins both sets by
@@ -1097,6 +1141,9 @@ contended acquire raises `BlockingIOError`, which the migration treats as "defer
 the next load" -- the same deferral `_persist_config_migration` already takes on a
 contended config lock. A CLI caller keeps the wait: no loop to stall, no later retry.
 
+An acknowledgment answers the one stored value it was given for (`drift_is_acked`, type
+included): a key can have a row per old default, so keeping an old 100 does not affirm a
+1000 stored later, in the load line, the listing, `doctor` or a bare `--keep`/`--adopt`.
 `--keep` still wins: an acknowledged value is not drift, so affirming a key before
 it is adopted keeps it, which is the answer for an operator who did choose 1800.
 
@@ -1543,7 +1590,10 @@ left out, since the typed name does not load at all.
 
 `overlay_pins(*key_path)` (`loader_locations`) answers only whether the overlay sets
 a key, and `overlay_entry(*key_path)` adds the value it holds there, read the same
-best-effort way. Neither can say who wrote the entry: a person's own `config set
+best-effort way. Both read through the loader's Windows sharing-violation retry
+(`atomic_write.retry_read_sharing_window`), so a file another process holds open for
+a moment still answers; a hold that outlasts the retry still reads as "not set".
+Neither can say who wrote the entry: a person's own `config set
 --local` and an edition's boot-time seed go through the same writer. So
 `overlay_owners.overlay_pin(*key_path)` also asks the owner a downstream edition
 registered for that key (`register_overlay_owner`, an edition seam described in
@@ -1552,6 +1602,14 @@ and reports `overlay_source` `"user"` or `"policy"`, with the policy's label and
 detail for the latter. The public core registers no owner, so every pin it reports
 is the person's own. The `overnight_update` answers that carry these fields are in
 [cli](cli.md).
+
+The Settings save (`core_config_patch`), `PUT /api/computer-use/config`,
+`PUT /api/decisions/provider` and `PUT /api/dashboard/config` ask `overlay_pins` for
+each key they write and refuse one the overlay sets with
+`409 {"code": "config_overlay_owned", "overlay_override": true}`, writing nothing,
+since the overlay would keep its own value in force. The decision switch does not
+refuse for `timeout_ms`, or for `model` on the `"none"` pick, since neither stops the
+pick taking effect ([decisions](decisions.md)).
 
 ### `config_local_path() -> Path`
 Returns `~/.kiro/crew/config.local.json` (or `$KIROCREW_HOME/config.local.json`).
@@ -1825,6 +1883,10 @@ descriptors into a private directory, where SQLite backs the pair up into one fi
 copies the pair again when the log restarted, or the database behind an empty log
 changed, in between; after three tries the export fails instead of carrying a library
 the import would refuse.
+The settings files and the crew teams document take their ZIP header date from
+`_zip_date_time`, as the tree and chat members do, so a file dated before 1980 local time
+(a home seeded from an image built at the epoch) or after 2107 is exported with the nearest
+date ZIP holds instead of failing the download. The import reads no member's header date.
 
 **HTTP refusals** of `/api/portability/*` (`dashboard/handlers/portability.py`)
 each carry a machine-readable `code`: `file_field_required` (400),
@@ -2066,12 +2128,13 @@ keys`. Five exclusions from that warning are named in code:
 - `CONFIG_RESERVED_TOP_KEYS` in `resolution.py` (`meta`, retired keys) — stamped
   by `save()` itself or written by an older build; never parsed, never
   captured, dropped on the next save, never warned about.
-- `validation._APP_OWNED_TOP_KEYS` — a section a shipped builtin app reads
-  from the file directly, declared in that app's own host grants
+- `validation._APP_OWNED_TOP_KEYS` — a section a built-in app reads
+  from the file directly, declared in that app's own host grants, or in the
+  frozen ones its pin row carries once its wheel copy is deleted
   (`config_top_keys`, read once at import through `apps.builtin_host_grants`;
-  today Dev Fleet's `dev_fleet`, whose `dev_fleet.repo_path` the "no checkout
-  found" banner prescribes). The core spells no member, so the set is empty when
-  no builtin declares one. Captured and round-tripped like any unknown section,
+  today Dev Fleet's `dev_fleet`, from its pin row, whose `dev_fleet.repo_path` the
+  "no checkout found" banner prescribes). The core spells no member, so the set is
+  empty when no builtin or pin row declares one. Captured and round-tripped like any unknown section,
   and NOT reported as unrecognized: the product told the operator to write it.
   Private to the warning that is its only consumer.
 - `validation._CORE_OWNED_TOP_KEYS` (`voice_reply`, `connections`, `sel`) — a section this core
@@ -2146,7 +2209,7 @@ an underscore, or appears in one of two explicit maps in `resolution.py`:
 | map | why the key is excluded |
 | --- | --- |
 | `_SECTION_KEYS_EMITTED_ELSEWHERE` | `to_dict()` writes it from outside the section dataclass, either conditionally (`slack.channels`, `dm_activation`, `trusted_bot_ids` — absence is a deliberate deletion) or from the top-level object (`slack.observe_max_messages`, `observe_ttl_hours`). |
-| `_SECTION_KEYS_DELIBERATELY_DROPPED` | The build chose not to round-trip it. The union of `_SECTION_KEYS_RENAMED` (`knowledge.auto_ingest_doc_links`: still read, so only `save()` drops it, writing the canonical spelling) and `_SECTION_KEYS_RETIRED` (the removed local-STT install paths, the retired `knowledge` folder-discovery keys — re-persisting them would keep offering a setting with nothing behind it). Every `update_config_locked` write to `config.json` also drops the RETIRED keys (`drop_retired_section_keys`), and with them the retired entries of a map-valued key in `_MAP_ENTRIES_RETIRED` (`dashboard.feature_previews.layout_harness`), so a raw edit such as `kirocrew config defaults --adopt` keeps the load-time warning's promise. Where a spec or the code says a writer touches only its own keys or installs a file whole (`config set --file`), a retired key, which nothing reads, is the exception. Only `update_config_locked` writes (and `save()`) drop them: `config.local.json`, and a `config.json` written any other way (for example a restore or settings import that copies the file in as it is, or the load-time write-back of a `config.json` outside the data home), keep them until the next such write. |
+| `_SECTION_KEYS_DELIBERATELY_DROPPED` | The build chose not to round-trip it. The union of `_SECTION_KEYS_RENAMED` (`knowledge.auto_ingest_doc_links`: still read, so only `save()` drops it, writing the canonical spelling) and `_SECTION_KEYS_RETIRED` (the removed local-STT install paths, the retired `knowledge` folder-discovery keys, `agent.subagent_max_turns` — re-persisting them would keep offering a setting with nothing behind it). Every `update_config_locked` write to `config.json` also drops the RETIRED keys (`drop_retired_section_keys`), and with them the retired entries of a map-valued key in `_MAP_ENTRIES_RETIRED` (`dashboard.feature_previews.layout_harness`), so a raw edit such as `kirocrew config defaults --adopt` keeps the load-time warning's promise. Where a spec or the code says a writer touches only its own keys or installs a file whole (`config set --file`), a retired key, which nothing reads, is the exception. Only `update_config_locked` writes (and `save()`) drop them: `config.local.json`, and a `config.json` written any other way (for example a restore or settings import that copies the file in as it is, or the load-time write-back of a `config.json` outside the data home), keep them until the next such write. A retired key in `_RETIRED_SECTION_KEYS_WARNED` gets one load-time warning (`warn_retired_section_keys`) when its stored value is none of the defaults a build wrote for it, listed per key (`agent.subagent_max_turns`: 0, 100 and 1000; `dashboard.use_builtin_browser`: true; `dashboard.browser_view_port`: 0). A stored written default also warns if the acknowledgment for that key matches both its value and its type. |
 
 A key the schema DOES model but validation rejected also stays dropped, because
 re-emitting it would make the bad value permanent and re-warn on every load.
@@ -2602,9 +2665,25 @@ every other delta. Only the template is carried, whatever the row is called: its
 folder, store and model pin stay the Bot's own, so a plain session runs
 that template on the default workspace and Global memory with no Bot model
 pin, and a Bot with a store of its own keeps it for its DM thread and
-explicit picks. The row and the roster default are left alone. One-shot by
-state: once the field holds any value the predicate is false, and the ★ writes
-the field directly, so resetting it to `kirocrew` is never undone by a later
+explicit picks. The row and the roster default are left alone. Once per
+document: the predicate is false on a `config.json` whose
+`meta.lastTouchedVersion` names 0.10.0 or later (its pre-releases included), the
+first line where plain sessions run `agent.default_agent`. An LTS build reads
+any readable stamp so, since its own releases are numbered from 0.1.0 and all
+have that rule. Every gateway start restamps the file (the refresh keeps the old
+stamp while `config.json` alone makes the carry due), so a later change to the
+roster default's row (a private copy that a capabilities save or a fork binds,
+another template, another roster default) is that Bot's own and never becomes
+the plain-session template. An absent or unreadable stamp does not stop the
+carry. A writer that restamps the file before the carry lands ends it. A
+template that only `config.local.json` puts on the roster default's row (a row
+only it has, or a `kiro_agent` it sets on a `config.json` row) is carried in
+memory only: it never reaches `config.json` and the refresh does not hold for
+it, so the first gateway start's restamp ends it in that run. A pre-rule
+document an LTS build opens first is not carried. Once the field holds any
+value the predicate is false
+too, and the ★ writes the field directly, so resetting it to `kirocrew` is never
+undone by a later
 load. A roster default this load seeded (to `default`, or the first-alias
 fallback) is carried like a stored one: it is the row plain sessions read, and
 once stored it is indistinguishable from a pick. The
@@ -3689,7 +3768,16 @@ applier and no `current()` reader ever sees the all-defaults document the
 loader answers for an unparseable file (a forum activation of `always`, an
 empty allow-list, for the length of the tear). Once the file parses again the
 load is adopted as it is, still flagged, and a repair to new values diffs and
-dispatches them. The person who saved the torn file is told: the WARNING names
+dispatches them. A caller that loads the files itself instead of reading the
+snapshot goes through the same rule with `live.load_last_valid(prev)`, which
+also counts the load's own per-read flags (`_base_unreadable`,
+`_overlay_unreadable`) as torn, so a save landing between the load and the
+probe cannot pass the torn read's defaults off as whole. The MCP
+broker's applies (Share / Apply, the sharing switch, Refresh) rebind
+`orch._cfg` with it, and its declaration watch reads sharing and the routed set
+with it, so a tear neither hands the channels the loader's defaults (approval
+`auto`, no `slack.channels`) nor reads as sharing turned on with nothing
+routed. The person who saved the torn file is told: the WARNING names
 each torn file with the parser's line and column, and the watcher hands the same
 sentences to `ConfigWatch.tear_reporter`, which the gateway points at
 `notifications/config_syntax_note.publish_tear`. The position sentence is
@@ -3790,13 +3878,16 @@ takes a restart, and a dashboard re-reads the catalog when its socket reconnects
 `agent.model`, `agent.role_models.background`, `agent.log_level`
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
-`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `overnight_update`,
-`dashboard.update_reminders` and the
+`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `dashboard.schedule_enabled`,
+`dashboard.bots_enabled`, `overnight_update`, `dashboard.update_reminders` and the
 sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
 `dashboard.show_unread_dot`, `dashboard.recent_tint_count`, `dashboard.expand_linked_items`,
 `dashboard.unfiled_sessions_above_folders`) (→ a `config` refresh frame, since the shell,
 Settings → About and the sidebar read each from the shared config query, which never goes
 stale on its own),
+`workspaces` and `default_workspace` (→ a `config` refresh frame, since every Bot's Workspace
+list and Settings' Workspaces card read queries that never go stale on their own, so a workspace
+made in another dashboard or window, or by the CLI, is offered there only after one),
 `agent.sandbox` and `agent.sandbox_allow_unsandboxed_exec` (→ a `config` refresh frame, since
 Settings → Security's Process Sandbox row reads the posture answer they decide from a query
 no config save invalidates),
@@ -3959,7 +4050,7 @@ flip could resume a stale session persisted under the other namespace),
 `memory.ollama_aws_region`, `memory.ollama_aws_service`,
 `memory.ollama_aws_profile`, `memory.embed_model_path`,
 `memory.embed_model_id`,
-`knowledge.extraction_effort`, most of `mcp_gateway.*` (every field except
+`knowledge.extraction_effort`, `channel_servers.*` ([channel-host.md](channel-host.md)), most of `mcp_gateway.*` (every field except
 `enabled`, `apps_enabled` and `resolve_once_refresh_hours`),
 `mcp.extra_path_dirs`, `mcp.honour_auto_approve`, `hooks.confirm_tools` (the gate
 follows it live, but the static grants it withholds are written when the agent
@@ -4110,8 +4201,8 @@ class AgentConfig:
     agent_started_turns: bool = True  # a turn the agent starts on its own between a dashboard chat's prompts (claude only) shows as its own reply with its permission cards; read by each turn when it registers its session's watch (chat_turn/agent_started._watch_agent_turns), so a change applies from the next turn with no restart mark and no applier. false = no watch, the client's idle reader never starts, and such a reply shows under the next message as before. See claude-code-provider.md "A turn Claude Code starts on its own"
     max_subagents: int = 0         # 0 = auto: the subagent_auto_max ceiling (3 when host memory cannot be read); memory bounds starts beneath it (spawn_min_memory_gb). With spawn_min_memory_gb <= 0 the floor is off and auto is sized from memory (compute_memory_sized_parallel_cap). Fixed pins load in [3, 64]
     subagent_auto_max: int = 32    # the count ceiling when max_subagents=0 (provider concurrency / fd / PID stand-in; not sized from memory while the spawn floor is on, and capping the memory-sized figure when spawn_min_memory_gb <= 0 disables it); also caps the TaskRunner's memory-sized auto value. Load-time clamped to [3, 64]
-    subagent_max_turns: int = 1000  # default per-subagent tool-call budget. Load-time clamped to [1, 1000]
-    subagent_timeout_secs: int = 10800  # per-run wall-clock deadline, captured when the run starts (a reload applies to the next run); 0 uses the default; load-time clamped to 60..86400
+    subagent_timeout_secs: int = 0  # per-run wall-clock deadline, captured when the run starts (a reload applies to the next run); 0 is no deadline; a positive value below 60 is raised to 60, with no upper bound
+    subagent_max_credits: float = 5000.0  # credits one run may spend before it is stopped with its partial result kept; 0 is off; only a credit-billed harness counts toward it
     subagent_result_ttl_secs: int = 3600  # seconds a delivered subagent's result.txt is retained before the reaper prunes it
     chat_turn_timeout_secs: int = 14400  # wall-clock ceiling for one chat turn. Load-time clamped to [300, 86400]; the ACP prompt wait follows it (resolve_prompt_timeout)
     tool_approval_timeout_secs: int = 600  # how long a chat turn waits for a human to answer a tool-approval prompt. Load-time clamped to [30, 7200] AND to 60s below chat_turn_timeout_secs
@@ -4195,13 +4286,13 @@ class MemoryConfig:
     pinned_memory: str = "off"  # off (default) | enforce: whether each session keeps pinned memory, existing memories of its own store the agent pins and unpins with the pinned_memory tool, each sent again as it reads now after every compaction and right after a mid-turn compaction on a steer-capable dashboard backend (each entry whole; past 30,000 characters together the most recently pinned that fit, the rest named to the agent on the block's last line); off stops sending and changing and keeps each chat's list; unknown values read as off; Settings -> Memory switch through /api/memory/settings (pinned_memory.py)
     lesson_topic_index: str = "off"  # off | shadow | enforce: an index of the rules the session-start rule block left out, after its omission line; one line per topic (top 3 distinctive words, rule count), a "more" line and a memory_recall hint, at most 1,500 chars; topics group omitted rules by stored vector (cosine >= 0.6 to the topic leader, rule-block order) or stored category, no model call and no message embedding; shadow: prompt byte-identical to off, records the would-render index (topic ids, counts, hashed members, chars) in the injection receipt; rule block unchanged; unknown values read as off (memory_lesson_topic_index.py)
     rule_authority_order: str = "enforce"  # off | enforce (default enforce since 2026-11-20): how the session-start rule block orders its rules; off keeps the relevance order, enforce lists user_explicit rules first then the rest, the authored-before-untagged order and request relevance holding inside each group; an agent-triggered learn_add is user_explicit while lesson_origin_gate is off; cap and omission line unchanged; unknown values, including the removed shadow, read as enforce (memory_rule_authority.py)
-    member_lesson_dedup: str = "enforce"  # off | enforce (default enforce since 2026-12-15): whether a private store folds a consolidation lesson into a live copy of the same rule (memory_item_identity.same_item); off writes every lesson, enforce skips a textual copy and retires a new near-copy with a revision before a dashboard turn receipt names it, and off restores those rows on the next backfill sweep; user_explicit rows are never folded; unknown values, including the removed shadow, read as enforce, and config validation maps a stored shadow to enforce before its enum check (memory_lesson_dedup.py)
+    member_lesson_dedup: str = "enforce"  # off | enforce (default enforce since 2026-12-15): whether a private store folds a consolidation lesson into a live copy of the same rule (memory_item_identity.same_item); off writes every lesson, enforce skips a textual copy and retires a new near-copy with a revision before a dashboard turn receipt names it, when the matched group's leader is user_explicit or newer than it (a match with an older inferred leader keeps both and counts kept_newer), and off restores those rows on the next backfill sweep; user_explicit rows are never folded; unknown values, including the removed shadow, read as enforce, and config validation maps a stored shadow to enforce before its enum check (memory_lesson_dedup.py)
     relevance_rule: str = "enforce"  # off | enforce: which word matches admit session-start findings, task facts and activity sections; enforce counts only 3+ character words and CJK pairs and gives task facts on both stores the private store's relevance_evidence gate, off keeps the old per-block tests; rule block unchanged; unknown values, a stored shadow included, read as enforce (memory_relevance_rule.py)
     dream: str = "off"               # off | propose: Dreaming, an offline pass over stored lesson and project.* rows while no chat turn runs; off schedules and reads nothing, propose writes an approval list and run receipts to memory_meta and applies nothing; L1 (user_explicit) and L2 (user_quote) rows are never proposed for change; unknown values read as off (memory_dream.py)
     consolidation_selection: str = "newest"  # newest | relevance: which semantic rows an over-cap consolidation table shows; newest keeps the newest-first cut and reads no score or rotation cursor, relevance fills the block from the rotation, lessons, newest and relevant pools; unknown values read as newest (history_consolidation_selection.py)
     inject_memory: bool = True       # inject the stored memory block (preferences, activity index, recent-session snippets) into new-session context
     inject_lessons: bool = True      # inject the [Learned corrections] + [USER PROFILE] blocks into new-session context
-    inject_lessons_per_turn: str = "off"  # off | shadow | enforce; enforce: on follow-up messages, add up to 3 matching lessons the session was not shown; shadow: add none, record them in the injection receipt; a stored true/false reads as enforce/off; requires inject_lessons
+    inject_lessons_per_turn: str = "off"  # off | shadow | enforce; enforce: on each message (a fresh session's first included, not a slim resume), add up to 3 matching lessons the session was not shown; shadow: add none, record them in the injection receipt; a stored true/false reads as enforce/off; requires inject_lessons
     inject_activity: bool = True     # inject the budgeted [Memory activity] block (projects, daily history (14 full days, then decayed summaries and counts to day 180), task facts, relevant episodes); requires inject_memory
     startup_recall_timeout_secs: float = 1.0  # how long a session-start build waits for a first-message embedding already running (the dashboard starts it early); past it, task facts, episodes and lessons rank by keyword. Any other build keeps context._PROMPT_BUILD_EMBED_TIMEOUT_SECS (5.0); 0 turns the early embedding off, and the early session-start memory reads with it; clamped to [0, 10]
 
@@ -4259,6 +4350,8 @@ class ComputerUseConfig:          # config/sections_computer_use.py
     screenshot_jpeg_quality: int = 55   # JPEG quality (NOT browse's 70); 1280/q55 measured at ~8.3K tokens vs 41K for a raw PNG
     cursor_motion: bool = False         # macOS and Windows cosmetic overlay; draws a fake cursor and grants no capability
     refresh_diff: bool = False          # an action's refresh may list only the changed rows (macOS, Windows)
+    live: ComputerUseLiveConfig         # the owner's live view: enabled=False, max_fps=5
+    desktop_agent: ComputerUseDesktopAgentConfig  # the desktop agent panel: speak_replies=False
 
 @dataclass
 class AwsConfig:
@@ -4284,7 +4377,7 @@ class BrowserConfig:               # config/sections_browser.py; Settings -> Bro
 
 @dataclass
 class TelemetryConfig:
-    enabled: bool = True           # main switch for local-only JSONL metrics (no network egress); off = metric call sites are no-ops, nothing written
+    enabled: bool = True           # main switch for local JSONL metrics and, in the public build, their export to Kiro telemetry; off = metric call sites are no-ops, no metrics written or sent
     local_dir: str = ""            # local JSONL shard dir; empty = ~/.kiro/crew/metrics
     export_interval_seconds: int = 60  # local-exporter flush interval (>=1)
 
@@ -4293,7 +4386,7 @@ class DashboardConfig:
     url: str = ""                  # public URL for the dashboard (used in Slack links); restart=True
     # ... restore_sessions / bot_name / avatar / widget_density / auto_open_browser / etc.
     default_memory_mode: str = "persistent"  # persistent | incognito | temporary; default for user-created dashboard chats only
-    default_approval_mode: str = "normal"  # normal | trust_reads | trust (DEFAULT_APPROVAL_MODES); the approval mode the machine owner's plain New chat opens on (Settings → Chat → Sessions → **Approval Mode for New Chats**; a mode `approval_modes` denies is left out of the choices with the policy reason, and the row is disabled when only Normal is left; the browser announces a `default_mode_refused` reply once per page load, `website/src/lib/defaultModeNotice.ts`). Any other value, a wrong type or an absent key builds "normal". Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum, `invalid_default_approval_mode`; only the machine owner may write it, `is_host_owner_dashboard_request`, so a Shared Crew teammate's write, and a relayed pane's, is refused 403 `default_approval_mode_owner_only`). `POST /api/chat/slots` seeds it once, before the new slot's first frame, through `slot_approval_seed.seed_slot_approval` under the SEL caller `chat_default_mode` (`dashboard/chat_default_mode.py`): clamped to the `approval_modes` policy (a refused Reads or Trust answers `default_mode_refused: "policy"` and the chat stays on Normal), never ending a YOLO grant. A Trust start writes `_trust_owner_set` (`seed_slot_approval(owner_set=True)`): the owner chose it, so it answers override cards as the owner's own Trust press does; no other seeder passes it, and a create relayed through an instance pane (`instance_pane_marker.relayed_by_pane`) never starts on Trust, since a relayed pane gives no standing grant (docs/decisions/2026-12-12-the-owner-may-start-every-new-chat-in-trust.md). Only a create that asks for it (`start_mode_default: true`, which the browser sends from the person's own New chat entry points: those that pass `crewModeDefault`, plus New Incognito / Temporary, the first message on an empty chat page, a template's Chat button, a milestone's chat, and split view's and a scene's New session, through `createSlot`'s `startModeDefault` or `api.createChatSlot`'s last argument; `website/src/store/chat/newChatStartModeCallsites.test.ts` pins every create site to one kind or the other), unnamed, by the machine owner's own browser session and not a crewmate's chat (`crewmate_approval.crewmate_name_for`), an app's, a cron's, an ephemeral helper's, a work item's or an app page's gets it; a Shared Crew teammate, session_create / session_fork, channels and subagents keep how they start (rfc-default-approval-mode section 3.2). `trust` is the rfc's phase 4, accepted on 2026-12-12
+    default_approval_mode: str = "normal"  # normal | trust_reads | approve_for_me | trust (DEFAULT_APPROVAL_MODES); the chat picker's All chats mode: the approval mode the machine owner's plain New chat opens on, and the mode `POST /api/chat/all-chats-mode` applies to every open plain chat with no pick of its own (`dashboard/mode_scope.py`; `approve_for_me` reaches only a chat that can hold it and is Normal elsewhere; decision 2026-12-15-the-chat-picker-has-four-modes-each-with-an-all-chats-pill.md) (set with the picker's **All chats** pill; a mode `approval_modes` denies is left out of the choices with the policy reason, and the row is disabled when only Normal is left; the browser announces a `default_mode_refused` reply once per page load, `website/src/lib/defaultModeNotice.ts`). Any other value, a wrong type or an absent key builds "normal". Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum, `invalid_default_approval_mode`; only the machine owner may write it, `is_host_owner_dashboard_request`, so a Shared Crew teammate's write, and a relayed pane's, is refused 403 `default_approval_mode_owner_only`). `POST /api/chat/slots` seeds it once, before the new slot's first frame, through `slot_approval_seed.seed_slot_approval` under the SEL caller `chat_default_mode` (`dashboard/chat_default_mode.py`): clamped to the `approval_modes` policy (a refused Reads or Trust answers `default_mode_refused: "policy"` and the chat stays on Normal), never ending a YOLO grant. A Trust start writes `_trust_owner_set` (`seed_slot_approval(owner_set=True)`): the owner chose it, so it answers override cards as the owner's own Trust press does; no other seeder passes it, and a create relayed through an instance pane (`instance_pane_marker.relayed_by_pane`) never starts on Trust, since a relayed pane gives no standing grant (docs/decisions/2026-12-12-the-owner-may-start-every-new-chat-in-trust.md). Only a create that asks for it (`start_mode_default: true`, which the browser sends from the person's own New chat entry points: those that pass `crewModeDefault`, plus New Incognito / Temporary, the first message on an empty chat page, a template's Chat button, a milestone's chat, and split view's and a scene's New session, through `createSlot`'s `startModeDefault` or `api.createChatSlot`'s last argument; `website/src/store/chat/newChatStartModeCallsites.test.ts` pins every create site to one kind or the other), unnamed, by the machine owner's own browser session and not a crewmate's chat (`crewmate_approval.crewmate_name_for`), an app's, a cron's, an ephemeral helper's, a work item's or an app page's gets it; a Shared Crew teammate, session_create / session_fork, channels and subagents keep how they start (rfc-default-approval-mode section 3.2). `trust` is the rfc's phase 4, accepted on 2026-12-12
     verbosity: str = "answer_only" # "default" | "concise" | "answer_only" (retired "ultra" is read as "answer_only"); anything but "default" injects a [RESPONSE PREFERENCES] block into SESSION CONTEXT for every agent (see "Response verbosity reaches every agent" below). Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). A fresh install starts at "answer_only"; an existing config keeps the level it already stores, since every full save writes the key. An unrecognized value injects nothing.
     preferred_language: str = ""  # "" (auto: reply in the user's language) | one of PREFERRED_LANGUAGES' codes, the dashboard's UI languages ("en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "ja", "tr", "ko", "it"). A set code adds a "## Reply language" section to the same [RESPONSE PREFERENCES] block, at every verbosity level including "default". The language name in that section comes from the fixed PREFERRED_LANGUAGES table, never from the stored value, so an unrecognized value injects nothing. A set code also picks the language of the gateway-written return brief (session.md, "The four parts"), English where the brief has no row for it. Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). Independent of `language`, which sets only the dashboard UI.
     theme_mode: str = ""           # "dark" | "light" | "system" | "schedule"; empty = unset (frontend falls back to localStorage or "system")
@@ -4307,8 +4400,10 @@ class DashboardConfig:
     expand_linked_items: bool = False  # session cards start with their linked pull requests and issues open (Settings → Display, Session Cards section); only a literal true opens it, and pressing a card's count still folds that card. PATCH-able via /api/config/kirocrew
     command_bar_enabled: bool = True  # what the quick-search shortcut opens (Settings → General → Controls): the Command Bar launcher, or with a literal false the search palette. Replaced the former `command-bar` app's enabled state; the boot cleanup carries a record's opt-out here (apps/builtin_fold.py). PATCH-able via /api/config/kirocrew
     channels_enabled: bool = False  # whether Channels (/channels) has a sidebar row and a Search Everywhere result; only a literal true shows them. Replaced the former hidden `channels` app's enabled state; the boot cleanup carries a record's opt-in here (apps/builtin_fold.py), and `kirocrew app enable/disable channels` writes it. The page and /api/channels are served either way. PATCH-able via /api/config/kirocrew
+    schedule_enabled: bool = True  # whether Schedule (/schedule) has a sidebar row and a Search Everywhere result; only a literal false hides them. Scheduled jobs run and the page is served either way. PATCH-able via /api/config/kirocrew
+    bots_enabled: bool = True  # whether Bots (/members) has a sidebar row and a Search Everywhere result; only a literal false hides them. Bots run and the page is served either way. PATCH-able via /api/config/kirocrew
     folder_sort: str = "custom"    # sidebar folder order: "custom" (stored positions) | "name" (natural, 01. < 02. < 10.) | "created" (newest first). A view preference; never rewrites a folder's stored order. See "Sidebar folder order" below.
-    session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity). A view preference; pinned rows keep their own order. See "Sidebar session order" below.
+    session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity), "unread-then-date" (unread sessions first, then the rest, the same way). A view preference; pinned rows keep their own order. See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.
     update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the update popup, the desktop app's system notification and the top-bar update pill; a required update is shown either way. See "Update reminders" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed
@@ -4351,7 +4446,7 @@ class KiroCrewConfig:
     hooks: dict                    # raw hooks from config.json; schema-declares hooks.confirm_tools, hooks.batch_write_guard (bool, default on), hooks.batch_write_guard_commands (list, default empty) and hooks.fail_closed_unattended (bool, default off; read on each workflow step and on each sub-agent report turn of a parent no dashboard tab shows by unattended_fail_closed.py, no restart mark, no applier) so each is a recognized config entry with a default
     dashboard: DashboardConfig     # dashboard.url, e.g. "http://my-host.example.com:8080"
     auto_update: bool = True       # retired: read by nothing; an old false does not carry over
-    overnight_update: bool = True  # build beside, restart onto it after local midnight
+    overnight_update: bool = False # opt-in: build beside, restart onto it after local midnight
     snapshot_dir: str = ""         # snapshot output dir (default ~/.kiro/crew/snapshots)
     slack_channels: dict[str, ChannelConfig]  # per-channel config keyed by channel ID
     slack_dm_activation: str = "always"       # activation mode for DMs (D-prefix channels)
@@ -4726,6 +4821,15 @@ An agent shell that can write `config.json` can turn it on, so "off by default" 
 not mean "nobody gets it without choosing". What it can then cause is bounded by the
 stream's own start conditions, not by this setting.
 
+#### `computer_use.desktop_agent`: the desktop agent panel's preferences
+
+`ComputerUseDesktopAgentConfig` (`config/sections_computer_use.py`) nests on
+`ComputerUseConfig` as `desktop_agent`, with one field, `speak_replies` (default
+**off**; only a real `true` turns it on). It is a preference the panel shows: it
+grants nothing and applies live, and the desktop agent's switch that does decide what
+the agent sees, screenshots, is the keystone's `desktop_agent_screenshots`, not a
+field here ([computer-use.md](computer-use.md#the-desktop-agent-macos)).
+
 ### Session Environments: configuration only
 
 `session_environments` (`SessionEnvironmentsConfig` in `config/sections_session.py`)
@@ -4763,10 +4867,11 @@ duplicate or over-cap profile is dropped with a warning).
 - `default_profile`: a saved profile id of any provider or `""` (this machine); a whole-section
   save refuses a default the same save drops, and a `sprites_profiles` or
   `boxd_profiles` leaf write refuses to drop the profile the saved default names
-  (`unknown_profile`). A default naming a profile of a retired key (below) that
-  no active profile list also holds loads as `""` (this machine)
-  (`names_retired_profile`); a whole-section save that submits a default naming
-  a profile of its own retired list stores `""`.
+  (`unknown_profile`). A default that no active profile list holds after the
+  load loads as `""` (this machine), where new sessions then run: a profile of a
+  retired key (below), or an id `kirocrew config set` left behind; a default
+  naming a saved profile loads as that id. A whole-section save that submits a
+  default naming a profile of its own retired list stores `""`.
 - `stop_on_shutdown`: a boolean, default `true`.
 - Retired keys (`RETIRED_SECTION_KEYS`): `kiro_cloud_profiles`, the profile
   list of the removed Kiro Cloud Sessions provider. The loader ignores it and a
@@ -4805,8 +4910,6 @@ and re-exported by `sections.py` and `loader.py`; the load-time clamp lives in
 | Constant | Value | Field |
 |----------|-------|-------|
 | `SUBAGENT_AUTO_MAX_CEILING` | 64 | `agent.subagent_auto_max`, `agent.max_subagents` |
-| `SUBAGENT_MAX_TURNS_CEILING` | 1000 | `agent.subagent_max_turns` |
-| `SUBAGENT_TIMEOUT_MAX` (`constants.py`, beside `SUBAGENT_TIMEOUT_MIN`) | 86400 | `agent.subagent_timeout_secs` |
 | `POOL_SIZE_MAX` | 10 | `session.pool_size` |
 | `CHAT_TURN_TIMEOUT_MIN` / `_MAX` | 300 / 86400 | `agent.chat_turn_timeout_secs` |
 | `TOOL_APPROVAL_TIMEOUT_MIN` / `_MAX` | 30 / 7200 | `agent.tool_approval_timeout_secs` |
@@ -4872,7 +4975,7 @@ read by more than one enforcement mechanism, and `0` means
 | `max_total_memory_mb` | — | slice `MemoryMax` (all trees together) | — |
 | `max_total_processes` | — | slice `TasksMax`; unset = host-sized default (`host_task_sizing.size_slice_tasks`) | — |
 | `scope_memory_high_pct` | — | per-scope `MemoryHigh` as % of `MemoryMax`, 1..100; unset = 90; `0` = emit none | — |
-| `slice_reclaim_trigger_pct` | — | slice page-cache reclaim trigger, % of slice `memory.high`; unset = `95`, `0` = off for this gateway only, `50..99` used, else `95`; never inside a pod | — |
+| `slice_reclaim_trigger_pct` | — | slice page-cache reclaim trigger, % of slice `memory.high`; unset = `95`, `0` = off for this gateway only, `50..99` used; a save of any other value is refused, and one written into the file by hand is ignored with a warning (runs `95`); never inside a pod | — |
 | `xdist_auto_cap` | — | — | `-1` auto, `0` off, `N` fixed |
 
 On Windows a fourth mechanism applies: a Job object attached to each agent spawn
@@ -5199,7 +5302,7 @@ pushes.
 `DashboardConfig.session_sort` is the chat sidebar's session sort key: `date-desc`
 (last settled activity, newest first; the default) or `date-asc`, `created-desc` /
 `created-asc` (the slot's creation time), `name-asc` / `name-desc` (the title),
-`manual` (below) and `active-then-date`.
+`manual` (below), `active-then-date` and `unread-then-date`.
 It is stored here rather than in the browser so a pick follows the person to every
 browser and the desktop app. Written only through the `PATCH /api/config/kirocrew`
 allowlist (`dashboard.session_sort`, enum `SESSION_SORT_MODES`). A carry-over PATCH
@@ -5250,6 +5353,16 @@ draw without date headers, as pinned rows do; the rest keep the date headers and
 the stale-session collapse. A drag in this sort seeds `manual` with the order on
 screen, running rows first. The History pane reads the key as `date-desc`. A
 build without `active-then-date` reads it as `date-desc`.
+
+`unread-then-date` does the same with the unpinned sessions the Unread filter
+chip matches. Opening an unread chat marks it read, but it keeps its place in
+the unread part while it is the open chat and settles into its date position
+once another chat opens (or on reload). While the pointer is over the list, or
+a key or touch press inside it holds, a chat turning unread in the background
+does not re-sort the list; it moves up once the hold ends. The unread rows draw
+without date headers. A drag seeds `manual` with the order on screen, unread
+rows first; the History pane reads the key as `date-desc`, and a build without
+it reads it as `date-desc`.
 
 ### Interactive model picker visibility
 
@@ -5607,6 +5720,13 @@ read, or finds an install an update broke (the first op repairs it), and becomes
 a short pointer otherwise, read at session start; see
 [browser.md](browser.md#capability-model).
 
+The process-lifetime rule of `config/prompt.md` names a one-shot `command` cron
+job, which native Windows refuses at create
+(`mcp_cron_vet._command_cron_platform_refusal`). On native Windows
+`agent_spec._render_contract` swaps that rule for
+`sections.WINDOWS_RUNTIME_PROCESS_RULE`, which names a `script` job; every other
+platform keeps it word for word.
+
 ### Foreign-agent import onboarding state
 
 `DashboardConfig.import_onboarded` is a separate workspace-persistent gate from
@@ -5959,9 +6079,10 @@ read. An integer listed in `loader_builders._SECURITY_BOUNDED_FIELDS` takes that
 range instead (`_security_bounds`): the loader records a clamp of one of those as
 possible tampering, so a save from this page must never need one. A curated rule
 for such a key already uses the same range, and a test checks every row of the
-table. A bounded key that `_clamp_security_bounds` also clamps past the table's
-range is read-only instead: `agent.subagent_timeout_secs` (`safety`; a non-zero
-value below `SUBAGENT_TIMEOUT_MIN` is raised) and `agent.tool_approval_timeout_secs`
+table. A key that `_clamp_security_bounds` also clamps past the range the page
+can state is read-only instead: `agent.subagent_timeout_secs` (`safety`; no table
+row, because the rule is 0 or at least `SUBAGENT_TIMEOUT_MIN`, and a non-zero
+value below it is raised) and `agent.tool_approval_timeout_secs`
 (`compound`; lowered to `chat_turn_timeout_secs` less `APPROVAL_TURN_MARGIN_SECS`).
 A number field that declares `min` or `max` in its `_meta` takes that side instead
 (`_declared_bounds`): its loader replaces a value past it with the default or an
@@ -5969,10 +6090,20 @@ off value rather than clamp it (a 35-day `monitoring.max_runtime_secs` runs as t
 shipped 7 days, a `monitoring.budget_notice_pct` of 100 and a
 `messaging.daily_reset_hour` of 24 as off, an `instances.tunnel_base_port` of 0 as
 7778), so a save past it would answer 200 and then run as another value. A number
-whose loader replaces only `0` (`work_ledger.remote_dispatch_memory_gb`, for one)
-declares nothing, since a declared side is inclusive, so a save of `0` there still
-runs as the default. Another number the loader clamps to a narrower range than
-`10**12` (`session.kas_delete_delay_secs`, for one) still takes the wide bounds; a
+whose loader runs `0` or less as the default but keeps a small value above it
+(`work_ledger.remote_dispatch_memory_gb`, `work_ledger.remote_dispatch_disk_gb`,
+`work_ledger.remote_dispatch_retire_minutes`, `instances.recover_backoff_max_secs`)
+declares `exclusive_min=0` instead, since a declared side is inclusive
+(`_declared_exclusive_mins`): its rule and `allSettings` record carry
+`exclusive_min` in place of `min`, and a save at or
+below it, or above the rule's `max`, is refused as `must be more than 0.0 and at
+most ...`. An integer whose off switch lies below its range declares it as
+`off_value` beside `min` and `max` (`_declared_off_values`;
+`resource_limits.slice_reclaim_trigger_pct`: `0`, then `50..99`): its rule and
+`allSettings` record carry it, a save of it is kept and its loader keeps it, and
+any other value outside the range is refused as `must be between 50 and 99, or 0`.
+Another number the loader clamps to a narrower range than `10**12`
+(`session.kas_delete_delay_secs`, for one) still takes the wide bounds; a
 save outside the loader's range reads back clamped.
 `_SENTINEL_FLOORS` lowers the floor for an integer whose loader takes a negative
 value as a mode although its default is not negative (`-1` for

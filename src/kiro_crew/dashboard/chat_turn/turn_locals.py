@@ -65,6 +65,11 @@ class _Flow(enum.Enum):
     CONTINUE = "continue"
 
 
+def _never_stopped(_turn: object) -> bool:
+    """The Stop check a turn has until the runner sets its own."""
+    return False
+
+
 class _ChatTurn:
     """One turn's inputs and the state its phases share; see the module docstring."""
 
@@ -134,6 +139,10 @@ class _ChatTurn:
     # The agent started this turn on its own between prompts: it reads the
     # session's pending turn with ``stream_unsolicited`` and sends no prompt.
     _agent_started: "bool"
+    # A turn KAS started for a background job: its approvals follow the
+    # background-turn mode rule (``tool_approval``).
+    _kas_wake: "bool"
+    _kas_wake_mark: "tuple[str, tuple[int, int]] | None"
     # That turn's event stream, closed in ``_run_chat``'s ``finally``: while it is
     # open the client holds back the next prompt (``agent_started``).
     _agent_turn_stream: "Any"
@@ -143,6 +152,8 @@ class _ChatTurn:
     # The event that cancel was sent at; it answered the asks the client held open.
     _agent_cancel_event: "Any"
     _queued_entries: "tuple[dict, ...]"
+    # The Kiro Workflows router started this turn with its marker on an idle chat.
+    _router_marker: bool
     _message_is_typed: bool
 
     # State those functions write, or read after the turn rebinds it.
@@ -157,6 +168,7 @@ class _ChatTurn:
     # arm (``turn_dispatch_gates``). Set in __init__ so every exit can read it.
     _agent_spawn_context_sent: "bool"
     _answer_text: "str"
+    _applied_turn_effort: "str"
     _auth_required: "bool"
     _batch_cascade_steered: "bool"
     _builtin_identity_trusted: "bool"
@@ -403,6 +415,16 @@ class _ChatTurn:
     _turn_thought: "bool"
     _turn_tool_calls: "int"
     _turn_tool_identities: "list[tuple[str, str, str, bool]]"
+    # The ``tool.risk`` badges still being decided for this turn's calls, and the
+    # last one scheduled, which the next waits for so they are asked one at a
+    # time in call order (``decisions_hooks._schedule_tool_risk_badge``).
+    _tool_risk_badges: "set[Task[None]]"
+    _tool_risk_tail: "Task[None] | None"
+    #: Set when the turn's terminal event is a model's own end; only then does the
+    #: turn wait for its pending badges (``_settle_tool_risk_badges``).
+    _tool_risk_model_end: bool
+    #: The runner's Stop check (``_stop_pressed``), read when a queued call's turn comes.
+    _tool_risk_stopped: "Callable[[Any], bool]"
     _turn_usage_persisted: "bool"
     _user_msg_for_mirror: "str"
     _user_prepend_offset: "int"
@@ -498,6 +520,7 @@ class _ChatTurn:
         _current_message: "dict | None",
         _agent_started: "bool" = False,
         _queued_entries: "tuple[dict, ...]" = (),
+        _router_marker: bool = False,
         _message_is_typed: bool = True,
     ) -> None:
         self.state = state
@@ -552,6 +575,7 @@ class _ChatTurn:
         self._agent_cancel_owed = False
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False
+        self._applied_turn_effort = ""
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
         self._admission_slot = None
@@ -569,7 +593,12 @@ class _ChatTurn:
         self._echo_held = []
         self._refused_segment = None
         self._queued_entries = _queued_entries
+        self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
+        self._tool_risk_badges = set()
+        self._tool_risk_tail = None
+        self._tool_risk_model_end = False
+        self._tool_risk_stopped = _never_stopped
 
     @property
     def assistant_text(self) -> str:

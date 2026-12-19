@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew.config.resolution as _resolution
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.aws_project_profiles import coerce_project_profiles
 from kiro_crew.config import loosening_provenance
@@ -153,10 +154,12 @@ from kiro_crew.config.sections import (
     _safe_float,
     _safe_int,
     _validate_activation,
+    build_channel_servers_config,
     coerce_effort,
 )
 from kiro_crew.config.superseded_defaults import (
     SupersededDefault,
+    acked_superseded,
     adoption_held,
     auto_adoptable,
 )
@@ -200,8 +203,10 @@ def _recording_config_reader(
     exactly as ``config_content_stamp`` reads it. A name that does not exist reads as
     missing without opening it, as the plain loader did. For the *overlay*, a name that
     is not a regular file reads as missing (no overlay), and a world-writable one is
-    reported. The read retries the Windows sharing-violation window, so only a read
-    still refused after it reaches the caller's ``_mark_file_degraded``.
+    reported on POSIX. Windows keeps no mode bits, so ``st_mode`` reads ``0o666`` for
+    every file that is not read-only and the check would always fire. The read retries
+    the Windows sharing-violation window, so only a read still refused after it
+    reaches the caller's ``_mark_file_degraded``.
     """
 
     def _read(p: Path) -> bytes:
@@ -211,7 +216,7 @@ def _recording_config_reader(
             if not p.is_file():
                 raise FileNotFoundError(p)
             st_mode = p.stat().st_mode
-            if st_mode & 0o002:
+            if platform_compat.IS_POSIX and st_mode & 0o002:
                 logger.warning(
                     "SECURITY: config.local.json is world-writable (%o); "
                     "consider running: chmod 600 %s",
@@ -1080,6 +1085,7 @@ def build_config(
     session_environments_data = _coerced_section(data, "session_environments", _degraded)
     messaging_data = _coerced_section(data, "messaging", _degraded)
     telemetry_data = _coerced_section(data, "telemetry", _degraded)
+    channel_servers_data = _coerced_section(data, "channel_servers", _degraded)
     watchdog_data = _coerced_section(data, "watchdog", _degraded)
     work_ledger_data = _coerced_section(data, "work_ledger", _degraded)
     power_data = _coerced_section(data, "power", _degraded)
@@ -1357,6 +1363,7 @@ def build_config(
         power=_build_power_config(power_data),
         resource_limits=ResourceLimitsConfig.from_raw(resource_limits_data),
         telemetry=_build_telemetry_config(telemetry_data),
+        channel_servers=build_channel_servers_config(channel_servers_data),
         memory=_build_memory_config(memory_data),
         knowledge=_build_knowledge_config(knowledge_data),
         telegram=_build_telegram_config(telegram_data),
@@ -1477,7 +1484,7 @@ def build_config(
         # The MERGED view, unlike the capture: a misspelling in either file has
         # no effect, so either one is worth naming.
         _resolution.warn_misspelled_section_keys(data, cfg)
-        _resolution.warn_retired_section_keys(data)
+        _resolution.warn_retired_section_keys(data, read_acks=acked_superseded)
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
@@ -1572,12 +1579,16 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # load would carry it anyway. Decided on the MERGED view and applied in
         # memory at once, so this very load's plain sessions keep running it;
         # skipped where the overlay supplies the field, since that value is the
-        # operator's own and already wins.
+        # operator's own and already wins. The writer stamp is config.json's own.
         if not _overlay_supplies(local_data, "agent.default_agent"):
+            base_meta = (doc.base_shadow if "meta" in doc.overlay_keys else data).get("meta")
             carried = _migration.star_default_template_due(
                 cfg.agent.default_agent,
                 cfg.default_agent,
                 {name: asdict(row) for name, row in cfg.agents.items()},
+                writer_stamp=(
+                    base_meta.get("lastTouchedVersion") if isinstance(base_meta, dict) else None
+                ),
             )
             if carried is not None:
                 cfg.agent.default_agent = dispatch_kiro_agent(carried)

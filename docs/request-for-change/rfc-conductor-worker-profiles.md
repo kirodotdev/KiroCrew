@@ -195,8 +195,8 @@ Above all three: the governance ceiling, the sandbox tier and approval mode.
 No layer here can change them.
 
 Existing global keys stay as they are and keep governing normal chat:
-`agent.subagent_max_turns`, `agent.subagent_timeout_secs`,
-`agent.subagent_memory`, `model`, `role_models`, `reasoning_effort`.
+`agent.subagent_timeout_secs`, `agent.subagent_memory`, `model`,
+`role_models`, `reasoning_effort`.
 
 ## Safety
 
@@ -297,9 +297,11 @@ questions 1 and 2:
   that omits `guidance` runs with none. A child conductor is offered the files
   of its own workspace. `guidance_unresolved` still refuses an unknown or
   broken name.
-- The popover lists each file with its layer, name and description as the
-  conductor's turn note shows them, says when a workspace file hides a global
-  one, and says how the conductor picks: one file per task whose description
+- The popover lists each file by name under its layer's heading (Global, This
+  workspace), laid out like the conductor.md rows; a name opens the file's
+  description, as the conductor's turn note shows it, and its path. It says
+  when a workspace file hides a global one, and, behind a "How the conductor
+  picks" fold, how the conductor picks: one file per task whose description
   fits the work, none when nothing fits. The Board item label shows the pick.
 - A `worker_guidance {allowed, default}` an older build stored on a ledger
   header is kept as stored and read by nothing; no ledger is rewritten.

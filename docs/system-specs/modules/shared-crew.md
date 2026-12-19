@@ -455,17 +455,29 @@ browser from its setup paths and mode (`sharedCrewMode.connectionSources`), each
 counted from the People rows of that source.
 
 The session list's bylines and filter, message bylines and presence chips are all
-part of the Shared Crew preview. They show only when the
-preview is on (`shared_crew_preview`), the mode is read and not `personal`, and
-someone besides the owner has joined: a non-owner People row this Crew saw on an
+part of the Shared Crew preview, except on a team Crew on the Kiro relay, whose
+teammates get in without the preview and so are named without it too. They show
+only when the preview is on (`shared_crew_preview`) or the mode body reports the
+`kiro_login` source on (`sharedCrewMode.relayTeamCrew`), the mode is read and not
+`personal`, and someone besides the owner has joined: a non-owner People row this Crew saw on an
 authorized request since it started (`sources` holds `observed`;
 `sharedCrewUi.someoneJoined`). A row known only as a session's creator (a Slack
 sender) or participant, an unused invite or a directory entry has not joined. The
 observed list is in memory, so after a restart these surfaces return once a teammate connects
 again. One rule decides it for every surface
 (`sharedCrewMode.showsTeamAttribution`, read through `useTeamAttribution` and
-`useSharedCrewListView`); with the preview off the browser reads no mode or People
-for them. Until then the dashboard looks as it does for one person.
+`useSharedCrewListView`); with the preview off the browser reads the mode, to
+learn whether this is a relay team Crew, and reads People only on one. Nothing
+else of the preview follows: the People tab, invites, the SSM and Tailscale paths
+and the other `dashboard.shared_crew` switches still wait on it. Until then the
+dashboard looks as it does for one person.
+
+With the preview off, a failed mode read is reported (the sidebar's mode notice,
+the chat strip's `session-collab-error`) only on a Crew known to be a relay team
+Crew: the mode answer this page still holds says so (`sharedCrewMode.relayTeamCrew`
+on the cached mode). On any other Crew there are no names for the failure to
+cost, so it shows nothing. Limit: a first read that fails before this page has
+had a good answer shows no notice; the names appear when a later read succeeds.
 
 The same rule shows the sidebar's identity row (`SidebarIdentityRow`, under the
 header): "<name> via Tailscale" or "via Systems Manager" (the name alone at
@@ -473,8 +485,8 @@ this machine, over Kiro Login, the default way in, or on an unnamed path, from
 the mode body's `viewer_via`), naming who this tab's sends are recorded as before
 they are sent, and a read-only "Shared". Who is here now is left to Settings >
 People. It has no toggle. Because it follows
-the same rule, a relay teammate on a Crew whose preview is off sees no identity
-row, as they see no bylines.
+the same rule, a relay teammate sees the identity row whether the preview is on or
+off, as they see the bylines.
 
 A team configuration is refused (`crew_mode.team_config_problem`) with reason
 `network_identity_config_unreadable` while the tailnet login allowlist could not be
@@ -677,7 +689,9 @@ boundary admitted (`collaborators.is_collaborator_actor` with provenance
 `tailscale_listener` on the direct listener, or `tailscale_serve`). Every admitted
 person has the owner's rights while roles are off
 ([2026-11-01](../../decisions/2026-11-01-shared-crews-give-each-person-one-role.md)),
-so the owner gate (`source_providers.is_owner_dashboard_request`) admits a teammate
+except the owner's own rights on a turn: a teammate's turn is not the owner's
+([2026-12-12](../../decisions/2026-12-12-a-shared-crew-teammates-own-turn-is-not-the-owners-turn.md),
+the turn's owner mark below). So the owner gate (`source_providers.is_owner_dashboard_request`) admits a teammate
 on every route but the Terminal's (`/api/terminal…` and `/api/ws/terminal…`,
 `TERMINAL_PATH_PREFIXES`): Bots and their Dashboards, approval modes including Trust
 and YOLO, apps, updates, settings and the rest of the owner's dashboard. A
@@ -698,6 +712,14 @@ Crew runs next. A teammate keeps `POST /api/restart`, which restarts the same co
 So are the Computer Use live stream's routes, `/api/computer-use/live/*`
 (`COMPUTER_USE_LIVE_PATH_PREFIXES`): a stream shows the host's desktop and no role can
 scope it yet. A teammate keeps the Computer Use settings and the relay frames.
+So are the desktop agent's routes, `/api/computer-use/desktop-agent` and its
+children (`COMPUTER_USE_DESKTOP_AGENT_PATH_PREFIXES`): they read the host's frontmost
+app and System Settings' window frame, and start, pause and stop work on the host's
+desktop.
+`/api/memory/kiro` and everything under it (`KIRO_MEMORY_PATH_PREFIXES`) are
+owner-only for teammates too: they read the machine owner's own Kiro account
+memories, and the handler (`dashboard/handlers/memory_kiro.py`) refuses a teammate on
+its own as well.
 
 Three things stay the machine owner's (`is_owner_only_for_teammates`). The
 Terminal's own surface; it is a UI boundary, not a sandbox, since YOLO, cron scripts
@@ -844,7 +866,12 @@ where the difference is a fact about who is at the machine, not a right:
 owner's tab) and the decide-by-id form of a tool approval, which only the owner's
 browser sends (a teammate's card always names its request), and the YOLO
 confirmation acknowledgement kept on the gateway (`GET`/`PUT /api/chat/yolo-ack`),
-which is the machine owner's; a teammate keeps the per-browser copy. A messaging allowlist
+which is the machine owner's; a teammate keeps the per-browser copy. The same check
+writes a dashboard turn's owner mark (`_directive_owner_origin`, read back as the
+slot's `_turn_owner_sent`): a teammate's message into the owner's chat opens a turn
+that is not the owner's, so it gets no deny-rule override card, no YOLO or Trust
+answer given only on the owner's turn, no "Always allow" on a confirm card, no
+Approve-for-me, no crew-scoped session read and no `crew=` dispatch. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only
 while the Shared Crew preview is on; a relay teammate is the team Crew's own access
@@ -1352,8 +1379,11 @@ Everyone is told. When `superseded` is not empty, `announce_replacement`:
    characters, at most `OLD_MAX` (5) old ones. No full lesson body, prompt text or
    secret.
 2. In a shared Crew only (`crew_is_shared`: the writer came over a network path, a
-   sharing path is on, the Crew is a team Crew on the Kiro relay, or anyone but the
-   operator has been seen), appends a system
+   sharing path is on, the Crew is a team Crew on the Kiro relay, or the relay is on
+   and not bound yet with start lease settings that could bind as a team (a team key or
+   a workload identity, not the Crew's own Kiro sign-in; `RelayIngress.team_capable`,
+   read by `kiro_relay.caller.relay_team_may_reach`),
+   or anyone but the operator has been seen), appends a system
    notice to the session the write came from and sends a `shared_crew.memory_change`
    frame `{type, schema_version, change}` to the owner and every collaborator
    (`broadcast_to_collaborators`). The notice is an assistant row with
@@ -1374,8 +1404,9 @@ One store means a stored fact about a person (`user.name`, `user.email`,
 (`shared_crew/speaker.py`) says so in two prompts, on a Shared Crew only.
 
 Shared. Both prompts ask `memory_changes.crew_is_shared`, the answer memory notices
-use: a sharing path is on, the Crew is a team Crew on the Kiro relay, or a person has
-come in over a network path since the gateway started. No writer is passed, because
+use: a sharing path is on, the Crew is a team Crew on the Kiro relay or the relay is
+on and not bound yet with a team-capable lease config, or a person has come in over a
+network path since the gateway started. No writer is passed, because
 a stored author is the public label and carries no provenance. Unreadable state
 answers false. Consolidation asks its span first (below),
 because the gateway forgets who came in when it restarts and a span is consolidated

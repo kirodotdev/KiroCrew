@@ -30,6 +30,22 @@ describe('PaneRelayCards', () => {
     expect(steps[1]).toHaveTextContent(i18nT('components.instancesViewport.pane_relay_enable_step_reload'))
   })
 
+  it('behind a front that signs in every request, names the localhost route instead of the relay steps', () => {
+    renderWithProviders(<NonLoopbackCard name="devbox" front="signin" dragStrip={null} />)
+    expect(screen.getByText('devbox')).toBeInTheDocument()
+    expect(screen.getByText(i18nT('components.instancesViewport.pane_relay_signin_front'))).toBeInTheDocument()
+    expect(screen.getByText(i18nT('components.instancesViewport.pane_relay_signin_front_how'))).toBeInTheDocument()
+    // Turning the relay on cannot help here, so the card does not offer it.
+    expect(screen.queryByText('kirocrew config set instances.pane_relay true')).toBeNull()
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0)
+  })
+
+  it.each([['open'], ['unknown'], [null]] as const)('keeps the relay steps when the probe answered %s', (front) => {
+    renderWithProviders(<NonLoopbackCard name="devbox" front={front} dragStrip={null} />)
+    expect(screen.getByText('kirocrew config set instances.pane_relay true')).toBeInTheDocument()
+    expect(screen.queryByText(i18nT('components.instancesViewport.pane_relay_signin_front_how'))).toBeNull()
+  })
+
   it('shows a refused mint with its reason and a Retry', () => {
     const onRetry = vi.fn()
     renderWithProviders(

@@ -70,6 +70,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_END_TURN,
+    STOP_REASON_MAX_TOKENS,
     STOP_REASON_MAX_TURN_REQUESTS,
     STOP_REASON_REFUSAL,
     STOP_REASON_STALE_RECOVER,
@@ -132,6 +133,7 @@ from kiro_crew.dashboard import trace_binding
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY as _TURN_ACTOR_META_KEY
+from kiro_crew.dashboard.chat_folders_paths import _share_as_drive  # noqa: F401
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop  # noqa: F401
 from kiro_crew.dashboard.chat_summary import generate_session_summary
 from kiro_crew.dashboard.chat_title import title_then_refresh
@@ -172,7 +174,12 @@ from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
     _slot_predecessor_store,
     _turn_close_crew_log,
 )
-from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
+from kiro_crew.dashboard.chat_turn.decisions_hooks import (
+    _JEV_ROUTE_AUTO_MODELS,
+    _cancel_tool_risk_badges,
+    _note_tool_risk_terminal,
+    _settle_tool_risk_badges,
+)
 from kiro_crew.dashboard.chat_turn.deny_chokepoints import (  # noqa: F401
     _redact_display_text,
     _steer_policy_notice,
@@ -250,6 +257,7 @@ from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     _STARTED_TURN_CONSUMPTION,
     _arm_queued_delivery_settlement,
     _drain_parked_queues,
+    _memory_preparation_pending,
     _start_next_queued_turn,
     drain_idle_parent_queue_for_stall,
     idle_slot_admits_drain,
@@ -1086,7 +1094,8 @@ async def _run_chat(
     # an unlink or relink while the turn waits cannot move it off that check.
     _directive_source_channels: tuple[str, ...] = (),
     # Whether the OWNER's own dashboard request dispatched this turn
-    # (`is_owner_dashboard_request`), declared by the dashboard send, regenerate
+    # (`is_host_owner_dashboard_request`; a Shared Crew teammate's is not the
+    # owner's), declared by the dashboard send, regenerate
     # and rewind handlers and by the queue drain. It rides this call rather than
     # the slot, so it ends with the dispatch it belongs to: a dispatch that never
     # starts takes it with it, and one that does not declare starts from False.
@@ -1148,6 +1157,10 @@ async def _run_chat(
     _current_message: dict | None = None,
     # The queue entries this turn was drained from, put back on a sign-in failure.
     _queued_entries: "tuple[dict, ...]" = (),
+    # The Kiro Workflows router started this turn with its reconnect or observe
+    # marker on an idle chat (``handlers/kas_workflows.py``); a marker it queued says
+    # so on its queue entry instead (``DRAINS_ALONE_META``).
+    _router_marker: bool = False,
 ) -> None:
     """Stream LLM response into *slot*.  Survives browser disconnect."""
     # An app wrote a grant's prompt, so nothing marks it as the person's words or act.
@@ -1200,8 +1213,12 @@ async def _run_chat(
         _current_message=_current_message,
         _agent_started=_agent_started,
         _queued_entries=_queued_entries,
+        _router_marker=_router_marker,
         _message_is_typed=_message_is_typed and not _app_wrote,
     )
+    # A queued tool-risk call asks only while no Stop has reached the turn, by the
+    # runner's own reading of one (``_stop_pressed``), checked when its turn to ask comes.
+    turn._tool_risk_stopped = _stop_pressed
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.
     _timed = _prompt_depth == 0 and not _synthetic_payload and not _agent_started
@@ -1319,9 +1336,12 @@ async def _run_chat(
         # so a command or an agent-started turn there shows no earlier prompt's text.
         if crew_log_enabled() and turn._crew_log_sid and turn._crew_log_turn_no > 0:
             prompt_trace.forget_from(turn._crew_log_sid, turn._crew_log_turn_no)
+        if not _agent_started:
+            _note_kas_typed_turn(turn, slot, client)
         # The prefixes added after assembly made the prompt a plain string again;
         # re-apply build_message's provenance so only the user's text is upgraded.
         if _agent_started:
+            _note_kas_wake(state, slot, turn, client)
             event_stream = turn._agent_turn_stream = client.stream_unsolicited()
         elif turn._kas_observe:
             # Reads the turn KAS started on this session itself; sends nothing.
@@ -1533,6 +1553,19 @@ async def _run_chat(
                 # cut, so it runs after the call's audit and hooks above.
                 await _render_subagent_app(turn, event)
             elif event.kind == EVENT_COMPLETE:
+                # Before any await: an aborted turn asks no queued call more.
+                _note_tool_risk_terminal(
+                    turn,
+                    model_end=event.stop_reason
+                    in (
+                        "",
+                        STOP_REASON_END_TURN,
+                        STOP_REASON_MAX_TOKENS,
+                        STOP_REASON_MAX_TURN_REQUESTS,
+                    )
+                    and not getattr(event, "tool_interrupted", False)
+                    and not getattr(event, "synthetic_completion", False),
+                )
                 await _settle_echo_hold(turn)
                 _flow = await _on_complete(turn, event)
                 if _flow is _Flow.BREAK:
@@ -1540,6 +1573,8 @@ async def _run_chat(
 
         # A stream that ended with no terminal event still ends the segment.
         await _settle_echo_hold(turn)
+        # The saved turn carries its calls' badges; a stopped turn asks nothing more.
+        await _settle_tool_risk_badges(turn)
         # Before every arm that reads ``_refusal_reasons``.
         _fold_host_refusals(turn)
         _flow = await _turn_stop_recovery(turn)
@@ -1559,14 +1594,19 @@ async def _run_chat(
         await _turn_stop_hook(turn)
         await _turn_release_held_markers(turn)
     except asyncio.CancelledError:
+        _cancel_tool_risk_badges(turn)  # before recovery can suspend; never awaits
         await _on_cancelled(turn)
     except AcpAuthRequired as exc:
+        _cancel_tool_risk_badges(turn)  # before recovery can suspend; never awaits
         await _on_auth_required(turn, exc)
     except AcpProcessDied as exc:
+        _cancel_tool_risk_badges(turn)  # before recovery can suspend; never awaits
         await _on_process_died(turn, exc)
     except PromptBusyExhaustedError:
+        _cancel_tool_risk_badges(turn)  # before recovery can suspend; never awaits
         await _on_prompt_busy(turn)
     except AcpError as exc:
+        _cancel_tool_risk_badges(turn)  # before recovery can suspend; never awaits
         # The exception CLASS is logged alongside the message because the
         # session-health scanner keys its prompt_stuck signal off this line, and
         # the message text is not a reliable carrier: _format_acp_error
@@ -1669,19 +1709,27 @@ async def _run_chat(
         else:
             await _on_acp_error_card(turn, exc)
     except AcpRequestTimeout as exc:
+        _cancel_tool_risk_badges(turn)  # before recovery can suspend; never awaits
         turn._msg = str(exc)
         await _on_request_timeout(turn, exc, agent_started=_agent_started)
     except _AppAgentNotLoaded as exc:
+        _cancel_tool_risk_badges(turn)  # before recovery can suspend; never awaits
         await _on_app_agent_not_loaded(turn, exc)
     except SessionClosingError:
+        _cancel_tool_risk_badges(turn)  # before recovery can suspend; never awaits
         await _on_session_closing(turn)
     except Exception as exc:
+        _cancel_tool_risk_badges(turn)  # before recovery can suspend; never awaits
         await _on_error(turn, exc)
     finally:
         running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
+        if _agent_started:
+            # Before the queue hand-off below, which can skip chat_done; never raises.
+            _wake_turn_ended(state, slot.key)
         _disarm_first_event_notice(turn)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
+        _cancel_tool_risk_badges(turn)  # never raises, never awaits
         if _timed:
             # A turn with no visible output (error, stop, tool-only, cancel)
             # still reports where its time went; emit is once per record.
@@ -1750,3 +1798,46 @@ async def _run_chat(
 # ``kiro_crew.dashboard.chat_runner.<name>`` reaches it wherever it now lives; see
 # ``kiro_crew.dashboard.chat_turn``. Run once, after this body has bound every name.
 _chat_turn.compose(globals(), _chat_turn.owner_modules())
+
+
+def _wake_turn_ended(state: Any, slot_key: str) -> None:
+    """Tell the dashboard the wake turn it was told of on *slot_key* ended, if one was."""
+    from kiro_crew.dashboard import background_tasks as _bg_dash
+
+    _bg_dash.wake_turn_ended(state, slot_key)
+
+
+def _note_kas_typed_turn(turn: Any, slot: Any, client: Any) -> None:
+    """A typed turn in a Bot's chat can read a wake KAS queued before its prompt."""
+    from kiro_crew.dashboard import background_tasks as _bg_dash
+
+    _bg_dash.note_typed_turn(turn, slot, client)
+
+
+def _note_kas_wake(state: Any, slot: Any, turn: Any, client: Any) -> None:
+    """Mark an agent-started turn KAS began for a background job, and hold it to the cap.
+
+    Only on a KAS session that started with background jobs on: its reply row names why (``slot._turn_kas_wake_sid``), its approvals follow
+    the background-turn mode rule (``turn._kas_wake``), and past the wake cap the
+    turn is stopped at its first event as a Stop pressed during its preparation
+    is (``turn._agent_cancel_owed``).
+    """
+    from kiro_crew.agent_sdk import background_tasks as _bg
+    from kiro_crew.dashboard import background_tasks as _bg_dash
+
+    try:
+        session_id, backend = _bg.provider_session(client)
+        # The session's own start decided it, not the preview's value now.
+        if backend != _bg.BACKEND_KAS or not session_id or not _bg.provider_jobs_on(client):
+            return
+        turn._kas_wake = True
+        slot._turn_kas_wake_sid = session_id
+        # This turn reads the oldest wake queued on the session; its rows name that one.
+        if _bg.STORE.take_wake(session_id):
+            _bg_dash.wake_origin_lost(state, slot.key)
+        if not _bg_dash.wake_allowed(state, slot.key):
+            turn._agent_cancel_owed = True
+        else:
+            _bg_dash.wake_turn_started(state, slot.key, session_id)
+    except Exception:  # noqa: BLE001 -- the turn still reads as an agent-started one
+        logger.debug("KAS wake turn not marked", exc_info=True)

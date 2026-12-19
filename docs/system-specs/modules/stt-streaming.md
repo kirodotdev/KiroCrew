@@ -11,7 +11,7 @@ All selectable recognisers implement streaming (`stt_stream._STREAMING_PROVIDERS
 | `local` (default) | this process, whisper.cpp held loaded by [`kiro_crew.stt`](../../../src/kiro_crew/stt/__init__.py) | free | desktop builds include the runtime; select a model and click **Download now** |
 | `apple` | the OS, on-device SpeechAnalyzer | free | macOS 26 or later, and a Swift toolchain to build the helper |
 | `transcribe` | AWS Transcribe Streaming | billed per audio-second | the `voice` extra, and a recorded AWS consent |
-| `codex` | OpenAI through Codex's ChatGPT-authenticated WebRTC transport | account-dependent usage and limits | Codex adapter (`@agentclientprotocol/codex-acp`, or `CODEX_PATH`) with voice access, ChatGPT login, and `pip install "kirocrew[voice-codex]"` |
+| `codex` | OpenAI through Codex's ChatGPT-authenticated WebRTC transport | account-dependent usage and limits | Codex adapter (`@agentclientprotocol/codex-acp`, or `CODEX_PATH`) with voice access, ChatGPT login, and the `voice-codex` extra (`aiortc`) |
 | `off` | nowhere | free | none. Every speech path answers `stt_disabled`, exactly as `stt.enabled = false` does; the live socket returns a `stt_streaming_disabled` error frame because `off` is not in `_STREAMING_PROVIDERS`. Also the value an unknown stored provider degrades to ([Legacy provider values](#legacy-provider-values)) |
 
 The batch path at `POST /api/stt/transcribe` (`transcribe.transcribe_audio`)
@@ -1003,7 +1003,7 @@ harm than good:
   the native binding, measured at 169 ms.
 - It does not block boot and does not run on the event loop: the delay plus
   `asyncio.to_thread` for the import, exactly as the idle sweep does it.
-- It does not run when memory is short: `subagent._available_memory_gb` must report at
+- It does not run when memory is short: `subagent._gateway_available_memory_gb` must report at
   least twice the model's size, and a reading that could not be taken is treated as
   "do not speculate". `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
   and a desktop install restarts the gateway with the app -- so without this an 8 GB
@@ -1014,10 +1014,10 @@ harm than good:
   one that matters in a container: `/proc/meminfo` reports the HOST there, so a 1.6 GB
   model clears a host-wide check and is then OOM-killed against the cgroup limit, and
   because this step runs on every boot that is a crash loop no config change escapes.
-  `subagent._available_memory_gb` already takes the minimum of the host reading and the
-  tightest visible cgroup headroom on every platform, so it answers the question this
-  gate is asking; `resource_status` reuses it across modules the same way, which is why
-  this does not add a second implementation.
+  `subagent._gateway_available_memory_gb` takes the minimum of the host reading and the
+  tightest visible headroom of this process's whole cgroup ancestry on every platform
+  (the model loads in-process, so a pod unit's `MemoryMax` counts), so it answers the
+  question this gate is asking without a second implementation.
 - It cannot fail the gateway. Every reason it gives up -- no model, no recognizer, a
   load that timed out -- is a state the gateway is expected to run in, so its
   done-callback consumes the exception rather than re-raising the way the sweep's
@@ -1615,9 +1615,10 @@ streamer (`stream_pinned_payload`) and so the same policy.
 
 A transfer's own cleanup removes its staging file, and a process that ends mid-transfer
 (killed, stopped past its budget, restarted) never runs it. So
-`models.remove_stale_staging` deletes a staging name only where it finds a regular file,
-named as `mkstemp` names one, six hours without a write (`_STALE_STAGING_SECS`), whose lock
-it can take. Each transfer holds its file's lock (`platform_compat.try_acquire_lock`),
+`models.remove_stale_staging` (the shared `asset_downloader.sweep_stale_staging` for the
+names `mkstemp` gives) deletes a staging name only where it finds a regular file, named as
+`mkstemp` names one, six hours without a write (`asset_downloader._STALE_STAGING_SECS`),
+whose lock it can take. Each transfer holds its file's lock (`platform_compat.try_acquire_lock`),
 where it can take one, from just after its create until its close, and the age covers the
 two moments outside it, unless a suspend or a clock jump of six hours lands inside one. A
 filesystem that cannot lock keeps every file; over NFS on Linux a lock is the process's, so

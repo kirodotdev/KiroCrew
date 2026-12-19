@@ -282,7 +282,7 @@ function remoteMediaNode(tag: 'video' | 'audio', src: string, alt?: string): Has
 
 /** Range-capable stream URL for a local clip; same image-version parameter as
  *  the /api/file-raw URL, so a rewritten file is not served from cache. */
-function localMediaUrl(path: string, version: string | null): string {
+export function localMediaUrl(path: string, version: string | null): string {
   return `/api/file-stream?path=${encodeURIComponent(path)}${version ? `&v=${encodeURIComponent(version)}` : ''}`
 }
 
@@ -296,25 +296,53 @@ function localMediaUrl(path: string, version: string | null): string {
  *  virtualized window scrolls back over it. The size learned on the first
  *  load reserves the exact box on every later mount; before anything is
  *  learned, the same fixed pending box an unloaded image gets. */
-function LocalMedia({ kind, src, label, title, compact, onError }: {
+export function LocalMedia({ kind, src, label, title, compact, onError, autoPlay = false, heldBox }: {
   kind: 'video' | 'audio'
   src: string
   label: string
   title: string
   compact: boolean
   onError: () => void
+  /** Start playing once loaded: the player replaced a press-to-play card, so
+   *  the press is the person's own gesture. */
+  autoPlay?: boolean
+  /** The box a caller already drew for this video (a press-to-play card), as
+   *  the size it was drawn with. The player holds that box until the clip's
+   *  metadata arrives, then takes the clip's own box, so the picture fills
+   *  the frame edge to edge. Any gap while it loads is black, like a player. */
+  heldBox?: { w: number; h: number }
 }) {
   // `sizedSrc` is the src whose metadata this instance has seen: a reused
   // instance handed another clip is unsized again without an effect.
   const [sizedSrc, setSizedSrc] = useState<string | null>(null)
-  const learned = kind === 'video' ? getImageDims(src) : undefined
+  // Sized once the clip's size is learned: a sound-only .mp4 reports 0x0,
+  // learns nothing, and keeps the held box.
+  const sized = sizedSrc === src && (!heldBox || !!getImageDims(src))
+  const learned = heldBox && !sized ? heldBox : (kind === 'video' ? getImageDims(src) : undefined)
+  const unsizedStyle = sized ? undefined : pendingImageBoxStyle(compact)
+  // A player that replaced a pressed card takes the focus the unmounted
+  // button had, and starts from script too: iOS Safari can ignore the
+  // `autoplay` attribute once the press handler has returned.
+  const mediaRef = useRef<HTMLVideoElement & HTMLAudioElement>(null)
+  useEffect(() => {
+    if (!autoPlay) return
+    const el = mediaRef.current
+    el?.focus()
+    el?.play()?.catch(() => {})
+  }, [autoPlay])
   return (
     <span className="block my-2">
       {kind === 'video'
         ? (
           // eslint-disable-next-line jsx-a11y/media-has-caption -- local files carry no track sidecar; captions are out of scope
           <video
+            ref={mediaRef}
             controls
+            autoPlay={autoPlay}
+            // In place on iPhone Safari, not fullscreen (the prefixed form is
+            // for older iOS).
+            playsInline
+            webkit-playsinline="true"
             preload="metadata"
             src={src}
             aria-label={label}
@@ -325,22 +353,24 @@ function LocalMedia({ kind, src, label, title, compact, onError }: {
               rememberImageDims(src, el.videoWidth, el.videoHeight)
               setSizedSrc(src)
             }}
-            className={`${learned ? reservedImageClass(compact) + ' ' : ''}${compact
-              ? 'ms-auto block max-w-[240px] max-h-[180px] rounded-md border border-border bg-bg-elevated'
-              : 'block max-w-[min(100%,760px)] max-h-[60vh] rounded-md border border-border bg-bg-elevated'}`}
-            style={learned ? reservedImageStyle(learned) : (sizedSrc === src ? undefined : pendingImageBoxStyle(compact))}
+            className={`${learned ? reservedImageClass(compact) + ' ' : ''}${heldBox ? 'object-contain bg-black ' : 'bg-bg-elevated '}${compact
+              ? 'ms-auto block max-w-[min(240px,100%)] max-h-[180px] rounded-md border border-border'
+              : 'block max-w-[min(100%,760px)] max-h-[60vh] rounded-md border border-border'}`}
+            style={learned ? reservedImageStyle(learned) : unsizedStyle}
           />
         )
         : (
           // eslint-disable-next-line jsx-a11y/media-has-caption -- local files carry no track sidecar; captions are out of scope
           <audio
+            ref={mediaRef}
             controls
+            autoPlay={autoPlay}
             preload="metadata"
             src={src}
             aria-label={label}
             title={title}
             onError={onError}
-            className={compact ? 'ms-auto block w-[240px] max-w-full' : 'block w-[28rem] max-w-full'}
+            className={compact ? 'ms-auto block w-[240px] max-w-full h-[54px]' : 'block w-[28rem] max-w-full'}
           />
         )}
     </span>

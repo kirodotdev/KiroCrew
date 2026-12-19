@@ -220,6 +220,7 @@ class SessionLifecycleOwner(Protocol):
 
     _cfg: Any
     _provider_factory: ProviderFactory | None
+    _factory_cfg: Any
     _sessions: MutableMapping[str, _SessionEntry]
     _lock: asyncio.Lock
     _closing: bool
@@ -771,6 +772,7 @@ class SessionLifecycleService:
     drain_active_turns = _fleet.drain_active_turns
     close_all = _fleet.close_all
     drain_all_providers = _fleet.drain_all_providers
+    reset_after_turns = _fleet.reset_after_turns
 
 
 __all__ = [

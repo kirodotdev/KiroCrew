@@ -52,7 +52,7 @@ from collections.abc import Callable, Generator, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from kiro_crew import (
     _sqlite_compat,
@@ -69,6 +69,10 @@ from kiro_crew import (
 )
 from kiro_crew.memory_recall_filters import _stored_instant, as_of_now
 from kiro_crew.sentence_marks import SPACED_SENTENCE_ENDS, SPACELESS_SENTENCE_ENDS
+from kiro_crew.vector_memory_runtime import semantic as semantic_memory
+
+if TYPE_CHECKING:
+    from kiro_crew.vector_memory import VectorMemoryStore
 
 logger = logging.getLogger(__name__)
 
@@ -387,6 +391,7 @@ class Identifier:
     rows, and it is what names a PR or issue number the query wrote as one
     (:func:`_naming`). Both read a row's folded search text, so ``needle`` is folded the same way.
     ``plain`` marks a number the query wrote bare, with nothing saying what it is.
+    ``fact_key`` marks a fact id, whose own row ranks ahead of rows that mention it.
     """
 
     text: str
@@ -394,6 +399,7 @@ class Identifier:
     pattern: re.Pattern[str]
     spelled: re.Pattern[str] | None = None
     plain: bool = False
+    fact_key: bool = False
 
 
 _LEFT = r"(?<![0-9A-Za-z_])"
@@ -736,11 +742,99 @@ def _unquoted(phrase: str) -> str:
     return phrase
 
 
+#: Where a fact's key is the whole key in a row's folded text, not part of a longer one.
+_KEY_LEFT = r"(?<![0-9a-z_.])"
+_KEY_RIGHT = r"(?![0-9a-z_]|\.[0-9a-z_])"
+_FACT_ID_PREFIX = "key:"
+_FACT_MEMORY_PREFIX = "[memory:key:"
+_FACT_ID_LEFT_CONTINUATION = frozenset(
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.:-"
+)
+_FACT_ID_KEY_CHARS = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_.")
+_FACT_ID_NAME_JOINERS = frozenset("-/\\@+~")
+_FACT_ID_AT = re.compile(re.escape(_FACT_ID_PREFIX), re.IGNORECASE)
+
+
+def _fact_id_can_start(query: str, start: int) -> bool:
+    return start == 0 or query[start - 1] not in _FACT_ID_LEFT_CONTINUATION
+
+
+def _fact_id_tokens(query: str) -> list[tuple[int, int, Identifier]]:
+    """Valid fact ids in *query*, each consumed as one whole token."""
+    tokens: list[tuple[int, int, Identifier]] = []
+    cursor = 0
+    while True:
+        found_at = _FACT_ID_AT.search(query, cursor)
+        if found_at is None:
+            return tokens
+        key_at = found_at.start()
+
+        bracket_start = key_at - (len(_FACT_MEMORY_PREFIX) - len(_FACT_ID_PREFIX))
+        bracketed = (
+            bracket_start >= 0
+            and query[bracket_start:key_at].casefold()
+            == _FACT_MEMORY_PREFIX[: -len(_FACT_ID_PREFIX)]
+        )
+        token_start = bracket_start if bracketed else key_at
+        cursor = key_at + len(_FACT_ID_PREFIX)
+        if not _fact_id_can_start(query, token_start):
+            continue
+
+        key_end = cursor
+        while key_end < len(query) and query[key_end] in _FACT_ID_KEY_CHARS:
+            key_end += 1
+        following = query[key_end : key_end + 1]
+        if bracketed:
+            if following != "]":
+                continue
+            key = query[cursor:key_end]
+            token_end = key_end + 1
+        else:
+            if following in _FACT_ID_NAME_JOINERS or (
+                following == ":"
+                and key_end + 1 < len(query)
+                and query[key_end + 1] in _FACT_ID_KEY_CHARS
+            ):
+                continue
+            key = query[cursor:key_end].rstrip(".")
+            token_end = key_end
+
+        written = query[key_at:cursor] + key
+        key = key.lower()
+        if semantic_memory.validate_key(cast("VectorMemoryStore", None), key) is not None:
+            continue
+        needle = memory_edit._normalized(key)
+        pattern = re.compile(_KEY_LEFT + re.escape(needle) + _KEY_RIGHT)
+        tokens.append(
+            (
+                token_start,
+                token_end,
+                Identifier(written, needle, pattern, fact_key=True),
+            )
+        )
+        cursor = token_end
+
+
 def exact_identifiers(query: str) -> tuple[list[Identifier], int]:
     """The identifiers ``exact`` looks for in *query* (the whole query as a phrase when it
     names none, without the one pair of quote marks it is wholly wrapped in), and how
-    many past ``MAX_IDENTIFIERS`` were left out."""
-    identifiers = identifier_tokens(query)
+    many past ``MAX_IDENTIFIERS`` were left out.
+
+    A memory's id as a reply prints it names that memory: a fact's ``key:<key>`` is
+    looked for as its key, which a fact's text holds without the prefix.
+    """
+    found: dict[str, Identifier] = {}
+    start = 0
+    for token_start, token_end, fact_id in _fact_id_tokens(query):
+        for ident in identifier_tokens(query[start:token_start]):
+            found.setdefault(ident.needle, ident)
+        # Assignment lets an explicit fact id replace a generic identifier for the
+        # same needle without moving the needle from its first query position.
+        found[fact_id.needle] = fact_id
+        start = token_end
+    for ident in identifier_tokens(query[start:]):
+        found.setdefault(ident.needle, ident)
+    identifiers = list(found.values())
     if not identifiers:
         text = _unquoted(query.strip())
         phrase = memory_edit._normalized(text)
@@ -751,7 +845,10 @@ def exact_identifiers(query: str) -> tuple[list[Identifier], int]:
 def exact_rows(
     rows: Iterable[dict], query: str, held_elsewhere: Iterable[str] = ()
 ) -> tuple[list[dict], bool, list[str], int]:
-    """Rows holding an identifier in *query* (or its phrase, :func:`exact_identifiers`), newest first.
+    """Rows holding an identifier in *query* (or its phrase, :func:`exact_identifiers`).
+
+    A fact explicitly requested by key comes first, so newer rows that merely mention
+    its key cannot crowd it out. Other rows are newest first.
 
     A PR or issue number is also an ordinary number, so the rows that spell it as a
     PR or issue come first and the rows that only hold the number follow. How a row
@@ -764,7 +861,7 @@ def exact_rows(
     identifiers, skipped = exact_identifiers(query)
     held: set[str] = set(held_elsewhere)
 
-    def holding() -> Iterator[tuple[tuple[bool, bool, int, str, str], dict]]:
+    def holding() -> Iterator[tuple[tuple[bool, bool, bool, int, str, str], dict]]:
         for row in rows:
             # The text the Memory page searches. An experience's id is not part of
             # it: a short number would be found inside a random id. A query that
@@ -780,8 +877,12 @@ def exact_rows(
             if not named:
                 continue
             held.update(ident.needle for ident in named)
+            own_fact_key = (
+                memory_edit._normalized(str(row["key"])) if row["kind"] != "episode" else ""
+            )
+            requested_fact = any(ident.fact_key and ident.needle == own_fact_key for ident in named)
             spelled = any(ident.spelled is None or ident.spelled.search(folded) for ident in named)
-            yield (not spelled, *_newest_first(row)), row
+            yield (not requested_fact, not spelled, *_newest_first(row)), row
 
     listed, more = _first(holding())
     missing = [ident.text for ident in identifiers if ident.needle not in held]

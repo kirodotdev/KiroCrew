@@ -55,7 +55,6 @@ from kiro_crew.config.sections import (
     SOFT_STOP_BUDGET_MAX,
     SOFT_STOP_BUDGET_MIN,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     TOOL_APPROVAL_TIMEOUT_MAX,
     TOOL_APPROVAL_TIMEOUT_MIN,
     AgentConfig,
@@ -82,7 +81,7 @@ from kiro_crew.config.sections import (
     coerce_role_efforts,
     coerce_role_models,
 )
-from kiro_crew.constants import SUBAGENT_TIMEOUT_MAX, SUBAGENT_TIMEOUT_MIN
+from kiro_crew.constants import SUBAGENT_TIMEOUT_MIN
 from kiro_crew.crewmate_worktree import coerce_branch_prefix
 from kiro_crew.session_start_sizing import AUTO as _SESSION_START_AUTO
 from kiro_crew.session_start_sizing import is_auto as _session_start_is_auto
@@ -170,16 +169,16 @@ def launched_as_managed_service() -> bool:
 
 
 def _subagent_timeout_from(raw: object, default: int) -> int:
-    """Coerce ``agent.subagent_timeout_secs``, preserving its ``0`` sentinel.
+    """Coerce ``agent.subagent_timeout_secs``, preserving its ``0`` value.
 
-    ``0`` means "use the default" and is normalized by the manager, so it must
-    survive coercion: running it through the ``[MIN, MAX]`` clamp turns a
-    documented sentinel into a 60-second deadline that kills healthy subagents.
-    Coercion still happens here as well as in ``_clamp_security_bounds``, because
-    that clamp skips non-int values and a numeric STRING (``"30"``) reaches this
-    site unbounded. A value it cannot read takes *default*, the field's.
+    ``0`` means no deadline, so it must survive coercion: running it through the
+    floor turns it into a 60-second deadline that kills healthy subagents. The
+    floor applies to a positive value only. Coercion happens here as well as in
+    the load-time floor in ``_clamp_security_bounds``, because that one skips
+    non-int values and a numeric STRING (``"30"``) reaches this site. A value it
+    cannot read takes *default*, the field's.
     """
-    value = _safe_int(raw, default, 0, SUBAGENT_TIMEOUT_MAX)
+    value = _safe_int(raw, default, 0)
     return value if value == 0 else max(SUBAGENT_TIMEOUT_MIN, value)
 
 
@@ -268,18 +267,15 @@ def _session_sort_from(raw: object, default: str) -> str:
 # (``subagent._LEGACY_DEFAULT_MAX`` — the auto-size minimum), so a value < 3 is
 # clamped UP to 3 with a warning, mirroring the > ceiling clamp. max_subagents
 # keeps a 0 floor here (0 = auto sentinel) — its 0-or-(>=3) rule is applied as a
-# special case after the generic loop. subagent_timeout_secs keeps a 0 floor for
-# the same reason: 0 is its documented "use the default" sentinel, which the
-# manager normalizes, so a MIN floor in the generic loop would turn it into a
-# 60-second deadline. Only out-of-range values are altered.
+# special case after the generic loop. subagent_timeout_secs is
+# not here: it is 0 (no deadline) or a positive limit the operator chose, with no
+# upper bound, and its floor for a positive value is its own special case below. Only out-of-range values are altered.
 # The dashboard's generic write rule for a listed key with no `_EDITABLE_CONFIG`
 # rule reads this table (`config_all_settings._security_bounds`), so a save from
 # Settings -> Advanced stays inside the same range and never trips the clamp.
 _SECURITY_BOUNDED_FIELDS: tuple[tuple[str, str, int, int], ...] = (
     ("agent", "subagent_auto_max", 3, SUBAGENT_AUTO_MAX_CEILING),
     ("agent", "max_subagents", 0, SUBAGENT_AUTO_MAX_CEILING),
-    ("agent", "subagent_max_turns", 1, SUBAGENT_MAX_TURNS_CEILING),
-    ("agent", "subagent_timeout_secs", 0, SUBAGENT_TIMEOUT_MAX),
     ("agent", "chat_turn_timeout_secs", CHAT_TURN_TIMEOUT_MIN, CHAT_TURN_TIMEOUT_MAX),
     (
         "agent",
@@ -430,19 +426,16 @@ def _clamp_security_bounds(data: dict) -> None:
                 SUBAGENT_AUTO_MAX_CEILING,
             )
 
-    # subagent_timeout_secs special case, and the reason its table floor is 0:
-    # 0 is the field's documented "use the default" sentinel, which the manager
-    # normalizes (``SubagentManager.__init__``). A MIN floor in the generic loop
-    # would rewrite that 0 to 60 and hand a healthy subagent a one-minute
-    # deadline, so 0 is preserved here and only a NON-zero value below the floor
-    # is raised to it.
+    # subagent_timeout_secs floor: 0 is no deadline and is kept; only a POSITIVE
+    # value below the floor is raised to it, because a deadline that short kills
+    # ordinary work.
     if isinstance(agent, dict):
         st = agent.get("subagent_timeout_secs")
         if isinstance(st, int) and not isinstance(st, bool) and 0 < st < SUBAGENT_TIMEOUT_MIN:
             agent["subagent_timeout_secs"] = SUBAGENT_TIMEOUT_MIN
             logger.warning(
                 "config agent.subagent_timeout_secs=%d is below the floor of %d "
-                "(0 = use the default); clamped UP to %d",
+                "(0 = no deadline); clamped UP to %d",
                 st,
                 SUBAGENT_TIMEOUT_MIN,
                 SUBAGENT_TIMEOUT_MIN,
@@ -452,7 +445,7 @@ def _clamp_security_bounds(data: dict) -> None:
                 st,
                 SUBAGENT_TIMEOUT_MIN,
                 SUBAGENT_TIMEOUT_MIN,
-                SUBAGENT_TIMEOUT_MAX,
+                SUBAGENT_TIMEOUT_MIN,
             )
 
     # tool_approval_timeout_secs cross-field case: the approval window must end
@@ -799,6 +792,9 @@ KIRO_CLI_PICK_STORED_ATTR = "_kiro_cli_pick_stored"
 
 
 def _agent_section_fields(agent_data: dict) -> AgentConfig:
+    # Local: a module-level name here would join the loader's frozen mirror list.
+    from kiro_crew.config.strands_providers import coerce_strands_providers
+
     section = _sections.SectionReader(AgentConfig, agent_data)
     return AgentConfig(
         approval_mode=section.get("approval_mode"),
@@ -824,6 +820,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         acp_failover=_sections.normalize_acp_failover(section.get("acp_failover")),
         kas_bundle=_resolved_kas_bundle(agent_data),
         kas_api_key_sign_in=section.read("kas_api_key_sign_in", _safe_bool),
+        kas_api_key_first=section.read("kas_api_key_first", _safe_bool),
         kas_persist_mcp_sign_in=section.read("kas_persist_mcp_sign_in", _safe_bool),
         kas_repair_kiro_cli_extract=section.read("kas_repair_kiro_cli_extract", _safe_bool),
         kas_refuse_plain_http_mcp_headers=section.read(
@@ -856,6 +853,8 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         strands_project_sha256=_strands_str_or_empty(section.get("strands_project_sha256")),
         strands_provider=_strands_str_or_empty(section.get("strands_provider")),
         strands_model=_strands_str_or_empty(section.get("strands_model")),
+        # Type only: what an entry may BE is judged at save and spawn.
+        strands_providers=coerce_strands_providers(section.get("strands_providers")),
         sweep_agents_backups=section.read("sweep_agents_backups", _safe_bool),
         sandbox=section.get("sandbox"),
         # deepseek_env's type coercion (a str -> str map); the values are judged where
@@ -1072,9 +1071,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
             if section.get("interactive_command_policy") == "wait"
             else section.default("interactive_command_policy")
         ),
-        subagent_max_turns=section.read(
-            "subagent_max_turns", _safe_int, 1, SUBAGENT_MAX_TURNS_CEILING
-        ),
+        subagent_max_credits=section.read("subagent_max_credits", _safe_float, 0.0),
         subagent_timeout_secs=section.read("subagent_timeout_secs", _subagent_timeout_from),
         subagent_stall_idle_secs=section.read("subagent_stall_idle_secs", _safe_int),
         completion_keep=_validated_completion_keep(section.get("completion_keep")),
@@ -1429,6 +1426,11 @@ def _feature_previews(value: object, default: dict) -> dict:
     """
     if not isinstance(value, dict):
         return default
+    value = dict(value)
+    for old, new in _sections.LEGACY_FEATURE_PREVIEW_ALIASES.items():
+        # A renamed preview keeps the person's saved switch under its new name.
+        if new not in value and isinstance(value.get(old), bool):
+            value[new] = value[old]
     return {
         name: flag
         for name, flag in value.items()
@@ -1580,6 +1582,8 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
         channels_enabled=section.read("channels_enabled", _safe_bool),
+        schedule_enabled=section.read("schedule_enabled", _safe_bool),
+        bots_enabled=section.read("bots_enabled", _safe_bool),
         folder_sort=section.read("folder_sort", _folder_sort_from),
         session_sort=section.read("session_sort", _session_sort_from),
         unfiled_sessions_above_folders=section.read("unfiled_sessions_above_folders", _safe_bool),

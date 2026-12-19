@@ -39,7 +39,7 @@ from kiro_crew.platform_compat import (
     reexec_launcher,
     reexec_python_module,
 )
-from kiro_crew.pre_exec_stops import run_pre_exec_stops
+from kiro_crew.pre_exec_stops import drain_queued_writes, run_pre_exec_stops
 from kiro_crew.restart_admission import REASON_PAUSE_HELD
 from kiro_crew.restart_session_close import close_sessions_for_restart
 from kiro_crew.safety_override import flush_breadcrumb_writes
@@ -334,6 +334,12 @@ async def _restart_gateway(
         # such owner registers its stop with the pre-exec seam.
         step("running pre-exec stops")
         await run_pre_exec_stops()
+        # The exec runs no atexit handler either, so the writes still queued in
+        # memory (the session's log, trace spans, the member event log) would die
+        # with this image: drained here, after the stops, which can still write,
+        # by the helper the exit path drains them with before its os._exit.
+        step("draining queued writes")
+        await drain_queued_writes()
         sys.stdout.flush()
         sys.stderr.flush()
         # The safety-override record publishes on a worker thread (its callers sit
@@ -354,6 +360,14 @@ async def _restart_gateway(
         # image itself, and the sessions closed above do not come back. Exit on
         # that rather than fall through to ``return True``, which reports a
         # restart that did not happen from a process that cannot serve.
+        # The gateway.log lines still queued, this restart's own steps among them,
+        # would die with the image too. Written without stopping the log listener,
+        # which a failed exec's exit below still logs through. Looked up, not
+        # imported: the update may have removed the install tree this image
+        # imports from, and only the CLI starts that listener.
+        cli_module = sys.modules.get("kiro_crew.cli")
+        if cli_module is not None:
+            await cli_module.flush_log_queue_before_exec()
         # The exec skips the orderly exit that marks the crash dump clean, so it
         # is marked here, with nothing left between the mark and the exec.
         from kiro_crew.dashboard import crash_dump_store

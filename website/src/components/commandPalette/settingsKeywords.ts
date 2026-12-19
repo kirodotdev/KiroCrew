@@ -38,7 +38,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'agent.kept-ready': ['warm pool', 'pool size', 'pre-started sessions', 'prestarted sessions', 'keep agents ready', 'faster new chat'],
   'agent.kiro-memory': ['kiro memories', 'use my kiro memory', 'kiro cli memory', 'memories from kiro'],
   'agent.max-concurrent-subagents': ['subagent concurrency', 'parallel subagents', 'how many subagents at once', 'max subagents', 'subagent limit'],
-  'agent.max-turns-per-subagent': ['subagent max turns', 'subagent turn limit', 'turn limit', 'max turns', 'tool call budget', 'subagent stops at 100 turns', 'raise subagent turns'],
   'agent.model-strands': ['strands model', 'strands model id', 'model for strands'],
   'agent.provider-strands': ['strands provider', 'strands model provider', 'set up strands'],
   'agent.retire-after': ['warm pool ttl', 'pool ttl', 'pool expiry', 'restart waiting agent'],
@@ -152,7 +151,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
 
   // Chat
   'chat.apply-folder-suggestions-automatically': ['auto file sessions', 'auto sort chats into folders', 'move chats into folders automatically'],
-  'chat.approval-mode-for-new-chats': ['default approval mode', 'start new chats on reads', 'stop asking for read-only commands', 'approval mode for new chats', 'trust reads by default', 'start new chats in trust', 'trust by default instead of yolo'],
   'chat.auto-compact-threshold': ['context window', 'compaction', 'memory', 'conversation length', 'auto compact', 'compact at percent', 'context is full', 'summarize old messages', 'compacts too early'],
   'chat.auto-open-board-in-side-panel': ['open the board automatically', 'board side panel', 'show board on start'],
   'chat.auto-open-git-in-side-panel': ['open the git panel automatically', 'git side panel', 'show git changes'],
@@ -293,9 +291,12 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction': ['jev compaction scoring', 'score compaction', 'decision model compaction'],
   'developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls': ['jev risky calls', 'flag risky tool calls', 'tool call risk'],
   'developer.app-browser-access': ['apps use the browser', 'app browser tabs', 'let apps read the browser'],
+  'developer.artifacts-via-crew-api': ['crew api data', 'read pages through the crew api', 'artifact versions via api', 'artifact comments via api', 'owner api reads'],
   'developer.let-installed-apps-chat-with-your-bots': ['installed app crew api', 'apps call the crew api', 'app grant', 'app crew api token', 'apps use v1 api'],
   'developer.app-tools-in-bot-chats': ['app tools for bots', 'apps in bot chats', 'bot app tools'],
   'developer.artifact-deploy': ['deploy an artifact', 'publish artifact', 'host artifact on aws', 'share artifact publicly'],
+  'developer.mcp-events': ['mcp events', 'events shim', 'wake bots', 'events poll'],
+  'developer.give-each-bot-its-own-slack-app-and-full-slack-tools': ['slack v2', 'channel servers', 'second slack connection', 'channel mcp server'],
   'developer.automatic-cards-for-all-sessions': ['session cards', 'all dashboards', 'auto cards', 'next steps cards'],
   'developer.chat-on-a-crew': ['remote crew chat', 'chat on another machine', 'connected crew'],
   'developer.connected-computers': ['my laptop folder', 'work on my computer', 'local folder from server', 'remote computer'],
@@ -305,14 +306,15 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.explore': ['explore menu', 'try features', 'experimental features', 'explore in top bar'],
   'developer.folder-conductor': ['folder parent chat', 'conductor at top of folder', 'folder lead chat'],
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
-  'developer.kas-sub-agents': ['kas subagents', 'engine sub-agents', 'in-engine subagents'],
+  'developer.kiro-agent-background-jobs': ['kas background jobs', 'background jobs', 'long commands in background', 'run in background', 'job ends wakes chat'],
+  'developer.kiro-agent-sub-agents': ['kas sub-agents', 'kas subagents', 'engine sub-agents', 'in-engine subagents'],
   'developer.usage-limit-windows': ['5-hour limit', 'weekly limit', 'usage window', 'credit limit reset'],
+  'developer.pause-agent-work-until-your-usage-limit-resets': ['5-hour limit', 'usage limit pause', 'pause crons at limit', 'resume after reset'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mark-out-of-date-dashboard-fields': ['stale fields', 'outdated dashboard', 'stale dashboard fields'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],
   'developer.model-for-the-small-model-judge': ['judge model', 'small judge model', 'cheap judge'],
-  'developer.pages-read-through-the-crew-api': ['crew api data', 'read pages through the crew api', 'artifact versions via api', 'owner api reads'],
   'developer.phone-widgets': ['mobile widgets', 'home screen widgets', 'kiro mobile widgets', 'ios widgets'],
   'developer.quick-worker-check-before-a-hard-choice': ['second opinion', 'worker check', 'hard choice brief', 'quick check workers'],
   'developer.remote-dispatch': ['run tasks on other machines', 'remote workers', 'dispatch to connected machines'],
@@ -327,6 +329,10 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
   'developer.worker-guidance-for-conductor-chats': ['worker guidance', 'notes for workers', 'conductor rules', 'conductor.md', 'workers folder'],
+
+  // General: the agent import and the Back up & restore configuration card.
+  'general.back-up-restore-configuration': ['import', 'import configuration', 'import settings', 'import config', 'restore', 'restore settings', 'backup', 'export', 'export settings', 'snapshot', 'config snapshot', 'settings snapshot'],
+  'general.import-from-another-agent': ['import sessions', 'import memories', 'import from claude code', 'import from gemini', 'import from codex', 'migrate from another agent', 'bring in my sessions'],
 
   // Display
   'chat.color-the-thread-header': ['title bar color', 'colored header', 'header band', 'chat header tint'],

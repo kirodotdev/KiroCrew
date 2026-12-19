@@ -392,6 +392,14 @@ access to the owner's session); that is separate future work. App Python loaded 
 the gateway process is not held off either: it runs with the gateway's privileges, as
 the first section says.
 
+A response from the app's API route (`/apps/<name>/api/`) is served on the
+dashboard's origin like the app page, so the route is for the page's own `fetch()`
+calls. An app must not return bytes it did not author (a workspace file, a proxied
+site, an upload) there as `text/html`, SVG or XML: it sends them as
+`application/octet-stream` or with `Content-Disposition: attachment`, adds its own
+`Content-Security-Policy: sandbox`, or serves such pages on `backend.webOrigin`,
+which by design cannot script the dashboard.
+
 ## Future work
 
 True isolation (running app code in a separate sandboxed subprocess rather than in-process) is intentionally **out of scope** for now. Process isolation is tracked as a separate design to be revisited if/when a public app store lands. Until then, third-party executable surfaces require a per-app trust grant or `agent.apps_allow_third_party=true`; the default configuration denies them. (Corresponds to CSE finding SEC-012.)

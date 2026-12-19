@@ -100,6 +100,9 @@ _UNDELIVERED_KEY = "undelivered"
 #: Prefix for a pending acceptance's recheck wake (``pending_wake_at``).
 _RECHECK_KEY = "recheck"
 
+#: Prefix for a reported-deliverable wake. The token carries the newest row's ``seq``.
+_DELIVERABLE_KEY = "deliverable"
+
 #: The one terminal item state that means the item's bar was MET. The other two
 #: (``rejected``, ``abandoned``) close an item without meeting it, so a ledger is
 #: only a success when every item ended in THIS state. Pinned against
@@ -556,6 +559,8 @@ class WorkLedgerProbe(irq.Probe):
                     )
                 )
 
+        found.extend(self._deliverable_observations(conductor_key, item))
+
         if work_ledger.is_recheck_due(item):
             # The conductor's ``pending`` verdict named when to look again. Keyed on that
             # time: a re-read never wakes twice, a later verdict with a new time can.
@@ -621,6 +626,45 @@ class WorkLedgerProbe(irq.Probe):
                 )
         return found
 
+    def _deliverable_observations(
+        self, conductor_key: str, item: work_ledger.WorkItem
+    ) -> list[irq.Observation]:
+        """One wake for the deliverables reported since the last one, whatever the status.
+
+        Keyed on the newest row's ``seq``, so a re-read never wakes twice and the next
+        file does. Several rows that landed before this tick share one wake: the push
+        holds such a report for the batch window (``conductor_wake._fire``). The brief
+        names counts and ``seq`` numbers only; the paths are read from the item.
+        """
+        rows = item.deliverables
+        if not rows:
+            return []
+        newest = rows[0]["seq"]
+        prefix = f"{_DELIVERABLE_KEY}:"
+        last = ledger_wake.delivered_seq(conductor_key, item.item_id, watcher=self._watcher)
+        if newest <= last:
+            return []
+        fresh = [row["seq"] for row in rows if row["seq"] > last]
+        if not self._spend(
+            conductor_key, item.item_id, f"{prefix}{newest}", replaces=prefix, delivered=newest
+        ):
+            return []
+        return [
+            irq.Observation(
+                f"{_DELIVERABLE_KEY}:{item.item_id}:{newest}",
+                irq.Severity.WAKE,
+                ledger_wake.deliverable_brief(
+                    item_id=item.item_id,
+                    new=len(fresh),
+                    first_seq=min(fresh),
+                    not_held=(newest - last) - len(fresh),
+                    last_seq=newest,
+                    status=item.status or "",
+                ),
+                irq.ResetsOn.NEVER,
+            )
+        ]
+
     def _background_secs(self, item: work_ledger.WorkItem, closed: bool) -> float | None:
         """The stall text's background-launch age for a local, open worker, or None.
 
@@ -647,6 +691,7 @@ class WorkLedgerProbe(irq.Probe):
         *,
         replaces: str = "",
         cause: str = "",
+        delivered: int = 0,
     ) -> bool:
         """Whether this item may wake now, charging the budget if it does.
 
@@ -682,6 +727,7 @@ class WorkLedgerProbe(irq.Probe):
             replaces=replaces,
             watcher=self._watcher,
             cause=cause,
+            delivered=delivered,
         ):
             logger.warning(
                 "work-ledger probe: item %s's wake could not be charged; folding "

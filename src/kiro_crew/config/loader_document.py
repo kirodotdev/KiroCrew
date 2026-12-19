@@ -421,6 +421,31 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
         guidance=_sections.STRANDS_ENV_LITERAL_GUIDANCE,
     )
     _refuse_agent_env_entries(data, path)
+    # A plaintext key or header value under ``agent.strands_providers[]``: the rule of the env
+    # maps above, on the list. Refused when this write introduces it or changes the
+    # list while it stands; a list left exactly as found is named on the log only.
+    # Inline: a new module-level name here would join the loader's frozen mirror.
+    from kiro_crew.config.strands_providers import strands_providers_plaintext_ids
+
+    agent = data.get("agent") if isinstance(data, dict) else None
+    entries = agent.get("strands_providers") if isinstance(agent, dict) else None
+    ids = strands_providers_plaintext_ids(entries)
+    if not ids:
+        return
+    names = ", ".join(repr(entry_id) for entry_id in ids)
+    if _agent_key_on_disk(path, "strands_providers") == entries:
+        logger.warning(
+            "config.json already holds a plain-text key or header value in agent.strands_providers "
+            "entry %s; this write left the list as it found it, and a Strands session "
+            "on that entry is refused while it stands.",
+            names,
+        )
+        return
+    raise ConfigWriteRefused(
+        f"agent.strands_providers entry {names} holds its key or a header value in plain "
+        "text, so the config write was refused. Save the value under Settings > Secrets, "
+        "then set it to 'secret://<vault name>'."
+    )
 
 
 def _refuse_deepseek_env_plaintext(data: dict, path: Path) -> None:
@@ -1266,9 +1291,11 @@ def refresh_config_meta_stamp() -> bool:
     ``connections_ui`` launch strip is (``migration.connections_ui_strip_due``),
     whose proof is the same stamp. Nor while an
     auto-adopting superseded default is still due (``auto_adoptable``), for the
-    same reason: ``memory.index.mode``'s row reads the old stamp. A rewrite
-    logs one INFO line naming the version it replaced and the running one,
-    because the file keeps no record of the build it replaced.
+    same reason: ``memory.index.mode``'s row reads the old stamp. Nor while the
+    plain-session template carry is (``migration.star_default_template_due_on``),
+    which reads it too. A rewrite logs one INFO line naming the version it
+    replaced and the running one, because the file keeps no record of the build
+    it replaced.
 
     The read-modify-write goes through :func:`update_config_locked` — the
     required path for new ``config.json`` mutations — so the refresh holds
@@ -1324,6 +1351,10 @@ def refresh_config_meta_stamp() -> bool:
         # (``memory.index.mode``), and the old stamp is its only proof. An
         # unreadable ledger counts as empty here, so the proof is kept.
         if auto_adoptable(data, adopted=adopted_superseded_if_readable() or {}):
+            return None
+        # The same hold for the plain-session template carry, whose proof is the
+        # same stamp.
+        if _migration.star_default_template_due_on(data) is not None:
             return None
         wrote, replaced = True, stored
         return data  # update_config_locked stamps the meta block itself

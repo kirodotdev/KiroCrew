@@ -428,7 +428,7 @@ class TestReadConfigDocument:
         assert doc.base_shadow == {"agent": {"model": "base", "streaming": False}}
 
     def test_only_a_disk_read_finds_an_adoptable_default(self, config_home, monkeypatch):
-        _write(config_home / "config.json", {"agent": {"subagent_timeout_secs": 1800}})
+        _write(config_home / "config.json", {"agent": {"chat_turn_timeout_secs": 7200}})
         stats: list[tuple] = []
         real = loader._config_fingerprint
 
@@ -439,7 +439,7 @@ class TestReadConfigDocument:
         monkeypatch.setattr(loader, "_config_fingerprint", counting)
         first = loader.read_config_document()
         second = loader.read_config_document()
-        assert [e.dotted_key for e in first.adoptable] == ["agent.subagent_timeout_secs"]
+        assert [e.dotted_key for e in first.adoptable] == ["agent.chat_turn_timeout_secs"]
         assert second.adoptable == []
         assert second.data == first.data
         assert second.content_digest == first.content_digest

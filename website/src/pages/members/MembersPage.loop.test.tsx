@@ -66,7 +66,10 @@ const boardItem = (id: string, terminal = false) => ({
 
 async function renderPage(route = '/members') {
   ;(api.members as ReturnType<typeof vi.fn>).mockResolvedValue({ members: [row('alpha'), row('beta')] })
-  const utils = renderWithProviders(<MembersPage />, { route })
+  // The board query's own retry repeats a non-404 failure once (through retryPolicy).
+  // React Query's default backoff for that retry is 1 s, the same as findBy's timeout,
+  // so the error notice would race it.
+  const utils = renderWithProviders(<MembersPage />, { route, queryDefaults: { retryDelay: 0 } })
   await within(await screen.findByTestId('member-roster')).findByText('alpha')
   return utils
 }
@@ -156,9 +159,12 @@ describe('MembersPage — on-watch loop indicator', () => {
     fireEvent.click(within(card).getByRole('tab', { name: 'Schedules' }))
     const row = await within(card).findByTestId('crew-patrol-row')
     expect(await within(card).findByTestId('crew-patrol-count-error')).toHaveTextContent('Could not count its open tasks.')
+    // The notice follows the first read and its one retry.
+    expect(api.crewBoard).toHaveBeenCalledTimes(2)
     expect(within(row).getByTestId('crew-patrol-facts')).not.toHaveTextContent('tasks open')
 
     cleanup()
+    vi.mocked(api.crewBoard).mockClear()
     vi.mocked(api.crewBoard).mockRejectedValue(Object.assign(new Error('no ledger'), { status: 404 }))
     const second = await renderPage('/members?member=alpha')
     act(() => { second.store.dispatch(sseAutomation(normalizeAutomationRecord(ledgerLoop('member-alpha'))!)) })
@@ -166,7 +172,7 @@ describe('MembersPage — on-watch loop indicator', () => {
     const card2 = await screen.findByTestId('crew-profile-panel')
     fireEvent.click(within(card2).getByRole('tab', { name: 'Schedules' }))
     await within(card2).findByTestId('crew-patrol-row')
-    await waitFor(() => expect(api.crewBoard).toHaveBeenCalled())
+    await waitFor(() => expect(api.crewBoard).toHaveBeenCalledTimes(1))
     expect(within(card2).queryByTestId('crew-patrol-count-error')).toBeNull()
   })
 

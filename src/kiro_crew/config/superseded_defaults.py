@@ -420,22 +420,26 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
     ),
     # A stored 1800 reaps every subagent at 30 minutes, which is what a wide fan-out
     # of ordinary work exceeds, so the parent collects timeouts instead of results.
-    # Single meaning, like the turn ceiling above, so it auto-adopts too.
+    # Report-only since the default became no deadline: adopting removes the stored
+    # value, so an unacknowledged 1800 the operator typed would leave every run with no
+    # deadline at all, which only the operator decides. Installs adopted before keep
+    # their ledger record.
     SupersededDefault(
         dotted_key="agent.subagent_timeout_secs",
         old_default=1800,
-        new_default=10800,
+        new_default=0,
+        new_default_display="0 (no deadline)",
         changed_in="#8891",
-        auto_adopt=True,
     ),
-    # A stored 100 may be an intentional cost/turn cap. Value equality cannot
-    # distinguish that choice from a materialized default, so only an absent
-    # key follows the new budget automatically; the operator may adopt or keep.
+    # A stored 10800 is the deadline the old default put on every subagent. It may
+    # be a cap the operator chose, so the row stays report-only: adopting it lifts
+    # that deadline, which only the operator decides.
     SupersededDefault(
-        dotted_key="agent.subagent_max_turns",
-        old_default=100,
-        new_default=1000,
-        changed_in="#12203",
+        dotted_key="agent.subagent_timeout_secs",
+        old_default=10800,
+        new_default=0,
+        new_default_display="0 (no deadline)",
+        changed_in="#54932",
     ),
     # A stored 4.0 means 4 GB must stay free AFTER every start, which a 16 GB
     # laptop rarely has, so subagents never leave the queue. No suite pins a stored
@@ -691,6 +695,77 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
         note=(
             "off is the gate's rollback, and with it lessons from turns no person "
             "sent (another session, an auto-nudge, a cron run) can become standing rules"
+        ),
+    ),
+    # The fact origin gate and the private lesson dedup went from off to enforce. Older
+    # full saves wrote "off" for both, so an upgraded install keeps writing facts from
+    # turns no person sent, and keeps every copy of a lesson, with bytes nobody chose.
+    #
+    # REPORT-ONLY, no stamp gate, for the reasons of memory.lesson_origin_gate above.
+    SupersededDefault(
+        dotted_key="memory.fact_origin_gate",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#53167",
+        note=(
+            "off is the gate's rollback, and with it facts about you (pref.* and user.*) "
+            "can be written from turns no person sent"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.member_lesson_dedup",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#53167",
+        note=(
+            "off is the dedup's rollback, and with it a private store keeps every copy "
+            "of a lesson it already holds"
+        ),
+    ),
+    # Four memory stages went from off to enforce in the 0.14 line (kind routing, lesson
+    # fold and rule authority order, then the relevance rule). A config.json a build
+    # before it wrote holds "off" for each, so an upgraded install keeps the old blocks
+    # with bytes nobody chose.
+    #
+    # REPORT-ONLY, no stamp gate, for the reasons of memory.lesson_origin_gate above.
+    SupersededDefault(
+        dotted_key="memory.kind_routing",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#40085",
+        note=(
+            "off is the stage's rollback, and with it consolidation writes status notes "
+            "(a ticket, a CI run, a next step) as facts"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.lesson_fold",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#40085",
+        note=(
+            "off is the fold's rollback, and with it the rule block keeps every copy of "
+            "a near-duplicate rule"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.rule_authority_order",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#40085",
+        note=(
+            "off is the order's rollback, and with it the rule block lists rules by "
+            "relevance, not the ones you taught first"
+        ),
+    ),
+    SupersededDefault(
+        dotted_key="memory.relevance_rule",
+        old_default="off",
+        new_default="enforce",
+        changed_in="#43098",
+        note=(
+            "off is the rule's rollback, and with it a word of one or two letters "
+            "admits findings and activity into a new session"
         ),
     ),
 )
@@ -1162,6 +1237,17 @@ def _is_acked(entry: SupersededDefault, stored: object, acked: dict[str, object]
         return False
     ack = acked[entry.dotted_key]
     return type(stored) is type(ack) and stored == ack
+
+
+def drift_is_acked(entry: SupersededDefault, acked: dict[str, object]) -> bool:
+    """Whether the operator acknowledged the value a drifted *entry* reports.
+
+    A drifted entry's stored value is its ``old_default``. A key can have one row per
+    old default (a limit that moved twice), and an acknowledgment answers the one value
+    it was given for, so the key alone does not say: an operator who kept an old 100 and
+    later stores 1000 has not affirmed the 1000.
+    """
+    return _is_acked(entry, entry.old_default, acked)
 
 
 def superseded_default_drift(
@@ -1638,7 +1724,7 @@ def render_doctor_section(issues: list[str]) -> None:
         return
     unacked = 0
     for entry in drifted:
-        if entry.dotted_key in acked:
+        if drift_is_acked(entry, acked):
             print(f"  drift:       ✅ acknowledged as intentional: {drift_summary(entry)}")
         else:
             unacked += 1

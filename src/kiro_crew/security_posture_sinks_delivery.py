@@ -778,7 +778,7 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
     (
         "Host-side UI preference backup",
         "ui_prefs.py",
-        "Every value read back from `~/.kiro/crew/ui-prefs.json` before it is "
+        "Every value read back from `ui-prefs.json` before it is "
         "served by `GET /api/ui-prefs` and written into the renderer's "
         "localStorage. The values are opaque strings the server never parses, "
         "and the file sits in the agent-writable data home, so a credential "
@@ -917,5 +917,13 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "[Webhook wake] envelope is built and handed to the session's turn, and the "
         "session-written instruction is redacted with them. The same text reaches the "
         "pause notice on the bell.",
+    ),
+    (
+        "A Bot's posts through a channel server",
+        "channel_host/facade_bridge.py",
+        "Every string argument of a Bot's tool call to a channel server (the text it "
+        "posts, edits or uploads with) passes the URL and credential redactors in the "
+        "Bot's stdio facade before it reaches the server, the scrub the built-in "
+        "channel posts get.",
     ),
 )

@@ -101,7 +101,7 @@ with the date it was recorded, and take no filters:
 |---|---|
 | `words` | Rows holding every word of the query, in the order the Memory page's word search lists them. When no row holds every word, the rows holding the most of its words, most first, with a line naming the words no row holds. A word that redacting the query changed is not quoted; the reply says one was left out. When the query names an identifier (a PR or issue number, a bare number of five or six digits, a SHA, a version), the rows that mention it come first in either list, newest first; a bare four-digit number, often a year or a port, does not change the order. |
 | `meaning` | Rows closest in meaning to the query, in the order the Memory page's meaning search lists them. |
-| `exact` | Rows naming an identifier in the query (a PR or issue number, a bare number of 4 to 6 digits, a session key, a SHA, a version), newest first. For a PR or issue number, rows that write it as one come before rows that only hold the number. An identifier no row names gets the line "No stored memory mentions …". |
+| `exact` | Rows naming an identifier in the query (a PR or issue number, a bare number of 4 to 6 digits, a session key, a SHA, a version, or a memory's id as a reply prints it, such as `[memory:key:<key>]`), newest first. A fact named by its id comes before the rows that only mention its key. For a PR or issue number, rows that write it as one come before rows that only hold the number. An identifier no row names gets the line "No stored memory mentions …". |
 | `latest` | Rows holding every word of the query, newest first by the date each was last written or confirmed (an experience's creation; a fact or lesson's last write, which a write of the same value also moves). The newest row is not proof that a value is still current. |
 | `browse` | Fact and lesson rows whose key starts with the query, by key. |
 
@@ -193,7 +193,7 @@ Switches that change what is written or injected:
 | `memory.lesson_tier_policy: "enforce"` | A new consolidation lesson is a standing rule only when your own words in a message say what the rule says; otherwise it is saved as an `on_topic` finding (`"shadow"` only counts, with one extra small model call per pass that has an `always` lesson; default `"off"` does neither) | Unchanged |
 | `memory.lesson_fold: "enforce"` (default) | Unchanged | A rule that repeats another one takes no room in the rule block; the block says how many were folded, `learn_list` shows all, and rules you taught are never folded (`"off"` keeps every copy) |
 | `memory.rule_authority_order: "enforce"` (default) | Unchanged | Rules saved as yours (`learn_add`, dashboard, CLI) come first in the rule block, then inferred rules (`"off"` keeps the old order) |
-| `memory.member_lesson_dedup: "enforce"` (default) | A private store skips a lesson that copies a stored one, and retires a new near-copy before a dashboard turn sees it (turning it off restores them); lessons you taught are never folded (`"off"` keeps every copy) | Unchanged |
+| `memory.member_lesson_dedup: "enforce"` (default) | A private store skips a lesson that copies a stored one, and retires a new near-copy of a rule you taught, or of a newer one, before a dashboard turn sees it (turning it off restores them); a near-copy of an older inferred rule is kept and the rule block shows the newer one; lessons you taught are never folded (`"off"` keeps every copy) | Unchanged |
 | `memory.relevance_rule: "enforce"` (default) | Unchanged | Past findings, task facts and project and history sections join a new session only when they share a word of 3 or more letters, or a two-character Chinese, Japanese or Korean pair, with your first message; a fact also needs the private store's evidence check. The rule block is unchanged (`"off"` lets any shared word in, even a short one) |
 | `memory.dream: "propose"` | While no chat runs, an offline pass lists copies, near-copies, work status, old untagged rules, experiences no chat used for 30 days, and groups of three or more rules that say one topic in different words that it would clean up; read the list with `kirocrew memory dream list`, and mark a sample agree or disagree with `kirocrew memory dream label`. Nothing is applied, and lessons you taught are never proposed for change | Unchanged |
 | `memory.inject_memory: false` | Unchanged | Stored memory block withheld |
@@ -237,7 +237,8 @@ conservatively undercounts readiness by at most one day, avoiding counters that
 mix policy versions. A start exactly at UTC midnight keeps that day.
 
 `memory.inject_lessons_per_turn` adds lessons rather than dropping them, so its
-row reads the other way round. Seen is the follow-up turns it checked and changed
+row reads the other way round. Seen is the turns it checked, a session's first
+message included, and changed
 is the lessons `enforce` would have added. Its miss is a would-add lesson that
 the same session later recalled or re-taught: a lesson `off` held back that the
 session needed. Its control is a hashed sample of the session-start lessons,
@@ -257,6 +258,11 @@ rules and characters, and splits the misses into recalls and re-teaches.
 To try the index locally: `kirocrew config set memory.lesson_topic_index shadow`,
 then `kirocrew memory shadow report --stage lesson_topic_index` after some
 sessions. `enforce` shows it; `off` turns it off again.
+
+To see which stored lessons no recorded prompt has carried, run
+`kirocrew memory shown`: per group it counts them stored, shown and never
+shown, and lists up to `--limit N` (default 20) of the never-shown ones.
+`--since`, `--store` and `--json` work as above. Receipts: dashboard turns only.
 
 ## Memory Modes
 

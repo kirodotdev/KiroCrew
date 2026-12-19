@@ -413,7 +413,11 @@ venv puts its executables in `.venv\Scripts\`, and the macOS-only
    package the `website/` install never reaches, and `npm test` in `website/`
    needs it.
 2. **`backend`**: creates `.venv` and runs an editable install with the `dev`
-   extra (`pip install -e ".[dev]"`).
+   extra (`pip install --only-binary :all: -e ".[dev]"`). Dependencies come
+   from prebuilt wheels only, as in `install.sh`, so an older host (Amazon
+   Linux 2) gets the newest releases that have a wheel for it instead of a
+   source build. `KIROCREW_ALLOW_SOURCE_BUILDS=1 make build` lets pip compile
+   instead, on a host with a toolchain and the `-dev` headers.
 3. **stage**: `.venv/bin/python -m kiro_crew.frontend stage .` makes
    `website/dist` the served `src/kiro_crew/static/dist`: a link to
    `website/dist`, or for an edition a link to a fresh private copy. It waits at
@@ -434,7 +438,12 @@ venv puts its executables in `.venv\Scripts\`, and the macOS-only
    download fails them at the very end, after their other steps.
 
 Both targets bootstrap their toolchain first (`ensure-node.sh`,
-`ensure-python.sh`) and fall back to whatever is on `PATH` if that fails. The
+`ensure-python.sh`) and fall back to whatever is on `PATH` if that fails.
+`ensure-node.sh` gives each probe (`node -v`, `mise which node`) 10 seconds
+(`ENSURE_NODE_PROBE_SECS` changes it). When a probe runs out, the script ends
+the probe's whole process group, says which binary did not answer, and tries
+the next node it knows. A version-manager shim that cannot find its tool can
+otherwise run itself again forever. The
 backend target refuses to build a venv from an interpreter older than 3.12,
 matching `pyproject.toml`'s `requires-python`, rather than letting dependency
 resolution backtrack or the package fail at import. `ensure-python.sh` also
@@ -466,9 +475,12 @@ The equivalent by hand:
 git clone https://github.com/kirodotdev/KiroCrew.git
 cd KiroCrew
 cd website && npm install && npm run build && cd ..
-pip install -e ".[dev]"      # contributor tooling, matching `make backend`
-kirocrew kas install         # the built-in KAS engine, matching `make build`
+pip install --only-binary :all: -e ".[dev]"   # contributor tooling, matching `make backend`
+kirocrew kas install                          # the built-in KAS engine, matching `make build`
 ```
+
+Drop `--only-binary :all:` to let pip compile a dependency on a host with a
+toolchain, as `KIROCREW_ALLOW_SOURCE_BUILDS=1` does for `make backend`.
 
 ### c. Self-contained pip wheel
 
@@ -616,15 +628,16 @@ and the three Linux formats come from one backend tree packaged three times.
 
 The published, signed apps ([prebuilt downloads](../../README.md#app-downloads))
 update themselves, and the gateway bundled inside them, through the
-app's own updater. By default a new release downloads in the background and
-installs shortly after midnight in your time zone (on macOS, Windows and a Linux
-AppImage; from a .deb or .rpm it waits for your quit), or the next time you
-quit the app, whichever comes first; chats that were running pick up where they stopped
+app's own updater. With **Update overnight** turned on (it is off by default) a
+new release downloads in the background and installs shortly after midnight in
+your time zone (on macOS, Windows and a Linux AppImage; from a .deb or .rpm it
+waits for your quit), or the next time you quit the app, whichever comes first;
+chats that were running pick up where they stopped
 (by default closing the window only hides it to the tray, and the first time it
 does a notification says so; quit with **Quit Kiro Crew** (**Quit Kiro Crew and Stop Background Sessions** while the app runs a gateway it started) from the tray or the menu bar, or turn off **Keep running in the background
-after closing the window** in Settings → General → Desktop app so the close button quits). To update only when you
-choose, turn off **Update overnight** on the About page; the app then shows each
-release on the About page, and downloads it when you click Download there.
+after closing the window** in Settings → General → Desktop app so the close button quits). With it off, the
+app shows each release on the About page, and downloads it when you click
+Download there.
 A locally built app is stamped ahead of the stable channel, so on stable it gets
 no update until a newer release ships. The updater is also off when the app runs from the DMG or
 another read-only volume, from a macOS translocated copy (move it to

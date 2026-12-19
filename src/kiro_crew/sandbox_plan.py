@@ -168,6 +168,9 @@ class PlanHost:
     cc_files: tuple[str, ...] = ()
     #: ``$HOME``-relative files the cc tier re-exposes read-only inside a masked tree.
     cc_expose_files: tuple[str, ...] = ()
+    #: Seatbelt only: ``$HOME``-relative tier entries whose masks take no unlink deny,
+    #: because a tool there replaces a file by renaming a temp file over it.
+    unlink_exempt_dirs: tuple[str, ...] = ()
     #: ``$HOME``-relative crew-home ceilings, sealed read-only.
     crew_readonly_targets: tuple[str, ...] = ()
     #: ``$HOME``-relative crew-home leaves the sandbox hides.
@@ -211,9 +214,9 @@ class PlanHost:
     #: registry (``settings/mcp.json``), the user's hooks directory and every installed
     #: app's ``app.json``.
     kiro_agents_targets: tuple[str, ...] = ()
-    #: The project MCP files of :attr:`SandboxRequest.project_folder`, and the files a
-    #: hook links to outside the hooks folder, sealed read-only. FILES in the person's
-    #: own folders, so unlike the other seals they
+    #: The project MCP files of :attr:`SandboxRequest.project_folder`, and the files and
+    #: folders a hook link reaches outside the hooks folder, sealed read-only. Names in
+    #: the person's own folders, so unlike the other seals they
     #: never refuse a writable exception, window or carve-out that holds the folder:
     #: the seal is applied after those and lands on top of them.
     project_mcp_targets: tuple[str, ...] = ()
@@ -271,6 +274,10 @@ class PlanHost:
     gid: int = 0
     #: Whether the host's ssh accepts ``StrictHostKeyChecking=accept-new``.
     ssh_accept_new: bool = False
+    #: Namespace only: the data home's ``config.json`` as an operator would type it, for
+    #: the launcher's own refusals to name. Empty for the default home: the launcher
+    #: already names ``~/.kiro/crew/config.json``.
+    config_file_display: str = ""
     #: Seatbelt only: regexes (POSIX ERE, matched against the whole path) naming host
     #: UNIX sockets the agent must not ``connect()`` to. Each is a socket an unconfined
     #: host process listens on and trusts its caller's uid alone, so a same-uid agent
@@ -302,6 +309,9 @@ class PlanHost:
     #: keeps the caller's bus address (a pod unit call whose call site asked for it).
     #: Both lists above are empty then.
     session_services_kept: bool = False
+    #: Namespace only: the per-uid directory the launcher hands tmux as ``TMUX_TMPDIR``
+    #: (``sandbox_tmux._tmux_socket_dir``), or "" when it could not be made or verified.
+    tmux_tmpdir: str = ""
 
 
 @dataclass(frozen=True)
@@ -346,6 +356,10 @@ class Mask:
     write_sealed: bool = False
     #: Seatbelt only: the tree may be a plain file, so it also takes a literal write deny.
     literal_write_sealed: bool = False
+    #: Seatbelt only: a tier credential tree that is not write-sealed. Its root and its
+    #: entries cannot be moved or deleted, because the read deny is a path rule that a
+    #: moved entry would leave behind; writing in place and creating files stay allowed.
+    unlink_sealed: bool = False
 
 
 @dataclass(frozen=True)
@@ -453,6 +467,8 @@ class ConfinementPlan:
     refusals: tuple[Refusal, ...]
     #: :attr:`SandboxRequest.exec_cwd`, carried to the namespace launcher.
     exec_cwd: str = ""
+    #: :attr:`PlanHost.config_file_display`. Always empty on the Seatbelt plan.
+    config_file_display: str = ""
     #: :attr:`PlanHost.denied_socket_patterns`, which Seatbelt renders as
     #: ``network-outbound`` denies. Always empty on the namespace plan.
     denied_socket_patterns: tuple[str, ...] = ()
@@ -482,6 +498,8 @@ class ConfinementPlan:
     bus_sockets: tuple[str, ...] = ()
     #: :attr:`PlanHost.session_services_kept`.
     session_services_kept: bool = False
+    #: :attr:`PlanHost.tmux_tmpdir`. Always empty on the Seatbelt plan.
+    tmux_tmpdir: str = ""
 
     @property
     def sensitive_dirs(self) -> tuple[str, ...]:
@@ -1477,11 +1495,13 @@ def _namespace_plan(
         cancellations=cancellations,
         refusals=tuple(window_refusals + carveout_refusals + operator_refusals),
         exec_cwd=request.exec_cwd,
+        config_file_display=host.config_file_display,
         operator_readonly=tuple(operator_readonly),
         operator_writable=tuple(operator_writable),
         mask_parent_pins=host.mask_parent_pins,
         bus_sockets=tuple(dict.fromkeys(host.session_bus_sockets)),
         session_services_kept=host.session_services_kept,
+        tmux_tmpdir=host.tmux_tmpdir,
     )
 
 
@@ -1512,6 +1532,24 @@ def _seatbelt_plan(
     crew_hidden.update(host.relocated_crew_hidden)
     visible = request.extra_visible_dirs
     masked_targets = _mask_sources(dirs, host)
+    # The tier list's credential trees that also take an unlink deny, in each spelling
+    # their read deny uses (``$HOME`` and a pod's remapped home): every entry but the
+    # exempt ones and the crew-home leaves (``crew_hidden_dirs``), which have their own seals.
+    held_dirs = tuple(
+        d
+        for d in dirs
+        if d not in host.unlink_exempt_dirs and os.path.join(home, d) not in crew_hidden
+    )
+    unlink_held = {os.path.join(home, d) for d in held_dirs}
+    unlink_held.update(
+        pod_home_targets(
+            held_dirs,
+            home,
+            host.pod_os_home,
+            host.pod_grant_store_leaves,
+            host.pod_masked_subleaves,
+        )
+    )
     # Seatbelt cannot re-apply a mask nested inside a private window -- its rules cannot
     # be ordered that way -- so a window holding a masked leaf is refused.
     windows_for, window_refusals = private_windows(
@@ -1546,16 +1584,16 @@ def _seatbelt_plan(
             continue
         is_crew_secret = target in crew_hidden
         exposed = sorted(f for f in expose_abs if f.startswith(target + "/"))
+        write_sealed = is_policy_cache_dir(target) or is_voice_runtime_dir(target) or is_crew_secret
         masks.append(
             Mask(
                 path=target,
                 origin="tier",
                 exposed=tuple(exposed),
                 exposed_ancestors=tuple(window_ancestors(target, exposed)) if exposed else (),
-                write_sealed=is_policy_cache_dir(target)
-                or is_voice_runtime_dir(target)
-                or is_crew_secret,
+                write_sealed=write_sealed,
                 literal_write_sealed=is_crew_secret,
+                unlink_sealed=target in unlink_held and not write_sealed,
             )
         )
     # The seals an operator's write exception is refused for holding; the git control
@@ -1801,6 +1839,10 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
     # Only when a spawn asked for one, so every other spawn renders the same launcher.
     if plan.readonly_windows:
         payload["readonly_windows"] = list(plan.readonly_windows)
+    # Only under a data home other than the default one, so the default home renders the
+    # launcher it rendered before, byte for byte.
+    if plan.config_file_display:
+        payload["config_file_display"] = plan.config_file_display
     # Only when the operator configured the layer, so an unset key renders the launcher
     # it rendered before the layer existed, byte for byte.
     if plan.operator_readonly:
@@ -1813,4 +1855,7 @@ def namespace_payload(plan: ConfinementPlan) -> dict[str, Any]:
         payload["bus_sockets"] = list(plan.bus_sockets)
     if plan.session_services_kept:
         payload["keep_session_bus"] = 1
+    # Absent when the directory is unusable: the launcher then sets no TMUX_TMPDIR.
+    if plan.tmux_tmpdir:
+        payload["tmux_tmpdir"] = plan.tmux_tmpdir
     return payload

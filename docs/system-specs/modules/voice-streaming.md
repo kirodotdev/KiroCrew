@@ -63,7 +63,9 @@ Two properties are load-bearing:
   provider skips it — each parses text it did not author. That entry point is
   chosen over a bare `wrap_argv` because it returns BOTH layers, the OS-level
   wrap and a credential-scrubbed environment, and the child is spawned with that
-  `env`. The distinction is load-bearing rather than stylistic: on a host with no
+  `env` (on Windows minus `PSModulePath`: the engine there is Windows PowerShell
+  5.1, see `windows_powershell_env` in platform-compat.md). The distinction is
+  load-bearing rather than stylistic: on a host with no
   sandbox backend the wrap is inert, so the env scrub is the only control that
   still applies, and a TTS child has no use for the gateway's credentials on any
   platform. macOS and Linux confine normally (`say` was
@@ -562,6 +564,11 @@ speakable text. `strip_markdown()` replaces fenced code, diff blocks, widgets,
 tables, path-like inline code, and links with spoken placeholders or labels and
 removes option markers, emoji, formatting markers, and diff hunk headers. The
 thresholds and pattern details remain in `voice_reply.strip_markdown()`.
+`text_to_ssml()` speaks at most `MAX_CHARS` (2,900) characters, cut after a
+sentence end, and never returns more than `POLLY_MAX_REQUEST_CHARS` (6,000), the
+most Polly accepts in one request, tags included. A reply of short lines can pass
+that once each line break becomes a break tag; it is then cut at the latest
+earlier sentence end whose SSML fits.
 
 `_synthesize_polly()` calls `aws_consent.refuse_and_log()` before resolving or
 spawning the AWS CLI. It returns no audio when consent is absent, which lets its

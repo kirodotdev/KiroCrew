@@ -33,6 +33,7 @@ from kiro_crew.user_json import strict_json_equal
 from kiro_crew.validation import ALLOWED_LESSON_CATEGORIES
 from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
+from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime import term_index as _term_index
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
@@ -880,8 +881,9 @@ def delete_semantic(
 def search_semantic(store: VectorMemoryStore, prefix: str) -> list[dict]:
     """Search semantic memory by key prefix."""
     rows = store._fetch_all_locked(
-        "SELECT * FROM semantic_memory WHERE key LIKE ? AND is_deleted = 0 ORDER BY key",
-        (prefix.rstrip("*").rstrip(".") + "%",),
+        "SELECT * FROM semantic_memory WHERE key LIKE ? ESCAPE '\\' AND is_deleted = 0 "
+        "ORDER BY key",
+        (_episodic_search._like_literal(prefix.rstrip("*").rstrip(".")) + "%",),
     )
     return [dict(r) for r in rows]
 
@@ -1064,7 +1066,7 @@ def get_preferences_context(store: VectorMemoryStore, query_text: str = "", cap:
     When *cap* is exceeded the rows are ordered by lexical overlap with
     *query_text* — the same ranking the lesson tiers use, so a preference that
     speaks to this request survives ahead of one that does not — and kept
-    whole until the next one would cross the cap. The omission notice is never
+    whole, skipping any row that would cross the cap. The omission notice is never
     dropped: a block that silently lost rows would read as "this user has
     fewer preferences", which is the failure the cap introduces and must
     therefore report. Below the cap the rendering is byte-identical to the
@@ -1107,7 +1109,7 @@ def get_preferences_context(store: VectorMemoryStore, query_text: str = "", cap:
     for text in ranked:
         cost = len(text) + (1 if kept else 0)
         if spent + cost > room:
-            break
+            continue
         kept.append(text)
         spent += cost
     omitted = total - len(kept)

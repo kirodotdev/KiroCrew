@@ -37,7 +37,7 @@ opens the Bot as clicking its roster row does.
 | Workspace | The folder it reads and writes | the folder your `default_workspace` names — as does a name no workspace matches |
 | Memory store | The database its learned facts, rules and briefing live in | allocated for it at creation |
 | Model | Default model for its sessions | the template's pinned model, then the global default |
-| Reasoning effort | How long its sessions think before answering | the global default, or its role effort for a background worker crew; ignored by models that do not reason |
+| Reasoning effort | How long its sessions think before answering. In the Bot's own chat it covers the messages you type; a turn nobody sent (a worker report, a work-ledger wake, a heartbeat), and a card you click there, runs at `agent.role_efforts.bot_background` when that is set | the global default, or its role effort for a background worker crew; ignored by models that do not reason |
 | Description | One line about what it is for | no description shown |
 | Triggers (`triggers`) | Free text saying when work should go to it | never auto-selected; naming it still delegates to it |
 | Avatar | A ghost face with chosen traits, or an uploaded picture | a face derived from its name |
@@ -325,13 +325,15 @@ that needs a running session; the crew editor in the dashboard does check.
 Click the face on the Profile card to change the Bot's avatar there:
 pick in the avatar builder, and **Apply** saves it, with no editor to open.
 
-Each Bot has a **Soul** of its own, in the crew editor's Soul section: who the
-Bot is in your words, its personality and how it talks, up to 4,000 characters.
-It is read as a description, not as rules, so the Bot's permanent rules come
-first. With **This Soul sets how it talks** on, the Bot talks the way its Soul
-says instead of the reply style in Settings; your reply language still applies.
-Off, it uses the Settings reply style like every other chat. Only you can write
-a Bot's Soul; an empty Soul removes it.
+Each Bot has its own **Focus**, in the crew editor's Focus section: what the
+Bot pays attention to and how it replies, in your words, up to 4,000
+characters. It is added to the Bot's prompt as a description, not a rule, so
+the Bot's permanent rules come first. With **Use this in place of the reply
+style** on, the Bot replies the way its Focus says instead of the reply style
+in Settings; your reply language still applies. Off, it uses the Settings
+reply style like every other chat. Only you can write a Bot's Focus; empty
+text removes it. (This section was called Soul before; what you saved there
+is kept.)
 
 Renaming changes only the name a Bot shows: its agent name, short name,
 chat, schedules and memory stay where they are, and `--display-name=` goes
@@ -342,7 +344,10 @@ itself with the `update_self` tool, under the same rules. The same tool lets it
 change its description and its ghost face when you ask it to ("wear a cap",
 "describe yourself as the build watcher"): the change is applied at once and the
 chat shows one line saying what changed, with an **Undo** that puts the old
-value back. The undo is yours alone; the Bot has no tool for it, and it
+value back. A name or description keeps an emoji newer than Kiro Crew's
+Unicode version, as a conversation starter does, and the tool's answer names
+each control character, joiner or bidi control taken out, by its code point.
+The undo is yours alone; the Bot has no tool for it, and it
 lasts as long as the gateway runs. A Bot wearing an uploaded picture or an
 appearance pack keeps that face; only the crew editor changes those. It cannot
 change another Bot, and nothing but a message you send in the dashboard
@@ -441,8 +446,13 @@ check-ins and Heartbeat are on its Schedules tab ([Proactive](#proactive)).
   works them out, links each to its goals, and proposes them on one card
   (`set_key_results`); after you confirm, it records readings itself
   (`key_result_progress`). A reading is a number or a short note of up to 120
-  characters. A goal that cannot be measured has none. You can edit or remove
+  characters, and the tool's answer names each control character, joiner or
+  bidi control taken out of it. A goal that cannot be measured has none. You can edit or remove
   any of them; a removal can be undone right after, readings included.
+
+A goal or milestone saved on the tab names each control character, joiner or
+bidi control the save took out, by its code point, and the answer to the Bot's
+`set_goal` or `set_key_results` card names the ones its card's text left out.
 - **Reports.** The newest weekly reports and monthly reviews, each linking its
   artifact. With none yet, a link to **Schedules** shows where to turn them on;
   the Check-ins card there links back here.
@@ -492,7 +502,7 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
   chat is still kept small: when it is over 200K tokens and idle for 5 minutes
   or more, its next turn starts on a new session with its newest messages, the
   same context cap a goal conductor has (`session.context_cap`, on by default).
-  Its Soul, rules, goals, memory and schedules stay. To keep it smaller still,
+  Its Focus, rules, goals, memory and schedules stay. To keep it smaller still,
   set **Summarize old messages at** under **Settings** on the bot's **Profile**
   tab.
 - **Check-ins.** The card under the Heartbeat shows three tiles, each saying

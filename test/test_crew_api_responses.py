@@ -166,7 +166,6 @@ def test_a_field_the_contract_refuses_is_a_400(change, code) -> None:
             ]
         },
         {"input": [{"role": "user", "content": [{"type": "input_image", "file_id": "f"}]}]},
-        {"input": [{"role": "user", "content": [{"type": "input_file", "file_id": "f"}]}]},
     ],
 )
 def test_a_field_this_route_cannot_serve_yet_is_a_422(change) -> None:

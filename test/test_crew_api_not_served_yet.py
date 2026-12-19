@@ -66,6 +66,8 @@ REFUSED_FOR_ITS_OWN_SHAPE = {
     # Served: the probe names a conversation and a response that do not exist.
     "conversation": "404 not_found",
     "previous_response_id": "404 not_found",
+    # Served: the probe names a file nobody uploaded.
+    "input[].content[].type=input_file": "404 not_found",
     "input[].role=assistant": "400 invalid_request",
     "input[].role=developer": "400 invalid_request",
     "input[].role=system": "400 invalid_request",

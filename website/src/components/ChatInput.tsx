@@ -90,6 +90,7 @@ import { useComposerEditableLog } from './chat-input/editableLog'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { INPUT_DEFAULT_MAX_H, INPUT_DRAG_MIN_H, INPUT_PREFILL_MAX_H, useInputAreaKeyboardLift, useManualHeight, useStripHeights, useTextareaAutosize } from './chat-input/sizing'
 import { usePromptHistory } from './chat-input/draftHistory'
+import { useHeldPromptRecall } from './chat-input/heldPromptRecall'
 import { useUndoHistory } from '../chat-core/composer/undoHistory'
 import { useOptimizeBeforeSend, usePromptOptimizer, usePromptOptimizerEnabled } from './chat-input/optimizer'
 import { usePasteTokens } from '../chat-core/composer/pasteEditor'
@@ -512,9 +513,11 @@ function ChatInput({
     slotId, busyMode, isRunning, stopState, canSteer, onSteer: onSteerTracked, jevAutoAvailable, disabled, holdSend, voiceTranscribing, value, pasteBlocks, contextWindowTokens,
     pendingFilesCount: pendingFiles.length, pendingSessionsCount: pendingSessions.length, hasQuote: !!pendingQuote, onSend: onSendTracked, onStop, onFollowUpSend,
   })
+  const heldRecall = useHeldPromptRecall(slotId, sentMessages, value)
   // All terminal draft sends enter here before agent routing or prompt-length
   // confirmation. A terminal draft never queues or steers.
   const fireComposer = useCallback((alternate?: unknown) => {
+    heldRecall.drop()
     // A locked composer sends nothing, except into a running turn (the busy
     // controls' steer), which the lease never holds.
     if (typingLocked && !isRunning) return
@@ -526,15 +529,16 @@ function ChatInput({
       return
     }
     fireAgentComposer(alternate)
-  }, [typingLocked, isRunning, terminal.active, disabled, voiceTranscribing, connected, composerVoice, runTerminalCommand, fireAgentComposer])
+  }, [heldRecall, typingLocked, isRunning, terminal.active, disabled, voiceTranscribing, connected, composerVoice, runTerminalCommand, fireAgentComposer])
   const fireFollowUp = useCallback((text?: string, sourceKeyAtClick?: string | null) => {
+    heldRecall.drop()
     // Both chat parents consume the current draft for missing or empty text.
     if (!text && terminal.active) {
       fireComposer()
       return
     }
     sendFollowUp(text, sourceKeyAtClick)
-  }, [terminal.active, fireComposer, sendFollowUp])
+  }, [heldRecall, terminal.active, fireComposer, sendFollowUp])
   // A quick-send click sends from the host's own handler; it gets the same send
   // the ↑ segment uses, so an instant click takes the composer's busy decision.
   const selectFollowUp = useCallback((option: string, event: React.MouseEvent, sourceKeyAtClick?: string | null) => {
@@ -624,7 +628,7 @@ function ChatInput({
   const { manualHeight, setManualHeight, isTouch, dragging, dragMinHRef, inputResize, resizeHandleLifecycleRef, resetHeight } = useManualHeight({
     wrapperRef, pendingFilesCount: pendingFiles.length, pendingSessionsCount: pendingSessions.length,
   })
-  const promptHistory = usePromptHistory()
+  const promptHistory = usePromptHistory(heldRecall)
 
   // Reset manual height when input is cleared (new message sent)
   const prevValueRef = useRef(value)
@@ -1431,6 +1435,7 @@ function ChatInput({
                 onEndUndoBurst={endUndoBurst}
                 sentMessages={sentMessages}
                 historyScope={slotId}
+                heldRecall={heldRecall}
                 onEditLastRequest={onEditLastRequest}
                 ariaLabel={inputAriaLabel ?? i18nT('components.chatInput.message_input')}
                 placeholder={activePlaceholder}
@@ -1463,6 +1468,7 @@ function ChatInput({
             playwright/composer-paste-highlight-scrollbar.spec.ts the second. */}
         <textarea
           ref={composedTextareaRef}
+          dir="auto"
           aria-label={inputAriaLabel ?? i18nT('components.chatInput.message_input')}
           data-composer-input=""
           spellCheck={spellCheck}
@@ -1473,7 +1479,7 @@ function ChatInput({
           // Chromium paints no `text-overflow` on a `::placeholder`, so the cut tail
           // fades out instead, the way the app's other cut edges do.
           className={/* focus-cue-ok: maintainer decision -- the glass dock holding this textarea does not change on focus (no ring, no colour, no shadow step; index.css `.glass-shadow`), and a ring on the textarea itself is not wanted either; the caret is the composer's focus indicator. */ `relative block w-full [scrollbar-gutter:stable] bg-transparent border-none ${INPUT_TYPO} text-text outline-hidden min-h-[44px] max-h-[50vh] placeholder:text-muted resize-none ${placeholderIsHint ? 'placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:[mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)] placeholder:[-webkit-mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)]' : ''} ${manualHeight !== null ? 'flex-1' : ''} ${disabled ? 'opacity-40 pointer-events-none' : ''} ${optimizing ? 'opacity-30' : ''}`}
-          style={manualHeight !== null ? { height: '100%' } : undefined}
+          style={{ unicodeBidi: 'plaintext', textAlign: 'start', ...(manualHeight !== null ? { height: '100%' } : {}) }}
           placeholder={activePlaceholder}
           // A disabled composer takes no keystrokes either: `pointer-events-none`
           // alone still lets a focused textarea be typed into.

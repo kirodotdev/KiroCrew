@@ -56,12 +56,12 @@ export function parseTs(ts: string | number): Date {
 
 export function dateGroup(d: Date): string {
   const now = new Date()
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const yesterday = new Date(today.getTime() - 86400000)
-  const weekAgo = new Date(today.getTime() - 6 * 86400000)
-  if (d >= today) return i18nT('components.notifications.notifMeta.today')
-  if (d >= yesterday) return i18nT('components.notifications.notifMeta.yesterday')
-  if (d >= weekAgo) return i18nT('components.notifications.notifMeta.this_week')
+  // Civil-day count: a local day is 23h or 25h across a DST change, so subtracting 86400000 ms drifts an hour.
+  const dayOf = (x: Date) => Math.floor(Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()) / 86_400_000)
+  const daysAgo = dayOf(now) - dayOf(d)
+  if (daysAgo <= 0) return i18nT('components.notifications.notifMeta.today')
+  if (daysAgo === 1) return i18nT('components.notifications.notifMeta.yesterday')
+  if (daysAgo <= 6) return i18nT('components.notifications.notifMeta.this_week')
   return fmtDateFields(d, { year: 'numeric', month: 'short' })
 }
 
@@ -317,12 +317,14 @@ export function fmtFull(ts: string | number): string {
 /** Markdown → plain-text excerpt: images keep their alt text, links
  *  their label. Paired formatting delimiters are unwrapped; code contents and
  *  unpaired markers remain literal. Prose paragraphs are joined with a visible
- *  separator. Shared by notification previews and the transcript turn minimap. */
+ *  separator. Shared by notification previews, the transcript turn minimap,
+ *  and the desktop agent's caption under its mark. */
 export function stripMd(text: string): string {
   // A body arrives from persisted rows and the API, so the type is a hope,
   // not a guarantee: a legacy or corrupted row can carry a truthy non-string.
-  // Three consumers call this (OS banner, feed excerpt, minimap); guarding
-  // here keeps a bad row from throwing past any of them.
+  // Four consumers call this (OS banner, feed excerpt, minimap, the desktop
+  // agent's caption); guarding here keeps a bad row from throwing past any of
+  // them.
   if (typeof text !== 'string') return ''
   // The separator idiom the detail panel already uses between a label and a
   // session title. Punctuation, not copy.

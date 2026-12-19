@@ -41,7 +41,6 @@ logger = logging.getLogger("kiro_crew.config.loader")
 # GET /api/config/kirocrew response (which serializes a freshly loaded config)
 # reports the clamped value rather than the tampered one.
 SUBAGENT_AUTO_MAX_CEILING = 64  # agent.subagent_auto_max — concurrent subagent ceiling
-SUBAGENT_MAX_TURNS_CEILING = 1000  # agent.subagent_max_turns — per-subagent turn budget
 POOL_SIZE_MAX = 10  # session.pool_size — pre-warmed process pool
 
 # agent.chat_turn_timeout_secs — wall-clock ceiling for one chat turn. The ACP
@@ -249,8 +248,9 @@ FOLDER_SORT_MODES: tuple[str, ...] = ("custom", "name", "created")
 FOLDER_SORT_DEFAULT = "custom"
 # The sidebar's session sort keys: last activity, creation time or title, each
 # both ways, ``manual``, the person's own drag order (kept by
-# ``dashboard.pinned_session_order``), and ``active-then-date``, the running
-# sessions first and then the rest, each part newest activity first. The loader
+# ``dashboard.pinned_session_order``), ``active-then-date``, the running
+# sessions first and then the rest, and ``unread-then-date``, the unread sessions
+# first and then the rest, each part newest activity first. The loader
 # normalizes to this set and the PATCH allowlist accepts exactly it; the
 # frontend's ``SortKey`` mirrors this list. A build without a key reads it as
 # the default, ``date-desc``.
@@ -263,6 +263,7 @@ SESSION_SORT_MODES: tuple[str, ...] = (
     "name-desc",
     "manual",
     "active-then-date",
+    "unread-then-date",
 )
 # The "Translucent panels" (Liquid Glass) switch as the workspace stores it: a
 # string like ``theme_mode``, with ``""`` for "never chosen here" so the browser's
@@ -383,7 +384,9 @@ def read_warm_task_brief_away_minutes(section: "SectionReader") -> int:
 _WARNED_RESOURCE_LIMIT_KEYS: set[str] = set()
 
 
-def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> int | None:
+def _limit_int(
+    value: object, key: str, *, lo: int, hi: int | None = None, off: int | None = None
+) -> int | None:
     """Coerce one ``resource_limits`` value, or ``None`` when it is out of domain.
 
     ``None`` means "no usable value here" and is deliberately NOT a number: each
@@ -413,6 +416,8 @@ def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> in
       file; checking after truncation would let a value below the floor land back
       inside it (``int(-0.5) == 0`` passes a ``>= 0`` floor and then reads as
       "leave inherited", removing the ceiling entirely).
+    - ``off`` is the one value kept outside ``[lo, hi]``: a key whose off switch
+      lies below its range (``slice_reclaim_trigger_pct``: ``0``, then 50..99).
 
     Every refusal is logged once per key per process: the value is security
     relevant, so an operator must not have to infer it was dropped.
@@ -443,8 +448,11 @@ def _limit_int(value: object, key: str, *, lo: int, hi: int | None = None) -> in
     # ``int(-0.5) == 0`` satisfies a ``>= 0`` floor and then reads as this
     # block's "leave inherited" sentinel, REMOVING the ceiling the operator was
     # trying to set.
-    if value < lo or (hi is not None and value > hi):
-        _refuse(f"is outside the accepted range [{lo}, {hi if hi is not None else 'unbounded'}]")
+    if value != off and (value < lo or (hi is not None and value > hi)):
+        also = "" if off is None else f" or {off}"
+        _refuse(
+            f"is outside the accepted range [{lo}, {hi if hi is not None else 'unbounded'}]{also}"
+        )
         return None
     if isinstance(value, float) and not value.is_integer():
         # A fraction that truncates to zero is refused whatever its sign. Zero
@@ -569,6 +577,8 @@ class ResourceLimitsConfig:
             "range uses the module default. Emitted only when the cpu "
             "controller is delegated to the user manager.",
             nullable=True,
+            min=1,
+            max=10000,
         ),
     )
     max_cpu_percent: int | None = field(
@@ -620,6 +630,7 @@ class ResourceLimitsConfig:
             "slice ceiling slows every runtime. Unset or out of range (1-100) "
             "uses the default (90); 0 emits no MemoryHigh at all. Linux only.",
             nullable=True,
+            max=100,
         ),
     )
     slice_reclaim_trigger_pct: int | None = field(
@@ -634,6 +645,9 @@ class ResourceLimitsConfig:
             "by every gateway of the user), 50-99 is accepted and anything else "
             "uses 95. Never runs inside a pod. Linux with cgroup v2 only.",
             nullable=True,
+            min=50,
+            max=99,
+            off_value=0,
         ),
     )
     xdist_auto_cap: int | None = field(
@@ -683,7 +697,11 @@ class ResourceLimitsConfig:
                 section.get("scope_memory_high_pct"), "scope_memory_high_pct", lo=0, hi=100
             ),
             slice_reclaim_trigger_pct=_limit_int(
-                section.get("slice_reclaim_trigger_pct"), "slice_reclaim_trigger_pct", lo=0, hi=99
+                section.get("slice_reclaim_trigger_pct"),
+                "slice_reclaim_trigger_pct",
+                lo=50,
+                hi=99,
+                off=0,
             ),
             xdist_auto_cap=_limit_int(section.get("xdist_auto_cap"), "xdist_auto_cap", lo=-1),
         )

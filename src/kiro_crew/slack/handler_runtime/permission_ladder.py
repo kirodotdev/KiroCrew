@@ -81,6 +81,20 @@ if TYPE_CHECKING:
     )
 
 
+def _yolo_for(turn: Any, session_key: str) -> bool:
+    """A live YOLO for this turn: the gateway's, or its channel's own (``/yolo on``
+    there while YOLO is per chat), read per request so a lapse stops it mid-turn."""
+    from kiro_crew.dashboard import chat_yolo
+
+    if is_yolo_mode():
+        return True
+    try:
+        sessions = turn.sessions
+    except (AttributeError, UnboundLocalError):
+        return False
+    return chat_yolo.slack_channel_live(sessions, session_key)
+
+
 def _batch_refusal_outcome(client, request_id):
     """``(outcome, metadata)`` for a Slack SEL row when ``approve_tool`` answered
     ``False``: the batch write guard's own labels when it refused this request
@@ -208,24 +222,27 @@ async def _answer_permission_request(
         await asyncio.to_thread(
             mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
         )
-    ) + await person_ask.held_phrases(event, soft_confirm=not is_yolo_mode())
+    ) + await person_ask.held_phrases(event, soft_confirm=not _yolo_for(turn, session_key))
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
     tool_result = None
     if context_builder:
+        from kiro_crew.hooks import approver_present
         from kiro_crew.wrapper_chain import effective_agent
 
-        tool_result = await run_in_tool_gate_pool(
-            context_builder.hooks.on_tool_call,
-            event.title,
-            on_queue_timeout=hook_gate_busy,
-            session_key=session_key,
-            agent=_agent or "",
-            # The agent that serves the thread, so a bound grant's launch is checked.
-            served_agent=effective_agent(client),
-            **hook_gate_kwargs(event),
-        )
+        # Every request here can reach the Slack approval prompt below.
+        with approver_present():
+            tool_result = await run_in_tool_gate_pool(
+                context_builder.hooks.on_tool_call,
+                event.title,
+                on_queue_timeout=hook_gate_busy,
+                session_key=session_key,
+                agent=_agent or "",
+                # The agent that serves the thread, so a bound grant's launch is checked.
+                served_agent=effective_agent(client),
+                **hook_gate_kwargs(event),
+            )
     _deny_reason: str | None = None
     _deny_error = "hook_deny"
     _deny_meta: dict[str, str] | None = None
@@ -352,7 +369,9 @@ async def _answer_permission_request(
         )
         return False
 
-    if approval_mode == APPROVAL_AUTO and not _held:
+    # ``auto``, Trust and YOLO answer a plan handoff alone (``held_past_trust``).
+    _trust_held = person_ask.held_past_trust(_held)
+    if approval_mode == APPROVAL_AUTO and not _trust_held:
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -382,7 +401,7 @@ async def _answer_permission_request(
     # Session Trust is the owner's grant: a shared user's turn still asks, unless
     # that sender holds a grant of their own on this session and the call is the
     # turn's own, not a helper agent's.
-    _yolo_now = is_yolo_mode()
+    _yolo_now = _yolo_for(turn, session_key)
     if is_shared_listed(turn.user_id):
         from kiro_crew.slack import thread_trust
 
@@ -391,7 +410,7 @@ async def _answer_permission_request(
         ) and thread_trust.sender_trusted(turn.sessions, session_key, turn.user_id, event)
     else:
         _session_trusted = is_session_trusted(session_key)
-    if not _held and (_yolo_now or _session_trusted):
+    if not _trust_held and (_yolo_now or _session_trusted):
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)

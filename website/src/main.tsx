@@ -46,6 +46,8 @@ import { ensureCatalog, i18next, initI18n, isCatalogChunkError } from './i18n/la
 import { isSpeculativeTerminalChunkError } from './components/terminalSessions'
 import { isSpeculativeAppRegistryChunkError } from './components/appRegistryPrefetch'
 import { isSpeculativePublishPanelChunkError } from './components/publishPanelLoad'
+import { isSpeculativeNotificationSheetChunkError } from './components/notifications/notificationSheetLoad'
+import { isUnpromptedChunkError } from './components/unpromptedChunkLoads'
 import { isGuideEngineChunkError } from './guide/guideEngineLoader'
 import { isKatexChunkError } from './components/markdown/lazyKatex'
 import { DEFAULT_LANGUAGE } from './i18n/languages'
@@ -144,6 +146,10 @@ window.addEventListener('vite:preloadError', (event) => {
   if (isSpeculativeAppRegistryChunkError(preloadError)) { event.preventDefault(); return }
   // Nor is the artifact page's idle warm-up of its publish panel (publishPanelLoad.ts).
   if (isSpeculativePublishPanelChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is the notification sheet's idle warm-up of its feed (notificationSheetLoad.ts).
+  if (isSpeculativeNotificationSheetChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is a part an agent or a startup app mounts unasked (unpromptedChunkLoads.ts).
+  if (isUnpromptedChunkError(preloadError)) { event.preventDefault(); return }
   // Nor is the guide engine, loaded when a guide arrives (guideEngineLoader.ts).
   if (isGuideEngineChunkError(preloadError)) return
   // Nor is KaTeX: math stays TeX source and the next math block retries (lazyKatex.ts).

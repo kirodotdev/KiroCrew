@@ -282,6 +282,8 @@ def _matches_gate_rows(
     """
     if not path_str:
         return False
+    if _is_device_namespace(path_str):
+        return True  # refused as written: see _is_device_namespace
     try:
         if candidates is None:
             candidates = _candidate_forms(path_str, base_dir, pre_resolved=pre_resolved)
@@ -514,6 +516,8 @@ def sensitive_path_refusal(path_str: str, base_dir: str | None = None) -> str | 
 def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> str | None:
     """:func:`is_sensitive_write_path` as reason-or-``None``: same decision, a stall
     still refuses, worded as the stall :func:`sensitive_path_refusal` words it."""
+    if _is_device_namespace(path_str):
+        return f"Blocked: access to sensitive path: {path_str}"  # before any candidate is built
     try:
         # One candidate and one anchor-root resolution for every list below.
         candidates = _candidate_forms(path_str, base_dir) if path_str else set()
@@ -681,6 +685,8 @@ def path_contains_sensitive(
     """
     if not dir_str:
         return False
+    if _is_device_namespace(dir_str):
+        return True  # refused as written: see _is_device_namespace
     try:
         roots = _decision_roots(inline=pre_resolved)
         target_sets = [_home_dir_targets(_SENSITIVE_HOME_DIRS, inline=pre_resolved, roots=roots)]
@@ -1017,6 +1023,7 @@ from .paths_lists import (  # noqa: E402
 from .paths_resolver import (  # noqa: E402
     PathResolutionStalled,
     _fold_windows_alias,
+    _is_device_namespace,
     _path_resolve_clock,
     _path_resolve_degraded,
     _path_resolve_lock,
@@ -1056,6 +1063,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CREW_MCP_JSON_LEAF,
         _CREW_MCP_REGISTRY_ROWS,
         _CREW_SECRET_LEAVES,
+        _DESKTOP_COOKIE_DIRS,
+        _DESKTOP_PACKAGE_NAMES,
+        _DESKTOP_USER_DATA_PARENTS,
         _KIRO_AGENTS_DIR,
         _KIRO_HOOKS_DIR,
         _KIRO_MATE_AGENTS_DIR,
@@ -1067,6 +1077,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.security.paths_resolver import (  # noqa: F401
         _CHILD_FAULT_WARN_STREAK,
+        _DOT_DOT_SEGMENT_RE,
         _FS_BLOCKING_SYSCALLS,
         _FS_BLOCKING_SYSCALLS_BY_ARCH,
         _ON_WINDOWS,
@@ -1083,7 +1094,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PATH_RESOLVE_WAIT_WINDOW_SECS,
         _UNC_PREFIX_RE,
         _WIN_DEFAULT_STREAM_RE,
+        _WIN_DEVICE_NS_RE,
         _WIN_LOCAL_NS_RE,
+        _WIN_LOOPBACK_ADMIN_SHARE_RE,
         StallCause,
         StallStage,
         _absolutized,
@@ -1093,9 +1106,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_fault_streak,
         _child_fault_warned,
         _child_request,
+        _climbs_past_drive,
         _expanded_spellings,
         _extend_cooldown,
+        _fold_loopback_admin_share,
         _fold_same_file_alias,
+        _fold_windows_namespace,
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
@@ -1115,6 +1131,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ResolvedT,
         _run_resolution_bounded,
         _running_event_loop,
+        _spelling_joins,
         _stall_prefix,
         _tool_expandvars,
         _trim_windows_name_ends,

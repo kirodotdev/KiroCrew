@@ -2651,8 +2651,10 @@ if await ctx.spawn.can_require(["tools_allowlist"], "player") == "ok":
 The only guarantee today is `tools_allowlist`: the model is offered only the tools the
 agent file lists, and no sub-agent tool. The manifest asks for it with
 `"permissions": {"harnessRequirements": ["tools_allowlist"]}`, which an install does not
-approve: it waits for the owner, as does a name an update adds. A name the host does not know
-is kept on disk and grants nothing.
+approve: it waits for the owner, as does a name an update adds. The install and update
+screens say what the app may ask for, and the owner approves it on the app's page, with the
+app's other waiting permissions. A name the host does not know is kept on disk and grants
+nothing.
 
 With `require`, the host checks the name, the owner's approval, and that the agent file is
 bounded: it lists its tools by literal name, with no `"*"`, no pattern (`*`, `?` or `[`
@@ -3821,7 +3823,7 @@ print(done.reply)
 | `model` | `""` (the session's default) or a model id the person chose, in the shape every spawn surface accepts; never pick a model id yourself |
 | `effort` | `""` (the default) or one of `low`, `medium`, `high`, `xhigh`, `max` |
 | `on_event` | Called with a `TurnEvent(kind="tool", title, step)` for each tool the agent calls: the title through the credential redactor and cut to 200 characters, never the tool's input or output. An awaitable it returns is awaited for at most 5 seconds; an exception it raises is ignored |
-| `keep_transcript` | Level 40. `True` keeps the task's transcript when it answers, and the gateway records it as your app's own turn: `PooledTurn.resume` is that record's id, for [`ctx.chat_launch.prepare`](#chat-launch-ctxchat_launch). Only a persistent Kiro CLI session is kept; anything else, or a failed record write, answers `resume=""` and never fails the task |
+| `keep_transcript` | Level 40. `True` keeps the task's transcript when it answers, and the gateway records it as your app's own turn: `PooledTurn.resume` is that record's id, for [`ctx.chat_launch.prepare`](#chat-launch-ctxchat_launch). Only a persistent Kiro CLI or KAS session is kept; anything else, or a failed record write, answers `resume=""` and never fails the task |
 
 It returns a `PooledTurn(reply, resume, credits, turns, stopped)` (the last three from
 level 43, below), `resume` being `""` unless the task kept its transcript. A malformed `label`, `model` or `effort`
@@ -4374,8 +4376,10 @@ the installed `Path`:
   try it again once the first ends, or give each file its own folder.
 - No other file of yours is replaced or removed. The bytes go to a hidden staging file the
   call creates itself (`.<random>.kc-dl`, so a `<name>.part` of yours is left alone), which
-  is gone when the call returns or raises. The folder keeps an empty `.kc-dl.lock` file,
-  the lock every download there takes; leave it in place.
+  is gone when the call returns or raises. One left by a download whose process ended
+  mid-transfer is removed by the next download into that folder; until then the folder's
+  `.kc-dl.lock` file, the lock every download there takes, names it. Leave that file in
+  place.
 
 It raises `ValueError` or `TypeError` for a refused argument before anything is opened,
 and `VerifiedDownloadError` (an `OSError`, from `kiro_crew.apps.backend_sdk`) when nothing
@@ -5476,6 +5480,35 @@ The standalone package exports `KiroCrewClient`, `KiroCrewError`, `ErrorCode`,
 `AppManifest`, `AppLifecycleSDK`, `GatewayManager` or proxy-auth helpers. Validate
 manifests through the main package's install path, manage the Gateway with the `kirocrew` CLI, and use
 `kiro_crew.apps.proxy_auth` only from a backend that can import the main package.
+
+### Host-local helpers
+
+`kirocrew_client.host_local` holds the
+[Backend SDK](#backend-sdk-kiro_crewappsbackend_sdk) helpers an app's own process can
+run by itself, so an app that does not import `kiro_crew` keeps the same behaviour. It is standard library only: importing it loads none of the HTTP
+clients' dependencies, and nothing in it calls the Gateway. It is not in
+`1.0.0a1`; the first `kirocrew-client` release after it carries it.
+
+| Area | Names |
+|---|---|
+| Platform | `IS_POSIX`, `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX` |
+| Files | `is_link_or_junction` (a Windows junction counts as a link), `open_file_no_reparse` (`O_NOFOLLOW`; every reparse point refused on Windows) |
+| Processes | `kill_and_reap`, `kill_process_tree`, `kill_process_tree_async`, `kill_popen_tree`, `process_descendants`, `run_killing_tree_on_timeout`, `REAP_TIMEOUT_SECS` |
+| Liveness | `pid_identity_alive`, `current_process_identity`, `pid_exists` (none of them sends `os.kill(pid, 0)` on Windows, where it terminates the target) |
+| Tools | `trusted_git_bin`, `trusted_system_bin`, `trusted_system_bin_quiet` (fixed system folders, never `PATH`) |
+| Threads | `blocking_pool`, `EnqueueOnlyThreadPoolExecutor` (`submit` never waits on a thread start) |
+| Git | `GitHookScanError`, `git_hook_disable_args_unsandboxed` and its `_async` form, `config_hook_disable_args`, `reap_stale_tmp_packs`, `TMP_PACK_MAX_AGE_S` |
+
+```python
+from kirocrew_client.host_local import kill_and_reap, trusted_git_bin
+```
+
+What needs the host's authority is not here. The Backend SDK's
+`git_hook_disable_args` lists the hook names inside the Gateway's OS sandbox, so a
+git call that runs in that sandbox keeps using it; `git_hook_disable_args_unsandboxed`
+is for a git the app's process runs itself, and `config_hook_disable_args` takes the
+caller's own runner. Each name copies the host's implementation, so a check the host
+tightens later reaches an app only through a new release of this package.
 
 ---
 

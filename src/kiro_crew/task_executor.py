@@ -104,13 +104,14 @@ from kiro_crew.task_models import (
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.task_review_verdict import read_review_verdict
 from kiro_crew.task_status_file import fail_on_declared_failure
-from kiro_crew.task_test_program import _test_command_start_problem, windows_batch_argv
+from kiro_crew.task_test_program import _test_command_start_problem
 from kiro_crew.task_unattended import (
     HEADLESS_DENY_REASON,
     HEADLESS_RUNG,
     fail_on_unattended_refusals,
 )
 from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.windows_programs import windows_batch_argv
 from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
@@ -882,11 +883,13 @@ async def execute_task(
                 # chat shows at session start.
                 spec_keys_noticed = True
                 try:
-                    await on_notify(
-                        f"Note: Task {task.index}: agent settings not applied",
-                        spec_keys_notice(_spec_agent, list(_spec.lost)),
-                        run=run,
-                    )
+                    _keys_text = spec_keys_notice(_spec_agent, list(_spec.lost))
+                    if _keys_text:
+                        await on_notify(
+                            f"Note: Task {task.index}: agent settings not applied",
+                            _keys_text,
+                            run=run,
+                        )
                 except Exception:
                     logger.debug("spec keys notice failed", exc_info=True)
             # The step's permission ladder, rebuilt when a mode switch changes
@@ -962,15 +965,15 @@ async def execute_task(
                 elif event.kind == EVENT_TOOL_CALL:
                     _attempt_emitted = True
                     # Fire PreToolUse hooks for auto-approved tools (informational only).
-                    # On a gated turn this frame precedes the call's permission request,
-                    # so nothing has approved it yet.
+                    # This frame precedes the call's permission request on every turn, so
+                    # it records the call, not a decision; the permission path logs the verdict.
                     sel().log_tool_invocation(
                         session_key=session_key,
                         agent=agent or "kirocrew",
                         source="taskrunner",
                         tool_name=event.title,
                         tool_kind=event.tool_kind,
-                        outcome="invoked" if _spec.gated else "auto_approved",
+                        outcome="invoked",
                         metadata={"task": task.index, "task_id": run.task_id},
                     )
                     # A gated turn runs them on the permission request instead.
@@ -1014,7 +1017,9 @@ async def execute_task(
                 )
             sessions.record_success(session_key)
             # Per-interaction telemetry, as every landed-turn engine reports it.
-            record_interaction_event(client, session_key, "task")
+            record_interaction_event(
+                client, session_key, "task", usage=getattr(_complete_event, "usage", None)
+            )
             # The prompt (with any re-injected context) reached the model and
             # the turn completed, so the finally must NOT restore the flag. A
             # cancelled or stalled stream, or one that ended without any
@@ -1360,6 +1365,7 @@ async def execute_task(
                 from kiro_crew.taskq.dependency import (
                     classify_exception,
                 )
+                from kiro_crew.usage_limit_pause import SCOPE as USAGE_LIMIT_SCOPE
 
                 signal = classify_exception(exc)
             if signal is not None and taskq is not None:
@@ -1375,7 +1381,20 @@ async def execute_task(
                     f"{signal.kind}: {signal.detail or exc}",
                     run=run,
                 )
-                resumed = await taskq.admission.yield_dependency(taskq, signal)
+                # A wait for a usage limit's reset is no stall: the watchdog skips the run
+                # while any of its steps waits, re-admission included (parallel steps
+                # share the run, so it is a count), and its clock restarts after.
+                limit_wait = signal.dependency_scope == USAGE_LIMIT_SCOPE
+                if limit_wait:
+                    run.__dict__["_usage_limit_waiting"] = (
+                        run.__dict__.get("_usage_limit_waiting", 0) + 1
+                    )
+                try:
+                    resumed = await taskq.admission.yield_dependency(taskq, signal)
+                finally:
+                    if limit_wait:
+                        run.last_task_time = _time.time()
+                        run.__dict__["_usage_limit_waiting"] -= 1
                 if not resumed:
                     task.status = TaskStatus.FAILED
                     task.error = (

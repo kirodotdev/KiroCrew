@@ -167,6 +167,17 @@ Tool permission prompt (same keys as kiro-cli chat):
     )
     headless.add_argument("--cwd", metavar="DIR", help="Project directory for the chat (absolute)")
     headless.add_argument(
+        "--folder",
+        metavar="ID_OR_PATH",
+        help="Sidebar folder to file the new chat in: a folder id or a '/'-separated path "
+        "of folders that exist. An unknown folder ends the run before the chat opens",
+    )
+    headless.add_argument(
+        "--title",
+        metavar="TEXT",
+        help="Title of the new chat (default: headless <UTC time>)",
+    )
+    headless.add_argument(
         "--timeout",
         type=float,
         default=None,
@@ -1270,6 +1281,13 @@ def register_memory_parser(sub: _Commands) -> None:
         "--store", default=None, help="Store to read (default: the default store)"
     )
     shadow_report.add_argument("--json", action="store_true", help="Print JSON")
+    mem_shown = mem_sub.add_parser("shown", help="Report which lessons recorded prompts carried")
+    mem_shown.add_argument("--since", default=None, help="Start no earlier than YYYY-MM-DD or <n>d")
+    mem_shown.add_argument("--store", default=None, help="Store to read (default: default store)")
+    mem_shown.add_argument(
+        "--limit", type=positive_int, default=20, help="Never-shown lessons to list (default 20)"
+    )
+    mem_shown.add_argument("--json", action="store_true", help="Print JSON")
 
 
 def register_agent_parser(sub: _Commands) -> None:

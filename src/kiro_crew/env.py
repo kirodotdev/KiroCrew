@@ -26,7 +26,7 @@ from kiro_crew.env_krb5_keyring import (  # noqa: F401  (re-exported from env)
     _warn_keyring_ccache_once,
     krb5_keyring_ccache,
 )
-from kiro_crew.env_mise import _mise_bin
+from kiro_crew.env_mise import _mise_bin, _pin_mise_dirs
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 # ``uv`` is a declared dependency shipped as a wheel (``setup.cfg``), so this
@@ -937,7 +937,7 @@ def user_tool_bin_dirs(home: str, pinned_home: str | None = None) -> list[str]:
 
 
 def _extra_path_templates() -> tuple[str, ...]:
-    """:data:`_EXTRA_PATH_DIRS`, minus the ones that name nothing on Windows.
+    """:data:`_EXTRA_PATH_DIRS`, minus the ones that do not belong on this OS.
 
     ``/opt/homebrew/bin``, ``/usr/local/bin`` and Linuxbrew's
     ``/home/linuxbrew/.linuxbrew/bin`` name nothing on Windows, where
@@ -946,11 +946,16 @@ def _extra_path_templates() -> tuple[str, ...]:
     create. ``{home}/.toolbox/bin`` is not Toolbox's folder there either
     (:func:`_windows_toolbox_bin_dir` is), so it would only rank a folder
     nothing installs into ahead of the real one.
+
+    On macOS ``/home`` is the automount point, so each command lookup that
+    misses in Linuxbrew's system prefix is a directory-service query.
     """
     if platform_compat.IS_WINDOWS:
         return tuple(
             d for d in _EXTRA_PATH_DIRS if not d.startswith("/") and d != "{home}/.toolbox/bin"
         )
+    if platform_compat.IS_MACOS:
+        return tuple(d for d in _EXTRA_PATH_DIRS if not d.startswith("/home/"))
     return _EXTRA_PATH_DIRS
 
 
@@ -1426,7 +1431,7 @@ def _appended_dirs(path: str, dirs: Sequence[str]) -> str:
 #   ELF/Mach-O binary in the spawn chain, the sandbox wrapper included.
 # * The ``PYTHON`` namespace matters because Kiro Crew's Linux sandbox launcher
 #   IS a Python process: ``sandbox.namespace_argv`` returns
-#   ``[sys.executable, "-I", "-S", <generated script>, *argv]`` (sandbox_argv.py), and
+#   ``[<interpreter>, "-I", "-S", <generated script>, *argv]`` (sandbox_argv.py), and
 #   that interpreter starts with the env we hand ``Popen``. A declared
 #   ``PYTHONPATH`` carrying ``sitecustomize.py`` — or a shadowing ``os.py`` —
 #   would be imported at interpreter startup, i.e. before ``unshare`` and before
@@ -1786,6 +1791,8 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
     names of vars added or changed, for logging. ``mise env --json`` emits only
     mise-managed vars, so the merge is bounded; it runs from ``$HOME`` so the
     user's GLOBAL config applies, not a ``.mise.toml`` in the daemon's cwd.
+    First :func:`_pin_mise_dirs` sets mise's own dirs, so a child that changes
+    ``HOME`` keeps a working shim instead of one that execs itself forever.
     """
     target = os.environ if env is None else env
     if target.get("KIROCREW_NO_MISE"):
@@ -1794,6 +1801,7 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
     mise = _mise_bin()
     if not mise:
         return []
+    pinned = _pin_mise_dirs(target, str(Path.home()))
     try:
         proc = subprocess.run(
             [mise, "env", "--json"],
@@ -1805,7 +1813,7 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("mise activation skipped: %s", type(exc).__name__)
-        return []
+        return pinned
     if proc.returncode != 0:
         # Imported here rather than at module scope: the platform package is
         # heavy and ``env`` is imported during interpreter bootstrap. Redact
@@ -1817,15 +1825,15 @@ def activate_mise(env: MutableMapping[str, str] | None = None) -> list[str]:
             proc.returncode,
             redact_log_via_context(proc.stderr.strip())[-200:],
         )
-        return []
+        return pinned
     try:
         resolved = json.loads(proc.stdout)
     except ValueError as exc:
         logger.debug("mise env --json unparsable: %s", type(exc).__name__)
-        return []
+        return pinned
     if not isinstance(resolved, dict):
-        return []
-    changed: list[str] = []
+        return pinned
+    changed = list(pinned)
     for key, value in resolved.items():
         if not isinstance(key, str) or not isinstance(value, str):
             continue

@@ -497,7 +497,7 @@ def _route_call(world, monkeypatch, body, *, blocks_reads=False, restricted=Fals
         "POST",
         "/api/pinned-memory",
         headers={"X-Session-Key": _KEY},
-        app={"state": SimpleNamespace(conversation_log=world.log)},
+        app={"state": SimpleNamespace(conversation_log=world.log, get_slot=lambda name: None)},
     )
     request["internal_auth"] = True
     response = asyncio.run(route.api_pinned_memory(request))
@@ -747,7 +747,7 @@ class TestRouteSafety:
             "POST",
             "/api/pinned-memory",
             headers={"X-Session-Key": session_key},
-            app={"state": SimpleNamespace(conversation_log=world.log)},
+            app={"state": SimpleNamespace(conversation_log=world.log, get_slot=lambda name: None)},
         )
         request["internal_auth"] = True
         return request
@@ -771,11 +771,11 @@ class TestRouteSafety:
     def test_list_refuses_if_the_chat_is_linked_during_measurement(self, world, monkeypatch):
         _pin_now(world, "fact", _fact(world.store("")))
 
-        def measure(pins, vectors):
+        def preview(pins, vectors):
             world.live = (None, True)
-            return 100, []
+            return 100, {}
 
-        monkeypatch.setattr(pm, "measure", measure)
+        monkeypatch.setattr(pm, "preview", preview)
         answer = _route_call(world, monkeypatch, {"op": "list"})
         assert answer == {"ok": False, "reason": "restricted_session"}
 
@@ -1007,6 +1007,35 @@ class TestMidTurnSteer:
         assert asyncio.run(_run()) is bool(calls)
         assert len(seen) == calls
         assert turn.state._background_tasks == set()
+
+    @pytest.mark.parametrize("compact_command,calls", [(True, 0), (False, 1)])
+    def test_a_compact_command_turn_is_not_steered(self, monkeypatch, compact_command, calls):
+        """A person's /compact runs no prompt, so a steer would land in the next turn
+        as their message (with a Steered chip); that turn sends the block anyway."""
+        from kiro_crew.dashboard import chat_runner
+        from kiro_crew.dashboard.chat_turn import session_events
+
+        seen: list[object] = []
+
+        async def _steer(turn):
+            seen.append(turn)
+            return True
+
+        monkeypatch.setattr(chat_runner, "_steer_pinned_memory", _steer)
+        turn = SimpleNamespace(
+            state=SimpleNamespace(_background_tasks=set()),
+            slot=SimpleNamespace(_compact_command_turn=compact_command),
+        )
+        event = SimpleNamespace(text="completed", synthesized=False)
+
+        async def _run():
+            scheduled = session_events._schedule_pinned_memory(turn, event)
+            for task in list(turn.state._background_tasks):
+                await asyncio.wait_for(task, timeout=30)
+            return scheduled
+
+        assert asyncio.run(_run()) is bool(calls)
+        assert len(seen) == calls
 
 
 class TestSteerOrigin:

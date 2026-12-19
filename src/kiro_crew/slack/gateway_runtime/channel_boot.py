@@ -416,6 +416,33 @@ async def _start_channel_transports(
     # with the same per-channel restart the edit would have triggered a
     # moment later.
     self._channel_transports_started = True
+    # Channel MCP servers (``channel_servers``): off by default, a no-op then, and
+    # detached so a slow server start never holds boot open (channel-host.md).
+    from kiro_crew.channel_host.boot import start_channel_host
+
+    def _channel_owner(member: str, user_id: str, workspace: str) -> bool:
+        # Slack is the one chat app the gateway holds a verified owner id for
+        # (``KIROCREW_OWNER_ID``); read per message, so a claim made since counts.
+        # The built-in Slack's own owner check answers whose id it is.
+        # A Slack id names one person inside one workspace (or organization) only,
+        # and the owner id is the built-in Slack's: the channel server must have
+        # signed in to that same one. No built-in Slack connected names nobody.
+        from kiro_crew.slack import handler as slack_handler
+        from kiro_crew.slack.enterprise import validated_workspace
+
+        own_workspace = validated_workspace()
+        return (
+            member == "slack"
+            and bool(own_workspace)
+            and workspace == own_workspace
+            and slack_handler.is_owner(user_id)
+        )
+
+    await start_channel_host(self, _channel_transport_permitted, _channel_owner)
+    # Auto MCP-events shim (``mcp_events`` preview, off by default).
+    from kiro_crew.channel_host.auto_boot import start_auto_events
+
+    await start_auto_events(self)
     # Tell the sender of whatever the SHUTDOWN GATE refused on the way down
     # that it was never processed. Ordered AFTER the transports
     # because the notice is sent through the channel that received the

@@ -54,6 +54,7 @@ from kiro_crew.hooks import (
     HookManager,
     hooks_config_from_config_dict,
     mcp_identity_ref,
+    names_subagent_tool,
     target_paths,
 )
 from kiro_crew.llm_helpers import (
@@ -70,6 +71,7 @@ from kiro_crew.permission_floor import (
     OUTCOME_REJECTED_TRANSPORT_FLOOR,
 )
 from kiro_crew.platform.context import redact_via_context
+from kiro_crew.platform_compat import stdout_renders_escapes
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
@@ -273,18 +275,14 @@ _PROMPT_TERMINAL_RESET = "\x18\x1b[0m\x1b[?25h"
 
 
 def _terminal_reset() -> str:
-    """The reset to emit before the permission prompt, or ``""`` when not a TTY.
+    """The reset to emit before the permission prompt, or ``""`` off a terminal.
 
     Escape sequences written to a pipe or a redirected file are literal bytes in
-    someone's log, so the reset is emitted only when stdout is a terminal that
-    can act on it.
+    someone's log, and a Windows console without VT processing shows them as
+    characters, so the reset is emitted only when stdout is a terminal that can
+    act on it.
     """
-    try:
-        return _PROMPT_TERMINAL_RESET if sys.stdout.isatty() else ""
-    except (ValueError, OSError):
-        # A detached or closed stream cannot be interrogated; treat it as not a
-        # terminal rather than letting the check itself break the prompt.
-        return ""
+    return _PROMPT_TERMINAL_RESET if stdout_renders_escapes() else ""
 
 
 def _for_consent(text: str, *, stream: object | None = None) -> str:
@@ -1310,14 +1308,17 @@ async def _answer_permission(
             mcp_tool_name=event.tool_name,
             mcp_identity_trusted=event.mcp_identity_trusted,
             spawn_target=event.spawn_target,
+            subagent_tool=names_subagent_tool(event),
             # The KAS spec's own deny-all-but restrictions. Only refusals, so
             # they travel here although the spec's grants do not: dropping them
             # would let an answered prompt run what the spec refuses.
             spec_shell_allowlist=getattr(event, "spec_shell_allowlist", None),
             spec_write_allowlist=getattr(event, "spec_write_allowlist", None),
             spec_write_cwd=getattr(event, "spec_write_cwd", "") or "",
+            session_cwd=getattr(event, "session_cwd", "") or "",
             # Puts a claude NotebookEdit before that write allowlist.
             stated_file_write=is_claude_file_write(getattr(event, "harness_tool_id", "") or ""),
+            scratch_binding=getattr(event, "scratch_binding", "") or "",
             # Lifts the shell allowlist only for a read-only command, as above.
             spec_shell_readonly=getattr(event, "spec_shell_readonly", False) is True,
             # A Bot worker's denies nobody judges: a refusal too.

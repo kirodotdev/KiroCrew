@@ -9,6 +9,7 @@ this user can supervise a pod at all.
 from __future__ import annotations
 
 import html
+import locale
 import logging
 import re
 import subprocess
@@ -19,12 +20,14 @@ from test_pod_windows_liveness import supervisor as supervisor
 from test_pod_windows_run import contained
 from test_pod_windows_run import model as model
 
-from kiro_crew import platform_compat
+from kiro_crew import gateway_lock, platform_compat
 from kiro_crew.platform_compat import IS_WINDOWS
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import runtime_lifecycle
 from kiro_crew.pod import windows as win
 from kiro_crew.pod.config import EXIT_REFUSED_UNRECOVERABLE, PodConfig
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.clock import ManualClock
 
 __all__ = ["model", "supervisor"]
 
@@ -402,6 +405,31 @@ def test_recent_journal_tails_the_pod_log_files(cfg):
     err.write_text("FATAL: nope\n")
     text = win.recent_journal(cfg, "smoke")
     assert "FATAL: nope" in text and "boot line" in text
+
+
+@pytest.mark.parametrize("with_mark", [False, True])
+def test_recent_journal_reads_utf8_with_a_legacy_host_locale(cfg, monkeypatch, with_mark):
+    out, err = win.log_paths(cfg, "smoke")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes("José — stdout\n".encode("utf-8") + b"invalid: \xff\n")
+    err.write_bytes("李 — stderr\n".encode("utf-8"))
+
+    original_read_text = Path.read_text
+
+    def read_text_with_legacy_default(
+        path: Path, encoding: str | None = None, errors: str | None = None
+    ) -> str:
+        return original_read_text(path, encoding=encoding or "cp1252", errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", read_text_with_legacy_default)
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda _setlocale=False: "cp1252")
+    mark = {out.name: 0, err.name: 0} if with_mark else None
+
+    text = win.recent_journal(cfg, "smoke", since=mark)
+
+    assert "José — stdout" in text
+    assert "李 — stderr" in text
+    assert "invalid: �" in text
 
 
 def test_recent_journal_says_why_it_is_empty(cfg):
@@ -991,6 +1019,78 @@ def test_stop_pod_reaps_the_home_on_windows(cfg, monkeypatch):
     (home / "state.json").write_text("{}")
     assert rt.stop_pod(cfg, "smoke").returncode == 0
     assert not home.exists()
+
+
+def test_orphan_homes_skips_a_home_a_gateway_still_serves_on_windows(cfg, monkeypatch):
+    """A gateway started by hand has no wrapper or task, so only its lock shows it."""
+    monkeypatch.setattr(rt, "IS_MACOS", False)
+    monkeypatch.setattr(rt, "IS_WINDOWS", True)
+    monkeypatch.setattr(rt, "active_names", lambda c: set())
+    for name in ("orphan", "served"):
+        cfg.home_dir(name).mkdir(parents=True)
+    with gateway_lock.GatewayLock(cfg.home_dir("served")):
+        assert rt.orphan_homes(cfg) == ["orphan"]
+    assert rt.orphan_homes(cfg) == ["orphan", "served"]
+
+
+def test_stop_pod_keeps_a_home_a_gateway_still_serves_on_windows(cfg, monkeypatch):
+    monkeypatch.setattr(rt, "IS_MACOS", False)
+    monkeypatch.setattr(rt, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "stop", lambda c, n: _cp())
+    ManualClock().install(monkeypatch, runtime_lifecycle)
+    home = cfg.home_dir("smoke")
+    home.mkdir(parents=True)
+    (home / "state.json").write_text("{}")
+    with gateway_lock.GatewayLock(home):
+        cp = rt.stop_pod(cfg, "smoke")
+        assert cp.returncode == 1
+        assert "gateway.lock" in cp.stderr and "NOT deleted" in cp.stderr
+        assert rt.HOME_IN_USE_MARKER in cp.stdout
+        assert (home / "state.json").exists()
+    assert rt.stop_pod(cfg, "smoke").returncode == 0
+    assert not home.exists()
+
+
+class _ReleasingClock(ManualClock):
+    """A clock whose first wait is when Windows frees the ended gateway's lock."""
+
+    def __init__(self, gateway: gateway_lock.GatewayLock) -> None:
+        super().__init__()
+        self._gateway = gateway
+
+    def sleep(self, seconds: float) -> None:
+        super().sleep(seconds)
+        self._gateway.release()
+
+
+def test_stop_pod_waits_out_the_lock_release_of_the_gateway_it_ended_on_windows(cfg, monkeypatch):
+    """Windows frees an ended process's lock a beat after the stop returns."""
+    monkeypatch.setattr(rt, "IS_MACOS", False)
+    monkeypatch.setattr(rt, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "stop", lambda c, n: _cp())
+    home = cfg.home_dir("smoke")
+    home.mkdir(parents=True)
+    lock = gateway_lock.GatewayLock(home)
+    lock.acquire()
+    _ReleasingClock(lock).install(monkeypatch, runtime_lifecycle)
+    assert rt.stop_pod(cfg, "smoke").returncode == 0
+    assert not home.exists()
+
+
+def test_stop_pod_hands_over_a_claimed_name_whose_lock_is_held_on_windows(cfg, monkeypatch):
+    """A lock held by the new pod that claimed the name is the hand-over, not a refusal."""
+    monkeypatch.setattr(rt, "IS_MACOS", False)
+    monkeypatch.setattr(rt, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "stop", lambda c, n: _cp())
+    ManualClock().install(monkeypatch, runtime_lifecycle)
+    home = cfg.home_dir("smoke")
+    home.mkdir(parents=True)
+    with gateway_lock.GatewayLock(home):
+        win.write_task_script(cfg, "smoke")
+        cp = rt.stop_pod(cfg, "smoke")
+    assert cp.returncode == 0
+    assert rt.RECLAIMED_MARKER in cp.stdout
+    assert home.exists()
 
 
 def test_stop_pod_does_not_reap_the_home_when_the_stop_failed(cfg, monkeypatch):

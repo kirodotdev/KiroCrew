@@ -90,6 +90,7 @@ from kiro_crew.config.sections import (
     AgentConfig,
     BrowserConfig,
     ChannelConfig,
+    ChannelServersConfig,
     ComputerUseConfig,
     CronConfig,
     CronHistoryConfig,
@@ -214,6 +215,13 @@ class KiroCrewConfig:
         metadata=_meta(
             "Telemetry",
             "Metrics telemetry (local-first JSONL sink). Off by default.",
+        ),
+    )
+    channel_servers: ChannelServersConfig = field(
+        default_factory=ChannelServersConfig,
+        metadata=_meta(
+            "Channel Servers",
+            "Chat apps served as channel MCP servers for bots. Off by default.",
         ),
     )
     stt: SttConfig = field(
@@ -541,12 +549,12 @@ class KiroCrewConfig:
             deprecated=True,
         ),
     )
-    #: A new key, not a rename of ``auto_update``: an install that turned the old
-    #: switch off still gets the overnight update (the maintainer's ruling), and only
-    #: a false written to this key turns it off. Parsed like the old key: absent is
-    #: ON, an unreadable value is OFF.
+    #: A new key, not a rename of ``auto_update``: the old switch's value never
+    #: carries over. Off by default (the maintainer's ruling, recorded in
+    #: docs/decisions): only a true written to this key turns the overnight
+    #: restart on. Absent is OFF, and an unreadable value is OFF.
     overnight_update: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Update overnight",
             "When an update is ready, Kiro Crew restarts onto it shortly after midnight "
@@ -640,7 +648,7 @@ class KiroCrewConfig:
         metadata=_meta(
             "Snapshot Directory",
             "Directory for kirocrew snapshot output. "
-            "Defaults to ~/.kiro/crew/snapshots if empty.",
+            "Empty = snapshots in the data directory (~/.kiro/crew/snapshots by default).",
         ),
     )
     registries: list[ExternalRegistryConfig] = field(
@@ -874,6 +882,7 @@ class KiroCrewConfig:
             "session_summary": asdict(self.session_summary),
             "session_environments": asdict(self.session_environments),
             "telemetry": asdict(self.telemetry),
+            "channel_servers": asdict(self.channel_servers),
             "snapshot_dir": self.snapshot_dir,
             "timezone": self.timezone,
             "auto_update": self.auto_update,
@@ -1535,7 +1544,8 @@ class KiroCrewConfig:
         """Return a factory that creates LLMProvider instances from config.
 
         Kiro Crew is KiroACP-only: the sole provider is the ACP adapter driving
-        the kiro-cli backend. The factory accepts an optional ``session_key`` to
+        the harness ``agent.acp_backend`` selects (KAS when it holds no
+        choice). The factory accepts an optional ``session_key`` to
         create a per-session subdirectory under ``workspace_root()``.
         """
         from kiro_crew.agent_sdk.drivers.acp import build_acp_provider

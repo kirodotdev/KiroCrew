@@ -282,8 +282,28 @@ def active_providers(self: SessionManager) -> list[LLMProvider]:
 
 
 def any_active_turn(self: SessionManager) -> bool:
-    """Return whether any provider reports an active turn."""
-    return self._allocation_boundary().any_active_turn()
+    """Return whether any provider reports an active turn.
+
+    That is each registered session's provider and each running sub-agent that
+    shares its parent's runtime: such a run keeps its provider on its run record,
+    outside the registry, and its turn goes on after its parent's has ended. The
+    allocation service's own ``any_active_turn`` asks the registry only. The
+    prevent-sleep poll is the reader.
+    """
+    if self._allocation_boundary().any_active_turn():
+        return True
+    runs = self._lifecycle_boundary()._child_teardown
+    if runs is None:
+        return False
+    from kiro_crew.session_parts.provider_probes import _provider_has_active_turn
+
+    try:
+        shared = runs.running_shared_providers()
+    except Exception:
+        # Debug, as the poll's other failures are: it asks every 15 s.
+        logger.debug("listing the shared sub-agent providers failed", exc_info=True)
+        return False
+    return any(_provider_has_active_turn(provider) for provider in shared)
 
 
 def get_pid(self: SessionManager, key: str) -> int | None:
@@ -924,9 +944,13 @@ async def is_provider_alive(self: SessionManager, key: str) -> bool | None:
     return await self._allocation_boundary().is_provider_alive(key)
 
 
-def get_approval_policy(self: SessionManager, key: str) -> str:
-    """Return a folded session approval policy."""
-    return self._allocation_boundary().get_approval_policy(key)
+def get_approval_policy(self: SessionManager, key: str, *, yolo_session: str = "") -> str:
+    """Return a folded session approval policy.
+
+    *yolo_session*: the chat whose own YOLO also keeps a stored ``"auto"``
+    (``turn_session.yolo_session_of``, for a sub-agent key).
+    """
+    return self._allocation_boundary().get_approval_policy(key, yolo_session=yolo_session)
 
 
 def approval_revocation(self: SessionManager, key: str) -> int:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from kiro_crew.dashboard import crew_api_chat_list_events as list_events
 from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 from kiro_crew.dashboard.crew_api_chat_event_records import ChatLog
 from kiro_crew.dashboard.crew_api_event_records import Resync
+from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import await_until, finished
 
@@ -583,6 +585,85 @@ async def test_each_approval_end_the_index_stores_is_written_once_in_frame_order
 
 
 @pytest.mark.asyncio
+async def test_the_live_stream_record_takes_each_call_and_approval_once(log, monkeypatch) -> None:
+    from kiro_crew.dashboard import crew_api_chat_stream as live
+
+    world, state = _served(_row("c1", 1))
+    _open(log, state, "c1")
+    future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    record = _pending(1)
+    reads: list[str] = []
+
+    async def _raised(_state: Any, slot_key: str) -> list[Any]:
+        reads.append(slot_key)
+        return [(record, future)]
+
+    monkeypatch.setattr("kiro_crew.dashboard.crew_api_approvals.record_raised", _raised)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.crew_api_approvals.gateway_approval_index", lambda _s: _Index()
+    )
+    monkeypatch.setattr(live, "_permission_meta", lambda _slot, _rid: {"tool_name": "fs_write"})
+    monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
+    slot = world.slots["c1"]
+    live.open_turn(state, slot, 3)
+    chat_events.turn_started(state, slot, 3)
+    for _ in range(2):
+        chat_events.on_frame(state, "tool_call", {"slot": "c1", "tool_call_id": "t1"})
+    chat_events.approval_raised(state, slot, "r1", future)
+    await _settle(state)
+    turn = live.running(state, "c1")
+    assert turn is not None
+    ask = turn.parts[-1][1]
+    await await_until(ask.task)
+    # One record read, shared by the chat's event stream and the live stream.
+    assert reads == ["c1"] and ask.approval_id == record["id"]
+    future.set_result("x")
+    for final in (False, True, True):
+        chat_events.on_frame(
+            state, "tool_result", {"slot": "c1", "tool_call_id": "t1", "final": final}
+        )
+    assert [kind for kind, _ in turn.parts] == [live._CALL, live._ASK, live._RESULT]
+    chat_events.turn_ended(state, slot, 3, "completed", replied=False)
+    live.close_turn(state, "c1", 3, "completed")
+    await _settle(state)
+    assert ("approval.requested", {"turn": 3, "approval_id": record["id"]}) in _brief(log, "c1")
+
+
+def test_a_frame_reaches_the_live_stream_record_with_no_chat_stream_open(monkeypatch) -> None:
+    from kiro_crew.dashboard import crew_api_chat_stream as live
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
+    world, state = _served(_row("c1", 1))
+    live.open_turn(state, world.slots["c1"], 1)
+    chat_events.on_frame(state, "tool_call", {"slot": "c1", "tool_call_id": "t1"})
+    chat_events.on_frame(state, "tool_result", {"slot": "c1", "tool_call_id": "t1", "final": True})
+    turn = live.running(state, "c1")
+    assert turn is not None
+    assert [kind for kind, _ in turn.parts] == [live._CALL, live._RESULT]
+
+
+def test_a_raising_live_stream_never_raises_into_the_broadcast_or_the_prompt(
+    monkeypatch, caplog
+) -> None:
+    from kiro_crew.dashboard import crew_api_chat_stream as live
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_utils_slots.slot_history_key", lambda _s: "h")
+    world, state = _served(_row("c1", 1))
+    live.open_turn(state, world.slots["c1"], 1)
+    monkeypatch.setattr(live, "note_tool_call", boom)
+    monkeypatch.setattr(live, "note_tool_result", boom)
+    monkeypatch.setattr(live, "note_approval", boom)
+    chat_events.on_frame(state, "tool_call", {"slot": "c1", "tool_call_id": "t1"})
+    chat_events.on_frame(state, "tool_result", {"slot": "c1", "tool_call_id": "t1", "final": True})
+    chat_events.approval_raised(state, world.slots["c1"], "r1", object())
+    assert caplog.text.count("Crew API chat stream frame not read") == 2
+    assert "Crew API chat stream approval not fed" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_a_request_the_record_does_not_hold_marks_the_stream_lost(log, monkeypatch) -> None:
     world, state = _served(_row("c1", 1))
     _open(log, state, "c1")
@@ -835,6 +916,7 @@ TURN_STARTS = {
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): "task to chat",
     ("dashboard/mate_welcome.py", "dispatch_hidden_turn"): "Bot welcome",
     ("dashboard/crew_api_responses.py", "_run"): "unlisted: Crew API turn",
+    ("dashboard/crew_api_schedule_runs.py", "_turn"): "unlisted: Crew API schedule run",
     ("dashboard/crew_api_bot_wake.py", "_run_turn"): "unlisted: bot wake",
     ("dashboard/openai_compat.py", "api_completions"): "unlisted: chat completions turn",
 }
@@ -1039,6 +1121,45 @@ def test_a_loss_after_the_close_leaves_no_marker(log) -> None:
         "oldest_seq": 0,
         "has_more": False,
     }
+
+
+def test_a_close_cannot_come_between_finding_the_stream_and_reading_it(log, monkeypatch):
+    chat = _chat("c1")
+    log.create(chat)
+    assert log.put(chat, records.TURN_STARTED, turn=1)
+    assert log.put(chat, records.TURN_COMPLETED, turn=1, result="completed")
+    present = log._stream_present
+    closed: list[bool] = []
+
+    def close_unless_held(key: str) -> None:
+        # A close takes RETENTION_LOCK, so it runs here only while the reader holds none.
+        if not RETENTION_LOCK.acquire(blocking=False):
+            closed.append(False)
+            return
+        try:
+            log.remove(key)
+        finally:
+            RETENTION_LOCK.release()
+        closed.append(True)
+
+    def present_then_close(key: str) -> bool:
+        found = present(key)
+        thread = threading.Thread(target=close_unless_held, args=(key,))
+        thread.start()
+        thread.join()
+        return found
+
+    monkeypatch.setattr(log, "_stream_present", present_then_close)
+    try:
+        page = log.page(chat, 1, 10)
+        outcome = None if page is None else [e["type"] for e in page["events"]]
+    except Resync:
+        outcome = "resync"
+    monkeypatch.setattr(log, "_stream_present", present)
+    assert closed == [False]
+    assert outcome == [records.TURN_COMPLETED]
+    log.remove(chat)
+    assert log.page(chat, 2, 10) is None
 
 
 def test_a_reopened_stream_keeps_its_marker_until_clean_shutdown(log) -> None:

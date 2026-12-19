@@ -4,6 +4,7 @@ import AgentImportFlow from '../../components/AgentImportFlow'
 import { OnboardingShellHost } from '../../components/OnboardingChapterShell'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
+import { InAppLinksProvider, OutsideAppExit } from '../../components/InAppLinks'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { i18nT } from '../../i18n/t'
 import { reportOnboardingStep } from '../../lib/onboardingTelemetry'
@@ -179,46 +180,57 @@ export function FirstRunChapters({ firstRun, onboarded, markOnboarded, markImpor
         glitch. Both flows portal their content into this single shell; each
         still renders standalone (its own chrome) when used outside a host. */}
     <OnboardingShellHost>
-      {/* First-run chapter 1 — import gate. Existing users inherit the old
-          onboarding marker, while new users reach the feature tour only after
-          this flow. */}
-      <AgentImportFlow
-        initialOpen={showAgentImport}
-        keepOpenWhenEmpty={keepEmptyImport}
-        onComplete={(exit) => {
-          // `empty` is the chapter passing by itself, not a step the person took.
-          if (exit === 'done' || exit === 'skip') reportImport(exit)
-          markImportOnboarded()
-          setShowAgentImport(false)
-          const wantsTour = !onboarded || continueTourAfterImport.current
-          continueTourAfterImport.current = false
-          if (wantsTour) openTour()
-        }}
-        onDismiss={() => setShowAgentImport(false)}
-        onSkipAll={(exit) => {
-          // Skip the rest of first run: the user lands in the product (new
-          // chat) straight away.
-          if (exit === 'done' || exit === 'skip') {
-            reportImport(exit)
-            reportTour('skip')
-          }
-          markImportOnboarded()
-          setShowAgentImport(false)
-          continueTourAfterImport.current = false
-          markOnboarded()
-          setShowOnboarding(false)
-        }}
-      />
+      {/* In-app links stay off while first run is owed: a new tab draws
+          that chapter again, so a refusal names the chapter's own way out
+          (`OutsideAppExit`). A replay (Settings, `/onboarding`) keeps the
+          new-tab link, so answers held only in memory stay in place. */}
+      <InAppLinksProvider value={importOnboarded && onboarded}>
+        {/* First-run chapter 1 — import gate. Existing users inherit the old
+            onboarding marker, while new users reach the feature tour only after
+            this flow. */}
+        <OutsideAppExit label={i18nT('components.agentImportFlow.close_setup_for_now')}>
+          <AgentImportFlow
+            initialOpen={showAgentImport}
+            keepOpenWhenEmpty={keepEmptyImport}
+            onComplete={(exit) => {
+              // `empty` is the chapter passing by itself, not a step the person took.
+              if (exit === 'done' || exit === 'skip') reportImport(exit)
+              markImportOnboarded()
+              setShowAgentImport(false)
+              const wantsTour = !onboarded || continueTourAfterImport.current
+              continueTourAfterImport.current = false
+              if (wantsTour) openTour()
+            }}
+            onDismiss={() => setShowAgentImport(false)}
+            onSkipAll={(exit) => {
+              // Skip the rest of first run: the user lands in the product (new
+              // chat) straight away.
+              if (exit === 'done' || exit === 'skip') {
+                reportImport(exit)
+                reportTour('skip')
+              }
+              markImportOnboarded()
+              setShowAgentImport(false)
+              continueTourAfterImport.current = false
+              markOnboarded()
+              setShowOnboarding(false)
+            }}
+          />
+        </OutsideAppExit>
 
-      {/* First-run chapter 2 — Customize + feature tour (theme → about you →
-          Schedule → Apps → Sessions). Rendered unconditionally so the
-          `/onboarding` slash command can reopen it anytime; internal
-          visibility is seeded by `initialOpen`. */}
-      <OnboardingFlow
-        initialOpen={showOnboarding}
-        onComplete={() => { reportTour('done'); endFirstRun() }}
-        onSkipAll={() => { reportTour('skip'); endFirstRun() }}
-      />
+        {/* First-run chapter 2 — Customize + feature tour (theme → about you →
+            Schedule → Apps → Sessions). Rendered unconditionally so the
+            `/onboarding` slash command can reopen it anytime; internal
+            visibility is seeded by `initialOpen`. A second Skip all leaves
+            without the refused save. */}
+        <OutsideAppExit label={i18nT('components.onboardingChapterShell.skip_all')}>
+          <OnboardingFlow
+            initialOpen={showOnboarding}
+            onComplete={() => { reportTour('done'); endFirstRun() }}
+            onSkipAll={() => { reportTour('skip'); endFirstRun() }}
+          />
+        </OutsideAppExit>
+      </InAppLinksProvider>
     </OnboardingShellHost>
     </>
   )

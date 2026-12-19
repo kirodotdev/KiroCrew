@@ -1,9 +1,10 @@
 """Per-message lessons: matching lessons the session was not shown, at most once each.
 
-``memory.inject_lessons_per_turn`` (off by default) adds, on each follow-up
-message, up to three stored lessons that match it. These cases pin the selection
-rule at the store and the block's life cycle across a session: never sent twice,
-never re-sending what the session-start block carried, free to return after a
+``memory.inject_lessons_per_turn`` (off by default) adds, on each message but a
+slim resume, a session's first included, up to three stored lessons that match
+it. These cases pin the selection rule at the store and the block's life cycle
+across a session: never sent twice, never re-sending what the session-start block
+carried, a first message given what that block's budget left out, free to return after a
 compaction, checked again when the record changes during the store read, and
 absent whenever the flag, the lessons group or the session's memory mode rules it
 out. They also pin the record's per-session bound and the scrub each lesson line
@@ -26,6 +27,7 @@ from kiro_crew.config import KiroCrewConfig
 from kiro_crew.context import (
     _LESSONS_SHOWN_PER_SESSION,
     _LESSONS_SHOWN_SESSIONS,
+    _LESSONS_STARTUP_CAP,
     _MULTIBYTE_TABLE,
     _TURN_LESSONS_CHARS,
     _TURN_LESSONS_MAX,
@@ -856,6 +858,103 @@ class TestShadowMode:
 
         assert injection_receipts.INJECT_LESSONS_PER_TURN not in sink
         assert not builder._lessons_shadow_shown
+
+
+def taught_rule(index: int) -> str:
+    """A standing rule a person taught, of words no other rule carries."""
+    return "Keep " + " ".join(f"qz{index:03d}k{word}" for word in range(7))
+
+
+@pytest.fixture
+def crowded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[VectorMemoryStore]:
+    """Taught standing rules past the rule budget, then ROLLBACK as an inferred standing rule.
+
+    The rule block lists every taught rule before an inferred one, so the taught
+    rules spend the budget and ROLLBACK is left out of it whatever the message.
+    The block skips a rule that does not fit and tries the next, so each taught
+    rule is at most as long as ROLLBACK: the room one of them could not use is
+    too small for ROLLBACK as well.
+    """
+    assert len(taught_rule(0)) <= len(ROLLBACK)
+    memory = VectorMemoryStore(db_path=tmp_path / "crowded-memory.db")
+    memory.init()
+    ticks = iter(f"2026-01-01T00:00:00.{tick:06d}+00:00" for tick in range(1, 1_000_000))
+    monkeypatch.setattr(vector_memory, "_now_iso", lambda: next(ticks))
+    memory.embed_fn = None
+    count = _LESSONS_STARTUP_CAP // len(taught_rule(0)) + 10
+    for index in range(count):
+        memory.write_lesson(taught_rule(index), applies="always")
+    memory.write_lesson(ROLLBACK, source="consolidation", applies="always")
+    assert len(memory.get_lessons()) == count + 1, "dedup merged fixture rows"
+    yield memory
+    memory.close()
+
+
+def first_message(builder: ContextBuilder, text: str, **kwargs) -> str:
+    rendered, _ = builder.build_message(text, True, "session-1", **kwargs)
+    return rendered
+
+
+class TestFirstMessage:
+    """A fresh session's first message gets what its session-start block left out."""
+
+    def test_an_inferred_rule_the_block_left_out_reaches_the_first_message(
+        self, crowded, tmp_path, home
+    ) -> None:
+        # The session-start block alone does not carry the rule the message names.
+        assert ROLLBACK not in first_message(
+            make_builder(crowded, tmp_path / "off"), "flywheel telemetry canary"
+        )
+        enable(home, inject_lessons_per_turn="enforce")
+
+        rendered = first_message(
+            make_builder(crowded, tmp_path / "on"), "flywheel telemetry canary"
+        )
+
+        assert HEADER in rendered
+        start_block, after = rendered.split(HEADER, 1)
+        per_message = after.split("[End of learned corrections]", 1)[0]
+        assert ROLLBACK in per_message
+        assert "Keep qz" in start_block and "Keep qz" not in per_message
+        assert rendered.count(ROLLBACK) == 1
+
+    # The two modes' builds compare byte for byte but for the [CURRENT DATE]
+    # line, so the [RESOURCES] advisory must read one host reading for both,
+    # both builders use the same folders, and the live sub-agent cap is pinned.
+    @pytest.mark.usefixtures("ample_host_resources")
+    def test_shadow_records_the_rule_and_sends_what_off_sends(
+        self, crowded, tmp_path, home, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(ContextBuilder, "_live_cap_figure", staticmethod(lambda: "4"))
+        key = next(row["key"] for row in crowded.get_lessons() if ROLLBACK in row["value_json"])
+        built: dict[str, str] = {}
+        receipts: dict[str, dict] = {}
+        for mode in ("off", "shadow"):
+            enable(home, inject_lessons_per_turn=mode)
+            with injection_receipts.collect() as sink:
+                built[mode] = first_message(
+                    make_builder(crowded, tmp_path), "flywheel telemetry canary"
+                )
+            receipts[mode] = sink
+
+        def undated(text: str) -> str:
+            # The [CURRENT DATE] line carries minutes; compare with it stripped.
+            lines = text.splitlines()
+            return "\n".join(line for line in lines if not line.startswith("[CURRENT DATE]"))
+
+        assert undated(built["shadow"]) == undated(built["off"])
+        assert injection_receipts.INJECT_LESSONS_PER_TURN not in receipts["off"]
+        stage = receipts["shadow"][injection_receipts.INJECT_LESSONS_PER_TURN]
+        assert stage["would_add"] == [key]
+
+    def test_a_slim_resume_gets_none(self, crowded, tmp_path, home) -> None:
+        enable(home, inject_lessons_per_turn="enforce")
+
+        rendered = first_message(
+            make_builder(crowded, tmp_path), "flywheel telemetry canary", resumed=True
+        )
+
+        assert HEADER not in rendered
 
 
 @pytest.mark.parametrize(("typed", "written"), [("true", "enforce"), ("false", "off")])

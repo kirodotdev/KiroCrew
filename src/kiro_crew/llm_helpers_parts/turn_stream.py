@@ -214,6 +214,7 @@ async def stream_and_collect(
     refused_text: str = "",
     deny_waivers: frozenset[str] = frozenset(),
     on_deny_hit: Callable[[str, str, bool], None] | None = None,
+    agent_started: bool = False,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -363,10 +364,19 @@ async def stream_and_collect(
             *waivable* says a waiver could reach that
             request at all: the agent's own call, on a provider that carries
             waivers to its floor. ``None`` (default) calls nothing.
+        agent_started: Read the turn the provider's agent started on its own
+            (``stream_unsolicited``, a KAS background job's wake) instead of sending
+            *message*; its tool gate, approvals and callbacks are the same. Such a
+            turn cannot be sent again, so no transient retry or fallback replays it;
+            a timed-out continuation is still sent as a prompt. ``False`` (default)
+            sends *message*.
 
     Returns:
         The complete response text.
     """
+    if agent_started:
+        # Nothing to send again: a retry would read no turn and replay nothing.
+        retry_transient = False
     # Tool calls a native sub-agent made this turn (read with *deny_waivers* or
     # *on_deny_hit*, so a child's refusal is never offered as the agent's own).
     _child_calls: set[str] = set()
@@ -473,11 +483,14 @@ async def stream_and_collect(
         attempt_stats_before = _billing_stats(provider)
         try:
             message = continuation or _active_line.current()
-            events = (
-                provider.stream(message)
-                if allow_image
-                else provider.stream(message, allow_image=False)
-            )
+            if agent_started and not continuation:
+                # The turn the engine started on its own: read, nothing sent.
+                started: Any = provider
+                events = started.stream_unsolicited()
+            elif allow_image:
+                events = provider.stream(message)
+            else:
+                events = provider.stream(message, allow_image=False)
             async for event in events:
                 if continuing:
                     # Past a completion the continuation follows: the rest of

@@ -28,7 +28,13 @@ What this route serves:
 * :data:`BOT_WAKES_PER_HOUR` wakes of one Bot and :data:`GRANT_WAKES_PER_HOUR` wakes
   in all for one caller, over the last hour. Past either, ``429 rate_limited`` with
   ``Retry-After``, ``retry_after`` and ``limit`` (``bot_wakes`` or ``grant_wakes``).
-  Kept in memory: a restart clears the counts and drops a waiting ref.
+  Kept in memory: a restart clears the counts and drops a waiting ref. Every ``202``
+  and every ``429`` of the route carries
+  :data:`LIMIT_HEADER`, :data:`REMAINING_HEADER` and :data:`RESET_HEADER` for the
+  limit with fewer wakes left (:meth:`Wakes.headroom`).
+* ``Idempotency-Key`` (``crew_api_idempotency``): after the caller, body and Bot
+  checks, a retry with a key this caller sent in the last 24 hours, with the same
+  Bot and ref, answers the first ``202`` again. It is not counted and starts no turn.
 
 A pause or revoke stops a running wake turn as it stops the grant's other turns
 (``crew_api_response_cancel``, through :func:`running_entries`), and a waiting ref
@@ -48,14 +54,14 @@ a ref waiting marks that caller's stream lost (:func:`lose_running_wakes`, befor
 
 shortcut: no ``bot.reply`` event, no ``deferred`` status (a local Bot is always
 reachable), no ``wake_tools`` list (a local grant has no bundle, so every tool call
-waits for the owner), and ``Idempotency-Key`` is not acted on. Add them with the
-app-room conversation the spec describes.
+waits for the owner). Add them with the app-room conversation the spec describes.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 import uuid
 from collections import deque
@@ -65,7 +71,10 @@ from typing import Any, Final
 from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard import app_bot_wake, local_authorization
+from kiro_crew.dashboard import app_bot_wake
+from kiro_crew.dashboard import crew_api_bot_wake_view as wake_view
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
+from kiro_crew.dashboard import local_authorization
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_runner import _run_chat
@@ -118,6 +127,12 @@ COALESCED: Final = "coalesced"
 LIMIT_BOT: Final = "bot_wakes"
 LIMIT_GRANT: Final = "grant_wakes"
 
+#: The response headers of the limit with fewer wakes left: its size, the wakes left
+#: in it, and when it allows one more (Unix seconds).
+LIMIT_HEADER: Final = "X-Crew-RateLimit-Limit"
+REMAINING_HEADER: Final = "X-Crew-RateLimit-Remaining"
+RESET_HEADER: Final = "X-Crew-RateLimit-Reset"
+
 #: A wake session's key: a grant's starts with ``crew_api_app_turn.GRANT_SLOT_PREFIX``,
 #: so every check that reads that prefix treats it as the grant's.
 GRANT_WAKE_PREFIX: Final = GRANT_SLOT_PREFIX + "w"
@@ -134,6 +149,8 @@ OWNER_STREAM: Final = "owner"
 
 #: The clock the counts read; tests replace it.
 _now = time.monotonic
+#: The clock :data:`RESET_HEADER` is written in; tests replace it.
+_wall = time.time
 
 #: The session keys of the grants' wake turns in this process, which
 #: ``crew_api_app_turn.runs_listed_bot`` reads to judge them by ``bots:wake``.
@@ -175,16 +192,37 @@ class Wakes:
             times.popleft()
         return times
 
-    def over_limit(self, caller: str, bot: str, now: float) -> tuple[str, int] | None:
-        """The limit a wake now would pass and the seconds until it would not, or ``None``."""
+    def _limits(self, caller: str, bot: str, now: float) -> list[tuple[str, int, int, float]]:
+        """``(name, size, wakes left, seconds until the oldest counted wake leaves the
+        hour)`` of the Bot's limit, then the caller's. The seconds are ``0`` when no wake
+        is counted."""
+        rows = []
         for key, limit, name in (
             ((caller, bot), BOT_WAKES_PER_HOUR, LIMIT_BOT),
             ((caller, ""), GRANT_WAKES_PER_HOUR, LIMIT_GRANT),
         ):
             times = self._recent(key, now)
-            if len(times) >= limit:
-                return name, max(1, int(times[0] + WINDOW_SECS - now) + 1)
+            until = times[0] + WINDOW_SECS - now if times else 0.0
+            rows.append((name, limit, max(0, limit - len(times)), until))
+        return rows
+
+    def over_limit(self, caller: str, bot: str, now: float) -> tuple[str, int] | None:
+        """The limit a wake now would pass and the seconds until it would not, or ``None``."""
+        for name, _limit, left, until in self._limits(caller, bot, now):
+            if left == 0:
+                return name, max(1, int(until) + 1)
         return None
+
+    def headroom(self, caller: str, bot: str, now: float) -> dict[str, str]:
+        """The rate-limit headers of the limit with fewer wakes left; the Bot's on a tie.
+        Reading them counts nothing and drops only what left the hour. The reset is when
+        the oldest counted wake leaves the hour."""
+        _name, limit, left, until = min(self._limits(caller, bot, now), key=lambda row: row[2])
+        return {
+            LIMIT_HEADER: str(limit),
+            REMAINING_HEADER: str(left),
+            RESET_HEADER: str(math.ceil(_wall() + until)),
+        }
 
     def count(self, caller: str, bot: str, now: float) -> tuple[int, int]:
         """Count one wake; this caller's wakes of *bot* and in all this hour."""
@@ -409,9 +447,9 @@ async def lose_running_wakes(app: web.Application) -> None:
 
 
 def _still_allowed(wake: _Wake) -> bool:
-    """Whether a waiting ref may still start its turn. Blocks."""
-    if wake.grant_id is None:
-        return True
+    """Whether a waiting ref may still start its turn: for the owner too, the Bot must
+    still exist, so a ref queued before a delete never runs on a Bot made later under
+    its name. Blocks."""
     try:
         return _admit(wake.grant_id, wake.bot) is not None
     except Exception:  # noqa: BLE001 - a roster or record that cannot be read allows none
@@ -434,6 +472,8 @@ def _new_slot(state: Any, wake: _Wake) -> Any:
     # One wake's session, removed when its turn ends: nobody views its card.
     slot._dashboard_card_exempt = True
     slot.agent = wake.bot
+    # What the owner's Bot page shows of it; the session itself is unchanged.
+    wake_view.started(slot.key, wake.bot, wake.label)
     prompt = app_bot_wake.wake_prompt({wake.label: [wake.ref]})
     marks = (
         TEXT_INJECTED_META_KEY,
@@ -448,9 +488,15 @@ def _new_slot(state: Any, wake: _Wake) -> Any:
 
 
 def _drop_slot(state: Any, slot: Any) -> None:
+    # Before the slot leaves, for a driver that never reached its turn's end; a
+    # record the driver already ended with the turn's result is not changed.
+    wake_view.ended(slot, "cancelled")
     _GRANT_WAKE_SLOTS.discard(slot.key)
     if state._slots.pop(slot.key, None) is not None:
         _sync_dashboard_slots(state)
+        # The Bot page drops the running row and re-reads its list, which now holds
+        # the ended turn.
+        state.push_slots_update()
 
 
 async def _run_turn(state: Any, slot: Any) -> str:
@@ -532,6 +578,9 @@ async def _drive(
                 task = held.task
                 if task is not None and not task.done():
                     task.cancel()
+            # Before the first await, so a driver cancelled from here on keeps the
+            # turn's own result on the Bot page.
+            wake_view.ended(held, result)
             await asyncio.to_thread(_end, stream, current.bot, current.ref, result)
             following = await _next_allowed(pair)
             # The next turn's session takes this one's place in one step of the loop,
@@ -585,7 +634,7 @@ def _start(state: Any, wakes: Wakes, pair_key: tuple[str, str], wake: _Wake) -> 
         task.add_done_callback(tracked.discard)
 
 
-async def _wake(request: web.Request) -> web.Response:
+async def _wake(request: web.Request) -> web.StreamResponse:
     request_id = request_id_for(request)
     credential = request.get(CREDENTIAL_KEY)
     if credential is None:
@@ -636,6 +685,29 @@ async def _wake(request: web.Request) -> web.Response:
         return contract_error(404, "not_found", "no such Bot", request_id)
     state = request.app["state"]
     wakes = wakes_of(state)
+    caller = grant_id or OWNER_STREAM
+    # After the checks above, so they answer a retry as they answer any request. A
+    # replay is the first 202 again: not counted, no turn, never 429.
+    response = await idempotency.run_once(
+        request, body, lambda: _accept(request, state, wakes, grant_id, bot, ref, label)
+    )
+    if response.status in (202, 429):
+        # Every 202 and 429 of the route, a replay and the key store's own 429 included.
+        response.headers.update(wakes.headroom(caller, bot, _now()))
+    return response
+
+
+async def _accept(
+    request: web.Request,
+    state: Any,
+    wakes: Wakes,
+    grant_id: str | None,
+    bot: str,
+    ref: str,
+    label: str,
+) -> web.Response:
+    """Count the wake, then start its turn or queue its ref; or refuse it at a limit."""
+    request_id = request_id_for(request)
     if wakes.stopping:
         return contract_error(503, "instance_unavailable", "the gateway is stopping", request_id)
     caller = grant_id or OWNER_STREAM

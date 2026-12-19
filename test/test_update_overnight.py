@@ -18,6 +18,7 @@ import pytest
 from config_loader_helpers import _load_from_dict
 
 from kiro_crew import update_overnight
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.testing.wait import await_until
 
 UTC = timezone.utc
@@ -1089,12 +1090,22 @@ def test_a_skip_record_does_not_block_the_unattended_build():
 
 
 class TestOvernightUpdateKey:
-    def test_absent_is_on(self):
-        assert _load_from_dict({}).overnight_update is True
+    def test_absent_is_off(self):
+        assert _load_from_dict({}).overnight_update is False
+        assert KiroCrewConfig().overnight_update is False
 
-    def test_old_auto_update_false_does_not_turn_it_off(self):
+    def test_new_true_turns_it_on(self):
+        assert _load_from_dict({"overnight_update": True}).overnight_update is True
+
+    def test_new_true_survives_a_save_and_reload(self):
+        cfg = _load_from_dict({"overnight_update": True})
+        assert _load_from_dict(cfg.to_dict()).overnight_update is True
+
+    def test_old_auto_update_does_not_carry_over(self):
+        cfg = _load_from_dict({"auto_update": True})
+        assert cfg.overnight_update is False
         cfg = _load_from_dict({"auto_update": False})
-        assert cfg.overnight_update is True
+        assert cfg.overnight_update is False
         # The old field stays for a release, for readers outside the core.
         assert cfg.auto_update is False
 

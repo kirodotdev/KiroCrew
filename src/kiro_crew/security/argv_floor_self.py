@@ -45,6 +45,7 @@ from .argv_floor_self_python import (  # noqa: F401  (served under these names f
     _ast_expr_is_inert,
     _import_rebinds_accepted_name,
     _python_body_is_data,
+    _submitted_body,
 )
 from .inline_payload import (
     _INLINE_DYNAMIC_EXEC_RE,
@@ -1190,6 +1191,11 @@ def _self_kill_span(text_lower: str, *, raw_text: "str | None" = None) -> "tuple
     substitution that resolves the name (``kill $(pgrep -f kirocrew)``, a pidfile,
     backticks) -- a ``kill <pid>`` that merely mentions a product path is not one.
     """
+    if raw_text is not None and "KIROCREW_SCRATCH" in raw_text:  # judged with the path in
+        from .self_kill_scratch_var import scratch_verdict as _sv
+
+        if (v := _sv(text_lower, raw_text, _self_kill_span)) is not NotImplemented:
+            return v
     # Perf short-circuit: both kill walks and the Windows check below re-run the
     # payload descent. A kill can only target the product if the gate's necessary
     # condition holds, so a miss skips every descent.
@@ -1656,7 +1662,8 @@ def _heredoc_data_view(text_lower: str, *, python_programs: bool = False) -> str
         for doc in cmd.heredocs:
             if not doc.quoted and any(ch in doc.body for ch in "$`\\"):
                 continue
-            if python and not python_programs and not _python_body_is_data(doc.body):
+            cased = _submitted_body(text_lower, doc.start, doc.end)
+            if python and not python_programs and not _python_body_is_data(doc.body, cased):
                 continue
             if cmd is stored and any(
                 ln.lstrip(" \t\f").startswith("#") and "coding" in ln

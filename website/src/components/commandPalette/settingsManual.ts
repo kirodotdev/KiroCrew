@@ -534,6 +534,24 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
     occurrence: 1,
     configKey: 'memory.pinned_memory',
   },
+  // Settings → General's two import sections (ImportPanel.tsx): the agent import
+  // button and the Back up & restore configuration card PortabilityTab draws.
+  // Buttons, no setting, so the extractor never sees them. ImportPanel carries
+  // both `data-setting-label` anchors.
+  {
+    id: 'general.import-from-another-agent',
+    labelKey: 'pages.settings.importPanel.import_from_another_agent',
+    tab: 'general',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
+  {
+    id: 'general.back-up-restore-configuration',
+    labelKey: 'pages.settings.importPanel.back_up_restore_configuration',
+    tab: 'general',
+    type: 'buttonGroup',
+    occurrence: 1,
+  },
   // Settings → Connections opens one OAuth app part per PRE-REGISTERED registry
   // provider, so the parts are data, not JSX the extractor can see. Derive an
   // entry per provider from the registry itself. A hit opens that card's part
@@ -569,16 +587,6 @@ export const SETTINGS_MANUAL: ManualSettingEntry[] = [
   // raw inputs and the tab's own CfgNumber and CfgSelect rows, not the Settings*
   // primitives the extractor reads. The cards mount after a lazy import and the
   // config read, so `settingId` makes the highlight wait for each row's anchor.
-  {
-    id: 'agent.max-turns-per-subagent',
-    labelKey: 'pages.overview.kiroCrewCfgTab.max_turns_per_subagent',
-    descriptionKey: 'pages.overview.kiroCrewCfgTab.tool_call_budget_per_subagent_1_1000_default_100',
-    tab: 'agent',
-    type: 'input',
-    occurrence: 1,
-    configKey: 'agent.subagent_max_turns',
-    settingId: 'agent.max-turns-per-subagent',
-  },
   {
     id: 'agent.max-concurrent-subagents',
     labelKey: 'pages.overview.kiroCrewCfgTab.max_concurrent_subagents',

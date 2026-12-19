@@ -70,14 +70,15 @@ const SENT_KEY = 'mc-cmt-sent:cr-queue'
 
 function renderPage(
   comments: ArtifactComment[],
-  opts: { bound?: boolean; connected?: boolean; sentIds?: string[] } = {},
+  opts: { bound?: boolean; connected?: boolean | 'first-socket'; sentIds?: string[] } = {},
 ) {
   vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments })
   // Seeded BEFORE the render: the sent-id set is read on first render.
   if (opts.sentIds) localStorage.setItem(SENT_KEY, JSON.stringify(opts.sentIds))
   const store = createTestStore()
   act(() => {
-    store.dispatch(opts.connected === false ? sseDisconnected() : sseConnected())
+    // 'first-socket' dispatches neither: the store's own start, the page's first socket still opening.
+    if (opts.connected !== 'first-socket') store.dispatch(opts.connected === false ? sseDisconnected() : sseConnected())
     store.dispatch(sseSlots(opts.bound === false ? [] : [BOUND]))
   })
   return renderWithProviders(
@@ -313,6 +314,16 @@ describe('ArtifactDetailPage comment submit bar', () => {
     await bar()
     const btn = screen.getByLabelText('Submit disabled — gateway offline')
     expect(btn).toBeDisabled()
+    fireEvent.click(btn)
+    expect(vi.mocked(api).sendChat).not.toHaveBeenCalled()
+  })
+
+  it('while the first socket opens, Submit says what the top bar says and stays refused (#53269)', async () => {
+    renderPage([mkComment('h1')], { connected: 'first-socket' })
+    await bar()
+    const btn = submit()
+    expect(btn).toBeDisabled()
+    expect(btn).toHaveAttribute('title', 'Connecting to the gateway…')
     fireEvent.click(btn)
     expect(vi.mocked(api).sendChat).not.toHaveBeenCalled()
   })

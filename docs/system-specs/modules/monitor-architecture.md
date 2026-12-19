@@ -560,23 +560,24 @@ and the refusal is logged at WARNING. A runtime budget already at the ceiling
 cannot be raised, so `_reanchor_budget` moves `created_ts` forward to the last
 activity, stored like the person-wait release; the budget then runs out one
 ceiling after the ledger last moved. The age is read from `created_ts` once per
-process (on the first read after a load) and advances on the monotonic clock
-from there, so a wall-clock step while the gateway runs neither spends a loop's
-runtime budget nor gives it back. A writer of `created_ts` in the running
-gateway moves that reading with it instead of having it read again: a new loop
-and a resume of a spent budget start it at zero, and a released approval or
-person-wait hold hands back the span it held, measured on the monotonic clock
-from the hold's start, while `created_ts` moves by the wall-clock span, which
-is what a restart reads. A step before or during a hold therefore changes the
-budget only across a restart.
+process (on the first read after a load) and advances on the awake clock
+(`platform_compat.awake_now()`) from there, so a wall-clock step while the
+gateway runs neither spends a loop's runtime budget nor gives it back. A
+writer of `created_ts` in the running gateway moves that reading with it
+instead of having it read again: a new loop and a resume of a spent budget
+start it at zero, and a released approval or person-wait hold hands back the
+span it held, measured on the awake clock from the hold's start, while
+`created_ts` moves by the wall-clock span, which is what a restart reads. A
+step before or during a hold therefore changes the budget only across a
+restart.
 `test_autonudge_budget.py::test_a_released_hold_hands_back_the_time_it_really_held`
 pins the hold cases. The
-budget is awake time while the gateway runs, the clock the loop's own
-`asyncio` waits use: `time.monotonic()` stops while the host is suspended on
-Linux and macOS, so a suspend there spends none of the budget, and it keeps
-counting on Windows, where a suspend is spent. Time before a restart is read
-back from the stored `created_ts` on the wall clock, so a suspend or a step that
-came before a restart counts in full.
+budget is awake time while the gateway runs: `awake_now()` is
+`time.monotonic()` on Linux and macOS, which stops while the host is suspended,
+and the unbiased interrupt time on Windows, whose `time.monotonic()` counts a
+suspend, so a suspend spends none of the budget on any of the three. Time
+before a restart is read back from the stored `created_ts` on the wall clock,
+so a suspend or a step that came before a restart counts in full.
 `test_autonudge_budget.py::test_a_suspend_spends_no_runtime_budget_until_a_restart`
 pins both readings.
 
@@ -1036,10 +1037,9 @@ while the gateway runs, on a prompt loop's clock (`runtime_elapsed`).
 watch's `created_ts`, under the service lock, by the wall clock's gain over
 that awake time once the gain reaches a second, so every reader of
 `now - created_ts` sees awake time and `created_ts` reads as the budget's
-start rather than the arming time. A host suspend on Linux and macOS, or a
+start rather than the arming time. A host suspend on any platform, or a
 wall-clock step either way, therefore neither spends the budget nor gives it
-back (`test_monitor_controller_suspend.py`), while on Windows, whose monotonic
-clock counts a suspend, a suspend is spent, as a prompt loop's is. The moved
+back (`test_monitor_controller_suspend.py`). The moved
 `created_ts` is stored with the watch's next write, which a probe makes, so a
 suspend a tick saw stays out of the budget across a restart; one no tick saw
 before a restart, such as a gateway stopped while the host slept, is read from
@@ -1411,6 +1411,28 @@ the countdown. The real cadence is therefore the interval plus each cycle's own
 duration, which callers must size for. An ungated loop naming one pull request
 can run sooner: a head that newly needs a re-sync ends its sleep early (see
 *A monitor is a field, not a system*).
+
+The countdown is slept on the event loop's clock, `time.monotonic()`, which
+stands still while the host is suspended on Linux and macOS, while the deadline
+it counts toward is a wall-clock time. There the sleep is taken in stretches of
+at most `_WALL_CHECK_SECS` (`subject_reads._nap`), each ending on a look at the
+wall clock, and it ends once that clock has passed both the armed delay and the
+loop's deadline: a loop or monitor whose time passed while the host was
+suspended ends its sleep within one stretch of the resume instead of waiting
+out the rest of its interval. A sleep armed short of the deadline, such as a
+runtime budget's wake, keeps counting awake time until the deadline, so a
+suspend does not end it while the budget is unspent and the cycle is not due.
+A monitor waiting on its dispatched turn's completion evidence also counts that
+wait awake: the turn does no work while the host is suspended.
+The stretches add up to the armed delay, so a host that stays awake sleeps
+exactly that and a wall clock stepped back never lengthens a sleep; one stepped
+forward past the delay and the deadline ends it. Windows keeps the one sleep: on
+its coarser loop clock each sleep can end a little early, which many stretches
+would add up.
+`test_autonudge_subject_reads.py::test_a_loop_due_while_the_host_slept_fires_soon_after_it_wakes`
+and
+`test_autonudge_subject_reads.py::test_a_sleep_armed_short_of_the_deadline_is_not_ended_ahead_of_it`
+pin both.
 
 When the gateway starts, every loop whose deadline passed while the gateway was
 down, and every work-ledger loop's boot replay (a tick at delay zero), is queued
@@ -1920,6 +1942,23 @@ only `BUDGET`, `SUCCESS`, `BLOCKED` and `TARGET_UNAVAILABLE` -- the
 system-imposed outcomes. A consumer-recorded stop is retained evidence, and an
 unknown outcome fails closed the same way, so the next arm on that session is
 refused with "its owner must clear it first from the dashboard's goal popover".
+A stop the session's own agent makes on a live watch carries the stop reason
+`agent_stop` (a dashboard stop keeps `user_stop`). It does not hold the session:
+that session's own `monitor_watch` or `monitor_start` may arm again, for any
+target (`monitoring.models.agent_stop_admits_rearm`, read by both service add
+paths, the stale-wake check and the tool preflight).
+`_stopped_row_is_replaceable` does not read it, so the work-ledger patrol still
+answers `user-stopped` over such a record. Before a re-arm replaces such a
+record, both add paths make sure its stop record is in
+`logs/autonudge_stops.jsonl`. A stop record names its loop id, reason and
+`stopped_at`, and only a complete line with all three counts: the line the stop
+wrote is reused, and a missing one is written on a line of its own and read
+back, and the file holding it is synced to disk. When it is not on file, the
+re-arm is refused and the record stays. The gateway's default patrol is not the
+session's own re-arm and never replaces such a record. A re-arm over it creates
+a new monitor with its own id, its own `created_ts` and fresh budgets, whatever
+its target.
 The consequence for an operator who turns this key on and then wants one session
-back on the prompt loop: an agent cannot make that swap, and the remedy is the
-owner's clear or restart action, never a retry.
+back on the prompt loop: the session's agent can make that swap itself, with
+`monitor_stop` and then `monitor_start`. After a person's dashboard stop it
+cannot, and the remedy is the owner's clear or restart action, never a retry.

@@ -176,6 +176,45 @@ class TestCredentialAskRules:
         assert ask == _CREW_ASKS
         assert len(_logged(caplog, _BUDGET_WARNING)) == 1
 
+    def test_over_stdin_the_budget_drops_none_of_them(self, tmp_path, monkeypatch, caplog):
+        """On claude-agent-acp 0.114.0 and newer the settings go over stdin, which
+        has no argument-length limit, so an exclusion past the budget keeps every ask."""
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        _project_owned(tmp_path, {"permissions": {"ask": ["Bash(git push:*)"]}})
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.115.0"
+        with caplog.at_level(logging.WARNING):
+            _seeded(client)
+            options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert options["settingsDelivery"] == "initialize"
+        ask = options["settings"]["permissions"]["ask"]
+        assert set(_CREDENTIAL_ASKS) <= set(ask) and "Bash(git push:*)" in ask
+        assert not _logged(caplog, _BUDGET_WARNING)
+
+    def test_a_seed_cut_before_the_handshake_picked_stdin_keeps_every_ask(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """A wrapper's adapter upgraded past 0.114.0 under a running gateway: the seed
+        reads the last handshake's 0.113.0, the new handshake picks stdin, and the
+        envelope still carries the credential-path and write-protected asks."""
+        write_asks = ("Edit(//fake-home/.kiro/crew/config.json)",)
+        monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: write_asks)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        _project_owned(tmp_path, {"permissions": {"ask": ["Bash(git push:*)"]}})
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.113.0"
+        _seeded(client)
+        assert client._claude_local_settings_excluded is True
+        client._agent_version_read, client._agent_version = True, "0.115.0"
+        with caplog.at_level(logging.WARNING):
+            options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert options["settingsDelivery"] == "initialize"
+        ask = options["settings"]["permissions"]["ask"]
+        assert {*_CREDENTIAL_ASKS, *write_asks, "Bash(git push:*)"} <= set(ask)
+        assert not _logged(caplog, _BUDGET_WARNING)
+
     def test_the_budget_counts_a_lone_surrogate_as_the_frame_sends_it(self, monkeypatch):
         settings = {"disabledMcpjsonServers": ["ordinary", chr(0xD800)]}
         sent = json.dumps(
@@ -258,7 +297,9 @@ class TestCredentialAskRules:
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 400)
         project_asks = [f"Read(//project/secret-{n}/**)" for n in range(20)]
         _project_owned(tmp_path, {"permissions": {"allow": ["Bash(rm:*)"], "ask": project_asks}})
+        # The session already sends settings in the flag, so the argv budget applies.
         client = _client(tmp_path)
+        client._claude_settings_in_flag = True
         client._claude_adapter_disk_version = "0.114.0"
         client._claude_stdin_settings_refused = True
         _seeded(client)
@@ -319,6 +360,11 @@ class TestCredentialAskRules:
 _STDIN_REFUSAL = (
     "Internal error: Error: --initialize-fields=settings cannot be used with --settings."
 )
+#: A Claude Code older than 2.1.328, as claude-agent-acp 0.115.0 keeps its text.
+_OLD_CLI_REFUSAL = (
+    "Internal error: The Claude Code is too old. "
+    "error: unknown option '--initialize-fields=settings'"
+)
 
 
 def _start_with(client, monkeypatch, failures):
@@ -339,12 +385,15 @@ def _start_with(client, monkeypatch, failures):
 
 
 class TestStdinSettingsRefusal:
+    @pytest.mark.parametrize(
+        "refusal", [_STDIN_REFUSAL, _OLD_CLI_REFUSAL], ids=["launcher", "old-cli"]
+    )
     def test_a_refused_start_past_the_budget_starts_again_with_the_project_rules_loaded(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, refusal
     ):
         client = _client(tmp_path)
         client._claude_rules_past_budget = True
-        calls = _start_with(client, monkeypatch, [client_mod.AcpError(_STDIN_REFUSAL)])
+        calls = _start_with(client, monkeypatch, [client_mod.AcpError(refusal)])
 
         assert calls == [False, True]
         assert client._claude_stdin_settings_refused is True
@@ -362,3 +411,151 @@ class TestStdinSettingsRefusal:
         refusals = [client_mod.AcpError(_STDIN_REFUSAL), client_mod.AcpError(_STDIN_REFUSAL)]
         with pytest.raises(client_mod.AcpError, match="initialize-fields"):
             _start_with(client, monkeypatch, refusals)
+
+
+_HOOK = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo x"}]}]}}
+
+
+def _below_a_held_root(tmp_path, _floor_monkeypatch, root_rules=()):
+    """A session in a repository's sub-folder whose root ``settings.local.json`` is held,
+    so Crew's own seed there rides the session's inline settings."""
+    import kiro_crew.project_hooks_consent as consent
+
+    store = tmp_path / "crew-home" / "project_hooks_consent.json"
+    store.parent.mkdir()
+    _floor_monkeypatch.setattr(consent, "project_hooks_consent_path", lambda: store)
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    (root / ".claude").mkdir()
+    held = {**_HOOK, "permissions": {"ask": list(root_rules)}}
+    (root / ".claude" / "settings.local.json").write_text(json.dumps(held), encoding="utf-8")
+    sub = root / "pkg"
+    sub.mkdir()
+    client = _client(sub)
+    _seeded(client)
+    asyncio.run(client._prepare_claude_held_asks())
+    assert "local" in client._claude_project_settings_hold.tiers
+    return client
+
+
+def _compact_bytes(settings) -> int:
+    return len(json.dumps(settings, ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def _held_inline_bytes(client) -> int:
+    """The bytes of the inline settings the hold carries: Crew's seed and the held rules."""
+    from kiro_crew.agent_sdk.claude_project_settings_gate import carry_held_rules
+
+    hold = client._claude_project_settings_hold
+    return _compact_bytes(
+        carry_held_rules(json.loads(json.dumps(client._claude_project_settings_seed)), hold)
+    )
+
+
+def _budget(monkeypatch, client, *, fits_without_own_asks: bool) -> None:
+    """Put the budget one byte under the finished settings, and above or below what
+    they come to without Crew's own file asks."""
+    monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 10**9)
+    sent = client._claude_session_meta()["claudeCode"]["options"]["settings"]
+    own = set(client._claude_credential_asks) | set(client._claude_write_asks)
+    own_bytes = sum(len(json.dumps(r)) + 1 for r in sent["permissions"]["ask"] if r in own)
+    full = _compact_bytes(sent)
+    budget = full - 1 if fits_without_own_asks else full - own_bytes - 1
+    monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
+
+
+def _refused_hint(client, monkeypatch) -> str:
+    """Refuse the start over stdin; it is raised as it is with no retry. The chat's hint."""
+    from kiro_crew.acp.client_turn_control import startup_failure_hint
+
+    refusal = client_mod.AcpError(_STDIN_REFUSAL)
+    with pytest.raises(client_mod.AcpError, match="initialize-fields"):
+        _start_with(client, monkeypatch, [refusal])
+    assert client._claude_stdin_settings_refused is False
+    monkeypatch.setattr(
+        "kiro_crew.acp.client_turn_control._client_harness_release",
+        lambda _client: ("claude", "0.114.0"),
+    )
+    return startup_failure_hint(client, refusal, scheduled=False)
+
+
+def _names_crews_rules(hint: str) -> bool:
+    return (
+        "Crew's ask rules for this computer's credential and write-protected files" in hint
+        and "Run a claude that adds no --settings" in hint
+        and "remove most of the permission rules" not in hint
+    )
+
+
+class TestHeldRootSeedPastTheBudget:
+    def test_crews_seed_past_the_budget_goes_whole_with_every_rule(
+        self, tmp_path, monkeypatch, _floor_monkeypatch
+    ):
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch)
+        _budget(monkeypatch, client, fits_without_own_asks=True)
+        options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert "local" not in options["settingSources"]
+        assert set(_CREDENTIAL_ASKS) <= set(options["settings"]["permissions"]["ask"])
+        assert "settingsDelivery" not in options
+        assert client._claude_own_asks_past_budget is True
+
+    def test_a_refused_start_keeps_every_rule_and_names_crews_rules(
+        self, tmp_path, monkeypatch, _floor_monkeypatch
+    ):
+        root_rules = ["Read(//repo/secret/**)"]
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch, root_rules)
+        _budget(monkeypatch, client, fits_without_own_asks=True)
+        client._claude_session_meta()
+
+        assert _names_crews_rules(_refused_hint(client, monkeypatch))
+        asks = client._claude_session_meta()["claudeCode"]["options"]["settings"]["permissions"]
+        assert {*_CREDENTIAL_ASKS, *root_rules} <= set(asks["ask"])
+
+    def test_rules_added_after_the_seed_count_when_the_settings_are_measured(
+        self, tmp_path, monkeypatch, _floor_monkeypatch
+    ):
+        # The seed and the held rules fit; the rules and keys added after them do not.
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch)
+        _budget(monkeypatch, client, fits_without_own_asks=True)
+        assert (
+            _held_inline_bytes(client) <= client_claude_session._CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET
+        )
+        client._claude_session_meta()
+
+        assert client._claude_own_asks_past_budget is True
+        assert _names_crews_rules(_refused_hint(client, monkeypatch))
+
+    def test_a_side_chat_past_the_budget_keeps_its_deny_rules_and_names_crews_rules(
+        self, tmp_path, monkeypatch, _floor_monkeypatch
+    ):
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch)
+        client._side_read_only = True
+        asyncio.run(client._prepare_claude_side_read_denies())
+        _budget(monkeypatch, client, fits_without_own_asks=True)
+        options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert options["settings"]["permissions"]["deny"]
+        assert options["settings"]["disableAllHooks"] is True
+        assert client._claude_own_asks_past_budget is True
+        assert _names_crews_rules(_refused_hint(client, monkeypatch))
+
+    def test_settings_too_long_without_crews_asks_get_the_folder_message(
+        self, tmp_path, monkeypatch, _floor_monkeypatch
+    ):
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch)
+        _budget(monkeypatch, client, fits_without_own_asks=False)
+        client._claude_session_meta()
+
+        assert client._claude_own_asks_past_budget is False
+        hint = _refused_hint(client, monkeypatch)
+        assert not _names_crews_rules(hint)
+        assert "remove most of the permission rules" in hint
+
+    def test_settings_within_the_budget_go_by_argv(self, tmp_path, monkeypatch, _floor_monkeypatch):
+        client = _below_a_held_root(tmp_path, _floor_monkeypatch)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 10**9)
+        options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert client._claude_own_asks_past_budget is False
+        assert options["settingsDelivery"] == "argv"

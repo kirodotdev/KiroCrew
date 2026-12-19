@@ -82,6 +82,13 @@ class Origin:
     #: A peer's queue-or-run delivery of a held steer its turn outlived: a queue
     #: entry goes to the HEAD, ahead of messages queued meanwhile.
     at_head: bool = False
+    #: The text is not the owner's (a chat app's sender): its turn starts as a
+    #: Dashboard card's does, taking no YOLO or Trust grant, and a queue entry
+    #: carries the card mark so its drain does the same.
+    untrusted: bool = False
+    #: A peer's delivery that starts a turn now or is not delivered: it never joins
+    #: the queue, ahead of or behind anything, so no later drain starts it.
+    start_only: bool = False
 
 
 def cron(label: str) -> Origin:
@@ -96,6 +103,8 @@ def peer(
     mark: str = "",
     entry: object = None,
     at_head: bool = False,
+    untrusted: bool = False,
+    start_only: bool = False,
 ) -> Origin:
     """A peer session's text.
 
@@ -104,9 +113,20 @@ def peer(
     makes the one queue-or-run delivery itself (``steer=False``). *sender* is the
     peer's session key, read only to link the turn the text starts to the sender's.
     *at_head* (``steer=False`` only) queues the entry at the head of the queue.
+    *untrusted* (``steer=False`` only) runs the text as an untrusted turn.
+    *start_only* (``steer=False`` only) starts the turn on an idle slot or answers
+    :data:`NOT_DELIVERED`; it never queues, so the caller's checks are the last.
     """
     return Origin(
-        ORIGIN_PEER, steer=steer, sender=sender, held=held, mark=mark, entry=entry, at_head=at_head
+        ORIGIN_PEER,
+        steer=steer,
+        sender=sender,
+        held=held,
+        mark=mark,
+        entry=entry,
+        at_head=at_head,
+        untrusted=untrusted,
+        start_only=start_only,
     )
 
 
@@ -497,12 +517,22 @@ async def _deliver_peer(
         if outcome == STEER_REQUEUED:
             return DELIVERED_REQUEUED
         return NOT_DELIVERED
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
     from kiro_crew.dashboard.chat_runner import _run_chat
     from kiro_crew.tracing import steps as trace_steps
 
     async def _run_peer_chat(run_state, run_slot, prompt: str) -> None:
-        await _run_chat(run_state, run_slot, prompt, _sound_automation=True)
+        if origin.untrusted:
+            await _run_chat(run_state, run_slot, prompt, _sound_automation=True, _card_origin=True)
+        else:
+            await _run_chat(run_state, run_slot, prompt, _sound_automation=True)
 
+    if origin.start_only:
+        from kiro_crew import crew_pause
+
+        # Checked with no await before the run arm below, which then cannot queue.
+        if slot.running or crew_pause.holds_slot(slot):
+            return NOT_DELIVERED
     ids_before = {item["id"] for item in slot._queue}
     # The turn this starts, now or at its drain, links to the sender's (tracing/steps.py).
     with trace_steps.sending(origin.sender) as sender_meta:
@@ -514,11 +544,12 @@ async def _deliver_peer(
                 **(queue_meta or {}),
                 **sender_meta,
                 SOUND_AUTOMATION_META_KEY: True,
+                **({CARD_ORIGIN_META_KEY: True} if origin.untrusted else {}),
             },
             relay_meta=relay_meta,
             author=author,
             at_head=origin.at_head,
-            behind_waiting=True,
+            behind_waiting=not origin.start_only,
         )
     if not started and not slot.running:
         started = await drain_behind_waiting(state, slot, ids_before)

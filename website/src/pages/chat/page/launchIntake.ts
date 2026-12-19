@@ -12,6 +12,7 @@ import { addNotification } from '../../../store/notificationsSlice'
 import { mergeIntoDraft, setDraft } from '../../../utils/chatDrafts'
 import { consumeChatHandoff, handoffToChat, persistClaimedChatHandoffs, subscribeChatHandoff } from '../../../utils/errorReport'
 import { PREFILL_STORAGE_KEY, writePrefill } from '../../../utils/navIntent'
+import { markExternalPrefill, takeExternalPendingInput } from '../../../utils/externalPrefill'
 import { sendAsChallenge, takeChallengeAutoSend } from '../../../utils/channelChallengeSend'
 import { safeSetSessionItem } from '../../../utils/safeStorage'
 import { revealComposer } from '../composerFocus'
@@ -75,7 +76,9 @@ export function usePendingInputIntake({
       // once. Disconnected, it is seeded instead: a send left waiting for the
       // socket could fire after the person has moved on, and a second one would
       // replace it.
-      const shouldAutoSend = embedded ? false : (pendingInputSend && connected) || searchParams.get('autoSend') === '1'
+      // Text staged by an external link is never auto-sent: it goes to the guarded composer.
+      const external = takeExternalPendingInput(pendingInput)
+      const shouldAutoSend = embedded || external ? false : (pendingInputSend && connected) || searchParams.get('autoSend') === '1'
       const wantNew = embedded ? false : searchParams.get('newSession') === '1'
       if (!embedded && (searchParams.get('prefill') || shouldAutoSend)) setSearchParams({}, { replace: true })
       if (shouldAutoSend) {
@@ -99,6 +102,7 @@ export function usePendingInputIntake({
       } else {
         if (activeSlot) { setDraft(drafts.current, activeSlot, pendingInput); saveDraftsDebounced() }
         setInput(pendingInput)
+        if (activeSlot && external) markExternalPrefill(activeSlot)
         raisePrefillHint()
       }
     }

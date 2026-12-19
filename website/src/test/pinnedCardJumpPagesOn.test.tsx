@@ -177,14 +177,6 @@ describe("the pinned card's jump while its prompt is above the loaded rows", () 
     expect(scrollAborts(el)).toBe(true)
   })
 
-  it('aborts on a scroll event again once the reader dismisses the loading notice', () => {
-    const { result, el } = mount(listProps(loaded, [loaded[0]]))
-    act(() => { result.current.handleJumpToPinnedMessage('t1', 'm1', cardJump) })
-    expect(scrollAborts(el)).toBe(false)
-    act(() => { result.current.dismissPinStatus() })
-    expect(scrollAborts(el)).toBe(true)
-  })
-
   it.each([
     ['lands', async () => {}, (v: ReturnType<typeof mount>) => {
       const landed = [target, ...loaded]

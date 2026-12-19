@@ -1359,7 +1359,7 @@ def _complete_legacy_member_database(path: Path, *, member_id: str, store: str) 
     leaves either the old file or the finished one.
     """
     from kiro_crew import memory_record_metadata as record_meta
-    from kiro_crew._sqlite_compat import sqlite3
+    from kiro_crew._sqlite_compat import rollback_if_open, sqlite3
     from kiro_crew.memory_schema import (
         CREW_SCHEMA_VERSION,
         LINEAGE_CREW,
@@ -1421,7 +1421,7 @@ def _complete_legacy_member_database(path: Path, *, member_id: str, store: str) 
                 )
             db.execute("COMMIT")
         except BaseException:
-            db.execute("ROLLBACK")
+            rollback_if_open(db)
             raise
     finally:
         db.close()
@@ -1676,7 +1676,7 @@ def _provision_member_memory(config, member: str, *, upgrade: bool = False) -> s
     from kiro_crew.memory import PREFERENCES_FILE, PROJECTS_FILE
 
     manual = target / "memory"
-    manual.mkdir(mode=0o700)
+    platform_compat.make_owner_only_dir(manual, parents=False, exist_ok=False)
     atomic_write(manual / PREFERENCES_FILE, "# Member Preferences\n", fsync=True)
     atomic_write(manual / PROJECTS_FILE, "# Member Projects\n", fsync=True)
     agent.member_id = member_id

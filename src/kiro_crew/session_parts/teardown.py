@@ -12,7 +12,7 @@ Instance fields read: none.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.session_lifecycle import SessionLifecycleService
@@ -48,6 +48,7 @@ async def reset(
     ends_conversation: bool = False,
     stop_shared_children: bool = False,
     forget_unused_start: bool = False,
+    refuse_if: Callable[[], bool] | None = None,
     scope: Any | None = None,
 ) -> bool:
     """Reset a live session while preserving its persistence entry.
@@ -73,6 +74,7 @@ async def reset(
             ends_conversation=ends_conversation,
             stop_shared_children=stop_shared_children,
             forget_unused_start=forget_unused_start,
+            refuse_if=refuse_if,
             scope=opened,
         )
 
@@ -146,11 +148,15 @@ async def remove(self: SessionManager, key: str, *, forget_unused_start: bool = 
 
 
 async def retire_kiro_identity_sessions(
-    self: SessionManager, fingerprint: str = "", *, spare_children: bool = False
+    self: SessionManager,
+    fingerprint: str = "",
+    *,
+    spare_children: bool = False,
+    defer_sessions: bool = False,
 ) -> tuple[list[str], bool]:
     """Retire idle processes that loaded a superseded Kiro identity."""
     return await self._lifecycle_boundary().retire_kiro_identity_sessions(
-        fingerprint, spare_children=spare_children
+        fingerprint, spare_children=spare_children, defer_sessions=defer_sessions
     )
 
 
@@ -391,3 +397,8 @@ async def _eager_respawn(self: SessionManager, key: str) -> None:
 async def drain_all_providers(self: SessionManager, *, keep_busy: bool = False) -> list:
     """Pop registered sessions and return their providers (``keep_busy`` skips a held one)."""
     return await self._lifecycle_boundary().drain_all_providers(keep_busy=keep_busy)
+
+
+async def reset_after_turns(self: SessionManager, keys: Collection[str]) -> int:
+    """Reset the sessions under *keys*, a busy one when its turn ends; how many were reset."""
+    return await self._lifecycle_boundary().reset_after_turns(keys)

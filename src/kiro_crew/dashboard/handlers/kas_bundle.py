@@ -197,6 +197,12 @@ def _reply_fields(app: web.Application, *, owner: bool, host_owner: bool) -> dic
         signin = engine_sign_in(warn=False) if owner else None
         payload["api_key_in_use"] = signin is not None and signin.kind == API_KEY
         payload["api_key_ignored"] = signin is not None and signin.key_ignored
+        if host_owner:
+            # The Kiro account form's key line: saved in .env, first, its last
+            # characters. Never the key.
+            from kiro_crew.dashboard.handlers.kas_api_key import key_status
+
+            payload.update(key_status())
         # Machine owner only: it feeds nothing but sign-in offers.
         payload["sign_in_moves_to_engine"] = (
             host_owner and not payload["chat_needs_sign_in"] and _sign_in_moves_to_engine()

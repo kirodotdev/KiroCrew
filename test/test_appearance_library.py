@@ -1217,6 +1217,26 @@ class TestMalformedRequests:
             assert (await resp.json())["code"] == "invalid_bundle"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "part",
+        [
+            b'Content-Disposition: form-data; name="file"; filename="a\x00"\r\n\r\n{}',
+            b'Content-Disposition: form-data; name="_charset_"\r\n\r\n' + b"x" * 40,
+        ],
+        ids=["nul in filename", "charset part too long"],
+    )
+    async def test_a_part_header_the_reader_cannot_parse_is_a_400(self, part):
+        async with TestClient(TestServer(_app())) as client:
+            resp = await client.post(
+                "/api/appearances/import",
+                data=b"--x\r\n" + part + b"\r\n--x--\r\n",
+                headers={"Content-Type": "multipart/form-data; boundary=x"},
+            )
+            text = await resp.text()
+            assert resp.status == 400, text
+            assert json.loads(text)["code"] == "invalid_bundle"
+
+    @pytest.mark.asyncio
     async def test_a_multipart_part_that_is_not_json_is_a_400(self):
         from aiohttp import FormData
 
@@ -1265,9 +1285,8 @@ class TestUntrustedSvgIsServedInert:
         async with TestClient(TestServer(_app())) as client:
             resp = await client.get("/api/appearances/aurora/slot/idle")
             assert resp.status == 200
-            assert (
-                resp.headers["Content-Security-Policy"]
-                == "script-src 'none'; style-src 'unsafe-inline'"
+            assert resp.headers["Content-Security-Policy"] == (
+                "script-src 'none'; style-src 'unsafe-inline'; form-action 'none'; sandbox"
             )
             assert resp.headers["X-Content-Type-Options"] == "nosniff"
 

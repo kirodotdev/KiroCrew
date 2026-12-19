@@ -323,7 +323,7 @@ def test_one_ledger_record_carries_every_removal_of_the_pass():
     """Two records would let a failed second one strand the first as adopted."""
     recorded: list[dict] = []
     doc = _legacy_config()
-    doc["agent"] = {"subagent_timeout_secs": 1800}
+    doc["agent"] = {"chat_turn_timeout_secs": 7200}
 
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(SD, "_read_ack_document_status", lambda: (None, True))
@@ -332,13 +332,13 @@ def test_one_ledger_record_carries_every_removal_of_the_pass():
             frozenset({M.MIGRATE_SKILLS_LAZY_LOAD, M.MIGRATE_SUPERSEDED_DEFAULTS}),
             overlay_kiro_agent=None,
             default_kiro_agent="kirocrew",
-            adopt_keys=frozenset({"agent.subagent_timeout_secs"}),
+            adopt_keys=frozenset({"agent.chat_turn_timeout_secs"}),
             record_adoptions=recorded.append,
         )
 
-    assert recorded == [{"agent.subagent_timeout_secs": 1800, KEY: False}]
+    assert recorded == [{"agent.chat_turn_timeout_secs": 7200, KEY: False}]
     assert "lazy_load" not in doc["skills"]
-    assert "subagent_timeout_secs" not in doc["agent"]
+    assert "chat_turn_timeout_secs" not in doc["agent"]
 
 
 def test_the_transform_re_checks_the_stamp_inside_the_lock():

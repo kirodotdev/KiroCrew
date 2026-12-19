@@ -1040,13 +1040,19 @@ class Recorder:
 
         The cap is read from whatever the boot wiring registered as the
         ``gateway`` source, so this module needs no controller import. Only a
-        decrease is an event: a cap climbing back is the system working.
+        decrease is an event: a cap climbing back is the system working. A row
+        that says adaptation is off carries the person's own ``max_subagents``:
+        it is no event, but it is the baseline the first enabled row is
+        measured from.
         """
         gateway = row.get("gateway")
         if not isinstance(gateway, dict):
             return
         cap = gateway.get("adaptive_cap")
         if not isinstance(cap, int):
+            return
+        if gateway.get("adaptive_enabled") is False:
+            self._prev_adaptive_cap = cap
             return
         if self._prev_adaptive_cap is not None and cap < self._prev_adaptive_cap:
             self.emit_event(

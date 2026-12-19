@@ -360,17 +360,28 @@ async def _alert_cron_failure(
     recorded run, as a told one is.
     """
     try:
+        text = _scrubbed(detail, _CRON_FAILURE_DETAIL_CAP) or "no reason reported"
+        if denied:
+            # A fire-time denial stops the run before it starts: logged at
+            # WARNING, the gateway's default level, silent job or not.
+            logger.warning("Cron '%s' (%s): blocked by policy: %s", job.name, job.id, text)
         if job.silent and not awaiting_sign_in:
             # Silent jobs still execute and still count toward auto-pause;
             # only the user-facing surfaces are suppressed.
             return False
-        text = _scrubbed(detail, _CRON_FAILURE_DETAIL_CAP) or "no reason reported"
         # job.name is user-controlled and the reason can carry subprocess
         # output, so both are scrubbed once, ahead of either surface and
         # of either branch below.
         label = _scrubbed(job.name)
         if awaiting_sign_in:
             headline, kind = "Not run", "sign-in"
+            # Names the job's own switch, so an agent asked why the job did not
+            # run can turn the wait off for a job that needs no such sign-in.
+            text = (
+                f"{text}\nThis job waits for the sign-in (wait_for_host_sign_in: true). If "
+                "it calls no tool that needs it, set wait_for_host_sign_in to false with "
+                "cron_update, or turn off the wait on the job's row on the Schedule page."
+            )
         elif denied:
             headline, kind = "Blocked by policy", "denied"
         else:
@@ -762,6 +773,13 @@ async def _cron_single_failure(
     # sees its runtime being killed.
     teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
     if teardown == "cancelled":
+        return
+    # A spent usage limit that names its reset holds the job until then, uncharged,
+    # with one bell per window (the usage_limit_pause rule; None with it off).
+    from kiro_crew.usage_limit_cron_hold import hold_for_usage_limit
+
+    _limit_exc = _rerun_exc if _rerun_exc is not None else exc
+    if not teardown and hold_for_usage_limit(job, _limit_exc, self.dashboard_state) is not None:
         return
     if self.dashboard_state is not None:
         ending = exc_detail

@@ -637,6 +637,9 @@ class _Settled:
     entries: list[tuple[Pin, Record]] = field(default_factory=list)
     #: The pins too many to fit the block, in pin order: named to the agent only.
     left_out: list[tuple[Pin, Record]] = field(default_factory=list)
+    #: By each read pin's ref, the ref of the pin its rule is kept under after this send:
+    #: its own, the lesson it moved to, or the pin already holding its replacement.
+    kept_under: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
 
 
 def _with_said(pin: Pin, reason: str, on: bool) -> Pin:
@@ -666,6 +669,7 @@ def _settle(pins: Pins, vectors: Any, *, now: float, kinds: frozenset[str]) -> _
                 out.said.append((SAID_EXPIRED, kept))
             out.after = out.after.with_pin(kept)
             out.entries.append((kept, record))
+            out.kept_under[pin.ref] = kept.ref
             continue
         live = (
             _live_successor(vectors, record.successor, pin.id)
@@ -687,7 +691,10 @@ def _settle(pins: Pins, vectors: Any, *, now: float, kinds: frozenset[str]) -> _
             out.after = out.after.with_pin(moved)
             out.said.append((SAID_REPLACED, moved))
             out.entries.append((moved, successor))
+            out.kept_under[pin.ref] = moved.ref
             continue
+        if live is not None:
+            out.kept_under[pin.ref] = ("directive", live[0])
         if live is not None and pin.by:
             # The lesson that replaced it is pinned already: that pin takes the mark.
             handed[("directive", live[0])] = pin.by
@@ -750,6 +757,21 @@ def measure(pins: Pins, vectors: Any) -> tuple[int, list[Pin]]:
     settled = _settle(pins, vectors, now=time.time(), kinds=frozenset(KINDS))
     chars = sum(len(r.text) for _, r in (*settled.entries, *settled.left_out))
     return chars, [pin for pin, _ in settled.left_out if not pin.by]
+
+
+def preview(pins: Pins, vectors: Any) -> tuple[int, dict[tuple[str, str], Record]]:
+    """The next send of *pins*, read as the send does (:func:`_settle`), for the list.
+
+    Answers the characters the block takes, as :func:`measure` counts them, and, by each
+    stored pin's ref, the record its rule is sent as: its own, or a replaced lesson's
+    live successor, whether the send moves the pin there or the chat already pins it.
+    A pin the size guard leaves out keeps its record. A pin whose rule the send drops
+    has none, nor does one it keeps unsent (a replacement it could not give a life id).
+    """
+    settled = _settle(pins, vectors, now=time.time(), kinds=frozenset(KINDS))
+    sent = {pin.ref: record for pin, record in (*settled.entries, *settled.left_out)}
+    chars = sum(len(r.text) for _, r in (*settled.entries, *settled.left_out))
+    return chars, {ref: sent[under] for ref, under in settled.kept_under.items() if under in sent}
 
 
 def _live_successor(vectors: Any, key: str, start: str) -> tuple[str, Record] | None:

@@ -542,9 +542,11 @@ class TestDashboardOverrideCard:
             if m.get("role") == "error" and "nothing came back within" in m["content"]
         ]
         if policy_permits_yolo:
-            assert card.endswith("or turn on YOLO mode first for an unattended run.")
+            assert card.endswith(
+                "or turn on YOLO in Settings > Security first for an unattended run."
+            )
         else:
-            assert "turn on YOLO mode" not in card
+            assert "turn on YOLO in Settings" not in card
             assert (
                 f"YOLO mode does not cover this call: it matched the security rule "
                 f"{deny_key_note_label(_RM_ROOT)}, which only you can allow." in card
@@ -729,7 +731,7 @@ class TestPlainPromptTimeoutUnderYolo:
             for m in slot.messages
             if m.get("role") == "error" and "nothing came back within" in m["content"]
         ]
-        assert "turn on YOLO mode" not in card
+        assert "turn on YOLO in Settings" not in card
         assert card.endswith(
             "approve the prompt when it appears. YOLO mode does not cover this call."
         )
@@ -767,7 +769,7 @@ class TestPlainPromptTimeoutUnderYolo:
             for m in slot.messages
             if m.get("role") == "error" and "nothing came back within" in m["content"]
         ]
-        assert "turn on YOLO mode" not in card
+        assert "turn on YOLO in Settings" not in card
         assert card.endswith(
             "approve the prompt when it appears. YOLO mode does not cover this call."
         )
@@ -810,7 +812,7 @@ class TestPlainPromptTimeoutUnderYolo:
             for m in slot.messages
             if m.get("role") == "error" and "nothing came back within" in m["content"]
         ]
-        assert "turn on YOLO mode" not in card
+        assert "turn on YOLO in Settings" not in card
         assert card.endswith(
             "approve the prompt when it appears. YOLO mode does not cover this call."
         )
@@ -830,6 +832,7 @@ class TestDenyKeyFamily:
             "aws-destructive-ssm-start-session",
             "credential-exfil-export-aws-access",
             "credential-exfil-export-aws-secret",
+            "local-destructive-win-bcdedit-change",
         }
         missing = [
             r.id

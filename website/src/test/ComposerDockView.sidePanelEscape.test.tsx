@@ -47,7 +47,6 @@ vi.mock('../composerActions/useComposerActionItems', () => ({ useComposerActionI
 vi.mock('../pages/chat/McpLoadingBar', () => ({ default: () => null }))
 vi.mock('../pages/chat/SubagentProgressBar', () => ({ default: () => null }))
 vi.mock('../pages/chat/TaskProgressBar', () => ({ default: () => null }))
-vi.mock('../pages/chat/TurnClock', () => ({ default: () => null }))
 vi.mock('../pages/chat/WorkflowProgressBar', () => ({ default: () => null }))
 vi.mock('../pages/chat/KnowledgePicker', () => ({ KnowledgePicker: (p: Captured) => { seen.knowledge = p; return null } }))
 vi.mock('../app-sdk/ChatScrollChrome', async (orig) => ({ ...(await orig<typeof import('../app-sdk/ChatScrollChrome')>()), JumpToBottomButton: () => null }))

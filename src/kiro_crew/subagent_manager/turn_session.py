@@ -111,17 +111,35 @@ def _approval_lineage(
     return None if inherited is None else (*inherited, own)
 
 
+def yolo_session_of(lineage: tuple[tuple[str, int], ...] | None, fallback: str) -> str:
+    """The session whose own YOLO keeps a stored ``"auto"`` resting on *lineage* alive
+    while the policy denies ``trust``: the lineage's root, the chat the chain of runs
+    hangs off. A chat's YOLO reaches every run under it, so a sub-agent of a sub-agent
+    answers to that chat, not to its immediate parent (which holds no grant). ``""``
+    when the root is itself a sub-agent: no chat to read, so no per-chat YOLO keeps it.
+    *fallback* with no lineage (a grant of the spawn's or the operator's own)."""
+    if not lineage:
+        return fallback
+    root = lineage[0][0]
+    return "" if root.startswith("subagent:") else root
+
+
 def parent_trust_revoked(
     sessions: Any, lineage: tuple[tuple[str, int], ...] | None
 ) -> Callable[[], bool] | None:
     """For ``ParentPolicyAuto``: true while a key of *lineage* has a revocation outstanding
-    that it did not have when the run started. An ``"auto"`` write clears it; an eviction
-    is none."""
+    that it did not have when the run started, or refuses its stored ``"auto"`` now
+    (``chat_yolo.refuses_auto``): a continued run rests on every chat of its lineage, not
+    only the root. An ``"auto"`` write clears a revocation; an eviction is none."""
     if not lineage:
         return None
+    from kiro_crew.dashboard import chat_yolo
 
     def _revoked() -> bool:
-        return any(sessions.approval_revocation(key) not in (0, seen) for key, seen in lineage)
+        return any(
+            sessions.approval_revocation(key) not in (0, seen) or chat_yolo.refuses_auto(key)
+            for key, seen in lineage
+        )
 
     return _revoked
 
@@ -130,11 +148,35 @@ def approval_policy_of(manager: Any, key: str) -> str:
     """The approval policy *key* passes to its spawns and their tool calls: the stored
     one, else, for a live sub-agent on its parent's shared runtime (no session in the
     store), ``"auto"`` while that run's lineage starts at a session that is not a
-    sub-agent and is not revoked since. A grant of a sub-agent's own is not passed on."""
-    policy = manager._sessions.get_approval_policy(key)
-    if policy or not key.startswith("subagent:"):
-        return policy
+    sub-agent and is not revoked since. A grant of a sub-agent's own is not passed on.
+    A sub-agent's stored ``"auto"`` is refused while any chat of its lineage refuses
+    its own, and kept by the root's per-chat YOLO (:func:`yolo_session_of`)."""
+    if not key.startswith("subagent:"):
+        return manager._sessions.get_approval_policy(key)
     run = _run_on(manager, key)
+    lineage = getattr(run, "_approval_lineage", None)
+    yolo_session = yolo_session_of(lineage, "")
+    from kiro_crew.dashboard import chat_yolo
+
+    # Each chat's refusal vetoes the shared-runtime fallback below too, which reads
+    # no stored policy and so never reaches the getter's own veto.
+    if any(chat_yolo.refuses_auto(chat) for chat, _ in lineage or ()):
+        return ""
+    # The keyword only when there is a root chat to name: a store without it
+    # answers the plain read.
+    policy = (
+        manager._sessions.get_approval_policy(key, yolo_session=yolo_session)
+        if yolo_session
+        else manager._sessions.get_approval_policy(key)
+    )
+    if policy == "auto" and yolo_session:
+        # A stored "auto" inherited from a root chat must not outlive that chat's
+        # re-derive: the root's write away from "auto" stamps a revocation.
+        stamped = parent_trust_revoked(manager._sessions, getattr(run, "_approval_lineage", None))
+        if stamped is not None and stamped():
+            return ""
+    if policy:
+        return policy
     if run is None or run.done or run._session_sharing is not True:
         return ""
     lineage = run._approval_lineage
@@ -142,6 +184,20 @@ def approval_policy_of(manager: Any, key: str) -> str:
         return ""
     revoked = parent_trust_revoked(manager._sessions, lineage)
     return "auto" if revoked is not None and not revoked() else ""
+
+
+def parent_auto_starts_spawn(manager: Any, parent_key: str, root_key: str = "") -> bool:
+    """Whether *parent_key*'s ``"auto"`` starts a spawn asked for now with no prompt.
+
+    Its policy is ``"auto"`` (:func:`approval_policy_of`), and not an ``"auto"`` that
+    rests on the chat's own YOLO alone for a spawn a turn that does not follow the
+    chat's mode asked for (``child_deny_override.spawn_not_reached_by_chat_yolo``).
+    """
+    if not parent_key or approval_policy_of(manager, parent_key) != "auto":
+        return False
+    from kiro_crew.dashboard.child_deny_override import spawn_not_reached_by_chat_yolo
+
+    return not spawn_not_reached_by_chat_yolo(root_key or parent_key)
 
 
 async def restore_memory_mode(info: SubagentInfo) -> None:
@@ -312,13 +368,14 @@ async def start_kwargs(
     #
     # The one sharing decision (``_sharing_plan``), which admission also read
     # to price this start: template execution, not ``keep``, the eligibility
-    # predicate, no reasoning-effort pin, and a model only where the parent's
-    # runtime takes one per session.
+    # predicate, no reasoning-effort pin the run's own process would apply, and
+    # a model only where the parent's runtime takes one per session.
     #
     # An UNPINNED start may take a model from ``model.route``'s derived tiers
     # (``decisions.model_route_derive``, off by default). Decided before the
     # sharing plan, which reads the routed model as a pin.
-    await _facade()._route_unpinned_start(info, kind, self._manager._sessions)
+    _sa = _facade()
+    await _sa._route_unpinned_start(info, kind, self._manager._sessions)
     from kiro_crew.config import load_memo
     from kiro_crew.config.loader import KiroCrewConfig
 
@@ -336,12 +393,22 @@ async def start_kwargs(
         )
     except Exception:
         start_backend = None
+    child_aws_profile = await self._resolve_child_aws_profile(info)
     plan = self._manager._sharing_plan(
-        info,
-        cfg=cfg,
-        child_aws_profile=await self._resolve_child_aws_profile(info),
-        start_backend=start_backend,
+        info, cfg=cfg, child_aws_profile=child_aws_profile, start_backend=start_backend
     )
+    # The drop verdict reads agent files, so off the loop, and only when the
+    # effort is what keeps the run off the shared arm.
+    if plan.reason == _sa._EFFORT_PIN_REASON and await asyncio.to_thread(
+        _sa._dedicated_start_drops_effort, info, plan, start_backend
+    ):
+        plan = self._manager._sharing_plan(
+            info,
+            cfg=cfg,
+            child_aws_profile=child_aws_profile,
+            start_backend=start_backend,
+            effort_dropped=True,
+        )
     eff_model = plan.eff_model
     # Record the EFFECTIVE pin (per-spawn, else the role pin for the kind of work
     # the spawn names, else the role_models['subagent'] pin) as the requested side
@@ -622,6 +689,16 @@ async def _start_session(
                 agent,
                 lambda: self._manager._create_shared_session(info, session_key, agent),
             )
+            # A shared plan carries an effort only when the run's own process would
+            # drop it; the factory that logs such a drop never ran for this session.
+            if extra_kwargs.get("reasoning_effort_override"):
+                _sa.logger.warning(
+                    "reasoning effort '%s' will not be applied (session %s) — the model "
+                    "or harness the sub-agent resolves to takes no effort level, so it "
+                    "runs on its parent's runtime",
+                    extra_kwargs["reasoning_effort_override"],
+                    session_key,
+                )
     else:
         # The dedicated process's ``session/new`` runs under the same
         # ``SessionStartGate`` as a shared session's; hand it the same

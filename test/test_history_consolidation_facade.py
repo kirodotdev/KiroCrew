@@ -131,6 +131,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, key: 'str', include_history: 'bool' = True, *, prefs_window: 'PrefsWindow | None' = None, defer_unattended: 'bool' = False) -> '_ConsolidationRefusedSentinel | None'",
     ),
+    "_count_in_flight": ("function", False, False, "(self, key: 'str') -> 'bool'"),
     "_count_off_loop": (
         "function",
         True,
@@ -181,6 +182,12 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         False,
         "(self, key: 'str', claim: '_CountClaim', now: 'float', stamp: 'tuple[CacheIdentity, int] | None') -> 'None'",
     ),
+    "_idle_sweep": (
+        "function",
+        True,
+        False,
+        "(self, keys: 'list[str]', now: 'float') -> 'None'",
+    ),
     "_inside_retry_deadline": (
         "function",
         False,
@@ -216,7 +223,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     ),
     "_next_charge_abandons": (
         "function",
-        False,
+        True,
         False,
         "(self, key: 'str', span: 'AttemptedSpan') -> 'bool'",
     ),
@@ -276,7 +283,7 @@ _BASE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, key: 'str') -> 'tuple[int, int, bool]'",
+        "(self, key: 'str') -> 'tuple[int, int, bool] | None'",
     ),
     "_session_end_pass": (
         "function",

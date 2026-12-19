@@ -844,7 +844,16 @@ def test_the_extended_spelling_of_a_folder_is_that_folder(tmp_path):
 # ── job 3: removal with the crewmate ──
 
 
-def test_removal_removes_clean_worktrees_and_keeps_everything_else(sandboxed_git, repo, tmp_path):
+def test_removal_removes_clean_worktrees_and_keeps_everything_else(
+    sandboxed_git, repo, tmp_path, monkeypatch
+):
+    # The removal's git runs under the real sandbox; the hook scan is not this case's
+    # subject (testing-conventions: "Scan only the cases whose subject is the hook
+    # scan"), and its three extra sandboxed gits per call took this case to 177 s on
+    # macOS. The scan under the sandbox stays covered by the two-crewmates case.
+    from kiro_crew.dashboard.handlers import worktree as wt
+
+    monkeypatch.setattr(wt, "config_hook_disable_args_sandboxed", lambda *_a, **_kw: [])
     ws = str(tmp_path / "ws-atlas")
     other = _init(tmp_path / "shared" / "other")
     clean = cw.ensure("atlas", ws, repo)
