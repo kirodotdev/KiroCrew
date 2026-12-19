@@ -2848,7 +2848,11 @@ read-your-writes should add it deliberately, with its own tests.
   script path, and without the `exit $LASTEXITCODE` line that follows it for
   PowerShell (`_spec_hook_line`). `~user`, `$HOME`, `%VAR%` and a quoted
   `~` match only as written, any added word, separator, space or newline is
-  another command, and `*`, `?` and `[` match themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
+  another command, and `*`, `?` and `[` match themselves. The single exception
+  is that trailing `exit $LASTEXITCODE` line on Windows: `_hook` strips exactly
+  that suffix (`_spec_hook_line`) before it vets or matches the command, for
+  agent spec hooks, `~/.kiro/hooks` files and Hooks-page hooks alike, so the
+  entry names the first line only. It ANDs with the `hooks` list: neither lifts a refusal of the
   other. `run_script_hook` hands it the command it read once and spawns. The
   refusal names the hook and `capabilities.script_hooks.scopes.commands`, never
   the command. Each command decision writes one audit row
