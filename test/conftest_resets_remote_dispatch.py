@@ -42,6 +42,7 @@ def _forget_pending_close_scans():
     The close sweep's scan keeps each board's answer by its items directory's
     stamp for the life of the process, so a board a test settled would be answered
     from an earlier test's walk on the same worker.
+    ``remote_puller._LEFT_BOUND_DUE`` too: an earlier test's try would hold a sweep's retire.
     """
 
     def _clear() -> None:
@@ -49,6 +50,8 @@ def _forget_pending_close_scans():
         memo = getattr(mod, "_PENDING_CLOSE_MEMO", None)
         if memo is not None:
             memo.clear()
+        puller = sys.modules.get("kiro_crew.dashboard.handlers.remote_puller")
+        getattr(puller, "_LEFT_BOUND_DUE", {}).clear()
 
     _clear()
     yield
