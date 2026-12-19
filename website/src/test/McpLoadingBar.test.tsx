@@ -337,6 +337,33 @@ describe('McpLoadingBar: the list', () => {
     }
   })
 
+  it('skips a message that carries the composer markers and focuses the real collapsed bar', () => {
+    // Rendered markdown keeps data attributes, so a message can carry both
+    // markers ahead of the app's own bar. Both spoofs are focusable here, so a
+    // lookup that trusted them would visibly land on one.
+    const message = document.createElement('div')
+    message.setAttribute('data-guide-untrusted', '')
+    const fakeInput = document.createElement('div')
+    fakeInput.setAttribute('data-composer-input', '')
+    fakeInput.tabIndex = 0
+    const fakeBar = document.createElement('button')
+    fakeBar.setAttribute('data-testid', 'composer-collapsed-bar')
+    message.append(fakeInput, fakeBar)
+    const bar = document.createElement('button')
+    bar.setAttribute('data-testid', 'composer-collapsed-bar')
+    document.body.append(message, bar)
+    try {
+      const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+      act(() => { pill()!.focus() })
+      update(null)
+      expect(pill()).toBeNull()
+      expect(bar).toHaveFocus()
+    } finally {
+      message.remove()
+      bar.remove()
+    }
+  })
+
   it('leaves focus alone when it is not in the pill', () => {
     vi.useFakeTimers()
     const composer = document.createElement('textarea')
