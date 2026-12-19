@@ -183,8 +183,12 @@ def _rebind_crew_locked(
     expected: tuple[str, ...] | None,
     new_target: str,
     require_path: Path | None = None,
-) -> None:
+    *,
+    expect_member_id: str | None = None,
+) -> str | None:
     """Apply ONLY the binding delta to config.json, under the advisory lock.
+
+    Returns the binding the crew held when the lock was taken (the one replaced).
 
     A full ``cfg.save()`` snapshot races every other config writer (CLI,
     settings PUTs): it re-writes fields from a load taken before this
@@ -198,10 +202,28 @@ def _rebind_crew_locked(
     the critical section under the spec lock. A cross-process delete between a
     handler's validation and this write would otherwise persist a binding to
     nothing; a vanished file raises ``FileNotFoundError``.
+
+    ``expect_member_id``: when a non-empty string, the crew's live ``member_id``
+    must equal it INSIDE the critical section, or ``_StaleBinding("identity_changed")``
+    is raised and nothing is written. A crew deleted and recreated under the same name
+    between a handler's check and this lock would otherwise take the rebind.
     """
+    from kiro_crew.dashboard.handlers.undo_identity_guard import identity_mismatch
+
+    prior: list[str | None] = [None]
 
     def _mutate(data: dict) -> dict | None:
         entry = data.get("agents", {}).get(crew)
+        prior[0] = entry.get("kiro_agent") if isinstance(entry, dict) else None
+        if (
+            isinstance(expect_member_id, str)
+            and expect_member_id
+            and identity_mismatch(
+                expect_member_id,
+                (entry.get("member_id") if isinstance(entry, dict) else None) or None,
+            )
+        ):
+            raise _StaleBinding("identity_changed")
         if not isinstance(entry, dict) or (
             expected is not None and entry.get("kiro_agent") not in expected
         ):
@@ -225,6 +247,7 @@ def _rebind_crew_locked(
         return data
 
     update_config_locked(mutate=_mutate)
+    return prior[0]
 
 
 class _UnverifiableLineage(Exception):
