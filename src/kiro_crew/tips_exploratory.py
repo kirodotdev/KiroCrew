@@ -116,7 +116,10 @@ def load_exploratory_tips() -> tuple[dict[str, object], ...]:
     except (OSError, ValueError):
         logger.debug("exploratory tips file unreadable", exc_info=True)
         return ()
-    return clean_exploratory_tips(data.get("tips") if isinstance(data, dict) else None)
+    raw = data.get("tips") if isinstance(data, dict) else None
+    if isinstance(raw, list):  # the public bank: an internal-only tip never ships in it
+        raw = [t for t in raw if not (isinstance(t, dict) and t.get("audience") == "internal")]
+    return clean_exploratory_tips(raw)
 
 
 def exploratory_tip_ids() -> frozenset[str]:

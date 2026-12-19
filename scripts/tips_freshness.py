@@ -53,6 +53,13 @@ REGISTRY_FILE = "website/src/components/commandPalette/settingsRegistry.gen.ts"
 APP_FILE = "website/src/App.tsx"
 SHORTCUT_FILES = ("website/src/lib/shortcutRegistry.ts", "website/src/hooks/useTipShortcutCaps.ts")
 
+# Optional tags on a bank entry. Absent means the default. The public loaders skip an
+# entry tagged "internal"; nothing else reads them yet.
+TIP_AUDIENCES = ("internal", "external", "all")
+TIP_SURFACES = ("crew", "universal")
+DEFAULT_AUDIENCE = "all"
+DEFAULT_SURFACE = "crew"
+
 # Tabs whose label is not at settings.tabs.<tab>.label (see settingsTabLabel.ts).
 _IRREGULAR_TAB_NAMES = ("privacy", "session-environments")
 _IRREGULAR_TAB_KEYS = ("privacyDisclosure.settingsLabel", "sessionEnvironments.title")
@@ -195,6 +202,12 @@ class Snapshot:
                 return kind
         return None
 
+    def is_page(self, tab: str, label: str) -> bool:
+        """True when *label* names a page of the tab ("Chat > Model" for the `models`
+        page), which is not a control and has no registry row of its own."""
+        pages = {s.replace("-", " ").rstrip("s") for s in self.settings_subs(tab)}
+        return norm(label).rstrip("s") in pages
+
     def settings_subs(self, tab: str) -> set[str]:
         return {(e.get("params") or {}).get("sub") for e in self.registry if e["tab"] == tab} - {
             None
@@ -300,9 +313,7 @@ def _check_path(snap: Snapshot, segs: tuple[str, ...]) -> str | None:
             return f"Settings tab {segs[1]!r} does not exist"
         labels = segs[2:]
         owners = snap.registry_tabs(segs[-1]) if labels else set()
-        # A page of the tab ("Chat > Model" for the `models` page) is not a control.
-        page = {s.replace("-", " ").rstrip("s") for s in snap.settings_subs(tab)}
-        if owners and tab not in owners and norm(segs[-1]).rstrip("s") not in page:
+        if owners and tab not in owners and not snap.is_page(tab, segs[-1]):
             where = ", ".join(sorted(snap.tab_labels.get(t, t) for t in owners))
             return f"{segs[-1]!r} is not under Settings > {segs[1]}; it is under Settings > {where}"
         if owners:
@@ -456,7 +467,19 @@ def check_ref(snap: Snapshot, ref: Ref, corpus: str | None) -> str | None:
 # "Thinking...", carry no button and never spell a chord; card tips (curated) are
 # action-first and may carry a route button. See each file's `_comment`.
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-_CARD_FIELDS = {"id", "feature", "title", "body", "why", "doc", "doc_link", "cta_prompt", "action"}
+_TAGS = ("audience", "surface")
+_CARD_FIELDS = {
+    "id",
+    "feature",
+    "title",
+    "body",
+    "why",
+    "doc",
+    "doc_link",
+    "cta_prompt",
+    "action",
+    "source",
+}
 _THINKING_FIELDS = {"id", "body", "requires", "source", "shortcut"}
 _CHORD_TEXT = re.compile(r"[⌘⌥⇧⌃]|\b(?:Ctrl|Alt|Shift|Cmd|Option)\s*\+")
 
@@ -469,9 +492,17 @@ def check_card_rules(tip: dict) -> list[str]:
     for name in ("title", "body"):
         if not str(tip.get(name) or "").strip():
             out.append(f"{name} must not be empty")
+    if "source" in tip and not str(tip["source"]).startswith("https://"):
+        out.append("'source' must be an https URL")
+    sys.path.insert(0, str(ROOT / "src"))
+    from kiro_crew.tips import _TIP_FIELD_LIMITS
+
+    for name, limit in _TIP_FIELD_LIMITS.items():  # the loader cuts an over-long field silently
+        if len(str(tip.get(name) or "")) > limit:
+            out.append(f"{name} is over {limit} characters and the loader would cut it")
     if tip.get("doc"):
         out.append("'doc' is the dismissal identity; a learn-more link goes in 'doc_link'")
-    if extra := set(tip) - _CARD_FIELDS:
+    if extra := set(tip) - _CARD_FIELDS - set(_TAGS):
         out.append(f"fields a card tip ignores: {sorted(extra)}")
     action = tip.get("action")
     if action is not None:
@@ -490,10 +521,18 @@ def check_thinking_rules(tip: dict) -> list[str]:
     out = []
     if "action" in tip:
         out.append("a thinking-row tip has no button; drop 'action'")
-    if extra := set(tip) - _THINKING_FIELDS - {"action"}:
+    if extra := set(tip) - _THINKING_FIELDS - set(_TAGS) - {"action"}:
         out.append(f"fields a thinking-row tip ignores: {sorted(extra)}")
     if _CHORD_TEXT.search(str(tip.get("body"))):
         out.append("never spell a chord; name the action in 'shortcut' and the dashboard draws it")
+    return out
+
+
+def check_tags(tip: dict) -> list[str]:
+    out = []
+    for name, allowed in (("audience", TIP_AUDIENCES), ("surface", TIP_SURFACES)):
+        if name in tip and tip[name] not in allowed:
+            out.append(f"{name} {tip[name]!r} must be one of {', '.join(allowed)}")
     return out
 
 
@@ -516,6 +555,7 @@ def check_head(read: Reader | None = None, corpus: str | None = None) -> list[Fi
         for tip in tips:
             tip_id = str(tip.get("id"))
             rules = check_thinking_rules(tip) if bank == "exploratory" else check_card_rules(tip)
+            rules += check_tags(tip)
             findings += [Finding(tip_id, bank, p) for p in rules]
             for ref in extract_refs(tip):
                 problem = check_ref(snap, ref, corpus)
