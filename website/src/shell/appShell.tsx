@@ -52,6 +52,7 @@ import { useMetricsReadout } from './topbar/metricsReadout'
 import { useCapsuleFold } from './topbar/capsuleFold'
 import { Package } from 'lucide-react'
 import { useFirstRunChapters } from './boot/firstRun'
+import { shownAuthBanner, useOwnerCheckSignIn } from './boot/ownerCheckSignIn'
 import { PREVIEW_EXPAND_EVENT } from '../components/WebPreviewPanel'
 import { useMobileConnect } from '../components/mobileConnect'
 import { useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
@@ -567,13 +568,24 @@ export function useAppShell() {
   // them shut: the host's first run is not theirs to answer. Unconfirmed also
   // counts as unread, so the tour this browser's flags would seed waits too.
   // A failed check is said, with a retry, wherever first run is still owed.
+  // Except where the auth banner already says the cause: it names the one fix,
+  // and Try again cannot answer until that is done. The check is read again
+  // once the sign-in works (`useOwnerCheckSignIn`).
+  // The banner is read off the page at render, not only from `authRequired`:
+  // the client puts it up before the refused read rejects, but react-query
+  // renders the failure at once (a store change is a sync render) while the
+  // banner's event reaches `authRequired` in a later render, which left one
+  // frame of notice. `authRequired` is what renders this again when the banner
+  // comes or goes.
   const ownerCheck = useViewerIsNotOwner()
+  const signInSaysOwnerCheck = useOwnerCheckSignIn(ownerCheck, shownAuthBanner())
   const hostFlagsReady = themeBootReady && (themeBootRead || onboarded)
   const firstRun = useFirstRunChapters({
     onboarded, importOnboarded,
     themeBootReady: hostFlagsReady && ownerCheck.owner,
     hostStateUnread: (themeBootReady && !themeBootRead && !onboarded) || !ownerCheck.owner,
-    ownerCheckFailed: ownerCheck.failed && hostFlagsReady && (!importOnboarded || !onboarded),
+    ownerCheckFailed: ownerCheck.failed && !signInSaysOwnerCheck
+      && hostFlagsReady && (!importOnboarded || !onboarded),
     retryOwnerCheck: ownerCheck.retry,
     markOnboarded,
   })
