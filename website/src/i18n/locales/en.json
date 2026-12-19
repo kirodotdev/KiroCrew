@@ -8523,6 +8523,7 @@
         "theme_schedule_sun_kept_here": "Your location and this choice stay in this browser or app, at this address. Other addresses use the fixed times.",
         "color_mode_solid_tint": "Solid Tint",
         "color_mode_gradient": "Gradient",
+        "color_mode_row_fill": "Row Fill",
         "intensity_soft": "Soft",
         "intensity_clear": "Clear",
         "intensity_vivid": "Vivid",
