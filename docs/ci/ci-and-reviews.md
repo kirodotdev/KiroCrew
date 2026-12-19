@@ -5312,7 +5312,9 @@ a finding it judged a false positive or over-engineering, and must report it
 afterwards; it never posts one for a security, data-loss, corruption, crash or
 removed-guard finding, which goes to a person. Its reason starts with `agent:`, so
 the record still names the writer whose account posted it and accountable for it,
-while a reader can tell the agent's call from a person's ruling.
+while a reader can tell the agent's call from a person's ruling. For any other
+finding, an agent posts a labelled agent sign-off under the writer's recorded
+grant instead: see [Agent sign-off](#agent-sign-off).
 
 `scope` targets the [Security Scope Review](#security-scope-review-what-a-tightening-newly-refuses) lanes. Each target names a lane by its command spelling, and `pr_status.py` resolves that spelling to a reviewer through the lane's comment key — so `gpt` is the `codex-ai-review` lane's reviewer `GPT`, and `fable` is the `claude-ai-review` lane's reviewer `OPUS`. `scope` is the exception: its lane consumes the record like any other, but it has no reviewer binding, so the script has no row to report it under.
 
@@ -5646,7 +5648,10 @@ undo. Each answer needs at least three words. Either record counts:
   calls the comment workflow, which re-runs the check.
 
 Bots, another user's comment, and a comment or approval for an older commit do
-not count, and there is no waiver label. A new push resets the check. Merging
+not count, and there is no waiver label. The author's comment may be an agent
+sign-off posted from the author's account under the author's recorded grant
+([Agent sign-off](#agent-sign-off)); it is labelled as such and is never an
+approval. A new push resets the check. Merging
 still needs a second person's approval: the `main` ruleset enforces that, not
 this gate. CI never runs the sandbox here; it only checks the text. The
 workflow runs on `pull_request_target`, so both it and its checker come from
@@ -6719,7 +6724,9 @@ permission can record a release decision, named by a class, with the command
 below. A writer's agent may post it on that writer's
 behalf only under the [Human override](#human-override) rule: never for a
 security, data-loss, corruption, crash or removed-guard finding, always with an
-`agent:` reason, and the writer whose account posted it stays accountable.
+`agent:` reason, and the writer whose account posted it stays accountable. For
+any finding, security class included, an agent may post it instead as a
+labelled [Agent sign-off](#agent-sign-off) under that writer's recorded grant.
 
 ```text
 /ai-review override <fable|gpt|design|ux|first-principles|scope|all> <current-sha> <class>[ #N]: <reason>
@@ -6824,6 +6831,68 @@ incomplete and leaves no current-SHA reviewed marker, so the gate fails
 closed. The fork lane names each failed pass and its cause (the per-pass time
 limit at `exit 124`, a review CLI error at `exit 1`, or the exit code) in its
 comment and in the check-run summary.
+
+## Agent sign-off
+
+An `/ai-review override` and a Sensitive Change review record each say that a
+named person decided something. An AI agent may post either from its owner's
+own account, but only as a labelled **agent sign-off**, so the record never
+says the owner decided in person. Rules: `.github/scripts/agent_signoff.py`.
+Decisions:
+[the design](../decisions/2026-12-18-agents-sign-off-from-the-owners-account-under-a-grant.md)
+and [the first grant](../decisions/2026-12-18-agents-may-sign-off-for-bolichen97.md).
+
+**The grant.** An owner first records a decision entry under `docs/decisions/`
+that holds the line `Agent sign-off grant: @<login>`. Entries are immutable and
+land through review, so the permission is on record before an agent uses it.
+The grant adds no authority: the account already holds it.
+
+**The marker.** The agent's comment carries two lines of its own, beside the
+command or the template:
+
+```text
+<!-- agent-signoff on_behalf_of=<login> grant=https://github.com/<owner>/<repo>/blob/<default-branch>/docs/decisions/<entry>.md -->
+Agent sign-off on behalf of @<login>.
+```
+
+A marker counts only when `on_behalf_of` is the comment's own author, the
+visible line names the same login, and the link names an entry on the default
+branch of this repository whose text holds that login's grant line. A
+malformed, mismatched or unbacked marker is refused: it is never read as the
+person's own record. Presence is detected loosely (any case or spacing, inline,
+or only the visible line), so a near-miss is refused rather than passed as a
+person's record; the visible line must sit outside any HTML comment. A comment
+with nothing of the kind is a person's own record and is judged exactly as
+before. Lines may end in CRLF.
+
+**Override.** `ai-review-human-override.yml` applies every rule it applies to a
+person (writer permission, grammar, class, current head, deferral issue), then
+judges the marker. It reads the grant entry at the commit the workflow runs
+from; 404 means no such entry, and any other failure is retried three times and
+then refused as a retry. An agent sign-off is refused on a fork pull request and
+for lane `all`. The record keeps lines 1 and 2 byte-identical, so every reader
+of `OVERRIDE_MARKER_RE` and `OVERRIDE_CLASS_RE` reads it unchanged, and adds:
+
+```text
+<!-- ai-review-agent-signoff on_behalf_of=<login> grant=docs/decisions/<entry>.md -->
+```
+
+Its heading is `## Agent sign-off recorded`. Each same-repo lane's resolve step
+reads line 3 into a `by` output, so its note reads "Agent sign-off on behalf of
+@login" instead of "Human judgment by @login". The `human override accepted`
+verdict token stays, because other steps match on it. Fork lanes are unchanged:
+no agent sign-off is recorded on a fork pull request. `pr_status.py` still
+reports the record as `OVERRIDDEN by @<login>`.
+
+**Sensitive Change.** The author's template comment may carry the marker. The
+checker reads the grant entry from its own default-branch checkout
+(`docs/decisions/` is in the sparse checkout), and the verdict reads "Agent
+sign-off on behalf of @author ... It is not an approval." A review whose body
+carries the marker never counts as an approval.
+
+**What does not change.** Merging still needs another maintainer's approval
+under the `main` ruleset. A fork pull request keeps every refusal. A person's
+own override and Sensitive Change record work exactly as before.
 
 ## Readiness: what the aggregate does and does not mask
 
