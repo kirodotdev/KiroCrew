@@ -248,7 +248,8 @@ async def test_antigravity_planted_pair_without_meta_is_refused_as_unidentified(
     ask.params["_meta"] = {"is_mcp_tool_approval": True}
     event = client._build_permission_event(ask)
     assert event is not None
-    assert event.raw_params_trusted is False
+    assert event.raw_params_trusted is True
+    assert event.raw_params_mcp_identity_trusted is False
     assert await client._deny_spec_disabled_tool(event) is False
     from kiro_crew.acp._dispatch import identified_mcp_call, is_mcp_tool_approval
 

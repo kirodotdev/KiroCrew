@@ -533,7 +533,7 @@ def identified_mcp_call(event: AcpEvent) -> tuple[str, str] | None:
     harness-resolved and unreachable by the model -- which is why the fallback is a
     second source and not a weaker one.
     """
-    if event.raw_params_trusted:
+    if event.raw_params_trusted and event.raw_params_mcp_identity_trusted:
         params = event.raw_tool_params if isinstance(event.raw_tool_params, dict) else {}
         server = params.get("server")
         tool = params.get("tool")
@@ -1226,6 +1226,7 @@ def build_permission_event(
     # toolCallId; fallback: an inline dict on the permission frame itself.
     _resolved_raw_params: dict | None = None
     _raw_params_trusted = False
+    _raw_params_mcp_identity_trusted = False
     if tool_call_id and raw_params_cache is not None:
         # .get() (not .pop()), matching the sibling shell/MCP/tool-name caches:
         # a second permission frame for the same toolCallId (re-ask after
@@ -1234,14 +1235,9 @@ def build_permission_event(
         # repeat frame to low fidelity. The per-turn dispatch .clear()
         # handles cleanup.
         _resolved_raw_params = raw_params_cache.get(_ck)
-        # Antigravity's cached rawInput is the model-written tool arguments, so
-        # a planted {"server": ..., "tool": ...} pair there must never earn the
-        # identity trust identified_mcp_call reads. The params still resolve
-        # for the path/purpose readers; only the trust flag stays False, and
-        # the harness-published _meta.mcp identity below is the channel.
-        _raw_params_trusted = (
-            _resolved_raw_params is not None
-            and harness_backend != ACP_BACKEND_ANTIGRAVITY  # harness-ok: Antigravity cached rawInput is model-written, not harness-published
+        _raw_params_trusted = _resolved_raw_params is not None
+        _raw_params_mcp_identity_trusted = (
+            _raw_params_trusted and harness_backend != ACP_BACKEND_ANTIGRAVITY
         )
     if _resolved_raw_params is None:
         _inline = tool_call.get("input") or tool_call.get("params")
@@ -1255,6 +1251,9 @@ def build_permission_event(
             # the cut -- but earns no durable trust, since a value was not seen
             # whole.
             _raw_params_trusted = envelope is not None and not envelope["truncated"]
+            _raw_params_mcp_identity_trusted = (
+                _raw_params_trusted and harness_backend != ACP_BACKEND_ANTIGRAVITY
+            )
     # A harness whose tools spell an argument the gates read under another name
     # (MiMo's ``notebook_path``, ``patch_text``) gains the canonical spelling here,
     # beside its own, so the path and patch checks judge it. Table-driven by
@@ -1691,6 +1690,7 @@ def build_permission_event(
         title=title,
         tool_kind=tool_kind,
         raw_params_trusted=_raw_params_trusted,
+        raw_params_mcp_identity_trusted=_raw_params_mcp_identity_trusted,
         tool_call_id_reused=_tool_call_id_reused,
         connection_mcp_identity=_pi_connection_identity(
             harness_backend, envelope, harness_mcp_servers

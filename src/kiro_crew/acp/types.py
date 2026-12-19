@@ -1113,6 +1113,9 @@ class AcpEvent:
     #: inline fallback. shell_classified: is_shell reflects a resolved
     #: classification (cache hit), not the miss-default False.
     raw_params_trusted: bool = False
+    #: False only when the backend cached rawInput is model-written (e.g.
+    #: Antigravity); non-identity readers of raw_params_trusted stay unaffected.
+    raw_params_mcp_identity_trusted: bool = True
     shell_classified: bool = False
     tool_call_id_reused: bool = False  # args contradict the id's cached ones: refused
     #: spawn_target: the agent a KAS sub-agent spawn will start, read from the
