@@ -569,11 +569,13 @@ def _holds_crew_seed_claude_code_resaved(path: Path) -> bool:
     try:
         raw = read_claude_settings_bytes(path, follow_links=False)
         text = None if raw is None else _crew_seed_before_claude_code_resave(json.loads(raw))
+        # A lone surrogate json.loads let through cannot encode: no Crew seed holds one.
+        return (
+            text is not None
+            and (len(text.encode("utf-8")), seed_provenance.digest(text)) == recorded
+        )
     except (OSError, ValueError, RecursionError):
         return False
-    return (
-        text is not None and (len(text.encode("utf-8")), seed_provenance.digest(text)) == recorded
-    )
 
 
 def _project_settings_restrictions_for(

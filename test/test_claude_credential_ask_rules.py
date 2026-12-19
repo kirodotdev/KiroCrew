@@ -384,6 +384,29 @@ class TestCredentialAskRules:
         assert client._claude_rules_past_budget is True
         assert {*_CREDENTIAL_ASKS, "Bash(git push:*)"} <= set(_envelope_ask(client))
 
+    def test_a_crew_seed_holding_a_lone_surrogate_keeps_its_rules_the_projects(
+        self, tmp_path, monkeypatch
+    ):
+        """An escaped lone surrogate parses but cannot encode, so the resave proof
+        fails instead of raising: the start and the pre-prompt re-read go on, with
+        every rule the project's."""
+        owner = _client(tmp_path)
+        _seeded(owner)
+        owner.release_settings_seed_claim()
+        seed = _seed(tmp_path)
+        seed["availableModels"] = ["\ud800"]
+        seed["disabledMcpjsonServers"] = ["project-server"]
+        _settings(tmp_path).write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        _seeded(client)
+
+        assert client._claude_local_settings_excluded is True
+        assert client._claude_rules_past_budget is True
+        assert set(_CREDENTIAL_ASKS) <= set(_envelope_ask(client))
+        asyncio.run(client._verify_claude_project_denies_unchanged())
+
     def test_a_target_set_that_cannot_be_built_starts_without_them(
         self, tmp_path, monkeypatch, caplog
     ):
