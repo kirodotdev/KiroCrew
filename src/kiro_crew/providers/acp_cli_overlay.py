@@ -20,9 +20,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew import workspace_cli_publish
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
 from kiro_crew.acp.types import ACP_BACKENDS_EFFORT_OVERLAY, ACP_BACKENDS_TOOL_SEARCH_OVERLAY
 from kiro_crew.agent_sdk.tool_search import (
@@ -32,7 +34,7 @@ from kiro_crew.agent_sdk.tool_search import (
     clamp_min_tokens,
 )
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.bounded_read import bounded_read
+from kiro_crew.bounded_read import NotRegularFileError
 from kiro_crew.effort import effort_settings_key
 from kiro_crew.workspace_cli_settings import (
     CLI_SETTINGS_LOCK_ACTION_TIMEOUT_SECS,
@@ -49,10 +51,14 @@ logger = logging.getLogger("kiro_crew.providers.acp")
 
 #: Decoding for the workspace ``cli.json``. The file can be a person's own
 #: workspace settings, and Windows editors save UTF-8 with a byte-order mark,
-#: which ``json.loads`` refuses on decoded text. A refused file reads as empty
-#: here, and the overlay writers then replace it with only Kiro Crew's keys, so
-#: every reader drops one leading mark. Writers emit plain UTF-8.
+#: which ``json.loads`` refuses on decoded text. A refused file takes none of
+#: Kiro Crew's keys (:func:`_load_for_merge`), so every reader drops one leading
+#: mark. Writers emit plain UTF-8.
 _CLI_JSON_ENCODING = "utf-8-sig"
+
+#: What reading a cli.json that is not JSON text raises: bytes that do not decode
+#: (a file saved as UTF-16, say) or text that does not parse.
+_NOT_JSON_TEXT = (json.JSONDecodeError, UnicodeDecodeError)
 
 #: A settings file is kilobytes. Past this Kiro Crew neither reads it nor
 #: rewrites it: the repository can track a ``cli.json`` of any size, and a
@@ -68,32 +74,97 @@ _CLI_JSON_MAX_BYTES = 1024 * 1024
 class _OverlayTooLarge(ValueError):
     """The workspace cli.json, or the document a write would publish, passes the ceiling.
 
-    A ``ValueError`` that is not ``json.JSONDecodeError`` on purpose: the writers
-    read a file that does not parse as empty and go on to replace it, which for an
-    oversized file would discard the person's settings.
+    A ``ValueError`` that is not ``json.JSONDecodeError`` on purpose:
+    :func:`_clear_cli_overlay_effort` reads a file that does not parse as naming no
+    effort, and an oversized file may still name one.
     """
+
+
+class _OverlayUnmergeable(ValueError):
+    """The workspace cli.json is one a writer leaves as it is, writing none of its keys.
+
+    It does not decode or parse, or is not a JSON object (a person's settings with a
+    typo, which a merge into ``{}`` would lose), or it is a link, not a regular file, or
+    a file the credential gate refuses.
+    """
+
+
+def _load_for_merge(cli_json: Path) -> dict:
+    """The workspace cli.json as the document a writer merges its keys into; ``{}`` if absent.
+
+    Raises :class:`_OverlayUnmergeable`, :class:`_OverlayTooLarge`, and any other
+    ``OSError``: a rewrite of a file that was not read would drop the keys it holds.
+    """
+    try:
+        document = _load_cli_json(cli_json)
+    except FileNotFoundError:
+        return {}
+    except workspace_cli_publish.CliJsonRefused as exc:
+        raise _OverlayUnmergeable(str(exc)) from exc
+    except NotRegularFileError as exc:
+        raise _OverlayUnmergeable(
+            f"{cli_json} is not a regular file; it is left unchanged"
+        ) from exc
+    except _NOT_JSON_TEXT as exc:
+        raise _OverlayUnmergeable(
+            f"{cli_json} does not read as JSON ({exc}); it is left unchanged"
+        ) from exc
+    if not isinstance(document, dict):
+        raise _OverlayUnmergeable(f"{cli_json} is not a JSON object; it is left unchanged")
+    return document
 
 
 def _load_cli_json(cli_json: Path) -> object:
     """Parse *cli_json* after reading at most ``_CLI_JSON_MAX_BYTES`` bytes of it.
 
-    Raises :class:`_OverlayTooLarge` for a larger file without reading the rest,
-    ``OSError`` when it cannot be opened (an absent file included) and
-    ``json.JSONDecodeError`` when it does not parse.
+    Read through the credential gate and non-blocking
+    (:func:`workspace_cli_publish.read_settings`, whose errors it raises). Raises
+    :class:`_OverlayTooLarge` for a larger file without reading the rest, and one of
+    ``_NOT_JSON_TEXT`` when it does not decode or parse.
     """
-    with cli_json.open("rb") as handle:
-        raw = bounded_read(handle, _CLI_JSON_MAX_BYTES + 1)
+    raw = workspace_cli_publish.read_settings(cli_json, _CLI_JSON_MAX_BYTES + 1)
     if len(raw) > _CLI_JSON_MAX_BYTES:
         raise _OverlayTooLarge(f"{cli_json} is larger than {_CLI_JSON_MAX_BYTES} bytes")
     return json.loads(raw.decode(_CLI_JSON_ENCODING))
 
 
-def _publish_cli_json(cli_json: Path, document: dict) -> None:
-    """Atomically replace *cli_json* with *document*, refusing one past the ceiling."""
+def _publish_cli_json(
+    cli_json: Path, document: dict, *, expected: workspace_cli_publish.Identity | None
+) -> None:
+    """Atomically replace *cli_json* with *document*, refusing one past the ceiling.
+
+    Through :func:`workspace_cli_publish.publish`, against *expected*, the snapshot
+    taken before the read; its refusals to replace raise :class:`_OverlayUnmergeable`.
+    """
     text = json.dumps(document, indent=2)
     if len(text) > _CLI_JSON_MAX_BYTES:  # ``json.dumps`` is ASCII, so characters are bytes
         raise _OverlayTooLarge(f"{cli_json} would exceed {_CLI_JSON_MAX_BYTES} bytes")
-    atomic_write(cli_json, text, newline="")  # atomic: readers never see a partial file
+    try:
+        # ``atomic_write`` read at call time, so a patch of this module's name holds.
+        workspace_cli_publish.publish(cli_json, text, expected=expected, write=atomic_write)
+    except workspace_cli_publish.CliJsonNotReplaceable as exc:
+        raise _OverlayUnmergeable(str(exc)) from exc
+
+
+def _canonical(document: dict) -> str:
+    """*document* as text that tells ``1`` from ``True`` and ``5`` from ``5.0``."""
+    return json.dumps(document, sort_keys=True)
+
+
+def _merge_into_cli_json(cli_json: Path, merge: Callable[[dict], None]) -> None:
+    """Apply *merge* to the workspace cli.json and publish the result, under the caller's lock.
+
+    Snapshot before the read, so a save made after it is kept: the publish raises
+    :class:`workspace_cli_publish.CliJsonChanged`, a write that did not land. A merge
+    that changes nothing writes nothing, so a tracked ``cli.json`` stays byte for byte.
+    """
+    expected = workspace_cli_publish.snapshot(cli_json)
+    document = _load_for_merge(cli_json)
+    before = _canonical(document)
+    merge(document)
+    if expected is not None and _canonical(document) == before:
+        return
+    _publish_cli_json(cli_json, document, expected=expected)
 
 
 def _write_cli_overlay(
@@ -131,16 +202,12 @@ def _write_cli_overlay(
     Format::
 
         {"chat.modelDefaults": {"<model>": {"<key>": {"effort": "<level>"}}}}
+
+    A file that does not parse, or is not a JSON object, is left as it is
+    (:func:`_load_for_merge` raises :class:`_OverlayUnmergeable`).
     """
-    with workspace_cli_settings_lock(work_dir, timeout=timeout) as cli_json:
-        try:
-            existing = _load_cli_json(cli_json)
-        except (FileNotFoundError, json.JSONDecodeError):
-            # Any other OSError propagates: rewriting a file that did not read
-            # from {} would drop every key this writer does not set.
-            existing = {}
-        if not isinstance(existing, dict):
-            existing = {}
+
+    def merge(existing: dict) -> None:
         model_defaults = existing.get("chat.modelDefaults")
         if not isinstance(model_defaults, dict):
             model_defaults = {}
@@ -163,7 +230,9 @@ def _write_cli_overlay(
                 model_cfg.pop(other_key, None)
         model_defaults[model] = model_cfg
         existing["chat.modelDefaults"] = model_defaults
-        _publish_cli_json(cli_json, existing)
+
+    with workspace_cli_settings_lock(work_dir, timeout=timeout) as cli_json:
+        _merge_into_cli_json(cli_json, merge)
 
 
 # The thresholds and their clamps live in ``agent_sdk.tool_search`` so the
@@ -214,19 +283,13 @@ def _write_tool_search_overlay(
     silently keep deferral unconditional on an already-configured machine.
 
     Merge-safe and idempotent — preserves the effort ``chat.modelDefaults`` keys
-    and any other settings already present. kiro cli.json uses flat dotted keys
-    (e.g. ``"chat.modelDefaults"``), so the Tool Search keys are written flat to
-    match.
+    and any other settings already present, and leaves a file that does not parse,
+    or is not a JSON object, as it is (:class:`_OverlayUnmergeable`). kiro cli.json
+    uses flat dotted keys (e.g. ``"chat.modelDefaults"``), so the Tool Search keys
+    are written flat to match.
     """
-    with workspace_cli_settings_lock(work_dir) as cli_json:
-        try:
-            existing = _load_cli_json(cli_json)
-        except (FileNotFoundError, json.JSONDecodeError):
-            # Any other OSError propagates: rewriting a file that did not read
-            # from {} would drop every key this writer does not set.
-            existing = {}
-        if not isinstance(existing, dict):
-            existing = {}
+
+    def merge(existing: dict) -> None:
         existing["toolSearch.enabled"] = bool(enabled)
         if enabled:
             existing["toolSearch.minPct"] = _clamp_min_pct(min_pct)
@@ -236,7 +299,9 @@ def _write_tool_search_overlay(
             # would take effect if a later build flips the global default on.
             existing.pop("toolSearch.minPct", None)
             existing.pop("toolSearch.minTokens", None)
-        _publish_cli_json(cli_json, existing)
+
+    with workspace_cli_settings_lock(work_dir) as cli_json:
+        _merge_into_cli_json(cli_json, merge)
 
 
 def _clear_cli_overlay_effort(
@@ -260,53 +325,82 @@ def _clear_cli_overlay_effort(
 
     Every other exit is a success: an absent file, an absent entry, a removed
     entry and a malformed file all leave the overlay naming no effort for *model*.
+    The file is rewritten only when a level was removed, so one the writers leave
+    as it is (a link) answers True when it names no level for *model*. A file saved
+    after the read, or one the credential gate refuses, answers False: it is left as
+    it is and may still name a level.
     """
     try:
         with workspace_cli_settings_lock(work_dir, timeout=timeout) as cli_json:
-            if not cli_json.exists():
-                return True
-            try:
-                data = _load_cli_json(cli_json)
-            except json.JSONDecodeError:
-                # A malformed file names no effort for any model, and
-                # ``_read_cli_overlay`` reads it as ``{}`` too, so a respawn
-                # re-seeds nothing. The postcondition already holds.
-                return True
-            except OSError:
-                # The file EXISTS and this call holds the lock, so a read that
-                # fails here is transient IO (a Windows sharing violation, say),
-                # NOT an absent entry: the level may well still be on disk.
-                # Reporting success would be the silent stale reload this
-                # function's own return value exists to prevent.
-                logger.debug("ACP effort overlay read failed", exc_info=True)
-                return False
-            if not isinstance(data, dict):
-                return True
-            model_defaults = data.get("chat.modelDefaults")
-            if not isinstance(model_defaults, dict):
-                return True
-            model_cfg = model_defaults.get(model)
-            if isinstance(model_cfg, dict):
-                # Clear whichever sub-key holds effort. Sweep both known shapes so a
-                # model whose family key changed (or an overlay written by an older
-                # build) is fully cleaned up, not just the current-family key.
-                for key in ("output_config", "reasoning"):
-                    effort_cfg = model_cfg.get(key)
-                    if isinstance(effort_cfg, dict):
-                        effort_cfg.pop("effort", None)
-                        if not effort_cfg:
-                            model_cfg.pop(key, None)
-                if not model_cfg:
-                    model_defaults.pop(model, None)
-            _publish_cli_json(cli_json, data)
-    except _OverlayTooLarge:
-        # The file is left as it was and may still name a level for *model*:
-        # the clear did not happen, which is the False this function answers.
-        logger.warning("ACP effort overlay clear refused: workspace cli.json is too large")
+            return _clear_once(cli_json, model)
+    except (_OverlayTooLarge, _OverlayUnmergeable) as exc:
+        # The file is left as it was (too large, or a link or not a regular
+        # file) and may still name a level for *model*: the clear did not
+        # happen, which is the False this function answers.
+        logger.warning("ACP effort overlay clear refused: %s", exc)
         return False
     except OSError:
         logger.debug("ACP effort overlay clear failed", exc_info=True)
         return False
+    return True
+
+
+def _clear_once(cli_json: Path, model: str) -> bool:
+    """One read and, when it finds a level for *model*, one publish of the clear, under the lock.
+
+    Answers as :func:`_clear_cli_overlay_effort` does. Raises
+    :class:`workspace_cli_publish.CliJsonChanged` when the file was saved after the
+    read, and what :func:`_publish_cli_json` raises.
+    """
+    if not cli_json.exists():
+        return True
+    expected = workspace_cli_publish.snapshot(cli_json)
+    if expected is None:
+        return True
+    try:
+        data = _load_cli_json(cli_json)
+    except (*_NOT_JSON_TEXT, NotRegularFileError):
+        # A malformed file, or a FIFO or folder at the name, names no
+        # effort for any model, and ``_read_cli_overlay`` reads it as
+        # ``{}`` too, so a respawn re-seeds nothing. The postcondition
+        # already holds.
+        return True
+    except OSError:
+        # The file EXISTS and this call holds the lock, so a read that
+        # fails here is transient IO (a Windows sharing violation, say) or
+        # the credential gate's refusal, NOT an absent entry: the level may
+        # well still be on disk. Reporting success would be the silent stale
+        # reload this function's own return value exists to prevent.
+        logger.debug("ACP effort overlay read failed", exc_info=True)
+        return False
+    if not isinstance(data, dict):
+        return True
+    model_defaults = data.get("chat.modelDefaults")
+    if not isinstance(model_defaults, dict):
+        return True
+    model_cfg = model_defaults.get(model)
+    if not isinstance(model_cfg, dict):
+        return True
+    # Clear whichever sub-key holds effort. Sweep both known shapes so a
+    # model whose family key changed (or an overlay written by an older
+    # build) is fully cleaned up, not just the current-family key.
+    removed = False
+    for key in ("output_config", "reasoning"):
+        effort_cfg = model_cfg.get(key)
+        if isinstance(effort_cfg, dict):
+            if "effort" in effort_cfg:
+                effort_cfg.pop("effort")
+                removed = True
+            if not effort_cfg:
+                model_cfg.pop(key)
+    if not removed:
+        # No level to remove: the postcondition holds without a write, so
+        # a file the writers leave as it is (a link) does not turn this
+        # no-op into a refusal that would keep Default from landing.
+        return True
+    if not model_cfg:
+        model_defaults.pop(model)
+    _publish_cli_json(cli_json, data, expected=expected)
     return True
 
 
@@ -322,7 +416,7 @@ def _read_cli_overlay(work_dir: Path) -> dict[str, str]:
         return {}
     try:
         data = _load_cli_json(cli_json)
-    except (json.JSONDecodeError, OSError, _OverlayTooLarge):
+    except (*_NOT_JSON_TEXT, OSError, _OverlayTooLarge):
         return {}
     if not isinstance(data, dict):
         return {}
@@ -449,9 +543,11 @@ def _apply_effort_overlay(
     except Exception as exc:
         # The FILE is what a respawn reads, so a caller that reports a live
         # change on a failed write promises a level the next reset undoes. A file
-        # past the ceiling is the exception: no write will ever land there. Any
-        # other failure, a lost lock say, leaves the last size answer standing.
-        if isinstance(exc, _OverlayTooLarge):
+        # past the ceiling, or one the writers leave as it is (it does not read, or
+        # is a link), is the exception: no write lands there until the file
+        # changes, so the level goes live instead. Any other failure, a lost lock
+        # say, leaves the last answer standing.
+        if isinstance(exc, (_OverlayTooLarge, _OverlayUnmergeable)):
             self._effort_overlay_too_large = True
         logger.warning("ACP effort overlay write failed", exc_info=True)
         return False

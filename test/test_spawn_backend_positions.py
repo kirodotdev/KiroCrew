@@ -100,6 +100,8 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ("session_parts/policy.py", "_session_model", "select_provider_backend"): READER,
     ("workflows/shared_nodes.py", "_dedicated_start_is_kas", "select_provider_backend"): READER,
     ("apps/agent_launch.py", "app_agent_turn_backend", "select_provider_backend"): READER,
+    # The terminal chat's backend, read to choose its work directory before the start.
+    ("cli_chat_work_dir.py", "chat_backend", "select_provider_backend"): READER,
     # The factory every start goes through; the delegated callers above judge it.
     (
         "config/loader_config.py",

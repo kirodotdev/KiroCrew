@@ -622,7 +622,9 @@ would hang the same way. `workspace_root(create=False)` only resolves the config
 so it returns the saved root even where creating it would fail.
 
 Each session/task gets an isolated subdirectory under this root via `_session_work_dir(key)`:
-- Chat sessions: `kirocrew-workspace/cli_chat`, `kirocrew-workspace/{thread_ts}`
+- Chat sessions: `kirocrew-workspace/{thread_ts}`. A `kirocrew chat` run works in the
+  directory its command was started in; `kirocrew-workspace/cli_chat` is only its
+  fallback (see [cli § Work directory](cli.md#work-directory))
 - Background: `kirocrew-workspace/_bg`
 - Cron: `kirocrew-workspace/cron_{job_id}`
 - TaskRunner: the session key `taskrunner:main`. Both `TaskRunner` constructions

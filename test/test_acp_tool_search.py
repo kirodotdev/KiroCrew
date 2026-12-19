@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -26,6 +27,7 @@ from kiro_crew.providers.acp import (
     _write_cli_overlay,
     _write_tool_search_overlay,
 )
+from kiro_crew.providers.acp_cli_overlay import _OverlayUnmergeable
 
 
 def _build_provider(backend: str) -> AcpProvider:
@@ -83,13 +85,13 @@ class TestWriteToolSearchOverlay:
         assert data["toolSearch.enabled"] is True
         assert data["chat.modelDefaults"]["claude-opus-4.7"]["output_config"]["effort"] == "xhigh"
 
-    def test_handles_corrupt_existing_json(self, tmp_path):
+    def test_leaves_corrupt_existing_json_unchanged(self, tmp_path):
         cli = _cli_json(tmp_path)
         cli.parent.mkdir(parents=True, exist_ok=True)
         cli.write_text("{ this is not valid json", encoding="utf-8")
-        _write_tool_search_overlay(tmp_path, True)
-        data = json.loads(cli.read_text(encoding="utf-8"))
-        assert data["toolSearch.enabled"] is True
+        with pytest.raises(_OverlayUnmergeable):
+            _write_tool_search_overlay(tmp_path, True)
+        assert cli.read_text(encoding="utf-8") == "{ this is not valid json"
 
     def test_idempotent(self, tmp_path):
         _write_tool_search_overlay(tmp_path, True)
@@ -156,6 +158,7 @@ class TestInitWiring:
         _write_tool_search_overlay(tmp_path, True)
         before = _cli_json(tmp_path).read_bytes()
         real_open = Path.open
+        real_os_open = os.open
         opened: list[str] = []
 
         def _spy(self, *args, **kwargs):
@@ -163,7 +166,12 @@ class TestInitWiring:
                 opened.append(str(self))
             return real_open(self, *args, **kwargs)
 
-        with patch.object(Path, "open", _spy):
+        def _os_spy(target, *args, **kwargs):
+            if Path(os.fsdecode(target)).name == "cli.json":
+                opened.append(str(target))
+            return real_os_open(target, *args, **kwargs)
+
+        with patch.object(Path, "open", _spy), patch("os.open", _os_spy):
             AcpProvider(acp_backend="", work_dir=tmp_path, tool_search=False)
         assert opened == []
         assert _cli_json(tmp_path).read_bytes() == before

@@ -13,7 +13,12 @@ import logging
 import sys as _sys
 from typing import TYPE_CHECKING
 
-from kiro_crew import _facade_mirror, pinned_fs, platform_compat  # noqa: F401
+from kiro_crew import (  # noqa: F401
+    _facade_mirror,
+    pinned_fs,
+    platform_compat,
+    workspace_cli_publish,
+)
 from kiro_crew.acp import session_mcp  # noqa: F401
 from kiro_crew.agent_discovery import (  # noqa: F401
     SCOPE_PROJECT,

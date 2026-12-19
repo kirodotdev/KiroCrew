@@ -64,7 +64,7 @@ def register_chat_parser(sub: _Commands, _jail_opts: argparse.ArgumentParser) ->
         "chat",
         epilog="""
 Examples:
-  kirocrew chat                      # Interactive mode
+  kirocrew chat                      # Interactive mode, working in this directory
   kirocrew chat -m 'check my CRs'    # Single message
   git diff | kirocrew chat -m -      # Single message read from stdin
   kirocrew chat -m 'hi' --json       # Its result as one JSON line, for scripts
@@ -113,9 +113,9 @@ Tool permission prompt (same keys as kiro-cli chat):
     earlier.add_argument(
         "--resume",
         metavar="ID",
-        help="Reopen the terminal chat --list shows with this id, from any directory, as "
-        "--continue does (same --agent, KAS or Kiro CLI, exits 1 when it cannot be restored "
-        "unless --or-new)",
+        help="Reopen the terminal chat --list shows with this id, from any directory (it then "
+        "works in this one), as --continue does (same --agent, KAS or Kiro CLI, exits 1 when "
+        "it cannot be restored unless --or-new)",
     )
     chat_parser.add_argument(
         "--or-new",

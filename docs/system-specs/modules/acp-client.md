@@ -570,6 +570,12 @@ reads the file only after acquiring it. Projection holds that lock from the
 fresh read through alias publication and settings commit, so a concurrent writer
 cannot be replaced by a stale pre-enumeration snapshot. Lock identity changes or
 a two-second acquisition timeout fail closed without writing the settings file.
+An editor takes no lock, so projection snapshots the file before its read and
+commits, and rolls back, through `workspace_cli_publish.publish`, the replacement
+the effort and Tool Search writers use (see [providers](providers.md)): a file saved
+after the read or while the replacement is staged, a linked `cli.json`, one the
+credential gate refuses, or one whose owner or group the replacement would lose is
+left as it is, and the spawn uses the authored agents.
 So does a `.kiro` or `.kiro/settings` link into a kiro home's own settings
 folder (`KIRO_HOME`'s, or `~/.kiro`'s), checked before anything is created,
 because that folder holds the user's own kiro-cli defaults. Every other link,
