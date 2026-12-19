@@ -305,15 +305,24 @@ def _doctor_whatsapp(cfg: KiroCrewConfig, issues: list[str]) -> None:
     present, refused = render._probe_file(store)
     # The store exists from the first gateway start, before any pairing.
     paired = store_has_paired_device(store) if present else False
+    # Every agent sandbox hides ``whatsapp/``: macOS refuses the ``stat``, while
+    # Linux masks the folder with an empty one, so the store reads as absent.
+    # From a shell known to be confined, an absent store proves nothing either.
+    masked = False
+    if not present and refused is None:
+        from kiro_crew.doctor_checks import confinement
+
+        masked = render._known_confined(confinement._doctor_vantage_confined)
     if paired:
         print(f"  session:     ✅ paired session store at {store}")
-    elif refused is not None:
-        # Not an issue: every agent sandbox hides ``whatsapp/``, so the doctor an
-        # agent runs cannot see a store that is there.
-        print(
-            "  session:     ⚠  could not check the session store "
-            f"({refused.strerror or type(refused).__name__})"
+    elif refused is not None or masked:
+        # Not an issue: the doctor an agent runs cannot see a store that is there.
+        reason = (
+            (refused.strerror or type(refused).__name__)
+            if refused is not None
+            else "hidden from this shell"
         )
+        print(f"  session:     ⚠  could not check the session store ({reason})")
         print(f"               Store: {store}")
         render._print_wrapped(
             "If this shell runs inside an agent sandbox, the sandbox hides the WhatsApp "
