@@ -140,14 +140,16 @@ key and writes nothing to `.env`. The form opens for such a key only when neithe
 machine mode nor a workload identity is in use. While you are signed in, the form's **Use this key instead of my sign-in**
 box (`agent.kas_api_key_first`) puts the key ahead of your sign-in, which is kept
 for later. While the key comes first and your sign-in is still valid, **Use my
-sign-in instead** puts the sign-in first again and keeps the key as a fallback.
+sign-in instead** puts the sign-in first again and keeps the key saved. With the
+key not first, a stored sign-in wins even once it expires: the key takes over only
+after **Sign out** or `kirocrew kas logout` removes it.
 A saved key shows **Replace key** and **Remove key**, even while unused;
 **Remove key** takes it out of `.env` and turns both key settings off. A key set
 in the gateway's own environment cannot be replaced or removed here: in place of
 **Remove key** it shows **Stop using key** while the engine uses it, which turns
-both key settings off and leaves the key set. Saving a key or changing which one
-comes first lets running work finish and starts agents on the new sign-in at
-their next turn. **Remove key** and **Stop using key** act like **Sign out**: the
+both key settings off and leaves the key set. A save that changes which sign-in
+the engine uses lets running work finish and starts agents on the new sign-in at
+their next turn; a save that leaves your sign-in first changes nothing for them. **Remove key** and **Stop using key** act like **Sign out**: the
 running sub-agents of an idle Kiro chat are cancelled, even ones that ran on your
 sign-in and never used the key. A teammate and a
 relayed remote pane do not see the form.
