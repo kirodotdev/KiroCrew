@@ -680,6 +680,8 @@ describe('every api method issues one well-formed /api request', () => {
     installThemeZip: [new Blob(['PK'], { type: 'application/zip' })],
     updateInstance: ['sw-1', {}, { signal: CALLER_SIGNAL }],
     chatSlotDetail: ['sw-1', undefined, undefined, CALLER_SIGNAL],
+    // `chatSlotPage(slot, limit, before, signal)`: `limit` is a count.
+    chatSlotPage: ['sw-1', 2, undefined, CALLER_SIGNAL],
     sendChat: ['sw-1', 'sw-2', 'sw-3', CALLER_SIGNAL],
     // `sessionsSearchMessages(params, signal)`: the query string is built from `params`.
     sessionsSearchMessages: [{ q: 'sw-1', agent: 'sw-2', role: 'user', since: 1 }, CALLER_SIGNAL],

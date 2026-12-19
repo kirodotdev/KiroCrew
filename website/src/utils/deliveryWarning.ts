@@ -26,6 +26,8 @@ export interface DeliveryWarningRecord<P = unknown> {
   /** The slot's run epoch when the warning was raised: Remove ends only that turn. */
   epoch: number
   sent: P
+  /** Set when two reads of the chat's rows found none for this send (`checkUnrecordedSendSoon`). */
+  unrecorded?: true
 }
 
 const warnings = new Map<string, DeliveryWarningRecord[]>()
@@ -53,6 +55,14 @@ export function warnDeliveryUnconfirmed<P>(slot: string, record: DeliveryWarning
   const parked = parkSendRecovery(slot, { sendId: record.sendId, surface: record.surface, sent: record.sent })
   announce()
   return parked
+}
+
+/** Mark `sendId`'s record: the chat's rows held no row for it at either read. The strip says so. */
+export function markSendUnrecorded(slot: string, sendId: string): void {
+  const held = warnings.get(slot)
+  if (!held?.some(r => r.sendId === sendId && !r.unrecorded)) return
+  warnings.set(slot, held.map(r => r.sendId === sendId ? { ...r, unrecorded: true as const } : r))
+  announce()
 }
 
 export function deliveryWarningsFor(slot: string | null | undefined): readonly DeliveryWarningRecord[] {

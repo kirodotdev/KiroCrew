@@ -2,13 +2,13 @@
  *  them on its own. */
 import { useCallback, useEffect, useRef } from 'react'
 import { useAppDispatch, useAppSelector, useAppStore, type AppDispatch, type RootState } from '../store'
-import { appendSlotMessage, dropUnconfirmedRow, endLocalTurn, retireRecoveredNotice, selectSendAccepted, selectSlotMessages, selectSlotRunEpoch } from '../store/chatSlice'
+import { appendSlotMessage, confirmOptimisticSend, dropUnconfirmedRow, endLocalTurn, refreshSlot, retireRecoveredNotice, selectPendingTurn, selectSendAccepted, selectSlotMessages, selectSlotRunEpoch, selectSlotStreamState } from '../store/chatSlice'
 import {
-  adoptRecoveredSends, claimRecoveredSends, dismissDeliveryWarnings, pruneDeliveryWarnings, releaseRecoveredSends, removedSendsFor,
+  adoptRecoveredSends, claimRecoveredSends, deliveryWarningsFor, dismissDeliveryWarnings, markSendUnrecorded, pruneDeliveryWarnings, releaseRecoveredSends, removedSendsFor,
   takeRemovedSend, useDeliveryWarnings, type DeliveryWarningSurface,
 } from '../utils/deliveryWarning'
 import { forgetSendRecovery } from '../utils/sendRecoveryStore'
-import { acceptedInHistory } from '../utils/recoveredSendHistory'
+import { acceptedInHistory, checkSlotHistory, type SlotHistoryCheck } from '../utils/recoveredSendHistory'
 import { i18nT } from '../i18n/t'
 
 /** Pending means the optimistic row is still on screen and no row anywhere confirms or queues
@@ -27,6 +27,110 @@ export function announceIfRemovedSendDelivered(dispatch: AppDispatch, slot: stri
 
 const postNotice = (dispatch: AppDispatch, slot: string, key: string, meta?: Record<string, unknown>) =>
   dispatch(appendSlotMessage({ slot, message: { role: 'notice', content: '\u26A0\uFE0F ' + i18nT(key), cls: '', ...(meta ? { meta } : {}) } }))
+
+interface SlotStore { getState: () => RootState; dispatch: AppDispatch }
+
+/** When, after a send's `response-late` receipt, an open page reads the chat's rows for it: 3 s and
+ *  13 s after the deadline. Two reads, because a POST the gateway is still handling at the first one
+ *  can write its row later. Each read may take up to `UNRECORDED_SEND_READ_TIMEOUT_MS`, so the
+ *  second one can answer as late as 17 s after the deadline. */
+export const UNRECORDED_SEND_READS_MS = [3_000, 13_000] as const
+/** How long one read may take before it counts as failed. */
+export const UNRECORDED_SEND_READ_TIMEOUT_MS = 4_000
+
+/** For the receipt paths: after a send ends `response-late`, read the chat's rows for it, as a
+ *  reload does, so an open page does not show a running turn for a send nothing will settle.
+ *  - A read finds the row: the bubble is confirmed, as a late echo would. When that read also says
+ *    the chat is not running, the local turn ends and the slot is refreshed once (`refreshSlot`),
+ *    so the reply the tab missed shows.
+ *  - A read finds the send only in the chat's queue: nothing is confirmed and the slot is refreshed
+ *    once, so the queue card replaces the bubble as a `queue_push` would.
+ *  - Both reads find no row and the later one says the chat is not running: only the local turn
+ *    ends (Stop goes). The bubble, the strip and its Remove exit stay, and the strip says the chat
+ *    has no record of the message yet. Nothing is dropped and no text moves: the gateway may still
+ *    be inside the POST and write the row later, so the page must not invite a second send.
+ *  - Anything else (a failed or timed-out read, a running chat) leaves today's state.
+ *  The check stands down when `live()` turns false, the send settles some other way, Stop ends its
+ *  turn or a newer turn starts on `slot`. Only `slot` is touched. `done` runs once when the check
+ *  ends for any reason. Returns the cancel. */
+export function checkUnrecordedSendSoon(
+  store: SlotStore,
+  slot: string,
+  surface: DeliveryWarningSurface,
+  sendId: string,
+  live: () => boolean = () => true,
+  done: () => void = () => {},
+): () => void {
+  let cancelled = false
+  const timers = new Set<ReturnType<typeof setTimeout>>()
+  const reads = new Set<AbortController>()
+  const cancel = () => {
+    if (cancelled) return
+    cancelled = true
+    for (const t of timers) clearTimeout(t)
+    timers.clear()
+    for (const r of reads) r.abort()
+    done()
+  }
+  const warned = () => !cancelled && live() && sendPending(store.getState(), slot, sendId)
+    ? deliveryWarningsFor(slot).find(r => r.surface === surface && r.sendId === sendId)
+    : undefined
+  // Still this send's own turn: no Stop, no newer turn, no frames streaming.
+  const current = () => {
+    const rec = warned()
+    const state = store.getState()
+    return rec && selectSlotRunEpoch(state, slot) === rec.epoch && selectPendingTurn(state, slot) && selectSlotStreamState(state, slot) === 'idle' ? rec : undefined
+  }
+  const start = Date.now()
+  const at = (ms: number, fn: () => void) => {
+    const t = setTimeout(() => { timers.delete(t); fn() }, Math.max(0, ms - (Date.now() - start)))
+    timers.add(t)
+  }
+  const read = (): Promise<SlotHistoryCheck | null> => {
+    const ac = new AbortController()
+    reads.add(ac)
+    const deadline = setTimeout(() => ac.abort(), UNRECORDED_SEND_READ_TIMEOUT_MS)
+    const aborted = new Promise<null>(resolve => ac.signal.addEventListener('abort', () => resolve(null), { once: true }))
+    return Promise.race([checkSlotHistory(slot, [sendId], ac.signal), aborted]).finally(() => { clearTimeout(deadline); reads.delete(ac) })
+  }
+  /** A read that found the row: confirm, and end and refresh the turn it shows has stopped. A send
+   *  found only in the queue is not confirmed: the slot refresh hydrates its queue card, which
+   *  replaces the pending bubble, so a later cancel of that card leaves no bubble that looks sent.
+   *  `true` once settled. */
+  const confirmed = (seen: SlotHistoryCheck | null): boolean => {
+    if (!seen?.found.has(sendId)) return false
+    if (!warned()) return true
+    if (seen.queuedOnly.has(sendId)) {
+      void store.dispatch(refreshSlot(slot))
+      return true
+    }
+    const ended = seen.running === false && !!current()
+    store.dispatch(confirmOptimisticSend({ slot, sendId }))
+    pruneDeliveryWarnings(slot, id => sendPending(store.getState(), slot, id))
+    if (ended) {
+      store.dispatch(endLocalTurn(slot))
+      void store.dispatch(refreshSlot(slot))
+    }
+    return true
+  }
+  at(UNRECORDED_SEND_READS_MS[0], () => {
+    if (!current()) return cancel()
+    void read().then(first => {
+      if (confirmed(first) || !current()) return cancel()
+      at(UNRECORDED_SEND_READS_MS[1], () => {
+        if (!current()) return cancel()
+        void read().then(second => {
+          if (!confirmed(second) && first && second && second.running === false && current()) {
+            markSendUnrecorded(slot, sendId)
+            store.dispatch(endLocalTurn(slot))
+          }
+          cancel()
+        })
+      })
+    })
+  })
+  return cancel
+}
 
 export interface RecoveredSends {
   ids: readonly string[]
@@ -51,13 +155,19 @@ export interface DeliveryWarningStripHost<P> {
   parse: (sent: unknown) => P | null
 }
 
-export function useDeliveryWarningStrip<P>(host: DeliveryWarningStripHost<P>): { show: boolean; onDismiss: () => void } {
+export function useDeliveryWarningStrip<P>(host: DeliveryWarningStripHost<P>): { show: boolean; noRecord: boolean; onDismiss: () => void } {
   const { slot, surface, currentSlot, restore, merge, disabled, ready, parse, applied: wasApplied } = host
   const dispatch = useAppDispatch()
   const store = useAppStore()
   const records = useDeliveryWarnings(slot)
-  const pending = useAppSelector(state =>
-    !!slot && records.some(r => r.surface === surface && sendPending(state, slot, r.sendId)))
+  // One selector, one primitive: 0 no pending send here, 1 pending, 2 pending and every such send
+  // was read twice and found missing. A second selector would run on every store change.
+  const warn = useAppSelector(state => {
+    const live = slot ? records.filter(r => r.surface === surface && sendPending(state, slot, r.sendId)) : []
+    return live.length === 0 ? 0 : live.every(r => r.unrecorded) ? 2 : 1
+  })
+  const pending = warn > 0
+  const noRecord = warn === 2
   const removedIds = removedSendsFor(slot)
   const acceptedRemoved = useAppSelector(state =>
     slot ? removedIds.filter(id => selectSendAccepted(state, slot, id)).join('\n') : '')
@@ -138,5 +248,5 @@ export function useDeliveryWarningStrip<P>(host: DeliveryWarningStripHost<P>): {
     })
   }, [currentSlot, disabled, surface, dispatch, store, restore, merge])
 
-  return { show: pending && !disabled, onDismiss }
+  return { show: pending && !disabled, noRecord, onDismiss }
 }
