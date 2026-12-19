@@ -29,6 +29,7 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _store,
     knowledge_reader,
     knowledge_writer,
+    refusal,
 )
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.knowledge import audience
@@ -313,13 +314,12 @@ async def agent_remove_source(request: web.Request) -> web.Response:
     source_id = str(body.get("source_id") or "")
     reader = await knowledge_reader(request)
     if reader.member_id is None:
-        return web.json_response(
-            {
-                "error": "Only a bot removes its own sources. The owner removes the rest on the "
-                "Knowledge page.",
-                "code": "not_a_bot",
-            },
-            status=403,
+        return refusal(
+            "agent_source.remove",
+            "not_a_bot",
+            "Only a bot removes its own sources. The owner removes the rest on the "
+            "Knowledge page.",
+            source_id=source_id,
         )
     store = _store(request)
     row = await asyncio.to_thread(
@@ -328,7 +328,15 @@ async def agent_remove_source(request: web.Request) -> web.Response:
         ).fetchone()
     )
     if row is None or not audience.may_read_source(reader, row["audience"]):
-        return web.json_response({"error": "not found", "code": "unknown_source"}, status=404)
+        # Another bot's source reads as absent, to the caller and in the event alike.
+        return refusal(
+            "agent_source.remove",
+            "unknown_source",
+            "not found",
+            status=404,
+            source_id=source_id,
+            member=reader.member_id,
+        )
     # The label lives in the agent-writable library, so the registration is read
     # from its sealed attestation, as ``delete_source`` reads it.
     from kiro_crew import aws_consent
@@ -342,13 +350,12 @@ async def agent_remove_source(request: web.Request) -> web.Response:
         or row["source_type"] == "bedrock_kb"
         or registered
     ):
-        return web.json_response(
-            {
-                "error": "This source is not this bot's own. The owner removes it on the "
-                "Knowledge page.",
-                "code": "not_own_source",
-            },
-            status=403,
+        return refusal(
+            "agent_source.remove",
+            "not_own_source",
+            "This source is not this bot's own. The owner removes it on the Knowledge page.",
+            source_id=source_id,
+            member=reader.member_id,
         )
     await _audited_write(
         # "own": an entity this source never mentioned (a bundle import's) stays.

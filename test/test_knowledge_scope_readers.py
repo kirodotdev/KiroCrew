@@ -394,6 +394,70 @@ def test_a_grants_session_removes_a_source_only_under_read_write(library, settin
     assert answer.status == (200 if removed else 403)
 
 
+@pytest.mark.parametrize(
+    ("member", "target", "status", "code"),
+    [
+        (None, "a", 403, "not_a_bot"),
+        ("member-a", "b", 404, "unknown_source"),
+        ("member-a", "global", 403, "not_own_source"),
+    ],
+)
+def test_a_refused_source_removal_writes_a_denied_event(library, member, target, status, code):
+    import asyncio
+    from unittest.mock import MagicMock
+
+    from kiro_crew import aws_consent
+    from kiro_crew.dashboard import crew_api_app_turn
+    from kiro_crew.dashboard.handlers import knowledge as kh
+    from kiro_crew.dashboard.handlers import knowledge_access
+
+    store, ids = library
+    request = SimpleNamespace(
+        get={"internal_auth": True}.get,
+        app={"state": SimpleNamespace(knowledge_store=store)},
+    )
+
+    async def body(_request, max_bytes=None):
+        return {"source_id": ids[target]}, None
+
+    async def reader(_request):
+        return audience.for_member(member) if member else audience.GLOBAL_ONLY
+
+    log = MagicMock()
+    with (
+        patch.object(kh, "read_bounded_json", body),
+        patch.object(kh, "knowledge_reader", reader),
+        patch.object(crew_api_app_turn, "grant_of_request", lambda _r: None),
+        patch.object(aws_consent, "has_source_attestation", lambda _sid: False),
+        patch.object(knowledge_access, "sel", log),
+    ):
+        answer = asyncio.run(kh.agent_remove_source(request))
+    assert answer.status == status
+    assert store.db.execute("SELECT 1 FROM sources WHERE id = ?", (ids[target],)).fetchone()
+    event = log.return_value.log_tool_invocation.call_args.kwargs
+    assert event["tool_name"] == "knowledge.agent_source.remove"
+    assert event["outcome"] == "denied"
+    assert f"'code': '{code}'" in event["resources"]
+
+
+def test_a_refusal_still_answers_when_the_event_log_fails():
+    import asyncio
+
+    from kiro_crew.dashboard.handlers import knowledge_access
+
+    request = SimpleNamespace(get={"internal_auth": True}.get)
+
+    def broken():
+        raise OSError("security event log is unwritable")
+
+    with patch.object(knowledge_access, "sel", broken):
+        member, answer = asyncio.run(
+            knowledge_access.requested_audience(request, {"audience_bot": "ada"})
+        )
+    assert member is None
+    assert answer.status == 403
+
+
 @pytest.mark.parametrize("bad_id", [7, ["x"]])
 def test_a_non_string_member_id_is_no_bot(bad_id):
     from kiro_crew.dashboard.handlers import knowledge_access

@@ -41,6 +41,20 @@ def _sel_log(tool: str, **kwargs: object) -> None:
     )
 
 
+def refusal(tool: str, code: str, error: str, status: int = 403, **fields: object) -> web.Response:
+    """The refusal a knowledge route returns, after one ``denied`` SEL event.
+
+    The event names the operation, the fixed *code* and *fields* (ids only), so the
+    operator can tell a policy refusal from a failure. It never carries the message.
+    A log that cannot be written does not turn the refusal into an error.
+    """
+    try:
+        _sel_log(tool, outcome="denied", code=code, **fields)
+    except Exception:
+        logger.warning("knowledge: could not audit the %s refusal of %s", code, tool)
+    return web.json_response({"error": error, "code": code}, status=status)
+
+
 async def _audited_write(fn, *, event: str, fields=None):
     """Run a store write and its audit line in ONE worker take.
 
@@ -99,11 +113,10 @@ async def knowledge_writer(request: web.Request) -> tuple[str | None, web.Respon
     if request.get("internal_auth") is True:
         scope = await member_request_scope(request)
         if scope.session and not scope.verified:
-            return None, web.json_response(
-                {
-                    "error": "This chat's identity could not be read; nothing was added.",
-                    "code": "member_identity_unavailable",
-                },
+            return None, refusal(
+                "agent_document.add",
+                "member_identity_unavailable",
+                "This chat's identity could not be read; nothing was added.",
                 status=409,
             )
     reader = await knowledge_reader(request)
@@ -154,9 +167,8 @@ async def requested_audience(
     if wanted is None or wanted == "":
         return None, None
     if request.get("internal_auth") is True or request.get("app"):
-        return None, web.json_response(
-            {"error": "Only the owner picks whom a source is for.", "code": "audience_owner_only"},
-            status=403,
+        return None, refusal(
+            "audience.select", "audience_owner_only", "Only the owner picks whom a source is for."
         )
     if not isinstance(wanted, str):
         return None, web.json_response(

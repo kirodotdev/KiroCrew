@@ -24,6 +24,7 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _store,
     caller_scope,
     hidden_item_refusal,
+    refusal,
 )
 from kiro_crew.dashboard.session_export import content_disposition
 from kiro_crew.knowledge import audience
@@ -221,12 +222,8 @@ async def import_bundle(request: web.Request) -> web.Response:
     if shape_error is None and (request.get("internal_auth") is True or request.get("app")):
         # Only the owner says whom a source is for (``requested_audience``).
         if any(audience.normalize_audience(s.get("audience")) for s in body.get("sources", [])):
-            return web.json_response(
-                {
-                    "error": "Only the owner picks whom a source is for.",
-                    "code": "audience_owner_only",
-                },
-                status=403,
+            return refusal(
+                "import", "audience_owner_only", "Only the owner picks whom a source is for."
             )
         # A row that names an item already here would attach this caller's source
         # to it, or change its mentions: a hidden item must stay out of reach.
