@@ -22,6 +22,7 @@ from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
     JsonRpcMessage,
     TurnUsage,
 )
@@ -323,6 +324,27 @@ async def test_permission_denial_is_sel_logged_even_without_sel_source(monkeypat
     assert logged, "denial must be SEL-logged even without an explicit sel_source"
     assert logged[0]["outcome"] == "denied"
     assert logged[0]["source"] == "bg_oneliner"
+
+
+@pytest.mark.asyncio
+async def test_tool_call_frame_is_logged_as_invoked_not_approved(monkeypatch):
+    """The ``tool_call`` frame precedes the permission request, which this surface
+    rejects, so its row records the call and never reads as an approval."""
+    logged: list = []
+    import kiro_crew.llm_helpers as mod
+
+    monkeypatch.setattr(
+        mod, "_sel", lambda: SimpleNamespace(log_tool_invocation=lambda **kw: logged.append(kw))
+    )
+    sess = _FakeSession(
+        [
+            SimpleNamespace(kind=EVENT_TOOL_CALL, title="Running: ls", text=""),
+            SimpleNamespace(kind=EVENT_PERMISSION_REQUEST, request_id="r1", text=""),
+            SimpleNamespace(kind=EVENT_COMPLETE, text=""),
+        ]
+    )
+    await run_bg_oneliner(_FakeSessions(sess), "p", sel_source="unit")
+    assert [r["outcome"] for r in logged] == ["invoked", "denied"]
 
 
 @pytest.mark.asyncio
