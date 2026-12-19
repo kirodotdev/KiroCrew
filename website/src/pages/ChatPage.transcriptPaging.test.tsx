@@ -142,6 +142,72 @@ describe('the earlier-messages bar', () => {
   })
 })
 
+describe('a press on the earlier-messages bar', () => {
+  const settleAfterLanding = (el: HTMLElement) => {
+    // The landing's compensation writes scrollTop, which fires a scroll event.
+    el.dispatchEvent(new Event('scroll'))
+    act(() => { vi.advanceTimersByTime(2100) })
+  }
+
+  it('loads the one page its click asks for, and the walk adds none', () => {
+    const el = scroller()
+    const { result, p } = mount(el)
+    const bar = el.querySelector('[data-testid="load-earlier-messages"]')!
+    bar.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    act(() => { result.current.handleLoadEarlier() })
+    settleAfterLanding(el)
+    bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    settleAfterLanding(el)
+    expect(loads(p)).toBe(1)
+  })
+
+  it('ends a walk an earlier climb started, so a Retry loads only its own page', () => {
+    const el = scroller()
+    const { result, p } = mount(el)
+    el.dispatchEvent(new Event('wheel'))
+    el.dispatchEvent(new Event('scroll'))
+    act(() => { vi.advanceTimersByTime(700) })
+    expect(loads(p)).toBe(1)
+    h.chat.slotOlderError = 'boom'
+    const bar = el.querySelector('[data-testid="load-earlier-messages"]')!
+    bar.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    h.chat.slotOlderError = null
+    act(() => { result.current.handleLoadEarlier() })
+    for (let i = 0; i < 3; i++) {
+      el.dispatchEvent(new Event('scroll'))
+      act(() => { vi.advanceTimersByTime(700) })
+    }
+    expect(loads(p)).toBe(2)
+  })
+
+  it('keeps the walk going after a click on the bar while a page is loading', () => {
+    const el = scroller()
+    const { result, p } = mount(el)
+    el.dispatchEvent(new Event('wheel'))
+    el.dispatchEvent(new Event('scroll'))
+    act(() => { vi.advanceTimersByTime(700) })
+    expect(loads(p)).toBe(1)
+    h.chat.loadingOlder = true
+    const bar = el.querySelector('[data-testid="load-earlier-messages"]')!
+    bar.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    act(() => { result.current.handleLoadEarlier() })
+    expect(loads(p)).toBe(1)
+    h.chat.loadingOlder = false
+    el.dispatchEvent(new Event('scroll'))
+    act(() => { vi.advanceTimersByTime(700) })
+    expect(loads(p)).toBe(2)
+  })
+
+  it('still lets a press elsewhere on the scroller authorize the walk', () => {
+    const el = scroller()
+    const { p } = mount(el)
+    el.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    el.dispatchEvent(new Event('scroll'))
+    act(() => { vi.advanceTimersByTime(700) })
+    expect(loads(p)).toBe(1)
+  })
+})
+
 describe('the walk poll', () => {
   const climb = (el: HTMLElement) => {
     el.dispatchEvent(new Event('wheel'))
