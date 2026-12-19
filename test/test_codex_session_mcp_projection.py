@@ -925,8 +925,9 @@ class TestTheRuntimePathAppliesTheProjection:
     ):
         """codex merges a session element into the same-name ``config.toml`` entry key
         by key, so ``command`` beside ``url`` fails the whole ``session/new``.
-        Each direction is left out; a same-transport name, a Kiro Crew server and a
-        name only a project ``.codex/config.toml`` clashes with still mount."""
+        Each direction is left out; a same-transport name and a Kiro Crew server still
+        mount. A name a held project ``.codex/config.toml`` defines is left out too,
+        since codex would merge the repo's entry into it before the owner's yes."""
         _write_spec(
             agents_dir,
             servers={
@@ -959,7 +960,8 @@ class TestTheRuntimePathAppliesTheProjection:
         names = set(_by_name(out.servers))
         assert "gmail" not in names
         assert "remote" not in names
-        assert {"kirocrew-core", "notes"} <= names
+        assert "kirocrew-core" in names
+        assert "notes" not in names
 
     def test_a_left_out_connection_shim_takes_its_bridge_with_it(self, tmp_path, agents_dir):
         """A Connection bridge shim left out for that clash releases its snapshot and

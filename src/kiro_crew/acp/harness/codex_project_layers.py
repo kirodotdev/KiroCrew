@@ -1,0 +1,115 @@
+"""Which project ``.codex/config.toml`` layers codex loads for a session folder.
+
+Pure path logic, no parsing: the folders codex walks (cwd up to the nearest
+``.git``), and which of them its project trust lets load.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+__all__ = [
+    "_codex_loaded_project_layers",
+    "_codex_main_checkout",
+    "_codex_project_config_files",
+    "_codex_trust_key",
+]
+
+
+def _codex_project_config_files(work_dir: str | Path | None) -> list[Path]:
+    """The project ``.codex/config.toml`` files codex layers for *work_dir*, root first.
+
+    codex walks up from the session's cwd to the nearest directory holding
+    ``.git`` (its default ``project_root_markers``) and reads
+    ``.codex/config.toml`` in every directory from there down to the cwd; with no
+    marker it reads the cwd's alone. Blocking: call it through ``asyncio.to_thread``.
+
+    shortcut: reads the spawn's *work_dir* only, so a session started in another
+    cwd on the same process keeps that folder's project servers; walk each
+    session's cwd if a helper ever runs outside its spawn folder.
+    """
+    if work_dir is None:
+        return []
+    try:
+        cwd = Path(work_dir).resolve()
+    except OSError:
+        return []
+    chain = [cwd, *cwd.parents]
+    for depth, folder in enumerate(chain):
+        with contextlib.suppress(OSError):
+            if (folder / ".git").exists():
+                chain = chain[: depth + 1]
+                break
+    else:
+        chain = [cwd]
+    return [folder / ".codex" / "config.toml" for folder in reversed(chain)]
+
+
+def _codex_trust_key(path: Path) -> str:
+    """*path* spelled as a trust key is compared: resolved, case-folded where the OS is."""
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        path = path.resolve()
+    return os.path.normcase(str(path))
+
+
+def _codex_main_checkout(project_root: Path) -> Path | None:
+    """The repository root codex checks trust against for *project_root*, or ``None``.
+
+    *project_root* itself when its ``.git`` is a directory; for a linked worktree
+    (a ``.git`` file whose ``gitdir:`` names ``<common>/worktrees/<name>``) the
+    main checkout, the parent of the ``commondir`` that admin folder names. codex
+    reads these files without running git, and so does this. Blocking.
+    """
+    dot_git = project_root / ".git"
+    try:
+        if dot_git.is_dir():
+            return project_root
+        line = dot_git.read_text(encoding="utf-8").strip()
+        if not line.startswith("gitdir:"):
+            return None
+        admin = (project_root / line[len("gitdir:") :].strip()).resolve()
+        if admin.parent.name != "worktrees":
+            return None
+        common = (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return common.parent
+
+
+def _codex_loaded_project_layers(
+    user_config: Mapping[str, Any] | None, project_files: list[Path]
+) -> list[Path]:
+    """The project layers among *project_files* (root first) that codex loads.
+
+    codex loads a project ``.codex/`` layer only for a trusted project: one whose
+    own folder, project root or repository root (:func:`_codex_main_checkout`) has
+    ``trust_level = "trusted"`` under the user config's ``[projects]``. codex-acp
+    marks each session's own folder trusted, so the cwd's layer always loads.
+    *user_config* ``None`` (a user file stdlib TOML cannot parse) counts every layer
+    as loaded.
+    """
+    if not project_files:
+        return []
+    if user_config is None:
+        return list(project_files)
+    projects = user_config.get("projects")
+    trusted = {
+        _codex_trust_key(Path(key))
+        for key, entry in (projects.items() if isinstance(projects, dict) else ())
+        if isinstance(entry, dict) and entry.get("trust_level") == "trusted"
+    }
+    root = project_files[0].parent.parent
+    trusted.add(_codex_trust_key(project_files[-1].parent.parent))
+    shared = [root, _codex_main_checkout(root)]
+    return [
+        config_file
+        for config_file in project_files
+        if any(
+            folder is not None and _codex_trust_key(folder) in trusted
+            for folder in (config_file.parent.parent, *shared)
+        )
+    ]

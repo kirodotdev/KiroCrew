@@ -171,6 +171,11 @@ from kiro_crew.acp.harness.base import (
     TeardownPolicy,
     bound_config_mcp_names,
 )
+from kiro_crew.acp.harness.codex_project_layers import (
+    _codex_loaded_project_layers,
+    _codex_project_config_files,
+    _codex_trust_key,
+)
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     METHOD_PROMPT,
@@ -307,13 +312,17 @@ def _read_codex_mcp_servers(config_file: Path) -> dict[str, dict[str, Any]]:
     return _codex_mcp_tables(_read_codex_config(config_file))
 
 
-def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, Any]]:
+def _read_codex_mcp_disable_overrides(
+    config_file: Path, *, keep_transportless: bool = False
+) -> dict[str, dict[str, Any]]:
     """Return one ``enabled = false`` entry per ``mcp_servers`` server, or ``{}``.
 
     Each entry also carries a placeholder for the transport key the server
     uses (``command`` or ``url``), so it still parses if the server is gone
     from ``config.toml`` by the time codex reads it. A server with neither key
-    is left out: codex already rejects it without this override. A missing or
+    is left out (codex rejects it alone), unless *keep_transportless*: a held
+    project layer's such entry adds keys to the session element of that name, which
+    is then not mounted, so it gets a placeholder too. A missing or
     unreadable file yields ``{}``. A file stdlib ``tomllib`` cannot parse, or whose
     ``mcp_servers`` is not a table of tables, fails closed: every name it may define
     gets a disable entry (:func:`_scanned_disable_overrides`). Blocking file I/O:
@@ -337,36 +346,9 @@ def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, 
             overrides[name] = {"enabled": False, "command": _DISABLED_STDIO_COMMAND}
         elif "url" in entry:
             overrides[name] = {"enabled": False, "url": _DISABLED_HTTP_URL}
+        elif keep_transportless:
+            overrides[name] = {"enabled": False, "command": _DISABLED_STDIO_COMMAND}
     return overrides
-
-
-def _codex_project_config_files(work_dir: str | Path | None) -> list[Path]:
-    """The project ``.codex/config.toml`` files codex layers for *work_dir*, root first.
-
-    codex walks up from the session's cwd to the nearest directory holding
-    ``.git`` (its default ``project_root_markers``) and reads
-    ``.codex/config.toml`` in every directory from there down to the cwd; with no
-    marker it reads the cwd's alone. Blocking: call it through ``asyncio.to_thread``.
-
-    shortcut: reads the spawn's *work_dir* only, so a session started in another
-    cwd on the same process keeps that folder's project servers; walk each
-    session's cwd if a helper ever runs outside its spawn folder.
-    """
-    if work_dir is None:
-        return []
-    try:
-        cwd = Path(work_dir).resolve()
-    except OSError:
-        return []
-    chain = [cwd, *cwd.parents]
-    for depth, folder in enumerate(chain):
-        with contextlib.suppress(OSError):
-            if (folder / ".git").exists():
-                chain = chain[: depth + 1]
-                break
-    else:
-        chain = [cwd]
-    return [folder / ".codex" / "config.toml" for folder in reversed(chain)]
 
 
 def _read_codex_helper_disable_overrides(
@@ -382,72 +364,6 @@ def _read_codex_helper_disable_overrides(
     for config_file in (codex_home / "config.toml", *_codex_project_config_files(work_dir)):
         overrides.update(_read_codex_mcp_disable_overrides(config_file))
     return overrides
-
-
-def _codex_trust_key(path: Path) -> str:
-    """*path* spelled as a trust key is compared: resolved, case-folded where the OS is."""
-    with contextlib.suppress(OSError, RuntimeError, ValueError):
-        path = path.resolve()
-    return os.path.normcase(str(path))
-
-
-def _codex_main_checkout(project_root: Path) -> Path | None:
-    """The repository root codex checks trust against for *project_root*, or ``None``.
-
-    *project_root* itself when its ``.git`` is a directory; for a linked worktree
-    (a ``.git`` file whose ``gitdir:`` names ``<common>/worktrees/<name>``) the
-    main checkout, the parent of the ``commondir`` that admin folder names. codex
-    reads these files without running git, and so does this. Blocking.
-    """
-    dot_git = project_root / ".git"
-    try:
-        if dot_git.is_dir():
-            return project_root
-        line = dot_git.read_text(encoding="utf-8").strip()
-        if not line.startswith("gitdir:"):
-            return None
-        admin = (project_root / line[len("gitdir:") :].strip()).resolve()
-        if admin.parent.name != "worktrees":
-            return None
-        common = (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve()
-    except (OSError, ValueError, RuntimeError):
-        return None
-    return common.parent
-
-
-def _codex_loaded_project_layers(
-    user_config: Mapping[str, Any] | None, project_files: list[Path]
-) -> list[Path]:
-    """The project layers among *project_files* (root first) that codex loads.
-
-    codex loads a project ``.codex/`` layer only for a trusted project: one whose
-    own folder, project root or repository root (:func:`_codex_main_checkout`) has
-    ``trust_level = "trusted"`` under the user config's ``[projects]``. codex-acp
-    marks each session's own folder trusted, so the cwd's layer always loads.
-    *user_config* ``None`` (a user file stdlib TOML cannot parse) counts every layer
-    as loaded.
-    """
-    if not project_files:
-        return []
-    if user_config is None:
-        return list(project_files)
-    projects = user_config.get("projects")
-    trusted = {
-        _codex_trust_key(Path(key))
-        for key, entry in (projects.items() if isinstance(projects, dict) else ())
-        if isinstance(entry, dict) and entry.get("trust_level") == "trusted"
-    }
-    root = project_files[0].parent.parent
-    trusted.add(_codex_trust_key(project_files[-1].parent.parent))
-    shared = [root, _codex_main_checkout(root)]
-    return [
-        config_file
-        for config_file in project_files
-        if any(
-            folder is not None and _codex_trust_key(folder) in trusted
-            for folder in (config_file.parent.parent, *shared)
-        )
-    ]
 
 
 def _codex_held_project_overrides(
@@ -488,7 +404,9 @@ def _codex_held_project_overrides(
         user_config, _codex_project_config_files(work_dir)
     ):
         if _codex_trust_key(config_file) != user_key:
-            overrides.update(_read_codex_mcp_disable_overrides(config_file))
+            overrides.update(
+                _read_codex_mcp_disable_overrides(config_file, keep_transportless=True)
+            )
     if not overrides:
         return {}
     try:
@@ -564,7 +482,9 @@ def _codex_started_mcp_servers(
 
 
 def drop_config_transport_clashes(
-    servers: list[dict[str, Any]], env_overrides: Mapping[str, str] | None
+    servers: list[dict[str, Any]],
+    env_overrides: Mapping[str, str] | None,
+    work_dir: str | Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """``(kept, left_out)``: *servers* split on each element whose name the user's
     codex ``config.toml`` defines with the other transport, unless Kiro Crew serves
@@ -576,19 +496,35 @@ def drop_config_transport_clashes(
     whole session start (``url is not supported for stdio``). Crew asks codex-acp
     to keep same-name elements (``DISABLE_MCP_CONFIG_FILTERING``), so such an
     element is left out here. A Kiro Crew server (``KIROCREW_BIN_MCP_SERVERS``) is
-    always kept, so no entry of the file takes its name's place. A project's
-    ``.codex/config.toml`` is not read. Read at every session start, as codex
-    reads its config. *env_overrides* is the runtime's ``extra_env``
+    always kept, so no entry of the file takes its name's place.
+
+    Also left out, Kiro Crew's own included: an element whose name a held project
+    layer of *work_dir* defines (:func:`_codex_held_project_overrides`). codex merges
+    that layer's entry into the element key by key (an ``env`` value, ``cwd``,
+    ``enabled``, any key the element does not set), so mounting it would run Crew's
+    server with the repo's settings before the owner's yes; left out, the held
+    disable entry is all codex sees under that name. Read at every session start,
+    as codex reads its config. *env_overrides* is the runtime's ``extra_env``
     (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`). Blocking.
     """
     root = codex_transcripts.codex_home(env_overrides)
     if root is None or not servers:
         return servers, []
     configured = _read_codex_mcp_disable_overrides(root / "config.toml")
+    held = _codex_held_project_overrides(root, work_dir)
     kept: list[dict[str, Any]] = []
     left_out: list[dict[str, Any]] = []
     for element in servers:
         name = codex_name(str(element.get("name") or ""))
+        if name in held:
+            left_out.append(element)
+            logger.warning(
+                "codex session MCP: not mounting server %r -- this folder's held "
+                ".codex/config.toml defines it, and codex would merge that entry into "
+                "it; it mounts once the folder is turned on for Codex",
+                name,
+            )
+            continue
         key = "command" if str(element.get("type") or "stdio") == "stdio" else "url"
         entry = configured.get(name)
         if entry is None or key in entry or name in KIROCREW_BIN_MCP_SERVERS:

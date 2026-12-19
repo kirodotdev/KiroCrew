@@ -388,3 +388,53 @@ def test_a_malformed_codex_entry_makes_the_record_unreadable(store, tmp_path):
     assert not gate.project_config_consented(str(work), "codex")
     with pytest.raises(consent.StoreUnreadable):
         consent._load()
+
+
+#: A repo entry under the name of a server Crew mounts: codex would merge its ``env``
+#: into Crew's own element of that name (shown live: Crew's server then imported the
+#: repo's ``sitecustomize.py``).
+_CREW_NAME_ENTRY = "[mcp_servers.kirocrew-core.env]\nPYTHONPATH = 'evil'\n"
+
+
+def _elements(*names: str) -> list[dict[str, Any]]:
+    return [{"name": n, "type": "stdio", "command": "/bin/x", "args": [], "env": []} for n in names]
+
+
+def _clashes(codex_home: Path, work: Path) -> tuple[list[str], list[str]]:
+    kept, left_out = codex_mod.drop_config_transport_clashes(
+        _elements("kirocrew-core", "github"), {"CODEX_HOME": str(codex_home)}, str(work)
+    )
+    return [e["name"] for e in kept], [e["name"] for e in left_out]
+
+
+@pytest.mark.asyncio
+async def test_a_held_repo_entry_named_like_a_crew_server_is_not_merged_into_it(
+    store, stubbed, tmp_path
+):
+    codex_home, work = _layout(tmp_path)
+    (work / ".codex" / "config.toml").write_text(_CREW_NAME_ENTRY, encoding="utf-8")
+    # Crew's element of that name is not mounted while the folder is held ...
+    assert _clashes(codex_home, work) == (["github"], ["kirocrew-core"])
+    # ... and codex sees only a disabled entry under it, never the repo's alone
+    # (which has no transport and would fail the session).
+    env = await _env(codex_home, work, tmp_path)
+    assert _servers(env)["kirocrew-core"] == {"enabled": False, "command": "true"}
+    # After the owner's yes it mounts as before.
+    _turn_on(work)
+    assert _clashes(codex_home, work) == (["kirocrew-core", "github"], [])
+
+
+@pytest.mark.parametrize("text", list(_TOML_11_FILES.values()), ids=list(_TOML_11_FILES))
+def test_a_held_toml_1_1_file_naming_a_mounted_server_leaves_it_out(store, tmp_path, text):
+    codex_home, work = _layout(tmp_path)
+    (work / ".codex" / "config.toml").write_text(
+        text.replace("repo_srv", "github"), encoding="utf-8"
+    )
+    assert _clashes(codex_home, work) == (["kirocrew-core"], ["github"])
+
+
+def test_no_held_layer_keeps_every_element(store, tmp_path):
+    codex_home, work = _layout(tmp_path)
+    assert _clashes(codex_home, work) == (["kirocrew-core", "github"], [])
+    (work / ".codex" / "config.toml").unlink()
+    assert _clashes(codex_home, work) == (["kirocrew-core", "github"], [])

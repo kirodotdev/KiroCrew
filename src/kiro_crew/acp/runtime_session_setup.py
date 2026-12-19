@@ -982,7 +982,7 @@ async def _mirrored_session_mcp(
     if self.acp_backend == ACP_BACKEND_CODEX:
         # After the bridge: its shim is a stdio element under the server's own name.
         servers, left_out = await asyncio.to_thread(
-            drop_config_transport_clashes, servers, self._extra_env
+            drop_config_transport_clashes, servers, self._extra_env, work_dir
         )
         # A left-out shim's bridge goes now: its name is no Connection of this session.
         gone = [
