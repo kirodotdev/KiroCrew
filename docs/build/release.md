@@ -617,10 +617,16 @@ the tarball holds only `package.json`, `README.md`, `LICENSE`, `NOTICE` and the
 built `dist/src` files, with `LICENSE` and `NOTICE` byte for byte the
 repository's own and no source maps. The `publish` job holds only
 `id-token: write`, runs in the `npm` environment, never checks out code, and
-publishes that tarball with `--provenance`. A version with a prerelease part
-(`1.0.0-preview.0`) goes to the `preview` dist-tag, so `latest` does not move;
-any other version goes to `latest`. A `workflow_dispatch` run on the same tag
-retries a failed publish.
+publishes that tarball with `--provenance`. npm keeps the README that the
+package page shows only from a publish to `latest`; a publish to another
+dist-tag, or a later `npm dist-tag add`, leaves the page without one. So while
+npm has no stable version of the package, every version, a prerelease
+(`1.0.0-preview.0`) included, goes to `latest`. Once a stable version exists, a
+version with a prerelease part goes to the `preview` dist-tag, so `latest` does
+not move. The `publish` job reads the published versions from the registry
+right before it publishes, after the environment approval, and fails when it
+cannot read them. A `workflow_dispatch` run on the same tag retries a failed
+publish.
 
 npm lets a trusted publisher be added only to a package that already exists,
 so the first version goes out by hand from the tarball this workflow checked.
@@ -635,7 +641,7 @@ Setup, once:
    its deployment (or lets it fail).
 3. An npm account that may publish to the `@aws` scope downloads that artifact
    and publishes it with two-factor authentication:
-   `npm publish ./aws-kiro-crew-1.0.0-preview.0.tgz --access public --tag preview`.
+   `npm publish ./aws-kiro-crew-1.0.0-preview.0.tgz --access public --tag latest`.
    This first version has no provenance.
 4. On npmjs.com, under the package's Settings, Trusted publishing, that account
    adds a GitHub Actions publisher: organization `kirodotdev`, repository
