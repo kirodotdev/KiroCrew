@@ -866,7 +866,7 @@ async def test_a_second_run_before_the_first_reaches_its_turn_keeps_the_first_id
 
 @pytest.mark.asyncio
 async def test_a_run_a_gate_refused_keeps_its_id_as_failed(client, monkeypatch) -> None:
-    async def refused(state: Any, job: CronJob) -> str | None:
+    async def refused(state: Any, job: CronJob, cron_svc: CronService | None = None) -> str | None:
         return None  # what the cron callback does when its fire-time gate says no
 
     monkeypatch.setattr(runs, "fire", refused)
@@ -876,7 +876,8 @@ async def test_a_run_a_gate_refused_keeps_its_id_as_failed(client, monkeypatch) 
 
     store = client.state._crew_api_schedule_runs.store
     # Kept by a task the run's end starts; the record on disk is what the route reads.
-    await async_wait_until(lambda: store.load(response_id) is not None)
+    # Read off the loop, as the routes read it: the save holds the file while it runs.
+    await async_wait_until(lambda: store.load(response_id) is not None, off_loop=True)
     response, body = await _call(client, "GET", f"/v1/responses/{response_id}")
     assert response.status == 200, body
     assert (body["status"], body["error"]["message"]) == ("failed", runs.NOT_STARTED)
