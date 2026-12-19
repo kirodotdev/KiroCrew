@@ -107,15 +107,6 @@ def held_phrases(event: Any) -> list[str]:
     return [f"the organization's policy asks before {_LABELS[term]}"]
 
 
-def unattended_refusal(event: Any) -> str:
-    """The host's reason for refusing *event* on a surface with nobody to ask, or ``""``
-    when :func:`needs_person` names no term for it."""
-    phrases = held_phrases(event)
-    if not phrases:
-        return ""
-    return "; ".join(phrases) + ", so a person must approve it, and this surface has no approver"
-
-
 _LABELS: Mapping[str, str] = {
     "web_fetch": "web fetch",
     "web_search": "web search",

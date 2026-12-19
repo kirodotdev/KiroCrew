@@ -757,7 +757,8 @@ in an oss build). One fetch is the Kiro control plane's
   one-call allow is `trust`), in every build and past every approval mode, because
   a yes is stored for the folder: Trust and YOLO show the card, and a surface with
   nobody to ask answers Antigravity's `deny`. The webhook turn, the eval runner and task decomposition read
-  `kiro_crew.web_ask_rule` directly; no plan reaches them, because Kiro Crew starts only a
+  `person_ask.unattended_held_phrases` (the web ask and the hooks-trust question) and
+  refuse what it names; no plan reaches them, because Kiro Crew starts only a
   dashboard chat with Kiro Agent's workflow tools. A rule on a meta-capability
   (`all`, `builtin`, `filesystem`) reaches the managed capabilities beneath it in
   `acp/kas_permissions.py` `META_CAPABILITY_EXPANSION`; a deny on `all` reaches

@@ -787,6 +787,11 @@ _WEBHOOK_DENY_NOTICE: dict[str, tuple[str, str]] = {
         "the organization's policy asks a person before this call, and a webhook "
         "turn has no person to ask",
     ),
+    "antigravity_hooks_trust": (
+        DENY_CAUSE_SURFACE_POLICY,
+        "Antigravity asks whether to trust this folder's hook commands, which a person "
+        "decides, and a webhook turn has no person to ask",
+    ),
     "no_hook_store": (
         DENY_CAUSE_SURFACE_POLICY,
         "this webhook turn has no hook gate to authorize a tool call, so every call is refused",
@@ -1055,13 +1060,17 @@ async def _run_hook_inner(
                     approve = False
                     deny_error = "child_low_fidelity"
             if approve:
-                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``):
-                # nobody is attached to a webhook turn, so it is refused.
-                from kiro_crew.web_ask_rule import held_phrases
+                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``) or
+                # Antigravity's hooks-trust question: nobody is attached to a
+                # webhook turn, so it is refused.
+                from kiro_crew.person_ask import HOOKS_TRUST_HELD_PHRASE, unattended_held_phrases
 
-                if held_phrases(event):
+                _held = unattended_held_phrases(event)
+                if _held:
                     approve = False
                     deny_error = "web_ask_rule"
+                    if HOOKS_TRUST_HELD_PHRASE in _held:
+                        deny_error = "antigravity_hooks_trust"
             if approve:
                 # An auto-approve tier is a statement about a PROGRAM name,
                 # and the shell re-resolves that name through a PATH that can

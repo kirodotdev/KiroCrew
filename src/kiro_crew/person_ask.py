@@ -84,6 +84,16 @@ async def needs_person(event: Any, *, soft_confirm: bool = False) -> str:
     )
 
 
+def unattended_held_phrases(event: Any) -> list[str]:
+    """The held limits a surface with nobody to ask refuses *event* on, for the paths
+    that read no other source: an organisation's web ask and Antigravity's hooks-trust
+    question. ``[]`` when neither holds it."""
+    phrases = web_ask_rule.held_phrases(event)
+    if hooks_trust(event):
+        phrases = [*phrases, HOOKS_TRUST_HELD_PHRASE]
+    return phrases
+
+
 async def held_phrases(event: Any, *, soft_confirm: bool = False) -> list[str]:
     """*event*'s :func:`needs_person` answer as held limits; ``[]`` when nobody must approve."""
     phrases = web_ask_rule.held_phrases(event)

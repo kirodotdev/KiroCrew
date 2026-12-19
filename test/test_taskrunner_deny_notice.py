@@ -387,8 +387,9 @@ _PLANNER_SITES = (
     _Site('"spec_hook_deny"', "host"),
     _Site('error="hook_deny"', "host"),
     _Site('error="no_hook_store"', "host"),
-    # An organisation's web ``ask`` (``web_ask_rule``): decomposition has nobody to ask.
-    _Site('error="web_ask_rule"', "host"),
+    # An organisation's web ``ask`` (``web_ask_rule``) or Antigravity's hooks-trust
+    # question (``person_ask.unattended_held_phrases``): decomposition has nobody to ask.
+    _Site("error=_held_term", "host"),
 )
 
 _REJECT = re.compile(r"^\s*await \w+\.reject_tool\(")

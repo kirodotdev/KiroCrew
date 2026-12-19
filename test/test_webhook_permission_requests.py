@@ -505,3 +505,15 @@ def test_an_org_ask_on_a_kas_web_call_is_refused_by_a_webhook_turn(monkeypatch, 
         assert [r["error"] for r in _denial_rows(sel)] == ["web_ask_rule"]
     else:
         assert client.approved == [_REQUEST_ID]
+
+
+def test_antigravitys_hooks_trust_question_is_refused_by_a_webhook_turn(monkeypatch):
+    """Nobody is attached to a webhook turn, so a hook auto-approve does not answer
+    Antigravity's folder-trust question; an ordinary request is still approved."""
+    event = _permission_event(title="Trust this workspace's hooks?", antigravity_hooks_trust=True)
+    client, sel, _gate, _text = _drive(monkeypatch, TOOL_AUTO_APPROVE, event=event)
+    assert client.approved == [] and client.rejected == [_REQUEST_ID]
+    assert [r["error"] for r in _denial_rows(sel)] == ["antigravity_hooks_trust"]
+
+    client, _sel, _gate, _text = _drive(monkeypatch, TOOL_AUTO_APPROVE, event=_permission_event())
+    assert client.approved == [_REQUEST_ID]

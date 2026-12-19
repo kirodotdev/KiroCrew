@@ -882,18 +882,24 @@ class EvalRunner:
                     await provider.reject_tool(event.request_id)
                     continue
 
-                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``): an
-                # eval run has nobody to ask, so it is refused.
-                from kiro_crew.web_ask_rule import unattended_refusal
+                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``) or
+                # Antigravity's hooks-trust question: an eval run has nobody to ask,
+                # so it is refused.
+                from kiro_crew.person_ask import headless_reason, unattended_held_phrases
 
-                _web_refusal = unattended_refusal(event)
-                if _web_refusal:
+                _held = unattended_held_phrases(event)
+                if _held:
+                    _held_term = headless_reason(_held).removesuffix("_headless")
+                    _web_refusal = (
+                        "; ".join(_held)
+                        + ", so a person must approve it, and this surface has no approver"
+                    )
                     sel().log_tool_invocation(
                         session_key=session_key,
                         tool_name=event.title,
                         outcome="denied",
                         source="eval_runner",
-                        error="web_ask_rule",
+                        error=_held_term,
                     )
                     await _steer_host_deny(
                         provider, event, _web_refusal, cause=DENY_CAUSE_SURFACE_POLICY
