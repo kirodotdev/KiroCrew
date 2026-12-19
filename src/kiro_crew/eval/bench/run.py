@@ -66,7 +66,9 @@ def _environment_identity() -> dict[str, str]:
     * ``platform`` -- OS and machine; the vendored llama.cpp payload differs per
       architecture, and so does BLAS.
     * ``sqlite`` -- the FTS5 tokenizer lives here, and the keyword fallback path is
-      scored by it.
+      scored by it. Read from the driver the store opens its database through
+      (``kiro_crew._sqlite_compat``: ``pysqlite3``'s bundled SQLite when installed),
+      not from the stdlib module, which that store may never touch.
     * ``numpy`` -- the cosine path's arithmetic, including which BLAS it binds.
 
     Pinning the full dependency set would be stricter and, with no lockfile in this
@@ -76,8 +78,9 @@ def _environment_identity() -> dict[str, str]:
     make the common causes visible rather than silent.
     """
     import platform
-    import sqlite3
     import sys
+
+    from kiro_crew._sqlite_compat import sqlite3
 
     identity = {
         "python": platform.python_version(),
@@ -473,12 +476,17 @@ def format_report(outcome: RunResult, *, k_values: Sequence[int] = (1, 5, 8, 10)
 
     if m.by_category:
         cat_rows: list[tuple[str, ...]] = [
-            (cat, _metric_cell(blk, "recall_all@5"), _metric_cell(blk, "ndcg@5"))
+            (
+                cat,
+                str(blk["measurable@5"]) if "measurable@5" in blk else ABSENT,
+                _metric_cell(blk, "recall_all@5"),
+                _metric_cell(blk, "ndcg@5"),
+            )
             for cat, blk in m.by_category.items()
         ]
         out += [
             "## By category (session-level, k=5)",
-            _table(cat_rows, ("category", "recall_all@5", "ndcg@5")),
+            _table(cat_rows, ("category", "queries", "recall_all@5", "ndcg@5")),
             "",
         ]
         if any(ABSENT in row for row in cat_rows):
