@@ -206,7 +206,7 @@ def _proved_generation(record: DeviceRecord, header: str) -> Optional[DeviceReco
     """
     if not header:
         return record if record.active else None
-    if not header.isdigit() or len(header) > 18:
+    if not (header.isascii() and header.isdigit()) or len(header) > 18:
         return None
     generation = int(header)
     if not 1 <= generation <= record.cgen:
