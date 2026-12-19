@@ -367,6 +367,38 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     expect(screen.queryByRole('button', { name: /save privately|confirm/i })).toBeNull()
   })
 
+  it('refetches the artifact after a core publish, so a reopened panel offers Unpublish', async () => {
+    const privateCore = {
+      ...coreDescriptor,
+      capabilities: ['sharing'],
+      sharing_model: { supports_private: true, supports_shared: false, supports_public: true },
+    }
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'POST' && url.includes('/api/artifacts/test-doc/publish')) {
+        return new Response(JSON.stringify({ slug: 'test-doc', publication: publication({ visibility: 'PRIVATE' }) }), { status: 200 })
+      }
+      if (url.includes('/api/artifacts/publish-providers')) {
+        return new Response(JSON.stringify({ providers: [privateCore], kind: 'markdown' }), { status: 200 })
+      }
+      if (url.includes('/api/publish-providers')) return new Response(JSON.stringify({ providers: [] }), { status: 200 })
+      return new Response('{}', { status: 200 })
+    })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const invalidate = vi.spyOn(qc, 'invalidateQueries')
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter><PublishHub artifact={artifact(null)} /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByText('MarkBin'))
+    fireEvent.click(await screen.findByRole('radio', { name: /private/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /^publish$/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /save privately/i }))
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['artifact', 'test-doc'] }))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['artifacts'] })
+  })
+
   it('shows an expired publication\'s date once', async () => {
     mockFetch(fetchSpy, () => new Response('{}', { status: 200 }))
     render(<PublishHub artifact={artifact(publication({ expired: true, expires_at: '2026-01-01T00:00:00Z' }))} />, { wrapper })

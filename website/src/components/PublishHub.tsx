@@ -588,6 +588,10 @@ export function PublishHub({
           setResult({ error: typeof resp?.error === 'string' ? resp.error : i18nT('components.publishHub.unexpected_response') })
         } else {
           setResult('error' in outcome ? { error: outcome.error } : { url: outcome.url, notice: outcome.notice, notice_code: outcome.notice_code })
+          // The publish wrote the artifact's publication record, and nothing else tells
+          // the cached artifact: refetch it, so a reopened panel shows the card and Unpublish.
+          void queryClient.invalidateQueries({ queryKey: ['artifact', artifact.slug] })
+          void queryClient.invalidateQueries({ queryKey: ['artifacts'] })
         }
         return
       }
