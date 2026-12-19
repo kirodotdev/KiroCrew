@@ -1081,6 +1081,25 @@ async def test_an_ask_filed_in_the_gap_is_not_cleared(records, delivered, monkey
     assert _granted(records) == ("puppeteer",)
 
 
+async def test_a_question_reported_in_the_gap_stays_unanswered(records, delivered, monkeypatch):
+    """The grant stands; its answer is skipped, so the newer question is still open."""
+    item_id = _open_item()
+    wl.apply_worker_report(CONDUCTOR, item_id, status="question", summary="Q1: need puppeteer")
+    _in_the_gap(
+        monkeypatch,
+        lambda: wl.apply_worker_report(CONDUCTOR, item_id, status="question", summary="Q2"),
+    )
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert status == 200 and body["servers_added"] == ["puppeteer"], body
+    assert grant.ITEM_CHANGED in body["note"], body
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert (item.status, item.summary) == ("question", "Q2"), item
+    assert not item.decision and item.decided_at is None, item
+    assert _granted(records) == ("puppeteer",) and delivered
+
+
 async def test_an_item_with_an_open_ask_is_refused_and_keeps_its_ask(records, delivered):
     """A grant's decide would clear the ask to the person: the grant is refused."""
     item_id = _open_item()
