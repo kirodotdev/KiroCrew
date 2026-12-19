@@ -128,11 +128,11 @@ jobs:
   # This is the SAME assembly packaging/build-desktop.sh's build_backend_windows
   # performs, minus the voice extras: PBS runtime, pip install, the relocatable
   # bin/kirocrew.cmd shim, the same prune, the Python notices, then
-  # packaging/precompile_windows.py for the measured gateway import closure.
-  # The extras are deliberately omitted -- they add a
-  # pywhispercpp + numpy download for a code path the gateway boot never reaches
-  # -- which is why the pyc floor below is passed explicitly rather than left at
-  # the script's full-bundle default.
+  # packaging/precompile_windows.py for the measured gateway import closure and
+  # the kiro_crew package whole, with over-budget caches pruned. The extras are
+  # deliberately omitted -- they add a pywhispercpp + numpy download for a code
+  # path the gateway boot never reaches -- which is why the pyc floor below is
+  # passed explicitly rather than left at the script's full-bundle default.
   #
   # Budget: the added steps are the PBS fetch (~32MB zstd via uv, well under a
   # minute), the wheel install (a few minutes at most, all deps --prefer-binary)
@@ -289,16 +289,18 @@ jobs:
             --output (Join-Path $out "THIRD-PARTY-NOTICES.txt")
           if ($LASTEXITCODE -ne 0) { throw "a bundled Python package has no license text." }
           # Ship unchecked-hash bytecode for the measured gateway and MCP stub
-          # import closures, which is what the script's pyc floor then verifies
-          # survived into the installed artifact.
+          # import closures and the kiro_crew package whole, which is what the
+          # script's pyc floor then verifies survived into the installed artifact.
           $env:PYTHONDONTWRITEBYTECODE = "1"
-          & $python -s packaging/precompile_windows.py --root $out --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub
+          & $python -s packaging/precompile_windows.py --root $out --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub --package (Join-Path $out "Lib\site-packages\kiro_crew")
           if ($LASTEXITCODE -ne 0) { throw "precompiling the gateway import closure failed." }
           Remove-Item Env:PYTHONDONTWRITEBYTECODE
           # Fail here, before the installer is built, when a payload file is too
           # deep for an update to move it out of the way (the script states the
           # budget's arithmetic). -B: measuring must not write bytecode into it.
-          & $python -B -I packaging/check_windows_path_budget.py --root $out --prefix "resources\backend-dist\kirocrew-backend"
+          # --prune-caches as in the release build: a cache is the one file the
+          # payload can lose safely, and the whole package has a few too deep.
+          & $python -B -I packaging/check_windows_path_budget.py --root $out --prefix "resources\backend-dist\kirocrew-backend" --prune-caches
           if ($LASTEXITCODE -ne 0) { throw "the backend payload has a path over the Windows update budget." }
 
       - name: Compile unsigned x64 NSIS installer

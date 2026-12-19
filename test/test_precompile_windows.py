@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 SCRIPT = Path(__file__).parents[1] / "packaging" / "precompile_windows.py"
@@ -142,6 +144,44 @@ def test_verify_names_every_closure_module_without_a_valid_cache(
     assert MODULE.uncovered_import_closure(root, entry, checked) == [
         "sample_verified/dependency.py: compiled from different source bytes"
     ]
+
+
+def test_package_mode_compiles_modules_no_import_reached(tmp_path: Path, monkeypatch) -> None:
+    # A gateway boot imports most of kiro_crew lazily, after the traced import, so
+    # a module nothing imported at build time must still ship a cache.
+    root = tmp_path / "runtime"
+    package = root / "sample_whole"
+    (package / "later").mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "later" / "__init__.py").write_text("", encoding="utf-8")
+    (package / "later" / "lazy.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (package / "template.py").write_text("def {{ name }}():\n", encoding="utf-8")
+    (package / "__pycache__").mkdir()
+    (package / "__pycache__" / "stray.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+
+    count, total_bytes, failed = MODULE.precompile_packages(root, [package])
+
+    assert (count, failed) == (3, ["sample_whole/template.py"])
+    assert total_bytes > 0
+    lazy = package / "later" / "lazy.py"
+    cache = Path(importlib.util.cache_from_source(str(lazy)))
+    assert cache.parent == package / "later" / "__pycache__"
+    assert struct.unpack("<I", cache.read_bytes()[4:8])[0] == 0b01
+    code = importlib.machinery.SourcelessFileLoader("lazy", str(cache)).get_code("lazy")
+    assert code is not None and code.co_filename == "sample_whole/later/lazy.py"
+    assert not Path(importlib.util.cache_from_source(str(package / "template.py"))).exists()
+    assert not (package / "__pycache__" / "__pycache__").exists()
+
+
+def test_package_mode_refuses_a_directory_outside_the_root(tmp_path: Path) -> None:
+    root = tmp_path / "runtime"
+    root.mkdir()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+
+    with pytest.raises(ValueError):
+        MODULE.precompile_packages(root, [outside])
 
 
 def _child_writes_bytecode(site_packages: Path, project: Path) -> bool:
