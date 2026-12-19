@@ -52,6 +52,8 @@ export const FULLWIDTH_ALPHANUMERIC = /[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]
  * — German here, plus Polish, Czech, Croatian, Hungarian and others if they are ever
  * shipped — open with U+201E `„` and close with U+201C `“`. So German's correct
  * `„Weiter“` has one `“` and no `”`, which an English-shaped rule reports as unbalanced.
+ * Ukrainian quotes with guillemets and nests the low-high pair inside them
+ * (`«Відкрий „Налаштування“»`), so its curly pair is the German one.
  *
  * Guillemets (`«` `»`, used by French and Russian) are deliberately NOT checked: they
  * are a separate pair with their own spacing rules, and no shipped catalog has shown a
@@ -59,6 +61,7 @@ export const FULLWIDTH_ALPHANUMERIC = /[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]
  */
 export const QUOTE_PAIRS = {
   de: ['\u201E', '\u201C'],
+  uk: ['\u201E', '\u201C'],
 }
 export const DEFAULT_QUOTE_PAIR = ['\u201C', '\u201D']
 
@@ -82,6 +85,7 @@ export const OPERAND_QUOTE_PAIRS = {
   fr: ['\u00AB\u202F', '\u202F\u00BB'],
   it: ['\u00AB', '\u00BB'],
   ru: ['\u00AB', '\u00BB'],
+  uk: ['\u00AB', '\u00BB'],
   ja: ['\u300C', '\u300D'],
   ko: ['\u2018', '\u2019'],
   'zh-CN': ['\u201C', '\u201D'],

@@ -24,6 +24,7 @@ import ja from './locales/ja.json'
 import tr from './locales/tr.json'
 import ko from './locales/ko.json'
 import it from './locales/it.json'
+import uk from './locales/uk.json'
 import enXA from './locales/en-XA.json'
 import enRest from 'virtual:kirocrew-en-rest'
 import { EN_TRANSLATION, mergeCatalogs } from './enCatalog'
@@ -69,6 +70,7 @@ const AUTHORED_CATALOGS: Record<string, { translation: Record<string, unknown> }
   tr: { translation: tr },
   ko: { translation: ko },
   it: { translation: it },
+  uk: { translation: uk },
 }
 
 /**
