@@ -7,8 +7,9 @@
  * press began on the capsule (`useCapsulePress`), wherever the release lands.
  * Not on `click`: the browser drops a click when what is under the pointer
  * changed between the press and the release (a caption that came, went or
- * grew, a word that changed), and the capsule changes as the run goes. Stop and
- * Resume take their own presses.
+ * grew, a word that changed), and the capsule changes as the run goes. Stop,
+ * Resume and the Send control for kept words take their own presses; a press on the capsule
+ * only ever opens it.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -17,7 +18,7 @@ import { Btn, IconButton } from '../../components/ui'
 import { i18nT } from '../../i18n/t'
 import type { DesktopAgentPanel } from './useDesktopAgentPanel'
 import { markWordKey, type GhostMood } from './desktopAgentIsland'
-import { MarkGhost } from './DesktopAgentGhost'
+import { MarkGhost, TakeHeard } from './DesktopAgentGhost'
 import type { IslandViewState } from './useIslandView'
 
 /** A press that a control inside the capsule takes for itself: it never opens the island. */
@@ -97,7 +98,7 @@ export function Mark({ panel, view, mood, still, press }: { panel: DesktopAgentP
       data-fading={view.fading ? 'true' : 'false'}
     >
       <div className={`flex h-13.5 items-center gap-1.5 pl-2.5 ${live ? 'pr-3.5' : 'pr-4'}`}>
-        <MarkGhost onOpen={view.expand} />
+        {panel.handsFree.holding ? <TakeHeard words={panel.handsFree.heard ?? ''} round={panel.handsFree.pulse} onTake={() => { panel.handsFree.takeHeard() }} /> : <MarkGhost onOpen={view.expand} />}
         <div className="flex items-center gap-1" data-testid="desktop-agent-chip">
           {/* The status line says the word. */}
           <div aria-hidden="true" className="py-0.5 pr-1 text-[13px] font-medium text-text" data-testid="desktop-agent-chip-word">

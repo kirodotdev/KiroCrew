@@ -157,6 +157,10 @@ _POINT_ACTIVE = "active"
 #: value rather than ``off``, because the fix is a switch on the point's own panel
 #: and ``off`` would send the reader to the main switch that is already on.
 _POINT_NEEDS_SCOPE = "needs_scope"
+#: Everything is granted, but the selected provider answers slower than the point's
+#: realtime wait, so the point never asks it (``addressed.qualifies``). Its own value
+#: rather than ``active``, which would name a point that answers none every time.
+_POINT_TOO_SLOW = "too_slow"
 _POINT_OFF = "off"
 
 
@@ -270,6 +274,7 @@ def _points(
     owner's sessions use, not to the configured decision model
     (``gate._judge_authority``). ``None`` reads it as *denied*.
     """
+    from kiro_crew.computer_use.desktop_agent import addressed as _addressed
     from kiro_crew.decisions import consent
     from kiro_crew.decisions import gate as _gate
 
@@ -351,6 +356,10 @@ def _points(
             status = _POINT_OFF
         elif scope is not None and not granted.get(scope, False):
             status = _POINT_NEEDS_SCOPE
+        elif name == _addressed.POINT and not _addressed.qualifies(_gate.capabilities()):
+            # The rule the point itself asks by, so the row and the point cannot
+            # disagree about a provider slower than the realtime wait.
+            status = _POINT_TOO_SLOW
         else:
             status = _POINT_ACTIVE
         rows.append(
@@ -438,6 +447,8 @@ def _payload(state: dict, *, denied: bool, judge_denied: bool | None = None) -> 
         # it rather than inferring the scope from ``enabled``.
         "memory_text": consent.consented_memory_text(state),
         "nudge_evidence": consent.consented_nudge_evidence(state),
+        # What ``voice.addressed`` needs: strict, so absent reads false.
+        "desktop_text": consent.consented_desktop_text(state),
         # The two ``browser.step`` scopes. Both read TRUE when absent: they are the
         # two scopes on by default once consent stands. ``browser_images`` reads
         # FALSE when absent under a ``sagemaker://`` consent, and the card draws that.
@@ -681,6 +692,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         "compaction",
         "memory_text",
         "nudge_evidence",
+        "desktop_text",
         "browser",
         "browser_images",
         "history_budget_chars",
@@ -731,74 +743,24 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             status=400,
         )
 
-    # A bool, or absent. Absent is handed on as ``KEEP_TOOL_ARGS`` rather than
-    # resolved here, for the same reason the budget is: the writer resolves it inside
-    # its own read-modify-write, so the scope written comes from the same read the
-    # write is based on. Reading it on this side would hold a value read before a
-    # concurrent PUT cleared it, and write that back -- restoring an egress scope
-    # somebody just revoked.
+    # Every scope is a bool, or absent. Absent is handed on as the writer's KEEP
+    # sentinel rather than resolved here, for the same reason the budget is: the writer
+    # resolves it inside its own read-modify-write, so the scope written comes from the
+    # same read the write is based on. Reading it on this side would hold a value read
+    # before a concurrent PUT cleared it, and write that back -- restoring an egress
+    # scope somebody just revoked.
     #
-    # Validated rather than coerced, and a truthy stand-in is refused: this value
-    # decides whether a new category of conversation content leaves the machine, so
-    # ``"true"`` and ``1`` are 400s rather than silent yeses.
-    tool_args = body.get("tool_args", consent.KEEP_TOOL_ARGS) if isinstance(body, dict) else False
-    if tool_args is not consent.KEEP_TOOL_ARGS and not isinstance(tool_args, bool):
-        await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="invalid_body")
-        return web.json_response(
-            {"error": '"tool_args" must be true or false', "code": _CODE_INVALID_BODY},
-            status=400,
-        )
-
-    # The third scope, on exactly the terms of the one above: absent is the
-    # ``KEEP_COMPACTION`` sentinel resolved inside the writer's own lock, a truthy
-    # stand-in is a 400 rather than a silent yes, and disabling clears it. A separate
-    # field and not a wider reading of ``tool_args``, because the two were reviewed as
-    # different things -- the arguments of one call, versus everything this session has
-    # run.
-    compaction = (
-        body.get("compaction", consent.KEEP_COMPACTION) if isinstance(body, dict) else False
-    )
-    if compaction is not consent.KEEP_COMPACTION and not isinstance(compaction, bool):
-        await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="invalid_body")
-        return web.json_response(
-            {"error": '"compaction" must be true or false', "code": _CODE_INVALID_BODY},
-            status=400,
-        )
-
-    # The recalled-memory scope, read and validated on exactly the terms above: the
-    # sentinel is handed on rather than resolved here so the writer resolves it from
-    # the same read its write is based on, and a truthy stand-in is a 400 rather than
-    # a silent yes about a new egress category.
-    memory_text = (
-        body.get("memory_text", consent.KEEP_MEMORY_TEXT) if isinstance(body, dict) else False
-    )
-    if memory_text is not consent.KEEP_MEMORY_TEXT and not isinstance(memory_text, bool):
-        await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="invalid_body")
-        return web.json_response(
-            {"error": '"memory_text" must be true or false', "code": _CODE_INVALID_BODY},
-            status=400,
-        )
-
-    # The judge's evidence scope, on the same terms again: the sentinel is handed on so
-    # the writer resolves it from the same read its write is based on, and a truthy
-    # stand-in is a 400 rather than a silent yes. This scope is also the wake judge's ON
-    # SWITCH -- the point has no feature toggle of its own -- so the same write both
-    # authorizes the egress category and enables the behaviour, which is why it is
-    # validated as strictly as the three above rather than treated as a preference.
-    nudge_evidence = (
-        body.get("nudge_evidence", consent.KEEP_NUDGE_EVIDENCE) if isinstance(body, dict) else False
-    )
-    if nudge_evidence is not consent.KEEP_NUDGE_EVIDENCE and not isinstance(nudge_evidence, bool):
-        await _audit(request, operation=OP_CONSENT_PUT, outcome="denied", error="invalid_body")
-        return web.json_response(
-            {"error": '"nudge_evidence" must be true or false', "code": _CODE_INVALID_BODY},
-            status=400,
-        )
-
-    # The two browser scopes, on the same terms: absent hands on the writer's KEEP
-    # sentinel, and a truthy stand-in is a 400.
-    browser_scopes: dict[str, object] = {}
+    # Validated rather than coerced, and a truthy stand-in is refused: each value
+    # decides whether a category of content leaves the machine, so ``"true"`` and
+    # ``1`` are 400s rather than silent yeses. ``nudge_evidence`` is also the wake
+    # judge's ON switch, which is one more reason none of them is a preference.
+    scopes: dict[str, object] = {}
     for field, keep in (
+        ("tool_args", consent.KEEP_TOOL_ARGS),
+        ("compaction", consent.KEEP_COMPACTION),
+        ("memory_text", consent.KEEP_MEMORY_TEXT),
+        ("nudge_evidence", consent.KEEP_NUDGE_EVIDENCE),
+        ("desktop_text", consent.KEEP_DESKTOP_TEXT),
         ("browser", consent.KEEP_BROWSER),
         ("browser_images", consent.KEEP_BROWSER_IMAGES),
     ):
@@ -809,7 +771,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
                 {"error": f'"{field}" must be true or false', "code": _CODE_INVALID_BODY},
                 status=400,
             )
-        browser_scopes[field] = value
+        scopes[field] = value
 
     # Bound to the endpoint the owner REVIEWED, checked against the one the
     # config names now. Equal: consent is for the address on screen, and the one
@@ -845,15 +807,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     budget_grants = (
         budget is not consent.KEEP_HISTORY_BUDGET and budget > 0 and enabled is not False
     )
-    grants = (
-        enabled is True
-        or tool_args is True
-        or compaction is True
-        or memory_text is True
-        or nudge_evidence is True
-        or any(value is True for value in browser_scopes.values())
-        or budget_grants
-    )
+    grants = enabled is True or any(value is True for value in scopes.values()) or budget_grants
     # The same answer, carried to the audit verb below with the ABSENT case kept apart
     # from the false one: `budget_grants` is False both for a ceiling that widens nothing
     # and for a body that mentioned no ceiling at all, and those two must not audit alike
@@ -943,12 +897,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             enabled,
             endpoint=endpoint,
             history_budget_chars=budget,
-            tool_args=tool_args,
-            compaction=compaction,
-            memory_text=memory_text,
-            nudge_evidence=nudge_evidence,
-            browser=browser_scopes["browser"],
-            browser_images=browser_scopes["browser_images"],
+            **scopes,
         )
     except consent.ConsentCorruptError as exc:
         await _audit(request, operation=OP_CONSENT_PUT, outcome="error", error="corrupt")
@@ -999,15 +948,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
         # its own: one word for every scope write collapses a GRANT and a REVOCATION
         # into the same row, and which way a scope moved is the fact an auditor
         # reconstructing when egress started actually needs.
-        outcome=_consent_write_verb(
-            enabled,
-            tool_args,
-            compaction,
-            memory_text,
-            nudge_evidence,
-            *browser_scopes.values(),
-            budget_asserts,
-        ),
+        outcome=_consent_write_verb(enabled, *scopes.values(), budget_asserts),
         resources=(
             f"decisions_consent.json endpoint={endpoint} "
             f"history_budget_chars={consent.consented_history_budget(state)} "
@@ -1015,6 +956,7 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
             f"compaction={consent.consented_compaction(state)} "
             f"memory_text={consent.consented_memory_text(state)} "
             f"nudge_evidence={consent.consented_nudge_evidence(state)} "
+            f"desktop_text={consent.consented_desktop_text(state)} "
             f"browser={consent.consented_browser(state)} "
             f"browser_images={consent.consented_browser_images(state)}"
         ),

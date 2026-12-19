@@ -646,6 +646,7 @@ describe('every api method issues one well-formed /api request', () => {
     'projectTree',
     'sessionFiles',
     'sessionFileDiff',
+    'desktopAgentAddressed',
   ])
   const CALLER_SIGNAL = new AbortController().signal
 
