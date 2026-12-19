@@ -648,7 +648,7 @@ def _self_protection_floor_hit(
             # lower-casing every other predicate reads.  The git/tar predicate too:
             # tar's ``L`` takes a value and ``l`` does not.  So does the ssh one: a
             # wrapper's option words keep their case there (``sudo -H`` is not
-            # ``sudo -h``).  The kill one reads here-document bodies as written, as the mint.
+            # ``sudo -h``).  The kill one reads here-documents and ``git grep`` options as written.
             hit = (
                 predicate(lower, raw_text=raw_text)
                 if predicate
