@@ -14,6 +14,17 @@ name: AI Review Human Override
 # the PR head. The handler validates identity + commit freshness, records a
 # bot-authored decision that reviewer workflows can trust, then re-runs the
 # affected line reviewer.
+#
+# Agent sign-off: an AI agent may post the command from its owner's own
+# account, labelled. Such a comment carries
+# `<!-- agent-signoff on_behalf_of=<login> grant=<link> -->` and the visible
+# line `Agent sign-off on behalf of @<login>.`. It is recorded only when the
+# login is the comment's author, the link names a decision entry on the
+# default branch that holds `Agent sign-off grant: @<login>`, the lane is not
+# `all` and the PR is not a fork; the record then says "Agent sign-off" on a
+# third hidden line every lane reads. A malformed marker is refused, never
+# recorded as a person's judgment. A comment with no marker is recorded
+# exactly as before. Rules: .github/scripts/agent_signoff.py.
 
 on:
   issue_comment:
@@ -79,25 +90,33 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.issue.number }}
           WORKFLOW_SHA: ${{ github.sha }}
-          RELEASE_RECORD: ${{ runner.temp }}/release_record.py
+          SCRIPTS_DIR: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          dest="$RELEASE_RECORD"
-          for attempt in 1 2 3; do
-            if gh api -H "Accept: application/vnd.github.raw" \
-              "repos/$REPO/contents/.github/scripts/release_record.py?ref=$WORKFLOW_SHA" \
-              > "$dest" && [ -s "$dest" ]; then
-              exit 0
-            fi
-            echo "Loading release_record.py failed on attempt $attempt."
-            if [ "$attempt" -lt 3 ]; then
-              sleep "$attempt"
+          # release_record.py reads the command; agent_signoff.py reads an
+          # agent sign-off marker. Both come from the same commit.
+          for name in release_record.py agent_signoff.py; do
+            dest="$SCRIPTS_DIR/$name"
+            loaded=""
+            for attempt in 1 2 3; do
+              if gh api -H "Accept: application/vnd.github.raw" \
+                "repos/$REPO/contents/.github/scripts/$name?ref=$WORKFLOW_SHA" \
+                > "$dest" && [ -s "$dest" ]; then
+                loaded=1
+                break
+              fi
+              echo "Loading $name failed on attempt $attempt."
+              if [ "$attempt" -lt 3 ]; then
+                sleep "$attempt"
+              fi
+            done
+            if [ -z "$loaded" ]; then
+              echo "::error::Could not load .github/scripts/$name from $WORKFLOW_SHA after 3 attempts, so the command cannot be read."
+              jq -n --arg body "AI-review override not recorded: the handler could not load its command reader (a GitHub read failed, not your command). Re-issue the command." '{body: $body}' \
+                | gh api --method POST "repos/$REPO/issues/$PR/comments" --input - >/dev/null || true
+              exit 1
             fi
           done
-          echo "::error::Could not load .github/scripts/release_record.py from $WORKFLOW_SHA after 3 attempts, so the command cannot be read."
-          jq -n --arg body "AI-review override not recorded: the handler could not load its command reader (a GitHub read failed, not your command). Re-issue the command." '{body: $body}' \
-            | gh api --method POST "repos/$REPO/issues/$PR/comments" --input - >/dev/null || true
-          exit 1
 
       - name: Validate and record the decision
         id: context
@@ -113,6 +132,11 @@ jobs:
           COMMENT_ID: ${{ github.event.comment.id }}
           COMMENT_BODY: ${{ github.event.comment.body }}
           RELEASE_RECORD: ${{ runner.temp }}/release_record.py
+          AGENT_SIGNOFF: ${{ runner.temp }}/agent_signoff.py
+          # An agent sign-off's grant entry is read at the commit this workflow
+          # runs from, on the default branch.
+          WORKFLOW_SHA: ${{ github.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
 
@@ -170,6 +194,7 @@ jobs:
             is_fork=true
           fi
 
+
           # A permission read that FAILED is not a permission read that said
           # "no". `2>/dev/null || true` discarded both the error text and the
           # exit status, so a transient 5xx on GET
@@ -222,6 +247,67 @@ jobs:
           if [ "$allowed" != "true" ]; then
             post_notice "AI-review override not recorded: only a repository writer may override an AI finding."
             exit 1
+          fi
+
+          # An agent sign-off is judged before anything is recorded. A marker
+          # that does not hold up is refused; it never falls back to a
+          # person's record.
+          if ! marker="$(env AUTHOR="$ACTOR" python3 "$AGENT_SIGNOFF" marker)"; then
+            post_notice "AI-review override not recorded: the agent sign-off reader failed. Re-issue the command."
+            exit 1
+          fi
+          agent_signoff=false
+          grant_path=""
+          if [ "$(jq -r '.present' <<<"$marker")" = "true" ]; then
+            if [ "$(jq -r '.ok' <<<"$marker")" != "true" ]; then
+              post_notice "$(jq -r '.notice' <<<"$marker")"
+              exit 1
+            fi
+            if [ "$is_fork" = "true" ]; then
+              post_notice "Agent sign-off not recorded: an agent cannot sign off on a fork pull request. A maintainer records the decision in person."
+              exit 1
+            fi
+            if [ "$target" = "all" ]; then
+              post_notice "Agent sign-off not recorded: an agent sign-off names one lane, never \`all\`."
+              exit 1
+            fi
+            grant_path="$(jq -r '.grant_path' <<<"$marker")"
+            grant_text=""
+            grant_read=""
+            grant_err="$(mktemp)"
+            for attempt in 1 2 3; do
+              if grant_text="$(gh api -H "Accept: application/vnd.github.raw" \
+                "repos/$REPO/contents/$grant_path?ref=$WORKFLOW_SHA" 2>"$grant_err")"; then
+                grant_read=1
+                break
+              fi
+              if grep -qiE 'HTTP 404|Not Found' "$grant_err"; then
+                grant_read=404
+                break
+              fi
+              echo "Reading the grant entry $grant_path failed on attempt $attempt."
+              if [ "$attempt" -lt 3 ]; then
+                sleep "$attempt"
+              fi
+            done
+            rm -f "$grant_err"
+            if [ -z "$grant_read" ]; then
+              post_notice "Agent sign-off not recorded: the grant entry \`$grant_path\` could not be READ (the API did not answer after 3 attempts). This is not a judgement about it; re-issue the command once the API is healthy."
+              exit 1
+            fi
+            if [ "$grant_read" = "404" ]; then
+              post_notice "Agent sign-off not recorded: \`$grant_path\` is not an entry on \`$DEFAULT_BRANCH\`. A grant must be merged before an agent can use it."
+              exit 1
+            fi
+            if ! grant_missing="$(printf '%s' "$grant_text" | env LOGIN="$ACTOR" python3 "$AGENT_SIGNOFF" grant-problems)"; then
+              post_notice "Agent sign-off not recorded: the grant entry could not be read. Re-issue the command."
+              exit 1
+            fi
+            if [ -n "$grant_missing" ]; then
+              post_notice "Agent sign-off not recorded: \`$grant_path\` does not grant agent sign-off for @$ACTOR ($grant_missing)."
+              exit 1
+            fi
+            agent_signoff=true
           fi
 
           # Class `deferred` is a promise, so the issue it names is read HERE,
@@ -286,10 +372,22 @@ jobs:
           fi
 
           # Line 1 is the marker every lane selects on and OVERRIDE_MARKER_RE
-          # reads; it stays byte-identical. Line 2 is the class record.
+          # reads; it stays byte-identical. Line 2 is the class record. An
+          # agent sign-off adds line 3, which every same-repo lane reads to say
+          # "Agent sign-off" instead of "Human judgment".
           marker="<!-- ai-review-human-override target=$target head=$head actor=$ACTOR source=$COMMENT_ID -->"
-          printf -v decision_body '%s\n%s\n## Human judgment recorded\n\n@%s recorded a **%s** release (class `%s`) for the **%s** AI finding on `%s`.\n\n> %s\n\n_This decision applies only to this commit. A new push requires a new judgment._' \
-            "$marker" "$record_line" "$ACTOR" "$release_class" "$release_class" "$target" "$head" "$reason"
+          if [ "$agent_signoff" = "true" ]; then
+            if ! agent_line="$(env ON_BEHALF_OF="$ACTOR" GRANT_PATH="$grant_path" python3 "$AGENT_SIGNOFF" render)"; then
+              post_notice "Agent sign-off not recorded: the record line could not be rendered. Re-issue the command."
+              exit 1
+            fi
+            grant_url="https://github.com/$REPO/blob/$DEFAULT_BRANCH/$grant_path"
+            printf -v decision_body '%s\n%s\n%s\n## Agent sign-off recorded\n\nAn AI agent recorded a **%s** release (class `%s`) for the **%s** AI finding on `%s`, on behalf of @%s, from that account, under [this standing grant](%s). This is an agent sign-off, not a judgment @%s made in person.\n\n> %s\n\n_This decision applies only to this commit. A new push requires a new sign-off._' \
+              "$marker" "$record_line" "$agent_line" "$release_class" "$release_class" "$target" "$head" "$ACTOR" "$grant_url" "$ACTOR" "$reason"
+          else
+            printf -v decision_body '%s\n%s\n## Human judgment recorded\n\n@%s recorded a **%s** release (class `%s`) for the **%s** AI finding on `%s`.\n\n> %s\n\n_This decision applies only to this commit. A new push requires a new judgment._' \
+              "$marker" "$record_line" "$ACTOR" "$release_class" "$release_class" "$target" "$head" "$reason"
+          fi
           post_notice "$decision_body"
           if [ -n "$legacy_warning" ]; then
             echo "::warning::$legacy_warning"
