@@ -182,6 +182,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         kept_for_reexec _WHEEL_APPLY_MODULE cancel_wheel_applies_in_flight hard_exit
         _disarm_process_alarm_before_exec _rearm_process_alarm_after_failed_exec
         REEXEC_CHILDREN_ENV _publish_children_for_successor _withdraw_children_for_successor
+        _drop_workspace_fallback_for_successor _restore_workspace_fallback
         reexec_launcher reexec_python_module
         execv_target_available _POST_DRAIN_EXEC_FAILURE_EXIT _EXIT_FLUSH_DEADLINE_SECS
         exit_after_failed_restart_exec _drain_event_log_for_exit _WINDOWS_ARM_MACHINES
