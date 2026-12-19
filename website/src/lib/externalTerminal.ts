@@ -92,19 +92,16 @@ export async function detectExternalTerminals(): Promise<ExternalTerminalDetecti
 /**
  * Why an external launch fell back, one state per sentence the user can act
  * on: the gateway found no app picked (`unpicked`), the desktop shell found the
- * picked app not installed (`not_installed`), this window may not launch apps
- * on this computer (`not_local`), or the app did not start (`failed`).
+ * picked app not installed (`not_installed`), this window is not on this
+ * computer (`not_local`), this window may not launch apps here for another
+ * reason (`no_access`), or the app did not start (`failed`).
  * `error` is the code {@link openInExternalTerminal} resolved with.
  */
-export function fallbackReason(error: string | undefined): 'unpicked' | 'not_installed' | 'not_local' | 'failed' {
+export function fallbackReason(error: string | undefined): 'unpicked' | 'not_installed' | 'not_local' | 'no_access' | 'failed' {
   if (error === 'external_terminal_not_configured') return 'unpicked'
   if (error === 'no-app') return 'not_installed'
-  if (
-    error === 'external_terminal_not_local'
-    || error === 'owner_only'
-    || error === 'http_401'
-    || error === 'unavailable'
-  ) return 'not_local'
+  if (error === 'external_terminal_not_local') return 'not_local'
+  if (error === 'owner_only' || error === 'http_401' || error === 'unavailable') return 'no_access'
   return 'failed'
 }
 

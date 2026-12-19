@@ -1387,7 +1387,7 @@ describe('FileBrowserRail content results', () => {
     // correction is visible text above the list -- not a hover tooltip, which
     // has no affordance and no keyboard path.
     await screen.findByText('slide 7')
-    expect(screen.getByTestId('file-grep-doc-note')).toHaveTextContent(/opens from the start/)
+    expect(screen.getByTestId('file-grep-doc-note')).toHaveTextContent(/opens at the start/)
   })
 
   it('opens a document hit from the start, not at a line', async () => {
@@ -1405,7 +1405,7 @@ describe('FileBrowserRail content results', () => {
     expect(onFileOpen).toHaveBeenCalledWith('/repo/docs/spec.pptx', false, undefined)
     // The badge still needs the note, because it still reads as a jump target.
     expect(screen.getByTestId('file-grep-doc-note')).toHaveTextContent(
-      /opens from the start/,
+      /opens at the start/,
     )
   })
 
