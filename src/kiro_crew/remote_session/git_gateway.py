@@ -442,13 +442,25 @@ def _helper_value(value: str, exec_path: str, git: str = "") -> Optional[str]:
     return "!" + shlex.join(argv) if argv else ""
 
 
+def _prefix_bin(exec_path: str) -> list[str]:
+    """``<prefix>/bin`` for an exec-path shaped ``<prefix>/libexec/git-core``, else none."""
+    core = os.path.normpath(exec_path) if exec_path else ""
+    libexec = os.path.dirname(core)
+    if os.path.basename(core).lower() != "git-core":
+        return []
+    if os.path.basename(libexec).lower() != "libexec":
+        return []
+    return [os.path.join(os.path.dirname(libexec), "bin")]
+
+
 def _helper_argv(value: str, exec_path: str, git: str = "") -> Optional[list[str]]:
     """The validated argv a configured helper selects; ``[]`` for git's list reset.
 
     None when the value names nothing trusted: a configured shell program, an
     unknown helper, or a binary that fails the protected-install walk. ``git``
     (the already-validated git binary) is used only on Windows, where helpers
-    run directly: Git Credential Manager ships beside it, and git's builtin
+    run directly: Git Credential Manager ships beside it or in the bin of
+    ``exec_path``'s prefix, and git's builtin
     helpers (``store``, ``cache``) have no dashed executable there, so they run
     as ``git credential-<name>``.
     """
@@ -482,9 +494,12 @@ def _helper_argv(value: str, exec_path: str, git: str = "") -> Optional[list[str
     name = f"git-credential-{value}{suffix}"
     system_dirs = [d for d in (trusted_system_path() or "").split(os.pathsep) if d]
     if windows and git:
-        # Git for Windows ships Git Credential Manager beside git.exe
-        # (mingw64\\bin), outside its exec-path; the same walk vouches for it.
-        system_dirs.insert(0, os.path.dirname(git))
+        # Git for Windows ships Git Credential Manager in its prefix's bin
+        # (mingw64\\bin, ucrt64\\bin), outside its exec-path, while the trusted
+        # git is often the cmd\\git.exe redirector, so search both the git
+        # binary's folder and the bin beside the exec-path's libexec\\git-core;
+        # the same walk vouches for either.
+        system_dirs[:0] = [os.path.dirname(git), *_prefix_bin(exec_path)]
     candidates = [os.path.join(exec_path, name)]
     if windows and git:
         # Run directly, a missing exec-path entry is skipped here rather than
