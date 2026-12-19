@@ -156,6 +156,11 @@ RESET_CONVERSATION_SCHEMA = ToolSchema(
     fields=[],
 )
 
+SUGGEST_CREW_MODE_SCHEMA = ToolSchema(
+    tool_name="suggest_crew_mode",
+    fields=[],
+)
+
 
 #: ``schedule``. Its texts stay as sent: the gateway compares them with the call that the
 #: running turn has open (``agent_sdk.open_calls``).

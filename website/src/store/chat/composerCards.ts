@@ -371,6 +371,17 @@ export const composerCardReducers = {
     if (items.length) state.followups[slot] = { ...card, items }
     else delete state.followups[slot]
   },
+  setCrewModeSuggestion(state: ChatState, action: PayloadAction<{ slot: string; ts?: number }>) {
+    const { slot, ts } = action.payload
+    if (!slot || isUnsafeKey(slot)) return
+    if (!state.crewModeSuggestions) state.crewModeSuggestions = {}
+    state.crewModeSuggestions[slot] = { ts: ts ?? Date.now() / 1000 }
+  },
+  dismissCrewModeSuggestion(state: ChatState, action: PayloadAction<{ slot: string }>) {
+    const { slot } = action.payload
+    if (isUnsafeKey(slot)) return
+    delete state.crewModeSuggestions?.[slot]
+  },
   setFolderSuggestion(state: ChatState, action: PayloadAction<{ slot: string; folderId: string; folderName: string; breadcrumb: string; ts?: number; applied?: boolean }>) {
     const { slot, folderId, folderName, breadcrumb, ts, applied } = action.payload
     if (!slot || !folderId || !folderName) return

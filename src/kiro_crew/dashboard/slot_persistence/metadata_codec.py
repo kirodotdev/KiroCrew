@@ -714,6 +714,11 @@ def _read_pinned(r: _Read) -> None:
         r.slot.pinned = True
 
 
+def _read_crew_mode_offered(r: _Read) -> None:
+    if r.meta.get("crew_mode_offered"):
+        r.slot.crew_mode_offered = True
+
+
 def _read_mutes_opened(r: _Read) -> None:
     if r.meta.get("mutes_opened"):
         r.slot.mutes_opened = True
@@ -1343,6 +1348,14 @@ FIELDS: tuple[Field, ...] = (
         read=_read_pinned,
     ),
     Field(
+        "crew_mode_offered",
+        _ALL,
+        attr="crew_mode_offered",
+        line=_flag(lambda s: s.crew_mode_offered),
+        merge=_always(lambda s: bool(s.crew_mode_offered)),
+        read=_read_crew_mode_offered,
+    ),
+    Field(
         "mutes_opened",
         _ALL,
         attr="mutes_opened",
@@ -1705,6 +1718,7 @@ LINE_ORDER: tuple[str, ...] = (
     "participants",
     "artifact",
     "pinned",
+    "crew_mode_offered",
     "mutes_opened",
     "muted",
     "source_links_off",
@@ -1738,6 +1752,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "folder_id",
     "tags",
     "pinned",
+    "crew_mode_offered",
     "mutes_opened",
     "muted",
     "source_links_off",
