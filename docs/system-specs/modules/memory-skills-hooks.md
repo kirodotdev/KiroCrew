@@ -8390,7 +8390,7 @@ comment header per owner. The module-level code these owners hold is re-imported
 | Module | Owns |
 |---|---|
 | `skills_auto_model` | The `auto/` namespace and its on-disk layout, `AutoSkillProvenance` and the generated `SKILL.md` renderer, `ClaimRefusal`, and the pending-queue observer hooks |
-| `skills_discovery` | The skills directory, the packaged and trusted provider roots, the installed package's RECORD admission of a hardlinked `SKILL.md` or packaged built-in skill file (`kiro_crew/builtin_skills/`), screening and adoption of the configured extra roots (`reconfigure`), the tree walk `_iter_skill_files` with its no-follow traversal of a trusted project, and the bounds on how long a walk's answer is served |
+| `skills_discovery` | The skills directory, the packaged and trusted provider roots, the installed package's RECORD admission of a hardlinked `SKILL.md` or packaged built-in skill file (`kiro_crew/builtin_skills/`), screening and adoption of the configured extra roots (`reconfigure`), the tree walk `_iter_skill_files` with its no-follow traversal of a trusted project, the bounds on how long a walk's answer is served, and the one decoding every `SKILL.md` reader applies (`_decode_skill_text`, `_normalize_skill_text`), here so the builtin sync, a lower layer than `skills_body_reads`, shares it |
 | `skills_builtin_provenance` | The tree fingerprint, the provenance marker, the ownership check (`_verified_unchanged_fingerprint`), `installed_skill_currency`, the released-former-built-in skip it shares with the sync (`_ships_for_released_app`), the shipped table of the app each packaged copy names, kept after the copy leaves the package (`_recorded_skill_apps`, `data/packaged_skill_apps.json`), and the deployed cron-script source verdicts |
 | `skills_builtin_sync` | The packaged-skill sync (`_ensure_builtin_skills`, `sync_builtins`) with its claim, retirement, quarantine and opt-out carry, the skip of every name in the uninstalled record (`skills_uninstalled`), stale and relocated cleanup (`_RELOCATED_SKILLS`), and `remove_retired_conductor_skill` |
 | `skills_body_reads` | The project trust key and its audit, the enumerated-read choke point (`_read_enumerated_skill_bytes`) and the frontmatter cache, `load_skill` and the global body reader, exact-key reads of the scoped catalog with their paging, and the shapes that mark a tool call as a skill-body read |
@@ -8507,7 +8507,25 @@ leaves the name free puts the claimed tree back at its name, so the installed co
 its opt-out stay and the update is retried on the next sync. A diverged tree is set
 aside, and reported, once the packaged copy (or a concurrent sync's) holds the name,
 or when putting it back fails. The report is a bell note in the dashboard's language
-(`skill_set_aside`, `app-notifications.md` § Localized copy (client)).
+(`skill_set_aside`, `app-notifications.md` § Localized copy (client)). The deploy
+layer's `_register_core_skills` removes and recopies every managed deploy skill
+(Artifact Deploy, deploy-web) on each gateway start, so it carries the switch the
+same way: it reads the opt-out off the managed copy before removing it, and copies
+the packaged tree with `_carried_skill_md` and `_copy_with_carried_skill_md`. Both
+installers read the opt-out through one function,
+`skills_builtin_sync._dest_opted_out_of_injection`. It reads `SKILL.md` itself and
+nothing that file links to: an `lstat` of the name must find a regular file with one
+link, and `safe_read_file_bytes_with_identity` accepts the opened descriptor only when
+its inode is that file's. A link to a draft beside it, a hardlinked file, or a link to
+a share (refused by the Windows path screen before anything resolves) reads as
+switched on. The check compares inodes, never path strings, so a data home spelled in
+another letter case on a case-insensitive volume reads the same. It decodes the bytes
+as the loader does, so a copy saved with a BOM keeps its opt-out. On the write side,
+`rewrite_inject_on_trigger` keeps a leading BOM and edits the block after it, so a
+packaged `SKILL.md` saved with one still takes the carried line, and
+`_carried_skill_md` reads the packaged opt-out with the BOM dropped. A copy whose
+switch is on is still the packaged tree verbatim
+(`test/test_deploy_skill_opt_out_carry.py`, `test/test_skill_opt_out_read.py`).
 
 **Retired generated skill cleanup.** `skills.remove_retired_conductor_skill()`
 removes `skills/conductor/SKILL.md` only when a descriptor-pinned, capped read has

@@ -423,11 +423,15 @@ def rewrite_inject_on_trigger(
     file (a Windows checkout of a packaged skill) stays CRLF and an LF file
     stays LF, and the body after the block is returned byte-for-byte. The
     input is expected untranslated (decoded bytes, not a universal-newline
-    read), so the output is what lands on disk.
+    read), so the output is what lands on disk. A leading UTF-8 byte-order mark
+    is kept and the block after it is edited, as :func:`rewrite_pinned` does, so
+    a packaged ``SKILL.md`` saved with one still takes the carried opt-out and
+    the sync's check can still strip it again.
 
     Returns None when *content* has no frontmatter block to edit.
     """
-    m = re.match(r"^---(\r?\n)(.*?)\r?\n---(?:\r?\n)?(.*)$", content, re.DOTALL)
+    bom = "\ufeff" if content.startswith("\ufeff") else ""
+    m = re.match(r"^---(\r?\n)(.*?)\r?\n---(?:\r?\n)?(.*)$", content[len(bom) :], re.DOTALL)
     if not m:
         return None
     nl = m.group(1)
@@ -444,7 +448,7 @@ def rewrite_inject_on_trigger(
         fm_lines = _without(fm_lines, _opts_out)
     if not inject:
         fm_lines.append("inject_on_trigger: false")
-    return f"---{nl}" + nl.join(fm_lines) + f"{nl}---{nl}" + m.group(3)
+    return f"{bom}---{nl}" + nl.join(fm_lines) + f"{nl}---{nl}" + m.group(3)
 
 
 def set_inject_on_trigger(loader: SkillsLoader, name: str, inject: bool) -> bool:
