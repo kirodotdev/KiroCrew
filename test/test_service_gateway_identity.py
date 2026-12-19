@@ -228,3 +228,36 @@ def test_no_trusted_launchctl_is_unknown_and_runs_nothing(monkeypatch, tmp_path)
 def test_a_platform_without_a_service_manager_is_unknown(monkeypatch):
     monkeypatch.setattr(common, "current_platform", lambda: common.Platform.UNSUPPORTED)
     assert gateway_identity.service_identity() == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("unit_pids", "ppid", "proven"),
+    [
+        ([4242], 1, True),  # the unit runs this pid
+        ([4241], 4241, True),  # the unit runs its launcher
+        ([999], 1, False),  # the unit runs another process: another data home
+        ([], 1, False),  # nothing read proves nothing
+    ],
+)
+def test_service_runs_pid(monkeypatch, unit_pids, ppid, proven):
+    monkeypatch.setattr(common, "current_platform", lambda: common.Platform.SYSTEMD)
+    monkeypatch.setattr(gateway_identity, "_systemd_main_pids", lambda: unit_pids)
+    monkeypatch.setattr(gateway_identity.platform_compat, "get_ppid", lambda pid: ppid)
+    assert gateway_identity.service_runs_pid(4242) is proven
+
+
+@pytest.mark.parametrize(
+    ("gui", "user", "proven"),
+    [
+        # SSH install, then a desktop login: a pid-less gui copy beside the gateway.
+        (_printed(None), _printed("4242"), True),
+        (_printed(None), _printed("999"), False),
+        (_printed("4242"), _printed("999"), False),  # disable stops both domains
+        (_printed(None, 125), _printed("4242"), True),
+        (_printed(None, 5), _printed("4242"), False),  # an unreadable domain fails closed
+    ],
+)
+def test_the_disable_proof_reads_every_launchd_domain(monkeypatch, tmp_path, gui, user, proven):
+    _launchd(monkeypatch, {"gui": gui, "user": user}, tmp_path)
+    monkeypatch.setattr(gateway_identity.platform_compat, "get_ppid", lambda pid: 1)
+    assert gateway_identity.service_runs_pid(4242) is proven

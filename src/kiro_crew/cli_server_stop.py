@@ -732,7 +732,8 @@ def _stop(
         _refuse_if_gateway_outlived_service_stop()
         print("✅ Stopped kirocrew service.")
         print("   An enabled service starts again at the next boot or login.")
-        print("   To keep it stopped, remove it: kirocrew service uninstall")
+        print("   To keep it stopped and installed: kirocrew service disable")
+        print("   To remove it:                     kirocrew service uninstall")
         _stop_mcp_gateway_daemon()
         return
 
@@ -1070,11 +1071,17 @@ def _refuse_if_gateway_outlived_service_stop() -> None:
     The lock, not the unit, keeps a home to one gateway, so a gateway started by
     hand can hold it while the unit crash-loops in its restart backoff, and the
     daemon is that gateway's. Checked on systemd, where ``systemctl stop``
-    returns once the unit's processes are gone; ``launchctl bootout`` returns
-    before its job exits, so a holder read then may be the agent's own gateway.
-    An indeterminate probe makes no claim.
+    returns once the unit's processes are gone, and on launchd, where the service
+    stop and disable wait for the label to leave each domain before this runs
+    (``macos._bootout_each(wait=True)``), so the agent's own gateway has exited.
+    shortcut: a bootout that outlasts the settle window can leave the agent's
+    gateway holding the lock and read as a survivor; that fails safe (exit 1, the
+    mark withdrawn). An indeterminate probe makes no claim.
     """
-    if service_controller.current_platform() == service_controller.Platform.SYSTEMD:
+    if service_controller.current_platform() in (
+        service_controller.Platform.SYSTEMD,
+        service_controller.Platform.LAUNCHD,
+    ):
         try:
             holder = lock_holder(config_dir())
         except LockProbeError:

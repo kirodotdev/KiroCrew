@@ -380,6 +380,7 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "_is_self_module_invocation",
     "_is_self_program",
     "_is_self_restart",
+    "_is_self_service_disable",
     "_is_self_service_uninstall",
     "_is_self_skills_authority_retire",
     "_is_self_stop",
