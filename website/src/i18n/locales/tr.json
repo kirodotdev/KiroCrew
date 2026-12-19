@@ -12355,6 +12355,8 @@
         "trust_on": "“Güven” bir yeniden başlatma nedeniyle kapatılmıştı. Yeniden açık."
       },
       "turnBlock": {
+        "agent_started": "Ajan tarafından başlatıldı",
+        "agent_started_tooltip": "Ajan kendiliğinden yanıt verdi; örneğin başlattığı bir arka plan görevi tamamlandıktan sonra.",
         "earlier_step_one": "{{count}} önceki adım",
         "earlier_step_other": "{{count}} önceki adım",
         "folded_message_one": "{{count}} ileti",
