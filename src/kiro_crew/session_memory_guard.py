@@ -39,7 +39,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from kiro_crew import _process_group_supervisor, platform_compat
@@ -256,9 +256,11 @@ _CGROUP_ROOT = "/sys/fs/cgroup"
 
 def _proc_cgroup(pid: int) -> str:
     """The text of ``/proc/<pid>/cgroup``, empty when it cannot be read."""
+    # Deferred for the reason ``_scope_dir`` gives.
+    from kiro_crew.acp.scope_admission import read_proc_cgroup
+
     try:
-        with open(f"/proc/{pid}/cgroup", "rb") as handle:
-            return handle.read(8192).decode("utf-8", "replace")
+        return read_proc_cgroup(pid)
     except OSError:
         return ""
 
@@ -267,7 +269,8 @@ def _cgroup_parts(pid: int) -> list[str] | None:
     """The components of *pid*'s cgroup v2 path, or None when it cannot be read."""
     for line in _proc_cgroup(pid).splitlines():
         if line.startswith("0::/"):
-            return line[len("0::/") :].split("/")
+            # A cgroup path is POSIX on every host that has one.
+            return list(PurePosixPath(line[len("0::") :]).parts[1:])
     return None
 
 
@@ -354,17 +357,15 @@ def _linux_leftovers(root: int, child_map: dict[int, list[int]]) -> list[tuple[i
 
 def _linux_over_high(pid: int) -> bool:
     """Whether the scope of agent process *pid* uses more memory than its ``memory.high``."""
+    # Deferred for the reason ``_scope_dir`` gives.
+    from kiro_crew.sandbox_slice import read_cgroup_int
+
     scope = _scope_dir(pid)
     if scope is None:
         return False
-    try:
-        with open(os.path.join(scope, "memory.high"), "rb") as handle:
-            high = handle.read().strip()
-        with open(os.path.join(scope, "memory.current"), "rb") as handle:
-            current = int(handle.read())
-    except (OSError, ValueError):
-        return False
-    return high.isdigit() and current > int(high)
+    high = read_cgroup_int(Path(scope) / "memory.high")
+    current = read_cgroup_int(Path(scope) / "memory.current")
+    return high is not None and current is not None and current > high
 
 
 def host_view() -> ProcessView | None:
