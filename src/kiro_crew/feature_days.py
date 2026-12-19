@@ -155,8 +155,8 @@ OTHER = "other"
 INSTALL = "install"
 
 #: The features a hook counts. A value joins this list only in the change that
-#: sends it, or, for ``EDITION_FEATURES``, with the edition's own hook that does.
-PUBLIC_FEATURES: tuple[str, ...] = (
+#: sends it.
+COUNTED_FEATURES: tuple[str, ...] = (
     "chat",
     "bot_chat",
     "crew_mode",
@@ -178,23 +178,6 @@ PUBLIC_FEATURES: tuple[str, ...] = (
     "voice_dictation",
     "webhook",
 )
-
-#: Features only an edition build records: the public build has no hook for them, so
-#: they read as unused there. The edition's own call to :func:`record_feature` sends
-#: them; each name is the closed value that call may use.
-EDITION_FEATURES: tuple[str, ...] = (
-    "midway_signin",
-    "crux_review_link",
-    "markbin_publish",
-    "browse_auth",
-    "mcp_server_add",
-    "builder_mcp_use",
-    "tunnel_phone_link",
-    "doctor_run",
-    "kiro_files_save",
-)
-
-COUNTED_FEATURES: tuple[str, ...] = (*PUBLIC_FEATURES, *EDITION_FEATURES)
 
 FEATURE_VALUES: tuple[str, ...] = (INSTALL, *COUNTED_FEATURES, OTHER)
 

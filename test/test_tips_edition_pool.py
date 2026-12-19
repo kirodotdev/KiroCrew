@@ -1015,6 +1015,8 @@ class TestPickWeights:
             # Every draw is the same fixed fraction, so the pick does not vary between runs.
             rng = random.Random()
             rng.random = lambda: draws[0]  # type: ignore[method-assign]
+            # A reverted explore hunk falls back to rng.choice: make that pick always "a".
+            rng.choice = lambda seq: seq[0]  # type: ignore[method-assign]
             with (
                 mpatch("kiro_crew.tips.KiroCrewConfig") as mock_cfg,
                 mpatch("kiro_crew.tips.maybe_refresh", noop),
