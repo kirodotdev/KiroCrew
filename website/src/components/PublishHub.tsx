@@ -584,6 +584,14 @@ export function PublishHub({
         // go through the deploy endpoint below: with no app endpoint that path falls back
         // to `/api/deploy/deploy`, the per-artifact deploy machinery this destination
         // exists to replace.
+        //
+        // The withdrawal outcomes this publish supersedes are the ones already settled
+        // when it is sent. Captured now, because the response can land after a newer
+        // withdrawal began (from a reopened panel), and that one must stay.
+        const mutations = queryClient.getMutationCache()
+        const supersededWithdrawals = mutations
+          .findAll({ mutationKey: ['artifact-unpublish', artifact.slug] })
+          .filter(m => m.state.status !== 'pending')
         const resp = await api.publishArtifactToCoreProvider(
           artifact.slug,
           selected.id,
@@ -603,10 +611,7 @@ export function PublishHub({
           void invalidatePublicationViews(artifact.slug)
           // An earlier withdrawal's outcome (a refusal) is about the copy this publish
           // replaced; drop it so a reopened panel does not show it beside the new one.
-          if (!('error' in outcome)) {
-            const cache = queryClient.getMutationCache()
-            cache.findAll({ mutationKey: ['artifact-unpublish', artifact.slug] }).forEach(m => cache.remove(m))
-          }
+          if (!('error' in outcome)) supersededWithdrawals.forEach(m => mutations.remove(m))
         }
         return
       }

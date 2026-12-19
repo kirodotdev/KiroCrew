@@ -469,6 +469,56 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     expect(screen.queryByText(/is not published/)).toBeNull()
   })
 
+  it('keeps a newer pending withdrawal when a late publish response lands', async () => {
+    const privateCore = {
+      ...coreDescriptor,
+      capabilities: ['sharing'],
+      sharing_model: { supports_private: true, supports_shared: false, supports_public: true },
+    }
+    let finishPublish: (r: Response) => void = () => {}
+    let finishDelete: (r: Response) => void = () => {}
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'DELETE') return new Promise<Response>(res => { finishDelete = res })
+      if (init?.method === 'POST' && url.includes('/api/artifacts/test-doc/publish')) {
+        return new Promise<Response>(res => { finishPublish = res })
+      }
+      if (url.includes('/api/artifacts/publish-providers')) {
+        return new Response(JSON.stringify({ providers: [privateCore], kind: 'markdown' }), { status: 200 })
+      }
+      if (url.includes('/api/publish-providers')) return new Response(JSON.stringify({ providers: [] }), { status: 200 })
+      return new Response('{}', { status: 200 })
+    })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const art = artifact(publication({ visibility: 'PRIVATE' }))
+    const Host = ({ open }: { open: boolean }) => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>{open ? <PublishHub artifact={art} /> : null}</MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(<Host open />)
+    // Start an update of the private publication, then close the panel mid-request.
+    fireEvent.click(await screen.findByText('MarkBin'))
+    fireEvent.click(await screen.findByRole('button', { name: /^publish$/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /save privately|confirm/i }))
+    await waitFor(() => expect(fetchSpy.mock.calls.some(c => (c[1] as RequestInit | undefined)?.method === 'POST')).toBe(true))
+    rerender(<Host open={false} />)
+    // Reopened: the new panel starts a withdrawal.
+    rerender(<Host open />)
+    fireEvent.click(await screen.findByRole('button', { name: /^unpublish$/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    expect(await screen.findByRole('button', { name: /unpublishing/i })).toBeTruthy()
+
+    // The old panel's publish response arrives now.
+    finishPublish(new Response(JSON.stringify({ slug: 'test-doc', publication: publication({ visibility: 'PRIVATE' }) }), { status: 200 }))
+    await new Promise(r => setTimeout(r, 50))
+    expect(qc.getMutationCache().findAll({ mutationKey: ['artifact-unpublish', 'test-doc'] })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /unpublishing/i })).toBeTruthy()
+
+    finishDelete(new Response(JSON.stringify({ error: 'destination is not reachable' }), { status: 503 }))
+    expect(await screen.findByText(/destination is not reachable/)).toBeTruthy()
+  })
+
   it('shows an expired publication\'s date once', async () => {
     mockFetch(fetchSpy, () => new Response('{}', { status: 200 }))
     render(<PublishHub artifact={artifact(publication({ expired: true, expires_at: '2026-01-01T00:00:00Z' }))} />, { wrapper })
