@@ -8,8 +8,8 @@ actions, renamed labels). Output is an edit to the three bank files in
 
 * ADD    a draft tip for each new user-visible feature, as a card tip
          (``tips_curated.json``, with a button when a real route exists) or a
-         thinking-row tip (``tips_exploratory.json``), tagged ``audience`` and
-         ``surface``, with the release as its ``source``;
+         thinking-row tip (``tips_exploratory.json``), with the release as its
+         ``source``;
 * UPDATE tips the release renamed or moved. A renamed label and a moved
          Settings tab are rewritten by rule, in English and in every language of
          the catalog; any other rewrite is listed for a person;
@@ -311,8 +311,7 @@ meaning in that language. Keep the same number of **bold** spans in the same ord
 language's own name for each UI control inside them (they are checked against that language's
 catalog), keep `secret://`-style tokens and commands as they are, and use no curly braces.
 
-For both: `audience` is "all", "external" or "internal" (default "all"); `surface` is "crew" or
-"universal" (default "crew"). Name only controls that appear in the release items, in
+For both: Name only controls that appear in the release items, in
 "controls_added" or in "existing". Do not repeat an existing tip. Do not claim anything the
 notes do not say.
 
@@ -324,7 +323,7 @@ triggers for a new tip, from "context_tokens" only.
 JSON shape:
 {"items":[{"ref":"R1","class":"new|changed|removed|skip","note":"why, under 15 words"}],
  "add":[{"ref":"R1","bank":"card|thinking","tip":{"id":"kebab-id","title":"","body":"",
-   "action":{"kind":"route","label":"","route":""},"audience":"all","surface":"crew",
+   "action":{"kind":"route","label":"","route":""},
    "translations":{"de":{"title":"","body":"","action":""}}},
    "when":["not_used:chat"]}],
  "update":[{"ref":"R2","id":"existing-id","fields":{"body":""},"why":""}],
@@ -685,13 +684,9 @@ def validate_add(
             rules.append("id is also a card tip id")
     if tip_id in all_ids or not tip_id:
         return None, f"id {tip_id!r} is taken"
-    for name in ("audience", "surface"):
-        if name in tip:
-            entry[name] = tip[name]
     if bank == "card":
         entry["source"] = ctx["release_url"]
         rules += check_translations(entry, tip.get("translations"), ctx.get("locales") or [])
-    rules += tf.check_tags(entry)
     rules += [p for ref in tf.extract_refs(entry) if (p := tf.check_ref(snap, ref, corpus))]
     if rules:
         return None, "; ".join(rules)
@@ -743,9 +738,9 @@ def _update_problems(
         from kiro_crew.tips_exploratory import _clean
 
         rules = tf.check_thinking_rules(tip)
-        if _clean({k: v for k, v in tip.items() if k not in ("audience", "surface")}) is None:
+        if _clean(tip) is None:
             rules.append("the loader would drop it: one line of at most 160 characters")
-    return rules + tf.check_tags(tip) + _live_problems(tip, snap, corpus)
+    return rules + _live_problems(tip, snap, corpus)
 
 
 def _snapshot_files(paths: list[Path]) -> dict[Path, str]:

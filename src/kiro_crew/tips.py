@@ -620,8 +620,6 @@ def _load_curated_tips() -> list[dict]:  # type: ignore[type-arg]
         return []
     out: list[dict] = []  # type: ignore[type-arg]
     for t in raw:
-        if isinstance(t, dict) and t.get("audience") == "internal":
-            continue  # this file is the public pool; an internal-only tip never ships in it
         sanitized = _sanitize_persisted_tip(t)
         if sanitized is not None:
             out.append(sanitized)

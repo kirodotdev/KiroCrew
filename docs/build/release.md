@@ -1971,7 +1971,7 @@ removed or skip and to draft tips, and opens a pull request that edits the banks
 
 - **Add**: a card tip (with a route button when the notes name a real page, and its
   translations in every language) or a thinking-row tip for each new feature, tagged
-  `audience`/`surface`, with the release as `source`.
+  with the release as `source`.
 - **Update**: a renamed label or a moved Settings tab is rewritten by rule in English and
   every language. Any other rewrite is listed for a person.
 - **Retire**: a tip whose route, control or label is gone, with its catalog rows.

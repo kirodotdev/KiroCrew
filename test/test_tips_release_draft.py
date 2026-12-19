@@ -178,54 +178,6 @@ class TestBankFiles:
         assert tr.render_bank(json.loads(text)) == text
 
 
-class TestInternalTagsAreReadOnlyByThePublicLoaders:
-    def test_curated_loader_skips_an_internal_tip(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from kiro_crew import tips
-
-        f = tmp_path / "c.json"
-        keep = {**_CARD_LANG, "id": "a"}
-        f.write_text(
-            json.dumps(
-                {
-                    "tips": [
-                        keep,
-                        {**keep, "id": "b", "audience": "internal"},
-                        {**keep, "id": "c", "audience": "external"},
-                    ]
-                }
-            )
-        )
-        monkeypatch.setattr(tips, "_CURATED_FILE", f)
-        assert [t["id"] for t in tips._load_curated_tips()] == ["a", "c"]
-
-    def test_exploratory_loader_skips_an_internal_tip(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from kiro_crew import tips_exploratory as te
-
-        f = tmp_path / "e.json"
-        tip = {"id": "e1-a", "body": "Hi", "requires": [], "source": "https://x"}
-        f.write_text(json.dumps({"tips": [tip, {**tip, "id": "e2-b", "audience": "internal"}]}))
-        monkeypatch.setattr(te, "_FILE", f)
-        te.load_exploratory_tips.cache_clear()
-        try:
-            assert [t["id"] for t in te.load_exploratory_tips()] == ["e1-a"]
-            # An edition's own pool goes through clean_exploratory_tips and keeps its tags.
-            assert [
-                t["id"] for t in te.clean_exploratory_tips([{**tip, "audience": "internal"}])
-            ] == ["e1-a"]
-        finally:
-            te.load_exploratory_tips.cache_clear()
-
-    def test_tags_are_validated(self) -> None:
-        assert tf.check_tags({"audience": "internal", "surface": "universal"}) == []
-        assert tf.check_tags({}) == []
-        assert len(tf.check_tags({"audience": "staff", "surface": "web"})) == 2
-        assert (tf.DEFAULT_AUDIENCE, tf.DEFAULT_SURFACE) == ("all", "crew")
-
-
 class TestDraftsMustPassTheBankChecks:
     def _check(self, tmp_path: Path, draft: dict) -> tuple[dict | None, str]:
         root = _tree(tmp_path)
@@ -235,11 +187,11 @@ class TestDraftsMustPassTheBankChecks:
         return tr.validate_add(draft, ctx, banks, snap, tf.website_corpus(root))
 
     def test_a_good_card_tip_with_a_real_route(self, tmp_path: Path) -> None:
-        tip = {"id": "split-view", "title": "Split a chat", "body": "Turn on **Settings > Chat > Split**.", "audience": "all", "surface": "crew", "translations": _DE,
+        tip = {"id": "split-view", "title": "Split a chat", "body": "Turn on **Settings > Chat > Split**.", "translations": _DE,
                "action": {"kind": "route", "label": "Open Split", "route": "/settings/chat/sessions?highlight=chat.split"}}  # fmt: skip
         entry, why = self._check(tmp_path, {"bank": "card", "ref": "R1", "tip": tip})
         assert entry and not why, why
-        assert entry["source"].endswith("/tag/v0.2.0") and entry["audience"] == "all"
+        assert entry["source"].endswith("/tag/v0.2.0")
 
     def test_a_card_tip_needs_a_real_translation_in_every_language(self, tmp_path: Path) -> None:
         base = {"id": "x-tip", "title": "T", "body": "Open **Settings > Chat > Split**.", "action": {"kind": "route", "label": "Open", "route": "/settings/chat/sessions?highlight=chat.split"}}  # fmt: skip
@@ -293,7 +245,6 @@ class TestDraftsMustPassTheBankChecks:
             ),
             ({"title": "T" * 201, "body": "Go."}, "over 200"),
             ({"title": "Pick a language", "body": "Go."}, "same title"),
-            ({"title": "T", "body": "Go.", "audience": "staff"}, "audience"),
         ],
     )
     def test_a_bad_card_tip_is_dropped_with_a_reason(

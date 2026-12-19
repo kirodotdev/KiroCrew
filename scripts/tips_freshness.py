@@ -53,13 +53,6 @@ REGISTRY_FILE = "website/src/components/commandPalette/settingsRegistry.gen.ts"
 APP_FILE = "website/src/App.tsx"
 SHORTCUT_FILES = ("website/src/lib/shortcutRegistry.ts", "website/src/hooks/useTipShortcutCaps.ts")
 
-# Optional tags on a bank entry. Absent means the default. The public loaders skip an
-# entry tagged "internal"; nothing else reads them yet.
-TIP_AUDIENCES = ("internal", "external", "all")
-TIP_SURFACES = ("crew", "universal")
-DEFAULT_AUDIENCE = "all"
-DEFAULT_SURFACE = "crew"
-
 # Tabs whose label is not at settings.tabs.<tab>.label (see settingsTabLabel.ts).
 _IRREGULAR_TAB_NAMES = ("privacy", "session-environments")
 _IRREGULAR_TAB_KEYS = ("privacyDisclosure.settingsLabel", "sessionEnvironments.title")
@@ -467,7 +460,6 @@ def check_ref(snap: Snapshot, ref: Ref, corpus: str | None) -> str | None:
 # "Thinking...", carry no button and never spell a chord; card tips (curated) are
 # action-first and may carry a route button. See each file's `_comment`.
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-_TAGS = ("audience", "surface")
 _CARD_FIELDS = {
     "id",
     "feature",
@@ -502,7 +494,7 @@ def check_card_rules(tip: dict) -> list[str]:
             out.append(f"{name} is over {limit} characters and the loader would cut it")
     if tip.get("doc"):
         out.append("'doc' is the dismissal identity; a learn-more link goes in 'doc_link'")
-    if extra := set(tip) - _CARD_FIELDS - set(_TAGS):
+    if extra := set(tip) - _CARD_FIELDS:
         out.append(f"fields a card tip ignores: {sorted(extra)}")
     action = tip.get("action")
     if action is not None:
@@ -521,18 +513,10 @@ def check_thinking_rules(tip: dict) -> list[str]:
     out = []
     if "action" in tip:
         out.append("a thinking-row tip has no button; drop 'action'")
-    if extra := set(tip) - _THINKING_FIELDS - set(_TAGS) - {"action"}:
+    if extra := set(tip) - _THINKING_FIELDS - {"action"}:
         out.append(f"fields a thinking-row tip ignores: {sorted(extra)}")
     if _CHORD_TEXT.search(str(tip.get("body"))):
         out.append("never spell a chord; name the action in 'shortcut' and the dashboard draws it")
-    return out
-
-
-def check_tags(tip: dict) -> list[str]:
-    out = []
-    for name, allowed in (("audience", TIP_AUDIENCES), ("surface", TIP_SURFACES)):
-        if name in tip and tip[name] not in allowed:
-            out.append(f"{name} {tip[name]!r} must be one of {', '.join(allowed)}")
     return out
 
 
@@ -555,7 +539,6 @@ def check_head(read: Reader | None = None, corpus: str | None = None) -> list[Fi
         for tip in tips:
             tip_id = str(tip.get("id"))
             rules = check_thinking_rules(tip) if bank == "exploratory" else check_card_rules(tip)
-            rules += check_tags(tip)
             findings += [Finding(tip_id, bank, p) for p in rules]
             for ref in extract_refs(tip):
                 problem = check_ref(snap, ref, corpus)
