@@ -2426,7 +2426,8 @@ pause state and count.
 
 `stream_and_collect`'s `on_tool_gate` callback reports each tool permission
 decision as `(tool_title, approved, security_blocked, reason, hook_refused)`,
-where `reason` is the refusal text the audit row recorded (for a deny pattern,
+plus `deferred=True` for a call the batch guard deferred, where `reason` is
+the refusal text the audit row recorded (for a deny pattern,
 the rule that matched) and `hook_refused` is true only for a call the agent
 spec's own PreToolUse hooks blocked because a policy refused to run the hook
 (audit mechanism `spec_hook_refused`, from `ScriptHookResult.refused`). Both
@@ -2441,7 +2442,7 @@ per run and route the outcome through one shared verdict with five arms:
 | **Some** call security-blocked (another ran, or another refusal left capability unknown) | `error`, reason names the refused calls, then any calls blocked because a policy refused to run a spec hook, under the refused-hook head | neither counter moves | result prefixed with the same reason |
 | **No** call approved and none security-blocked, at least one refused another way (a governance `policy_deny`, a `spec_hook` refusal, a rejected or timed-out approval) | `error`, reason names the refused calls with their refusal text, or "not approved" | neither counter moves | result prefixed with the same reason |
 | At least one call approved, none security-blocked, and at least one blocked because a policy refused to run a spec hook (`spec_hook_refused`) | `error`, reason `N of M tool call(s) blocked because policy refused to run a hook:` names those calls with the hook and its refusal | neither counter moves | result prefixed with the same reason |
-| No security block, no call blocked by a hook a policy refused to run, and at least one approved call or no tool call at all | `ok` | `record_success()`, after the delivery returns | unchanged |
+| No security block, no call blocked by a hook a policy refused to run, and at least one approved call or no tool call at all | `ok` | `record_success()`, after the delivery returns | unchanged, except that a call refused or left unapproved beside an approved one is named (below) |
 
 Both paths record that success only after `_deliver_cron_agent_result` returns
 (`_record_delivered_success`). A delivery error that escapes it goes to the
@@ -2512,6 +2513,23 @@ governance `policy_deny`, a hook that ran and exited 2, a hook whose firing
 raised, a batch-guard deferral, and a rejected or timed-out approval. A model
 that adapts around such a refusal has done its job (#2666). The reason does
 not use the Partial wording, so the Schedule page shows the run as **Error**.
+
+Such a run still lost that call, and its prose may report the lost step as
+done, so its delivered result opens with a line naming the call:
+`N of M tool call(s) did not run, refused or not approved: ` and the calls,
+named as the no-approved arm names them (the first three, each with its
+refusal text or "not approved", through the same `display_safe` sink), then
+`.`, with no claim that the work itself did not happen: a later approved retry
+may have done it. Every named title and rule, in this line and
+in each `Blocked:` one, has a zero-width space after each `!` that opens `![`
+(`_GateTally._keep`), so the Slack leg's upload extraction never takes a
+call's title for an image to attach. The line has no `Blocked:` head,
+`last_error` stays empty, the Schedule page shows **OK** and the dedup key
+includes the line. A run with no such call carries none. A batch-guard
+deferral is left out of the line, `M` included: the guard asks the model to
+send that call again, and its resend cannot be told from the request. A
+resolver stall an identical approved retry got through is not counted at all
+(`_without_retried_stalls`).
 
 The Schedule page shows the some-blocked arm as its own state, not as a
 failure: a run that did all but one call must not look like one that died.
