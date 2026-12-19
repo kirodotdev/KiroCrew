@@ -137,7 +137,6 @@ def test_loop_thread_capture_names_a_native_callback() -> None:
     # The line number is the Python version's own; the file and function are not.
     assert lines[0].startswith(f"loop thread {thread_id:#x} is at (asyncio/events.py:")
     assert lines[0].endswith("):_run")
-    lines = [line for line in lines if not line.startswith("  from (")]
     assert lines[1:] == [
         "  asyncio Handle._run is running _thread.lock.acquire "
         "(a native callable with no Python frame of its own)"
