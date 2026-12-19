@@ -1389,8 +1389,13 @@ overnight) decides whether the `update-available` handler calls
 `startDownload()` itself; the old `autoDownloadUpdates` store key is no longer
 read, so an old off does not carry over. `runtime/update/overnight.js` runs the
 desktop overnight cycle: shortly after local midnight (a per-night jitter of up
-to 20 minutes, at most once a night, never a version that did not come in
-before, which Settings > About then names: `overnight.failedVersion`), it installs the staged build through the lane's Restart now path, which
+to 20 minutes, at most once a night; a version that did not come in is tried
+again the next night, Settings > About names it (`overnight.failedVersion`) and
+the next gateway the app starts posts its bell entry
+(`overnight.takeNoticeEnvironment`; an LTS sign-in screen, which posts nothing,
+hands it back for the gateway started after the sign-in, and a spawn that
+failed hands it back for the dialog's Retry; a start on another version drops
+it)), it installs the staged build through the lane's Restart now path, which
 stops the gateway with `userStop=false` (so YOLO and chat trust survive) and
 lets the gateway's graceful stop record the chats it cuts, which the first boot
 of the new build resumes. It does not wait for idle. With nothing staged, the
@@ -1937,6 +1942,30 @@ The rules that keep the two from drifting:
   shipped section the only editable one. It tells them apart by the release ref, so
   a fix that deserves a changelog line goes onto the release branch first and is
   then ported as above.
+
+## Tip bank
+
+The tips in `src/kiro_crew/data/tips_curated.json` and `tips_exploratory.json`
+name UI labels, `Settings > A > B` paths, commands, config keys, button routes and
+shortcut actions. `test/test_tips_freshness.py` fails any PR after which one of
+those names no longer exists. It cannot see a name that still exists but now
+means something else (a control that moved tabs, a route that became a
+redirect, a label that was renamed and then reused), so the release lead reads
+this report once per release, on the release branch, before tagging:
+
+```bash
+git fetch --tags
+python3 scripts/tips_freshness.py release-report --out tips-report.md   # latest stable tag..HEAD
+python3 scripts/tips_freshness.py release-report --since v0.16.1        # or name the tag
+```
+
+It prints one line per affected tip (id, what changed, suggested fix) and nothing
+when no tip is affected. Fix each in the release PR: edit the tip in the bank,
+the same text under the key `website/src/utils/curatedTips.ts` maps it to (the id with
+underscores, for example `components.tipCard.curated.interface_cli_mode_body`) in
+`website/src/i18n/locales/en.manual.json`, and its translations, then run
+`npm run i18n:pseudo` in `website/`. The report is advice and has no exit code
+on findings, so it never blocks a release.
 
 ## LTS edition releases
 

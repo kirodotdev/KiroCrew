@@ -23,6 +23,7 @@ import { pathBasename } from '../../utils/pathBasename'
 import { pathForFile, canPickFolderNatively } from '../../lib/electron'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
+import TruncatedText from '../../components/TruncatedText'
 import { ConfigSetCommandRow } from '../../components/settingRef/CopyCommandButton'
 import { useConfigSetHintsV1 } from '../../hooks/useGatewayPlatform'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
@@ -1179,9 +1180,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
                   </div>
                 )}
                 <div className="text-[11px] text-muted flex items-center gap-1.5 min-w-0">
-                  <span className="truncate" title={s.uri || s.source_type}>
-                    {s.source_type}{s.uri ? ` · ${s.uri}` : ''}
-                  </span>
+                  <TruncatedText full={s.uri ? `${s.source_type} · ${s.uri}` : s.source_type} />
                   {s.source_type === 'local_file'
                     ? <span className="inline-flex items-center gap-0.5 text-ok shrink-0" title={i18nT('pages.knowledge.sourcesList.auto_watches_for_file_changes_every_5_min')}><Circle className="lucide-inline scale-75" fill="currentColor" strokeWidth={0} />{i18nT('pages.knowledge.sourcesList.auto')}</span>
                     : isFolderType

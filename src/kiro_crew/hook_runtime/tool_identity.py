@@ -44,6 +44,7 @@ if TYPE_CHECKING:
         _every_operation_names_a_path,
         _tool_regex_cache,
         _tool_regex_cache_lock,
+        _unevaluated_tool_regexes,
         as_parent_limits,
         as_spec_denied_grant,
         computer_use_action_classes,
@@ -1345,7 +1346,8 @@ def _hook_tool_regex_matches(pattern: str, tool_id: str) -> bool:
     matcher. Run by :func:`_bounded_pattern_search`, the bounded child
     :func:`_context_matches` also uses, so a pattern past its length cap, an invalid
     one or one that does not finish in time counts as no match and the hook does not
-    run; that is logged. Completed answers are kept in ``_tool_regex_cache`` per
+    run; that is logged, and handed to a dashboard chat's ``_unevaluated_tool_regexes``
+    so the chat says so. Completed answers are kept in ``_tool_regex_cache`` per
     ``(pattern, tool_id)``, so a repeated pair starts no child.
     """
     key = (pattern, tool_id)
@@ -1357,6 +1359,9 @@ def _hook_tool_regex_matches(pattern: str, tool_id: str) -> bool:
     found = _bounded_pattern_search(pattern, tool_id)
     if found is None:
         logger.warning("Hook regex tool matcher could not be evaluated: %s", pattern[:80])
+        unevaluated = _unevaluated_tool_regexes.get()
+        if unevaluated is not None:
+            unevaluated.append(pattern)
         return False
     with _tool_regex_cache_lock:
         _tool_regex_cache[key] = found

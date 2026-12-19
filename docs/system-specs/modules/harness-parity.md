@@ -681,7 +681,11 @@ wider fact, that the engine applies a custom agent's prompt: it also holds on
 Crew's bundled engine from `KAS_AGENT_PROMPT_MIN_ENGINE`, and it gates only the
 record of that prompt (`template://<agent>#prompt`), never the head. The records
 it writes are read by an exact match, so a harness that writes none keeps every
-block in its message (`test_session_head.py`).
+block in its message (`test_session_head.py`). The `claude` harness writes the
+same record for a named agent whose prompt it sends as `_meta.systemPrompt`
+([claude-code-provider](claude-code-provider.md)), read back only for the agent
+the current turn runs (`test_claude_spec_prompt.py`). On claude the record is read
+only after a compaction: the first message keeps its block for a resume to replay.
 
 ### KAS skill scope
 

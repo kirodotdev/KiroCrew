@@ -926,6 +926,20 @@ class TestRunNight:
         assert _run() == "done_tonight"
         night.restart.assert_not_awaited()
 
+    def test_the_first_run_after_the_nights_restart_names_it_and_stops_looking(self, night):
+        # The record the night's restart left, settled by the start it brought in.
+        import kiro_crew
+
+        running = kiro_crew.__version__
+        night.record.write_text(
+            json.dumps({"night": "2026-12-09", "from": "0.0.1", "to": running, "settled": True})
+        )
+        night.waiting = ""
+        outcome = _run()
+        assert outcome == f"restarted onto {running} tonight"
+        assert update_overnight.look_again_tonight(outcome) is False
+        night.restart.assert_not_awaited()
+
     def test_a_version_that_did_not_come_in_is_tried_again_the_next_night(self, night):
         # The night skips nothing it can do (the maintainer's ruling).
         night.record.write_text(json.dumps({"night": "2026-12-08", "failed": ["9.9.9"]}))

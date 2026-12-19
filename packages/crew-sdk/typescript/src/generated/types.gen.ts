@@ -1642,6 +1642,86 @@ export type OwnerBotGoals = {
 };
 
 /**
+ * One change card, as the dashboard reads it. A card that is running a step also has step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied with a server this gateway cannot serve until it restarts has gateway_restart_required.
+ */
+export type OwnerCard = {
+    changes?: Array<{
+        [key: string]: unknown;
+    }>;
+    error?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * The applied change adds an MCP server this gateway serves only after a restart.
+     */
+    gateway_restart_required?: boolean;
+    id: string;
+    /**
+     * What the card changes, such as crewmate.goal or crewmate.capabilities.
+     */
+    kind: string;
+    params?: {
+        [key: string]: unknown;
+    };
+    plan: {
+        apply: Array<{
+            [key: string]: unknown;
+        }>;
+        undo?: Array<{
+            [key: string]: unknown;
+        }> | null;
+    };
+    progress?: {
+        [key: string]: unknown;
+    } | null;
+    reason?: string;
+    result?: {
+        [key: string]: unknown;
+    } | null;
+    /**
+     * Where a run that stopped part way goes on.
+     */
+    resume?: {
+        [key: string]: unknown;
+    };
+    revision: number;
+    /**
+     * normal, tighten, widen (the Bot may do more without asking) or code_exec.
+     */
+    risk?: string;
+    slot_key?: string;
+    status: 'pending' | 'applying' | 'applied' | 'partial' | 'failed' | 'cancelled' | 'expired' | 'undone';
+    step_running?: boolean;
+    title?: string;
+    /**
+     * Where an undo that stopped part way goes on.
+     */
+    undo_resume?: {
+        [key: string]: unknown;
+    };
+    widen?: boolean;
+    [key: string]: unknown;
+};
+
+/**
+ * The owner's answer to one change card.
+ */
+export type OwnerCardDecision = {
+    decision: 'apply' | 'undo' | 'dismiss';
+    /**
+     * The card revision the owner saw; the card's own revision when left out or null.
+     */
+    revision?: number | null;
+};
+
+/**
+ * The change cards as GET /api/cards/pending returns them.
+ */
+export type OwnerCardList = {
+    cards: Array<OwnerCard>;
+};
+
+/**
  * The Bot's exact name, as an undo of the Goals tab sends it.
  */
 export type OwnerGoalMember = {
@@ -5106,6 +5186,130 @@ export type UpdateOwnerBotGoalResponses = {
 };
 
 export type UpdateOwnerBotGoalResponse = UpdateOwnerBotGoalResponses[keyof UpdateOwnerBotGoalResponses];
+
+export type ListOwnerCardsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Only the cards raised in this chat (its slot key), at most 256 characters.
+         */
+        slot?: string;
+    };
+    url: '/v1/crew/owner/cards';
+};
+
+export type ListOwnerCardsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type ListOwnerCardsError = ListOwnerCardsErrors[keyof ListOwnerCardsErrors];
+
+export type ListOwnerCardsResponses = {
+    /**
+     * The cards, each with its kind, preview and plan
+     */
+    200: OwnerCardList;
+};
+
+export type ListOwnerCardsResponse = ListOwnerCardsResponses[keyof ListOwnerCardsResponses];
+
+export type DecideOwnerCardData = {
+    body: OwnerCardDecision;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The card's id, the id field of its row in GET /v1/crew/owner/cards.
+         */
+        card_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/cards/{card_id}/decision';
+};
+
+export type DecideOwnerCardErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * changed_since_preview: what the card changes is no longer what it showed, so nothing was written; changed_since_apply: what the card wrote was changed afterwards, so its undo is refused; stale_revision: the card was revised after the revision sent; card_busy: another step of the card is running; card_<status>, not_applied, undo_unavailable, card_open: the card is not in a state this decision answers; file_pending_review: the write of a step waits on an edit of a settings file the owner has not reviewed; undo_incomplete: the undo ran but what it removes is still there, so the card stays applied
+     */
+    409: Error;
+    /**
+     * capability_unavailable: a step of this card needs a value only a person types (a secret) or a sign-in the dashboard waits for, so only the dashboard can answer it
+     */
+    422: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type DecideOwnerCardError = DecideOwnerCardErrors[keyof DecideOwnerCardErrors];
+
+export type DecideOwnerCardResponses = {
+    /**
+     * The card after the decision
+     */
+    200: OwnerCard;
+};
+
+export type DecideOwnerCardResponse = DecideOwnerCardResponses[keyof DecideOwnerCardResponses];
 
 export type ListOwnerGrantRequestsData = {
     body?: never;

@@ -54,6 +54,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
 from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_superseded_by_steer
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's import path
+    DELAYED_DELIVERY_META_KEY,
     STEER_STATE_RETRACTED,
     first_run_provenance_marks,
     is_retracted_steer_row,
@@ -1183,13 +1184,8 @@ async def steer_into_running_turn(
     meta: dict[str, Any] = {
         "steer": True,
         "steerState": _state,
-        # The gateway-set cross-session sender, when a ``session_send`` peer was
-        # steered into the running turn: the receiver's consumed-steer row carries
-        # it so the transcript draws the incoming session-message card instead of
-        # the raw provenance prefix. Only on a peer relay (``relay_meta`` set). A
-        # steer the turn never takes is requeued with it from
-        # ``_steer_attachment_meta``, so the row that drain writes carries it too;
-        # the live ``steer_push`` below carries it for open tabs.
+        **({DELAYED_DELIVERY_META_KEY: True} if held_peer else {}),
+        # A peer steer keeps its sender so the transcript draws an incoming card.
         **({"relay": dict(relay_meta)} if relay_meta else {}),
         # The row names its delivery, as a drained row names the deliveries it
         # stands for (``steer_delivery_ids``): a caller reconciling after this

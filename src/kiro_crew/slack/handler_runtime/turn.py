@@ -204,6 +204,9 @@ class _SlackTurn:
     # Set by ``_deliver_answer`` before its first await; ``book_success`` and
     # ``book_failure`` read and set it, so the turn books exactly one verdict.
     _verdict_booked: "bool"
+    # A turn KAS started when a background job ended (``slack.wake_turns``): no sender.
+    # A class default, so a turn built without ``__init__`` reads False too.
+    _wake: "bool" = False
 
     def __init__(
         self,
@@ -285,6 +288,7 @@ class _SlackTurn:
         self._working_ts = None
         self._indicators_cleared = False
         self.completion_usage = None
+        self._wake = False
 
     if not TYPE_CHECKING:
 
@@ -774,6 +778,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             if _channel_crew
             else {"agent": _agent}
         )
+        # Before the session starts: a thread bound to a Bot or Crew agent record gets
+        # no background jobs (``agent_sdk.background_tasks.note_slack_binding``).
+        from kiro_crew.agent_sdk.background_tasks import note_slack_binding
+
+        note_slack_binding(session_key, bound=_channel_crew is not None)
         client, is_new, resumed = await sessions.get_or_create(
             session_key, channel_id=channel, start_priority=start_priority, **_alloc
         )
@@ -839,6 +848,25 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # Publish this turn's session identity so managed MCP tools resolve
         # X-Session-Key; one shared writer lives in messaging.identity.
         await publish_turn_identity(sessions, session_key)
+        # A native thread reads the turn a background job's end starts (``slack.wake_turns``).
+        from kiro_crew.slack import wake_turns
+
+        wake_turns.watch(
+            client,
+            **wake_turns.thread_kwargs(turn, session_key, _alloc.get("agent"), _context_agent),
+        )
+        # A job-end turn still pending is read first, under its own rules: before this
+        # message's opener is noted and its prompt is built (the wake may re-arm the
+        # session-start context, or meet a Stop this turn then re-reads), so this
+        # prompt's drain does not take it over (``slack.wake_turns``).
+        if await wake_turns.read_before_prompt(client, session_key):
+            # The wake ended unfinished and the engine may still count it running:
+            # reset as an unfinished typed turn does, and ask for the message again.
+            await wake_turns.recover_for_typed(
+                sessions, session_key, slack, channel, reply_ts, client
+            )
+            await turn.clear_working_indicators()
+            return False
 
         # Build message with context injection
         compressed: str | None = None
@@ -942,6 +970,8 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # one-shot flag so this turn re-injects that context exactly once;
             # the finally re-arms it if this turn never lands.
             _needs_reinjection = consume_reinjection(sessions, session_key)
+            # Passed only when set, so a person's turn builds with the arguments it always did.
+            _bot_kwargs: dict[str, Any] = {"from_trusted_bot": True} if from_trusted_bot else {}
             # Off-loop: build_message embeds the episodic query (blocking urllib).
             full_message, _ = await run_in_embed_pool(
                 context_builder.build_message,
@@ -971,6 +1001,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 quick_prompts=turn.interpret_commands,
                 # A Slack message opened this turn: its sender's role line and block.
                 slack_sender=user_id,
+                **_bot_kwargs,
                 _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             )
         else:

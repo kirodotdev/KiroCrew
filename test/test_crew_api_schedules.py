@@ -866,7 +866,7 @@ async def test_a_second_run_before_the_first_reaches_its_turn_keeps_the_first_id
 
 @pytest.mark.asyncio
 async def test_a_run_a_gate_refused_keeps_its_id_as_failed(client, monkeypatch) -> None:
-    async def refused(state: Any, job: CronJob) -> str | None:
+    async def refused(state: Any, job: CronJob, cron_svc: CronService | None = None) -> str | None:
         return None  # what the cron callback does when its fire-time gate says no
 
     monkeypatch.setattr(runs, "fire", refused)
@@ -876,7 +876,8 @@ async def test_a_run_a_gate_refused_keeps_its_id_as_failed(client, monkeypatch) 
 
     store = client.state._crew_api_schedule_runs.store
     # Kept by a task the run's end starts; the record on disk is what the route reads.
-    await async_wait_until(lambda: store.load(response_id) is not None)
+    # Read off the loop, as the routes read it: the save holds the file while it runs.
+    await async_wait_until(lambda: store.load(response_id) is not None, off_loop=True)
     response, body = await _call(client, "GET", f"/v1/responses/{response_id}")
     assert response.status == 200, body
     assert (body["status"], body["error"]["message"]) == ("failed", runs.NOT_STARTED)
@@ -1158,6 +1159,66 @@ async def test_a_policy_turned_off_while_the_run_waits_for_admission_refuses_it(
     assert client.turn.entered == []
     assert (job.last_status, job.consecutive_failures) == ("error", 0)
     assert "cron scheduling blocked" in (job.last_error or "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("promised", [False, True])
+async def test_a_bot_paused_while_the_run_waits_for_admission_skips_it(
+    client, monkeypatch, promised
+) -> None:
+    # The paused-Bot skip ran before the wait: it is made again once admitted, so a
+    # pause made meanwhile starts no turn, counts no failure and keeps the last run.
+    from kiro_crew import bot_pause, crew_pause
+    from kiro_crew.shared_crew import admission_gate
+
+    pause_in_wait = paused = False
+    # As the admission service does, an admitted run that raises is settled as failed.
+    failed: list[BaseException] = []
+
+    async def admit(coro: Any, **_kwargs: Any) -> Any:
+        nonlocal paused
+        paused = pause_in_wait
+        try:
+            return await coro
+        except BaseException as exc:
+            failed.append(exc)
+            raise
+
+    gate = SimpleNamespace(
+        **{name: getattr(admission_gate, name) for name in dir(admission_gate)},
+    )
+    gate.admit_and_run = admit
+    monkeypatch.setattr(runs, "admission_gate", gate)
+    monkeypatch.setattr(crew_pause, "paused_roots", lambda: ["member-reviewer"] if paused else [])
+    monkeypatch.setattr(bot_pause, "paused_bot_for_job", lambda _job, _cfg: BOT if paused else "")
+    _, created = await _create(client)
+    job_id = created["id"].removeprefix("sch_")
+    assert await client.state.crons.run_job(job_id)
+    completed = (await _settled(client, created["id"]))["last_run"]
+    assert completed["status"] == "ok"
+    # Still never started while the skip is saved: a deadline there counts no failure.
+    unstarted_in_save: list[bool] = []
+    real_keep_refused = runs._keep_refused
+
+    async def keep_refused(*args: Any, **kwargs: Any) -> Any:
+        unstarted_in_save.append(client.state.crons.get_job(job_id).run_never_started)
+        return await real_keep_refused(*args, **kwargs)
+
+    monkeypatch.setattr(runs, "_keep_refused", keep_refused)
+    pause_in_wait = True
+    response_id = client.state._crew_api_schedule_runs.expect(job_id) if promised else None
+    assert await client.state.crons.run_job(job_id)
+    assert unstarted_in_save == ([True] if promised else [])
+    assert len(client.turn.entered) == 1
+    assert client.fired[-1] == bot_pause.PAUSED_SKIP
+    assert failed == []
+    job = client.state.crons.get_job(job_id)
+    assert (job.last_status, job.consecutive_failures) == ("ok", 0)
+    assert (await _settled(client, created["id"]))["last_run"] == completed
+    if response_id is not None:
+        response, kept = await _call(client, "GET", f"/v1/responses/{response_id}")
+        assert response.status == 200, kept
+        assert kept["error"]["message"] == bot_pause.PAUSED_SKIP
 
 
 @pytest.mark.parametrize(

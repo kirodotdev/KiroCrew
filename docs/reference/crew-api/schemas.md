@@ -1453,6 +1453,49 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `spend` | object or null | no |  |
 | `limits` | object | yes |  |
 
+## OwnerCard
+
+One change card, as the dashboard reads it. A card that is running a step also has step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied with a server this gateway cannot serve until it restarts has gateway_restart_required.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `slot_key` | string | no |  |
+| `kind` | string | yes | What the card changes, such as crewmate.goal or crewmate.capabilities. |
+| `revision` | integer | yes |  |
+| `status` | `pending`, `applying`, `applied`, `partial`, `failed`, `cancelled`, `expired`, `undone` | yes |  |
+| `title` | string | no |  |
+| `risk` | string | no | normal, tighten, widen (the Bot may do more without asking) or code_exec. |
+| `widen` | boolean | no |  |
+| `changes` | array of object | no |  |
+| `reason` | string | no |  |
+| `params` | object | no |  |
+| `plan` | object | yes |  |
+| `error` | object or null | no |  |
+| `result` | object or null | no |  |
+| `progress` | object or null | no |  |
+| `step_running` | boolean | no |  |
+| `gateway_restart_required` | boolean | no | The applied change adds an MCP server this gateway serves only after a restart. |
+| `resume` | object | no | Where a run that stopped part way goes on. |
+| `undo_resume` | object | no | Where an undo that stopped part way goes on. |
+
+## OwnerCardDecision
+
+The owner's answer to one change card.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `decision` | `apply`, `undo`, `dismiss` | yes |  |
+| `revision` | integer or null (at least 0) | no | The card revision the owner saw; the card's own revision when left out or null. |
+
+## OwnerCardList
+
+The change cards as GET /api/cards/pending returns them.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cards` | array of [OwnerCard](schemas.md#ownercard) | yes |  |
+
 ## OwnerGoalMember
 
 The Bot's exact name, as an undo of the Goals tab sends it.

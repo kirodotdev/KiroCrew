@@ -660,7 +660,7 @@ def _artifact(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
-        if getattr(args, "content", None):
+        if getattr(args, "content", None) is not None:
             return args.content
         if not sys.stdin.isatty():
             return _read_stdin()
@@ -856,7 +856,7 @@ def _artifact(args: argparse.Namespace) -> None:
         # if we read stdin unconditionally, an empty pipe would send
         # content="" and wipe the artifact's content. Require an explicit
         # content arg or non-empty stdin to overwrite content.
-        if getattr(args, "content", None) or getattr(args, "content_file", None):
+        if getattr(args, "content", None) is not None or getattr(args, "content_file", None):
             body["content"] = _read_content(args)
         elif not sys.stdin.isatty():
             stdin_data = _read_stdin()

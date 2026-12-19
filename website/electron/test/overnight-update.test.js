@@ -129,6 +129,28 @@ test("a restart that brought the target in marks nothing as failed", () => {
   });
   overnight.settleLastNight({ store, currentVersion: "2.0.0", log: { error: () => {} } });
   assert.strictEqual(store.data[overnight.FAILED_KEY], undefined);
+  assert.deepStrictEqual(overnight.takeNoticeEnvironment(store), {});
+});
+
+test("a build that did not come in is handed to the next gateway started, once, for its bell entry", () => {
+  const store = memoryStore({
+    [overnight.RECORD_KEY]: { night: "2026-12-08", from: "1.0.0", to: "2.0.0", at: 1 },
+  });
+  overnight.settleLastNight({ store, currentVersion: "1.0.0", log: { error: () => {} } });
+  overnight.settleLastNight({ store, currentVersion: "1.0.0", log: { error: () => {} } });
+  assert.deepStrictEqual(overnight.takeNoticeEnvironment(store), { KIROCREW_OVERNIGHT_NOT_INSTALLED: "2.0.0" });
+  assert.deepStrictEqual(overnight.takeNoticeEnvironment(store), {}, "a later gateway start posts nothing again");
+  assert.strictEqual(overnight.failedVersion(store), "2.0.0", "Settings > About still names it");
+});
+
+test("a notice no gateway took is dropped once the app runs another version", () => {
+  // No gateway was spawned on 1.0.0 (one was adopted), and the person installed the target before the next start.
+  const store = memoryStore({
+    [overnight.RECORD_KEY]: { night: "2026-12-08", from: "1.0.0", to: "2.0.0", at: 1 },
+  });
+  overnight.settleLastNight({ store, currentVersion: "1.0.0", log: { error: () => {} } });
+  overnight.settleLastNight({ store, currentVersion: "2.0.0", log: { error: () => {} } });
+  assert.deepStrictEqual(overnight.takeNoticeEnvironment(store), {});
 });
 
 test("OFF on the gateway's overnight_update stops it, and is kept for the lane", async () => {

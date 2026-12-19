@@ -173,12 +173,12 @@ class EventsShim:
         for _ in range(STOP_PAGES_MAX):
             out = await self._poll(client, STOP_QUERY, after, 0)
             for event in out.get("events") or []:
-                if valid_event(event):
-                    # A Stop is never the owner's message.
-                    event["data"]["live"], event["vouched"] = "false", None
+                if not valid_event(event):
+                    continue
+                # A Stop is never the owner's message.
+                event["data"]["live"], event["vouched"] = "false", None
                 if (
-                    valid_event(event)
-                    and event["data"].get("kind") == "stop"
+                    event["data"].get("kind") == "stop"
                     and event["eventId"] not in self._seen
                     and await self.deliver(event)
                 ):
@@ -203,7 +203,8 @@ class EventsShim:
         another answer. None without a secret, a nonce or that MAC.
 
         The call answers whether *start* is still the server's running start: what a
-        server said counts only while the host has not seen it exit or be replaced.
+        server said counts only for a message taken before the host has seen it exit
+        or be replaced.
         """
         given = out.get("mac")
         if not secret or not nonce or not isinstance(given, str):
@@ -245,7 +246,7 @@ class EventsShim:
             is_live = bool(marks) and marks[n] is True
             event["data"]["live"] = "true" if is_live else "false"
             event["data"]["workspace"] = workspace
-            # Asked again where the turn starts (``deliver.owner_message``).
+            # Asked when the message is taken (``boot.proven_listed``).
             event["vouched"] = vouched if is_live else None
             if event["eventId"] in self._seen:
                 self.cursor = event["cursor"]

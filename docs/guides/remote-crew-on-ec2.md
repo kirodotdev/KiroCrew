@@ -312,9 +312,15 @@ gateway started from the Dock or Finder has a minimal `PATH`.
   then re-check: Kiro Crew looks in `/opt/homebrew/bin` and then `/usr/local/bin`,
   and runs the first copy that, with every folder above it, belongs to root or to
   Kiro Crew's own account. If the plugin row then offers the `chown` command above,
-  run it. If the new copy's reason starts `executable parent`, a folder above it
-  belongs to the other account (on an Intel Mac whose Homebrew a second account
-  runs, that is `/usr/local/bin`). Clearing that means making root the folder's
+  run it. While the first copy is refused too, the row reports the link
+  `/usr/local/bin/session-manager-plugin` into AWS's install folder, and
+  `kirocrew cloud doctor` and the connect error also name the other paths the
+  check refuses. If the new copy's reason starts `executable parent`, a folder
+  above it belongs to the other account (on an Intel Mac whose Homebrew a second
+  account runs, that is `/usr/local/bin`). While that link is refused, also when
+  it is the only refused copy, `kirocrew cloud connect` and `kirocrew cloud launch`
+  do not offer to install AWS's package: the install puts the link back in that
+  same folder. Clearing that means making root the folder's
   owner and only writer, and that is a decision for the computer's administrator,
   because of what it changes. Kiro Crew adds a folder that passes this check to
   the `PATH` of the programs it starts that can reach your AWS credentials (`ssh`

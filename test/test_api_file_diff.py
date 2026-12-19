@@ -54,7 +54,11 @@ def git_seed(tmp_path_factory):
     # Session scope runs before the per-test git floor, so the host's git config,
     # templates and hooks are shut out here explicitly.
     env = _fixture_git_env()
-    for args in (["init"], ["config", "user.email", "test@test.com"], ["config", "user.name", "Test"]):
+    for args in (
+        ["init"],
+        ["config", "user.email", "test@test.com"],
+        ["config", "user.name", "Test"],
+    ):
         _git(root, *args, env=env)
     return root
 
@@ -70,9 +74,34 @@ def _redaction_on(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     _floor_monkeypatch.setattr(redaction_switch, "DEFAULT_REDACTION_ENABLED", True)
 
 
+@pytest.fixture(autouse=True)
+def _paged_diff_jobs(_floor_monkeypatch: pytest.MonkeyPatch) -> list:
+    """Every paged diff job this route starts. It starts none.
+
+    The panel reads ``/api/file-diff`` on every open of a tracked file, so a
+    ``too_large`` answer that staged and diffed both sides would hold each open
+    of a large file and fill the diff pool with jobs nothing reads.
+    """
+    from kiro_crew.dashboard.file_diff import engine
+
+    started: list = []
+
+    def submit(req):
+        started.append(req)
+        return engine.Job()
+
+    _floor_monkeypatch.setattr(engine, "submit", submit)
+    return started
+
+
 # An opaque Bearer value (a placeholder such as `lp_your_token_here` stays visible).
 PLACEHOLDER = "lp_Q7mVx9pLw2Kd8Rt4Ny6s"
 BEARER_LINE = '"Authorization": "Bearer ' + PLACEHOLDER + '"'
+
+
+def _is_head_diff(cmd) -> bool:
+    """The `git diff <HEAD's commit> -- <path>` call: it names the commit by id, not `HEAD`."""
+    return "diff" in cmd and "--no-ext-diff" in cmd and "--no-index" not in cmd
 
 
 def _req(path: str = "") -> make_mocked_request:
@@ -114,9 +143,11 @@ async def test_no_file_returns_empty(path):
 async def test_sensitive_path_returns_403():
     """Sensitive paths are rejected with 403."""
     req = _req("/home/user/.ssh/id_rsa")
-    with patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True), \
-         patch("kiro_crew.dashboard.handlers.files.os.path.isfile", return_value=True), \
-         patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+    with (
+        patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True),
+        patch("kiro_crew.dashboard.handlers.files.os.path.isfile", return_value=True),
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+    ):
         resp = await api_file_diff(req)
     assert resp.status == 403
     body = json.loads(resp.body)
@@ -198,9 +229,7 @@ async def test_a_name_holding_glob_characters_shows_only_its_own_diff(tmp_path, 
 
 @pytest.mark.asyncio
 @requires_git
-@pytest.mark.parametrize(
-    "mode", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"]
-)
+@pytest.mark.parametrize("mode", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"])
 async def test_a_pathspec_mode_in_the_env_does_not_break_the_diff(
     tmp_path, git_seed, monkeypatch, mode
 ):
@@ -367,12 +396,14 @@ async def test_failed_git_diff_reports_error_not_clean(tmp_path, git_seed):
     def failing_diff_run(cmd, **kwargs):
         # Fail exactly the `git diff HEAD -- <path>` invocation; everything
         # else (rev-parse preflight, `git show` for the baseline) stays real.
-        if "diff" in cmd and "HEAD" in cmd:
+        if _is_head_diff(cmd):
             return subprocess.CompletedProcess(cmd, returncode=128, stdout="", stderr="fatal: boom")
         return orig_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=failing_diff_run):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=failing_diff_run),
+    ):
         req = _req(str(f))
         resp = await api_file_diff(req)
     assert resp.status == 200
@@ -422,12 +453,14 @@ async def test_timeout_after_preflight_reports_error_not_not_git(tmp_path, git_s
     orig_run = subprocess.run
 
     def slow_diff_run(cmd, **kwargs):
-        if "diff" in cmd and "HEAD" in cmd:
+        if _is_head_diff(cmd):
             raise subprocess.TimeoutExpired(cmd, 10)
         return orig_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=slow_diff_run):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=slow_diff_run),
+    ):
         req = _req(str(f))
         resp = await api_file_diff(req)
     assert resp.status == 200
@@ -457,8 +490,10 @@ async def test_git_output_is_decoded_as_utf8(tmp_path, git_seed):
             calls.append(kwargs)
         return original_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run),
+    ):
         response = await api_file_diff(_req(str(target)))
 
     body = json.loads(response.body)
@@ -488,14 +523,16 @@ async def test_textconv_hardening(tmp_path, git_seed):
         calls.append(cmd)
         return orig_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run),
+    ):
         req = _req(str(f))
         resp = await api_file_diff(req)
 
     assert resp.status == 200
     # Find the diff command and verify hardening flags
-    diff_cmds = [c for c in calls if "diff" in c and "HEAD" in c]
+    diff_cmds = [c for c in calls if _is_head_diff(c)]
     assert len(diff_cmds) >= 1
     diff_cmd = diff_cmds[0]
     assert "-c" in diff_cmd
@@ -522,8 +559,10 @@ async def test_git_env_nosystem(tmp_path, git_seed):
             envs.append(kwargs["env"])
         return orig_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=spy_run),
+    ):
         req = _req(str(f))
         await api_file_diff(req)
 
@@ -540,9 +579,11 @@ async def test_timeout_returns_not_git(tmp_path):
     def timeout_run(cmd, **kwargs):
         raise subprocess.TimeoutExpired(cmd, 5)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=timeout_run), \
-         patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=timeout_run),
+        patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False),
+    ):
         req = _req(str(f))
         resp = await api_file_diff(req)
     assert resp.status == 200
@@ -557,9 +598,14 @@ async def test_sel_audit_logging_on_success(tmp_path):
     f.write_text("content")
 
     mock_sel = _mock_sel()
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=mock_sel), \
-         patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=subprocess.CalledProcessError(1, "git")):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=mock_sel),
+        patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=False),
+        patch(
+            "kiro_crew.dashboard.handlers.files.subprocess.run",
+            side_effect=subprocess.CalledProcessError(1, "git"),
+        ),
+    ):
         req = _req(str(f))
         await api_file_diff(req)
 
@@ -630,14 +676,20 @@ async def test_untracked_diff_is_redacted(tmp_path, git_seed):
 
 @pytest.mark.asyncio
 @requires_git
-async def test_a_credential_straddling_the_read_cap_is_still_masked(tmp_path, git_seed):
+async def test_a_credential_straddling_the_read_cap_is_still_masked(
+    tmp_path, git_seed, monkeypatch
+):
     """Neither field may be truncated before the redaction pass.
 
     Slicing first cuts the tail a credential pattern needs to match, and the
     surviving prefix is then served as real bytes. The offset is arrangeable by
     whoever writes the file, so this pins the ordering rather than the cap: the
-    pass sees whole text, and truncating afterwards is the only safe order.
+    pass sees whole text, and truncating afterwards is the only safe order. The
+    pair budget is lifted so the masked bodies are served, not ``too_large``.
     """
+    monkeypatch.setattr(files_mod, "bytes_over_budget", lambda total: False)
+    monkeypatch.setattr(files_mod, "within_pair_budget", lambda old, new: True)
+    monkeypatch.setattr(files_mod, "_FILE_DIFF_PAIR_MAX_BYTES", 32 * 1024 * 1024)
     _git_repo(tmp_path, git_seed)
     f = tmp_path / "padded.txt"
     # Places the token across the byte offset the sibling endpoint caps at.
@@ -676,7 +728,7 @@ def _noise(rng, alphabet: str, n: int) -> str:
 
 def _fragments(secret: str, width: int = 8) -> set[str]:
     """Every *width*-char window of *secret*: what a split could leave behind."""
-    return {secret[i:i + width] for i in range(len(secret) - width + 1)}
+    return {secret[i : i + width] for i in range(len(secret) - width + 1)}
 
 
 def _assert_no_fragment(body: dict, secrets: list[str]) -> None:
@@ -714,13 +766,18 @@ async def test_an_edit_inside_a_key_block_serves_no_key_text(tmp_path, git_seed,
     its middle and its end.
     """
     import random
+
     rng = random.Random(f"{kind}-{edited}")
     body = [_noise(rng, _B64, 64) for _ in range(25)]
     new_body = list(body)
     new_body[edited] = _noise(rng, _B64, 64)
     filler = "\n".join(f"line {i}" for i in range(20)) + "\n"
     f = _commit_then_write(
-        tmp_path, git_seed, "key.txt", filler + _pem(kind, body) + filler, filler + _pem(kind, new_body) + filler
+        tmp_path,
+        git_seed,
+        "key.txt",
+        filler + _pem(kind, body) + filler,
+        filler + _pem(kind, new_body) + filler,
     )
 
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
@@ -745,7 +802,9 @@ async def test_a_long_line_above_a_hunk_serves_no_token_text(tmp_path, git_seed,
     assert token not in redact_credentials(line)[0], "fixture must be a shape the redactor masks"
     rows = [line] + [f"  row {i}" for i in range(30)]
     old = "\n".join(rows) + "\n"
-    f = _commit_then_write(tmp_path, git_seed, "cfg.txt", old, old.replace("  row 20\n", "  row 20 edited\n"))
+    f = _commit_then_write(
+        tmp_path, git_seed, "cfg.txt", old, old.replace("  row 20\n", "  row 20 edited\n")
+    )
 
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
@@ -760,6 +819,7 @@ async def test_a_long_line_above_a_hunk_serves_no_token_text(tmp_path, git_seed,
 async def test_an_untracked_key_is_masked_whole(tmp_path, git_seed):
     """The untracked branch diffs the masked body too, not git's raw patch."""
     import random
+
     rng = random.Random("untracked")
     _git_repo(tmp_path, git_seed)
     (tmp_path / "init.txt").write_text("x")
@@ -790,8 +850,10 @@ async def test_a_failed_masked_diff_serves_no_patch(tmp_path, git_seed):
             return subprocess.CompletedProcess(cmd, returncode=2, stdout="", stderr="boom")
         return orig_run(cmd, **kwargs)
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=failing_no_index):
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch("kiro_crew.dashboard.handlers.files.subprocess.run", side_effect=failing_no_index),
+    ):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
     assert body["status"] == "error"
@@ -809,8 +871,12 @@ async def test_a_refused_checked_open_serves_no_patch(tmp_path, git_seed):
     f = _commit_then_write(tmp_path, git_seed, "a.txt", "one\n", "two\n")
     denied = files_mod._OpenDenied("symlink_refused", str(f))
 
-    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()), \
-         patch("kiro_crew.dashboard.handlers.files._open_checked_file", return_value=denied) as opened:
+    with (
+        patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()),
+        patch(
+            "kiro_crew.dashboard.handlers.files._open_checked_file", return_value=denied
+        ) as opened,
+    ):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
     opened.assert_called_once()
@@ -832,7 +898,11 @@ async def test_a_crlf_file_diffs_only_the_edited_line(tmp_path, git_seed):
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
-    changed = [ln for ln in body["diff"].splitlines() if ln[:1] in "+-" and not ln.startswith(("+++", "---"))]
+    changed = [
+        ln
+        for ln in body["diff"].splitlines()
+        if ln[:1] in "+-" and not ln.startswith(("+++", "---"))
+    ]
     assert changed == ["-b", "+B"]
 
 
@@ -847,7 +917,7 @@ async def test_a_form_feed_line_stays_one_patch_line(tmp_path, git_seed):
 
     lines = body["diff"].split("\n")
     first = next(i for i, ln in enumerate(lines) if ln.startswith("@@"))
-    assert lines[first + 1:] == [" a", " \x0cb", "-c", "+C"]
+    assert lines[first + 1 :] == [" a", " \x0cb", "-c", "+C"]
 
 
 @pytest.mark.asyncio
@@ -889,18 +959,19 @@ async def test_binary_diff_does_not_open_working_file(tmp_path, git_seed, monkey
         _git_repo(tmp_path, git_seed)
         f = tmp_path / name
     f.write_bytes(b"new\0" * 16)
-    monkeypatch.setattr(files_mod, "_FILE_DIFF_MAX_BYTES", 8)
+    monkeypatch.setattr(files_mod, "_FILE_DIFF_PAIR_MAX_BYTES", 8)
     monkeypatch.setattr(files_mod, "redact", lambda text: text.replace(name, "masked.bin"))
 
-    with patch.object(files_mod, "_sel", return_value=_mock_sel()), \
-         patch.object(files_mod, "_open_checked_file") as opened:
+    with (
+        patch.object(files_mod, "_sel", return_value=_mock_sel()),
+        patch.object(files_mod, "_open_checked_file") as opened,
+    ):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
     opened.assert_not_called()
     assert body["status"] == ("modified" if tracked else "untracked")
     assert body["diff"] == (
-        "diff --git a/masked.bin b/masked.bin\n"
-        "Binary files a/masked.bin and b/masked.bin differ"
+        "diff --git a/masked.bin b/masked.bin\n" "Binary files a/masked.bin and b/masked.bin differ"
     )
 
 
@@ -908,10 +979,15 @@ async def test_binary_diff_does_not_open_working_file(tmp_path, git_seed, monkey
 @requires_git
 @pytest.mark.parametrize("source", ["untracked", "working", "head"])
 @pytest.mark.parametrize("size", [8, 9])
-async def test_text_diff_size_bound(tmp_path, git_seed, monkeypatch, source, size):
-    """Whole bodies at the byte cap work; overflow is never redacted as a prefix."""
+async def test_text_diff_size_bound(
+    tmp_path, git_seed, monkeypatch, source, size, _paged_diff_jobs
+):
+    """Whole bodies at the byte cap work; overflow is never redacted as a prefix.
+
+    Past the cap the answer is ``too_large``, never a cut body, and starts no paged diff.
+    """
     cap = 8
-    monkeypatch.setattr(files_mod, "_FILE_DIFF_MAX_BYTES", cap)
+    monkeypatch.setattr(files_mod, "_FILE_DIFF_PAIR_MAX_BYTES", cap)
     text = "x" * size
     if source == "untracked":
         _git_repo(tmp_path, git_seed)
@@ -921,13 +997,20 @@ async def test_text_diff_size_bound(tmp_path, git_seed, monkeypatch, source, siz
         old, new = (text, "new\n") if source == "head" else ("old\n", text)
         f = _commit_then_write(tmp_path, git_seed, "text.txt", old, new)
 
-    with patch.object(files_mod, "_sel", return_value=_mock_sel()), \
-         patch.object(files_mod, "redact", wraps=files_mod.redact) as redacted:
+    with (
+        patch.object(files_mod, "_sel", return_value=_mock_sel()),
+        patch.object(files_mod, "redact", wraps=files_mod.redact) as redacted,
+    ):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
     if size > cap and source != "head":
-        assert body["status"] == "error"
+        # git's own verdict on the file, so the panel opens a real edit.
+        assert body["status"] == ("untracked" if source == "untracked" else "modified")
+        assert body["reason"] == "too_large"
+        assert "diff_id" not in body
+        assert _paged_diff_jobs == []
         assert body["diff"] == ""
+        assert body["original"] == ""
         assert all(call.args[0] not in (text, text[:cap]) for call in redacted.call_args_list)
     elif source == "head":
         # The cap bounds the working-file read only. HEAD is redacted whole,
@@ -943,9 +1026,313 @@ async def test_text_diff_size_bound(tmp_path, git_seed, monkeypatch, source, siz
 
 @pytest.mark.asyncio
 @requires_git
+@pytest.mark.parametrize("over", [False, True])
+async def test_a_staged_new_file_is_modified_on_both_sides_of_the_budget(
+    tmp_path, git_seed, monkeypatch, over, _paged_diff_jobs
+):
+    """A file the index adds is ``modified``, inside the budget and past it.
+
+    The panel opens the diff by itself on ``modified`` only, so ``untracked`` past
+    the budget would leave a staged new file in source view.
+    """
+    monkeypatch.setattr(files_mod, "bytes_over_budget", lambda total: over)
+    _commit_then_write(tmp_path, git_seed, "seed.txt", "seed\n", "seed\n")
+    f = tmp_path / "added.txt"
+    f.write_text("added\n", encoding="utf-8")
+    _git(tmp_path, "add", "added.txt")
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert body["status"] == "modified"
+    assert body.get("reason") == ("too_large" if over else None)
+    assert _paged_diff_jobs == []
+
+
+@pytest.mark.asyncio
+@requires_git
+@pytest.mark.parametrize("over", [False, True])
+async def test_an_ignored_file_is_clean_on_both_sides_of_the_budget(
+    tmp_path, git_seed, monkeypatch, over
+):
+    """Git lists no ``??`` line for an ignored file, so it is not ``untracked``."""
+    monkeypatch.setattr(files_mod, "bytes_over_budget", lambda total: over)
+    _commit_then_write(tmp_path, git_seed, ".gitignore", "*.log\n", "*.log\n")
+    f = tmp_path / "run.log"
+    f.write_text("line\n", encoding="utf-8")
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert body["status"] == "clean"
+
+
+@pytest.mark.asyncio
+@requires_git
+@pytest.mark.parametrize(
+    "state, status", [("staged", "modified"), ("ignored", "clean"), ("new", "untracked")]
+)
+async def test_a_file_past_the_budget_before_the_first_commit(
+    tmp_path, git_seed, monkeypatch, state, status, _paged_diff_jobs
+):
+    """With no commit yet the index entry decides, so a staged first file opens its diff."""
+    monkeypatch.setattr(files_mod, "bytes_over_budget", lambda total: True)
+    _git_repo(tmp_path, git_seed)
+    (tmp_path / ".gitignore").write_text("*.log\n", encoding="utf-8")
+    f = tmp_path / ("run.log" if state == "ignored" else "first.txt")
+    f.write_text("first\n", encoding="utf-8")
+    if state == "staged":
+        _git(tmp_path, "add", f.name)
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert (body["status"], body["reason"]) == (status, "too_large")
+    assert _paged_diff_jobs == []
+
+
+@pytest.mark.asyncio
+@requires_git
+@pytest.mark.parametrize("state", ["staged", "ignored"])
+async def test_a_failed_head_probe_past_the_budget_is_an_error_not_an_unborn_repo(
+    tmp_path, git_seed, monkeypatch, state
+):
+    """Only git's quiet exit 1 reads as "HEAD holds no such file"."""
+    monkeypatch.setattr(files_mod, "bytes_over_budget", lambda total: True)
+    _git_repo(tmp_path, git_seed)
+    (tmp_path / ".gitignore").write_text("*.log\n", encoding="utf-8")
+    f = tmp_path / ("run.log" if state == "ignored" else "first.txt")
+    f.write_text("first\n", encoding="utf-8")
+    if state == "staged":
+        _git(tmp_path, "add", f.name)
+    real = files_mod.platform_compat.run_killing_tree_on_timeout
+
+    def failed_head_probe(argv, *a, **k):
+        if "--verify" in argv:
+            return subprocess.CompletedProcess(argv, 128, b"", b"fatal: not a git repository")
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(files_mod.platform_compat, "run_killing_tree_on_timeout", failed_head_probe)
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert (body["status"], body["reason"]) == ("error", "too_large")
+
+
+@pytest.mark.asyncio
+@requires_git
+@pytest.mark.parametrize("over", [False, True])
+async def test_a_size_probe_that_times_out_keeps_too_large_for_a_big_working_file(
+    tmp_path, git_seed, monkeypatch, over, _paged_diff_jobs
+):
+    """Git's failure costs the status only: the panel still mounts the paged diff."""
+    monkeypatch.setattr(files_mod, "bytes_over_budget", lambda total: over)
+    f = _commit_then_write(tmp_path, git_seed, "slow.txt", "old\n", "new\n")
+    real = files_mod.platform_compat.run_killing_tree_on_timeout
+
+    def slow_size(argv, *a, **k):
+        if "cat-file" in argv:
+            raise subprocess.TimeoutExpired(argv, 5)
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(files_mod.platform_compat, "run_killing_tree_on_timeout", slow_size)
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert body["status"] == "error"
+    assert body.get("reason") == ("too_large" if over else None)
+    assert _paged_diff_jobs == []
+
+
+@pytest.mark.asyncio
+@requires_git
+async def test_a_size_probe_git_did_not_answer_reads_no_head_body(tmp_path, git_seed, monkeypatch):
+    """Only git's "no such path" exit reads as an empty HEAD side; a killed probe is an error."""
+    f = _commit_then_write(tmp_path, git_seed, "big.txt", "old\n", "new\n")
+    real = files_mod.platform_compat.run_killing_tree_on_timeout
+    shown = []
+
+    def killed_size(argv, *a, **k):
+        if "cat-file" in argv:
+            return subprocess.CompletedProcess(argv, -9, "", "")
+        if "show" in argv:
+            shown.append(argv)
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(files_mod.platform_compat, "run_killing_tree_on_timeout", killed_size)
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert (body["status"], body["original"], body["diff"]) == ("error", "", "")
+    assert shown == []
+
+
+@pytest.mark.asyncio
+@requires_git
+async def test_heads_size_and_body_are_read_from_one_object(tmp_path, git_seed, monkeypatch):
+    """HEAD is named once: a commit landing between the reads changes none of them."""
+    f = _commit_then_write(tmp_path, git_seed, "a.txt", "old\n", "new\n")
+    real = files_mod.platform_compat.run_killing_tree_on_timeout
+    read = []
+
+    diffs = []
+
+    def recorded(argv, *a, **k):
+        if "cat-file" in argv or "show" in argv:
+            read.append(argv[-1])
+        if _is_head_diff(argv):
+            diffs.append(argv)
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(files_mod.platform_compat, "run_killing_tree_on_timeout", recorded)
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert body["original"] == "old\n"
+    assert len(read) == 2 and read[0] == read[1] and re.fullmatch(r"[0-9a-f]{40,64}", read[0])
+    # The patch names the same commit by id, not `HEAD`, which could move meanwhile.
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    ).stdout.strip()
+    assert diffs and all(head in argv and "HEAD" not in argv for argv in diffs)
+
+
+@pytest.mark.asyncio
+@requires_git
+async def test_a_git_probe_the_host_will_not_start_is_an_error_answer(
+    tmp_path, git_seed, monkeypatch
+):
+    """A spawn the OS refuses is git failing, answered as one, not a failed request."""
+    f = _commit_then_write(tmp_path, git_seed, "a.txt", "old\n", "new\n")
+    real = files_mod.platform_compat.run_killing_tree_on_timeout
+
+    def refused(argv, *a, **k):
+        if "--verify" in argv:
+            raise PermissionError("git")
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(files_mod.platform_compat, "run_killing_tree_on_timeout", refused)
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        resp = await api_file_diff(_req(str(f)))
+
+    assert (resp.status, json.loads(resp.body)["status"]) == (200, "error")
+
+
+@pytest.mark.asyncio
+@requires_git
+async def test_a_staged_file_committed_mid_request_is_still_an_addition_to_the_named_commit(
+    tmp_path, git_seed, monkeypatch
+):
+    """The status of a file past the budget is against the commit the request named.
+
+    A commit landing after that commit was named empties `git status`; read alone,
+    it would call the addition `clean`.
+    """
+    monkeypatch.setattr(files_mod, "bytes_over_budget", lambda total: True)
+    _commit_then_write(tmp_path, git_seed, "seed.txt", "seed\n", "seed\n")
+    f = tmp_path / "added.txt"
+    f.write_text("added\n", encoding="utf-8")
+    _git(tmp_path, "add", "added.txt")
+    real = files_mod.platform_compat.run_killing_tree_on_timeout
+
+    def commit_before_status(argv, *a, **k):
+        if "status" in argv:
+            _git(tmp_path, "commit", "-m", "lands mid-request")
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(
+        files_mod.platform_compat, "run_killing_tree_on_timeout", commit_before_status
+    )
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert (body["status"], body["reason"]) == ("modified", "too_large")
+
+
+@pytest.mark.asyncio
+@requires_git
+async def test_a_first_commit_landing_mid_request_leaves_a_staged_file_an_addition(
+    tmp_path, git_seed, monkeypatch
+):
+    """With no commit named, the index alone says the file is added against no baseline."""
+    monkeypatch.setattr(files_mod, "bytes_over_budget", lambda total: True)
+    _git_repo(tmp_path, git_seed)
+    f = tmp_path / "first.txt"
+    f.write_text("first\n", encoding="utf-8")
+    _git(tmp_path, "add", "first.txt")
+    real = files_mod.platform_compat.run_killing_tree_on_timeout
+
+    def commit_before_status(argv, *a, **k):
+        if "status" in argv:
+            _git(tmp_path, "commit", "-m", "the first commit, mid-request")
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(
+        files_mod.platform_compat, "run_killing_tree_on_timeout", commit_before_status
+    )
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert (body["status"], body["reason"]) == ("modified", "too_large")
+
+
+@pytest.mark.asyncio
+@requires_git
+async def test_no_commit_yet_never_asks_for_the_live_ref_again(tmp_path, git_seed, monkeypatch):
+    """Before the first commit no diff names `HEAD`, which a first commit could move."""
+    _git_repo(tmp_path, git_seed)
+    f = tmp_path / "first.txt"
+    f.write_text("first\n", encoding="utf-8")
+    real = files_mod.platform_compat.run_killing_tree_on_timeout
+    named_head = []
+
+    def recorded(argv, *a, **k):
+        if "HEAD" in argv:
+            named_head.append(argv)
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(files_mod.platform_compat, "run_killing_tree_on_timeout", recorded)
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert body["status"] == "untracked"
+    assert named_head == []
+
+
+@pytest.mark.asyncio
+@requires_git
+async def test_an_untracked_file_past_the_budget_stays_untracked(tmp_path, git_seed, monkeypatch):
+    """The ``??`` line is still read past the budget, in a repo with a commit."""
+    monkeypatch.setattr(files_mod, "bytes_over_budget", lambda total: True)
+    _commit_then_write(tmp_path, git_seed, "seed.txt", "seed\n", "seed\n")
+    f = tmp_path / "new.txt"
+    f.write_text("new\n", encoding="utf-8")
+
+    with patch.object(files_mod, "_sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert (body["status"], body["reason"]) == ("untracked", "too_large")
+
+
+@pytest.mark.asyncio
+@requires_git
 async def test_unchanged_file_over_the_cap_is_clean(tmp_path, git_seed, monkeypatch):
     """The size bound guards the masked text diff only, not the clean verdict."""
-    monkeypatch.setattr(files_mod, "_FILE_DIFF_MAX_BYTES", 8)
+    monkeypatch.setattr(files_mod, "_FILE_DIFF_PAIR_MAX_BYTES", 8)
     text = "x" * 32 + "\n"
     f = _commit_then_write(tmp_path, git_seed, "text.txt", text, text)
 
@@ -959,20 +1346,23 @@ async def test_unchanged_file_over_the_cap_is_clean(tmp_path, git_seed, monkeypa
 
 @pytest.mark.asyncio
 @requires_git
-async def test_changed_binary_with_head_over_the_cap_keeps_the_summary(tmp_path, git_seed, monkeypatch):
+async def test_changed_binary_with_head_over_the_cap_keeps_the_summary(
+    tmp_path, git_seed, monkeypatch
+):
     """A large committed binary still gets its summary, not an error."""
     name = "fixture-name.bin"
     f = _commit_then_write(tmp_path, git_seed, name, "old\0" * 16, "new\0")
-    monkeypatch.setattr(files_mod, "_FILE_DIFF_MAX_BYTES", 8)
+    monkeypatch.setattr(files_mod, "_FILE_DIFF_PAIR_MAX_BYTES", 8)
     monkeypatch.setattr(files_mod, "redact", lambda text: text.replace(name, "masked.bin"))
 
-    with patch.object(files_mod, "_sel", return_value=_mock_sel()), \
-         patch.object(files_mod, "_open_checked_file") as opened:
+    with (
+        patch.object(files_mod, "_sel", return_value=_mock_sel()),
+        patch.object(files_mod, "_open_checked_file") as opened,
+    ):
         body = json.loads((await api_file_diff(_req(str(f)))).body)
 
     opened.assert_not_called()
     assert body["status"] == "modified"
     assert body["diff"] == (
-        "diff --git a/masked.bin b/masked.bin\n"
-        "Binary files a/masked.bin and b/masked.bin differ"
+        "diff --git a/masked.bin b/masked.bin\n" "Binary files a/masked.bin and b/masked.bin differ"
     )

@@ -1255,6 +1255,19 @@ class AcpSessionHandle:
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None
+    #: Whether a KAS job's wake turn is open in this queue (its ``turn_start`` queued,
+    #: its ``turn_end`` not yet), and the permission requests it raised, newest last:
+    #: a channel refuses those asks whoever reads them (``slack.wake_turns``).
+    _job_wake_open: bool = False
+    wake_request_ids: tuple[str | int, ...] = ()
+    #: Job wake turns started in this queue, and the number of the last one whose
+    #: ``turn_end`` was queued: a reader cancels a wake only while it still runs.
+    job_wake_seq: int = 0
+    job_wake_ended_seq: int = 0
+    #: ``(start frame, its number)`` of recent job wakes: a frame put back in the queue
+    #: (``_rearm_agent_turn``) keeps its number instead of taking a new one.
+    job_wake_starts: tuple[tuple[object, int], ...] = ()
+    _job_wake_open_seq: int = 0
 
     # The command list a KAS session's ``available_commands_update`` last listed,
     # bounded and scrubbed (``session_handle_kas._handle_kas_update``). Replaced, never
