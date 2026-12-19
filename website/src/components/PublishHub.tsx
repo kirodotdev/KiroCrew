@@ -418,6 +418,16 @@ export function PublishHub({
         setPreview(null)
         setScanBlocked(null)
         setContentDigest('')
+        // A failed publish's error (for example "unpublish first") no longer applies.
+        setResult(null)
+      },
+      // A 409 means the publication changed under the panel, so an open preview was
+      // built for one that no longer exists.
+      onError: (error: unknown) => {
+        if ((error as { status?: number } | null)?.status !== 409) return
+        setPreview(null)
+        setScanBlocked(null)
+        setContentDigest('')
       },
     })
   }
@@ -669,13 +679,16 @@ export function PublishHub({
     <div data-testid="publish-hub-publication" className="px-3 py-2.5 rounded-md border border-border space-y-2">
       <div className="flex items-center gap-2 text-sm font-medium text-text">
         <Globe size={16} className="text-accent shrink-0" />
+        {/* An expired card names only its destination: the line below carries the date. */}
         {publication.expired
-          ? i18nT('pages.artifactDetailPage.published_to_provider_expired', {
-            provider: publicationLabel,
-            date: fmtDate(publication.expires_at),
-          })
+          ? publicationLabel
           : i18nT('pages.artifactDetailPage.published_to_provider', { provider: publicationLabel })}
       </div>
+      {publication.expired && (
+        <p className="text-[12px] text-warn-text">
+          {i18nT('components.publishHub.previous_link_expired', { date: fmtDate(publication.expires_at) })}
+        </p>
+      )}
       {publicationUrl && (
         <div className="text-[12px] font-mono text-text break-all">{publicationUrl}</div>
       )}
@@ -744,12 +757,6 @@ export function PublishHub({
         <span className="text-sm font-semibold text-text-strong">{i18nT('components.publishHub.publish')}</span>
         {onClose && <Btn onClick={onClose} aria-label={i18nT('components.publishHub.close_publish_panel')}><X size={12} /></Btn>}
       </div>
-
-      {expiredPublication && (
-        <p className="mb-3 text-[12px] text-warn-text">
-          {i18nT('components.publishHub.previous_link_expired', { date: fmtDate(expiredPublication.expires_at) })}
-        </p>
-      )}
 
       {/* Above the list / destination switch, so every view shows the publication and a
           pending or refused withdrawal: an expired publication opens on its own

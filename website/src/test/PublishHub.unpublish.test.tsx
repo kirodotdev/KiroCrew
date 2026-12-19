@@ -310,6 +310,7 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     const REFUSED = 'This artifact is published to markbin. Unpublish it first to publish elsewhere.'
     fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
+      if (init?.method === 'DELETE') return new Response(JSON.stringify({ slug: 'test-doc', publication: null }), { status: 200 })
       if (init?.method === 'POST' && url.includes('/api/artifacts/test-doc/publish')) {
         return new Response(JSON.stringify({ error: REFUSED }), { status: 409 })
       }
@@ -328,6 +329,51 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     if (ack) fireEvent.click(within(ack).getAllByRole('button').at(-1) as HTMLElement)
     expect(await screen.findByText(new RegExp(REFUSED.slice(0, 30)))).toBeTruthy()
     expect(screen.getByRole('button', { name: /^unpublish$/i })).toBeTruthy()
+
+    // Following the instruction clears it: the refusal no longer applies.
+    fireEvent.click(screen.getByRole('button', { name: /^unpublish$/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    await waitFor(() => expect(deletes(fetchSpy)).toHaveLength(1))
+    await waitFor(() => expect(screen.queryByText(new RegExp(REFUSED.slice(0, 30)))).toBeNull())
+  })
+
+  it('drops an open publish preview when a 409 shows the publication changed', async () => {
+    const sharing = {
+      ...coreDescriptor,
+      capabilities: ['sharing'],
+      sharing_model: { supports_private: true, supports_shared: false, supports_public: true },
+    }
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'DELETE') {
+        return new Response(JSON.stringify({ error: 'artifact test-doc is not published' }), { status: 409 })
+      }
+      if (url.includes('/api/artifacts/publish-providers')) {
+        return new Response(JSON.stringify({ providers: [sharing], kind: 'markdown' }), { status: 200 })
+      }
+      if (url.includes('/api/publish-providers')) return new Response(JSON.stringify({ providers: [] }), { status: 200 })
+      return new Response('{}', { status: 200 })
+    })
+    const { rerender } = render(<PublishHub artifact={artifact(publication({ visibility: 'PRIVATE' }))} />, { wrapper })
+    fireEvent.click(await screen.findByText('MarkBin'))
+    fireEvent.click(await screen.findByRole('button', { name: /^publish$/i }))
+    expect(await screen.findByRole('button', { name: /save privately|confirm/i })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^unpublish$/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    expect(await screen.findByText(/is not published/)).toBeTruthy()
+    // The refetch finds the copy already withdrawn by another tab.
+    rerender(<PublishHub artifact={artifact(null)} />)
+    expect(await screen.findByRole('radio', { name: /private/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /save privately|confirm/i })).toBeNull()
+  })
+
+  it('shows an expired publication\'s date once', async () => {
+    mockFetch(fetchSpy, () => new Response('{}', { status: 200 }))
+    render(<PublishHub artifact={artifact(publication({ expired: true, expires_at: '2026-01-01T00:00:00Z' }))} />, { wrapper })
+    expect(await screen.findByRole('button', { name: /^remove expired copy$/i })).toBeTruthy()
+    expect(screen.getAllByText(/expired on/i)).toHaveLength(1)
+    // The warning that a new link is created stays.
+    expect(screen.getByText(/publishing again creates a new link/i)).toBeTruthy()
   })
 
   it('shows a pending or refused withdrawal when a reopened panel lands on the expired destination', async () => {
