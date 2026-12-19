@@ -824,13 +824,18 @@ export function FeaturePreviewsSection() {
             each session start (`acp.chat_runtime_sharing.chat_runtime_sharing_enabled`).
             NO ingress button: there is no new page, only fewer processes. Its
             per-harness switches show only while it is on, inside the same row;
-            the gateway checks both. */}
+            the gateway checks both. With Runtime Fabric on the gateway shares
+            whatever this stores, so the row shows on and is locked.
+            shortcut: reads the SAVED Fabric flag, not the value the gateway froze
+            at start, so between saving Fabric and the restart it shows what holds
+            after the restart; serve the frozen value if that gap matters. */}
         {!previewsOff && (
           <div>
             <SettingsToggle
               label={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')}
               hint={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_desc')}
-              checked={chatRuntimeSharing}
+              checked={chatRuntimeSharing || runtimeFabric}
+              disabled={runtimeFabric}
               onChange={v => setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, v)}
             />
             {chatRuntimeSharing && <ChatRuntimeSharingHarnessRows />}
