@@ -264,7 +264,9 @@ export const SESSION_START_REPEAT_REFUSAL_AT = 2
  * different failure, not a third start), or a row that OPENS a turn of its own
  * -- a nudge, a sub-agent completion, or an `inject` that `injectOpensTurn`
  * classifies as new work -- since a failure before such a row belongs to a
- * different turn and must not cost this turn its first Resume.
+ * different turn and must not cost this turn its first Resume. A typed `/agent`
+ * switch line (`meta.announced`) stops it too, though the picker's switch
+ * notice is walked past: the next start runs on the agent just typed.
  */
 export function sessionStartFailureStreak(messages: readonly ChatMessage[]): number {
   let streak = 0
@@ -277,6 +279,8 @@ export function sessionStartFailureStreak(messages: readonly ChatMessage[]): num
     if (isStopEvent(m)) break
     if (m.role === 'nudge' || m.role === 'subagent') break
     if (injectOpensTurn(m as { role: string; meta?: Record<string, unknown> | null })) break
+    // A typed `/agent` switch line puts the next start on another agent.
+    if (m.role === 'assistant' && (m.meta as { announced?: unknown } | undefined)?.announced === true) break
     if ((m.role === 'user' || m.role === 'assistant') && m.content) {
       if (m.role === 'assistant' && isSystemNoticeKind(m.kind ?? (m.meta as { kind?: string } | undefined)?.kind)) continue
       break

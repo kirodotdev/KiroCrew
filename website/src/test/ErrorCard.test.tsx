@@ -869,6 +869,19 @@ describe('sessionStartFailureStreak mirrors the server scan', () => {
     expect(isSessionStartFailed(row('error', { content: 'timed out' }))).toBe(false)
   })
 
+  it('a typed /agent switch starts the count over; the picker notice is walked past', () => {
+    const typed = (agent = 'B') => row('assistant', { content: `Switched to agent: ${agent}`, meta: { kind: 'session_switch', announced: true } })
+    const picker = row('assistant', { content: 'Switched agent to B', meta: { kind: 'session_switch' } })
+    const hi = row('user', { content: 'hi' })
+    expect(sessionStartFailureStreak([hi, failed(), resumed(), failed()])).toBe(2)
+    expect(sessionStartFailureStreak([hi, failed(), typed(), resumed(), failed()])).toBe(1)
+    expect(sessionStartFailureStreak([hi, failed(), picker, resumed(), failed()])).toBe(2)
+    expect(sessionStartFailureStreak([hi, failed(), typed('B'), resumed(), failed(), typed('C')])).toBe(0)
+    expect(sessionStartFailureStreak([hi, failed(), typed('B'), resumed(), failed(), typed('C'), resumed(), failed()])).toBe(1)
+    const userWithMark = row('user', { content: 'again', meta: { kind: 'session_switch', announced: true } })
+    expect(sessionStartFailureStreak([failed(), userWithMark, failed()])).toBe(1)
+  })
+
   it('never counts an untagged timeout -- the kind decides, not the prose', () => {
     const untagged = () => row('error', { content: 'Request session/new timed out after 90s' })
     expect(sessionStartFailureStreak([row('user', { content: 'hi' }), untagged(), resumed(), untagged()])).toBe(0)

@@ -245,6 +245,13 @@ function announcedRole(row: AnnouncementTail | undefined): string | undefined {
   return row?.role === 'card' && (row.meta?.card as { surface?: unknown } | undefined)?.surface === 'pinned' ? 'notice' : row?.role
 }
 
+/** The switch line a typed `/agent` asked the route to announce: a notice that
+ *  confirms the reader's own command, so it is spoken, alone, as a status. Only
+ *  the route's assistant row carries the mark. */
+function isAnnouncedSwitch(row: AnnouncementTail | undefined): boolean {
+  return row?.role === 'assistant' && (row.kind ?? row.meta?.kind) === 'session_switch' && row.meta?.announced === true
+}
+
 function priorJudgement({ row, speaker }: PriorRow, assistantName: string | undefined, next: RowKind, running: boolean): PriorJudgement {
   const silent = (wait = false): PriorJudgement => ({ text: '', wait })
   // `speaker` empty: a notice, whose text is spoken alone.
@@ -256,6 +263,7 @@ function priorJudgement({ row, speaker }: PriorRow, assistantName: string | unde
   const role = announcedRole(row)
   // The reader's own row may yet resolve to a teammate's, as the tail's does.
   if (role === 'user') return speaker.own ? silent(true) : said(speaker.speaker, sentSpokenSource(row.content ?? ''))
+  if (isAnnouncedSwitch(row)) return said('', row.content ?? '')
   if (isSystemNoticeKind(row.kind ?? (row.meta?.kind as string | undefined))) return silent()
   // A reply is spoken once it has settled; a row above a later turn's tail has.
   if (role === 'streaming') return silent(true)
@@ -407,6 +415,7 @@ export function useTranscriptAnnouncement(
   // A system notice (compaction, a session reload) is an assistant row the
   // transcript draws as a status card, not a reply, so it is never spoken as one.
   const systemNotice = isSystemNoticeKind(lastMsg?.kind ?? (lastMsg?.meta?.kind as string | undefined))
+  const announcedSwitch = isAnnouncedSwitch(lastMsg)
   const content = lastMsg?.content
   const tailId = rowIdentity(lastMsg)
   settledTailRef.current = isStreaming ? '' : tailId
@@ -511,6 +520,19 @@ export function useTranscriptAnnouncement(
     const loadedNotice = baseline && (role === 'notice' || (role === 'error' && tailGatewayNotice))
     if ((!isStreaming || role === 'user' || injectSpeaker || loadedNotice) && !(newTail && role === 'user' && tailOwn) && tailId !== '') seenTails.add(tailId)
 
+    if (newTail && announcedSwitch) {
+      const text = messageAnnouncementText(content ?? '')
+      const last = lastSpokenTailRef.current
+      // Its server copy back from a reload, at the same position with the same text, is not new.
+      const sameCopy = !last.mid && tailMid !== '' && rowCount === last.count && text === last.said
+      if (!isInvisibleOnly(text) && !sameCopy) {
+        seenTails.add(tailId)
+        lastSpokenTailRef.current = { said: text, mid: tailMid, count: rowCount }
+        hold(text, false, isStreaming)
+      }
+      return
+    }
+
     // A new teammate, app, or relayed row, or an app's or scheduled task's
     // labelled `inject` row, can arrive while an assistant turn is still
     // running. Speak it before the streaming return and hold it through the
@@ -580,7 +602,7 @@ export function useTranscriptAnnouncement(
     lastSpokenTailRef.current = { said, mid: tailMid, count: rowCount }
     const speaker = assistantName || i18nT('pages.chat.assistantMessage.speaker_heading')
     hold(spoken(speaker, source), false)
-  }, [isStreaming, role, systemNotice, content, tailId, tailMid, tailGatewayNotice, userSpeaker, tailOwn, injectSpeaker, injectSource, rowCount, hold, assistantName, sessionKey, loaded, priorKey, priorsPassed, tailKind, tailSupersedes])
+  }, [isStreaming, role, systemNotice, announcedSwitch, content, tailId, tailMid, tailGatewayNotice, userSpeaker, tailOwn, injectSpeaker, injectSource, rowCount, hold, assistantName, sessionKey, loaded, priorKey, priorsPassed, tailKind, tailSupersedes])
   // Approvals. The scroller's old live region read a permission row as it
   // appeared; without it, and with the banner suppressed for the chat on
   // screen, the agent would sit blocked with nothing said. Each request is

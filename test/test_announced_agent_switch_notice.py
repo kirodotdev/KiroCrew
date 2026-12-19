@@ -59,6 +59,8 @@ async def test_a_regenerate_after_an_announced_switch_keeps_the_real_reply(tmp_p
     assert (
         sum(is_system_notice(r["role"], r.get("meta")) for r in rows) == 1
     ), "the announced switch line is read as the agent's own reply"
+    # The live region speaks the line the reader's own command asked for.
+    assert rows[0]["meta"].get("announced") is True
 
 
 @pytest.mark.asyncio
@@ -72,6 +74,7 @@ async def test_the_pickers_switch_still_writes_one_boundary_row(tmp_path, monkey
     assert [(r["content"], r["meta"]["kind"]) for r in added] == [
         (switch_announcement(WORKER), "session_switch")
     ]
+    assert "announced" not in added[0]["meta"]
     assert (await _regenerate_variants(state, slot)).count(REPLY) == 1
 
 

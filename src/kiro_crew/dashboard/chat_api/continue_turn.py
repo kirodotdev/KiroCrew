@@ -543,7 +543,9 @@ def session_start_failure_streak(messages: list[dict]) -> int:
     ``inject`` whose kind begins new work (``_TURN_OPENING_INJECT_KINDS``,
     the mirror of ``INJECT_KIND_OPENS_TURN`` in ``RecoveryCard.tsx``) -- since
     a failure before such a row belongs to a different turn and must not cost
-    this turn its first Resume. A ``recovery`` inject resumes the SAME turn and
+    this turn its first Resume. A typed ``/agent`` switch line (``meta.announced``) stops it
+    too, though the picker's switch notice is walked past: the next start runs
+    on the agent the person just typed, not the one whose starts failed. A ``recovery`` inject resumes the SAME turn and
     is walked past, which is what makes two Resume-separated failures
     consecutive.
 
@@ -572,6 +574,10 @@ def session_start_failure_streak(messages: list[dict]) -> int:
             isinstance(meta, dict) and meta.get("injectKind") in _TURN_OPENING_INJECT_KINDS
         ):
             break
+        # A typed ``/agent`` switch line puts the next start on another agent,
+        # so a failure before it is not that agent's: the count starts over.
+        if role == "assistant" and isinstance(meta, dict) and meta.get("announced") is True:
+            break
         if role in ("user", "assistant") and m.get("content") and not is_system_notice(role, meta):
             break
     return streak
@@ -598,9 +604,23 @@ def unsent_resend(
         return None
     error_row, text, meta = record
     # Rows that open, answer or end a turn. Any other row (a preparation chip, a
-    # skill load, a wire-only marker) is passed over on the way back.
+    # skill load, a wire-only marker) is passed over on the way back, and so is
+    # a typed ``/agent`` switch line: it answers no turn, and the message before
+    # it still never reached an agent.
     anchor_roles = ("user", "inject", "nudge", "subagent", "assistant", "tool", "error")
-    anchor = next((m for m in reversed(messages) if m.get("role") in anchor_roles), None)
+
+    def _typed_switch(m: dict) -> bool:
+        meta = m.get("meta")
+        return (
+            isinstance(meta, dict)
+            and meta.get("announced") is True
+            and is_system_notice(m.get("role"), meta)
+        )
+
+    anchor = next(
+        (m for m in reversed(messages) if m.get("role") in anchor_roles and not _typed_switch(m)),
+        None,
+    )
     if anchor is not error_row:
         return None
     return text, dict(meta)

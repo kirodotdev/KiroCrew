@@ -23,6 +23,7 @@ from kiro_crew.dashboard.chat_handlers import (
 from kiro_crew.dashboard.chat_utils import SESSION_START_FAILED_KIND, SYNTHETIC_RECOVERY_KIND
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+from kiro_crew.system_notice_kinds import SESSION_SWITCH_KIND
 
 
 def _make_app(state: DashboardState) -> web.Application:
@@ -671,6 +672,21 @@ def _resumed(slot: _ChatSlot) -> None:
     )
 
 
+def _typed_switch(slot: _ChatSlot, agent: str = "B") -> None:
+    """Append the line a typed ``/agent`` switch leaves (``agent_switch`` route)."""
+    slot.append(
+        "assistant",
+        f"Switched to agent: {agent}",
+        "msg msg-a",
+        meta={"kind": SESSION_SWITCH_KIND, "announced": True},
+    )
+
+
+def _picker_switch(slot: _ChatSlot) -> None:
+    """Append the boundary row the agent picker leaves: the notice kind, no mark."""
+    slot.append("assistant", "Switched agent to B", "msg msg-a", meta={"kind": SESSION_SWITCH_KIND})
+
+
 class TestSessionStartFailureStreak:
     """The predicate mirrors `sessionStartFailureStreak` in website/src/lib/chatErrorRecovery.ts."""
 
@@ -752,6 +768,50 @@ class TestSessionStartFailureStreak:
         slot.append("error", _START_TIMEOUT, "msg msg-err")
         assert session_start_failure_streak(slot.messages) == 0
 
+    def test_a_typed_agent_switch_starts_the_count_over(self):
+        # The next start runs on the agent just typed, so the old agent's
+        # failure is not part of its streak.
+        slot = _ChatSlot("s")
+        slot.append("user", "hi", "msg msg-u")
+        _start_failed(slot)
+        _typed_switch(slot)
+        _resumed(slot)
+        _start_failed(slot)
+        assert session_start_failure_streak(slot.messages) == 1
+
+    def test_two_typed_switches_each_start_the_count_over(self):
+        slot = _ChatSlot("s")
+        slot.append("user", "hi", "msg msg-u")
+        _start_failed(slot)
+        _typed_switch(slot, "B")
+        _resumed(slot)
+        _start_failed(slot)
+        _typed_switch(slot, "C")
+        assert session_start_failure_streak(slot.messages) == 0
+        _resumed(slot)
+        _start_failed(slot)
+        assert session_start_failure_streak(slot.messages) == 1
+
+    def test_the_picker_switch_notice_is_walked_past(self):
+        # Only the typed line carries the mark; the picker's notice row keeps
+        # the walk going, as on main.
+        slot = _ChatSlot("s")
+        slot.append("user", "hi", "msg msg-u")
+        _start_failed(slot)
+        _picker_switch(slot)
+        _resumed(slot)
+        _start_failed(slot)
+        assert session_start_failure_streak(slot.messages) == 2
+
+    def test_a_user_row_carrying_the_mark_still_ends_the_streak(self):
+        slot = _ChatSlot("s")
+        _start_failed(slot)
+        slot.append(
+            "user", "again", "msg msg-u", meta={"kind": SESSION_SWITCH_KIND, "announced": True}
+        )
+        _start_failed(slot)
+        assert session_start_failure_streak(slot.messages) == 1
+
 
 class TestChatSlotContinueAfterRepeatedStartFailures:
     @pytest.mark.asyncio
@@ -821,6 +881,55 @@ class TestChatSlotContinueAfterRepeatedStartFailures:
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post("/api/chat/slots/s/continue")
             assert resp.status == 200, await resp.text()
+
+    @pytest.mark.asyncio
+    async def test_a_typed_agent_switch_keeps_the_new_agents_first_resume(self, _patched):
+        # Agent A's start times out, the person types /agent B and resumes, and
+        # B's first start times out too: that is B's first failure, so its
+        # first Resume is offered, not refused as a repeat.
+        slot = _ChatSlot("s")
+        slot.append("user", "do the thing", "msg msg-u")
+        _start_failed(slot)
+        _typed_switch(slot)
+        _resumed(slot)
+        _start_failed(slot)
+        state = _mock_state(slot)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/s/continue")
+            assert resp.status == 200, await resp.text()
+        assert len(slot._queue) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_picker_switch_between_failures_still_refuses(self, _patched):
+        slot = _ChatSlot("s")
+        slot.append("user", "do the thing", "msg msg-u")
+        _start_failed(slot)
+        _picker_switch(slot)
+        _resumed(slot)
+        _start_failed(slot)
+        state = _mock_state(slot)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/s/continue")
+            assert resp.status == 409
+            body = await resp.json()
+        assert body["code"] == "session_start_repeat"
+
+    @pytest.mark.asyncio
+    async def test_resume_after_a_typed_switch_resends_the_unsent_prompt(self, _patched):
+        # The prompt failed before dispatch, so the agent never got it; the
+        # typed switch line after the error must not hide it from Resume.
+        slot = _ChatSlot("s")
+        slot.append("user", "Leave the watchers on", "msg msg-u")
+        meta = {"code": "memory_unavailable"}
+        error = slot.append("error", "memory_unavailable: nothing sent", "msg msg-err", meta=meta)
+        slot._unsent_resends = (error, "Leave the watchers on", {"files": ["/w/a.png"]})
+        _typed_switch(slot)
+        async with TestClient(TestServer(_make_app(_mock_state(slot)))) as client:
+            resp = await client.post("/api/chat/slots/s/continue")
+            assert resp.status == 200, await resp.text()
+        (entry,) = list(slot._queue)
+        assert entry["content"] == "Leave the watchers on"
+        assert entry["meta"]["files"] == ["/w/a.png"]
 
 
 @pytest.mark.asyncio
