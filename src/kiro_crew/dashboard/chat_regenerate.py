@@ -356,10 +356,6 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "empty user message", "code": "empty_user_message"}, status=400
             )
-        if ai_idx < 0:
-            # The turn holds replies, but none the dashboard shows.
-            return _no_assistant_message()
-
         # The rewind route's Kiro Workflows guard, on this sibling door: the re-run
         # retires every row after the request, and the request can start a second
         # run, so a live run launched from it on is refused. After the refusals
@@ -374,6 +370,9 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        if ai_idx < 0:
+            # The turn holds replies, but none the dashboard shows.
+            return _no_assistant_message()
 
         ai_msg = msgs[ai_idx]
         _rv = ai_msg.get("variants")

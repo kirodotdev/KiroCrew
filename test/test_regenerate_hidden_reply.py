@@ -232,6 +232,22 @@ async def test_a_turn_holding_only_hidden_replies_is_refused(state):
     run_chat.assert_not_called()
 
 
+@pytest.mark.asyncio
+async def test_a_live_workflow_refusal_outranks_the_hidden_only_refusal(state):
+    slot = state.get_or_create_slot("s1")
+    slot.append("user", _PROMPT)
+    slot.append("assistant", _ZWSP)
+    slot.drain()
+    refusal = {"error": "a workflow started here is running", "runs": [{"id": "run-1"}]}
+
+    with patch("kiro_crew.dashboard.chat_regenerate.kas_chat.rewind_refusal", return_value=refusal):
+        status, body, run_chat, _variants, _armed = await _regenerate(state, slot)
+
+    assert (status, body["code"]) == (409, "rewind_workflow_running")
+    assert body["runs"] == [{"id": "run-1"}]
+    run_chat.assert_not_called()
+
+
 def _lone_hidden_reply(slot) -> None:
     slot.append("assistant", _ZWSP)
 

@@ -56,6 +56,17 @@ def test_every_row_shows_the_fixture_turn_stats(case: dict) -> None:
     assert [carrier(reply_turn_stats(rows, i)) for i in range(len(rows))] == case["stats"]
 
 
+def test_a_list_valued_notice_kind_is_an_ordinary_row() -> None:
+    # Stored JSON can carry any shape in ``kind``; an unhashable one must not
+    # raise from the notice-kind set lookup while the stats are read.
+    rows = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "done"},
+        {"role": "assistant", "content": "\u200b", "meta": {"kind": ["notice"]}},
+    ]
+    assert reply_turn_stats(rows, 1) is None
+
+
 def test_a_row_without_content_is_hidden_like_the_dashboard() -> None:
     # The dashboard judges a missing content key as empty and hides the row.
     rows = [{"role": "user", "content": "plan"}, {"role": "assistant"}]
