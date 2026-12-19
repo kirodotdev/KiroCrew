@@ -1386,9 +1386,10 @@ const jKasLoginRead = (r: Response) => parseJson(r, KAS_LOGIN_READ_NOT_OWNER)
  * session poll's in its remote-sessions banner, and each hand-off reads the report `apiFailure`
  * pins to the error, so journaling them would only file a dashboard-wide error report on
  * whatever route was open.
- * Named for the routes, not the denials: only the two polls (`crewPeerFolders`,
- * `instanceChatSlots`) use them; `crewPeerGet`, which backs the reads a person starts (opening
- * a crew chat window), keeps `j`. Every other refusal still journals from both polls:
+ * Named for the routes, not the denials: those two polls (`crewPeerFolders`, `instanceChatSlots`)
+ * and the Channels page's crew room polls (`crewPeerRooms`, which poll on through a restart) use
+ * them; `crewPeerGet`, which backs the reads a person starts (opening a crew chat window), keeps
+ * `j`. Every other refusal still journals from these polls:
  * `proxy_no_credential` and `proxy_unauthorized` need a person, and `proxy_peer_unreachable`
  * is a crew failing to answer outside a restart the hub runs.
  */
@@ -1398,6 +1399,7 @@ const CREW_POLL_ROUTINE: readonly BenignDenial[] = [
 ]
 const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 const jInstanceChatSlots = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
+const jCrewPeerRooms = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 
 /** Add transport failures that have no HTTP Response to the same journal as apiFailure.
  *
@@ -1711,6 +1713,7 @@ const transport: ClientTransport = {
   jKasLoginRead,
   jCrewPeerFolders,
   jInstanceChatSlots,
+  jCrewPeerRooms,
   sessionKeyHeader: _sk,
   checkSessionExpired,
   removeAuthBanner,

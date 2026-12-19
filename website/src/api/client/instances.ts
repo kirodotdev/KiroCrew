@@ -175,7 +175,7 @@ export interface RelayViewerAccount {
   startUrl?: string
 }
 
-export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, jInstanceChatSlots, sessionKeyHeader: _sk }: ClientTransport) {
+export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fetch, jInstancesDisabled, jRelayViewer, jCrewPeerFolders, jInstanceChatSlots, jCrewPeerRooms, sessionKeyHeader: _sk }: ClientTransport) {
   const registryAndTransfer = {
     // Instances (multi-instance management) — owner-only, gated by instances.enabled.
     // listInstances throws ApiError(403) when the feature is disabled; callers
@@ -403,8 +403,9 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
       fetch('/api/instances/' + encodeURIComponent(id) + '/chat-slots').then(jInstanceChatSlots),
     // The crew chat window's wire: a call on a CONNECTED peer's own chat API,
     // through the owner-only proxy. `path` is the peer path (`api/chat/...`,
-    // query included); the hub refuses anything outside `api/chat` and
-    // `api/stream`, and redacts every reply before it reaches the browser.
+    // query included); the hub refuses anything outside `api/chat`,
+    // `api/stream` and its three room routes (list, read, post), and redacts
+    // every reply before it reaches the browser.
     crewPeerGet: (instanceId: string, path: string) =>
       get(crewPeerUrl(instanceId, path)).then(j),
     // The sidebar's folder poll: a connected crew's folder tree, over the same
@@ -415,6 +416,10 @@ export function createInstancesEndpoints({ get, post, del, patch, j, jfetch: fet
     // `unknown` on purpose: the hook validates the tree it renders.
     crewPeerFolders: (instanceId: string): Promise<unknown> =>
       get(crewPeerUrl(instanceId, 'api/chat/folders')).then(jCrewPeerFolders),
+    // The Channels page's two crew room polls, `path` `api/channels` or
+    // `api/channels/<id>`: the folder poll's two routine answers are not journaled.
+    crewPeerRooms: (instanceId: string, path: string) =>
+      get(crewPeerUrl(instanceId, path)).then(jCrewPeerRooms),
     crewPeerPost: (instanceId: string, path: string, body: object = {}) =>
       post(crewPeerUrl(instanceId, path), body).then(j),
   }
