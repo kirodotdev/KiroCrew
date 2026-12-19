@@ -5372,6 +5372,8 @@
       "unpublish": "Annulla pubblicazione",
       "unpublishing": "Annullamento della pubblicazione…",
       "unpublish_failed": "Annullamento della pubblicazione non riuscito",
+      "unpublish_expired": "Rimuovi per pubblicare altrove",
+      "unpublish_failed_next_step": "Risolvi il problema qui sopra, poi riprova.",
       "unpublish_confirm_title": "Annullare la pubblicazione di questo artefatto?",
       "unpublish_confirm_body": "Il link «{{link}}» smetterà di funzionare. L'artefatto resta, e puoi pubblicarlo di nuovo su qualsiasi destinazione.",
       "unpublish_confirm_body_no_link": "Rimuove la copia pubblicata su «{{provider}}». L'artefatto resta, e puoi pubblicarlo di nuovo su qualsiasi destinazione.",

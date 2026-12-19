@@ -4,7 +4,8 @@
  *
  * Runs the REAL built SPA (website/dist) behind serveDist with every /api/**
  * call answered from fixtures, and asserts the button and the dialog text
- * before it photographs. A second, expired fixture artifact covers the card with no
+ * before it photographs. Its DELETE is held open for a still of the pending
+ * withdrawal, with the destinations disabled. A second, expired fixture artifact covers the card with no
  * link, its confirm, and a refused Unpublish: its DELETE is answered 503 so the card
  * stays with the reason shown. Usage: node scripts/capture-54400-unpublish.mjs [outDir]
  */
@@ -21,6 +22,10 @@ const LOCALES = fileURLToPath(new URL('../src/i18n/locales/', import.meta.url))
 const en = JSON.parse(readFileSync(LOCALES + 'en.manual.json', 'utf-8'))
 const generated = JSON.parse(readFileSync(LOCALES + 'en.json', 'utf-8'))
 const UNPUBLISH = en.components.publishHub.unpublish
+const UNPUBLISH_EXPIRED = en.components.publishHub.unpublish_expired
+const UNPUBLISHING = en.components.publishHub.unpublishing
+const FAILED = en.components.publishHub.unpublish_failed
+const NEXT_STEP = en.components.publishHub.unpublish_failed_next_step
 const MORE = generated.pages.artifactDetailPage.more_actions
 const PUBLISH = generated.pages.artifactDetailPage.publish
 const BACK = generated.components.publishHub.back
@@ -69,6 +74,9 @@ const EXPIRED = {
     expires_at: '2026-12-10T00:00:00Z',
   },
 }
+const deleteUrls = []
+let releaseDelete = () => {}
+const deleteHeld = new Promise(resolve => { releaseDelete = resolve })
 const BY_SLUG = { [ARTIFACT.slug]: ARTIFACT, [EXPIRED.slug]: EXPIRED }
 const PROVIDERS = [
   { name: 'markbin', display_name: 'MarkBin', capabilities: [], kind_support: 'native', capable: true, available: true },
@@ -85,7 +93,15 @@ const extra = async (path, route) => {
   if (!m || !BY_SLUG[m[1]]) return false
   const rest = m[2] || ''
   // The destination refuses the withdrawal, as an unreachable one does.
-  if (rest === '/publish' && route.request().method() === 'DELETE') return json(route, { error: REFUSAL }, 503), true
+  if (rest === '/publish' && route.request().method() === 'DELETE') {
+    deleteUrls.push(route.request().url())
+    // The published fixture's withdrawal is held open until the pending still is taken.
+    if (m[1] === ARTIFACT.slug) {
+      await deleteHeld
+      return json(route, { ...ARTIFACT, publication: null }), true
+    }
+    return json(route, { error: REFUSAL }, 503), true
+  }
   if (rest === '/versions') return json(route, { slug: m[1], versions: [1] }), true
   if (rest === '/events') return json(route, { slug: m[1], events: [] }), true
   if (rest === '/comments') return json(route, { comments: [] }), true
@@ -121,7 +137,22 @@ async function main() {
   if (!namesLink) throw new Error('the confirm does not name the link')
   await page.screenshot({ path: `${OUT}/after-confirm.png` })
   console.log('wrote', `${OUT}/after-panel.png`, `${OUT}/after-confirm.png`)
-  await page.keyboard.press('Escape')
+
+  // Pending: the DELETE is held open, so the panel shows the withdrawal in flight.
+  await dialog.getByRole('button', { name: UNPUBLISH, exact: true }).click()
+  await page.getByRole('button', { name: UNPUBLISHING }).waitFor({ timeout: 10000 })
+  await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 10000 })
+  await page.waitForTimeout(500)
+  const rows = page.getByRole('button').filter({ hasText: /^(MarkBin|Ephy)$/ })
+  const rowCount = await rows.count()
+  let disabledRows = 0
+  for (let i = 0; i < rowCount; i++) if (await rows.nth(i).isDisabled()) disabledRows++
+  console.log(`ASSERT pending_label_shown=true destination_rows=${rowCount} disabled_rows=${disabledRows}`)
+  if (rowCount === 0 || disabledRows !== rowCount) throw new Error('the pending state leaves destinations usable')
+  await page.screenshot({ path: `${OUT}/after-pending.png` })
+  releaseDelete()
+  await page.getByTestId('publish-hub-publication').waitFor({ state: 'detached', timeout: 10000 })
+  console.log('wrote', `${OUT}/after-pending.png`)
 
   // Expired: the panel opens on the publication's own destination; Back reaches the card.
   await page.goto(base + `/artifacts/${EXPIRED.slug}`, { waitUntil: 'domcontentloaded' })
@@ -137,7 +168,11 @@ async function main() {
   if (!noLink || !cardText.includes('expired')) throw new Error('the expired card is wrong')
   await page.screenshot({ path: `${OUT}/after-expired-panel.png` })
 
-  await card.getByRole('button', { name: UNPUBLISH }).click()
+  // The copy is gone, so the button names what removing the record frees.
+  const expiredButton = card.getByRole('button', { name: UNPUBLISH_EXPIRED })
+  console.log(`ASSERT expired_button_names_what_it_frees=${await expiredButton.count() === 1}`)
+  if (await expiredButton.count() !== 1) throw new Error('the expired button label is wrong')
+  await expiredButton.click()
   const expiredDialog = page.getByRole('dialog')
   await expiredDialog.waitFor({ timeout: 5000 })
   const dialogText = await expiredDialog.textContent()
@@ -146,11 +181,25 @@ async function main() {
   if (!namesDestination) throw new Error('the expired confirm is wrong')
   await page.screenshot({ path: `${OUT}/after-expired-confirm.png` })
 
-  await expiredDialog.getByRole('button', { name: UNPUBLISH, exact: true }).click()
-  await card.getByText(REFUSAL).waitFor({ timeout: 10000 })
-  const kept = await card.getByRole('button', { name: UNPUBLISH }).count()
-  console.log(`ASSERT refused_reason_shown=true card_kept_unpublish=${kept}`)
-  if (kept !== 1) throw new Error('the refused card lost its publication')
+  await expiredDialog.getByRole('button', { name: UNPUBLISH_EXPIRED, exact: true }).click()
+  // The refusal notice sits above the card, outside it.
+  const reason = page.getByText(REFUSAL)
+  await reason.waitFor({ timeout: 10000 })
+  // Photograph only after the confirm's exit animation has finished.
+  await page.getByRole('dialog').waitFor({ state: 'detached', timeout: 10000 })
+  await page.waitForTimeout(500)
+  // Full frame: the notice (title, reason, next step) and the card together in view.
+  const failed = page.getByText(FAILED, { exact: true })
+  await failed.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await page.waitForTimeout(300)
+  const kept = await card.getByRole('button', { name: UNPUBLISH_EXPIRED }).count()
+  const nextStep = await page.getByText(NEXT_STEP).count()
+  const vh = page.viewportSize().height
+  const inView = async loc => { const b = await loc.boundingBox(); return !!b && b.y >= 0 && b.y + b.height <= vh }
+  const framed = await inView(failed) && await inView(reason) && await inView(page.getByText(NEXT_STEP))
+  const pinned = new URL(deleteUrls.at(-1) || 'http://x/').searchParams.get('publication_id') === 'old-report'
+  console.log(`ASSERT refused_reason_shown=true next_step_shown=${nextStep === 1} notice_in_frame=${framed} card_kept_unpublish=${kept} dialog_gone=true delete_names_publication=${pinned}`)
+  if (kept !== 1 || nextStep !== 1 || !framed || !pinned) throw new Error('the refused card is wrong')
   await page.screenshot({ path: `${OUT}/after-refused.png` })
   console.log('wrote', `${OUT}/after-expired-panel.png`, `${OUT}/after-expired-confirm.png`, `${OUT}/after-refused.png`)
   await browser.close()

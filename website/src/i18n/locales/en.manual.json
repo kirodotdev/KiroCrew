@@ -2840,6 +2840,8 @@
       "unpublish": "Unpublish",
       "unpublishing": "Unpublishing…",
       "unpublish_failed": "Unpublish failed",
+      "unpublish_expired": "Remove to publish elsewhere",
+      "unpublish_failed_next_step": "Fix the problem above, then try again.",
       "unpublish_confirm_title": "Unpublish this artifact?",
       "unpublish_confirm_body": "The link “{{link}}” stops working. The artifact itself is kept, and you can publish it again to any destination.",
       "unpublish_confirm_body_no_link": "This removes the copy published to “{{provider}}”. The artifact itself is kept, and you can publish it again to any destination.",

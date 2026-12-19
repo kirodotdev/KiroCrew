@@ -352,25 +352,36 @@ export function PublishHub({
   const publicationLabel = coreProviders.find(p => p.name === publication?.provider)?.display_name
     || publication?.provider || ''
   const publicationUrl = publication && !publication.expired ? safeHttpUrl(publication.view_url || '') : null
+  // An expired copy is already gone; what removing its record frees is a publish elsewhere.
+  const unpublishLabel = publication?.expired
+    ? i18nT('components.publishHub.unpublish_expired')
+    : i18nT('components.publishHub.unpublish')
   const requestUnpublish = async () => {
-    if (!publication || unpublishing) return
+    if (!publication || unpublishing || busy) return
     const ok = await confirm({
       title: i18nT('components.publishHub.unpublish_confirm_title'),
       body: publicationUrl
         ? i18nT('components.publishHub.unpublish_confirm_body', { link: publicationUrl })
         : i18nT('components.publishHub.unpublish_confirm_body_no_link', { provider: publicationLabel }),
-      confirmLabel: i18nT('components.publishHub.unpublish'),
+      confirmLabel: unpublishLabel,
     })
     if (!ok) return
     setUnpublishing(true)
     setUnpublishError(null)
     try {
-      await api.unpublishArtifact(artifact.slug)
+      // The confirmed publication rides along: if the artifact was published again since
+      // (another tab), the gateway refuses rather than deleting a copy not shown here.
+      await api.unpublishArtifact(artifact.slug, {
+        artifact_id: publication.artifact_id,
+        published_at: publication.published_at,
+      })
       setUnpublished({ slug: artifact.slug, artifactId: publication.artifact_id })
       void queryClient.invalidateQueries({ queryKey: ['artifact', artifact.slug] })
       void queryClient.invalidateQueries({ queryKey: ['artifacts'] })
     } catch (err: unknown) {
-      setUnpublishError({ slug: artifact.slug, message: errMessage(err) || i18nT('components.publishHub.unpublish_failed') })
+      setUnpublishError({ slug: artifact.slug, message: errMessage(err) || i18nT('components.errorBoundary.something_went_wrong') })
+      // A refusal can mean the publication changed; show the one that exists now.
+      void queryClient.invalidateQueries({ queryKey: ['artifact', artifact.slug] })
     } finally {
       setUnpublishing(false)
     }
@@ -443,7 +454,8 @@ export function PublishHub({
 
   /** First call: no confirm → get preview or scan-blocked. */
   const requestPreview = async () => {
-    if (!selected) return
+    // Not while a withdrawal is pending: the publish would race the DELETE.
+    if (!selected || unpublishing) return
     setBusy(true)
     setScanBlocked(null)
     setPreview(null)
@@ -498,7 +510,7 @@ export function PublishHub({
 
   /** Second call: confirm=true to proceed (+ optional override_scan). */
   const confirmPublish = async (overrideScan = false) => {
-    if (!selected) return
+    if (!selected || unpublishing) return
     // A confirmed publish must happen AT MOST ONCE per acknowledgment. `busy`
     // alone cannot enforce that: the acknowledgment lives inside `Modal`'s
     // <AnimatePresence>, so on close framer-motion keeps rendering the exiting
@@ -606,6 +618,7 @@ export function PublishHub({
    *  the same `scanBlocked` reset the acknowledgment performs is done here so the
    *  override path settles identically whichever way it went. */
   const commitPublish = (overrideScan: boolean) => {
+    if (unpublishing) return
     if (exposesPublicly) {
       setAck({ overrideScan })
       return
@@ -613,6 +626,45 @@ export function PublishHub({
     if (overrideScan) setScanBlocked(null)
     void confirmPublish(overrideScan)
   }
+
+  // The artifact's own publication, with the way to withdraw it. Shown for an expired one
+  // too: its record still blocks a publish elsewhere. Rendered outside destination
+  // discovery, so a failed or empty listing never hides the way to withdraw the copy.
+  const publicationCard = publication && (
+    <div data-testid="publish-hub-publication" className="px-3 py-2.5 rounded-md border border-border space-y-2">
+      <div className="flex items-center gap-2 text-sm font-medium text-text">
+        <Globe size={16} className="text-accent shrink-0" />
+        {publication.expired
+          ? i18nT('pages.artifactDetailPage.published_to_provider_expired', {
+            provider: publicationLabel,
+            date: fmtDate(publication.expires_at),
+          })
+          : i18nT('pages.artifactDetailPage.published_to_provider', { provider: publicationLabel })}
+      </div>
+      {publicationUrl && (
+        <div className="text-[12px] font-mono text-text break-all">{publicationUrl}</div>
+      )}
+      <Btn danger onClick={() => { void requestUnpublish() }} disabled={unpublishing || busy}>
+        <CloudOff size={12} /> {unpublishing ? i18nT('components.publishHub.unpublishing') : unpublishLabel}
+      </Btn>
+    </div>
+  )
+
+  // A refused withdrawal's notice stands on its own: the refetch after a refusal can
+  // remove the publication, and with it the card, while the reason still applies.
+  const unpublishMessage = unpublishError?.slug === artifact.slug ? unpublishError.message : null
+  const withdrawal = (publicationCard || unpublishMessage) && (
+    <div className="space-y-2">
+      {/* No hand-off: navigating away could lose unsaved edits in the artifact editor buffer. */}
+      <ErrorNotice
+        title={i18nT('components.publishHub.unpublish_failed')}
+        message={unpublishMessage}
+        messagePlacement="below"
+        footer={<p>{i18nT('components.publishHub.unpublish_failed_next_step')}</p>}
+      />
+      {publicationCard}
+    </div>
+  )
 
   // While EITHER provider source is still loading, hold a skeleton rather than the
   // empty state. `unified.length === 0` is true during that window too, so without
@@ -625,7 +677,9 @@ export function PublishHub({
           <span className="text-sm font-semibold text-text-strong">{i18nT('components.publishHub.publish')}</span>
           {onClose && <Btn onClick={onClose} aria-label={i18nT('components.publishHub.close_publish_panel')}><X size={12} /></Btn>}
         </div>
+        {withdrawal && <div className="mb-3">{withdrawal}</div>}
         <ContentSkeleton rows={2} />
+        {confirmDialog}
       </Card>
     )
   }
@@ -637,7 +691,9 @@ export function PublishHub({
           <span className="text-sm font-semibold text-text-strong">{i18nT('components.publishHub.publish')}</span>
           {onClose && <Btn onClick={onClose} aria-label={i18nT('components.publishHub.close_publish_panel')}><X size={12} /></Btn>}
         </div>
+        {withdrawal && <div className="mb-3">{withdrawal}</div>}
         <p className="text-sm text-muted">{i18nT('components.publishHub.no_publish_providers_available_for_this_artifact')}</p>
+        {confirmDialog}
       </Card>
     )
   }
@@ -655,8 +711,9 @@ export function PublishHub({
         </p>
       )}
 
-      {/* Provider list */}
-      {!selectedId && (
+      {/* Provider list. Also shown when the preselected destination (an expired
+          publication's own) is not among those listed, so its card stays reachable. */}
+      {!selected && (
         <div className="space-y-2">
           {/* The lookup never holds the list back: the destinations stay usable
               while it runs, and a failed lookup leaves them as they are. */}
@@ -706,45 +763,22 @@ export function PublishHub({
                     <ExternalLink size={12} /> {i18nT('components.publishHub.open_published_page')}
                   </a>
                 )}
-                <Btn primary onClick={() => setSelectedId(publicWebRow.id)}>
+                <Btn primary onClick={() => setSelectedId(publicWebRow.id)} disabled={unpublishing}>
                   <Upload size={12} /> {i18nT('components.publishHub.update_same_url')}
                 </Btn>
               </div>
               <p className="text-[12px] text-muted">{i18nT('components.publishHub.update_reviewed_first')}</p>
             </div>
           )}
-          {/* The artifact's own publication, with the way to withdraw it. Shown for an
-              expired one too: its record still blocks a publish elsewhere. */}
-          {publication && (
-            <div data-testid="publish-hub-publication" className="px-3 py-2.5 rounded-md border border-border space-y-2">
-              <div className="flex items-center gap-2 text-sm font-medium text-text">
-                <Globe size={16} className="text-accent shrink-0" />
-                {publication.expired
-                  ? i18nT('pages.artifactDetailPage.published_to_provider_expired', {
-                    provider: publicationLabel,
-                    date: fmtDate(publication.expires_at),
-                  })
-                  : i18nT('pages.artifactDetailPage.published_to_provider', { provider: publicationLabel })}
-              </div>
-              {publicationUrl && (
-                <div className="text-[12px] font-mono text-text break-all">{publicationUrl}</div>
-              )}
-              {/* No hand-off: navigating away could lose unsaved edits in the artifact editor buffer. */}
-              <ErrorNotice message={unpublishError?.slug === artifact.slug ? unpublishError.message : null} />
-              <Btn danger onClick={() => { void requestUnpublish() }} disabled={unpublishing}>
-                <CloudOff size={12} /> {unpublishing
-                  ? i18nT('components.publishHub.unpublishing')
-                  : i18nT('components.publishHub.unpublish')}
-              </Btn>
-            </div>
-          )}
+          {withdrawal}
           {unified.filter(p => !(liveSite && p.id === publicWebRow?.id)).map(p => {
             const Icon = p.icon
             return (
               <button
                 key={p.id}
                 type="button"
-                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md border border-border hover:border-accent/40 hover:bg-accent-subtle transition-all text-left cursor-pointer"
+                disabled={unpublishing}
+                className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md border border-border hover:border-accent/40 hover:bg-accent-subtle transition-all text-left cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 onClick={() => {
                   if (p.configured) {
                     setSelectedId(p.id)
@@ -815,7 +849,7 @@ export function PublishHub({
             </div>
           )}
           <div className="flex gap-2">
-            <Btn primary onClick={() => commitPublish(false)} disabled={busy}>
+            <Btn primary onClick={() => commitPublish(false)} disabled={busy || unpublishing}>
               {busy ? busyPublishingLabel : <><Upload size={12} /> {updatingLiveSite
                 ? i18nT('components.publishHub.confirm_update')
                 : selected.core && selectedVisibility === 'PRIVATE'
@@ -857,7 +891,7 @@ export function PublishHub({
                 </div>
               )}
               <div className="flex gap-2">
-                <Btn danger onClick={() => commitPublish(true)} disabled={busy}>
+                <Btn danger onClick={() => commitPublish(true)} disabled={busy || unpublishing}>
                   {busy ? busyPublishingLabel : i18nT('components.publishHub.override_publish_anyway')}
                 </Btn>
                 <Btn onClick={() => { setScanBlocked(null); setSelectedId('') }}>{i18nT('components.publishHub.cancel')}</Btn>
@@ -955,7 +989,7 @@ export function PublishHub({
           </div>
           )}
           <div className="flex gap-2">
-            <Btn primary onClick={requestPreview} disabled={busy}>
+            <Btn primary onClick={requestPreview} disabled={busy || unpublishing}>
               {busy ? i18nT('components.publishHub.checking') : <><Upload size={12} /> {updatingLiveSite
                 ? i18nT('components.publishHub.review_update')
                 : i18nT('components.publishHub.publish')}</>}

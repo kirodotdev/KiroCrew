@@ -5372,6 +5372,8 @@
       "unpublish": "Despublicar",
       "unpublishing": "Despublicando…",
       "unpublish_failed": "Error al despublicar",
+      "unpublish_expired": "Quitar para publicar en otro sitio",
+      "unpublish_failed_next_step": "Corrige el problema de arriba y vuelve a intentarlo.",
       "unpublish_confirm_title": "¿Despublicar este artefacto?",
       "unpublish_confirm_body": "El enlace “{{link}}” dejará de funcionar. El artefacto se conserva y puedes volver a publicarlo en cualquier destino.",
       "unpublish_confirm_body_no_link": "Esto elimina la copia publicada en “{{provider}}”. El artefacto se conserva y puedes volver a publicarlo en cualquier destino.",

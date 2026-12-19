@@ -5182,6 +5182,8 @@
       "unpublish": "取消发布",
       "unpublishing": "正在取消发布…",
       "unpublish_failed": "取消发布失败",
+      "unpublish_expired": "移除以发布到其他位置",
+      "unpublish_failed_next_step": "请先解决上方的问题，然后重试。",
       "unpublish_confirm_title": "要取消发布此产物吗？",
       "unpublish_confirm_body": "链接“{{link}}”将失效。产物本身会保留，你可以再次将其发布到任意目标。",
       "unpublish_confirm_body_no_link": "这会删除发布到“{{provider}}”的副本。产物本身会保留，你可以再次将其发布到任意目标。",

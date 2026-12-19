@@ -108,6 +108,50 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     await waitFor(() => expect(screen.queryByText('Published to MarkBin')).toBeNull())
   })
 
+  it('names the confirmed publication on the DELETE, so a stale confirm cannot remove a newer copy', async () => {
+    mockFetch(fetchSpy, () => new Response(JSON.stringify({ slug: 'test-doc', publication: null }), { status: 200 }))
+    render(<PublishHub artifact={artifact(publication({ published_at: '2026-12-01T00:00:00+00:00' }))} />, { wrapper })
+    fireEvent.click(await screen.findByRole('button', { name: /unpublish/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    await waitFor(() => expect(deletes(fetchSpy)).toHaveLength(1))
+    const query = new URL(deletes(fetchSpy)[0], 'http://x').searchParams
+    expect(query.get('publication_id')).toBe('abc123')
+    expect(query.get('published_at')).toBe('2026-12-01T00:00:00+00:00')
+  })
+
+  it('keeps Unpublish when destination discovery finds nothing', async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'DELETE') return new Response(JSON.stringify({ slug: 'test-doc', publication: null }), { status: 200 })
+      if (String(input).includes('publish-providers')) return new Response(JSON.stringify({ providers: [] }), { status: 200 })
+      return new Response('{}', { status: 200 })
+    })
+    render(<PublishHub artifact={artifact(publication())} />, { wrapper })
+    expect(await screen.findByText(/no publish providers available/i)).toBeTruthy()
+    // No listing names the destination, so the card falls back to its id.
+    expect(screen.getByText('Published to markbin')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /unpublish/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    await waitFor(() => expect(deletes(fetchSpy)).toHaveLength(1))
+  })
+
+  it('holds destination selection while the withdrawal is pending', async () => {
+    let settle: (r: Response) => void = () => {}
+    mockFetch(fetchSpy, () => new Promise<Response>(res => { settle = res }) as unknown as Response)
+    render(<PublishHub artifact={artifact(publication())} />, { wrapper })
+    const row = (await screen.findByText('MarkBin')).closest('button') as HTMLButtonElement
+    expect(row.disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: /unpublish/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    await waitFor(() => expect(deletes(fetchSpy)).toHaveLength(1))
+    await waitFor(() => expect(row.disabled).toBe(true))
+    fireEvent.click(row)
+    // Still on the list: the click did not open the destination's publish step.
+    expect(screen.getByText('Published to MarkBin')).toBeTruthy()
+    settle(new Response(JSON.stringify({ slug: 'test-doc', publication: null }), { status: 200 }))
+    await waitFor(() => expect(screen.queryByText('Published to MarkBin')).toBeNull())
+    await waitFor(() => expect((screen.getByText('MarkBin').closest('button') as HTMLButtonElement).disabled).toBe(false))
+  })
+
   it('keeps other artifacts and later publications visible after unpublishing', async () => {
     mockFetch(fetchSpy, () => new Response(JSON.stringify({ slug: 'test-doc', publication: null }), { status: 200 }))
     const first = artifact(publication())
@@ -153,6 +197,10 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: /^unpublish$/i }))
     expect(await screen.findByText(/destination is not reachable/)).toBeTruthy()
+    // The reason comes with a next step that claims nothing about the remote copy: a
+    // refusal can follow a partial delete.
+    expect(screen.getByText('Fix the problem above, then try again.')).toBeTruthy()
+    expect(screen.queryByText(/nothing was removed|still published/i)).toBeNull()
     expect(screen.getByText('Published to MarkBin')).toBeTruthy()
 
     rerender(<PublishHub artifact={{ ...artifact(publication({ artifact_id: 'def456' })), slug: 'other-doc' }} />)
@@ -188,13 +236,48 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     expect(screen.getByRole('radio', { name: /public/i })).toBeTruthy()
   })
 
+  it('keeps the refusal on screen when the refetch finds no publication', async () => {
+    mockFetch(fetchSpy, () => new Response(
+      JSON.stringify({ error: 'artifact test-doc is not published' }), { status: 409 },
+    ))
+    const { rerender } = render(<PublishHub artifact={artifact(publication())} />, { wrapper })
+    fireEvent.click(await screen.findByRole('button', { name: /unpublish/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    expect(await screen.findByText(/is not published/)).toBeTruthy()
+    // Another tab withdrew it: the refetched artifact has no publication.
+    rerender(<PublishHub artifact={artifact(null)} />)
+    expect(screen.queryByTestId('publish-hub-publication')).toBeNull()
+    expect(screen.getByText(/is not published/)).toBeTruthy()
+  })
+
+  it('keeps an expired card reachable when its own destination is not listed', async () => {
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/artifacts/publish-providers')) {
+        return new Response(JSON.stringify({
+          providers: [{ ...coreDescriptor, name: 'ephy', display_name: 'Ephy' }], kind: 'markdown',
+        }), { status: 200 })
+      }
+      if (url.includes('/api/publish-providers')) return new Response(JSON.stringify({ providers: [] }), { status: 200 })
+      return new Response('{}', { status: 200 })
+    })
+    render(<PublishHub artifact={artifact(publication({ expired: true, expires_at: '2026-01-01T00:00:00Z' }))} />, { wrapper })
+    // The panel preselects MarkBin, which no listing returned: the list and the card show.
+    expect(await screen.findByText('Ephy')).toBeTruthy()
+    expect(screen.getByTestId('publish-hub-publication')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /remove to publish elsewhere/i })).toBeTruthy()
+  })
+
   it('offers Unpublish on an expired publication, whose record still blocks a switch', async () => {
     mockFetch(fetchSpy, () => new Response('{}', { status: 200 }))
     render(<PublishHub artifact={artifact(publication({ expired: true, expires_at: '2026-01-01T00:00:00Z' }))} />, { wrapper })
     // An expired publication opens the panel on its own destination; Back reaches the list.
     fireEvent.click(await screen.findByRole('button', { name: /back/i }))
-    fireEvent.click(await screen.findByRole('button', { name: /unpublish/i }))
+    // The copy is already gone, so the button names what removing the record frees.
+    expect(screen.queryByRole('button', { name: /^unpublish$/i })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: /remove to publish elsewhere/i }))
     const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('button', { name: /remove to publish elsewhere/i })).toBeTruthy()
     // The copy is gone, so the question names the destination rather than a dead link.
     expect(dialog.textContent).not.toContain(LINK)
     expect(dialog.textContent).toContain('MarkBin')
