@@ -60,6 +60,8 @@ const { findKirocrewBin } = require("./find-bin");
 const { resolveLinuxInstall, readExternallyManaged, runStartupApply } = require("./auto-update");
 const { createStartupGatewayProbe } = require("./runtime/update/gateway-probe");
 const { createInstallSplash } = require("./runtime/update/install-splash");
+const installRetry = require("./runtime/update/install-retry");
+const { readPolicyGovernance } = require("./runtime/update/policy-source");
 const { reregisterBundleIfManaged } = require("./mac-launch-services");
 const { initNativeLogging } = require("./native-logging");
 const { watchSessionLock } = require("./session-lock");
@@ -759,7 +761,49 @@ const ipcRegistrar = createIpcRegistrar({
   cookieHeader: sessionCookieHeader,
   petContentProtection,
   isOsSessionEnding: () => osSessionEnding,
+  installSplash,
 });
+
+/**
+ * Install again, at start, a macOS update the last quit did not bring in.
+ * Resolves "relaunching" when the install's quit is under way; anything else
+ * lets the boot go on, on the version that is installed. Never rejects.
+ */
+async function retryInstallAtStart(probeGateway) {
+  if (process.platform !== "darwin" || !app.isPackaged) return "none";
+  try {
+    // Most starts have no record: probe nothing and read no policy for them.
+    if (!store.get(installRetry.RECORD_KEY, null)) return "none";
+    // The renderer has reported no policy verdict yet, so the policy file is
+    // read here; a file that cannot be read counts as governed.
+    let governance = "unknown";
+    try { governance = readPolicyGovernance(); } catch { governance = "unknown"; }
+    // The start-time apply's own "is a gateway still up" probe; no answer counts as up.
+    let gatewayRunning = true;
+    try { gatewayRunning = (await probeGateway()).running === true; } catch { gatewayRunning = true; }
+    const plan = installRetry.planAtStart({
+      store,
+      currentVersion: app.getVersion(),
+      fileExists: (file) => fs.existsSync(file),
+      governance,
+      gatewayRunning,
+      log: { info: glog, error: glog },
+    });
+    if (plan.action !== "retry") return plan.action;
+    installSplash.show(plan.to);
+    const outcome = await installRetry.retryAtStart({
+      lane: ipcRegistrar.registerUpdater(),
+      store,
+      to: plan.to,
+      log: { info: glog, error: glog },
+    });
+    // The main window replaces the install window on the "failed" path.
+    return outcome;
+  } catch (e) {
+    glog(`[update] start-time retry threw: ${(e && e.message) || e}`);
+    return "failed";
+  }
+}
 
 /**
  * Warn when the running bundle cannot be replaced in place and offer the
@@ -957,18 +1001,20 @@ app.whenReady().then(async () => {
   // runs, the install window says so. On success the app relaunches once into
   // the new bundle and this launch ends; on failure the installed version starts
   // and the updater shows the error.
+  // A gateway from this bundle that outlived the quit holds the arm back, and
+  // holds the macOS install retry back too (retryInstallAtStart below).
+  const startupGatewayProbe = createStartupGatewayProbe({
+    isCurrentBundleGateway: () => gateway.isCurrentBundleGateway(),
+    probePortBinding: () => gateway.probePrimaryPortBinding(),
+    probeLockHolder: () => gateway.probePrimaryLockHolder(),
+    stopCommand: `kirocrew stop --port ${PORT}`,
+  });
   const startupApply = await runStartupApply({
     app,
     store,
     resourcesPath: process.resourcesPath,
     log: { info: glog, error: (m, e) => glog(m + (e ? " " + ((e && e.stack) || e) : "")) },
-    // A gateway from this bundle that outlived the quit holds the arm back.
-    probeGateway: createStartupGatewayProbe({
-      isCurrentBundleGateway: () => gateway.isCurrentBundleGateway(),
-      probePortBinding: () => gateway.probePrimaryPortBinding(),
-      probeLockHolder: () => gateway.probePrimaryLockHolder(),
-      stopCommand: `kirocrew stop --port ${PORT}`,
-    }),
+    probeGateway: startupGatewayProbe,
     showApplying: (version) => installSplash.show(version),
   });
   if (startupApply.outcome === "relaunching") return;
@@ -1051,6 +1097,11 @@ app.whenReady().then(async () => {
     }).open,
     log: glog,
   });
+  // A macOS update that did not land (the app was opened while ShipIt swapped
+  // the bundle) is installed again here, behind the install window, before the
+  // gateway or the main window start. See runtime/update/install-retry.js.
+  if (await retryInstallAtStart(startupGatewayProbe) === "relaunching") return;
+
   windows.syncTray();
   // A launch for the Ask app's `kirocrew://ask` builds the dashboard window
   // hidden and connects it without a reveal: the person asked for the panel,

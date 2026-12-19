@@ -16211,7 +16211,14 @@
         "armed_why_host": "只有网关主机上的人才能批准此更新。批准后，进度会显示在这里。",
         "overnight_update": "夜间自动更新",
         "overnight_update_description": "有更新可用时，{{productName}} 会在你所在时区的午夜后不久重启并切换到新版本。正在运行的对话会从中断处继续，每个对话都保留自己的设置。关闭后，更新会等你自己重启时再生效。",
-        "overnight_update_did_not_come_in": "版本 {{version}} 未能在夜间装上。下一个夜里会再试一次，或在下次退出 {{productName}} 时安装。"
+        "overnight_update_did_not_come_in": "版本 {{version}} 未能在夜间装上。下一个夜里会再试一次，或在下次退出 {{productName}} 时安装。",
+        "install_stage_checking": "正在确认 {{version}} 仍是最新版本。",
+        "install_stage_stopping": "正在停止网关。",
+        "install_stage_preparing": "正在准备更新。",
+        "install_stage_closing": "正在关闭以安装。",
+        "install_reopens": "{{productName}} 会关闭、安装更新，然后自己重新打开。",
+        "install_retry_failed": "更新 {{version}} 没有装上。",
+        "install_again": "重新安装"
       },
       "botChannelPanel": {
         "allowed_user_ids": "允许的用户 ID",
