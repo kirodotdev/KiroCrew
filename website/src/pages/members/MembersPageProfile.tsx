@@ -54,6 +54,7 @@ import BotSessionListSwitches from './BotSessionListSwitches'
 import BotChannelsSection from './BotChannelsSection'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import CrewWakeSection from '../../components/CrewWakeSection'
+import { OWNS_SCROLL_X_PROPS } from '../../hooks/useTrackpadSwipe'
 import { crewWakeQueryKey, wakesCrew } from '../../components/crew/wakesCrew'
 import { type MembersPageRosterView } from './MembersPageRoster'
 import { type MembersPageSidePanelState } from './MembersPageSidePanel'
@@ -862,7 +863,7 @@ export function MembersPageProfileCard({
           className="h-full shrink-0 flex flex-col min-h-0 pb-2 pr-2 overflow-hidden"
           data-testid="crew-profile-docked"
         >
-          <div className="flex-1 min-h-0 rounded-2xl border border-border bg-bg-elevated shadow-lg overflow-hidden flex flex-col" style={{ width: profileCardW }} data-testid="crew-profile-card">{profilePanel}</div>
+          <div className="flex-1 min-h-0 rounded-2xl border border-border bg-bg-elevated shadow-lg overflow-hidden flex flex-col" style={{ width: profileCardW }} data-testid="crew-profile-card" {...OWNS_SCROLL_X_PROPS}>{profilePanel}</div>
         </motion.aside>
       )}
     </AnimatePresence>
@@ -890,6 +891,7 @@ export function MembersPageProfileCard({
             exit={reduceMotion ? undefined : { opacity: 0 }}
             transition={{ duration: FACE_FLIGHT_SECS, ease: FACE_FLIGHT_EASE }}
             data-testid="crew-profile-card"
+            {...OWNS_SCROLL_X_PROPS}
           >{profilePanel}</motion.div>
         </motion.div>
       )}
