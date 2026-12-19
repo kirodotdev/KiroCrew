@@ -36,12 +36,30 @@ The initial scope is one owner-initiated move on the source crew's existing outg
 | What happens to occurrences due during a pending move? | Skip, replay, or ask the operator | Preserve recurrence and report that runs may have been missed during the interruption. Schedule the first eligible recurring run after activation. Leave an overdue one-shot paused for explicit action. Preserve an already paused schedule. |
 | How does the operator recover an interrupted move? | Retry the original move, automatically fail back, or recreate the job on a reachable crew | Show a persistent Pending move and retry the original destination. If that destination is permanently gone, recreate the job manually only after verifying that it cannot execute the old schedule. If execution is still possible or unknown, keep the move pending. |
 
+## Alternatives considered
+
+Export/import leaves disabling the source to the owner and permits duplicate execution. Source-first release trades temporary downtime for a single eligible scheduler.
+
+## Open questions
+
+- Should source release precede destination activation?
+- Should missed occurrences be skipped or replayed?
+- What recovery should be available when the destination is permanently unavailable?
+
+## Security considerations
+
+Only the owner may initiate a move from the Schedule page in v1. The CLI, agent tools and Instances do not expose a move initiation action. Instances transports the authenticated request.
+
+The destination uses its locally configured agent and approval policy. No source approval grant, trust level or model override transfers. Require the owner to select and confirm an available destination agent and its local approval mode before release. If the named agent is unavailable, stop and ask the owner to select an available agent. Never silently fall back to a more permissive mode.
+
+The wire definition contains the prompt, schedule kind and expression or interval/one-shot time, recurrence anchor where applicable, time zone, paused state and destination agent identifier. Exclude local bindings, MCP server configuration, notification channels, credentials, model overrides and execution history.
+
 ## Design
 
 1. Preview checks capability, protocol version and destination gateway identity through the existing authenticated Instances connection. Preview sends no prompt text. On confirmation, the destination validates the allowlisted definition but creates no runnable job. Both crews enforce their owner and local scheduling policies.
 2. The source serializes the handoff with dispatch, including Run now, and compares the definition with the one the destination validated. If a run is claimed or the definition changed, the source retains ownership and asks the owner to retry. Release durably commits the pending receipt and the source's loss of dispatch eligibility together. The receipt binds the original schedule revision, destination gateway identity and transfer ID. Dispatch and source edits must continue to respect the release after a restart.
 3. The destination checks the destination identity and definition fingerprint again. It commits the schedule and the acceptance receipt together before making the job eligible. An exact retry returns the original result, even if someone has since removed that job. Reusing a transfer ID with different content is a conflict. A replacement gateway under the same registry name cannot accept the pending move.
-4. The source marks the move complete after it receives acceptance. A lost response leaves a visible Pending move with the original destination and a retry action. If that destination never returns or can no longer accept the job, the move stays pending. v1 neither reactivates the source nor retargets the transfer. Manual recovery requires independently verifying that the original destination cannot activate or execute the old schedule, for example after permanently decommissioning it. The replacement is a new schedule, and the original source stays fenced. Any future cancellation must prove that the destination cannot activate the original transfer later.
+4. The source marks the move complete after it receives acceptance. Keep the source copy read-only and permanently fenced for the record. Retain the protected receipt and destination deduplication record for as long as the source can retry; deleting the schedule must not delete its deduplication record. Any future expiry requires a protocol that rejects expired transfer IDs. A lost response leaves a visible Pending move with the original destination and a retry action. If that destination never returns or can no longer accept the job, the move stays pending. v1 neither reactivates the source nor retargets the transfer. Manual recovery requires independently verifying that the original destination cannot activate or execute the old schedule, for example after permanently decommissioning it. The replacement is a new schedule, and the original source stays fenced. Any future cancellation must prove that the destination cannot activate the original transfer later.
 
 ### First eligible occurrence
 
