@@ -280,6 +280,31 @@ describe('ErrorCard — sibling capability refusals', () => {
     expect(screen.getByTestId('error-card')).toHaveTextContent('/work/reviewer-project')
   })
 
+  it('switches to the named project, or opens the picker when none is named', () => {
+    const onSwitchProject = vi.fn()
+    const onOpenProjectPicker = vi.fn()
+    render(<ErrorCard content="project_identity_changed: x" meta={{ code: 'project_identity_changed', member: 'reviewer', project: '/work/reviewer-project' }} onSwitchProject={onSwitchProject} onOpenProjectPicker={onOpenProjectPicker} />)
+    fireEvent.click(screen.getByTestId('error-card-switch-project'))
+    expect(onSwitchProject).toHaveBeenCalledWith('/work/reviewer-project')
+    cleanup()
+    render(<ErrorCard content="project_identity_changed: x" meta={{ code: 'project_identity_changed', member: 'reviewer' }} onSwitchProject={onSwitchProject} onOpenProjectPicker={onOpenProjectPicker} />)
+    fireEvent.click(screen.getByTestId('error-card-switch-project'))
+    expect(onOpenProjectPicker).toHaveBeenCalledTimes(1)
+    expect(onSwitchProject).toHaveBeenCalledTimes(1)
+  })
+
+  it('wraps a long unbroken project name inside the switch button', () => {
+    const long = 'kiro-crew-website-with-a-very-long-unbroken-directory-name-0123456789'
+    render(<ErrorCard content="project_identity_changed: x" meta={{ code: 'project_identity_changed', member: 'reviewer', project: `/work/${long}` }} onSwitchProject={() => {}} />)
+    const button = screen.getByTestId('error-card-switch-project')
+    expect(button).toHaveClass('max-w-full', 'min-w-0')
+    const label = screen.getByTestId('error-card-switch-project-label')
+    expect(button).toContainElement(label)
+    expect(label).toHaveTextContent(long)
+    expect(label).toHaveClass('min-w-0')
+    expect(label.style.overflowWrap).toBe('anywhere')
+  })
+
   it('names the shadowing file and the project that holds it in the copy', () => {
     render(<ErrorCard content="private_template_shadowed: x" meta={{ code: 'private_template_shadowed', member: 'reviewer', file: 'reviewer-private.json', project: '/work/reviewer-project' }} />)
     const card = screen.getByTestId('error-card')
