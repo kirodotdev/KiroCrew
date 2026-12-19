@@ -154,6 +154,105 @@ def shape_warnings(package: Mapping[str, Any]) -> list[str]:
     return out
 
 
+#: One line of a save reply's ``shape_warnings`` for a hand-written field whose name
+#: says it holds a fact a fold already records.
+FOLD_SHADOW_WARNING: Final[str] = (
+    "{field} is written with dashboard_write, so it changes only when you take a turn "
+    "and goes stale between turns. If it shows {what}, bind "
+    '{{"fold": "{fold}", "path": "{path}"}} instead: that field updates by itself.'
+)
+
+#: The same for a hand-written field whose name says it holds outside data.
+OUTSIDE_DATA_WARNING: Final[str] = (
+    "{field} is written with dashboard_write, so it changes only when you take a turn. "
+    "If it shows {what}, add a refresh entry for it (dashboard_save's refresh) and bind "
+    "custom.latest.<type>: the script keeps it current with no turn."
+)
+
+#: A word in a field name -> (what it likely shows, fold, path) a fold already records.
+#: shortcut: a name heuristic; it can miss a field or name one that is a real
+#: verdict, which is why it only warns. Upgrade to a source hint in the model if a
+#: page needs to silence it.
+_FOLD_WORDS: Final[dict[str, tuple[str, str, str]]] = {
+    "worker": ("worker sessions", "workers", "items"),
+    "workers": ("worker sessions", "workers", "items"),
+    "work": ("work items", "work", "items"),
+    "items": ("work items", "work", "items"),
+    "tasks": ("work items", "work", "items"),
+    "pr": ("work items and their pull requests", "work", "items"),
+    "prs": ("work items and their pull requests", "work", "items"),
+    "reports": ("work items and their reports", "work", "items"),
+    "workstreams": ("workstreams", "workstreams", "items"),
+    "goals": ("goals", "goal", "goals"),
+    "milestones": ("milestones", "goal", "milestones"),
+    "krs": ("key results", "goal", "milestones"),
+    "waiting": ("things waiting on the person", "waiting", "items"),
+    "approvals": ("approvals waiting", "approvals", "pending_requests"),
+}
+
+#: A word in a field name -> the outside data it likely shows, which no fold records.
+#: shortcut: the same name heuristic as :data:`_FOLD_WORDS`.
+_OUTSIDE_WORDS: Final[dict[str, str]] = {
+    "ci": "CI results",
+    "build": "build results",
+    "builds": "build results",
+    "checks": "CI checks",
+    "pipeline": "pipeline runs",
+    "pipelines": "pipeline runs",
+    "deploy": "deployments",
+    "deploys": "deployments",
+    "deployments": "deployments",
+    "tickets": "tickets",
+    "issues": "issues",
+    "incidents": "incidents",
+    "alarms": "alarms",
+}
+
+_FIELD_NAME_WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+")
+
+
+def stale_prone_fields(package: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Each hand-written field whose name says a fold or a refresh script should feed it.
+
+    One row per field, sorted by name: ``{"field", "what", "fix"}`` with ``fix`` either
+    ``"fold"`` (plus ``"fold"`` and ``"path"`` to bind) or ``"refresh"``. A page whose PR
+    list is a ``dashboard_write`` field is current only right after a turn; the same
+    fact bound to its fold, or fed by a refresh script, updates with no turn. The name is
+    split into words (``open_prs``, ``openPrs``) and the first word in either table wins,
+    the fold table first.
+    """
+    types = ((package.get("model") or {}).get("types")) or {}
+    out: list[dict[str, str]] = []
+    for name in sorted(types):
+        spec = types[name]
+        source = spec.get("source") if isinstance(spec, Mapping) else None
+        if isinstance(source, Mapping) and source.get("fold") and not source.get("agentic"):
+            continue
+        words = [w.lower() for w in _FIELD_NAME_WORDS.findall(str(name))]
+        hit = next((_FOLD_WORDS[w] for w in words if w in _FOLD_WORDS), None)
+        if hit is not None:
+            what, fold, path = hit
+            out.append(
+                {"field": str(name), "what": what, "fix": "fold", "fold": fold, "path": path}
+            )
+            continue
+        outside = next((_OUTSIDE_WORDS[w] for w in words if w in _OUTSIDE_WORDS), None)
+        if outside is not None:
+            out.append({"field": str(name), "what": outside, "fix": "refresh"})
+    return out
+
+
+def fold_shadow_warnings(package: Mapping[str, Any]) -> list[str]:
+    """The save reply's line for each of :func:`stale_prone_fields`."""
+    out: list[str] = []
+    for row in stale_prone_fields(package):
+        if row["fix"] == "fold":
+            out.append(FOLD_SHADOW_WARNING.format(**row))
+        else:
+            out.append(OUTSIDE_DATA_WARNING.format(field=row["field"], what=row["what"]))
+    return out
+
+
 #: A colour written as a value rather than read from a variable.
 _FIXED_COLOUR = re.compile(r"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab|lab|lch)\(")
 _COLOUR_DECL = re.compile(r"(?<![-\w])(color|background(?:-color)?)\s*:\s*([^;}]+)")

@@ -11248,7 +11248,8 @@
         "outcome_kept": "已保留。现在这就是正式页面。",
         "outcome_discarded": "已丢弃。正式页面没有变化。",
         "outcome_closed": "预览已结束。现在这就是正式页面。",
-        "outcome_undo": "想撤销，就让 {{name}} 恢复之前的仪表板。"
+        "outcome_undo": "想撤销，就让 {{name}} 恢复之前的仪表板。",
+        "outcome_refresh_failed": "旧的刷新脚本尚未移除；将在下次应用或重启时移除。"
       },
       "browserLiveStage": {
         "stage_load_failed": "无法加载代理浏览器视图。请检查与网关的连接，然后重试。",
@@ -20756,7 +20757,25 @@
       "bots_pause_result_finishing": "已暂停，仍在完成当前一轮：{{names}}",
       "bots_pause_result_failed": "无法暂停：{{names}}",
       "bots_resume_result_done": "已继续：{{names}}",
-      "bots_resume_result_failed": "无法继续：{{names}}"
+      "bots_resume_result_failed": "无法继续：{{names}}",
+      "dashboardRefresh": {
+        "button": "刷新",
+        "updated": "{{source}} · 更新于{{ago}}",
+        "never": "{{source}} · 暂无数据",
+        "too_soon": "{{seconds}} 秒后可再次手动刷新",
+        "script_failed": "{{source}} 刷新失败：{{error}}",
+        "ask_fix": "我的仪表板中 {{source}} 的刷新脚本失败：{{error}}。请修复脚本并重新应用页面。",
+        "read_failed": "无法读取刷新状态，稍后会重试。",
+        "press_failed": "无法运行刷新脚本，请重试。",
+        "not_started": "没有可启动的刷新脚本：每个都已暂停或正在运行。",
+        "off": "{{source}} · 已关闭",
+        "turn_on": "在“计划”中开启",
+        "off_teammate": "{{source}} · 已关闭，等待 Crew 所有者开启",
+        "off_updated": "{{source}} · 已关闭 · 更新于{{ago}}",
+        "off_teammate_updated": "{{source}} · 已关闭，等待 Crew 所有者开启 · 更新于{{ago}}",
+        "changed": "{{source}} 不会刷新：其脚本文件在写入后被修改。",
+        "ask_restore": "我的 {{source}} 仪表板刷新脚本在磁盘上被修改，因此不会运行。请重新应用页面以恢复它。"
+      }
     },
     "tasksCapacityCard": {
       "title": "任务与容量",

@@ -244,6 +244,15 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                     "keep the stored ones, or pass [] to remove them"
                 )
             page["widgets"] = widgets
+        # Optional too, with the same keep-when-absent rule: the page's refresh scripts.
+        refresh = args.get("refresh")
+        if refresh is not None:
+            if not isinstance(refresh, list):
+                return (
+                    "Error: `refresh` must be a list of refresh scripts -- leave it out "
+                    "to keep the stored ones, or pass [] to remove them"
+                )
+            page["refresh"] = refresh
         sk, err = _strict_session_key()
         if err:
             return err
@@ -315,7 +324,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         )
         return redact(
             f"LIVE: your Bot's page is now version {d.get('instance_version')}, "
-            f"{shown}. dashboard_rollback goes back to any earlier version." + _guide_tail(d)
+            f"{shown}. dashboard_rollback goes back to any earlier version."
+            + _refresh_tail(d)
+            + _guide_tail(d)
         )
 
     if name == "dashboard_rollback":
@@ -337,7 +348,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         return redact(
             f"Restored version {d.get('restored_from')} as version "
             f"{d.get('instance_version')} -- a rollback moves forward, so the page you "
-            "were on is still there to go back to." + _guide_tail(d)
+            "were on is still there to go back to." + _refresh_tail(d) + _guide_tail(d)
         )
 
     if name == mcp_panel_snapshot.TOOL_NAME:
@@ -433,6 +444,25 @@ def _render_verification(verification: Any) -> list[str]:
         return []
     lines.extend(f"  note: {note}" for note in verification.get("notes") or [])
     return lines
+
+
+def _refresh_tail(reply: dict[str, Any]) -> str:
+    """What became of the page's refresh scripts on an apply or rollback, or ``""``.
+
+    The page change stands either way; a failed reconcile is said apart from it, and
+    a new or changed script is said to wait for the owner.
+    """
+    refresh = reply.get("refresh")
+    if not isinstance(refresh, dict):
+        return ""
+    if refresh.get("error"):
+        return f" Refresh scripts: NOT reconciled ({refresh['error']}); apply again to retry."
+    if refresh.get("added"):
+        return (
+            f" Refresh scripts: {refresh['added']} new or changed, each OFF until the "
+            "person turns it on in Schedule -- tell them it waits there."
+        )
+    return ""
 
 
 def _render_saved(

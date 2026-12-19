@@ -11168,6 +11168,7 @@
         "outcome_discarded": "Atıldı. Yayındaki sayfa değişmedi.",
         "outcome_kept": "Saklandı. Yayındaki sayfa artık bu.",
         "outcome_undo": "Geri almak için {{name}} adlı bottan önceki panoyu geri yüklemesini isteyin.",
+        "outcome_refresh_failed": "Eski yenileme betikleri henüz kaldırılmadı; bir sonraki uygulamada veya yeniden başlatmada kaldırılacak.",
         "roster_failed": "Bot listesi yüklenemediği için önizleme gösterilemiyor.",
         "tab_title": "{{name}} (önizleme)"
       },
@@ -16045,7 +16046,25 @@
       "unread_message": "Okunmamış mesaj",
       "unstar": "Yıldızı kaldır: {{name}}",
       "webview_retry": "Tekrar dene",
-      "your_schedules": "Zamanlamalarınız"
+      "your_schedules": "Zamanlamalarınız",
+      "dashboardRefresh": {
+        "button": "Yenile",
+        "updated": "{{source}} · {{ago}} güncellendi",
+        "never": "{{source}} · henüz veri yok",
+        "too_soon": "{{seconds}} sn sonra yeniden yenileyebilirsiniz",
+        "script_failed": "{{source}} yenilemesi başarısız: {{error}}",
+        "ask_fix": "Panomdaki {{source}} yenileme betiği şu hatayla başarısız oluyor: {{error}}. Betiği düzelt ve sayfayı yeniden uygula.",
+        "read_failed": "Yenileme durumu okunamadı. Yeniden denenecek.",
+        "press_failed": "Yenileme betikleri çalıştırılamadı. Tekrar deneyin.",
+        "not_started": "Hiçbir yenileme betiği başlayamadı: her biri duraklatılmış ya da zaten çalışıyor.",
+        "off": "{{source}} · kapalı",
+        "turn_on": "Zamanlama'da aç",
+        "off_teammate": "{{source}} · ekibin sahibi açana kadar kapalı",
+        "off_updated": "{{source}} · kapalı · {{ago}} güncellendi",
+        "off_teammate_updated": "{{source}} · ekibin sahibi açana kadar kapalı · {{ago}} güncellendi",
+        "changed": "{{source}} yenilenmeyecek: betik dosyası yazıldıktan sonra değiştirildi.",
+        "ask_restore": "{{source}} için Pano yenileme betiğim diskte değiştirildi, bu yüzden çalışmayacak. Geri getirmek için sayfayı yeniden uygula."
+      }
     },
     "migrationPage": {
       "app_migration": "Uygulama Taşıma",

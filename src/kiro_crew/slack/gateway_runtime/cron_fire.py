@@ -165,7 +165,10 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
                 return None
             if await _awaits_host_sign_in(job, quiet=True):
                 # A tick that woke no one writes no row, and a waiting tick woke
-                # no one. Its owner hears it from the notice.
+                # no one. Its owner hears it from the notice. A Heartbeat's page
+                # refresh needs no model and no sign-in, so it still runs.
+                if not is_stale_wake:
+                    await goal_reminder.refresh_without_wake(self.dashboard_state, job)
                 return None
             if is_stale_wake:
                 outcome = await stale_wake.fire(self.dashboard_state, self.cron_svc)
@@ -1363,6 +1366,10 @@ async def _start_cron_after_memory_ready(self: GatewayOrchestrator) -> None:
     from kiro_crew.dashboard import stale_wake
 
     stale_wake.schedule_sync(self.cron_svc)
+    # Each Bot page's refresh jobs follow the version in force; matched once here.
+    from kiro_crew.dashboard import page_refresh
+
+    page_refresh.schedule_sync_all(self.cron_svc)
     if self.sessions:
         self.cron_svc.start_reaper(self.sessions)
     else:

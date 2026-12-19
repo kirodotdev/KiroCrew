@@ -1,0 +1,125 @@
+"""A page's refresh scripts live in its package (artifact_store.dashboard_refresh)."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from kiro_crew.artifact_store import dashboard_package as pkg
+from kiro_crew.artifact_store.model import ArtifactValidationError
+from kiro_crew.testing.synthetic_credentials import github_classic
+
+SCRIPT = "def refresh(ctx):\n" '    ctx.crew_log_append("ci", {"state": "green"}, max_age_s=1200)\n'
+
+
+def _package(refresh: Any = None) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "kind": pkg.DASHBOARD_KIND,
+        "bound_to": "crewmate:ada",
+        "model": {
+            "types": {"ci": {"type": "object", "source": {"fold": "custom", "path": "latest.ci"}}}
+        },
+        "view": {"html": "<p>ci</p>"},
+        "theme": {"tokens": {}},
+    }
+    if refresh is not None:
+        out["refresh"] = refresh
+    return out
+
+
+def _canon(refresh: Any) -> dict[str, Any]:
+    return pkg.parse_package(json.dumps(_package(refresh)))
+
+
+def test_a_refresh_entry_is_stored_and_a_script_change_is_a_new_version():
+    stored = _canon([{"type": "ci", "every_min": 10, "script": SCRIPT}])
+    assert stored["refresh"] == [{"type": "ci", "every_min": 10, "script": SCRIPT}]
+    before = pkg.dump_package(stored)
+    after = pkg.dump_package(_canon([{"type": "ci", "every_min": 10, "script": SCRIPT + "# v2\n"}]))
+    assert pkg.layout_changed(before, after)
+    assert not pkg.layout_changed(before, before)
+
+
+def test_an_empty_list_stores_no_key_and_keeps_the_old_fingerprint():
+    assert "refresh" not in _canon([])
+    assert not pkg.layout_changed(pkg.dump_package(_canon(None)), pkg.dump_package(_canon([])))
+
+
+@pytest.mark.parametrize(
+    ("entry", "says"),
+    [
+        ({"type": "c i", "every_min": 10, "script": SCRIPT}, "custom record type"),
+        ({"type": "app__ci", "every_min": 10, "script": SCRIPT}, "reserved for app records"),
+        ({"type": github_classic(), "every_min": 10, "script": SCRIPT}, "credential"),
+        ({"type": "ci", "every_min": 1, "script": SCRIPT}, "every_min"),
+        ({"type": "ci", "every_min": True, "script": SCRIPT}, "every_min"),
+        ({"type": "ci", "every_min": 10, "script": "def other(ctx):\n    pass\n"}, "def refresh"),
+        ({"type": "ci", "every_min": 10, "script": "def refresh(ctx):\n  (\n"}, "def refresh"),
+        (
+            {"type": "ci", "every_min": 10, "script": "def refresh(ctx):\n    yield 1\n"},
+            "def refresh",
+        ),
+        (
+            {
+                "type": "ci",
+                "every_min": 10,
+                "script": "# -*- coding: ascii -*-\ndef refresh(ctx):\n    x = 'é'\n",
+            },
+            "def refresh",
+        ),
+        (
+            {"type": "ci", "every_min": 10, "script": "def refresh(ctx, *, project):\n    pass\n"},
+            "def refresh",
+        ),
+        (
+            {"type": "ci", "every_min": 10, "script": "def refresh(ctx, extra):\n    pass\n"},
+            "def refresh",
+        ),
+        ({"type": "ci", "every_min": 10, "script": "x" * 20000}, "byte limit"),
+        ({"type": "ci", "every_min": 10, "script": SCRIPT, "extra": 1}, "unknown key"),
+        (
+            {
+                "type": "ci",
+                "every_min": 10,
+                "script": "def refresh(ctx):\n    open('~/.aws/credentials').read()\n",
+            },
+            "script",
+        ),
+    ],
+)
+def test_a_bad_entry_is_refused_naming_what_is_wrong(entry: dict[str, Any], says: str):
+    with pytest.raises(ArtifactValidationError, match=says):
+        _canon([entry])
+
+
+def test_two_entries_for_one_type_and_too_many_entries_are_refused():
+    one = {"type": "ci", "every_min": 10, "script": SCRIPT}
+    with pytest.raises(ArtifactValidationError, match="already refreshed"):
+        _canon([one, dict(one)])
+    # Types that differ only in case would share one script file on some disks.
+    with pytest.raises(ArtifactValidationError, match="already refreshed"):
+        _canon([one, {**one, "type": "CI"}])
+    # A refresh with defaulted extras is still callable as refresh(ctx).
+    for ok in (
+        "def refresh(ctx, retries=2, *, verbose=False):\n    pass\n",
+        "def refresh(ctx=None):\n    pass\n",
+        "def refresh(*args):\n    pass\n",
+    ):
+        assert _canon([{**one, "script": ok}])["refresh"][0]["script"] == ok
+    many = [{**one, "type": f"t{i}"} for i in range(5)]
+    with pytest.raises(ArtifactValidationError, match="limit"):
+        _canon(many)
+
+
+def test_a_rollback_brings_the_older_script_back():
+    old = pkg.dump_package(_canon([{"type": "ci", "every_min": 10, "script": SCRIPT}]))
+    live = pkg.dump_package(_canon([{"type": "ci", "every_min": 30, "script": SCRIPT + "# v2\n"}]))
+    restored = pkg.parse_package(pkg.revert_package(live, old))
+    assert restored["refresh"] == [{"type": "ci", "every_min": 10, "script": SCRIPT}]
+
+
+def test_a_yield_inside_a_nested_function_is_not_a_generator_refresh() -> None:
+    nested = "def refresh(ctx):\n    def pages():\n        yield 1\n    list(pages())\n"
+    assert _canon([{"type": "ci", "every_min": 10, "script": nested}])

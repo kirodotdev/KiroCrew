@@ -228,7 +228,12 @@ and approval surfaces; a drawn control carries no approval authority.
 ## 4. Choose evidence before drawing it
 
 The page presents recorded facts rather than becoming a second status store.
-Fold-backed fields update by themselves. Choose evidence that explains this
+Fold-backed fields update by themselves; a `dashboard_write` field changes only
+when you take a turn, so it goes stale between turns. Bind work items, their
+PRs and reports, workers, goals, milestones and waiting items to their folds,
+never to a field you write; the save's `shape_warnings` names a hand-written
+field whose name says it holds one of them. Outside data (CI, tickets) comes
+from a script cron bound to you (`custom`, below). Choose evidence that explains this
 project, including relevant goals and milestones when they reveal progress;
 repeating the Profile form is different from drawing a useful project view.
 
@@ -285,6 +290,17 @@ continuous history. `usage`, `tools`, `timeline` and `subagents` describe the
 live session only, from when it last started; spend across the project is each
 workstream's `credits`, with `credits_reported` false where nothing was measured. Lists expose omitted counts; retain that
 meaning when drawing a subset. Unreported spend differs from measured zero.
+
+**Refresh scripts.** For outside data (CI, tickets), put the poll in the page
+itself: `dashboard_save` takes `refresh`, up to four `{type, every_min,
+script}` entries. `script` is Python source defining `def refresh(ctx)` that
+calls `ctx.crew_log_append(type, data, max_age_s=2 * every_min * 60)`; bind
+`custom.latest.<type>`. It is versioned with the page and runs only once the
+page is applied and the person has turned it on in Schedule (a new or changed
+script waits for that; tell them it does): every `every_min` minutes, on each Heartbeat, and when the
+person presses Refresh on the tab, all with no model turn. A rollback runs the
+older script. Leave `refresh` out of a save to keep the stored scripts; pass
+`[]` to remove them.
 
 `custom` is what a script cron bound to you feeds without a model turn: each
 `ctx.crew_log_append(type, data)` call lands as the latest record under

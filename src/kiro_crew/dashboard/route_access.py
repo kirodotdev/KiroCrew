@@ -145,6 +145,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/member/self/memory/list"): RouteAccess("member.memory.list", UNSTABLE),
     # Owner only (require_owner_dashboard_request in handlers/members_soul.py): a Bot's
     # own Soul, read and written from the Bot editor's Soul section.
+    ("GET", "/api/members/{slug}/dashboard/refresh"): RouteAccess(
+        "members.dashboard_refresh.read", UNSTABLE
+    ),
+    ("POST", "/api/members/{slug}/dashboard/refresh"): RouteAccess(
+        "members.dashboard_refresh", UNSTABLE
+    ),
     ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
     ("PUT", "/api/members/{slug}/soul"): RouteAccess("members.soul.write", UNSTABLE),
     # Owner only, writes from the gateway's own machine only (handlers/bot_channels.py):

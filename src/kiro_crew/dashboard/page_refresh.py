@@ -1,0 +1,623 @@
+"""A Bot page's refresh scripts: the script crons that keep its outside data current.
+
+A page reads outside data (CI, tickets) from ``custom.latest.<type>``, which a script
+cron bound to the Bot writes with ``ctx.crew_log_append`` and no model turn. A refresh
+job is one such cron the gateway owns for the page, keyed by
+:func:`managed_key` (``dashboard-refresh:<slug>:<type>``) and bound to the Bot
+(``member_id``).
+
+The scripts live in the page's package (its ``refresh`` list,
+``artifact_store.dashboard_refresh``), so they are versioned with the page.
+:func:`sync` makes the cron store match the APPLIED version: each entry's source is
+written to its own file, named by the hash of its source
+(``crons/dashboard-refresh/<slug>/<sha256>.py``), and one job per entry
+runs that file every ``every_min`` minutes. A new or changed script is
+added OFF and runs only once the owner turns it on (the Schedule page): a Bot-written
+script runs on the gateway host, so a person approves it, as ``cron_add`` asks. The
+``crons/`` folder stays writable by agents, so that yes holds only for the bytes the
+name hashes: :func:`tamper_reason` refuses a run whose file does not match its
+name, at fire time and again at claim time (``mcp_cron_vet.vet_job_at_fire_time``),
+for a scheduled run, a Heartbeat and a Refresh press alike, and the launcher runs only
+the bytes it checked against :func:`expected_digest` (``cron_script_verified``). Apply, rollback and a template adopt
+call it, so a saved draft runs nothing, a rollback runs the older version's script,
+and a page that leaves the Bot leaves no job behind.
+
+:func:`run_page_refresh` runs a Bot's refresh jobs now: on each Heartbeat
+(``goal_reminder.fire``) and on the Dashboard tab's Refresh button
+(``handlers.member_dashboard_refresh``), so the page is current with no model turn.
+Only the page's own refresh jobs run; another script cron bound to the Bot keeps its
+own schedule, so a poll the user wrote is never run twice.
+
+Nothing here writes a field or knows who shows one. A refresh lands in the Bot's crew
+log, and its fold publishes on the crew-log bus; the open Dashboard tab
+(``member_dashboard_fields.LivePage`` over ``dashboard_feed.DashboardFeed``) is one
+subscriber of that bus. Another place that shows the page subscribes the same way,
+through its own ``DashboardFeed(on_change=...)``, with no change here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import logging
+import os
+import re
+import weakref
+from collections.abc import Iterator, Mapping
+from pathlib import Path
+from typing import Any, Final
+
+logger = logging.getLogger(__name__)
+
+#: The installer key prefix of a page refresh job.
+MANAGED_PREFIX: Final[str] = "dashboard-refresh:"
+#: The folder under ``<data home>/crons`` that holds the applied versions' scripts.
+SCRIPTS_DIR: Final[str] = "dashboard-refresh"
+#: Who removes a refresh job, for the cron store's audit.
+_ACTOR: Final[str] = "dashboard"
+_SOURCE: Final[str] = "dashboard_refresh_sync"
+
+
+def managed_key(slug: str, type_name: str) -> str:
+    """The installer key of Bot *slug*'s refresh job for ``custom`` type *type_name*."""
+    return f"{MANAGED_PREFIX}{slug}:{type_name}"
+
+
+def is_refresh_job(job: Any, slug: str, member: str = "") -> bool:
+    """Whether *job* is an enabled refresh job of Bot *slug*.
+
+    Matched by its installer key alone: the slug is in the key, and the job's stored
+    ``member_id`` is the cron store's own resolved id for the Bot, not its name.
+    *member* is unused and kept for the callers' signature.
+    """
+    managed = getattr(job, "managed_by", "")
+    return (
+        isinstance(managed, str)
+        and managed.startswith(f"{MANAGED_PREFIX}{slug}:")
+        and bool(getattr(job, "script", ""))
+        and getattr(job, "enabled", False) is True
+    )
+
+
+async def run_page_refresh(crons: Any, slug: str, member: str) -> int:
+    """Start each refresh job of Bot *slug* now; returns how many started.
+
+    *crons* is the gateway's cron service (``state.crons``), ``None`` when there is
+    none. A job with a run in flight is left to that run (``trigger_run`` answers
+    False). TOTAL: a heartbeat never fails because a refresh could not start.
+    """
+    if crons is None:
+        return 0
+    try:
+        jobs = await crons.list_jobs_async()
+    except Exception:
+        logger.warning("page refresh for %s: the cron list could not be read", slug, exc_info=True)
+        return 0
+    started = 0
+    for job in jobs:
+        if not is_refresh_job(job, slug, member):
+            continue
+        try:
+            refusal = await asyncio.to_thread(run_refusal, job)
+        except Exception:
+            logger.warning(
+                "page refresh for %s: job %s was not checked", slug, job.id, exc_info=True
+            )
+            continue
+        if refusal:
+            # The fire-time gate refuses it too; skipped here so a press says nothing ran.
+            logger.warning("page refresh for %s: job %s is refused: %s", slug, job.id, refusal)
+            continue
+        try:
+            if crons.trigger_run(job.id):
+                started += 1
+        except Exception:
+            logger.warning("page refresh for %s: job %s did not start", slug, job.id, exc_info=True)
+    return started
+
+
+def scripts_dir(slug: str) -> Path:
+    """The folder of Bot *slug*'s applied refresh scripts."""
+    from kiro_crew.config.paths import config_dir
+
+    return config_dir() / "crons" / SCRIPTS_DIR / slug
+
+
+def script_path(slug: str, script: str) -> Path:
+    """The file an entry with source *script* is written to: ``<sha256>.py``.
+
+    Named by the source's own hash, not the page version or the type: a new page
+    version that keeps a script unchanged keeps its file, so its job (with its id, run
+    history and any pause) is kept too, and a changed script gets a new file. Two
+    entries with one source share one file, whose bytes they both hash to.
+    """
+    digest = hashlib.sha256(script.encode("utf-8")).hexdigest()
+    return scripts_dir(slug) / f"{digest}.py"
+
+
+#: The data home as a job's script spec spells it (``cron_script_paths._data_home_spec``).
+_HOME_SPELLING: Final[str] = "~/.kiro/crew/crons"
+
+
+def script_spec(slug: str, script: str) -> str:
+    """The job's ``script`` spec for an entry with source *script*.
+
+    Spelled from the data home's documented name, not its absolute path, so it fits
+    the cron store's 200-character cap however long the data home's path is (the
+    longest slug, a 64-hex digest and the name stay under 180).
+    """
+    name = script_path(slug, script).name
+    return f"{_HOME_SPELLING}/{SCRIPTS_DIR}/{slug}/{name}:refresh"
+
+
+def _spec_file(spec: str) -> Path:
+    """The file a job's script spec names, with the data home's spelling resolved."""
+    module = spec.rsplit(":", 1)[0]
+    if module.startswith(_HOME_SPELLING + "/"):
+        return scripts_dir("_").parent.parent / module[len(_HOME_SPELLING) + 1 :]
+    return Path(module)
+
+
+def script_intact(spec: str) -> bool:
+    """Whether the file a job spec (``<path>:refresh``) names holds the bytes its name
+    hashes. ``False`` for a missing, unreadable or oversized file. Blocking IO.
+
+    This is the early refusal; the launcher checks the digest again on the bytes it
+    reads and runs only those (``cron_script_verified``), so a swap after this check
+    runs nothing it did not verify.
+    """
+    from kiro_crew.artifact_store.dashboard_refresh import MAX_SCRIPT_BYTES
+    from kiro_crew.hooks import safe_read_file_bytes_nolink
+
+    path = _spec_file(spec)
+    want = path.stem.rpartition("_")[2]
+    try:
+        # The guarded reader: no link at the name, a regular file, bounded, and the
+        # opened file must be inside crons/ (a stored spec can name anything).
+        body = safe_read_file_bytes_nolink(
+            str(path), str(scripts_dir("_").parent.parent), max_bytes=MAX_SCRIPT_BYTES
+        )
+    except Exception:
+        return False
+    return body is not None and hashlib.sha256(body).hexdigest() == want
+
+
+#: The deny reason a run of a changed refresh script fails with.
+TAMPERED_ERROR: Final[str] = (
+    "Error: this Dashboard refresh script changed on disk after it was written, so it "
+    "will not run. Apply the page again to restore it."
+)
+
+
+#: The deny reason a run of a refresh job that is off fails with.
+OFF_ERROR: Final[str] = (
+    "Error: this Dashboard refresh script is off; the owner turns it on in Schedule"
+)
+
+
+#: The deny reason a run of a refresh job the page in force does not declare fails with.
+RETIRED_ERROR: Final[str] = (
+    "Error: the Dashboard page in force does not run this refresh script; the next "
+    "sync removes the job"
+)
+
+
+def run_refusal(job: Any) -> str | None:
+    """Why a refresh job may not run now, else ``None`` (and ``None`` for every other
+    job). Checked at every dispatch (``mcp_cron_vet.vet_job_at_fire_time``), so a
+    "Run now" on a job still waiting for the owner, or one paused meanwhile, runs
+    nothing, and neither does a job of a page not in force (one a failed sync
+    left behind): the job runs only while the applied page declares its type with its
+    script. Blocking IO."""
+    managed = getattr(job, "managed_by", "")
+    if not (isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)):
+        return None
+    if getattr(job, "enabled", False) is not True:
+        return OFF_ERROR
+    slug, _, type_name = managed[len(MANAGED_PREFIX) :].partition(":")
+    try:
+        _version, entries = applied_refresh(slug)
+    except PageUnreadable:
+        return RETIRED_ERROR
+    if not any(
+        e.get("type") == type_name and script_spec(slug, str(e.get("script") or "")) == job.script
+        for e in entries
+    ):
+        return RETIRED_ERROR
+    return tamper_reason(job)
+
+
+def expected_digest(job: Any) -> str:
+    """The sha256 a refresh job's script must hash to (its file name's), else ``""``
+    for every other job. The launcher runs only bytes that match it."""
+    managed = getattr(job, "managed_by", "")
+    if not (isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)):
+        return ""
+    return Path(str(getattr(job, "script", "")).rsplit(":", 1)[0]).stem.rpartition("_")[2]
+
+
+def tamper_reason(job: Any) -> str | None:
+    """The deny reason for a refresh job whose file does not match its name, else
+    ``None`` (and ``None`` for every other job). Blocking IO."""
+    managed = getattr(job, "managed_by", "")
+    if not (isinstance(managed, str) and managed.startswith(MANAGED_PREFIX)):
+        return None
+    return None if script_intact(str(getattr(job, "script", ""))) else TAMPERED_ERROR
+
+
+#: The name of a file this module writes: ``<sha256>.py``. Only such names are
+#: ever deleted, so a helper someone keeps in the folder stays.
+_SCRIPT_NAME = re.compile(r"[0-9a-f]{64}\.py")
+
+
+@contextlib.contextmanager
+def _pinned_scripts_dir(slug: str, *, create: bool = False, parent: bool = False) -> Iterator[Any]:
+    """Bot *slug*'s scripts folder, pinned from the data home down with no link on the
+    way (``platform_compat.pinned_directory``), or ``None`` when it does not exist.
+
+    ``crons/`` is writable by agents, and this runs in the gateway, outside their
+    sandbox: a link planted at any folder on the way would point its writes and
+    deletes at a folder the agent cannot touch itself. A link raises ``OSError``.
+    The walk starts at the data home's real path: the data home itself may be a link
+    the owner made (to another disk), and only the folders below it are agent-written.
+    *parent* stops one folder short, for removing the Bot's folder itself.
+    """
+    from kiro_crew import platform_compat
+
+    folder = scripts_dir(slug)
+    with contextlib.ExitStack() as stack:
+        current = stack.enter_context(
+            platform_compat.pinned_directory(os.path.realpath(folder.parents[2]), links_only=True)
+        )
+        for name in folder.parts[-3:-1] if parent else folder.parts[-3:]:
+            if create and not current.is_dir(name) and not current.is_link(name):
+                # Another Bot's sync may make the shared folder first: then it is
+                # opened below through the same no-follow child check.
+                with contextlib.suppress(FileExistsError):
+                    if platform_compat.IS_POSIX:
+                        os.mkdir(name, 0o700, dir_fd=current.fileno())
+                    else:  # no dir_fd: by path, while the parent's handle holds it still
+                        os.mkdir(os.path.join(current.path, name), 0o700)
+            if not create and not current.is_dir(name):
+                if current.is_link(name):
+                    raise OSError(f"{folder} has a link on its path")
+                yield None
+                return
+            current = stack.enter_context(current.child(name))
+        yield current
+
+
+def _write_into(pin: Any, name: str, body: bytes) -> None:
+    """Write *body* as *name* inside the pinned folder *pin*."""
+    from kiro_crew import platform_compat
+    from kiro_crew.atomic_write import atomic_write, atomic_write_at
+
+    if platform_compat.IS_POSIX:
+        atomic_write_at(pin.fileno(), name, body)
+    else:  # no dir_fd on Windows: by path, while the handle holds the folder still
+        atomic_write(Path(pin.path) / name, body)
+
+
+def _drop(pin: Any, keep: set[str]) -> None:
+    """Delete the script files in *pin* whose names *keep* does not hold."""
+    for name in pin.names():
+        if _SCRIPT_NAME.fullmatch(name) and name not in keep:
+            pin.unlink(name)
+
+
+def remove_scripts(slug: str) -> None:
+    """Delete Bot *slug*'s applied-script files, the gateway's own copies. Blocking IO."""
+    try:
+        with _pinned_scripts_dir(slug) as pin:
+            if pin is None:
+                return
+            _drop(pin, set())
+    except OSError:
+        logger.warning("page refresh: %s's scripts folder was not removed", slug, exc_info=True)
+        return
+    with contextlib.suppress(OSError), _pinned_scripts_dir(slug, parent=True) as above:
+        if above is not None:
+            above.rmdir(slug)  # refused when something else was put there: left as is
+
+
+def applied_package(slug: str) -> tuple[int, dict[str, Any] | None]:
+    """``(instance version, package)`` of the page in force for Bot *slug*.
+
+    ``None`` for a page that pins no package (a template page). A pin that cannot be
+    read or parsed raises :class:`PageUnreadable`: a sync must not read it as "no
+    refresh scripts" and remove the jobs. Blocking file IO.
+    """
+    from kiro_crew.artifact_store.dashboard_package import parse_package
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    try:
+        record = instance_store.read(slug)
+    except (instance_store.InstanceError, OSError) as exc:
+        # A record that cannot be read (damaged, or not an object) decides nothing.
+        raise PageUnreadable(f"{slug}'s page record cannot be read: {exc}") from None
+    if not record.package_slug or not record.package_digest:
+        return record.instance_version, None
+    pinned = instance_store.pinned_package(record)
+    if pinned is None:
+        raise PageUnreadable(f"{slug}'s pinned page cannot be read")
+    try:
+        return record.instance_version, parse_package(pinned.content)
+    except Exception as exc:
+        raise PageUnreadable(f"{slug}'s pinned page does not parse: {exc}") from None
+
+
+def source_labels(package: Mapping[str, Any] | None) -> dict[str, str]:
+    """``{refresh type: label}``: the label of the field that binds ``custom.latest.<type>``."""
+    out: dict[str, str] = {}
+    types = ((package or {}).get("model") or {}).get("types") or {}
+    for name, spec in sorted(types.items()):
+        source = spec.get("source") if isinstance(spec, Mapping) else None
+        if not isinstance(source, Mapping) or source.get("fold") != "custom":
+            continue
+        parts = str(source.get("path") or "").split(".")
+        if len(parts) >= 2 and parts[0] == "latest" and parts[1] not in out:
+            out[parts[1]] = str(spec.get("label") or name)
+    return out
+
+
+def applied_refresh(slug: str) -> tuple[int, list[dict[str, Any]]]:
+    """``(instance version, refresh entries)`` of the page in force for Bot *slug*.
+
+    ``(version, [])`` for a template page, a page with no ``refresh`` and a pin that
+    cannot be read: none of them runs a script. Blocking file IO.
+    """
+    version, package = applied_package(slug)
+    if package is None:
+        return version, []
+    record_version = version
+    entries = package.get("refresh") or []
+    return record_version, [dict(e) for e in entries if isinstance(e, Mapping)]
+
+
+def _write_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
+    """Write each entry's source to its file, and again over a file that does not
+    hold it, so applying the page restores an edited script. Blocking IO."""
+    if not entries:
+        return
+    with _pinned_scripts_dir(slug, create=True) as pin:
+        for entry in entries:
+            path = script_path(slug, entry["script"])
+            if not script_intact(f"{path}:refresh"):
+                # Bytes, so no newline translation changes what the name hashes.
+                _write_into(pin, path.name, entry["script"].encode("utf-8"))
+
+
+def _drop_unused_scripts(slug: str, entries: list[dict[str, Any]]) -> None:
+    """Delete the script files no entry names, once their jobs are gone. Blocking IO."""
+    keep = {script_path(slug, e["script"]).name for e in entries}
+    with _pinned_scripts_dir(slug) as pin:
+        if pin is not None:
+            _drop(pin, keep)
+
+
+def _matches(job: Any, script: str, every_secs: int) -> bool:
+    """Whether *job* already runs *script* every *every_secs*.
+
+    Its ``enabled`` state is not part of the definition: a job the person paused, or
+    the cron service auto-paused after repeated failures, stays paused with its run
+    history. Its ``member_id`` is the store's resolved id, so it is not compared.
+    """
+    schedule = getattr(job, "schedule", None)
+    return (
+        getattr(job, "script", "") == script
+        and getattr(schedule, "kind", "") == "every"
+        and getattr(schedule, "every_secs", None) == every_secs
+    )
+
+
+async def refresh_jobs(crons: Any, slug: str) -> list[Any]:
+    """Every refresh job keyed to Bot *slug*, enabled or not."""
+    prefix = f"{MANAGED_PREFIX}{slug}:"
+    return [
+        j
+        for j in await crons.list_jobs_async(include_disabled=True)
+        if isinstance(getattr(j, "managed_by", ""), str) and j.managed_by.startswith(prefix)
+    ]
+
+
+#: One sync at a time per Bot. Each reads the version in force INSIDE the lock, so
+#: of two transitions the later sync installs the newer version, whatever order the
+#: two callers resumed in. Keyed by event loop (weakly), because an asyncio lock
+#: belongs to one loop and a loop that ends takes its locks with it.
+_SYNC_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+async def sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str, int]:
+    """:func:`_sync` under Bot *slug*'s lock."""
+    locks = _SYNC_LOCKS.setdefault(asyncio.get_running_loop(), {})
+    async with locks.setdefault(slug, asyncio.Lock()):
+        return await _sync(crons, slug, member, label)
+
+
+async def _sync(crons: Any, slug: str, member: str, label: str = "") -> dict[str, int]:
+    """Make the cron store hold exactly the applied page's refresh jobs for Bot *slug*.
+
+    One job per ``refresh`` entry of the version in force, running that entry's
+    file every ``every_min`` minutes as *member*. A job that already matches is left
+    as it is (run history included), and one whose interval alone changed is
+    rescheduled in place; a changed script is removed and added again under
+    the same key, the installer contract (``goal_reminder.sync_schedule``); a job no
+    entry names is removed, and so is its file. Idempotent, so a restart or a second
+    call adds nothing. Returns ``{"kept", "added", "removed"}``.
+    """
+    counts = {"kept": 0, "added": 0, "removed": 0}
+    if crons is None:
+        return counts
+    _version, entries = await asyncio.to_thread(applied_refresh, slug)
+    await asyncio.to_thread(_write_scripts, slug, entries)
+    wanted = {
+        e["type"]: (
+            script_spec(slug, e["script"]),
+            int(e["every_min"]) * 60,
+        )
+        for e in entries
+    }
+    prefix = f"{MANAGED_PREFIX}{slug}:"
+    jobs = await refresh_jobs(crons, slug)
+    # An unreadable store lists as empty: that is a failure, not "no jobs", and going
+    # on would drop files that jobs still in the store run.
+    crons.raise_if_store_unreadable()
+    kept: set[str] = set()
+    removed: list[str] = []
+    for job in jobs:
+        type_name = job.managed_by[len(prefix) :]
+        want = wanted.get(type_name)
+        if want is not None and type_name not in kept and getattr(job, "script", "") == want[0]:
+            if not _matches(job, *want):
+                # Same script, new interval: rescheduled in place, so the job keeps
+                # its id, run history and the owner's on/off state. A job deleted
+                # meanwhile is not kept: it is added again below.
+                if await crons.update_job_async(job.id, every_secs=want[1]) is None:
+                    continue
+            kept.add(type_name)
+            counts["kept"] += 1
+            continue
+        try:
+            await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+        except BaseException:
+            # A removal that already committed loses its id from the store, so its run
+            # is stopped now, before the failure goes up: no later sync could.
+            await _end_runs(crons, removed)
+            raise
+        removed.append(job.id)
+        counts["removed"] += 1
+    # A run of a retired job is stopped, as a Schedule delete stops it, so the old
+    # script never runs beside its replacement.
+    await _end_runs(crons, removed)
+    for type_name, (script, every_secs) in sorted(wanted.items()):
+        if type_name in kept:
+            continue
+        await crons.add_managed_job_async(
+            managed_key(slug, type_name),
+            name=f"Dashboard refresh: {label or slug} {type_name}"[:200],
+            message=(
+                f"Refresh the {type_name} data on {label or slug}'s Dashboard page. "
+                "Written by the Bot: turn it on here to let it run."
+            ),
+            every_secs=every_secs,
+            script=script,
+            member_id=member,
+            silent=True,
+            hide_in_chat=True,
+            persistent_session=False,
+            minimal_context=True,
+            # OFF until the owner turns it on (the Schedule page, an owner-only
+            # write): a script a Bot wrote runs on the gateway host, so a new or
+            # changed one waits for a person, as a `cron_add` script waits for the
+            # approval card. Stored off from its first write, so no press, Heartbeat
+            # or schedule can run it before then. An unchanged script keeps its job,
+            # and with it the owner's earlier yes.
+            enabled=False,
+        )
+        counts["added"] += 1
+    # Last, so a sync that fails above leaves every file a remaining job still runs.
+    await asyncio.to_thread(_drop_unused_scripts, slug, entries)
+    return counts
+
+
+async def _end_runs(crons: Any, removed: list[str]) -> None:
+    """Stop the runs of the jobs in *removed* (already gone from the store)."""
+    if removed:
+        from kiro_crew.cron_service.removed_runs import end_removed_runs
+
+        await end_removed_runs(crons, removed)
+
+
+class PageUnreadable(RuntimeError):
+    """The page in force pins a package that cannot be read: nothing is decided."""
+
+
+def _bot_slugs() -> tuple[dict[str, str], set[str]]:
+    """``({slug: member}, present)``: the Bots whose binding resolved, and every slug
+    with a binding file at all. Blocking file IO.
+
+    A slug in *present* but not in the map has a binding that did not resolve now (an
+    unreadable file, a config in a degraded state): it is neither synced nor pruned.
+    Only a missing folder reads as no Bots. A folder that cannot be listed raises
+    ``OSError``, so nothing is pruned on a listing that saw nothing (``Path.glob`` and
+    ``is_dir`` would read it as empty).
+    """
+    from kiro_crew import member_records
+    from kiro_crew import members as members_mod
+
+    out: dict[str, str] = {}
+    present: set[str] = set()
+    root = member_records.records_dir(members_mod.DM_BINDINGS_DIR_NAME)
+    try:
+        with os.scandir(root) as listing:
+            names = sorted(e.name for e in listing if e.name.endswith(".json"))
+    except FileNotFoundError:
+        return out, present
+    for slug in (name[: -len(".json")] for name in names):
+        present.add(slug)
+        try:
+            binding = members_mod.read_dm_binding(slug)
+        except Exception:
+            continue
+        member = binding.get("member") if isinstance(binding, dict) else None
+        if isinstance(member, str) and member:
+            out[slug] = member
+    return out, present
+
+
+async def sync_all(crons: Any) -> None:
+    """:func:`sync` for every Bot, and removal of refresh jobs whose Bot is gone.
+
+    Run once when the scheduler starts, so the store matches the pages in force
+    whatever happened while the gateway was down. A Bot is gone only when its binding
+    FILE is gone: one whose binding does not resolve right now keeps its jobs (with
+    the owner's yes and their history) untouched. Each Bot's failure is logged and
+    the rest go on.
+    """
+    if crons is None:
+        return
+    bots, present = await asyncio.to_thread(_bot_slugs)
+    jobs = await crons.list_jobs_async(include_disabled=True)
+    # An unreadable store lists as empty; going on would decide from nothing.
+    crons.raise_if_store_unreadable()
+    gone: dict[str, list[str]] = {}
+    for job in jobs:
+        managed = getattr(job, "managed_by", "")
+        if not isinstance(managed, str) or not managed.startswith(MANAGED_PREFIX):
+            continue
+        slug = managed[len(MANAGED_PREFIX) :].split(":", 1)[0]
+        if slug not in present:
+            await crons.remove_job_async(job.id, actor=_ACTOR, source=_SOURCE)
+            gone.setdefault(slug, []).append(job.id)
+    if gone:
+        from kiro_crew.cron_service.removed_runs import end_removed_runs
+
+        await end_removed_runs(crons, [i for ids in gone.values() for i in ids])
+        for slug in gone:
+            await asyncio.to_thread(remove_scripts, slug)
+    for slug, member in bots.items():
+        try:
+            await sync(crons, slug, member, member)
+        except Exception:
+            logger.warning("page refresh: syncing %s's refresh jobs failed", slug, exc_info=True)
+
+
+#: The start-up syncs in flight, held so a task is not collected before it runs.
+_SYNC_TASKS: set[asyncio.Task[None]] = set()
+
+
+def schedule_sync_all(crons: Any) -> None:
+    """Run :func:`sync_all` once in the background, off the scheduler's start path."""
+
+    async def _run() -> None:
+        try:
+            await sync_all(crons)
+        except Exception:
+            logger.warning("page refresh: the start-up sync failed", exc_info=True)
+
+    task = asyncio.get_running_loop().create_task(_run())
+    _SYNC_TASKS.add(task)
+    task.add_done_callback(_SYNC_TASKS.discard)

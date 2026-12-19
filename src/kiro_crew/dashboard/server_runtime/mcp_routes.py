@@ -361,6 +361,16 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/members/{slug}/dashboard/preview/apply",
         _deferred("member_dashboard", "api_member_dashboard_preview_apply"),
     )
+    # The Refresh button: its state (GET) and the person's press (POST), which runs
+    # the page's refresh scripts now with no model turn.
+    app.router.add_get(
+        "/api/members/{slug}/dashboard/refresh",
+        _deferred("member_dashboard_refresh", "api_member_dashboard_refresh_read"),
+    )
+    app.router.add_post(
+        "/api/members/{slug}/dashboard/refresh",
+        _deferred("member_dashboard_refresh", "api_member_dashboard_refresh"),
+    )
     app.router.add_post(
         "/api/members/{slug}/dashboard/preview/discard",
         _deferred("member_dashboard", "api_member_dashboard_preview_discard"),

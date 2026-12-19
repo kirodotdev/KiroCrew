@@ -11746,7 +11746,8 @@
         "outcome_kept": "Tenuta. Ora questa è la pagina live.",
         "outcome_discarded": "Scartata. La pagina live non è cambiata.",
         "outcome_closed": "Anteprima finita. Ora questa è la pagina live.",
-        "outcome_undo": "Per annullare, chiedi a {{name}} di ripristinare la dashboard precedente."
+        "outcome_undo": "Per annullare, chiedi a {{name}} di ripristinare la dashboard precedente.",
+        "outcome_refresh_failed": "I vecchi script di aggiornamento non sono ancora stati rimossi; lo saranno alla prossima applicazione o al riavvio."
       },
       "browserLiveStage": {
         "stage_load_failed": "Impossibile caricare la vista del browser dell’agente. Controlla la connessione al gateway e riprova.",
@@ -21756,7 +21757,25 @@
       "bots_pause_action_other": "Metti in pausa {{count}} Bot",
       "bots_resume_action_one": "Riprendi {{count}} Bot",
       "bots_resume_action_many": "Riprendi {{count}} Bot",
-      "bots_resume_action_other": "Riprendi {{count}} Bot"
+      "bots_resume_action_other": "Riprendi {{count}} Bot",
+      "dashboardRefresh": {
+        "button": "Aggiorna",
+        "updated": "{{source}} · aggiornato {{ago}}",
+        "never": "{{source}} · ancora nessun dato",
+        "too_soon": "Potrai aggiornare di nuovo tra {{seconds}} s",
+        "script_failed": "Aggiornamento di {{source}} non riuscito: {{error}}",
+        "ask_fix": "Lo script di aggiornamento di {{source}} della mia dashboard fallisce con: {{error}}. Correggi lo script e applica di nuovo la pagina.",
+        "read_failed": "Impossibile leggere lo stato dell'aggiornamento. Riproverà.",
+        "press_failed": "Impossibile eseguire gli script di aggiornamento. Riprova.",
+        "not_started": "Nessuno script di aggiornamento è partito: ognuno è in pausa o già in esecuzione.",
+        "off": "{{source}} · spento",
+        "turn_on": "Attiva in Pianificazione",
+        "off_teammate": "{{source}} · spento finché il proprietario della Crew non lo attiva",
+        "off_updated": "{{source}} · spento · aggiornato {{ago}}",
+        "off_teammate_updated": "{{source}} · spento finché il proprietario della Crew non lo attiva · aggiornato {{ago}}",
+        "changed": "{{source}} non si aggiornerà: il suo file di script è stato modificato dopo la scrittura.",
+        "ask_restore": "Il mio script di aggiornamento della dashboard per {{source}} è stato modificato sul disco, quindi non verrà eseguito. Applica di nuovo la pagina per ripristinarlo."
+      }
     },
     "tasksCapacityCard": {
       "title": "Attività e capacità",

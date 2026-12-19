@@ -11746,7 +11746,8 @@
         "outcome_kept": "Gardée. C’est maintenant la page en ligne.",
         "outcome_discarded": "Supprimé. La page en ligne n’a pas changé.",
         "outcome_closed": "Aperçu terminé. C’est maintenant la page en ligne.",
-        "outcome_undo": "Pour annuler, demande à {{name}} de remettre le tableau de bord précédent."
+        "outcome_undo": "Pour annuler, demande à {{name}} de remettre le tableau de bord précédent.",
+        "outcome_refresh_failed": "Ses anciens scripts d’actualisation n’ont pas encore été retirés ; ils le seront à la prochaine application ou au redémarrage."
       },
       "browserLiveStage": {
         "stage_load_failed": "Impossible de charger la vue du navigateur de l’agent. Vérifie la connexion à la passerelle, puis réessaie.",
@@ -21756,7 +21757,25 @@
       "bots_pause_result_finishing": "En pause, tour encore en cours : {{names}}",
       "bots_pause_result_failed": "Impossible de mettre en pause : {{names}}",
       "bots_resume_result_done": "Repris : {{names}}",
-      "bots_resume_result_failed": "Impossible de reprendre : {{names}}"
+      "bots_resume_result_failed": "Impossible de reprendre : {{names}}",
+      "dashboardRefresh": {
+        "button": "Actualiser",
+        "updated": "{{source}} · mis à jour {{ago}}",
+        "never": "{{source}} · pas encore de données",
+        "too_soon": "Actualisation possible dans {{seconds}} s",
+        "script_failed": "Échec de l'actualisation de {{source}} : {{error}}",
+        "ask_fix": "Le script d'actualisation de {{source}} de mon tableau de bord échoue avec : {{error}}. Corrige le script et applique de nouveau la page.",
+        "read_failed": "Impossible de lire l'état d'actualisation. Nouvel essai bientôt.",
+        "press_failed": "Impossible d'exécuter les scripts d'actualisation. Réessaie.",
+        "not_started": "Aucun script d'actualisation n'a pu démarrer : chacun est en pause ou déjà en cours.",
+        "off": "{{source}} · désactivé",
+        "turn_on": "Activer dans Planification",
+        "off_teammate": "{{source}} · désactivé jusqu’à ce que le propriétaire de la Crew l’active",
+        "off_updated": "{{source}} · désactivé · mis à jour {{ago}}",
+        "off_teammate_updated": "{{source}} · désactivé jusqu’à ce que le propriétaire de la Crew l’active · mis à jour {{ago}}",
+        "changed": "{{source}} ne sera pas actualisé : son fichier de script a été modifié après son écriture.",
+        "ask_restore": "Mon script d’actualisation du tableau de bord pour {{source}} a été modifié sur le disque, donc il ne s’exécutera pas. Applique de nouveau la page pour le restaurer."
+      }
     },
     "tasksCapacityCard": {
       "title": "Tâches et capacité",

@@ -11248,7 +11248,8 @@
         "outcome_kept": "유지했어요. 이제 이게 라이브 페이지예요.",
         "outcome_discarded": "버렸어요. 라이브 페이지는 바뀌지 않았어요.",
         "outcome_closed": "미리보기가 끝났어요. 이제 이게 라이브 페이지예요.",
-        "outcome_undo": "되돌리려면 {{name}}에게 이전 대시보드로 되돌려 달라고 해요."
+        "outcome_undo": "되돌리려면 {{name}}에게 이전 대시보드로 되돌려 달라고 해요.",
+        "outcome_refresh_failed": "이전 새로 고침 스크립트는 아직 제거되지 않았습니다. 다음 적용이나 재시작 때 제거됩니다."
       },
       "browserLiveStage": {
         "stage_load_failed": "에이전트 브라우저 화면을 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
@@ -20756,7 +20757,25 @@
       "bots_pause_result_finishing": "일시 중지됨, 턴 마무리 중: {{names}}",
       "bots_pause_result_failed": "일시 중지하지 못함: {{names}}",
       "bots_resume_result_done": "재개됨: {{names}}",
-      "bots_resume_result_failed": "재개하지 못함: {{names}}"
+      "bots_resume_result_failed": "재개하지 못함: {{names}}",
+      "dashboardRefresh": {
+        "button": "새로 고침",
+        "updated": "{{source}} · {{ago}} 업데이트됨",
+        "never": "{{source}} · 아직 데이터 없음",
+        "too_soon": "{{seconds}}초 후 다시 새로 고칠 수 있음",
+        "script_failed": "{{source}} 새로 고침 실패: {{error}}",
+        "ask_fix": "내 대시보드의 {{source}} 새로 고침 스크립트가 다음 오류로 실패합니다: {{error}}. 스크립트를 고치고 페이지를 다시 적용해 주세요.",
+        "read_failed": "새로 고침 상태를 읽지 못했습니다. 다시 시도합니다.",
+        "press_failed": "새로 고침 스크립트를 실행하지 못했습니다. 다시 시도하세요.",
+        "not_started": "시작할 수 있는 새로 고침 스크립트가 없습니다. 모두 일시 중지되었거나 이미 실행 중입니다.",
+        "off": "{{source}} · 꺼짐",
+        "turn_on": "일정에서 켜기",
+        "off_teammate": "{{source}} · 꺼짐 (Crew 소유자가 켤 때까지)",
+        "off_updated": "{{source}} · 꺼짐 · {{ago}} 업데이트됨",
+        "off_teammate_updated": "{{source}} · 꺼짐 (Crew 소유자가 켤 때까지) · {{ago}} 업데이트됨",
+        "changed": "{{source}}은(는) 새로 고쳐지지 않습니다: 작성 후 스크립트 파일이 변경되었습니다.",
+        "ask_restore": "{{source}}의 대시보드 새로 고침 스크립트가 디스크에서 변경되어 실행되지 않습니다. 페이지를 다시 적용해 복원하세요."
+      }
     },
     "tasksCapacityCard": {
       "title": "작업 및 용량",

@@ -632,6 +632,7 @@ def heartbeat_prompt(
     milestones_waiting: bool = False,
     ledger: bool = False,
     stale: str = "",
+    upgrade: str = "",
 ) -> str:
     """The hidden turn of one heartbeat wake, built from the current goal record.
 
@@ -646,6 +647,8 @@ def heartbeat_prompt(
     hand-off as a work-ledger item. *stale* is :func:`stale_line_for`: when it names
     out-of-date Dashboard fields it goes above the nothing_to_do rule as work this
     wake can move, so a quiet heartbeat does not end with the page still out of date.
+    *upgrade* is ``page_upgrade.note_for``'s note naming hand-written fields that go
+    stale between turns; it goes there too, as this wake's work.
     """
     every = member_goals.interval_label(heartbeat_interval(rec["schedules"]))
     new_milestones = "" if milestones_waiting else _HEARTBEAT_NEW_MILESTONES
@@ -655,6 +658,7 @@ def heartbeat_prompt(
         + _PREAMBLE
         + f"{member_goals.progress_block(rec)}\n\n"
         + (f"{stale} {HEARTBEAT_STALE_COUNTS}\n\n" if stale else "")
+        + (f"{upgrade} {HEARTBEAT_STALE_COUNTS}\n\n" if upgrade else "")
         + "When nothing above can move forward, call nothing_to_do at once, with no "
         "text before it.\n\n"
         + f"This is your heartbeat, a wake every {every}{active_hours_line(rec)} that lets you keep your "
@@ -788,14 +792,10 @@ async def _load_thread(state: Any, slot_key: str) -> str:
     return ""
 
 
-async def fire(state: Any, job: Any) -> str:
-    """Run one check-in for *job*'s crewmate; returns a one-line outcome for the run log."""
-    from kiro_crew.dashboard.mate_welcome import (
-        dispatch_hidden_turn,
-        hidden_turn_language,
-        with_language,
-    )
-
+async def _check_in_target(state: Any, job: Any) -> Any:
+    """``(cadence, slug, member, binding, goals)`` for a check-in that should run now,
+    else its one-line skip outcome: not a check-in, no Bot thread, its switch off or
+    no goal, or the Bot paused."""
     cadence = cadence_of(job)
     if cadence is None:
         return "skipped: not a goal check-in"
@@ -819,13 +819,50 @@ async def fire(state: Any, job: Any) -> str:
         return "skipped: goal record unreadable"
     if not rec["schedules"].get(cadence) or not member_goals.has_goal(rec):
         return "skipped: switch off or no goal"
-    slot_key = binding.get("slot_key", "")
     from kiro_crew import bot_pause, crew_pause
 
     await crew_pause.ensure_loaded()
-    if crew_pause.root_paused(slot_key):
+    if crew_pause.root_paused(binding.get("slot_key", "")):
         # Recorded as the run's result; nothing is owed, so Resume runs nothing.
         return bot_pause.PAUSED_SKIP
+    return cadence, slug, member, binding, rec
+
+
+async def refresh_without_wake(state: Any, job: Any) -> None:
+    """A Heartbeat's no-model step alone: the page's refresh scripts, when the model
+    wake itself cannot run (the host waits for a sign-in). TOTAL."""
+    try:
+        target = await _check_in_target(state, job)
+        if isinstance(target, str) or target[0] != member_goals.CADENCE_HEARTBEAT:
+            return
+        from kiro_crew.dashboard import page_refresh
+
+        await page_refresh.run_page_refresh(getattr(state, "crons", None), target[1], target[2])
+    except Exception:
+        logger.warning("heartbeat refresh for %s failed", getattr(job, "id", "?"), exc_info=True)
+
+
+async def fire(state: Any, job: Any) -> str:
+    """Run one check-in for *job*'s crewmate; returns a one-line outcome for the run log."""
+    from kiro_crew.dashboard.mate_welcome import (
+        dispatch_hidden_turn,
+        hidden_turn_language,
+        with_language,
+    )
+
+    target = await _check_in_target(state, job)
+    if isinstance(target, str):
+        return target
+    cadence, slug, member, binding, rec = target
+    slot_key = binding.get("slot_key", "")
+    from kiro_crew import bot_pause, crew_pause
+
+    if cadence == member_goals.CADENCE_HEARTBEAT:
+        # The page's refresh scripts run first and need no model turn, so the page is
+        # current even when the Bot is busy or the wake below ends quietly.
+        from kiro_crew.dashboard import page_refresh
+
+        await page_refresh.run_page_refresh(getattr(state, "crons", None), slug, member)
     skip = await _load_thread(state, slot_key)
     if skip:
         return skip
@@ -833,6 +870,7 @@ async def fire(state: Any, job: Any) -> str:
     if skip:
         return skip
     finished: list[dict[str, str]] = []
+    upgrade, upgrade_version = "", 0
     dashboard = ""
     page_tools = True
     if cadence == member_goals.CADENCE_DAILY:
@@ -867,6 +905,12 @@ async def fire(state: Any, job: Any) -> str:
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
         stale = await asyncio.to_thread(stale_line_for, slug, member)
+        from kiro_crew.dashboard import page_upgrade
+
+        # Only when the Bot has the page tools the note asks it to use; otherwise the
+        # note stays owed (nothing is recorded as told) for a later Heartbeat.
+        if await asyncio.to_thread(_page_tools_on):
+            upgrade, upgrade_version = await asyncio.to_thread(page_upgrade.note_for, slug)
         waiting = await milestones_card_waiting(state, slot_key)
         # The cron timer stops firing once the gateway stops; this one check
         # covers a stop that began during the reads above, as does the thread's.
@@ -885,6 +929,7 @@ async def fire(state: Any, job: Any) -> str:
             milestones_waiting=waiting,
             ledger=ledger,
             stale=stale,
+            upgrade=upgrade,
         )
     else:
         prompt = reminder_prompt(
@@ -912,6 +957,11 @@ async def fire(state: Any, job: Any) -> str:
         mirror_reply_only=cadence == member_goals.CADENCE_HEARTBEAT,
         sound_automation=True,
     )
+    if upgrade:
+        # Said once per page version: a wake that never started says it again next time.
+        from kiro_crew.dashboard import page_upgrade
+
+        await asyncio.to_thread(page_upgrade.mark_noted, slug, upgrade_version)
     return "started"
 
 

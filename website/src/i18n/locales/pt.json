@@ -11746,7 +11746,8 @@
         "outcome_kept": "Pronto. Esta é a página no ar agora.",
         "outcome_discarded": "Descartada. A página no ar não mudou.",
         "outcome_closed": "Prévia encerrada. Esta é a página no ar agora.",
-        "outcome_undo": "Para desfazer, peça para {{name}} restaurar o painel anterior."
+        "outcome_undo": "Para desfazer, peça para {{name}} restaurar o painel anterior.",
+        "outcome_refresh_failed": "Os scripts de atualização antigos ainda não foram removidos; saem na próxima aplicação ou reinício."
       },
       "browserLiveStage": {
         "stage_load_failed": "Não foi possível carregar a visualização do navegador do agente. Verifique a conexão com o gateway e tente novamente.",
@@ -21756,7 +21757,25 @@
       "bots_pause_result_finishing": "Pausados, ainda terminando: {{names}}",
       "bots_pause_result_failed": "Não foi possível pausar: {{names}}",
       "bots_resume_result_done": "Retomados: {{names}}",
-      "bots_resume_result_failed": "Não foi possível retomar: {{names}}"
+      "bots_resume_result_failed": "Não foi possível retomar: {{names}}",
+      "dashboardRefresh": {
+        "button": "Atualizar",
+        "updated": "{{source}} · atualizado {{ago}}",
+        "never": "{{source}} · ainda sem dados",
+        "too_soon": "Poderá atualizar de novo em {{seconds}} s",
+        "script_failed": "Falha ao atualizar {{source}}: {{error}}",
+        "ask_fix": "O script de atualização de {{source}} do meu painel falha com: {{error}}. Corrija o script e aplique a página de novo.",
+        "read_failed": "Não foi possível ler o estado da atualização. Vai tentar de novo.",
+        "press_failed": "Não foi possível executar os scripts de atualização. Tente de novo.",
+        "not_started": "Nenhum script de atualização pôde iniciar: cada um está pausado ou já em execução.",
+        "off": "{{source}} · desligado",
+        "turn_on": "Ativar em Agendamento",
+        "off_teammate": "{{source}} · desligado até o dono da Crew ativar",
+        "off_updated": "{{source}} · desligado · atualizado {{ago}}",
+        "off_teammate_updated": "{{source}} · desligado até o dono da Crew ativar · atualizado {{ago}}",
+        "changed": "{{source}} não vai atualizar: o arquivo do script foi alterado depois de escrito.",
+        "ask_restore": "Meu script de atualização do painel para {{source}} foi alterado no disco, então não vai rodar. Aplique a página de novo para restaurá-lo."
+      }
     },
     "tasksCapacityCard": {
       "title": "Tarefas e capacidade",

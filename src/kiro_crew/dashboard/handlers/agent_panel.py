@@ -149,6 +149,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _page_check,
         _record_refusal,
         _resolve_dashboard_caller,
+        _sync_refresh,
         _template_matches,
         _template_on_screen,
         _templates_for_agent,
@@ -268,6 +269,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.handlers.cron import _recognize_session  # noqa: F401
     from kiro_crew.dashboard.handlers.dashboard_page_checks import (  # noqa: F401
         MANUAL_FIELDS_NOTE,
+        fold_shadow_warnings,
         page_rendering,
         shape_warnings,
         skipped_note,

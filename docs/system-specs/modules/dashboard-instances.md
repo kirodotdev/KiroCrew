@@ -81,6 +81,83 @@ rollback a read rather than a reconstruction. `MAX_RETAINED_VERSIONS` bounds the
 rollback to one that has aged out says which versions are still kept instead of silently
 restoring the oldest it has.
 
+## Refresh scripts follow the version in force
+
+A package may carry a `refresh` list (`artifact_store/dashboard_refresh.py`): up to four
+`{type, every_min, script}` entries, each Python source defining `def refresh(ctx)` that
+writes `custom.latest.<type>` with `ctx.crew_log_append`. The list is part of the
+layout fingerprint, so a script change is a new version and a rollback restores the
+older script with its page. `dashboard_save` stores it (left out, the stored list is
+kept, as `widgets` is) and runs the same body scan a `cron_add` script gets.
+
+Only the applied version runs. After `dashboard_apply` (a package or a template),
+`dashboard_rollback` and the person's Keep of a previewed page,
+`dashboard/page_refresh.sync` writes each entry of the version in
+force to `crons/dashboard-refresh/<slug>/<sha256>.py` (named by its source's hash, so an
+unchanged script keeps its file and job across versions), keeps one script cron
+per entry under installer key `dashboard-refresh:<slug>:<type>` bound to the Bot,
+running every `every_min` minutes, and removes every other job and file of that Bot. A
+job's `script` spec spells the data home `~/.kiro/crew/crons/...`, so it stays under
+the cron store's 200-character cap however long the data home's path is.
+A template page or a released package has no list, so it leaves no job. Jobs are
+matched by their key and script: their stored `member_id` is the cron store's
+resolved id for the Bot, a paused or auto-paused job stays paused with its history, and
+a job whose interval alone changed is rescheduled in place (`update_job_async`), keeping
+its id, history and on/off state.
+A new or changed script's job is added OFF: a Bot-written script runs on the gateway
+host, so it runs only once the owner turns it on (the Schedule page, an owner-only
+write), as a `cron_add` script waits for its approval card; an unchanged script keeps
+its job and with it the owner's earlier yes. That yes is to the bytes the file name
+hashes: `crons/` stays writable by agents, so `page_refresh.tamper_reason` refuses a
+run whose file no longer matches its name, inside `mcp_cron_vet.vet_job_at_fire_time`
+(fire time and claim time, so a scheduled run, a Heartbeat and a press alike), and the
+run fails with that reason; a refresh job that is off is refused there too, so a
+"Run now" on one still waiting for the owner runs nothing. So is a job whose type and script
+the page in force does not declare (`RETIRED_ERROR`), so a job a failed sync left behind
+runs nothing; a removal that fails part-way still stops the runs of the jobs it removed. Integrity reads use the
+guarded reader (`safe_read_file_bytes_nolink`, bounded and inside `crons/`). Applying the page again writes the approved bytes back.
+The state read marks such a source `changed` and the bar shows an error notice. The
+launcher closes the last gap: `cron_exec` passes `page_refresh.expected_digest`, and
+`run_script_sandboxed` reads the file once, checks the digest on those bytes and sends
+those bytes to the child over its stdin (`cron_script_verified`). No file is reopened
+after the check and the run imports from no folder, so a swap after the check runs
+nothing it did not verify, and a module planted beside the live file is never imported. A missing file reads as
+`changed` too, and a press that starts nothing beside such a notice adds no second
+error. A run of a retired job is stopped
+(`end_removed_runs`). Files no entry names are deleted last, and a sync that
+fails part-way leaves each remaining job its file. Only names this module writes
+(`<sha256>.py`) are ever deleted, so a helper kept in the folder stays, and every
+write, listing and delete goes through the folder pinned from the data home down with no
+link on the way (`platform_compat.pinned_directory`, from the data home's real path, since the owner may
+make the data home itself a link): `crons/` is writable by agents and
+the sync runs outside their sandbox, so a planted link refuses the sync instead of
+pointing it elsewhere; Keep's reply names such a failure
+under `refresh`. The state read is gated like the page read (owner or relay teammate),
+and a record written by a retired job keeps its data but not its failure.
+Apply, rollback and Keep tell an open tab (`dashboard_instance_changed`) only after the
+sync, so a tab that refetches finds the new scripts written. Syncs of one Bot run one at a time, each reading the version in force inside its lock,
+so the later of two transitions installs the newer version. Types that differ only in
+case are refused, since their files would collide on a case-insensitive disk. A type the
+credential redactor would rewrite is refused too, since types are served to the page's
+readers and name its jobs; the state read scrubs each type as it does the label. The sync is
+idempotent; the scheduler's start runs it for every Bot (`sync_all`) and removes the
+jobs of a Bot that is gone (its binding file absent; a binding that does not resolve
+right now keeps its jobs, and a pinned page that cannot be read changes no job), and deleting a Bot removes its jobs with its goal
+check-ins. A failed sync does not undo the apply: the reply's `refresh` names it.
+
+The jobs run on their schedule, on each Heartbeat (`run_page_refresh`; a Heartbeat whose
+model wake waits for a host sign-in still runs them, `goal_reminder.refresh_without_wake`), and when the
+person presses the Dashboard tab's Refresh button (`POST
+/api/members/{slug}/dashboard/refresh`, owner only, one press per 30 s per page;
+`GET` returns each script's latest `at`, `stale_after` and `failed_at`, the label of the
+field that shows it, and the seconds left before the next press). The state read marks an off job `off` and names each source's `job`, and the owner's
+bar links an off row straight to that job in Schedule (`/schedule?job=<id>`). Each notice
+has its own row below the ages and the button. Both steps are the owner's, so the bar shows a teammate (or a viewer not yet
+known to be the owner, `useViewerIsNotOwner`) the ages with no button, and an off job as
+waiting for the Crew's owner. A press that starts no job (each off or already running) answers 409 `refresh_not_started` and does not
+spend the 30 s. The bar shows a failing script, a failed read and a refused press as
+error notices.
+
 ## Four states, derived
 
 `empty | live | stale | error`, and the state is DERIVED at read time rather than

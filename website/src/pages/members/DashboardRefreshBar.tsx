@@ -1,0 +1,168 @@
+import { useEffect, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useTranslation } from 'react-i18next'
+import { Link, useNavigate } from 'react-router-dom'
+import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
+import { Btn } from '../../components/ui'
+import ErrorNotice from '../../components/ErrorNotice'
+import { MEMBER_DASHBOARD_QUERY_PREFIX } from '../../hooks/useWebSocket'
+import { api } from '../../api/client'
+import type { DashboardRefreshSource } from '../../api/client/agents'
+import { apiErrorCode } from '../../api/apiError'
+import { timeAgo } from '../../utils/timeAgo'
+import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
+
+/** How often the bar re-reads when each source last landed, so its ages move. */
+const POLL_MS = 60_000
+
+function sourceLine(source: DashboardRefreshSource, owner: boolean, t: (key: string, values?: Record<string, unknown>) => string): string {
+  const name = source.label || source.type
+  const at = source.at ? Date.parse(source.at) : NaN
+  if (source.off) {
+    // Off is when the data stops moving, so its age stays on the row.
+    if (Number.isFinite(at)) return t(owner ? 'pages.membersPage.dashboardRefresh.off_updated' : 'pages.membersPage.dashboardRefresh.off_teammate_updated', { source: name, ago: timeAgo(at / 1000) })
+    return t(owner ? 'pages.membersPage.dashboardRefresh.off' : 'pages.membersPage.dashboardRefresh.off_teammate', { source: name })
+  }
+  if (!Number.isFinite(at)) return t('pages.membersPage.dashboardRefresh.never', { source: name })
+  return t('pages.membersPage.dashboardRefresh.updated', { source: name, ago: timeAgo(at / 1000) })
+}
+
+/**
+ * The Dashboard tab's Refresh button and the age of each refresh script's data.
+ *
+ * Drawn by the HOST, above the sandboxed page, and only for a page that declares
+ * refresh scripts. A press runs those scripts once, now, with no model turn; the
+ * gateway holds presses to one per 30 s per page and the button waits that long.
+ * A press and Schedule are the owner's, so a teammate (or a viewer not yet known
+ * to be the owner) sees the ages with no button.
+ */
+export default function DashboardRefreshBar({ slug, member, onStage }: {
+  slug: string
+  member: string
+  /** Put a repair request into this Bot's own chat box, the chat that can save and
+   *  apply its page; without it the hand-off opens a fresh chat. */
+  onStage?: (text: string) => void
+}) {
+  const { t } = useTranslation()
+  const { owner } = useViewerIsNotOwner()
+  const navigate = useNavigate()
+  // The Members page can hold unsaved drafts (the Profile card beside this tab): a
+  // same-tab open of Schedule asks it first. A new-tab open leaves it as it is.
+  const leave = useGuardedLeave()
+  const openSchedule = (event: ReactMouseEvent<HTMLAnchorElement>, to: string) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    leave(() => navigate(to), to)
+  }
+  const queryClient = useQueryClient()
+  // Under the page's own key, so a page change (`dashboard_instance_changed`) re-reads it.
+  const key = [MEMBER_DASHBOARD_QUERY_PREFIX, slug, member, 'refresh-state']
+  const state = useQuery({
+    queryKey: key,
+    queryFn: () => api.memberDashboardRefreshState(slug, member),
+    refetchInterval: POLL_MS,
+  })
+  const [waitUntil, setWaitUntil] = useState(0)
+  const [now, setNow] = useState(() => Date.now())
+  // From the time the answer arrived, and cleared by a fresh answer of 0: a cached
+  // wait from before the tab was left must not hold the button past the server's.
+  useEffect(() => {
+    const wait = state.data?.wait_s ?? 0
+    setWaitUntil(wait > 0 ? state.dataUpdatedAt + wait * 1000 : 0)
+    setNow(Date.now())
+  }, [state.data?.wait_s, state.dataUpdatedAt])
+  useEffect(() => {
+    if (waitUntil <= now) return
+    const id = window.setTimeout(() => setNow(Date.now()), Math.min(1000, waitUntil - now))
+    return () => window.clearTimeout(id)
+  }, [waitUntil, now])
+  const press = useMutation({
+    mutationFn: () => api.memberDashboardRefresh(slug, member),
+    onSuccess: (data) => {
+      setWaitUntil(Date.now() + (data.wait_s || 30) * 1000)
+      setNow(Date.now())
+      queryClient.setQueryData(key, data)
+      // The scripts land their records a moment later; read the ages again then.
+      window.setTimeout(() => { void queryClient.invalidateQueries({ queryKey: key }) }, 5000)
+    },
+    onError: (err) => {
+      if (apiErrorCode(err) === 'refresh_too_soon') void queryClient.invalidateQueries({ queryKey: key })
+    },
+  })
+  const pressCode = press.isError ? apiErrorCode(press.error) : ''
+  if (state.isError) {
+    return (
+      <div className="px-3 py-1.5 border-b border-[var(--border)]">
+        <ErrorNotice variant="inline" impact="partial" message={t('pages.membersPage.dashboardRefresh.read_failed')} askAgent testId="dashboard-refresh-read-failed" />
+      </div>
+    )
+  }
+  const sources = state.data?.sources ?? []
+  if (sources.length === 0) return null
+  const failed = sources.filter((source) => source.failed_at)
+  const waitS = Math.max(0, Math.ceil((waitUntil - now) / 1000))
+  // Every script waits to be turned on or to be restored: a press could start none, and
+  // each row or notice says why.
+  const allOff = sources.every((source) => source.off || source.changed)
+  return (
+    <div className="flex flex-col gap-1 px-3 py-1.5 text-xs text-[var(--muted)] border-b border-[var(--border)]" data-testid="dashboard-refresh-bar">
+      {/* The ages and the one Refresh button share a row; each notice below has its
+          own row, so no row holds more than one hand-off beside the button. */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      {/* Every source keeps its row, a failed one too: it says when its data last
+          landed and, when its job is off (an auto-pause after failures, say), that it
+          waits to be turned on, beside the failure notice below. */}
+      {sources.map((source) => (
+        <span key={source.type} className="min-w-0 max-w-full [overflow-wrap:anywhere]" data-testid="dashboard-refresh-source">
+          {sourceLine(source, owner, t)}
+          {/* The owner turns an off script on right from its row. */}
+          {owner && source.off && source.job && (
+            <>{' '}<Link to={`/schedule?job=${encodeURIComponent(source.job)}`} onClick={(event) => openSchedule(event, `/schedule?job=${encodeURIComponent(source.job ?? '')}`)} className="underline" data-testid="dashboard-refresh-turn-on">{t('pages.membersPage.dashboardRefresh.turn_on')}</Link></>
+          )}
+        </span>
+      ))}
+      <span className="ml-auto" />
+      {owner && waitS > 0 && <span aria-live="polite">{t('pages.membersPage.dashboardRefresh.too_soon', { seconds: waitS })}</span>}
+      {owner && (
+        <Btn type="button" disabled={allOff || waitS > 0 || press.isPending} onClick={() => press.mutate()} data-testid="dashboard-refresh-button">
+          {t('pages.membersPage.dashboardRefresh.button')}
+        </Btn>
+      )}
+      </div>
+      {sources.filter((source) => source.changed).map((source) => (
+        <ErrorNotice
+          key={'changed-' + source.type}
+          variant="inline"
+          impact="partial"
+          message={t('pages.membersPage.dashboardRefresh.changed', { source: source.label || source.type })}
+          askAgent
+          askAgentPrompt={t('pages.membersPage.dashboardRefresh.ask_restore', { source: source.label || source.type })}
+          onStage={onStage}
+          testId="dashboard-refresh-script-changed"
+        />
+      ))}
+      {failed.map((source) => (
+        <ErrorNotice
+          key={'failed-' + source.type}
+          variant="inline"
+          impact="partial"
+          message={t('pages.membersPage.dashboardRefresh.script_failed', { source: source.label || source.type, error: source.last_error || '' })}
+          askAgent
+          askAgentPrompt={t('pages.membersPage.dashboardRefresh.ask_fix', { source: source.label || source.type, error: source.last_error || '' })}
+          onStage={onStage}
+          testId="dashboard-refresh-script-failed"
+        />
+      ))}
+      {press.isError && pressCode !== 'refresh_too_soon' && (
+        <ErrorNotice
+          variant="inline"
+          message={pressCode === 'refresh_not_started'
+            ? t('pages.membersPage.dashboardRefresh.not_started')
+            : t('pages.membersPage.dashboardRefresh.press_failed')}
+          askAgent
+          testId="dashboard-refresh-press-failed"
+        />
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,184 @@
+"""The Dashboard tab's Refresh press: runs the page's scripts, one press per 30 s."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from typing import Any
+
+from aiohttp.test_utils import make_mocked_request
+
+from kiro_crew.dashboard import page_refresh
+from kiro_crew.dashboard.handlers import member_dashboard_refresh as route
+from kiro_crew.testing.clock import ManualClock
+
+
+def _wire(monkeypatch) -> list[tuple]:
+    ran: list[tuple] = []
+
+    async def resolve(_request: Any) -> tuple[str, str]:
+        return "ada-bot", "ada"
+
+    async def owner_ok(_request: Any, _op: str) -> None:
+        return None
+
+    async def run(crons: Any, slug: str, member: str) -> int:
+        ran.append((crons, slug, member))
+        return 1
+
+    monkeypatch.setattr(route, "_resolve", resolve)
+    monkeypatch.setattr(route, "require_owner_dashboard_request", owner_ok)
+
+    async def not_teammate(*_a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(route, "_teammate_reader", not_teammate)
+    monkeypatch.setattr(route, "_refuse_agent_caller", lambda *_a: None)
+    monkeypatch.setattr(page_refresh, "run_page_refresh", run)
+    monkeypatch.setattr(route, "_sources", lambda _slug, _types=None: [{"type": "ci", "at": None}])
+    return ran
+
+
+def _press(app: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    request = make_mocked_request(
+        "POST", "/api/members/ada-bot/dashboard/refresh?member=ada", app=app
+    )
+    response = asyncio.run(route.api_member_dashboard_refresh(request))
+    return response.status, json.loads(response.body)
+
+
+def test_a_press_runs_the_scripts_and_a_second_press_inside_30s_is_refused(monkeypatch) -> None:
+    ran = _wire(monkeypatch)
+    clock = ManualClock(monotonic_start=1000.0)
+    clock.install(monkeypatch, route)
+    state = SimpleNamespace(crons=object())
+    app = {"state": state}
+    status, body = _press(app)
+    assert status == 200 and body["started"] == 1 and body["wait_s"] == 30
+    assert ran == [(state.crons, "ada-bot", "ada")]
+    clock.advance(5)
+    for _ in range(5):  # a burst of presses starts nothing more
+        status, body = _press(app)
+        assert status == 429 and body["code"] == "refresh_too_soon" and body["wait_s"] == 25
+    assert len(ran) == 1
+    clock.advance(25)
+    status, _body = _press(app)
+    assert status == 200 and len(ran) == 2
+
+
+def test_a_script_that_never_landed_a_record_reads_as_failed(monkeypatch) -> None:
+    from kiro_crew import members as members_mod
+    from kiro_crew.crew_log import projection
+
+    package = {
+        "model": {
+            "types": {
+                "ci_state": {"label": "CI", "source": {"fold": "custom", "path": "latest.ci.data"}},
+            }
+        },
+        "refresh": [{"type": "ci", "every_min": 10}, {"type": "boom", "every_min": 10}],
+    }
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: {"slot_key": "s1"})
+    value = {
+        "latest": {"ci": {"data": {}, "at": "2026-12-17T18:00:00+00:00", "writer": "cron:j1"}},
+        "failures": [
+            {"writer": "cron:j2", "at": "2026-12-17T18:01:00+00:00", "error": "upstream 503"}
+        ],
+    }
+    monkeypatch.setattr(
+        projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
+    )
+    rows = {
+        r["type"]: r
+        for r in route._sources("ada-bot", {"j1": "ci", "j2": "boom", "off:boom": "boom"})
+    }
+    assert rows["ci"]["at"] and rows["ci"]["failed_at"] is None
+    # A source is named by the label of the field that shows it, else by its type.
+    assert rows["ci"]["label"] == "CI" and rows["boom"]["label"] == "boom"
+    # An off job (new or changed, waiting for the owner) is said so.
+    assert rows["boom"]["off"] is True and rows["ci"]["off"] is False
+    # Each source names its job, for the owner's link to it in Schedule.
+    assert rows["ci"]["job"] == "j1" and rows["boom"]["job"] == "j2"
+    assert rows["boom"]["failed_at"] == "2026-12-17T18:01:00+00:00"
+    assert rows["boom"]["last_error"] == "upstream 503"
+
+
+def test_another_writers_record_does_not_hide_the_jobs_failure(monkeypatch) -> None:
+    from kiro_crew import members as members_mod
+    from kiro_crew.crew_log import projection
+
+    package = {"model": {"types": {}}, "refresh": [{"type": "ci", "every_min": 10}]}
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: {"slot_key": "s1"})
+    value = {
+        # A user's own cron wrote ``ci`` after the page's job failed.
+        "latest": {"ci": {"data": {}, "at": "2026-12-17T18:05:00+00:00", "writer": "cron:mine"}},
+        "failures": [
+            {"writer": "cron:j1", "at": "2026-12-17T18:01:00+00:00", "error": "upstream 503"}
+        ],
+    }
+    monkeypatch.setattr(
+        projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
+    )
+    (row,) = route._sources("ada-bot", {"j1": "ci"})
+    assert row["at"] == "2026-12-17T18:05:00+00:00"
+    assert row["failed_at"] == "2026-12-17T18:01:00+00:00" and row["last_error"] == "upstream 503"
+
+
+def test_a_press_that_starts_nothing_says_so_and_keeps_the_window(monkeypatch) -> None:
+    _wire(monkeypatch)
+
+    async def none_started(*_a: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(page_refresh, "run_page_refresh", none_started)
+    app = {"state": SimpleNamespace(crons=object())}
+    status, body = _press(app)
+    assert status == 409 and body["code"] == "refresh_not_started"
+    status, body = _press(app)  # not rate-limited: the first press was not spent
+    assert status == 409 and body["code"] == "refresh_not_started"
+
+
+def test_the_state_read_is_the_owners_or_a_teammates(monkeypatch) -> None:
+    from aiohttp import web
+
+    _wire(monkeypatch)
+
+    async def refuse(_request: Any, _op: str) -> web.Response:
+        return web.json_response({"code": "owner_only"}, status=403)
+
+    monkeypatch.setattr(route, "require_owner_dashboard_request", refuse)
+    request = make_mocked_request(
+        "GET", "/api/members/ada-bot/dashboard/refresh?member=ada", app={"state": SimpleNamespace()}
+    )
+    response = asyncio.run(route.api_member_dashboard_refresh_read(request))
+    assert response.status == 403
+
+    async def teammate(*_a: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(route, "_teammate_reader", teammate)
+    response = asyncio.run(route.api_member_dashboard_refresh_read(request))
+    assert response.status == 200
+
+
+def test_another_sources_job_failure_is_not_this_sources(monkeypatch) -> None:
+    from kiro_crew import members as members_mod
+    from kiro_crew.crew_log import projection
+
+    package = {
+        "model": {"types": {}},
+        "refresh": [{"type": "ci", "every_min": 10}, {"type": "tickets", "every_min": 10}],
+    }
+    monkeypatch.setattr(page_refresh, "applied_package", lambda _slug: (2, package))
+    monkeypatch.setattr(members_mod, "read_dm_binding", lambda _slug: {"slot_key": "s1"})
+    # The ci job wrote a tickets record, then failed: the fold marks that row failed.
+    row = {"data": {}, "at": "2026-12-17T18:00:00+00:00", "writer": "cron:j1"}
+    value = {"latest": {"tickets": {**row, "failed_at": "2026-12-17T18:01:00+00:00"}}}
+    monkeypatch.setattr(
+        projection, "read_slot_projection", lambda *_a, **_k: SimpleNamespace(value=value)
+    )
+    rows = {r["type"]: r for r in route._sources("ada-bot", {"j1": "ci", "j2": "tickets"})}
+    assert rows["tickets"]["at"] and rows["tickets"]["failed_at"] is None

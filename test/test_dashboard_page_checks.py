@@ -375,3 +375,25 @@ def test_many_undefined_variables_are_named_once_and_summarised():
 def test_a_character_whose_casefold_is_longer_does_not_shift_the_style_text():
     html = "<title>Straße</title><style>body{background:#111;color:#eee}</style>"
     assert checks._split_styles(html)[0] == ["body{background:#111;color:#eee}"]
+
+
+def test_a_hand_written_field_that_a_fold_records_is_named():
+    types = {
+        "open_prs": {"type": "array", "source": {"agentic": True}},
+        "workerCount": {"type": "number", "source": {"agentic": True}},
+        "headline": {"type": "text", "source": {"agentic": True}},
+        "work_items": {"type": "array", "source": {"fold": "work", "path": "items"}},
+    }
+    types["ci_status"] = {"type": "text", "source": {"agentic": True}}
+    warnings = checks.fold_shadow_warnings(_package("", types))
+    assert len(warnings) == 3
+    assert warnings[1].startswith("open_prs is written with dashboard_write")
+    assert '{"fold": "work", "path": "items"}' in warnings[1]
+    assert warnings[2].startswith("workerCount is written")
+    assert '{"fold": "workers", "path": "items"}' in warnings[2]
+    # Outside data has no fold: the fix named is a refresh script.
+    assert warnings[0].startswith("ci_status is written") and "refresh entry" in warnings[0]
+
+
+def test_a_page_of_fold_fields_and_verdicts_gets_no_fold_warning():
+    assert checks.fold_shadow_warnings(_package("", _TYPES)) == []
