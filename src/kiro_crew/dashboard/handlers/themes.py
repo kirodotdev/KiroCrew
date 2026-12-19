@@ -99,7 +99,7 @@ from kiro_crew.user_json import loads_user_json
 logger = logging.getLogger(__name__)
 
 _THEME_GIT_SANDBOX_UNAVAILABLE = "theme install sandbox is unavailable on this server"
-# A card press whose staged pack or destination no longer matches its preview.
+# A card press whose staged pack or destination differs from its preview.
 _THEME_CHANGED_SINCE_PREVIEW = "theme changed since preview"
 
 
