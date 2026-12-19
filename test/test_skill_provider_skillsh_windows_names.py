@@ -5,6 +5,8 @@ every name on any other system, comes back as the provider returns it elsewhere.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from test_skill_discover import fake_home  # noqa: F401 -- requested by name
@@ -63,7 +65,13 @@ _UNHOLDABLE = [
     pytest.param(("a<b>.md",), "'a<b>.md'", id="angle-brackets"),
     pytest.param(('say"hi".md',), "'say\"hi\".md'", id="double-quote"),
     pytest.param(("a|b.md",), "'a|b.md'", id="pipe"),
-    pytest.param(("rules\\a.md",), "'rules\\a.md' has '\\'", id="backslash"),
+    pytest.param(
+        ("rules\\a.md",),
+        "'rules\\a.md' has '\\'",
+        id="backslash",
+        # On a Windows host the provider's PurePath turns it into rules/a.md first.
+        marks=pytest.mark.skipif(sys.platform == "win32", reason="a backslash is a separator"),
+    ),
     pytest.param(("bell\x07.md",), "'bell\\x07.md'", id="control-character"),
     pytest.param(("del\x7f.md",), "'del\\x7f.md'", id="delete-character"),
     pytest.param(("next\x85line.md",), "'next\\x85line.md'", id="c1-control-character"),
