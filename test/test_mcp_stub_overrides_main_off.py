@@ -8,9 +8,18 @@ import json
 import unittest.mock
 from pathlib import Path
 
+import pytest
+
 from kiro_crew.config.loader import (
     KiroCrewConfig,
+    _resolve_stub_servers,
 )
+
+
+@pytest.fixture(autouse=True)
+def _switch_off(_floor_monkeypatch):
+    """Main's tests: the runtime fabric stays off here, even in a run that turns it on."""
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
 
 def _load_from_dict(data: object, tmp_path: Path) -> KiroCrewConfig:
@@ -53,3 +62,16 @@ class TestThroughTheLoader:
         )
         assert cfg.mcp_gateway.stub_servers == ["legacy-mcp"]
         assert cfg.mcp_gateway.stub_overrides == {}
+
+
+class TestManagedServersFollowTheControlPlane:
+    """Crew's own caller-aware servers are stubbed whenever ``kirocrew-core`` is.
+
+    Without this an install that pools the control plane still paid one Python
+    process per session for ``kirocrew-guide``, which every default spec declares.
+    """
+
+    def test_the_cron_server_follows_core(self) -> None:
+        """Cron reads its caller per call, so it is pooled whenever core is."""
+        assert "kirocrew-cron" in _resolve_stub_servers({"stub_servers": ["kirocrew-core"]})
+        assert "kirocrew-cron" not in _resolve_stub_servers({"stub_servers": ["builder-mcp"]})
