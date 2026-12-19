@@ -451,10 +451,27 @@ async def _cron_run_single(
         # The previous run's result and the results the user acknowledged,
         # both framed as data, ahead of the request (as on the sequence site).
         _prefix = cap.prior_result + cron_acked_items_context(job)
+        from kiro_crew.cron_service.prompt_mention import (
+            body_as_context,
+            expand_cron_prompt_mention,
+            typed_beside_mention,
+        )
+        from kiro_crew.slack.gateway_runtime.cron_fire import _job_owning_app
+
+        # A leading @prompt mention expands against the job's own cwd, except on an
+        # app's job; skills still match the job's own words below.
+        _expanded_msg = await expand_cron_prompt_mention(
+            msg,
+            _single_cwd,
+            job_id=job.id,
+            job_name=job.name,
+            app_owned=bool(_job_owning_app(self, job, cron_execution)),
+            session_key=session_key,
+        )
         # Off-loop: build_message embeds the episodic query.
         full_message, _ = await run_in_embed_pool(
             self.ctx_builder.build_message,
-            msg,
+            _expanded_msg,
             is_new,
             session_key,
             interactive=False,
@@ -470,6 +487,9 @@ async def _cron_run_single(
             request_prefix_context=_prefix or None,
             skill_trigger_text=msg,
         )
+        # A package prompt's body is context, as on a chat turn: only the typed words
+        # are the person's, so a picture the body names is not attached.
+        full_message = body_as_context(full_message, typed_beside_mention(_expanded_msg))
         # The agent spec's own hooks on a backend that never runs them (KAS), as
         # on the sequence site: AgentSpawn and UserPromptSubmit on the job's own
         # prompt, PreToolUse on each permission request, Stop once the turn lands.
