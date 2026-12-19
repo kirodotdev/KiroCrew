@@ -1,0 +1,334 @@
+[
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "mcp_identity_trusted": true,
+        "mcp_server_name": "kirocrew-dashboard",
+        "raw_tool_params": {
+          "arguments": {}
+        },
+        "title": "kirocrew-dashboard_session_status",
+        "tool_call_id": "call-member-1",
+        "tool_identity_trusted": true,
+        "tool_input": "{\n  \"arguments\": {}\n}",
+        "tool_kind": "other",
+        "tool_name": "session_status",
+        "wire_title": "kirocrew-dashboard_session_status"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "mcp_server_name": "kirocrew-dashboard",
+        "options": [
+          {
+            "id": "allow_always",
+            "label": "Allow Always"
+          },
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "arguments": {}
+        },
+        "shell_classified": true,
+        "title": "kirocrew-dashboard_session_status",
+        "tool_call_id": "call-member-1",
+        "tool_input": "{\n  \"arguments\": {}\n}",
+        "tool_kind": "other",
+        "tool_name": "session_status"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow_always",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "arguments": {}
+        },
+        "title": "kirocrew-dashboard_session_status",
+        "tool_call_id": "call-member-1",
+        "tool_input": "{\n  \"arguments\": {}\n}",
+        "tool_kind": "other",
+        "wire_title": "kirocrew-dashboard_session_status"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "mcp_identity_trusted": true,
+        "mcp_server_name": "kirocrew-panel",
+        "raw_tool_params": {
+          "arguments": {
+            "data": {
+              "count": 1,
+              "status": "ok"
+            }
+          },
+          "data": {
+            "count": 1,
+            "status": "ok"
+          }
+        },
+        "title": "kirocrew-panel_panel_publish",
+        "tool_call_id": "call-member-2",
+        "tool_identity_trusted": true,
+        "tool_input": "{\n  \"arguments\": {\n    \"data\": {\n      \"count\": 1,\n      \"status\": \"ok\"\n    }\n  },\n  \"data\": {\n    \"count\": 1,\n    \"status\": \"ok\"\n  }\n}",
+        "tool_kind": "other",
+        "tool_name": "panel_publish",
+        "wire_title": "kirocrew-panel_panel_publish"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "mcp_server_name": "kirocrew-panel",
+        "options": [
+          {
+            "id": "allow_always",
+            "label": "Allow Always"
+          },
+          {
+            "id": "allow",
+            "label": "Allow"
+          },
+          {
+            "id": "deny",
+            "label": "Deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "arguments": {
+            "data": {
+              "count": 1,
+              "status": "ok"
+            }
+          },
+          "data": {
+            "count": 1,
+            "status": "ok"
+          }
+        },
+        "request_id": 1,
+        "shell_classified": true,
+        "title": "kirocrew-panel_panel_publish",
+        "tool_call_id": "call-member-2",
+        "tool_input": "{\n  \"arguments\": {\n    \"data\": {\n      \"count\": 1,\n      \"status\": \"ok\"\n    }\n  },\n  \"data\": {\n    \"count\": 1,\n    \"status\": \"ok\"\n  }\n}",
+        "tool_kind": "other",
+        "tool_name": "panel_publish"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "allow_always",
+      "once": "allow",
+      "reject": "deny"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "arguments": {
+            "data": {
+              "count": 1,
+              "status": "ok"
+            }
+          },
+          "data": {
+            "count": 1,
+            "status": "ok"
+          }
+        },
+        "title": "kirocrew-panel_panel_publish",
+        "tool_call_id": "call-member-2",
+        "tool_input": "{\n  \"arguments\": {\n    \"data\": {\n      \"count\": 1,\n      \"status\": \"ok\"\n    }\n  },\n  \"data\": {\n    \"count\": 1,\n    \"status\": \"ok\"\n  }\n}",
+        "tool_kind": "other",
+        "wire_title": "kirocrew-panel_panel_publish"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-member-1",
+        "tool_final": true,
+        "tool_output": "Session status check",
+        "tool_output_bytes": 20,
+        "tool_output_digest": "aef9ad372d56fb1be65a0b71b60a66ea3069f369507ac3570ec3cf6cfee2cde8",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      17813,
+      1048576
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call-member-2",
+        "tool_final": true,
+        "tool_output": "Panel publish",
+        "tool_output_bytes": 13,
+        "tool_output_digest": "c599cac9bc0360212c60606b2e67b82999051e784ee98fb347ebb859622315c2",
+        "tool_status": "completed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "1. `session_status` on "
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "1. `session_status` on ",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "`kirocrew-dashboard` with `{}`:\n```text\n📋 You have no sessions open or on record. The transcript-metadata roster"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "`kirocrew-dashboard` with `{}`:\n```text\n📋 You have no sessions open or on record. The transcript-metadata roster",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " was unreadable, so archived birth records could not complete this answer.\n```\n\n2. `panel_publish` on"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " was unreadable, so archived birth records could not complete this answer.\n```\n\n2. `panel_publish` on",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": " `kirocrew-panel` with `{\"data\": {\"status\": \"ok\", \"count\": 1}}`:\n```text\nPublished using the `default` template (2 top-level fields). It replaced the previous panel"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " `kirocrew-panel` with `{\"data\": {\"status\": \"ok\", \"count\": 1}}`:\n```text\nPublished using the `default` template (2 top-level fields). It replaced the previous panel",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": ". The Dashboard tab shows it only if its page binds the published board; dashboard_fields says whether yours does.\n"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": ". The Dashboard tab shows it only if its page binds the published board; dashboard_fields says whether yours does.\n",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "```"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "```",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      33485,
+      1048576
+    ],
+    "usage_cost": null
+  }
+]
