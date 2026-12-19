@@ -6067,8 +6067,13 @@ stores cannot each consume a separate duty budget.
 **Sync embedding cache** (`make_sync_embed_fn()`, no args): all store callables
 share one bounded 128-entry cache and coalesce concurrent identical requests.
 Backend instance changes invalidate the cache even when the model id is the
-same. Failures are not cached. Loading remains asynchronous: callers receive
-`None` until the shared model is resident. These are resource ceilings, not a
+same. Failures are not cached. An answer with no usable direction (a NaN, an
+infinity, only zeros, or a value the float32 packer refuses) is returned and
+handed to coalesced waiters as the model gave it, and the cache serves it for
+`_UNUSABLE_RETRY_SECS` (15 minutes) only: while the entry stays cached, the
+model is asked for that text at most once per window, and an evicted entry is
+asked for again on its next call, as any evicted answer is. Loading remains
+asynchronous: callers receive `None` until the shared model is resident. These are resource ceilings, not a
 claim of measured latency or RSS improvement on every supported platform.
 
 Embedding cache stripes protect only short cache and full-key in-flight
