@@ -194,7 +194,12 @@ def _a_day_since_last_run(account: str, kind: str, now: Optional[dt.datetime]) -
         # shares._prune already normalize this; this site was the one left out.
         last = last.replace(tzinfo=dt.timezone.utc)
     now = now or dt.datetime.now(dt.timezone.utc)
-    return (now - last).total_seconds() > NIGHTLY_WINDOW_SECS
+    elapsed = (now - last).total_seconds()
+    if elapsed < -NIGHTLY_WINDOW_SECS:
+        # Stamped further ahead than a window: a clock step or a corrupt file, not a
+        # recent run. Reading it as "ran just now" would hold the backup back until then.
+        return True
+    return elapsed > NIGHTLY_WINDOW_SECS
 
 
 def nightly_run_witness(account: str, kind: str) -> Optional[tuple[str, int]]:
