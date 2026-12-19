@@ -65,10 +65,32 @@ _URLCRED_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.\-]*://)[^\s/:@]+:[^\s/@]+@")
 _PEM_BLOCK_RE = re.compile(
     r"-----BEGIN[A-Z ]*PRIVATE KEY-----.*?-----END[A-Z ]*PRIVATE KEY-----", re.DOTALL
 )
+_PEM_END_PREFIX = "-----END"
+_PEM_END_RE = re.compile(r"-----END[A-Z ]*PRIVATE KEY-----")
+
+
+def _pem_blocks_end(text):
+    """End of the last PEM END marker in *text*, else ``-1``; overlapping markers count.
+
+    A header with no END marker after it reads the lazy tail to the end of the text
+    before it fails, so a text repeating such a header costs quadratic time. No block
+    can end past the last marker, so ``redact`` runs the block pattern only up to it,
+    and the bare header past it is masked by ``_SECRET_RE``. Same idea as
+    ``security/pem_scan.last_end_start``, kept here because this module is stdlib-only.
+    """
+    end = len(text)
+    while (at := text.rfind(_PEM_END_PREFIX, 0, end)) != -1:
+        marker = _PEM_END_RE.match(text, at)
+        if marker:
+            return marker.end()
+        end = at + len(_PEM_END_PREFIX) - 1
+    return -1
 
 
 def redact(text):
-    text = _PEM_BLOCK_RE.sub("[REDACTED PRIVATE KEY]", text)
+    cut = _pem_blocks_end(text)
+    if cut != -1:
+        text = _PEM_BLOCK_RE.sub("[REDACTED PRIVATE KEY]", text[:cut]) + text[cut:]
     text = _SECRET_RE.sub("[REDACTED]", text)
     text = _AUTH_RE.sub(lambda m: m.group(1) + ": [REDACTED]", text)
     text = _BEARER_RE.sub("Bearer [REDACTED]", text)
