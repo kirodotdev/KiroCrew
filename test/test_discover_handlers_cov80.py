@@ -741,3 +741,66 @@ async def test_preview_carries_the_providers_reason(
     assert payload["content"] == "" and payload["files"] == []
     assert "code" not in payload
     assert payload["error"] == "GitHub found no repository acme/x."
+
+
+class _SkillshLike(_BundleProvider):
+    """Provider with the skillsh key hooks, to drive the handler's legacy fallback."""
+
+    def install_slug(self, skill_id: str) -> str:
+        return "cov-skill-0123456789ab"
+
+    def legacy_install_slug(self, skill_id: str) -> str:
+        return skill_id
+
+
+@pytest.mark.asyncio
+async def test_install_uses_the_new_key_when_nothing_is_installed(
+    state: MagicMock, registry: ProviderRegistry, sel_mock: MagicMock, skills_root: Path
+) -> None:
+    registry.register(_SkillshLike())
+    request = _mk("POST", "/i", state=state, body={"provider": "covprov", "skill_id": "cov-skill"})
+    payload = _body(await h.api_skills_discover_install(request))
+    assert payload["key"] == "covprov/cov-skill-0123456789ab"
+
+
+@pytest.mark.asyncio
+async def test_install_409s_on_a_legacy_key_and_reinstall_updates_it_in_place(
+    state: MagicMock, registry: ProviderRegistry, sel_mock: MagicMock, skills_root: Path
+) -> None:
+    registry.register(_SkillshLike())
+    (skills_root / "covprov" / "cov-skill").mkdir(parents=True)
+    body = {"provider": "covprov", "skill_id": "cov-skill"}
+    response = await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body))
+    assert response.status == 409
+    assert _body(response)["key"] == "covprov/cov-skill"
+    body["overwrite"] = True
+    payload = _body(await h.api_skills_discover_install(_mk("POST", "/i", state=state, body=body)))
+    assert payload["key"] == "covprov/cov-skill"
+    assert not (skills_root / "covprov" / "cov-skill-0123456789ab").exists()
+
+
+def test_legacy_slug_is_empty_without_a_hook_or_when_it_fails() -> None:
+    class _Raises:
+        def legacy_install_slug(self, skill_id: str) -> str:
+            raise RuntimeError("boom")
+
+    assert h._legacy_slug(None, "a/b") == ""
+    assert h._legacy_slug(_Raises(), "a/b") == ""
+    assert h._legacy_slug(_SkillshLike(), "A/B") == "a-b"
+
+
+@pytest.mark.asyncio
+async def test_search_marks_a_legacy_key_install_as_installed(
+    state: MagicMock, registry: ProviderRegistry, sel_mock: MagicMock, skills_root: Path
+) -> None:
+    provider = _SkillshLike()
+    provider.results = [
+        SkillSearchResult(id="cov-skill", name="n", description="d", provider="covprov")
+    ]
+    registry.register(provider)
+    legacy = skills_root / "covprov" / "cov-skill"
+    legacy.mkdir(parents=True)
+    legacy.joinpath("SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+    request = _mk("GET", "/api/skills/-/discover?q=cov", state=state)
+    payload = _body(await h.api_skills_discover(request))
+    assert payload["results"][0]["installed"] is True
