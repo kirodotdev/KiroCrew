@@ -237,19 +237,26 @@ class StorePool:
             if self._closed or _now() < self._down_until:
                 return
             missing = min(wanted, self.ceiling) - self._live() - self._starting
-        if missing <= 0:
-            return
-        granted = _budget.take(missing)
-        if granted < missing:
-            granted += _reclaim_for(self, missing - granted)
-        if not granted:
-            return
+            if missing <= 0:
+                return
+            # Counted as starting before the lock is dropped: a caller that grows this
+            # store meanwhile sees them, so it asks the machine and the quieter stores
+            # only for what these do not cover.
+            self._starting += missing
+        try:
+            granted = _budget.take(missing)
+            if granted < missing:
+                granted += _reclaim_for(self, missing - granted)
+        except BaseException:
+            with self._cond:
+                self._starting -= missing
+            raise
         with self._cond:
-            # Another caller may have started some meanwhile: hand back the rest.
-            room = 0 if self._closed else min(wanted, self.ceiling) - self._live() - self._starting
-            start = max(0, min(granted, room))
-            self._starting += start
-            if self._reaper is None or not self._reaper.is_alive():
+            # What the machine did not grant stops counting, and so does everything
+            # once the pool has closed.
+            start = 0 if self._closed else granted
+            self._starting -= missing - start
+            if granted and (self._reaper is None or not self._reaper.is_alive()):
                 self._reaper = threading.Thread(
                     target=self._reap_loop, name="kc-recall2-reap", daemon=True
                 )
