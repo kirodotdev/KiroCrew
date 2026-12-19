@@ -259,6 +259,12 @@ export function harnessList({ backends, selectable, current, kiroCliRunsOnKas = 
         }),
         named: true,
       }
+    if (row?.installed === 'missing' && row.present_components?.length)
+      return {
+        text: i18nT('pages.developer.agentBackendTab.missing_adapter_components', {
+          components: fmtList(row.missing_components, { style: 'narrow' }),
+        }),
+      }
     if (row?.installed === 'missing')
       return {
         text: i18nT('pages.developer.agentBackendTab.missing_components', {

@@ -2411,6 +2411,8 @@
       "agent_wrong_version": "Wrong version",
       "agent_wrong_version_detail": "This host has {{name}} {{version}}, which {{productName}} has not verified. Install the verified release to use it.",
       "agent_install_on_host": "Install {{name}} on the gateway host.",
+      "agent_install_adapter_on_host": "Install the {{name}} ACP adapter ({{components}}) on the gateway host.",
+      "agent_cli_found": "{{name}} CLI found on the gateway host.",
       "agent_missing_components": "Missing: {{components}}",
       "agent_install_needs_node": "This command needs Node.js and npm on the gateway host. <0>Download Node.js</0>",
       "agent_install_then_check": "After installing, press Check again so the gateway looks for {{name}} again.",
