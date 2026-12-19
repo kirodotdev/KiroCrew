@@ -397,6 +397,16 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     owner_set = not request_app and not cron_creator and not _shared_crew_teammate(request)
     from kiro_crew.dashboard import mode_scope
 
+    # No await before ``begin_pick``: it fixes this pick's place in the order.
+    # The slot check above already read the scope on the loop.
+    if mode == "yolo" and chat_yolo.pick_refused_off():
+        # A picker opened before YOLO was turned off: only Settings turns it on.
+        # Refused before ``begin_pick``, so it supersedes no other chat's pick.
+        return await mode_scope.refuse_yolo_off(
+            audit_caller("dashboard:chat_mode"),
+            "mode_change:yolo",
+            slot_key if isinstance(slot_key, str) else "",
+        )
     # Before this pick's first write: an All chats press in flight yields to it.
     undo_pick = mode_scope.begin_pick(state, slot, own=owner_set)
     answer = await mode_scope.before_pick(
@@ -1698,6 +1708,26 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         action = "approved"
     # YOLO: auto-approve all tools globally (all slots)
     elif action == "yolo":
+        from kiro_crew.dashboard import chat_yolo, mode_scope
+
+        # On the loop, as every scope read is: a lapsed timed grant's expiry
+        # callback stops background jobs through this loop.
+        yolo_scope = chat_yolo.scope()
+        if chat_yolo.pick_refused_off(yolo_scope):
+            # A card drawn before YOLO was turned off: only Settings turns it on.
+            return await mode_scope.refuse_yolo_off(
+                audit_caller(), "tool_approval:yolo", str(request_id or "")
+            )
+        if yolo_scope == chat_yolo.SCOPE_OFF:
+            # A policy deny, or a verdict still resolving, also reads as Off: the
+            # policy's refusal, never an arm that could commit once it permits again.
+            return await asyncio.to_thread(
+                _deny_approval_mode,
+                caller=audit_caller(),
+                operation="tool_approval:yolo",
+                mode="yolo",
+                resource=str(request_id or ""),
+            )
         result = await asyncio.to_thread(safety_override().activate, "dashboard")
         if not result.active:
             # Same two-reason split as ``api_chat_mode``: an ``approval_modes``

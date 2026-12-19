@@ -112,6 +112,19 @@ def not_saved_response() -> web.Response:
     )
 
 
+async def refuse_yolo_off(caller: str, operation: str, resource: str) -> web.Response:
+    """409 for a YOLO pick made outside Settings while YOLO is off there, audited."""
+    await asyncio.to_thread(chat_yolo.audit_off_refusal, caller, operation, resource)
+    return web.json_response(
+        {
+            "ok": False,
+            "error": "YOLO is off; turn it on in Settings > Security",
+            "code": chat_yolo.YOLO_OFF_CODE,
+        },
+        status=409,
+    )
+
+
 async def save_widening(
     state: Any,
     slots: list[Any],
@@ -1037,7 +1050,27 @@ async def before_pick(
                 )
             return not_saved_response()
         return None
-    if chat_yolo.scope() != chat_yolo.SCOPE_CHAT:
+    # On the loop, as every scope read is: a lapsed timed grant's expiry
+    # callback stops background jobs through this loop.
+    scope = chat_yolo.scope()
+    if scope == chat_yolo.SCOPE_OFF:
+        # Off since the route's first check, never handed to the gateway arm: a
+        # Settings Off answers yolo_off, a policy deny (or a verdict still
+        # resolving, which also reads as Off) answers the policy's own 403.
+        caller = audit_caller("dashboard:chat_mode")
+        resource = str(getattr(slot, "key", "") or "")
+        if chat_yolo.pick_refused_off(scope):
+            return await refuse_yolo_off(caller, "mode_change:yolo", resource)
+        from kiro_crew.dashboard.chat_handlers import _deny_approval_mode
+
+        return await asyncio.to_thread(
+            _deny_approval_mode,
+            caller=caller,
+            operation="mode_change:yolo",
+            mode="yolo",
+            resource=resource,
+        )
+    if scope != chat_yolo.SCOPE_CHAT:
         return None
     if slot is None:
         return web.json_response(

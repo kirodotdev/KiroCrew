@@ -501,6 +501,8 @@ class TestAChatsOwnYoloPick:
             await mode_scope.before_pick(state, "trust", None, owner_set=True, audit_caller=str)
             is None
         )
+        # Whole gateway: the pick goes on to the gateway write.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         assert (
             await mode_scope.before_pick(state, "yolo", None, owner_set=True, audit_caller=str)
             is None
@@ -508,6 +510,98 @@ class TestAChatsOwnYoloPick:
         monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_CHAT)
         resp = await mode_scope.before_pick(state, "yolo", None, owner_set=True, audit_caller=str)
         assert resp is not None and _body(resp)["code"] == "slot_required"
+
+    @pytest.mark.asyncio
+    async def test_a_pick_that_finds_yolo_turned_off_meanwhile_is_refused_not_gateway_wide(
+        self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The route's check saw Per chat; Settings Off landed before this reread.
+        a = _slot(SESSION)
+        refusals: list[tuple] = []
+        monkeypatch.setattr(chat_yolo, "audit_off_refusal", lambda *a, **k: refusals.append(a))
+        monkeypatch.setattr(chat_yolo, "_policy_permits", lambda: True)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
+        resp = await mode_scope.before_pick(
+            SimpleNamespace(_slots={a.key: a}), "yolo", a, owner_set=True, audit_caller=str
+        )
+        assert resp is not None and resp.status == 409
+        assert _body(resp)["code"] == chat_yolo.YOLO_OFF_CODE
+        assert [r[1] for r in refusals] == ["mode_change:yolo"]
+
+    @pytest.mark.asyncio
+    async def test_a_pick_that_finds_the_policy_masking_yolo_gets_the_policy_refusal(
+        self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A policy deny (or a verdict still resolving) reads as Off: it must not
+        # reach the gateway arm, which could commit once the policy permits again.
+        a = _slot(SESSION)
+        denied: list[dict] = []
+
+        def _deny(**kw):
+            denied.append(kw)
+            return web.json_response({"code": "mode_disabled_by_policy"}, status=403)
+
+        monkeypatch.setattr(chat_handlers, "_deny_approval_mode", _deny)
+        monkeypatch.setattr(chat_yolo, "_policy_permits", lambda: False)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
+        resp = await mode_scope.before_pick(
+            SimpleNamespace(_slots={a.key: a}), "yolo", a, owner_set=True, audit_caller=str
+        )
+        assert resp is not None and resp.status == 403
+        assert [d["operation"] for d in denied] == ["mode_change:yolo"]
+
+    def test_the_refusal_audits_name_their_source_and_reason(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        rows: list[dict] = []
+        monkeypatch.setattr(
+            so, "sel", lambda: SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
+        )
+        chat_yolo.audit_off_refusal("U1", "slack.yolo_mode", "yolo_on", source="slack")
+        chat_yolo.audit_policy_refusal("dashboard:a", "mode_change:yolo", "a")
+        assert [(r["source"], r["outcome"], r["error"]) for r in rows] == [
+            ("slack", "denied", chat_yolo.YOLO_OFF_CODE),
+            ("dashboard", "approval_mode_denied_by_policy", "mode_disabled_by_policy"),
+        ]
+        # A failed write never raises: the refusal still stands.
+        monkeypatch.setattr(so, "sel", lambda: (_ for _ in ()).throw(OSError("disk")))
+        chat_yolo.audit_off_refusal("U1", "slack.yolo_mode", "yolo_on", source="slack")
+
+    @pytest.mark.asyncio
+    async def test_the_pick_reads_the_scope_on_the_loop(
+        self, chat_pick: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A lapsed timed grant's expiry callback runs where the read runs, and it
+        # stops background jobs through the running loop.
+        import threading
+
+        readers: list[int] = []
+
+        def _scope() -> str:
+            readers.append(threading.get_ident())
+            return chat_yolo.SCOPE_GATEWAY
+
+        monkeypatch.setattr(chat_yolo, "scope", _scope)
+        state = SimpleNamespace(_slots={})
+        assert (
+            await mode_scope.before_pick(state, "yolo", None, owner_set=True, audit_caller=str)
+            is None
+        )
+        assert readers == [threading.get_ident()]
+
+    def test_a_yolo_pick_is_refused_only_while_yolo_is_off_in_settings(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(chat_yolo, "_policy_permits", lambda: True)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
+        assert chat_yolo.pick_refused_off() is True
+        # A policy deny of yolo also reads as Off: it keeps its own 403.
+        monkeypatch.setattr(chat_yolo, "_policy_permits", lambda: False)
+        assert chat_yolo.pick_refused_off() is False
+        monkeypatch.setattr(chat_yolo, "_policy_permits", lambda: True)
+        for on in (chat_yolo.SCOPE_GATEWAY, chat_yolo.SCOPE_CHAT):
+            monkeypatch.setattr(chat_yolo, "scope", lambda on=on: on)
+            assert chat_yolo.pick_refused_off() is False
 
     @pytest.mark.asyncio
     async def test_a_pick_for_every_chat_ends_every_chats_own_yolo(
@@ -824,9 +918,54 @@ class TestBangYolo:
         assert "channel reply" in _texts(slack)
 
     @pytest.mark.asyncio
+    async def test_on_is_refused_while_yolo_is_off_in_settings(
+        self, slack, sessions, owner, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A full gateway serves Settings > Security (``chat_yolo.settings_served``).
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        refusals: list[tuple] = []
+        monkeypatch.setattr(
+            chat_yolo, "audit_off_refusal", lambda *a, **k: refusals.append((*a, k.get("source")))
+        )
+        await _bang("!yolo on", slack, sessions)
+        assert chat_yolo.YOLO_OFF_REPLY in _texts(slack)
+        assert so.safety_override().has_grant() is False
+        assert refusals == [("U1", "slack.yolo_mode", "yolo_on", "slack")]
+
+    @pytest.mark.asyncio
+    async def test_on_on_a_slack_only_gateway_still_arms_the_gateway_grant(
+        self, slack, sessions, owner
+    ) -> None:
+        # No dashboard boot, so no Settings to turn YOLO on in: ``on`` keeps arming.
+        assert chat_yolo.settings_served() is False
+        await _bang("!yolo on", slack, sessions)
+        assert "enabled" in _texts(slack)
+        assert so.safety_override().has_grant() is True
+
+    @pytest.mark.asyncio
+    async def test_on_that_reads_a_fresh_per_chat_scope_arms_only_this_channel(
+        self, slack, sessions, owner, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[tuple] = []
+
+        async def _run(*args):
+            calls.append(args)
+            return "channel reply"
+
+        monkeypatch.setattr(channel_yolo, "applies", lambda: False)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_CHAT)
+        monkeypatch.setattr(channel_yolo, "run", _run)
+        await _bang("!yolo on", slack, sessions)
+        assert calls == [("on", "C1", "U1", "!yolo")]
+        assert "channel reply" in _texts(slack)
+        assert so.safety_override().has_grant() is False
+
+    @pytest.mark.asyncio
     async def test_an_off_the_disk_did_not_confirm_says_so(
         self, slack, sessions, owner, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         await _bang("!yolo on", slack, sessions)
         slack.actions.clear()
         monkeypatch.setattr(kept_grants, "settle", AsyncMock(return_value=False), raising=False)
@@ -839,13 +978,25 @@ class TestBangYolo:
     ) -> None:
         monkeypatch.setattr(so, "_yolo_policy_permitted", False)
         monkeypatch.setattr(so, "_yolo_policy_resolved", True)
+        # A full gateway serves Settings > Security (``chat_yolo.settings_served``).
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        audited: list[tuple] = []
+        monkeypatch.setattr(
+            chat_yolo,
+            "audit_policy_refusal",
+            lambda *a, **k: audited.append((*a, k.get("source"))),
+        )
         await _bang("!yolo on", slack, sessions)
         assert "organization's policy" in _texts(slack)
+        assert audited == [("U1", "slack.yolo_mode", "yolo_on", "slack")]
+        assert so.safety_override().has_grant() is False
 
     @pytest.mark.asyncio
     async def test_an_arm_the_audit_refused_names_the_audit(
         self, slack, sessions, owner, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
         monkeypatch.setattr(
             so.SafetyOverride, "activate", lambda _self, _src: SimpleNamespace(active=False)
         )
