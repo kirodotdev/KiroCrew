@@ -46,7 +46,7 @@ function Harness({ sessionId, earlier, geom, follow, measured, mountedIndices, i
       bar.getBoundingClientRect = () => ({ top, bottom: top + 30, left: 0, right: 400, width: 400, height: 30, x: 0, y: top, toJSON: () => ({}) })
     }
   }
-  const noteReaderInput = useEarlierHistoryWalk({
+  const { noteReaderInput, loadEarlierByHand } = useEarlierHistoryWalk({
     scrollerRef: ref,
     sessionId,
     earlier,
@@ -58,7 +58,10 @@ function Harness({ sessionId, earlier, geom, follow, measured, mountedIndices, i
   if (noteRef) noteRef.current = noteReaderInput
   return (
     <div ref={bind}>
-      {earlier?.hasMore && <button type="button" data-testid="load-earlier-messages">more</button>}
+      {earlier?.hasMore && (
+        // Wired as EarlierMessagesBar wires it: a busy bar ignores its click.
+        <button type="button" data-testid="load-earlier-messages" onClick={() => { if (!earlier.loading) loadEarlierByHand() }}>more</button>
+      )}
     </div>
   )
 }
@@ -101,6 +104,92 @@ describe('useEarlierHistoryWalk', () => {
     vi.setSystemTime(new Date('2026-10-23T00:00:00Z'))
     const { onLoad, elRef } = mount()
     gestureAndSettle(elRef.current!)
+    ticks()
+    expect(onLoad).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not walk after a press on the bar: its click loads the one page', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-10-23T00:00:00Z'))
+    const { onLoad, elRef } = mount()
+    const bar = elRef.current!.querySelector(EARLIER_BAR_SELECTOR)!
+    act(() => {
+      bar.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      bar.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))
+      elRef.current!.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { vi.advanceTimersByTime(OLDER_LANDING_SETTLE_MS) })
+    ticks(3)
+    expect(onLoad).not.toHaveBeenCalled()
+  })
+
+  it('ends a walk an earlier climb started when the bar loads a page, as on a Retry', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-10-23T00:00:00Z'))
+    const { onLoad, elRef, rerender, props } = mount()
+    gestureAndSettle(elRef.current!)
+    ticks()
+    expect(onLoad).toHaveBeenCalledTimes(1)
+    act(() => { rerender({ earlier: { ...props.earlier, failed: true } }) })
+    ticks()
+    const bar = elRef.current!.querySelector(EARLIER_BAR_SELECTOR)!
+    act(() => { bar.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(onLoad).toHaveBeenCalledTimes(2)
+    act(() => { rerender({ earlier: { ...props.earlier, loading: true } }) })
+    ticks()
+    act(() => {
+      rerender({ earlier: { ...props.earlier } })
+      elRef.current!.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { vi.advanceTimersByTime(OLDER_LANDING_SETTLE_MS) })
+    ticks()
+    expect(onLoad).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps the walk going after a click on the bar while it is busy', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-10-23T00:00:00Z'))
+    const { onLoad, elRef, rerender, props } = mount()
+    gestureAndSettle(elRef.current!)
+    ticks()
+    expect(onLoad).toHaveBeenCalledTimes(1)
+    act(() => { rerender({ earlier: { ...props.earlier, loading: true } }) })
+    ticks()
+    const bar = elRef.current!.querySelector(EARLIER_BAR_SELECTOR)!
+    act(() => { bar.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    act(() => {
+      rerender({ earlier: { ...props.earlier } })
+      elRef.current!.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { vi.advanceTimersByTime(OLDER_LANDING_SETTLE_MS) })
+    ticks()
+    expect(onLoad).toHaveBeenCalledTimes(2)
+  })
+
+  it('still walks after PageUp on the focused bar: that key scrolls the transcript', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-10-23T00:00:00Z'))
+    const { onLoad, elRef } = mount()
+    const bar = elRef.current!.querySelector(EARLIER_BAR_SELECTOR)!
+    act(() => {
+      bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }))
+      elRef.current!.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { vi.advanceTimersByTime(OLDER_LANDING_SETTLE_MS) })
+    ticks()
+    expect(onLoad).toHaveBeenCalledTimes(1)
+  })
+
+  it('still walks after a press elsewhere on the scroller', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-10-23T00:00:00Z'))
+    const { onLoad, elRef } = mount()
+    act(() => {
+      elRef.current!.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      elRef.current!.dispatchEvent(new Event('scroll'))
+    })
+    act(() => { vi.advanceTimersByTime(OLDER_LANDING_SETTLE_MS) })
     ticks()
     expect(onLoad).toHaveBeenCalledTimes(1)
   })
