@@ -22,6 +22,7 @@
         "image": true
       },
       "providers": {},
+      "quota": {},
       "sessionCapabilities": {
         "additionalDirectories": {},
         "close": {},
@@ -39,7 +40,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.115.0",
+    "agent_version": "0.117.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -213,7 +214,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12512,
+      12171,
       1000000
     ],
     "usage_cost": null
@@ -267,17 +268,6 @@
     "session_update": "tool_call_update"
   },
   {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "usage_update",
-    "usage": [
-      12513,
-      1000000
-    ],
-    "usage_cost": null
-  },
-  {
     "action": "permission",
     "events": [
       {
@@ -320,6 +310,17 @@
     "action": "update",
     "events": [],
     "frame": "session/update",
+    "session_update": "usage_update",
+    "usage": [
+      12172,
+      1000000
+    ],
+    "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
     "session_update": "tool_call_update"
   },
   {
@@ -341,7 +342,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12643,
+      12293,
       1000000
     ],
     "usage_cost": null
@@ -368,7 +369,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12644,
+      12294,
       1000000
     ],
     "usage_cost": null
@@ -379,16 +380,16 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12644,
+      12294,
       1000000
     ],
-    "usage_cost": 0.104892
+    "usage_cost": 0.10205600000000001
   },
   {
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      25153,
+      24462,
       4,
       0,
       0

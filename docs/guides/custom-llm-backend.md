@@ -56,7 +56,7 @@ one is absent and, when the adapter is the missing half, the command that
 installs it.
 
 ```bash
-npm i -g @agentclientprotocol/claude-agent-acp@0.115.0
+npm i -g @agentclientprotocol/claude-agent-acp@0.117.1
 ```
 
 The harness also needs a `claude` CLI on `PATH` — `claude-agent-acp`'s SDK
