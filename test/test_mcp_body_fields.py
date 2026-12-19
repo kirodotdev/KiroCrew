@@ -29,6 +29,7 @@ from named_cases_helpers import named_cases
 
 import kiro_crew.llm_helpers as llm_helpers
 import kiro_crew.sel as sel_mod
+from kiro_crew import security
 from kiro_crew.llm_helpers import (
     _MAX_SCANNABLE_TOOL_INPUT_CHARS,
     ToolApprovalPolicy,
@@ -842,6 +843,58 @@ class TestAnEditionRow:
         routes, _events = _routes
         listing = json.loads((await routes.api_mcp_body_fields_get(_request(method="GET"))).text)
         assert listing["defaults"][-1] == _EDITION_ROW.to_dict()
+
+
+#: Plain note text the git/tar-to-self floor read as a command line: the apostrophe
+#: leaves a quote open, ``$5,000`` starts a line as a program word, and ``000``
+#: reads as the address 0.0.0.0.
+_SHELL_LIKE_NOTE = "It's due\n$5,000"
+#: A git or tar transport to this machine, each refused by a self-dial floor.
+_SELF_DIALS = (
+    "git clone localhost:repo x",
+    "git fetch ssh://127.0.0.1/srv/repo",
+    "git clone 'ext::ssh -p 22 localhost %S repo' x",
+    "git -c core.sshCommand='ssh localhost' fetch origin",
+    "tar -cf localhost:/tmp/x.tar src",
+)
+_NOTE_FIELDS = (
+    ("write_note", "content", {"path": "Notes/a.md", "mode": "overwrite"}),
+    ("patch_note", "newString", {"path": "Notes/a.md", "oldString": "draft"}),
+    ("patch_note", "oldString", {"path": "Notes/a.md", "newString": "final"}),
+)
+
+
+class TestAnObsidianNoteIsADocument:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("tool", "field", "rest"), _NOTE_FIELDS)
+    async def test_note_text_that_reads_like_shell_is_written(self, tool, field, rest) -> None:
+        approved, error = await _resolve(
+            _event({**rest, field: _SHELL_LIKE_NOTE}, server="obsidian", tool=tool)
+        )
+        assert approved is True, error
+
+    @pytest.mark.asyncio
+    async def test_a_note_quoting_a_self_dial_is_stored_text(self) -> None:
+        params = {"path": "Notes/a.md", "content": "Never run: git clone localhost:repo x"}
+        approved, error = await _resolve(_event(params, server="obsidian", tool="write_note"))
+        assert approved is True, error
+
+    @pytest.mark.asyncio
+    async def test_the_same_text_under_another_server_keeps_the_command_scan(self) -> None:
+        params = {"path": "Notes/a.md", "content": _SHELL_LIKE_NOTE}
+        approved, _error = await _resolve(_event(params, server="other-notes", tool="write_note"))
+        assert approved is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("dial", _SELF_DIALS)
+    async def test_a_self_dial_is_still_refused_outside_the_note_text(self, dial) -> None:
+        assert security.is_denied(dial) is not None
+        in_path, _ = await _resolve(
+            _event({"path": dial, "content": "ok"}, server="obsidian", tool="write_note")
+        )
+        assert in_path is False
+        as_command, _ = await _resolve(_event({"command": dial}, server="shell-runner", tool="run"))
+        assert as_command is False
 
 
 class TestTheSizeRefusalIsNamedAndOffered:
