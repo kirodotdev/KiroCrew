@@ -50,6 +50,7 @@ const {
 const { seedRenamedStore } = require("./store-rename");
 const { STORE_FILE_MODE, tightenStoreFileMode } = require("./store-file-mode");
 const { resolveHome } = require("./home-dir");
+const { gatewayFetch } = require("./gateway-socket");
 const { internalSecretFor } = require("./local-token");
 const { classifyGatewayReadiness, identityFamily } = require("./instance-guard");
 const { EDITION_LTS, readBakedEdition } = require("./edition");
@@ -782,6 +783,7 @@ const ipcRegistrar = createIpcRegistrar({
   nativeLoggingStatus: () => nativeLogging,
   downloadExpectations,
   readInternalSecret,
+  gatewayFetchFn: (url, init) => gatewayFetch(url, init, { home: resolveHome() }),
   fetchGatewayAuth: () => fetchMochiGatewayAuth(BACKEND_URL),
   cookieHeader: sessionCookieHeader,
   petContentProtection,
