@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
-import { fmtDateTime } from '../../i18n/format'
+import { __resetFormatterCache, fmtDateTime } from '../../i18n/format'
 import type { MemberGoals, MemberUsage } from '../../api/client'
 
 const memberGoals = vi.hoisted(() => ({
@@ -982,7 +982,7 @@ describe('CrewSpendSections credits used', () => {
 })
 
 describe('CrewSpendSections usage', () => {
-  const kiroStyle: MemberUsage = { status: 'reported', partial: false, credits: 3.75, cost: null, model_calls: null, input_tokens: null, output_tokens: null, last_used: null, models: [] }
+  const kiroStyle: MemberUsage = { status: 'reported', partial: false, credits: 3.75, cost: null, model_calls: null, input_tokens: null, output_tokens: null, last_used: null, models: [], by_day: [] }
   const answer = (usage: MemberUsage | null, days = 7) => ({ slug: 'scout', member: 'scout', days, usage })
   const usageCard = async () => screen.findByTestId('crew-goals-usage')
   const figure = (card: HTMLElement, key: string) => within(card).getByTestId(`crew-goals-usage-${key}`)
@@ -1023,7 +1023,7 @@ describe('CrewSpendSections usage', () => {
 
   it('shows a dollar-billed period in dollars, with its credits not reported', async () => {
     memberGoals.get.mockResolvedValue(record())
-    memberGoals.usage.mockResolvedValue(answer({ status: 'reported', partial: false, credits: null, cost: 0.42, model_calls: 3, input_tokens: 1200, output_tokens: 300, last_used: null, models: [] }))
+    memberGoals.usage.mockResolvedValue(answer({ status: 'reported', partial: false, credits: null, cost: 0.42, model_calls: 3, input_tokens: 1200, output_tokens: 300, last_used: null, models: [], by_day: [] }))
     renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const card = await usageCard()
     expect(figure(card, 'credits')).toHaveTextContent(/Not reported$/)
@@ -1250,5 +1250,130 @@ describe('CrewSpendSections usage', () => {
     renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     expect(await within(await usageCard()).findByTestId('crew-goals-usage-error')).toBeInTheDocument()
     expect(screen.queryByTestId('crew-goals-usage-by-model')).toBeNull()
+  })
+
+  const BY_DAY: MemberUsage = {
+    ...kiroStyle,
+    credits: 3.8,
+    cost: 0.0462,
+    by_day: [
+      { day: '2026-01-10', credits: 0.5, cost: null },
+      { day: '2026-01-11', credits: 0, cost: null },
+      { day: '2026-01-12', credits: null, cost: 0.042 },
+      { day: '2026-01-13', credits: 3, cost: 0.0042 },
+      { day: '2026-01-14', credits: 0.3, cost: null },
+    ],
+  }
+  const byDay = (card: HTMLElement) => within(card).queryByTestId('crew-goals-usage-by-day')
+  const dayRows = (card: HTMLElement) => within(card).getAllByTestId('crew-goals-usage-day')
+  const renderUsage = async (usage: MemberUsage) => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer(usage))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    return usageCard()
+  }
+
+  it('lists one row per date, oldest first, with its date and value under Credits by day', async () => {
+    const card = await renderUsage(BY_DAY)
+    expect(within(card).getByLabelText('Credits by day')).toBeInTheDocument()
+    expect(dayRows(card).map(r => r.querySelector('dt')?.textContent)).toEqual(['Jan 10', 'Jan 11', 'Jan 12', 'Jan 13', 'Today'])
+    expect(dayRows(card).map(r => r.querySelector('dd')?.textContent)).toEqual([
+      '0.50 credits', '0.00 credits', '$0.042', '3.00 credits · $0.0042', '0.30 credits',
+    ])
+  })
+
+  it("keeps each date's label when the device changes time zone without a reload", async () => {
+    const before = process.env.TZ
+    onTestFinished(() => {
+      if (before === undefined) delete process.env.TZ
+      else process.env.TZ = before
+      __resetFormatterCache()
+    })
+    __resetFormatterCache()
+    const labels = (card: HTMLElement) => dayRows(card).map(r => r.querySelector('dt')?.textContent)
+    process.env.TZ = 'Pacific/Pago_Pago'
+    const card = await renderUsage(BY_DAY)
+    expect(labels(card)).toEqual(['Jan 10', 'Jan 11', 'Jan 12', 'Jan 13', 'Today'])
+    process.env.TZ = 'Pacific/Kiritimati'
+    fireEvent.click(within(card).getByRole('radio', { name: '30 days' }))
+    await waitFor(() => expect(memberGoals.usage).toHaveBeenLastCalledWith('scout', 'scout', 30))
+    await waitFor(() => expect(screen.getByTestId('crew-goals-usage-body')).toHaveAttribute('data-fetching', 'false'))
+    const again = screen.getByTestId('crew-goals-usage')
+    expect(within(again).getByRole('radio', { name: '30 days' })).toHaveAttribute('aria-checked', 'true')
+    expect(labels(again)).toEqual(['Jan 10', 'Jan 11', 'Jan 12', 'Jan 13', 'Today'])
+  })
+
+  it('reads the last date Today', async () => {
+    const rows = dayRows(await renderUsage(BY_DAY))
+    expect(rows[rows.length - 1].querySelector('dt')).toHaveTextContent(/^Today$/)
+  })
+
+  it('says the first and last days count only part of a day', async () => {
+    const card = await renderUsage(BY_DAY)
+    expect(within(byDay(card)!).getByText('The first and last days count only part of a day.')).toBeInTheDocument()
+  })
+
+  it('reads a dollar-only date in a credits period in dollars, never 0.00 credits', async () => {
+    const [, , dollarOnly] = dayRows(await renderUsage(BY_DAY))
+    expect(dollarOnly.querySelector('dd')).toHaveTextContent(/^\$0\.042$/)
+  })
+
+  it('lists a dollar-only period as Cost by day, a quiet date reading $0.00', async () => {
+    const card = await renderUsage({
+      ...kiroStyle,
+      credits: null,
+      cost: 0.35,
+      by_day: [
+        { day: '2026-01-12', credits: null, cost: 0.1 },
+        { day: '2026-01-13', credits: 0, cost: null },
+        { day: '2026-01-14', credits: null, cost: 0.25 },
+      ],
+    })
+    expect(within(card).getByLabelText('Cost by day')).toBeInTheDocument()
+    expect(within(card).queryByLabelText('Credits by day')).toBeNull()
+    expect(dayRows(card).map(r => r.querySelector('dd')?.textContent)).toEqual(['$0.10', '$0.00', '$0.25'])
+    expect(byDay(card)).not.toHaveTextContent('credits')
+  })
+
+  it('lists no date for a period of one date (Today, or a Bot bound today)', async () => {
+    const card = await renderUsage({ ...BY_DAY, by_day: [{ day: '2026-01-14', credits: 0.3, cost: null }] })
+    expect(figure(card, 'credits')).toBeInTheDocument()
+    expect(byDay(card)).toBeNull()
+  })
+
+  it('lists no date while the figures read At least', async () => {
+    const card = await renderUsage({ ...BY_DAY, partial: true })
+    expect(figure(card, 'credits')).toHaveTextContent(/At least 3\.80$/)
+    expect(byDay(card)).toBeNull()
+  })
+
+  it('lists no date when the period used nothing', async () => {
+    const card = await renderUsage({ ...kiroStyle, credits: 0, by_day: BY_DAY.by_day.map(d => ({ ...d, credits: 0, cost: null })) })
+    expect(figure(card, 'credits')).toBeInTheDocument()
+    expect(byDay(card)).toBeNull()
+  })
+
+  it('keeps the figures and By model of an older gateway that sends no dates, listing none', async () => {
+    const older: Record<string, unknown> = { ...MODELS }
+    delete older.by_day
+    const card = await renderUsage(older as MemberUsage)
+    expect(figure(card, 'credits')).toHaveTextContent(/5\.25$/)
+    expect(modelRows(card).map(r => r.textContent)).toEqual([
+      'model-b3.00 credits', 'model-a2.00 credits', 'Model not reported0.25 credits · $0.0042', 'model-c$0.042',
+    ])
+    expect(byDay(card)).toBeNull()
+  })
+
+  it('lists no date while Still counting or failed', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ status: 'pending' }))
+    const view = renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    expect(await within(await usageCard()).findByTestId('crew-goals-usage-pending')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-goals-usage-by-day')).toBeNull()
+    view.unmount()
+    memberGoals.usage.mockRejectedValue(new Error('boom'))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    expect(await within(await usageCard()).findByTestId('crew-goals-usage-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-goals-usage-by-day')).toBeNull()
   })
 })
