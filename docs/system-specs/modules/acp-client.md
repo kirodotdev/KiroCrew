@@ -4268,13 +4268,16 @@ spec the same way kiro-cli v2 does where the wire allows it:
   skip the permission request Crew's deny floor runs on. Crew answers a matching
   command at that request itself, through the gate's `spec-builtin-grant` row
   ([security](security.md) § KAS spec built-in grant).
-- `toolsSettings.shell.denyByDefault` travels as no rule either: Crew's gate
+- `toolsSettings.shell.denyByDefault`, while Crew's gate holds the allowlist,
+  travels as an agent `ask` on `shell`, with the `UNPARSEABLE_SHELL_GUARD` deny
+  beside it (`acp/kas_gate_only_asks.py`), so a user-scope `allow` cannot decide
+  the call before Crew's gate sees it. Crew's gate
   refuses every shell call of that agent that no usable `allowedCommands` entry
   matches whole, on every approval policy, through its `spec-shell-allowlist` row
   ([security](security.md) § KAS spec shell allowlist).
-- `toolsSettings.fs_write.fallbackAction: "deny"` travels as no rule too: Crew's
-  gate refuses every file write of that agent whose target no usable
-  `allowedPaths` entry covers, anchored at the session's directory, on every
+- `toolsSettings.fs_write.fallbackAction: "deny"` travels as an agent `ask` on
+  `fs_write`, for the same reason. Crew's gate refuses every file write of that
+  agent whose target no usable `allowedPaths` entry covers, anchored at the session's directory, on every
   approval policy, through its `spec-write-allowlist` row
   ([security](security.md) § KAS spec write allowlist).
 - The spec's `hooks` run from Crew's turn loop (`agent_sdk/spec_hooks.py`); a
