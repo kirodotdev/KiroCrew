@@ -1796,7 +1796,9 @@ written by the gateway from the verified credential, and its `agent_id` is the m
 The gateway's cron callback hands such a job (`crew_api_schedule_runs.is_schedule_job`: that
 tag, and no script or command) to `crew_api_schedule_runs.fire`, beside the goal check-in
 branch: after the same fire-time gate, the host sign-in wait and the paused-Bot skip, it runs
-one `POST /v1/responses` turn for that caller and keeps it as a `Response`. The run reads none of
+one `POST /v1/responses` turn for that caller and keeps it as a `Response`. A run that waited
+for fair admission takes the fire-time gate and the paused-Bot skip again once admitted, before
+its turn is built. The run reads none of
 the job's approval, session, chat-tab, model, minimal-context or channel settings, so
 `PATCH /api/crons/{id}` on such a job answers `400 unsupported_for_crew_api_schedule` naming
 the first of `approval_mode`, `persistent_session`, `on_tab_close`, `hide_in_chat`,
