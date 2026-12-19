@@ -64,6 +64,7 @@ from kiro_crew.mcp_gateway.resource_subscriptions import (
     _log_safe_exc_info,
     retire_session,
 )
+from kiro_crew.platform_compat import IS_WINDOWS
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -74,6 +75,8 @@ logger = logging.getLogger(__name__)
 COALESCE_WINDOW_SECS = 60.0
 #: §4.6: delivered wakes per subscription per UTC day.
 WAKES_PER_DAY = 48
+#: The longest one stretch of an owed wake's delay runs before the wall clock is read again.
+WALL_CHECK_SECS = 60.0
 #: The webhook RFC's excerpt bound (§5.5 shows a 280-character excerpt).
 EXCERPT_MAX_CHARS = 280
 
@@ -292,8 +295,32 @@ class ResourceWakeDispatcher:
         task.add_done_callback(self._tasks.discard)
         pending.task = task
 
+    async def _sleep_to_wall_clock(self, delay_secs: float) -> None:
+        """Sleep *delay_secs*, or until the wall clock reaches the time that delay ends.
+
+        The loop's sleep counts awake time only on Linux and macOS, so one long
+        sleep begun before a host suspend waits out its whole remainder after the
+        resume, and a wake owed until the next UTC day arrives hours into that day.
+        The delay is slept in stretches of at most ``WALL_CHECK_SECS``, each ending
+        on a look at the wall clock, so it outlives a resume by one stretch at most.
+        On a host that stays awake the stretches add up to *delay_secs*, and a wall
+        clock stepped back never lengthens the wait. Windows keeps the one sleep: on
+        its coarser loop clock each sleep can end a little early, which many
+        stretches would add up.
+        """
+        due = self._now() + timedelta(seconds=delay_secs)
+        while True:
+            stretch = delay_secs if IS_WINDOWS else min(delay_secs, WALL_CHECK_SECS)
+            await self._sleep(stretch)
+            delay_secs -= stretch
+            if delay_secs <= 0 or self._now() >= due:
+                return
+
     async def _window_then_fire(self, key: Key, *, delay_secs: Optional[float] = None) -> None:
-        await self._sleep(self._window if delay_secs is None else delay_secs)
+        if delay_secs is None:
+            await self._sleep(self._window)
+        else:
+            await self._sleep_to_wall_clock(delay_secs)
         self._firing.add(key)
         try:
             await self._fire(key)
