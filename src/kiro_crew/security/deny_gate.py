@@ -686,15 +686,24 @@ def _self_protection_floor_hit(
     # A Windows backslash path to the CLI (``.\kirocrew.exe restart``) is judged again with
     # those backslashes read as ``/``, only once the line as written refused nothing.
     # Each escape reading of the command as submitted is judged as well (``escape_views``).
+    # Each reading is paired with the text it lower-cases, where there is one, so a
+    # ``python -`` body's declared codec decodes the bytes as submitted.
     readings = (
-        lower,
-        _argv._with_backslash_path_separators(lower),
-        *(view.lower() for view in escape_views(raw_text)),
+        (lower, raw_text),
+        (_argv._with_backslash_path_separators(lower), None),
+        *((view.lower(), view) for view in escape_views(raw_text)),
     )
-    for text in dict.fromkeys(readings):
-        for rule_id, predicate in floors:
-            if predicate(text):
-                return rule_id, None
+    first: "dict[str, str | None]" = {}
+    for text, submitted in readings:
+        first.setdefault(text, submitted)  # the first pairing of a text wins, in order
+    for text, submitted in first.items():
+        token = _argv._SUBMITTED_TEXT.set(submitted)
+        try:
+            for rule_id, predicate in floors:
+                if predicate(text):
+                    return rule_id, None
+        finally:
+            _argv._SUBMITTED_TEXT.reset(token)
     return None
 
 
