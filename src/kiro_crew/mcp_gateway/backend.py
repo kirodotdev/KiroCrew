@@ -1316,6 +1316,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GLOBAL_BROADCAST_NOTIFICATIONS,
         _METRICS_PATH,
         _SUBSCRIPTION_ID_META_KEY,
+        _client_progress_frame,
         _emit_call_metric,
         _listen_stream_frame,
         _write_metric_line,
@@ -1347,6 +1348,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mcp_result_error_text,
         _strip_caller_meta,
         _tool_call_error_text,
+        _with_progress_token,
         _write_json_line,
         _write_json_lines,
     )

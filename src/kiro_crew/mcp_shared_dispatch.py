@@ -106,9 +106,9 @@ def _tool_call_name(params: dict[str, Any]) -> str | None:
 def _approved_tool_call_id(params: dict[str, Any], caller: "CallerContext | None") -> str:
     """The harness ACP ``toolCallId`` a ``tools/call`` was approved under, or ``""``.
 
-    The gateway-authored caller block wins; the request's own
-    ``_meta.progressToken`` (the same value, before the gateway promoted it) is
-    the fallback for the non-pooled topology, where no block is injected.
+    The gateway-authored caller block wins; the request's own ``_meta.progressToken`` is the
+    fallback where no block is injected. That is the harness's own token, except on a pooled
+    server that does not advertise caller identity, which is sent the gateway's forward id.
     """
     if caller is not None and caller.tool_call_id:
         return caller.tool_call_id
@@ -642,9 +642,9 @@ def _run_stdio_dispatch_loop(
             # harness ACP ``toolCallId`` the approval was keyed by. The harness
             # carries it as the ``tools/call`` ``_meta.progressToken`` and the
             # gateway promotes it into the caller block, so it is read from the
-            # caller block when present and from ``progressToken`` otherwise -- the
-            # SAME value either way. A call with no progress token yields an empty
-            # id, and the capability claim it drives is refused fail-closed.
+            # caller block when present and from ``progressToken`` otherwise, the harness's own
+            # token except on a pooled server without caller identity (``_approved_tool_call_id``).
+            # A call with no progress token yields an empty id; its claim is refused fail-closed.
             _tool_call_id = _approved_tool_call_id(params, _caller_ctx)
             # A queued request may have been cancelled while waiting -- emit
             # no response (per MCP spec) but audit the cancellation.

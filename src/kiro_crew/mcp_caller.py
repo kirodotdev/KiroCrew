@@ -619,10 +619,11 @@ class CallerContext:
     #: its grant by, so it is the correlation key between an approval and the MCP
     #: execution that redeems it. The harness carries that id to the backend as
     #: the ``tools/call`` ``_meta.progressToken``, which the gateway promotes
-    #: into this field — so this is the SAME value as ``progressToken``, read
-    #: from one place, NOT an independent source. Empty when the request carried
-    #: no progress token; a call with no correlation id is refused fail-closed
-    #: rather than silently sent.
+    #: into this field — so this is the harness's token, read from one place,
+    #: NOT an independent source. The server is sent the gateway's own token in
+    #: its place, so the id is read here, not from ``progressToken``. Empty when
+    #: the request carried no progress token; a call with no correlation id is
+    #: refused fail-closed rather than silently sent.
     tool_call_id: str = ""
     #: True only when ``api_cron_tools`` found this caller to be a live person's
     #: tab. ``from_meta`` never reads it, so a caller cannot claim it.

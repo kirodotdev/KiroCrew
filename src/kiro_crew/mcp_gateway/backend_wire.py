@@ -91,10 +91,14 @@ class _PendingRequest:
     # skips it; it stays in the table for notification attribution and for the
     # last-stub recycle check.
     cancelled: bool = False
-    # The request's ``params._meta.progressToken`` if it set one, so a
-    # server-emitted ``notifications/progress`` can be routed back to the
+    # The ``params._meta.progressToken`` the backend was sent for this request,
+    # so a server-emitted ``notifications/progress`` can be routed back to the
     # owning stub instead of broadcast across co-pooled tenants.
     progress_token: Any = None
+    # The token the stub itself sent, when the gateway forwarded its own unique
+    # one in its place (``forward_from_stub``); put back on each progress
+    # notification delivered to the stub. None when the stub's token went as is.
+    client_progress_token: Any = None
     # MCP Apps: captured at forward time so the response-interception path can
     # populate the spool record without the original request params (which are
     # not otherwise retained). ``session_key`` is the authoritative caller id;
@@ -404,6 +408,13 @@ def _carry_tool_call_id(caller: CallerContext, msg: dict[str, Any]) -> CallerCon
     if not call_id:
         return caller
     return replace(caller, tool_call_id=call_id)
+
+
+def _with_progress_token(msg: dict[str, Any], token: str) -> dict[str, Any]:
+    """Return a shallow copy of ``msg`` whose ``params._meta.progressToken`` is ``token``."""
+    params = dict(msg["params"])
+    params["_meta"] = {**params["_meta"], "progressToken": token}
+    return {**msg, "params": params}
 
 
 def _inject_caller_meta(msg: dict[str, Any], caller: CallerContext) -> dict[str, Any]:

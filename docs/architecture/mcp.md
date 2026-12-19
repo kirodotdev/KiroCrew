@@ -7939,8 +7939,10 @@ grows, and its current phase as the `message`, which is
 `waiting_for_answer`, the hand-back `waiting_for_handback`, `spawn_run` and
 `spawn_sub_agents` their `submit` / `poll` / `hold` / `collect`). A call whose step is stuck past
 `DEFERRED_STEP_STUCK_SECS`, or whose cancel landed, skips that beat. On the pooled
-topology the gateway routes the frame to the one stub whose request carried the
-token, like any progress notification. Each step also runs with
+topology the server holds the gateway's own token for a named caller's request, since two
+chats can send the same one, so the gateway routes the frame to the one stub whose
+request that is, with the stub's own token back, like any progress notification.
+Each step also runs with
 `mcp_caller.current_tool_call_id()` set to the harness call the request was
 approved under, so a step's keepalive POST names its call
 (`mcp_caller.heartbeat_fields`: `tool_call_id` and `phase`) and the session's

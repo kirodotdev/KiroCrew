@@ -50,10 +50,11 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import pytest
 from mcp_gateway_backend_coverage_helpers import _no_real_metrics_file  # noqa: F401 -- autouse
-from mcp_gateway_backend_coverage_helpers import _drain, _frames, _make_backend
+from mcp_gateway_backend_coverage_helpers import _drain, _frames, _line, _make_backend
 
 from kiro_crew.mcp_caller import (
     CALLER_META_KEY,
@@ -370,11 +371,13 @@ class TestForwardFromStub:
         parsed = CallerContext.from_meta(meta)
         if caller is None:
             assert parsed is None
+            assert meta["progressToken"] == "visible-progress"
         else:
             assert parsed is not None
             assert parsed.session_key == "reviewer"
+            assert parsed.tool_call_id == "visible-progress"
+            assert meta["progressToken"] == "gw-4242-1"
         assert "forged.signature" not in json.dumps(meta)
-        assert meta["progressToken"] == "visible-progress"
         assert "forged.signature" in json.dumps(msg)
 
     @pytest.mark.asyncio
@@ -407,11 +410,12 @@ class TestForwardFromStub:
         )
         (frame,) = _frames(backend)
         assert frame["id"] == "gw-4242-1"
+        assert frame["params"]["_meta"]["progressToken"] == "gw-4242-1"
         pending = backend._pending_requests["gw-4242-1"]
         assert (pending.stub_uuid, pending.original_id, pending.method) == ("s1", 77, "tools/call")
         assert pending.tool_name == "draw"
         assert pending.tool_arguments == {"x": 1}
-        assert pending.progress_token == "pt-9"
+        assert (pending.progress_token, pending.client_progress_token) == ("gw-4242-1", "pt-9")
         assert pending.t_start_ms > 0
 
     @pytest.mark.asyncio
@@ -1096,3 +1100,42 @@ class TestNotificationOwner:
         assert backend._notification_owner({"params": {"_meta": "bad"}}) is None
         # A well-formed _meta that simply carries no routing token.
         assert backend._notification_owner({"params": {"_meta": {"other": 1}}}) is None
+
+
+class TestSharedProgressToken:
+    """Clients number progress tokens per connection, so two chats on one backend
+    send the same token; each still gets the progress of its own call."""
+
+    @pytest.mark.parametrize("identity", [False, True])
+    @pytest.mark.asyncio
+    async def test_each_stub_gets_its_own_progress_under_one_token(self, identity) -> None:
+        backend = _make_backend()
+        backend.supports_caller_identity = identity
+        record_hazard = MagicMock()
+        backend._record_hazard = record_hazard  # type: ignore[method-assign]
+        inboxes = {stub: await backend.attach_stub(stub) for stub in ("s1", "s2")}
+        for stub in inboxes:
+            await backend.forward_from_stub(
+                stub,
+                {
+                    "method": "tools/call",
+                    "id": 0,
+                    "params": {"name": "wait", "_meta": {"progressToken": 0}},
+                },
+                caller=CallerContext(session_key=stub, from_gateway=True) if identity else None,
+            )
+        for frame in _frames(backend):
+            token = frame["params"]["_meta"]["progressToken"]
+            progress = {"progressToken": token, "progress": 1, "message": frame["id"]}
+            await backend._route_backend_line(
+                _line({"method": "notifications/progress", "params": progress})
+            )
+        delivered: dict[str, list[dict]] = {stub: [] for stub in inboxes}
+        for stub, inbox in inboxes.items():
+            while not inbox.empty():
+                delivered[stub].append((await _drain(inbox))["params"])
+        assert delivered == {
+            pending.stub_uuid: [{"progressToken": 0, "progress": 1, "message": fid}]
+            for fid, pending in backend._pending_requests.items()
+        }
+        record_hazard.assert_not_called()

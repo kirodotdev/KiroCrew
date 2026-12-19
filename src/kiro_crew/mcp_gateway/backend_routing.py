@@ -831,7 +831,9 @@ async def _route_backend_message(
         # to co-pooled tenants sharing this backend.
         owner = self._notification_owner(msg)
         if owner is not None:
-            await self._deliver_to_stub(owner, msg)
+            await self._deliver_to_stub(
+                owner, _client_progress_frame(self._pending_requests, owner, msg)
+            )
         elif (listen_frame := _listen_stream_frame(self._pending_requests, msg)) is not None:
             await self._deliver_to_stub(*listen_frame)
         elif method in _GLOBAL_BROADCAST_NOTIFICATIONS:
@@ -999,9 +1001,9 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
     leaked to co-pooled tenants. Returns None for unattributable /
     genuinely global notifications, which the caller broadcasts.
 
-    progressToken collisions across tenants are possible (clients pick
-    their own), so only a UNIQUELY-owned token routes; an ambiguous token
-    falls through to broadcast (no worse than the pre-scoping behaviour)."""
+    A forwarded request's token is its own fid (``forward_from_stub``), so it
+    names one request; a token sent on as the client chose it can collide
+    across tenants, so only a UNIQUELY-owned token routes."""
     params = msg.get("params")
     if not isinstance(params, dict):
         return None
@@ -1024,6 +1026,23 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
             if pending is not None and pending.stub_uuid != "__init__":
                 return pending.stub_uuid
     return None
+
+
+def _client_progress_frame(
+    pending_requests: dict[str, _PendingRequest], owner: str, msg: dict[str, Any]
+) -> dict[str, Any]:
+    """``msg`` carrying the ``progressToken`` *owner* itself sent, where the
+    gateway forwarded its own in its place (``client_progress_token``)."""
+    params = msg["params"]
+    token = params.get("progressToken")
+    for pending in pending_requests.values():
+        if (
+            pending.stub_uuid == owner
+            and pending.progress_token == token
+            and pending.client_progress_token is not None
+        ):
+            return {**msg, "params": {**params, "progressToken": pending.client_progress_token}}
+    return msg
 
 
 def _listen_stream_frame(

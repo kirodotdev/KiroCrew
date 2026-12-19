@@ -46,6 +46,7 @@ from kiro_crew.mcp_gateway.backend_wire import (
     _inject_tenant_meta,
     _PendingRequest,
     _strip_caller_meta,
+    _with_progress_token,
     _write_json_line,
 )
 from kiro_crew.mcp_gateway.tool_surface import ToolSurface, project_tool_surface
@@ -390,6 +391,7 @@ async def forward_from_stub(
     # table, not us.
     retry_fid: Optional[str] = None
     gated_fid: Optional[str] = None
+    forward_token: Optional[str] = None
     if isinstance(msg, dict):
         orig_id = msg.get("id")
         has_method = "method" in msg
@@ -434,12 +436,23 @@ async def forward_from_stub(
                 _uris = _filter.get("resourceSubscriptions") if isinstance(_filter, dict) else None
                 if isinstance(_uris, list):
                     listen_uris = frozenset(u for u in _uris if isinstance(u, str))
+            # Clients number their progress tokens per connection, so two chats on
+            # this backend can send the same one: the backend is sent this
+            # request's fid instead, and routing hands the stub its own token back.
+            # A server that advertises caller identity but is given no caller block
+            # reads the token as the approved call id (``mcp_shared_dispatch``), so
+            # there it goes as sent.
+            if progress_token is not None and (
+                caller is not None or not self.supports_caller_identity
+            ):
+                forward_token = fid
             self._pending_requests[fid] = _PendingRequest(
                 stub_uuid=stub_uuid,
                 original_id=orig_id,
                 method=str(method or ""),
                 t_start_ms=time.monotonic() * 1000.0,
-                progress_token=progress_token,
+                progress_token=forward_token or progress_token,
+                client_progress_token=progress_token if forward_token else None,
                 session_key=(caller.session_key if caller is not None else ""),
                 tool_name=tool_name,
                 tool_arguments=tool_arguments,
@@ -511,6 +524,8 @@ async def forward_from_stub(
             msg = _inject_caller_meta(msg, _carry_tool_call_id(caller, msg))
         if self.supports_caller_identity and tenant_nonce:
             msg = _inject_tenant_meta(msg, tenant_nonce)
+        if forward_token is not None:
+            msg = _with_progress_token(msg, forward_token)
         if retry_fid is not None:
             # The frame exactly as it goes upstream -- identity blocks
             # included -- so a retry after a rehandshake is the same request.
