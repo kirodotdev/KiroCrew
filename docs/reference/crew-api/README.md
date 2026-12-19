@@ -52,11 +52,11 @@ Endpoints an app calls with a credential the user granted it.
 | [`POST /v1/crew/artifacts/{artifact_id}/comments`](public-artifacts.md#post-v1crewartifactsartifact_idcomments) | Post a comment or reply | Available now: owner and apps | preview |
 | [`POST /v1/crew/github/commands/{command_id}`](public-crew.md#post-v1crewgithubcommandscommand_id) | Run an approved gh command for an installed App | Available now: apps only | preview |
 | [`POST /v1/crew/notifications`](public-notifications.md#post-v1crewnotifications) | Send the user a notification | Available now: owner and apps | preview |
-| [`GET /v1/crew/schedules`](public-schedules.md#get-v1crewschedules) | List this grant's schedules | Planned | stable |
-| [`POST /v1/crew/schedules`](public-schedules.md#post-v1crewschedules) | Create a schedule | Planned | stable |
-| [`PATCH /v1/crew/schedules/{schedule_id}`](public-schedules.md#patch-v1crewschedulesschedule_id) | Change, pause or resume | Planned | stable |
-| [`DELETE /v1/crew/schedules/{schedule_id}`](public-schedules.md#delete-v1crewschedulesschedule_id) | Delete a schedule | Planned | stable |
-| [`POST /v1/crew/schedules/{schedule_id}/run`](public-schedules.md#post-v1crewschedulesschedule_idrun) | Trigger once now | Planned | stable |
+| [`GET /v1/crew/schedules`](public-schedules.md#get-v1crewschedules) | List this grant's schedules | Available now: owner and apps | preview |
+| [`POST /v1/crew/schedules`](public-schedules.md#post-v1crewschedules) | Create a schedule | Available now: owner and apps | preview |
+| [`PATCH /v1/crew/schedules/{schedule_id}`](public-schedules.md#patch-v1crewschedulesschedule_id) | Change, pause or resume | Available now: owner and apps | preview |
+| [`DELETE /v1/crew/schedules/{schedule_id}`](public-schedules.md#delete-v1crewschedulesschedule_id) | Delete a schedule | Available now: owner and apps | preview |
+| [`POST /v1/crew/schedules/{schedule_id}/run`](public-schedules.md#post-v1crewschedulesschedule_idrun) | Trigger once now | Available now: owner and apps | preview |
 | [`GET /v1/crew/workflows/runs`](public-workflows.md#get-v1crewworkflowsruns) | List workflow runs started by this grant | Available now: owner and apps | preview |
 | [`POST /v1/crew/workflows/runs`](public-workflows.md#post-v1crewworkflowsruns) | Start a workflow run | Available now: owner and apps | preview |
 | [`GET /v1/crew/workflows/runs/{run_id}`](public-workflows.md#get-v1crewworkflowsrunsrun_id) | Read status and result | Available now: owner and apps | preview |
@@ -126,6 +126,8 @@ Endpoints only the owner of this Kiro Crew may call. Every path starts with `/v1
 | [`GET /v1/crew/owner/approvals`](owner-approvals.md#get-v1crewownerapprovals) | List tool approvals | Available now: owner only | stable |
 | [`GET /v1/crew/owner/approvals/{approval_id}`](owner-approvals.md#get-v1crewownerapprovalsapproval_id) | Read one tool approval | Available now: owner only | stable |
 | [`POST /v1/crew/owner/approvals/{approval_id}/decision`](owner-approvals.md#post-v1crewownerapprovalsapproval_iddecision) | Answer a tool approval | Available now: owner only | stable |
+| [`GET /v1/crew/owner/cards`](owner-cards.md#get-v1crewownercards) | List the change cards that wait for the owner, and those finished in the last 24 hours | Available now: owner only | experimental |
+| [`POST /v1/crew/owner/cards/{card_id}/decision`](owner-cards.md#post-v1crewownercardscard_iddecision) | Apply, undo or dismiss one change card | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/artifacts`](owner-artifacts.md#get-v1crewownerartifacts) | The artifact library (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/artifacts/{artifact_id}/versions`](owner-artifacts.md#get-v1crewownerartifactsartifact_idversions) | An artifact's versions (Owner view) | Available now: owner only | experimental |
 | [`GET /v1/crew/owner/artifacts/{artifact_id}/comments`](owner-artifacts.md#get-v1crewownerartifactsartifact_idcomments) | An artifact's comments (Owner view) | Available now: owner only | experimental |

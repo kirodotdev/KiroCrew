@@ -2,10 +2,18 @@ import { StrictMode, Suspense, startTransition, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ChatView, CrewProvider } from '../src/index.js';
+import { CHAT_VIEW_LABELS, ChatView, CrewProvider, type ChatViewLabels } from '../src/index.js';
 import { gateway, json, message, refusal, response, sse } from './fake.js';
 
 afterEach(cleanup);
+
+/** The text a person reads: the element's text without the aria-hidden letter avatar. */
+const shown = (element: Element | null | undefined) => {
+  if (!element) return undefined;
+  const copy = element.cloneNode(true) as Element;
+  copy.querySelectorAll('[aria-hidden="true"]').forEach((node) => node.remove());
+  return copy.textContent;
+};
 
 const opening = [
   { type: 'response.created', sequence_number: 0, response: response('resp_1', 'in_progress') },
@@ -391,6 +399,41 @@ describe('ChatView', () => {
 describe('ChatView, around the conversation', () => {
   const bots = (data: object[]) => () => json(200, { object: 'list', has_more: false, data });
 
+  it('greets with the Bot name in a new conversation until the first send', async () => {
+    const { wrapper } = gateway({
+      'GET /v1/crew/bots': bots([{ object: 'bot', id: 'b', name: 'Coder', status: 'idle' }]),
+      'POST /v1/responses': () => reply('Hi there'),
+    });
+    const { container } = render(<ChatView bot="b" />, { wrapper });
+    await waitFor(() => expect(container.querySelector('.kcui-chat__empty')?.textContent).toBe('CCoderAsk Coder anything.'));
+    write('hello');
+    enter();
+    await screen.findByText('Hi there');
+    expect(container.querySelector('.kcui-chat__empty')).toBeNull();
+  });
+
+  it('greets with the default words when labels.empty is undefined', async () => {
+    const { wrapper } = gateway({ 'GET /v1/crew/bots': bots([{ object: 'bot', id: 'b', name: 'Coder', status: 'idle' }]) });
+    const { container } = render(<ChatView bot="b" labels={{ empty: undefined }} />, { wrapper });
+    await waitFor(() => expect(container.querySelector('.kcui-chat__empty')?.textContent).toBe('CCoderAsk Coder anything.'));
+  });
+
+  it('accepts a full labels object written before the greeting label existed', async () => {
+    const { empty: _unused, ...before } = CHAT_VIEW_LABELS;
+    // Type check: a ChatViewLabels without `empty` still compiles.
+    const labels: ChatViewLabels = before;
+    const { wrapper } = gateway({ 'GET /v1/crew/bots': bots([{ object: 'bot', id: 'b', name: 'Coder', status: 'idle' }]) });
+    const { container } = render(<ChatView bot="b" labels={labels} />, { wrapper });
+    await waitFor(() => expect(container.querySelector('.kcui-chat__empty')?.textContent).toBe('CCoderAsk Coder anything.'));
+  });
+
+  it('shows no greeting over a conversation it opened', async () => {
+    const { wrapper } = gateway({ 'GET /v1/conversations/conv_9/items': () => json(200, { object: 'list', has_more: false, data: [] }) });
+    const { container } = render(<ChatView bot="b" conversation="conv_9" />, { wrapper });
+    await waitFor(() => expect(screen.queryByText('Loading the conversation…')).toBeNull());
+    expect(container.querySelector('.kcui-chat__empty')).toBeNull();
+  });
+
   it('hides assistant input text in history and labels only output text as Bot', async () => {
     const { wrapper } = gateway({
       'GET /v1/conversations/conv_9/items': () => json(200, {
@@ -404,7 +447,7 @@ describe('ChatView, around the conversation', () => {
     const answer = await screen.findByText('actual reply');
     expect(screen.queryByText('example context')).toBeNull();
     expect(container.querySelectorAll('.kcui-message')).toHaveLength(1);
-    expect(answer.closest('.kcui-message')?.textContent).toBe('Botactual reply');
+    expect(shown(answer.closest('.kcui-message'))).toBe('Botactual reply');
   });
 
   it('hides developer and system history messages instead of naming them as the Bot', async () => {
@@ -420,11 +463,11 @@ describe('ChatView, around the conversation', () => {
     });
     const { container } = render(<ChatView bot="b" conversation="conv_9" />, { wrapper });
     const answer = await screen.findByText('assistant answer');
-    await waitFor(() => expect(answer.closest('.kcui-message')?.querySelector('.kcui-message__who')?.textContent).toBe('Bot'));
+    await waitFor(() => expect(shown(answer.closest('.kcui-message')?.querySelector('.kcui-message__who'))).toBe('Bot'));
     expect(screen.queryByText('developer instructions')).toBeNull();
     expect(screen.queryByText('system instructions')).toBeNull();
     expect(container.querySelectorAll('.kcui-message')).toHaveLength(1);
-    expect(screen.getByText('assistant answer').closest('.kcui-message')?.textContent).toBe('Botassistant answer');
+    expect(shown(screen.getByText('assistant answer').closest('.kcui-message'))).toBe('Botassistant answer');
   });
 
   it.each(['conv_a', 'conv_b'])('opens only a conversation supplied with the new client: %s', async (conversation) => {
@@ -501,7 +544,7 @@ describe('ChatView, around the conversation', () => {
     });
     render(<ChatView bot="bot_coder" conversation="conv_9" />, { wrapper });
     const saved = await screen.findByText('saved reply');
-    const label = (element: HTMLElement) => element.closest('.kcui-message')?.querySelector('.kcui-message__who')?.textContent;
+    const label = (element: HTMLElement) => shown(element.closest('.kcui-message')?.querySelector('.kcui-message__who'));
     expect(label(saved)).toBe('Bot');
     write('hello');
     await waitFor(() => expect(sendButton().disabled).toBe(false));
@@ -526,8 +569,13 @@ describe('ChatView, around the conversation', () => {
     write('hello');
     enter();
     await waitFor(() => expect(screen.getByText('Hi there')).toBeTruthy());
-    const who = () => container.querySelector('.kcui-message--bot .kcui-message__who')!.textContent;
+    const who = () => shown(container.querySelector('.kcui-message--bot .kcui-message__who'));
     await waitFor(() => expect(who()).toBe('Coder'));
+    const avatar = container.querySelector('.kcui-message--bot .kcui-message__who > .kcui-avatar');
+    expect(avatar?.textContent).toBe('C');
+    expect(avatar?.getAttribute('aria-hidden')).toBe('true');
+    expect(container.querySelector('.kcui-message--user .kcui-avatar')).toBeNull();
+    expect(container.querySelector('[data-initial]')).toBeNull();
     cleanup();
 
     const unknown = gateway({ 'GET /v1/crew/bots': bots([]), 'POST /v1/responses': () => reply('Hi there') });
@@ -535,7 +583,7 @@ describe('ChatView, around the conversation', () => {
     write('hello');
     enter();
     await waitFor(() => expect(screen.getByText('Hi there')).toBeTruthy());
-    expect(second.container.querySelector('.kcui-message--bot .kcui-message__who')!.textContent).toBe('Bot');
+    expect(shown(second.container.querySelector('.kcui-message--bot .kcui-message__who'))).toBe('Bot');
   });
 
   it('waits for the history before it sends, so no turn shows twice', async () => {

@@ -112,6 +112,19 @@ def not_saved_response() -> web.Response:
     )
 
 
+async def refuse_yolo_off(caller: str, operation: str, resource: str) -> web.Response:
+    """409 for a YOLO pick made outside Settings while YOLO is off there, audited."""
+    await asyncio.to_thread(chat_yolo.audit_off_refusal, caller, operation, resource)
+    return web.json_response(
+        {
+            "ok": False,
+            "error": "YOLO is off; turn it on in Settings > Security",
+            "code": chat_yolo.YOLO_OFF_CODE,
+        },
+        status=409,
+    )
+
+
 async def save_widening(
     state: Any,
     slots: list[Any],
@@ -168,8 +181,9 @@ def begin_pick(state: Any, slot: Any, *, own: bool = False) -> Pick:
     after the press read them is newer and wins. *own* (the owner's pick) also
     marks the chat's own pick now, so a press that reads its targets while this
     pick is still writing leaves the chat alone. Returns the undo for a pick that
-    is refused: it puts the own-pick mark back unless a newer pick came since, and
-    whose ``is_newest()`` says no newer pick in the chat began (:func:`after_pick`).
+    is refused: it takes the provisional mark back once every pick sharing it was
+    refused, unless one took effect since (:func:`note_own_pick`), and whose
+    ``is_newest()`` says no newer pick in the chat began (:func:`after_pick`).
     """
     if slot is None:
         return _begin_unnamed_pick(state)
@@ -181,18 +195,51 @@ def begin_pick(state: Any, slot: Any, *, own: bool = False) -> Pick:
     # An older pick's saved Trust for this chat is overtaken now, before this pick
     # writes: this pick's record never keeps it (the older one is refused at apply).
     drop_proposals(state, key)
-    before = getattr(slot, "_mode_own_pick", False) is True
-    if own and not before:
-        note_own_pick(state, slot, True)
+    holders = _provisional_picks(state)
+    # A card pick that took effect never undoes its share: a closed chat's entry goes here.
+    open_keys = {_session_of(s) for s in list(getattr(state, "_slots", {}).values())}
+    for stale in [k for k in holders if k not in open_keys and k != key]:
+        del holders[stale]
+    held: set[int] | None = None
+    if own:
+        marked = getattr(slot, "_mode_own_pick", False) is True
+        held = holders.get(key)
+        if held is not None and marked:
+            # The mark is still another pick's provisional one: this pick holds it too.
+            held.add(mine)
+        elif not marked:
+            # No mark (a holder left with none is stale): this pick sets a provisional one.
+            held = holders[key] = {mine}
+            _set_own_pick(state, slot, True)
+        else:
+            held = None  # a pick that took effect set it: this one never takes it back
 
     def _newest() -> bool:
         return gens.get(key, 0) == mine
 
     def _undo() -> None:
-        if own and not before and _newest():
-            note_own_pick(state, slot, False)
+        # The provisional mark goes once no pick that set or shared it is left,
+        # unless a pick took effect since (:func:`note_own_pick` drops the holders).
+        if held is None or holders.get(key) is not held or mine not in held:
+            return
+        held.discard(mine)
+        if not held:
+            del holders[key]
+            _set_own_pick(state, slot, False)
 
     return Pick(_undo, _newest, mine)
+
+
+_PROVISIONAL_ATTR = "_mode_own_pick_provisional"
+
+
+def _provisional_picks(state: Any) -> dict[str, set[int]]:
+    """Per session, the picks still deciding whose provisional own-pick mark it holds."""
+    holders = getattr(state, _PROVISIONAL_ATTR, None)
+    if not isinstance(holders, dict):
+        holders = {}
+        setattr(state, _PROVISIONAL_ATTR, holders)
+    return holders
 
 
 def _begin_unnamed_pick(state: Any) -> Pick:
@@ -230,7 +277,16 @@ def apply_fence(pick: Pick, slot: Any, mode: str) -> Callable[[], bool] | None:
 
 
 def note_own_pick(state: DashboardState, slot: Any, own: bool) -> None:
-    """Mark *slot*'s session's mode as its own pick (or as following All chats)."""
+    """Mark *slot*'s session's mode as its own pick (or as following All chats).
+
+    A pick that took effect decides the mark: no refused pick still pending
+    (:func:`begin_pick`) takes it back afterwards.
+    """
+    _provisional_picks(state).pop(_session_of(slot), None)
+    _set_own_pick(state, slot, own)
+
+
+def _set_own_pick(state: Any, slot: Any, own: bool) -> None:
     from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
@@ -994,7 +1050,27 @@ async def before_pick(
                 )
             return not_saved_response()
         return None
-    if chat_yolo.scope() != chat_yolo.SCOPE_CHAT:
+    # On the loop, as every scope read is: a lapsed timed grant's expiry
+    # callback stops background jobs through this loop.
+    scope = chat_yolo.scope()
+    if scope == chat_yolo.SCOPE_OFF:
+        # Off since the route's first check, never handed to the gateway arm: a
+        # Settings Off answers yolo_off, a policy deny (or a verdict still
+        # resolving, which also reads as Off) answers the policy's own 403.
+        caller = audit_caller("dashboard:chat_mode")
+        resource = str(getattr(slot, "key", "") or "")
+        if chat_yolo.pick_refused_off(scope):
+            return await refuse_yolo_off(caller, "mode_change:yolo", resource)
+        from kiro_crew.dashboard.chat_handlers import _deny_approval_mode
+
+        return await asyncio.to_thread(
+            _deny_approval_mode,
+            caller=caller,
+            operation="mode_change:yolo",
+            mode="yolo",
+            resource=resource,
+        )
+    if scope != chat_yolo.SCOPE_CHAT:
         return None
     if slot is None:
         return web.json_response(

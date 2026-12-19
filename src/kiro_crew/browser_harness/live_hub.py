@@ -1586,6 +1586,8 @@ class LiveHub:
                     target,
                     browser=sess.browser,
                     headless=sess.headless,
+                    url=sess.url,
+                    title=sess.title,
                     stream_factory=stream_factory,
                 )
             except Exception:  # noqa: BLE001 - the tab closed between the check and the attach

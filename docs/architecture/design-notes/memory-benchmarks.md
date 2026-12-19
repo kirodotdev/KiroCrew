@@ -377,7 +377,9 @@ index in the same function, so **on a host without faiss, near-duplicate dedup n
 runs at all and `dedup_threshold` is dead config in both directions**. Semantic
 near-duplicates accumulate unbounded there; byte-identical text is always dropped
 everywhere. `--no-dedup` therefore relaxes near-duplicate rejection only, and only
-where FAISS is present. Refused fragments are counted either way, and gold ones
+where FAISS is present. Refused fragments are counted either way, and so is a
+written one a later write removed (a longer near-duplicate merges over the row it
+matches; the capacity cap evicts the oldest). Gold ones of scored queries are
 reported separately, so an unreachable recall ceiling is visible rather than
 silent.
 

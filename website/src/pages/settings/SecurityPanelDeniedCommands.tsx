@@ -125,7 +125,7 @@ function BuiltinDenyRow({ rule, dimmed, onToggle, onScope, scopeBusy, error, err
           )}
           {scoped && rule.scope && (
             <div className="mt-2 ml-6">
-              <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.description })} />
+              <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} minStop={rule.scope_min} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.description })} />
             </div>
           )}
           <pre className="mt-1.5 ml-6 overflow-x-auto rounded-md bg-bg-elevated border border-border px-2.5 py-1.5 text-[12px] font-mono text-muted whitespace-pre-wrap break-all">{rule.pattern}</pre>
@@ -306,7 +306,7 @@ function CustomDenyRow({ rule, onToggle, onScope, scopeBusy, onEdit, onDelete, m
       <ErrorNotice variant="inline" className="mt-1" message={error} askAgent={!!errorHandoff} testId={error ? `denied-rule-error-${rule.id}` : undefined} />
       {open && scoped && rule.scope && (
         <div className="mt-2">
-          <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.pattern })} />
+          <ScopeSlider value={rule.scope} onChange={onScope} disabled={scopeBusy} minStop={rule.scope_min} label={i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: rule.pattern })} />
         </div>
       )}
     </motion.div>

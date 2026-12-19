@@ -1079,6 +1079,84 @@ def test_retire_clears_the_prompt_copy_with_the_generation():
     assert slot._turn_in_flight_prompt is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("meta", "prior", "timed"),
+    [
+        pytest.param({}, False, True, id="direct"),
+        pytest.param({"human": True}, True, True, id="human"),
+        pytest.param({"turnProvenanceRestored": True}, True, True, id="restored-composer"),
+        pytest.param(
+            {"turnProvenanceRestored": True, "relay": {"senderKey": "other"}},
+            True,
+            True,
+            id="restored-other-relay",
+        ),
+        pytest.param(
+            {"turnProvenanceRestored": True, "relay": {"senderKey": "bot"}},
+            False,
+            False,
+            id="restored-matching-relay",
+        ),
+        pytest.param({"delayed_delivery": True}, False, False, id="delayed"),
+        pytest.param(
+            {"send_origin_slot": {"slot": "bot", "tab": "bot-tab"}},
+            False,
+            False,
+            id="queue-address",
+        ),
+        pytest.param({"exclude_from_recap": True}, True, True, id="already-excluded"),
+        pytest.param({"exclude_from_recap": 1}, False, True, id="not-boolean-true"),
+    ],
+)
+async def test_recovered_opener_keeps_the_live_recaps_task_and_time(tmp_path, meta, prior, timed):
+    from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _last_task
+    from kiro_crew.dashboard.session_control import _SEND_PROVENANCE
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("worker")
+    header = _SEND_PROVENANCE.format(caller="bot", via="session_send")
+    prior_ts, opener_ts = "2026-11-05T09:00:00Z", "2026-11-05T10:05:00Z"
+    slot.append("user", header + "Prior assignment", ts=prior_ts)
+    assert await _save_off_loop(state, slot)
+    opener = slot.append("user", header + "Count the cards.", ts=opener_ts, meta=meta)
+    expected = (
+        ("Prior assignment", prior_ts)
+        if prior
+        else ("Count the cards.", opener_ts if timed else "")
+    )
+    assert _last_task(slot.messages, {"bot", "other"}) == expected
+    await _begin_local_turn_marker(state, slot, 7, opener)
+    log = state.conversation_log
+    assert log is not None
+    key = "dashboard:worker"
+    stored = (await asyncio.to_thread(log.get_metadata, key))["turn_in_flight_prompt"]
+    rows = await asyncio.to_thread(log.read_messages, key)
+    assert [row["content"] for row in rows] == [header + "Prior assignment"]
+    reopened = await rehydrate_slot_from_history_async(_make_state(tmp_path), "worker")
+    assert reopened is not None
+    assert _last_task(reopened.messages, {"bot", "other"}) == expected
+    # Recovery keeps only the display verdicts, never the inputs that established them.
+    kept = stored["meta"]
+    assert kept["mid"] == opener["meta"]["mid"]
+    assert set(kept) <= {"mid", "exclude_from_recap", "delayed_delivery"}
+    assert (kept.get("exclude_from_recap") is True) == prior
+    assert all(v is True for k, v in kept.items() if k != "mid")
+
+
+@pytest.mark.parametrize("key", ["delayed_delivery", "exclude_from_recap"])
+def test_non_boolean_recap_mark_is_dropped_on_both_save_and_restore(key):
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot = _ChatSlot("worker")
+    opener = slot.append("user", "Count the cards.", meta={key: 1})
+    saved = _local_turn_opening_row(slot, opener)
+    assert saved is not None and key not in saved["meta"]
+    restored = _local_turn_prompt({"turn_in_flight_prompt": opener})
+    assert restored is not None and key not in restored["meta"]
+
+
 def test_opening_row_copy_picks_the_newest_unanswered_opener():
     from kiro_crew.dashboard.state import _ChatSlot
 

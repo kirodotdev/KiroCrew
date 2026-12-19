@@ -210,6 +210,19 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   `bot_message`) reaches a bot only when its own id is listed, so two bots on `"*"`
   cannot answer each other without end. An `allow_senders` list over 500 ids
   skips that bot with a warning; it is never cut short.
+- **Conversation check.** In the gateway, per bot: `bots.<bot>.allow_conversations`
+  lists the conversation ids the bot takes events from, and an empty or missing
+  list is every conversation. `BotSpec.listens_in` (`channel_host/settings.py`)
+  answers it, and the delivery and Stop gates in `channel_host/boot.py` ask it per
+  event: an event of any kind from a conversation not listed is taken off the
+  queue and starts no turn, and a Stop pressed there stops nothing. A one-to-one
+  direct message always passes (on Slack, a conversation id starting with `D`):
+  its id is not known before the person writes, and `allow_senders` already says
+  who may write. A group direct message is a conversation like any other. An id
+  is matched with the spaces around it removed. A list that is not a list of up
+  to 500 ids, or that holds a blank id, skips that bot with a warning; read as
+  empty it would hear every conversation. The list limits what a bot hears, not
+  where it may post, and like the rest of the entry it is read at start.
 - **Shim.** `channel_host/shim.py`, one per (server, bot), long-polls
   `events_poll` (`{name, cursor, timeoutMs}` in, `{events, cursor, hasMore,
   nextPollMs}` out, the SEP-3415 `events/poll` shape) with a 20 s wait. It stores
@@ -217,16 +230,149 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   the session took the event, and drops a re-delivered `eventId`. A gateway
   restart resumes from that cursor. When a harness speaks MCP Events the shim is
   the piece to remove; the server interface stays.
+- **Whose message.** In plain words: while the Bot's chat is on Trust or YOLO,
+  anyone on the Bot's allowed senders list can run tools with no approval, as
+  the owner can from the dashboard. In Normal mode a tool still asks, unless an
+  always-allow pattern the owner saved covers it. This departs from draft RFC
+  #53085 (its open question 1) by the owner's decision. A Slack message's turn follows the chat's Trust, YOLO and
+  always-allow rules when all of this holds: the entry names a Bot (`"bot"`; an
+  entry bound to a `"session"` key by hand gives no grant, as the decision covers
+  a Bot's own chat), the sender's id is written in the
+  Bot's `allow_senders` (a sender heard only through `*` does not count), it is
+  a person's plain message, and the running Slack server received it itself. The
+  gateway runs on Linux and the Slack server is the Python one: elsewhere, and
+  with the Rust build, no message is proven live. Anything else, a restart in
+  between included, still arrives, as an untrusted turn (Delivery, below).
+  The chat's Trust counts however it was set: a Bot that has no mode set opens
+  its chat in Trust, as its Settings page shows, and that Trust counts for such
+  a turn too. Nothing about the Trust is judged when the message is delivered;
+  the turn reads the chat's mode at each tool call, as a turn the owner typed
+  does. The turn takes plain tool approval from the grant and nothing more: a
+  deny-rule override card, a confirm-only ask and Approve-for-me are not
+  answered on it, the owner's own Slack message included. The owner is told
+  where the mode is set: for a Bot with a channel connection, the Permissions
+  page of its Settings says that the listed senders get the Bot's permission too
+  (`pages/members/CrewProfileSettings.tsx`).
+  While Kiro Workflows can run (off by default, its switch hidden), an untrusted
+  message waits under Trust or YOLO, as it did before; a listed sender's live
+  message does not (Delivery, below; #55103, #53194).
+
+  In code, `deliver.listed_message` says so: the event is a person's plain
+  message (`kind` is `message` and `sender_is_bot` is `false`, both required),
+  its `data.live` is `"true"`, its `vouched` call answers yes, and its `user_id`
+  is one the bot's `allow_senders` names (`boot.start_channel_host`). The shim
+  (`EventsShim._take`) writes `live`, `workspace` and `vouched` itself, over
+  whatever the event holds, from what the server answers beside the events, and
+  only for an answer the server it started vouched for:
+  - **Secret.** Linux only. Each start, the host makes a socket pair and passes
+    one end to the server (`CHANNEL_PROOF_FD`, `pass_fds`). The Python Slack
+    server's first act (`owner.host_secret`) is to make itself non-dumpable and
+    read that back from the kernel; only then does it make a 32-byte secret,
+    write it once to that end and close it. The host reads exactly 32 bytes and
+    then the end of the stream (`ServerProcess._take_secret`), within the start
+    wait, and keeps the secret for that start only. A sandboxed chat shares the
+    process table and the data home: it can read a dumpable same-user process's
+    `/proc/<pid>/environ` and open its pipes and files, but not its sockets, and
+    nothing of a non-dumpable one. So the secret is never in an environment, a
+    file, a pipe or an answer, and it does not exist before the server is closed
+    to such a reader. A server that fails either `prctl`, a short or long write,
+    an end left open, another platform, and the Rust build (the descriptor is
+    closed before the `exec`) leave the start without a secret.
+  - **MAC.** A poll to a server that handed over a secret carries a fresh
+    32-hex `nonce` (`EventsShim._poll_vouched`). The server answers
+    `mac = HMAC-SHA256(secret, text)` (`shim.answer_mac`), where `text` is the
+    JSON of `[nonce, answer without mac]`: every event record, the `live` list,
+    the `workspace` and the cursor, passed once through JSON, keys sorted, no
+    spaces, ASCII. The shim builds the same text from the answer it parsed and
+    compares in constant time (`EventsShim._vouched`). Whatever else answers on
+    the server's port holds no secret; a MAC for another poll names another
+    nonce; a changed record is another text.
+  - **Start number.** `ServerProcess.start` moves on before each start and when
+    a server is stopped or seen gone (`_retire`), and the secret is dropped with
+    it. A poll reads the number first; `vouched` answers whether it still
+    stands when the message is taken. The proof is of where the message came
+    from, so it is read once: when `boot.deliver` takes the message
+    (`proven_listed`; the label's `owner_message` reads it again with no wait
+    between). That answer holds until the turn's mark is set, when
+    `session_deliver.deliver` starts the turn or queues the entry with its mark;
+    from then on the mark decides (Delivery, below). The waits in between (the
+    line built off the event loop, `deliver._resolve_slot`) add nothing to the
+    answer: a server that exits or restarts during them does not change who
+    sent a message it already proved, and a second read at the mark would close
+    nothing, since the server could as well exit just after it while the turn
+    runs on. A message the session cannot take yet is held, and the shim takes
+    it again from a new poll under the start then running.
+  - **`live: [bool, ...]`**, one per event in the page's order: the server took
+    that message off its own connection to the chat app in this process. No
+    list, one of another length, or a value that is not `true` marks none; a Stop
+    press is never marked. The Python Slack server keeps the mark in memory only:
+    `SocketFeed._live` holds, by `update_id`, the message of each row it took off
+    the socket on its first delivery, and `Inbox._live` holds each event object
+    built from one with its record as built. A row or an event whose record
+    differs from the kept one is not live. Nothing is saved, and nothing is read
+    from `inbox.json` or the journal, both of which a sandboxed chat can write.
+  - **`workspace`**: the organization, else the workspace, the server's token
+    signed in to (its own `auth.test`).
+
+  So a message read back after a server restart, one read from Slack's history
+  (a backfill), an envelope Slack sent again, and every event of a server that
+  hands over no secret (the Rust build, any server off Linux) starts an
+  untrusted turn. So does an entry that does not talk to the chat app itself
+  (no `CHANNEL_REAL=1`): one pointed at a loopback stand-in hears whatever
+  answers on that port. A post an app made under a person's own id is a bot's
+  post (`socket_feed.message_update` reads the event's `bot_id`, `app_id` and
+  `bot_profile`).
+
+  The owner's id only picks the label on the line the model reads
+  (`deliver.owner_message`, `event_text(owner=...)`): it never decides what a
+  turn may take. The gateway hands the host the owner check at
+  start (`start_channel_host(orch, permitted, is_owner)`), asked with the entry's
+  `channel_type`, the sender id and the vouched workspace for each message: it
+  answers yes only for `slack`, the built-in Slack's own owner check
+  (`slack.handler.is_owner`: the id `KIROCREW_OWNER_ID` holds, or the same
+  member under Slack's other prefix, where only the leading `U` or `W` differs
+  and the rest is equal), and the workspace the built-in Slack itself signed in
+  to (`slack.enterprise.validated_workspace`). That function answers a workspace
+  only while the built-in Slack's own connection is up
+  (`note_workspace_connected`): its socket connect path says yes after the
+  connect returned and no before each attempt, and `reconnect._close_socket`
+  says no. So a workspace that passed `auth.test` at startup names nobody when
+  the Socket Mode connect then fails, is refused by the `channels` policy or
+  never runs, and none after a disconnect or a reconnect that fails. Slack
+  through the relay door never says yes.
+  The host asks it only for a message whose turn already follows the grants. No
+  saved owner id, another chat app, another workspace, or a built-in Slack that
+  is not connected heads the line `allowed sender` instead. A display name and
+  the text are never read for either answer. The default check names nobody.
 - **Delivery.** `channel_host/deliver.py` frames the event as
   `[Channel message, untrusted] [<server>:<conversation> thread:<id>] [msg <id>] <user>: <text>`
-  (with the event's `channel_name` and `user_name`, when the server sent them, after
+  (`[Channel message, owner] ...` for the owner's message, `[Channel message,
+  allowed sender] ...` for another listed sender's trusted one; in all, the event's
+  `channel_name` and `user_name` follow, when the server sent them, after
   the ids: `[slack:C1 #general thread:<id>] [msg <id>] W1 (Bolin Chen): <text>`, a
   conversation id starting with `D` shown as `@<person>`). A name is text its owner
   can change, so it goes through `display_name`: NFKC-folded, control, format and
   separator characters and the frame's own marks (`[]()<>:#@` and backtick) removed,
   spaces collapsed, cut to 64 characters, so it can neither close the header nor
   pass for another sender. Names are for memory and addressing; the sender list and
-  every owner or approver check read the ids only. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
+  every owner or approver check read the ids only. A message of a Slack entry
+  (the entry's `channel_type`, its name when unset, never the event's own) also names who the sender is to
+  the owner, before their id:
+  `[msg <id>] [role member, named Ana by the owner] U1 (ana): <text>`. `[role owner]`
+  stands only on the message the owner check named, so a button press or a reaction
+  under the owner's id never reads `owner`. A sender is looked up in the people
+  record (`slack/sender_label.py`, `role_and_name`) only for a message the host
+  proved, by the one answer that decides the turn's grants (`proven_listed`), and
+  only when the server's proven workspace is the built-in Slack's own, whose member
+  ids the record holds. Such a sender reads `member` or `guest` with the name the
+  owner gave. Every other sender reads as a guest with no name, and the record is
+  not read: one heard only through `*`, a reaction, a button press or an app's post,
+  a message the server did not mark live or no longer vouches for, a test entry,
+  an entry bound to a `"session"` key by hand, a
+  message from another workspace (or one the server proved none for), and every
+  sender while the built-in Slack is not connected or is being validated again. So
+  does a proven sender the record does not name, and one whose look-up fails. The
+  role is words for the model: it changes no grant, mark or approval. Then it calls `session_deliver.deliver` with the `peer` origin to start a new turn
   when the session is idle, and saves the slot (`flush_slot_now`) before it
   reports the message taken. `flush_slot_now` returns True only when the window
   is on disk; a save that raised, was refused, or was put off (a guarded save in
@@ -237,33 +383,42 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   abandoned leaves the slot open, so the save is retried, and a slot still gone
   without that mark after 120 s is reported not taken, so the shim delivers the
   message again (a close that handed the key to a replacement can therefore
-  deliver it twice). The delivery is `peer(steer=False, untrusted=True)`: its turn
+  deliver it twice). A listed sender's live message (Whose message, above) is
+  delivered as `peer(steer=False)`, the turn another session's `session_send`
+  starts: it follows the session's Trust, a live YOLO grant and the owner's
+  always-allow rules, as a turn the owner typed does. Every other message's, and
+  a listed sender's too while the grant of a gateway launched with
+  `gateway --approval yolo` stands (`SafetyOverride.is_cli_launch`: that grant is for
+  turns the dashboard started), is `peer(steer=False, untrusted=True)`: its turn
   starts as a Dashboard card's turn does (`_card_origin`), taking neither YOLO nor
   Trust for its whole length, a recovery included, however the grant changes
-  while it runs. On an idle slot whose queue already holds work, the text queues
-  behind it with the card mark (`cardOrigin`), so its drain runs it the same way,
-  and that counts as taken. It is never steered into a running turn (an unused
-  steer is requeued without the mark); a busy or paused session leaves the cursor
-  and the shim retries. A message is held, not delivered, while the `channels`
-  policy denies the entry's `channel_type` (asked per message, so a deny needs no
-  restart). Neither a live dashboard YOLO grant nor the session's Trust holds a
-  chat message back: its turn is untrusted whenever it starts, so it takes
-  neither grant and every tool call that asks for permission reaches the
-  approval card. A tool the Bot's own spec pre-allows (`allowedTools`) raises no
+  while it runs, so each tool call that asks for permission reaches the approval
+  card. A tool the Bot's own spec pre-allows (`allowedTools`) raises no
   permission request on a harness that reads those grants, so it runs with no
-  card on such a turn as on any other. One case still holds a chat message under
-  either grant: while Kiro Workflows can run at all (`kas_workflows_enabled`:
+  card on such a turn as on any other. On an idle slot
+  whose queue already holds work, the text queues behind it, an untrusted one with
+  the card mark (`cardOrigin`), so its drain runs it the same way (one marked
+  entry marks the whole drained batch), and that counts as taken. It is never
+  steered into a running turn (an unused steer is requeued without the mark); a
+  busy or paused session leaves the cursor and the shim retries. Neither a live
+  YOLO grant nor the session's Trust holds a message back (one case apart,
+  below): the mark on the turn decides what it may take. A message is held, not delivered, while the `channels`
+  policy denies the entry's `channel_type` (asked per message, so a deny needs no
+  restart). One case still holds an untrusted chat message under either grant:
+  while Kiro Workflows can run at all (`kas_workflows_enabled`:
   `agent.kas_workflows` on a Kiro Agent gateway; off by default, its switch
   hidden). A workflow step follows its chat's Trust or YOLO whatever turn started
   the run, so the host passes `hold_under_grants` for chat messages then
-  (`boot.workflows_on`, read per message from the live config). The same hold
-  applies in a chat whose session was started with the workflow tools and keeps
-  them after the switch is turned off (`deliver._session_has_workflows`, asked
-  by the key the chat's turns claim). (An MCP event's
-  wake is always held under either grant: the auto events shim passes
-  `hold_under_grants`.) Under `hold_under_grants` the YOLO that holds is the
-  dashboard's gateway grant or the session's own per-chat YOLO
-  (`deliver._yolo_holds`); another chat's own YOLO holds nothing here. A session that cannot
+  (`boot.workflows_on`, read per message from the live config), and
+  `deliver_to_session` holds an untrusted one. The same hold applies in a chat
+  whose session was started with the workflow tools and keeps them after the
+  switch is turned off (`deliver._session_has_workflows`, asked by the key the
+  chat's turns claim). A listed sender's turn follows the grant itself and is
+  not held (#55103; the router change is #53194). (An MCP event's wake is always
+  held under either grant: the auto events shim passes `hold_under_grants`.)
+  Under `hold_under_grants` the YOLO that holds is the dashboard's gateway grant
+  or the session's own per-chat YOLO (`deliver._yolo_holds`); another chat's own
+  YOLO holds nothing here. A session that cannot
   take it (closed, no dashboard) leaves the cursor before that event, and the shim
   retries with back-off.
 
@@ -528,7 +683,10 @@ the folder holding that package (found with `importlib.util.find_spec`, never
 imported, so a gateway run from a source checkout starts it too) and
 `secret://channel-slack-momo-bot_token-<rev>` / `app_token-<rev>` references (the
 server reads the bot's own user id from `auth.test`, so the page does not ask for
-it), and `bots.momo` is `{"bot": "momo", "allow_senders": [...]}`. Each save stores
+it), and `bots.momo` is `{"bot": "momo", "allow_senders": [...]}`, plus
+`"allow_conversations": [...]` when the dialog's channels field holds ids (an
+empty field writes no key: every conversation; a save that leaves the field out
+of its body keeps the stored list). Each save stores
 the tokens it was given under its own `<rev>` before the entry is written, and the
 entry is built under the config lock, keeping the reference of a token left out.
 A save the config write refuses (a second tab's create, a hand-written entry)
@@ -538,7 +696,8 @@ in the vault, listed under Settings > Secrets for the owner to delete, because a
 running host's servers resolve the references they started with on every respawn
 and a hand-written entry may reference the same name (in any `secret://` form). The
 remove confirmation says so. A read returns only `has_bot_token` /
-`has_app_token`, never a value. The entry carries `managed_by: "bots_page"` and `updated_at`; one
+`has_app_token`, never a value, and a Bot's `allow_conversations` only when the
+host takes that grant: a list the host rejects reads as empty. The entry carries `managed_by: "bots_page"` and `updated_at`; one
 without that mark is hand-written, listed read-only, and never edited or removed
 from the page. A write from anywhere but the gateway's own machine is refused
 (`403 local_only`), as every channel settings save is. Each row says
@@ -630,6 +789,9 @@ upload and posture gate commands, the scrub the posture gate also answers),
 `test/test_channel_host_runtime.py` (the CLI, the MCP client, the server process
 loop, boot wiring, delivery lookups), `test/test_channel_host_trust_delivery.py` (a
 message delivered under Trust or YOLO, its tool call at the approval card),
+`test/test_channel_host_owner_turn.py` (whose turn a message starts: a listed
+sender's live message under Trust and YOLO, one not proven live, a sender heard
+only through `*`, the look-alikes, the owner's label),
 `test/test_bot_channels.py` (the Bots page
 catalog, the grant and the routes) and `test/test_channel_host_auto_events.py` (the
 auto events shim: both detections, the decision table, the spec shim's cursor, the

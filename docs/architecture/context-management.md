@@ -67,7 +67,7 @@ begin on its own line; the assembly newline-terminates the caller's
 | 2 | `[CRITICAL RULES]` | `_critical_rules_for` (runtime-conditional) | unless the agent sets `includeCrewContext: false`, or the session head holds this exact text |
 | 3 | `[CURRENT DATE]` | `session_start.current_date_block`: `get_local_tz` + `KiroCrewConfig.timezone`, the zone's abbreviation followed by its IANA name (`18:26 PST (America/Los_Angeles)`) unless the abbreviation is the name (`UTC`) | always |
 | 4 | `[CURRENT AGENT]` / `[RUNTIME]` | `_runtime_display_name`, trusted `runtime_source` from the dispatcher | when a session key exists |
-| 4a | `[TOOL NAMES]` | `context_assembly/tool_names.py` → `tool_names_block` | Selected by `provider_type`, one block per harness naming that harness's own loader: kiro-cli `tool_search` by `<server>::<tool>` id, Claude Code `ToolSearch` with `select:mcp__<server>__<tool>`, MiMo Code `mcp_tool_search`, a one-line no-loading note on every harness that lists its tools directly, and for KAS the text below; an unknown or absent label gets none. Prompts and skills point at this block instead of naming a loader. Also in a minimal start and re-sent after compaction; left out of a full session start when the session head holds this exact text. On KAS, direct calls use active definitions, with qualified-name examples and recovery for legacy loaders that return only bare names. The KAS block also follows the session's agent: `memory_recall` is a direct-call example only for an agent whose `JOB_TOOLS` row keeps it direct, and every other agent is told to call it directly only when its active tool definitions list it, to load it first when the current catalogue lists it, and that it is not available when neither does. Loader inputs copy exact catalogue IDs; executor calls preserve the returned ID and never use the direct-call fallback |
+| 4a | `[TOOL NAMES]` | `context_assembly/tool_names.py` → `tool_names_block` | Selected by `provider_type`, one block per harness naming that harness's own loader: kiro-cli `tool_search` by `<server>::<tool>` id, Claude Code `ToolSearch` with `select:mcp__<server>__<tool>`, MiMo Code `mcp_tool_search`, Codex `tool_search` for an MCP tool its list lacks (Codex defers every MCP tool for a model that supports tool search), a one-line no-loading note on every other harness that lists its tools directly, and for KAS the text below; an unknown or absent label gets none. Prompts and skills point at this block instead of naming a loader. Also in a minimal start and re-sent after compaction; left out of a full session start when the session head holds this exact text. On KAS, direct calls use active definitions, with qualified-name examples and recovery for legacy loaders that return only bare names. The KAS block also follows the session's agent: `memory_recall` is a direct-call example only for an agent whose `JOB_TOOLS` row keeps it direct, and every other agent is told to call it directly only when its active tool definitions list it, to load it first when the current catalogue lists it, and that it is not available when neither does. Loader inputs copy exact catalogue IDs; executor calls preserve the returned ID and never use the direct-call fallback |
 | 4b | `[ACTIVE MODEL]` | `context_assembly/sections.py` → `active_model_block`, from the live provider's `served_model` (the accessor the dashboard's model label reads); the harness gate in `agent_sdk/served_model_identity.py` | goose sessions only (`crew_states_served_model`: goose's own system prompt names no model, kiro-cli's does), when the session reports a model; also in a minimal start and a slim resume, and restated every follow-up (§2). Without it a model asked which model it is answers from training priors |
 | 5 | `[CREW MEMBER OPERATING MODE]` | constant prose | member DM slot, and `_member_dispatch_held`: the live session's `member_dispatch_mounted` (whether its composer actually appended the session-control entry), falling back to `_member_backend_can_dispatch` only when no provider evidence reached the build |
 | 6 | `[MEMBER IDENTITY]` … | `_build_member_section` (see §5) | V1 member sessions |
@@ -624,6 +624,11 @@ re-adds, once:
    briefing and permanent rules back, not the pre-compaction copy;
 5. `[AGENT SYSTEM PROMPT]` — the managed spec prompt is a stub pointing at this
    block, so a compaction that drops it leaves the session with no contract.
+   On Claude Code, whose compaction keeps the session's system prompt, the
+   block is left out when the native `template://<agent>#prompt` record holds
+   the prompt (both sides whitespace-trimmed); when the record is a prefix
+   ending at a line break, only the text after it is restored. Every other
+   harness gets the block back.
    The stub (`agent_parts/spec_build.py` → `_NATIVE_PROMPT_STUB`) is also the system-role text
    that tells the model the block is gateway-written, arrives inside the first
    user turn and again here, and is not a prompt injection — without it, the
@@ -667,7 +672,12 @@ re-adds, once:
    `compaction_preferences_block`: the same `MemoryStore.get_context(include_activity=False)`
    read as session start, so the whole `preferences.md` (cut only at the model-safe
    ceiling) and the `pref.*` rows under `_PREFS_STARTUP_CAP`, ranked against the
-   user's text for that turn, with the same omission line. Same store and gates as
+   user's text for that turn (on a turn that matches no skill, such as a runner
+   continuation, the last request a person sent in the session on a dashboard slot
+   or from a Slack door, and for an `@prompt` turn the prompt body session start
+   ranks; a wake or a trusted bot's Slack post keeps nothing:
+   `store_admission.lesson_query`),
+   with the same omission line. Same store and gates as
    session start: nothing on a read-blocked turn, when the `memory` group or
    `memory.inject_memory` withholds it, on a provider route that replaces Crew's
    memory, or for a private member (its own preferences ride its essentials).
@@ -679,7 +689,7 @@ re-adds, once:
    store choice (`_lessons_renderer`), startup budgets and gates as session start
    (`lessons` group and `memory.inject_lessons`, nothing on a read-blocked turn,
    nothing for a private member whose own store is not prepared), ranked against
-   the user's text for that turn. With per-message lessons on (the
+   the same text as the preferences block. With per-message lessons on (the
    `[Learned corrections — relevant to this message …]` row above), the
    shown-lesson record restarts from this block, so that block does not repeat it.
 9. `[REINJECTED AFTER COMPACTION — steering resources]` — row 12's text, Claude

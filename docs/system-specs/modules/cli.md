@@ -50,14 +50,14 @@ contract.
 
 ### `cli_commands.py` and its owners
 
-`main()` takes the handlers of `cron`, `spawn`, `learn`, `artifact`, `memory`, `app`,
-`eval`, `security`, `policy`, `tailnet`, `telemetry`, `secrets`, `pod`, `agent`,
-`workspace` and `usage`, and the `mcp-<app>` server of a built-in app, from
-`kiro_crew/cli_commands.py`, through a function-local import (see
-[Import Weight Contract](#import-weight-contract)). That module keeps the `tailnet`,
-`telemetry`, `secrets` and `pod` handlers and the config-shape guards `tailnet` runs
-first. Each of the others lives in a `cli_commands_<command>.py` module beside it, and
-new work for one of those commands goes to its module:
+The handlers of `cron`, `spawn`, `learn`, `artifact`, `memory`, `app`, `eval`,
+`security`, `policy`, `tailnet`, `telemetry`, `secrets`, `pod`, `agent`, `workspace` and
+`usage`, and the `mcp-<app>` server of a built-in app, each live in a
+`cli_commands_<command>.py` module beside `kiro_crew/cli_commands.py`. `main()` imports
+each one from its module through a function-local import (see
+[Import Weight Contract](#import-weight-contract)), so a command loads its own module,
+and any owner above it that the module imports, instead of every owner. New work for a
+command goes to its module:
 
 | Module | Owns |
 |---|---|
@@ -70,12 +70,16 @@ new work for one of those commands goes to its module:
 | `cli_commands_security.py` | `security` and `policy` |
 | `cli_commands_eval.py` | `eval` |
 | `cli_commands_learn.py` | `learn` |
-| `cli_commands_secrets.py` | `secrets authorize`: the owner-signed binding of a Custom secret to one https origin, which `_handle_secrets` hands to it |
+| `cli_commands_secrets.py` | `secrets`: `import`, which moves the data-home `.env` secrets into the vault, and `authorize`, the owner-signed binding of a Custom secret to one https origin |
 | `cli_commands_usage.py` | `usage`: the terminal spend report (see [Usage Command](#usage-command)) |
+| `cli_commands_tailnet.py` | `tailnet`, and the config-shape guards it runs before anything loads the config |
+| `cli_commands_telemetry.py` | `telemetry`: local metric recording and the anonymous beacon |
+| `cli_commands_pod.py` | `pod`, which hands each verb to `pod/cli.py` |
 
 `kiro_crew.cli_commands` is a mirror facade (`kiro_crew._facade_mirror`) over the
-owners its `_OWNERS` lists, lowest layer first in the order of the table. It keeps its whole import
-block, so every name it held before the split still resolves as
+owners its `_OWNERS` lists, lowest layer first in the order of the table. It holds no
+handler and keeps its whole import block, so every name it held before the split still
+resolves as
 `kiro_crew.cli_commands.<name>` and is the same object, and a patch through it reaches
 every owner that binds the name. An owner never imports the facade, and imports
 another owner only from a row above its own: `agent` takes the locked write from
@@ -84,7 +88,7 @@ handlers log as `kiro_crew.cli_commands`, `_CliConflict` keeps that module name,
 the facade declares no exclusion. `test/test_cli_commands_split_facade.py` pins the
 contract and freezes the facade's import block, so a new import goes in the owner that
 reads it. A new command's handler goes in a new `cli_commands_<command>.py` owner, added
-to the facade's `_OWNERS`, to `OWNERS` in that test and to `_BANNED_AFTER_CLI_IMPORT` in
+to the facade's `_OWNERS` and to `_BANNED_AFTER_CLI_IMPORT` in
 `test/test_cli_lazy_imports.py`.
 
 `kiro_crew/cli_server.py` holds the server-lifecycle commands `main()` dispatches to. It
@@ -179,10 +183,11 @@ long-lived MCP stdio servers (for example `kirocrew mcp-core` / `mcp-cron` /
 `mcp-guide`, `mcp-mate` (a Bot changing its own record: `update_self` and the
 card-backed asks) and `mcp-secrets` (the opt-in mediated-secret request tool for
 an agent granted `@kirocrew-secrets`) are dispatched the same way), which hold its module-scope imports resident for their whole
-lifetime. Its module scope therefore stays light: `cli_commands`,
-`cli_server` (which pulls `slack.gateway`) and `dashboard.state` (which pulls
+lifetime. Its module scope therefore stays light: the facade's `cli_commands_<command>.py`
+owners, `cli_server` (which pulls `slack.gateway`) and `dashboard.state` (which pulls
 `vector_memory` → `numpy`) are imported inside the one `main()` dispatch
-branch that uses each name, never at module scope. Deferring them cuts a
+branch that uses each name, never at module scope, and no branch imports the
+`cli_commands` facade, which loads every owner. Deferring them cuts a
 fresh `import kiro_crew.cli` from ~1.3 s / ~112 MB to ~0.5 s / ~54 MB, paid
 per CLI invocation and per MCP backend process.
 `test/test_cli_lazy_imports.py` ratchets the contract: after
@@ -460,7 +465,7 @@ choice blob makes the usage line unreadable.
 | `kirocrew restore --list-components` | Show available component names |
 | `kirocrew snapshot --allow-unpinned-staging` | Stage by path name where a directory cannot be pinned by descriptor |
 | `kirocrew restore <file> --allow-unpinned-staging` | Same, for the restore side |
-| `kirocrew snapshot --max-archive-gib N` | Set the bound on a bundle's uncompressed content to N GiB (1-1024; default 4) for this run. Without it, a selection whose staged content is past the bound is refused before any tarball is written, nothing is pruned, and the message names the largest entry, `--components` and this flag. A selection past the 200,000-entry bound, which no flag moves, is refused the same way; its message names the biggest folders two levels deep and any package install or tool cache folder of a workspace tree among them, as safe to delete (`snapshot_archive._refuse_oversized_tree`) |
+| `kirocrew snapshot --max-archive-gib N` | Set the bound on a bundle's uncompressed content to N GiB (1-1024; default 4) for this run. Without it, a selection whose staged content is past the bound is refused before any tarball is written, nothing is pruned, and the message names the largest entry, `--components` and this flag. A selection past the 200,000-entry bound, which no flag moves, is refused the same way, and before staging copies anything when the size estimate's walk already counts that many entries of what staging would carry (`snapshot_build._estimate_selected_bytes`); its message names the biggest folders two levels deep and any package install or tool cache folder of a workspace tree among them, as safe to delete (`snapshot_archive._refuse_oversized_tree`) |
 | `kirocrew restore <file> --max-archive-gib N` | Restore a bundle written with `--max-archive-gib` M, for any N >= M. The member-header walk still refuses an archive that declares more than N GiB, or more than the free space of the extraction directory, before anything is extracted |
 | `kirocrew acceptance-check --json <check> <ref>` | Answer a goal acceptance check (the goal conductor's `edition_check`) through the installed edition's `acceptance_checks` adapter, which prints the JSON report and picks the exit code. The public build knows no check and exits 2. Contract: [platform-context.md](platform-context.md#acceptance-check-command-edition_check). |
 | `kirocrew trace show <key>` | Print the most recent trace holding `<key>` (a turn id, a session key or id, an ACP session id or a trace id) as a waterfall: one row per span with its start and duration, a time bar, and a `gap` row for each stretch where nothing under a parent ran. Reads `<data home>/traces/spans-*.jsonl` only (`tracing/render.py`): no gateway, no SDK, no writes, and it prints a span's name, timing and `error.type`, never another attribute. A bad line is skipped with one warning per shard; an unreadable shard stops the run; no match prints one line. |
@@ -1271,8 +1276,14 @@ same check and installer prompt before opening the dashboard tunnel. A plugin
 refused inside AWS's install tree (`/usr/local/sessionmanagerplugin`) gets no
 installer prompt, `--yes` included, when an install over it does not clear the
 refusal (the ownership fix is known) or may not (any account can change the file
-or a folder above it, whose step is to uninstall it first): the command prints
-the refusal with its step and exits non-zero. Where there
+or a folder above it, whose step is to uninstall it first). Nor does a refused
+`/usr/local/bin/session-manager-plugin` that links into that tree, whatever the
+refusal and also when it is the only refused copy: the install puts that link
+back in the same folder. A refused copy in another folder, such as a cask link
+in `/opt/homebrew/bin`, keeps the prompt. With more than one refused copy, the
+one reported is the first with the ownership fix, else that link, else the
+first found. With no prompt, the command prints the refusal with its step and
+exits non-zero. Where there
 is no built-in install (Windows, or Linux with neither `dpkg` nor `rpm`) neither
 command prompts; each says so. The install steps run as they are; when one fails
 with no terminal for sudo to ask on and `sudo -n true` fails too, the installer
@@ -1281,7 +1292,9 @@ sudoers rule for the installer alone still installs. When the plugin is still
 missing (declined, failed, or no built-in install), the command says it stopped
 because the plugin is required, prints this host's install command (AWS's
 install page when there is none; the ownership fix when the install left AWS's
-install tree refused, which a reinstall does not clear) and the command to rerun
+install tree refused, which a reinstall does not clear; no install command, only
+a line to clear the refusal, when it left that link or a world-writable copy in
+that tree refused) and the command to rerun
 (`kirocrew cloud launch` or `kirocrew cloud connect`), and exits non-zero.
 
 `kirocrew cloud doctor` is read-only and exits 1 when any line is a failure
@@ -1295,6 +1308,8 @@ A refused plugin's or `aws` CLI's line names the reason the check gives, then,
 for an ownership refusal, one line per file and folder the check refuses on the
 way to it (`ssm.refused_components_to_name`), so the row names them all at once.
 Each path is terminal-escaped, because a link target's folder names are any bytes.
+On the plugin's line, every other copy the same walk refused follows as one
+`Also refused:` line with its path and reason (`PluginRefusal.other_copies`).
 When AWS is reachable and it checks the default Region `us-east-1` with no
 `--region` passed and no crew on record (`LaunchState.last_tag` empty), it reads
 the profile's own Region (`aws.configured_region`, `aws configure get region`);
@@ -1931,11 +1946,14 @@ ignores at startup, so the program a handover execs would inherit both ignored
 sets both back to their defaults inline, since its source must stay standard
 library only. The stub fallback, `kas_env_shim` and `managed_env/mint_and_attach`
 call `inherited_signal_ignores.default_interpreter_ignores()` as the last step
-before the exec. SIGINT, SIGHUP and SIGTERM are left as they are. The Linux
-namespace launcher is itself a Python process and `exec_agent` does not reset
-them, so a program started through it still starts with both ignored. A test that runs one of
+before the exec. SIGINT, SIGHUP and SIGTERM are left as they are. A test that runs one of
 these in the pytest process requests `keep_interpreter_signals`, which makes the
-call a no-op.
+call a no-op. The spawn shim and the Linux namespace launcher's `exec_agent` are
+Python processes that also run standard library only, so each sets both back
+inline right before its exec, and ignores them again when the exec fails so that
+its own failure report cannot die of SIGPIPE. The shim's terminal path resets
+every ignored signal instead, as login does.
+`test_startup_signal_ignores.py` pins both.
 
 ### Data home owned by another account
 

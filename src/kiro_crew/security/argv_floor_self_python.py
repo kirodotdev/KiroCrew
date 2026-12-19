@@ -12,6 +12,9 @@ reaches this module (:mod:`kiro_crew._facade_mirror`).
 from __future__ import annotations
 
 import ast
+import io
+import re
+from contextvars import ContextVar
 
 #: The call names a ``python -`` body may invoke as a top-level statement and still
 #: be inert: ``print`` writes to stdout; a ``Path(...)`` / ``open(...)`` write stores
@@ -110,7 +113,90 @@ def _ast_expr_is_inert(node: "ast.AST") -> bool:
     return False
 
 
-def _python_body_is_data(body: str) -> bool:
+#: The command as submitted while a floor reads its lower-cased copy, so a
+#: ``python -`` body's declared codec decodes the text Python gets (``deny_gate``).
+_SUBMITTED_TEXT: "ContextVar[str | None]" = ContextVar("self_floor_submitted_text", default=None)
+
+
+def _submitted_body(text_lower: str, start: int, end: int) -> "str | None":
+    """The ``[start:end]`` span of the submitted text, when *text_lower* is its copy."""
+    submitted = _SUBMITTED_TEXT.get()
+    if submitted is None or submitted == text_lower or len(submitted) != len(text_lower):
+        return None
+    if submitted.lower() != text_lower:
+        return None
+    return submitted[start:end]
+
+
+#: A PEP 263 source-encoding declaration, with the name it gives. CPython takes the
+#: first ``coding:`` / ``coding=`` followed by at least one name character, and
+#: only ASCII letters, digits, ``-``, ``_`` and ``.`` are name characters to it.
+_PYTHON_COOKIE_RE = re.compile(r"coding[:=][ \t]*([-A-Za-z0-9_.]*)")
+#: A line Python reads a declaration on: only blanks before its ``#``.
+_PYTHON_COMMENT_LINE_RE = re.compile(r"[ \t\f]*#")
+
+
+def _python_declared_coding(lines: "list[str]") -> "str | None":
+    """The encoding name CPython takes from *lines*, or None when none is declared.
+
+    As CPython reads it: line 1, then line 2 only when line 1 is blank or a comment
+    and declares nothing; on a line that opens with a ``#`` after blanks only, the
+    first ``coding:`` / ``coding=`` followed by a name, so one with no name is
+    skipped and a later one on the line is ignored.
+    """
+    for number, line in enumerate(lines[:2]):
+        comment = _PYTHON_COMMENT_LINE_RE.match(line)
+        if comment is not None:
+            for match in _PYTHON_COOKIE_RE.finditer(line, comment.end()):
+                if match.group(1):
+                    return match.group(1)
+        elif number == 0 and line.strip(" \t\f"):
+            return None  # a code line 1: Python reads no declaration on line 2
+    return None
+
+
+def _python_normal_coding_name(name: str) -> str:
+    """*name* as CPython's tokenizer normalises a declared encoding before using it.
+
+    Its first 12 characters, lower-cased with ``_`` read as ``-``, map ``utf-8`` or a
+    ``utf-8-`` suffix form (an editor's ``utf-8-unix``) to ``utf-8``, and ``latin-1``,
+    ``iso-8859-1`` or ``iso-latin-1``, bare or with a ``-`` suffix, to
+    ``iso-8859-1``; any other name is used as written.
+    """
+    head = name[:12].replace("_", "-").lower()
+    if head == "utf-8" or head.startswith("utf-8-"):
+        return "utf-8"
+    latin = ("latin-1", "iso-8859-1", "iso-latin-1")
+    if head in latin or head.startswith(tuple(f"{n}-" for n in latin)):
+        return "iso-8859-1"
+    return name
+
+
+def _python_decoded_texts(body: str) -> "list[str] | None":
+    """The texts Python may run for *body* beside *body* itself, or None if unknown.
+
+    Python reads a program on stdin as UTF-8 unless it declares another encoding,
+    and :mod:`ast` reads the text already decoded, so only a declaration can make the
+    two differ (a body with a BOM does not parse, so is never data). The lines are
+    split where Python's tokenizer ends them, at ``\\r\\n``, ``\\r`` or ``\\n``.
+    The declared codec decodes the body's UTF-8 bytes through the same text
+    reader Python uses; the decoded text, when it differs from *body* is returned for the
+    caller to classify too. A codec :func:`codecs.lookup` cannot resolve, or one that
+    cannot decode the text, gives None: what Python runs is not known.
+    """
+    name = _python_declared_coding(re.split(r"\r\n|\r|\n", body))
+    if name is None:
+        return []
+    try:
+        raw = io.BytesIO(body.encode("utf-8"))
+        codec = _python_normal_coding_name(name)
+        text = io.TextIOWrapper(raw, encoding=codec, newline="").read()
+    except (LookupError, ValueError, TypeError):
+        return None  # an unknown codec, or text it cannot decode (UnicodeError)
+    return [text] if text != body else []
+
+
+def _python_body_is_data(body: str, cased: "str | None" = None) -> bool:
     """True if every statement of a Python program on stdin only stores or prints.
 
     Parsed with :mod:`ast`, an ALLOWLIST of provably inert statements: an import that
@@ -124,8 +210,28 @@ def _python_body_is_data(body: str) -> bool:
     at run time, so the name is matched identical and lower-cased (the floor
     lower-cases its input). A parse or a classification that exhausts the recursion
     limit (a deeply nested expression -- GPT 6.1 F2) is treated as not data, never as
-    a crash, and the tree is capped first so the walk is bounded.
+    a crash, and the tree is capped first so the walk is bounded. Python applies a
+    source-encoding declaration to a program on stdin too, and :mod:`ast` reading the
+    decoded text does not, so when a declared codec decodes the body to other text
+    that text must pass too, and a codec that is unknown or cannot decode the body
+    keeps it (:func:`_python_decoded_texts`). *cased* is *body* as submitted when
+    *body* is its lower-cased copy: Python decodes the bytes as written, so the
+    declared codec decodes *cased*, and the decoded text is then read lower-cased as
+    *body* is.
     """
+    if cased is None:
+        decoded = _python_decoded_texts(body)
+    else:
+        decoded = _python_decoded_texts(cased)
+        decoded = None if decoded is None else [text.lower() for text in decoded]
+    if decoded is None:
+        return False
+    return all(_python_text_is_inert(text) for text in (body, *decoded))
+
+
+def _python_text_is_inert(body: str) -> bool:
+    """True if every statement of *body*, read as already decoded text, only stores
+    or prints (the allowlist :func:`_python_body_is_data` describes)."""
     try:
         tree = ast.parse(body)
         if sum(1 for _ in ast.walk(tree)) > _PYTHON_BODY_NODE_CAP:

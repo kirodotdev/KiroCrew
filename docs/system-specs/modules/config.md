@@ -61,6 +61,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/sections_slack.py`, `config/sections_telegram.py`, `config/sections_channels.py` | The messaging channels: Slack with its per-channel records and the activation modes; Telegram; and the others with the coercers they share. |
 | `config/sections_stt.py`, `config/sections_decisions.py`, `config/sections_telemetry.py` | Speech-to-text and its degradation rules; `decisions`; `telemetry` and `wakatime`. |
 | `config/sections_computer_use.py` | `computer_use`: `ComputerUseConfig`, the accessibility-walk and screenshot limits and the cursor overlay switch. The enable is not a field here (see [Computer use: no `enabled` field here](#computer-use-no-enabled-field-here)). |
+| `config/sections_files.py` | `files`: the file viewer's on-disk budgets (`files.diff_cache_max_bytes`, read by `dashboard/file_diff/cache.py` at each store; see [file-diff.md](file-diff.md)). |
 | `config/memory_sections.py` | `memory`, `knowledge`, `skills`, `session_summary` and the named `memory_stores` records. |
 | `config/integration_sections.py` | `mcp`, `mcp_gateway` (with the MCP stub roster readers the gateway seed shares), `instances`, `tunnel`, `publish`, `aws` and the external app `registries`. It imports `ComputerUseConfig` from `sections_computer_use.py`, so `integration_sections.ComputerUseConfig` stays the same class. |
 | `config/service_sections.py` | `taskrunner`, `messaging`, `cron`, `cron_history`, `monitoring`, `heartbeat`, `watchdog`, `work_ledger` and `power`. |
@@ -592,6 +593,38 @@ Resolution order:
 | Windows | `~/workplace/kirocrew-workspace` |
 
 Values from (1) and (2) lose one surrounding quote pair and have `~` expanded; a non-absolute result is logged and replaced by (3).
+
+With neither (1) nor (2), nobody chose a root, so a default (3) that cannot be
+created (a `~/workplace` link to a volume that is gone, a file in the way, no
+permission, a read-only filesystem: any `OSError`) does not stop the start: it is
+replaced by `fallback_workspace_root()`, `<data home>-workspace` (for the default
+data home `~/.kiro/crew-workspace`), with one warning that names the default, its
+error, the folder used and the fix (run `kirocrew setup` or set
+`KIROCREW_WORKSPACE`). The folder sits beside the data home, not inside it, because
+the essential-context guard refuses paths under the data home as managed state; it
+is one per data home, so `_home_runs_file()` needs no new base. The switch holds for
+the rest of the process: a volume that mounts later does not move session folders,
+the outbox or run directories, and `workspace_root(create=False)` returns the same
+root, so the callers that match paths against it agree. A process that has not
+switched answers `create=False` with the default and creates nothing. Nothing is
+saved, so the next start uses the default again once it can be created; task runs
+started on a fallback start are then listed only on starts that use the fallback, as
+runs under a saved root are only on starts that use it. The switch also sets
+`KIROCREW_WORKSPACE` to the fallback in the switching process, so every process it
+starts afterwards (MCP backends, helpers) resolves the same root and writes to the
+same outbox even when the volume mounts later; a process started some other way (a
+CLI command in the person's own terminal) resolves the default. An in-app restart
+(`reexec_python_module`, `reexec_launcher`) unsets that export before the exec, so
+the successor resolves a saved root and the default again and runs the saved-root
+boot wait, like any start; a value the person set is kept. A gateway that
+`kirocrew restart` spawns (`_spawn_detached_gateway`) drops an inherited value that
+names this data home's fallback (`env_without_workspace_fallback`), since a shell
+the fallen-back gateway started carries it. Choosing the default
+can fail too (the macOS probe of `/Volumes/workplace` raises when `/Volumes` cannot
+be searched); that error falls back the same way. When the
+fallback cannot be created either, `workspace_root()` raises an `OSError` of the
+default's own type that names both. A root that was chosen keeps its error: an
+override (1) never falls back, and a saved root (2) falls back only to (3), as below.
 
 A saved root (2) that cannot be created or resolved (a component is a file, a
 permission refusal, a volume that is not mounted yet) is replaced by (3), with a
@@ -2633,9 +2666,25 @@ every other delta. Only the template is carried, whatever the row is called: its
 folder, store and model pin stay the Bot's own, so a plain session runs
 that template on the default workspace and Global memory with no Bot model
 pin, and a Bot with a store of its own keeps it for its DM thread and
-explicit picks. The row and the roster default are left alone. One-shot by
-state: once the field holds any value the predicate is false, and the ★ writes
-the field directly, so resetting it to `kirocrew` is never undone by a later
+explicit picks. The row and the roster default are left alone. Once per
+document: the predicate is false on a `config.json` whose
+`meta.lastTouchedVersion` names 0.10.0 or later (its pre-releases included), the
+first line where plain sessions run `agent.default_agent`. An LTS build reads
+any readable stamp so, since its own releases are numbered from 0.1.0 and all
+have that rule. Every gateway start restamps the file (the refresh keeps the old
+stamp while `config.json` alone makes the carry due), so a later change to the
+roster default's row (a private copy that a capabilities save or a fork binds,
+another template, another roster default) is that Bot's own and never becomes
+the plain-session template. An absent or unreadable stamp does not stop the
+carry. A writer that restamps the file before the carry lands ends it. A
+template that only `config.local.json` puts on the roster default's row (a row
+only it has, or a `kiro_agent` it sets on a `config.json` row) is carried in
+memory only: it never reaches `config.json` and the refresh does not hold for
+it, so the first gateway start's restamp ends it in that run. A pre-rule
+document an LTS build opens first is not carried. Once the field holds any
+value the predicate is false
+too, and the ★ writes the field directly, so resetting it to `kirocrew` is never
+undone by a later
 load. A roster default this load seeded (to `default`, or the first-alias
 fallback) is carried like a stored one: it is the row plain sessions read, and
 once stored it is indistinguishable from a pick. The
@@ -4326,6 +4375,10 @@ class BrowserConfig:               # config/sections_browser.py; Settings -> Bro
     live: BrowserLiveConfig        # enabled=True, quality="auto"|"high"|"medium"|"low", max_fps=60 (15|30|60; a digit string is accepted; a bool or junk reads as 60), mask_passwords=True; the screencast reads them when a stream starts
     credentials: BrowserCredentialsConfig  # enabled: bool | None = None (None follows the edition provider's default), domains: list[str] = [] (lowercase host names, at most 64; [] follows the provider's default); read by the supervisor at each Kiro Chromium start and before each agent navigation
     # The Preview tab's allowlist is dashboard.browser_local_origins (DashboardConfig): PATCH-editable as a str_list of at most BROWSER_LOCAL_ORIGINS_MAX (32) `host:port` entries (a loopback spelling or an owner-typed host name) matching BROWSER_LOCAL_ORIGIN_PATTERN; the loader's coerce_browser_local_origins drops anything else and caps the list at the same count.
+
+@dataclass
+class FilesConfig:                 # config/sections_files.py; load-only (no Settings control)
+    snapshot_store_max_bytes: int = 2 GiB  # SNAPSHOT_STORE_MAX_BYTES_DEFAULT; clamped to [0, 1 TiB]; the LRU budget of dashboard/file_diff/blob_store.py (<data home>/file-snapshots/), read at each store write; 0 stores nothing
 
 @dataclass
 class TelemetryConfig:

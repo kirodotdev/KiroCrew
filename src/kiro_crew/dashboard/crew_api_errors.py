@@ -61,6 +61,16 @@ _DEFAULT_CODES = {
 }
 
 
+#: Owner routes whose middleware refusals (the LTS gate, the Bot prune gate) answer
+#: in the contract shape too. Other routes keep the shape those gates give them today.
+CONTRACT_REFUSAL_PREFIXES = ("/v1/crew/owner/cards",)
+
+
+def answers_refusals_in_contract_shape(path: str) -> bool:
+    """Whether a gate's refusal of *path* is written as a contract error."""
+    return any(path == p or path.startswith(p + "/") for p in CONTRACT_REFUSAL_PREFIXES)
+
+
 def is_crew_api_path(path: str) -> bool:
     """Whether *path* is answered under the Crew API's contract."""
     return path.startswith(CREW_API_PATH_PREFIX) and path not in _FROZEN_PATHS

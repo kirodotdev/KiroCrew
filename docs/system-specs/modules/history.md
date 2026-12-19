@@ -1356,7 +1356,14 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
   the title names the newer ones left out and the `max_messages` that reads them (a message added
   between the two reads moves that window, and the line says so). A reply the cut keeps whole, and
   a one-message read, are not fitted. A `crew=` read renders the peer's messages through the same
-  `_transcript_reply`, under its own title.
+  `_transcript_reply`, under its own title. KAS saves a tool result at or past its own cut (30,000
+  characters) to a file and shows the model its first and last 500 characters, so for a caller whose
+  session runs on KAS the gateway's `POST /api/sessions/history-access` answer adds `read_budget`
+  (`KAS_SKILL_READ_CAPACITY`, 29,000 characters, the bound `work_ledger_read` and
+  `session_ledger_read` use there), and both reads fit to it in place of the cut and
+  `MAX_READ_REPLY_CHARS`. A caller on another engine gets no `read_budget`. Still sent whole on KAS:
+  a one-message read and an oldest message past the budget alone (the tool layer cuts at its own
+  cut), and any read by a session the gateway's session manager does not hold (no budget is named).
 - `list_sessions` — browse/overview counterpart to search: returns recent
   sessions newest-first (title, owning agent, transcript size, last-active and created times in UTC) built
   on `ConversationLog.list_sessions()`, with `limit` (default 20, max 100). The process keeps one
@@ -1816,7 +1823,7 @@ no longer destroy older turns.
   older than the chat's newest `session.file_changes_keep_turns` rows carrying
   `meta.file_changes` (default `0`, which turns the bound off and keeps every
   row's copies) loses each entry's `before`/`after`
-  text and keeps everything else, with `content_omitted: true` and
+  text and its `before_blob`/`after_blob` snapshot-store ids, and keeps everything else, with `content_omitted: true` and
   `omitted_reason: "older_turn"`, which the card renders as "File only" plus one
   sentence. Rows in the in-memory window count towards the newest N and are
   never changed. The changed rows' original lines are written to the session
@@ -3363,7 +3370,18 @@ writer:
   it cannot handle (no row after line 0, a line 0 that is not UTF-8 or holds
   another line boundary, rows with a `\r` not followed by `\n` or with bytes that
   are not UTF-8) writes nothing there and takes the whole-file path. A line 0
-  ending in `\r\n` is read as ending in `\n`. The full save's frozen-prefix and
+  ending in `\r\n` is read as ending in `\n`. A non-durable merge whose new line 0
+  is byte-equal to the stored line re-serialized (the bytes a rewrite would
+  publish) has its callback return `history_rewrite.KEEP_HEAD`: the rows are read
+  through the same checks the copy makes, without writing them, and a body the
+  copy would refuse takes the whole-file path, which raises on it as a rewrite
+  does. Otherwise the merge writes nothing at all and returns True, so `require_write` callers and
+  `after_commit_under_lock` still see the fields as committed: opening a Bot chat
+  and admitting a turn merge fields that are usually there already, and a copy of
+  a long transcript under the session lock otherwise costs seconds per merge. A
+  durable merge still rewrites, because the line it read may not be synced yet;
+  a value JSON tells apart from the stored one (`1` against `true`) is a change.
+  Pinned by `test/test_history_metadata_noop_skip.py`. The full save's frozen-prefix and
   rewrite-archive reads split the file the same way, and its frozen prefix takes
   the rows after an undecodable first line by position, so the rows older than
   the in-memory window survive the heal. The first `append` likewise creates a

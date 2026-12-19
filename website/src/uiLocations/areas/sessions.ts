@@ -163,7 +163,7 @@ export const LOCATIONS = {
   // menu.
   'sessions.row-duplicate': {
     kind: 'button',
-    label: { from: 'attr', attr: 'aria-label' },
+    label: { from: 'attr', attr: 'aria-label', key: 'pages.chatSidebar.duplicate' },
     terms: {
       en: ['duplicate a chat', 'copy a chat', 'copy a session', 'clone a session', 'duplicate session', 'copy a conversation', 'duplicate a conversation'],
       'zh-CN': ['复制会话', '复制聊天', '克隆会话'],

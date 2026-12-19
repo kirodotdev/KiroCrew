@@ -17,7 +17,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from test_coordinator_decide_shared_decisions import BOB, _as
 
-from kiro_crew.dashboard import child_deny_override
+from kiro_crew.dashboard import chat_yolo, child_deny_override
 from kiro_crew.dashboard.handlers import api_approval_resolve
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator
 from kiro_crew.dashboard.state import SlotOrigin
@@ -223,6 +223,8 @@ async def test_turning_yolo_on_answers_an_override_card_yolo_would_have_passed(
     a live YOLO would have drawn no card for; a chat other work reached keeps it
     open. (``apply_approval_mode`` runs on the chat handlers' globals, so its
     imports are local ones.)"""
+    # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     from kiro_crew.dashboard import child_deny_override as cdo
     from kiro_crew.dashboard.chat_handlers import api_chat_mode
 

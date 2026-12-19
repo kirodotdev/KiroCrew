@@ -211,6 +211,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/session-control/worker-capabilities"): RouteAccess(
         "session_control.worker_capabilities.read", UNSTABLE
     ),
+    # Owner dashboard only (file_diff/handlers.py), refused for a remote chat's slot. The
+    # summary starts or joins a diff computation and writes its cache entry; the pages
+    # read that entry and write nothing.
+    ("GET", "/api/file-diff/summary"): RouteAccess("file_diff.summary.compute", UNSTABLE),
+    ("GET", "/api/file-diff/hunks"): RouteAccess("file_diff.hunks.read", UNSTABLE),
+    ("GET", "/api/file-diff/lines"): RouteAccess("file_diff.lines.read", UNSTABLE),
+    ("GET", "/api/file-diff/blob"): RouteAccess("file_diff.blob.read", UNSTABLE),
     # Owner dashboard only (handlers/optimizer.py); the built-in prompt text, writes nothing.
     ("GET", "/api/optimizer/instructions"): RouteAccess("optimizer.instructions.read", UNSTABLE),
     # Owner dashboard only (handlers/mcp_project_file.py); adds one server to a chat
@@ -292,6 +299,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("GET", "/v1/crew/owner/artifacts/{artifact_id}/comments"): RouteAccess(
         "crew_api.owner_artifacts.comments.list", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_owner_cards): the twin of
+    # GET /api/cards/pending, same handler, and the owner's answer to one change card.
+    # Contract test: test_crew_api_owner_cards.py.
+    ("GET", "/v1/crew/owner/cards"): RouteAccess("crew_api.owner_cards.list", PREVIEW),
+    ("POST", "/v1/crew/owner/cards/{card_id}/decision"): RouteAccess(
+        "crew_api.owner_cards.decide", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
@@ -635,6 +649,20 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"): RouteAccess(
         "crew_api.workflows.runs.cancel", PREVIEW
     ),
+    # The machine owner, and an app credential that holds schedules.manage and
+    # schedules:manage (crew_api_scopes judges it), each on its own schedules.
+    # Contract test: test_crew_api_schedules.py.
+    ("GET", "/v1/crew/schedules"): RouteAccess("crew_api.schedules.list", PREVIEW),
+    ("POST", "/v1/crew/schedules"): RouteAccess("crew_api.schedules.create", PREVIEW),
+    ("PATCH", "/v1/crew/schedules/{schedule_id}"): RouteAccess(
+        "crew_api.schedules.update", PREVIEW
+    ),
+    ("DELETE", "/v1/crew/schedules/{schedule_id}"): RouteAccess(
+        "crew_api.schedules.delete", PREVIEW
+    ),
+    ("POST", "/v1/crew/schedules/{schedule_id}/run"): RouteAccess(
+        "crew_api.schedules.run", PREVIEW
+    ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
@@ -793,6 +821,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PUT", "/api/slack/shared-access/users/{user_id}"): RouteAccess(
         "slack.shared_access.set_person", UNSTABLE
     ),
+    # Gateway auth middleware, a dashboard session only (an app token is refused),
+    # and only the credential family that lent the link (mobile_link_status.py).
+    # Reads whether that link has been opened; mints and writes nothing.
+    ("POST", "/api/auth/mobile-link/status"): RouteAccess("mobile_link.status", UNSTABLE),
 }
 
 

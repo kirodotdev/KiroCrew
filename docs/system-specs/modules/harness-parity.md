@@ -682,6 +682,11 @@ build none and their first message is unchanged. The same fact gates the
 record of that prompt (`template://<agent>#prompt`). The records
 it writes are read by an exact match, so a harness that writes none keeps every
 block in its message (`test_session_head.py`, `test_kas_engine_prompt_once.py`).
+The `claude` harness writes the
+same record for a named agent whose prompt it sends as `_meta.systemPrompt`
+([claude-code-provider](claude-code-provider.md)), read back only for the agent
+the current turn runs (`test_claude_spec_prompt.py`). On claude the record is read
+only after a compaction: the first message keeps its block for a resume to replay.
 
 ### KAS skill scope
 

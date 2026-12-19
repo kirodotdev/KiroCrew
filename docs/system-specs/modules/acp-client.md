@@ -4932,7 +4932,10 @@ only while the `kas_background_jobs` Feature Preview is on. Design record:
   `JOB_CHAT_KINDS` (`agent_sdk/background_tasks.chat_kind`, `chat_gets_jobs`): a person's own plain dashboard
   chat, a dispatched worker (`kirocrew-worker`) or a conductor, each on an owner-minted
   `dashboard` key, or a model cron run or `spawn_run` sub-agent that admitted itself
-  to read its own jobs (`run_reads_jobs`). A Bot's chat, a messaging channel's session,
+  to read its own jobs (`run_reads_jobs`), or a Bot's own `member-<slug>` thread on its
+  conductor agent, whose spec starts no sub-agent, task or workflow (`is_bot_thread`; the
+  job list also reads the session start's own record). Any other Bot chat (an app's turn
+  for a Bot, a Bot's worker, a Bot on another agent), a messaging channel's session,
   any other cron run or sub-agent and any other key shape are named kinds that stay off, and so
   does any session bound to another crew's item (a `hub:` mailbox copy, whatever its
   agent; that crew reads liveness as the turn only). It
@@ -4958,6 +4961,14 @@ only while the `kas_background_jobs` Feature Preview is on. Design record:
   methods with the handle's own `sessionId`, through `AcpRuntime.extension_request`,
   so its answer resolves off the session queue and a poll during a turn takes none
   of that turn's frames.
+- **A Bot's wake turn asks nobody.** Other people write in a Bot's thread, and only a
+  typed message names who may answer its turn's cards. A turn KAS starts for a job in
+  a Bot's chat, or a typed turn whose stream reads one KAS queued before its prompt
+  (`note_typed_turn`, `dashboard/background_tasks.wake_asks_nobody`), takes no Trust or YOLO
+  (`wake_follows_chat_mode`), and each permission card or MCP elicitation it would
+  raise is declined unasked with the host cause `bot_wake_no_asker`: no card is
+  mirrored, relayed or waited on, the chat gets `WAKE_DECLINE_NOTICE`, and so does the
+  Bot's linked Slack thread. A call the Bot runs without a card runs as before.
 
 ## Key APIs
 

@@ -638,6 +638,15 @@ rejects with 403 plus a SEL event. The sole exemption is the three liveness
 probes, whose handlers compensate by stripping build-identity fields unless the
 caller is direct-local, so a rebound request learns only the liveness bit.
 
+A Crew API (`/v1/`) request that sends `Authorization: Bearer` and no access or
+refresh cookie skips the Origin check: a page on another site cannot set that
+header, and token auth judges the request by the bearer alone, never a cookie.
+So an app server on another machine behind an authenticated ingress, which sends
+no `Origin`, is judged by its token. A request with a session cookie keeps the
+Origin check whether or not it also sends a bearer, and `/api/` is unchanged.
+So does a request on the direct tailnet listener or the SSM listener, or one a
+relay delivered: those paths admit by their own identity, not by the bearer.
+
 ### Slack
 
 Deny-by-default owner lock: socket mode refuses to connect without an owner id,

@@ -991,8 +991,8 @@ async def update_sharing(
 ) -> dict[str, object]:
     """Update visibility + shared-with on an already-published artifact."""
     store = get_default_store()
-    # Offload the ≤25 MiB current.html read + meta write off the event loop.
-    art = await asyncio.to_thread(store.get, slug)
+    # The record alone, off the loop: `get_meta` takes the store's lock and reads meta.json.
+    art = await asyncio.to_thread(store.get_meta, slug)
     if art.publication is None:
         raise NotPublishedError(f"artifact {slug} is not published")
     shared_with = shared_with or []
@@ -1036,7 +1036,7 @@ async def unpublish(slug: str) -> None:
     withdraw an expired publication, and the lock is not reentrant.
     """
     store = get_default_store()
-    art = await asyncio.to_thread(store.get, slug)
+    art = await asyncio.to_thread(store.get_meta, slug)
     if art.publication is None:
         raise NotPublishedError(f"artifact {slug} is not published")
     provider = _resolve_provider(art.publication.provider)

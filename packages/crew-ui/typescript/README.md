@@ -108,7 +108,12 @@ function App() {
   (`CHAT_VIEW_LABELS` and so on), so an app can pass its own words.
 - The styles use only `kcui-` classes and `--kcui-*` CSS variables. Set the
   variables on an ancestor to match the app's design, for example
-  `--kcui-accent`. The default accent is Kiro purple. Light and dark follow
+  `--kcui-accent`. Set `--kcui-accent-hover` and `--kcui-accent-text` (links
+  and accent text) with it when the accent changes; both follow `--kcui-accent`
+  otherwise. The defaults match the Kiro Crew dashboard: Kiro purple, Space
+  Grotesk and JetBrains Mono when the app loads them (system fonts otherwise),
+  and `--kcui-radius-sm`, `--kcui-radius` and `--kcui-radius-lg` of 8, 12 and
+  16 px. Light and dark follow
   `prefers-color-scheme`; `data-kcui-theme="dark"` or `"light"` on an ancestor
   picks one.
 - `ChatView` labels a reply with the Bot's name from `useBots()`, and with
@@ -182,3 +187,10 @@ with the same code and approves it. `CREW_BOT` names the Bot the app asks for
 `PORT` (default 5180) and `CREW_CLIENT_ID` change the defaults. The server
 refreshes the token before it expires. A restart of the server forgets the
 token and the key, so open the new address and connect again.
+
+## Release
+
+Install it with `npm i @aws/kiro-crew-ui @aws/kiro-crew react`. It is released
+to npm by `.github/workflows/publish-crew-ui-ts.yml` when a maintainer pushes a
+`kiro-crew-ui-ts-v<version>` tag that matches `package.json`. To use changes
+that are not released, build it from this folder with `npm run build`.

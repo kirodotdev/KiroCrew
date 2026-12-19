@@ -330,6 +330,46 @@ class TestFolderDelete:
             store.get(art.slug)
 
     @pytest.mark.asyncio
+    async def test_cascade_withdraws_a_copy_whose_content_leads_outside_the_store(
+        self, stores, patch_restricted, monkeypatch, tmp_path
+    ) -> None:
+        """The withdrawal needs the record alone, so a content file the store refuses to
+        read cannot leave the copy served and the artifact kept."""
+        import kiro_crew.publish_sync as _ps
+        from kiro_crew.artifacts import ArtifactPublication
+
+        store, fstore = stores
+        f = fstore.create("F")
+        art = store.create(name="a", content="x", folder_id=f["id"])
+        store.set_publication(
+            art.slug,
+            ArtifactPublication(
+                provider="default", artifact_id="uuid-1", view_url="https://d/a", visibility="PUBLIC"
+            ),
+        )
+        outside = tmp_path / "outside.txt"
+        outside.write_text("a made-up line outside the store", encoding="utf-8")
+        current = store.root / art.slug / "current.html"
+        current.unlink()
+        # A file link needs a real symlink: listed in test/requires-real-symlinks.txt.
+        current.symlink_to(outside)
+
+        withdrawn: list[str] = []
+
+        async def _withdraw(a):
+            withdrawn.append(a.slug)
+            return _ps.DeleteWithdrawal.WITHDRAWN
+
+        monkeypatch.setattr("kiro_crew.publish_sync.delete_for_artifact", _withdraw)
+        resp = await api_artifact_folder_delete(
+            _request(match={"id": f["id"]}, query={"delete_contents": "true"})
+        )
+        assert resp.status == 200
+        assert withdrawn == [art.slug]
+        assert not (store.root / art.slug).exists()
+        assert outside.read_text(encoding="utf-8") == "a made-up line outside the store"
+
+    @pytest.mark.asyncio
     async def test_cascade_refuses_when_a_published_copy_cannot_be_withdrawn(
         self, stores, patch_restricted, monkeypatch
     ) -> None:

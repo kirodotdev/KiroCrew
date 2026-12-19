@@ -5252,7 +5252,9 @@ nothing else (`kiro_crew/ui_index.py`). Like `search_docs` it is dispatched
 before the session lookup, takes every location it returns from packaged files
 (cached per mtime and size of both, one entry, build data only), and never
 contacts the gateway or opens a path a caller names: `lang` and `surface` are
-validated tags, and an unknown surface is refused. Apart from the installed
+validated tags, and an unknown surface is refused. A refused `lang` names the shape
+it takes (a 2-3 letter code with at most one more part), the shape the catalogue's
+`lang` description states. Apart from the installed
 apps' display names, read only for a question that acts on one named app (see
 "A named app" below), it never loads config or reads user state. The search
 itself says what this build draws, not what the user's screen shows. Two bounded asks of the gateway add to it: which
@@ -5491,7 +5493,10 @@ list, nor for a description-labelled location other than the few opted in by
 are named by their first alias ("Model") and matched by id; the approval-mode
 picker is described too and stays out, and only when `guide_catalog.ui_find_params_ok` accepts it (no trust-root
 page, a route the index knows, no ceiling-widening label). `next` names it for
-`guide_start` when no result has a `guide_ref`. A search hit grants no guide or change
+`guide_start` when no result has a `guide_ref`. Both refs are `{action_id, params?}`
+while a `guide_start` action is `{id, params?, note?}` and the catalog refuses any
+other key, so `find_ui`'s description tells the agent to pass a ref as
+`{id: its action_id, params: its params}`, never unchanged. A search hit grants no guide or change
 authority. An agent offers a `caution: true` guide only when the user asked for
 that very action, and says what it removes and that it cannot be undone.
 
@@ -6576,7 +6581,9 @@ at most five seconds, as the start did before
   `secret://` env reference, left out by a registry), at once for a name no report holds, and after
   `MCP_SERVER_WAIT_SECS` (90 s) otherwise. A name no report holds is never
   called missing: some hosts report none of their servers, so the answer sends
-  the model to its tool list. The
+  the model to its tool list, and to load the server's tools first as the
+  `[TOOL NAMES]` block says when that list lacks them (a host that loads tools
+  on demand lists none until loaded). The
   ping doubles as the keepalive, the liveness watchdog knows the tool as one that
   pings (`_KEEPALIVE_TOOL_NAMES`), and a Stop drops the parked call like any
   other deferred tool. No new listener, route or credential.
@@ -8078,7 +8085,10 @@ grows, and its current phase as the `message`, which is
 `spawn_sub_agents` their `submit` / `poll` / `hold` / `collect`). A call whose step is stuck past
 `DEFERRED_STEP_STUCK_SECS`, or whose cancel landed, skips that beat. On the pooled
 topology the gateway routes the frame to the one stub whose request carried the
-token, like any progress notification. Each step also runs with
+token, like any progress notification: each pooled request goes upstream with a
+token of its own (`backend_stubs._upstream_progress_token`), since two chats can
+send the same one, and the frame reaches the stub with the stub's own token
+(`backend_routing._progress_frame`). Each step also runs with
 `mcp_caller.current_tool_call_id()` set to the harness call the request was
 approved under, so a step's keepalive POST names its call
 (`mcp_caller.heartbeat_fields`: `tool_call_id` and `phase`) and the session's

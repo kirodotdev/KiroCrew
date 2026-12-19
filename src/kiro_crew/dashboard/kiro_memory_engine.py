@@ -119,6 +119,9 @@ def _personal_chat_candidates(sessions: Any, live: str) -> list[Borrowed]:
     for key in keys:
         if not is_owner_minted_session_key(key) or is_member_session_key(key):
             continue
+        # Marked to restart on the current sign-in: its process may hold the previous one.
+        if sessions.is_retiring(key):
+            continue
         provider = sessions.get_provider(key)
         if provider is None or getattr(provider, "kas_memory_mode", None) != "read_only":
             continue

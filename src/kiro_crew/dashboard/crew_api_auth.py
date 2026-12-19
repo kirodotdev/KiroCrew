@@ -28,7 +28,7 @@ would get now, or ``None`` while it still holds.
 the two conversation routes, the event stream, the two read-only approval routes,
 ``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes, the chat
 list, one chat's items, the knowledge search, the memory recall, the notification
-send and the two file routes) served through
+send, the two file routes and the schedules) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
 The frozen ``/v1/chat/completions`` is outside this module: it keeps the credentials
@@ -51,6 +51,7 @@ from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
 from kiro_crew.dashboard.crew_api_errors import contract_error, is_crew_api_path, request_id_for
 from kiro_crew.dashboard.kiro_relay.caller import published_relay_caller
 from kiro_crew.dashboard.origin import is_direct_local_request, is_entry_request, is_proxied_request
+from kiro_crew.dashboard.refresh_tokens import ACCESS_COOKIE_PREFIX, REFRESH_COOKIE_PREFIX
 from kiro_crew.dashboard.token_auth_paths import ENTRY_TOKEN_PATH
 from kiro_crew.dashboard.token_auth_tokens import validate_token_with_app_off_loop
 from kiro_crew.sel import sel
@@ -135,6 +136,11 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/workflows/runs": "crew_api.workflows.runs.start",
     "/v1/crew/workflows/runs/{run_id}": "crew_api.workflows.runs.read",
     "/v1/crew/workflows/runs/{run_id}/cancel": "crew_api.workflows.runs.cancel",
+    # The path's GET lists, under its own name (crew_api_schedules.LIST_OPERATION).
+    "/v1/crew/schedules": "crew_api.schedules.create",
+    # The path's DELETE removes, under its own name (crew_api_schedules.DELETE_OPERATION).
+    "/v1/crew/schedules/{schedule_id}": "crew_api.schedules.update",
+    "/v1/crew/schedules/{schedule_id}/run": "crew_api.schedules.run",
 }
 
 #: The routes that serve an app credential, by their ``crew_api_scopes.ROUTES`` key.
@@ -183,6 +189,11 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("POST", "/v1/crew/workflows/runs"),
         ("GET", "/v1/crew/workflows/runs/{run_id}"),
         ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"),
+        ("GET", "/v1/crew/schedules"),
+        ("POST", "/v1/crew/schedules"),
+        ("PATCH", "/v1/crew/schedules/{schedule_id}"),
+        ("DELETE", "/v1/crew/schedules/{schedule_id}"),
+        ("POST", "/v1/crew/schedules/{schedule_id}/run"),
     }
 )
 
@@ -285,6 +296,23 @@ def crew_api_bearer(request: web.Request) -> str | None:
     kind, reads the bearer through here, so a bearer meets each check a cookie meets.
     """
     return bearer_credential(request) if is_crew_api_path(request.path) else None
+
+
+def bearer_without_session_cookie(request: web.Request) -> bool:
+    """Whether a Crew API request names its caller by a bearer and sends no session cookie.
+
+    Such a request is not one the CSRF barrier guards against: a page on another site
+    cannot set the ``Authorization`` header, and the browser attaches only cookies. So
+    the barrier lets it through, and token auth judges it by the bearer alone, as it
+    judges every Crew API request that sends the header. A server on another machine
+    behind an ingress sends no ``Origin``; without this it is refused before its token
+    is read. Any access or refresh cookie, for any port, keeps the Origin check. The
+    barrier also keeps it on a listener or relay that admits by its own identity
+    (``_make_csrf_middleware``).
+    """
+    return crew_api_bearer(request) is not None and not any(
+        name.startswith((ACCESS_COOKIE_PREFIX, REFRESH_COOKIE_PREFIX)) for name in request.cookies
+    )
 
 
 async def verify_bearer(credential: str) -> tuple[bool, str, str, str]:

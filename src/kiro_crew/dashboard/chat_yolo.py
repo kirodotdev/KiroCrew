@@ -154,6 +154,82 @@ def scope() -> str:
     return SCOPE_OFF
 
 
+#: The code a YOLO pick gets while YOLO is off in Settings (:func:`pick_refused_off`).
+YOLO_OFF_CODE = "yolo_off"
+#: Slack's reply to ``/yolo on`` and ``!yolo on`` while YOLO is off in Settings.
+YOLO_OFF_REPLY = "🔒 YOLO is off. Turn it on in the dashboard: Settings > Security."
+
+
+def pick_refused_off(current: str | None = None) -> bool:
+    """Whether a dashboard or Slack YOLO pick is refused: YOLO is off in Settings.
+
+    YOLO turns on only from Settings > Security, after its typed confirm. A pick
+    on the dashboard or in Slack while the scope is Off (a stale picker in a
+    second tab, an approval card's YOLO, Slack's ``/yolo on``) must not arm the
+    gateway grant. A policy deny of ``yolo`` also reads as Off; it keeps its own
+    refusal. *current* is a :func:`scope` the caller already read, so one
+    decision covers both the refusal and the route the pick takes.
+    """
+    return (scope() if current is None else current) == SCOPE_OFF and _policy_permits()
+
+
+def settings_served() -> bool:
+    """Whether this gateway serves Settings > Security, where YOLO turns on.
+
+    The dashboard's boot installs the change callback (``set_change_callback``);
+    a ``--slack-only`` gateway has no Settings and never does, so there Slack's
+    ``/yolo on`` and ``!yolo on`` still arm the gateway grant.
+    """
+    return _store.on_change is not None
+
+
+def audit_off_refusal(
+    caller: str, operation: str, resource: str, *, source: str = "dashboard"
+) -> None:
+    """Record a YOLO pick refused because YOLO is off in Settings. Never raises.
+
+    Best effort, as every refusal audit is: a failed write must not turn the
+    refusal into a grant. Does file I/O: call it off the event loop.
+    """
+    _audit_refusal(caller, operation, resource, source, "denied", YOLO_OFF_CODE)
+
+
+def audit_policy_refusal(
+    caller: str, operation: str, resource: str, *, source: str = "dashboard"
+) -> None:
+    """Record a YOLO pick refused because the policy masks ``yolo``. Never raises.
+
+    The row a refused ``activate`` leads to, for the paths that do not call it
+    while the scope reads Off. Does file I/O: call it off the event loop.
+    """
+    _audit_refusal(
+        caller,
+        operation,
+        resource,
+        source,
+        "approval_mode_denied_by_policy",
+        "mode_disabled_by_policy",
+    )
+
+
+def _audit_refusal(
+    caller: str, operation: str, resource: str, source: str, outcome: str, error: str
+) -> None:
+    from kiro_crew.safety_override import sel
+
+    try:
+        sel().log_api_access(
+            caller=caller,
+            operation=operation,
+            outcome=outcome,
+            source=source,
+            resources=resource,
+            error=error,
+        )
+    except Exception:
+        logger.warning("SEL audit failed for a refused YOLO pick (%s)", operation, exc_info=True)
+
+
 def per_chat_available() -> bool:
     """Whether per-chat YOLO is turned on in Settings (the picker offers it)."""
     return _store.available and _policy_permits() and not _gateway_live()
@@ -379,9 +455,21 @@ def end_all(*, reason: str, off_thread: bool = False) -> int:
     """
     with _store.lock:
         ended = _clear_all_locked()
-        if not ended:
-            return 0
-        _changed(off_thread=off_thread)
+        armed = _store.armed
+        if ended:
+            _changed(off_thread=off_thread)
+    if not armed:
+        # Before the boot read the previous record: the ``offs`` bump fences the
+        # restore in this process, and the record goes too, so a crash before the
+        # restore runs brings no ended grant back (as a Settings off does).
+        if off_thread:
+            threading.Thread(
+                target=_drop_unread_record, kwargs={"reason": reason}, daemon=True
+            ).start()
+        else:
+            _drop_unread_record(reason=reason)
+    if not ended:
+        return 0
     if not off_thread:
         _flush()
     for grant in ended:
@@ -483,17 +571,58 @@ def set_available(on: bool, *, reason: str = "settings") -> bool:
     return True
 
 
-def _drop_unread_record() -> None:
-    """Remove the record the boot has not read yet, durably. Never raises."""
+def _drop_unread_record(*, reason: str = "") -> None:
+    """Remove the record the boot has not read yet, durably. Never raises.
+
+    With *reason*, each kept grant it removes is audited as ended, as the restore
+    would have audited it. Once the boot armed the store, memory (which the fence
+    already kept the ended grants out of) is written instead (:func:`_flush`), so
+    the change is on disk before the caller answers either way.
+    """
+    removed: list[ChatGrant] = []
     with _store.write_lock:
-        saved = kept_grants.remove_record(kept_grants.CHAT_YOLO_RECORD)
-        try:
-            kept_grants._sync_dir(kept_grants.kept_dir(), best_effort=False)
-        except Exception:
-            logger.warning("Could not sync the per-chat YOLO record removal", exc_info=True)
-            saved = False
         with _store.lock:
-            _store.saved = saved
+            armed = _store.armed
+        if not armed:
+            removed = _unread_grants() if reason else []
+            saved = _remove_record_durably()
+            with _store.lock:
+                _store.saved = saved
+            if not saved:
+                removed = []  # not cleared on disk: the not-saved notice says so, not an audit
+    if armed:
+        _flush()
+        return
+    _audit_kept_ended(removed, reason)
+
+
+def _remove_record_durably() -> bool:
+    """Remove the record and sync its directory. Returns whether both held.
+
+    Call with :attr:`_Store.write_lock` held. Never raises.
+    """
+    saved = kept_grants.remove_record(kept_grants.CHAT_YOLO_RECORD)
+    try:
+        kept_grants._sync_dir(kept_grants.kept_dir(), best_effort=False)
+    except Exception:
+        logger.warning("Could not sync the per-chat YOLO record removal", exc_info=True)
+        saved = False
+    return saved
+
+
+def _unread_grants() -> list[ChatGrant]:
+    """The grants the record the boot has not read yet holds. Never raises."""
+    body = kept_grants.read_record(kept_grants.CHAT_YOLO_RECORD, _RECORD_KIND)
+    return _parse(body)[1] if body else []
+
+
+def _audit_kept_ended(ended: list[ChatGrant], reason: str) -> None:
+    for grant in ended:
+        _audit(
+            "mode_change:yolo",
+            "disabled",
+            f"{grant.slot}, scope:chat, kept_after_restart, reason:{reason}",
+        )
 
 
 def grants() -> list[ChatGrant]:

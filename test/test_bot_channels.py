@@ -115,6 +115,7 @@ class TestCatalog:
                 "managed": True,
                 "valid": True,
                 "allow_senders": [OWNER],
+                "allow_conversations": [],
                 "denied": False,
                 "restart_needed": True,
                 "has_bot_token": True,

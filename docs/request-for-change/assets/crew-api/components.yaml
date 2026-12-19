@@ -2151,11 +2151,30 @@ components:
         message:
           type: string
         schedule:
-          $ref: '#/components/schemas/ScheduleSpec'
+          $ref: '#/components/schemas/UpdateScheduleSpec'
         status:
           enum:
           - active
           - paused
+    UpdateScheduleSpec:
+      type: object
+      description: Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+      properties:
+        every_secs:
+          type: integer
+          minimum: 60
+        cron:
+          type: string
+          description: Five-field cron expression.
+        timezone:
+          type: string
+          description: IANA time zone. Keeps the schedule's own when omitted.
+      additionalProperties: false
+      oneOf:
+      - required:
+        - every_secs
+      - required:
+        - cron
     ScheduleRun:
       type: object
       required:

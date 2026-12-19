@@ -1043,8 +1043,8 @@ def test_the_close_sweep_reads_a_board_only_once_its_lock_is_free(recorded, peer
         scanned = asyncio.Event()
         real_scan = work_ledger.boards_with_pending_close
 
-        def _scan():
-            boards = real_scan()
+        def _scan(crew_ok=None):
+            boards = real_scan(crew_ok)
             scanned.set()
             return boards
 
@@ -1107,9 +1107,11 @@ def test_the_close_sweep_visits_at_most_its_cap_and_rotates(monkeypatch):
     from kiro_crew.dashboard.handlers import remote_puller
 
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: True)
-    monkeypatch.setattr(work_ledger, "boards_with_pending_close", lambda: ["a", "b", "c"])
+    monkeypatch.setattr(
+        work_ledger, "boards_with_pending_close", lambda crew_ok=None: ["a", "b", "c"]
+    )
     monkeypatch.setattr(work_ledger, "cache_dirty", lambda board: None)
     monkeypatch.setattr(remote_puller, "MAX_CLOSE_BOARDS_PER_SWEEP", 2)
     monkeypatch.setattr(remote_puller, "_close_cursor", 0)
-    seen = [remote_puller._boards_to_close() for _ in range(3)]
+    seen = [remote_puller._boards_to_close(None) for _ in range(3)]
     assert seen == [["a", "b"], ["c", "a"], ["b", "c"]]

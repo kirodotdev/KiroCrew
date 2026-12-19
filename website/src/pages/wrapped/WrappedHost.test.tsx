@@ -58,6 +58,14 @@ vi.mock('../../utils/errorReport', async (orig) => {
   return { ...real, sendErrorToChat: vi.fn(() => true) }
 })
 
+// Whether the page runs in the desktop shell, read at each tap: a browser
+// unless a test says otherwise.
+const electronEnv = vi.hoisted(() => ({ isElectron: false }))
+vi.mock('../../lib/electron', async (orig) => {
+  const real = await orig<typeof import('../../lib/electron')>()
+  return { ...real, get isElectron() { return electronEnv.isElectron } }
+})
+
 /** A stand-in for the tab `window.open` reserves inside the tap. */
 const fakeTab = () => ({ close: vi.fn(), opener: {} as unknown, location: { href: '' } })
 
@@ -80,6 +88,7 @@ describe('Wrapped', () => {
     // the next one. The reset keeps the vi.fn(impl) default PNG.
     toBlobMock.mockReset()
     vi.mocked(sendErrorToChat).mockClear()
+    electronEnv.isElectron = false
     usageWrapped.mockReset().mockResolvedValue(DATA)
     dashboardConfig.mockReset()
     dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: ALL_SITES })
@@ -319,6 +328,46 @@ describe('Wrapped', () => {
     expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(/blocked/i)
     expect(screen.queryByRole('status')).toBeNull()
     expect(toBlobMock).not.toHaveBeenCalled()
+  })
+
+  // The desktop shell's main process denies every blank target, so its
+  // window.open answers null for a tab no pop-up blocker refused.
+  it('in the desktop shell, reserves no blank tab and hands the post box URL to the shell', async () => {
+    electronEnv.isElectron = true
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: ['x'] })
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(screen.getByTestId('wrapped-share'))
+    const site = await screen.findByRole('menuitem', { name: 'X' })
+    await waitFor(() => expect(site).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(site)
+
+    expect(await screen.findByRole('status', {}, EXPORT_CHAIN)).toHaveTextContent(/X opened/)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(open).toHaveBeenCalledOnce()
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/x\.com\/intent\/post\?text=/), '_blank', 'noopener,noreferrer')
+  })
+
+  it('in the desktop shell, opens nothing for a site revoked during export', async () => {
+    electronEnv.isElectron = true
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: ['x'] })
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(screen.getByTestId('wrapped-share'))
+    const site = await screen.findByRole('menuitem', { name: 'X' })
+    await waitFor(() => expect(site).toBeEnabled(), EXPORT_CHAIN)
+    toBlobMock.mockImplementationOnce(async () => {
+      dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: [] })
+      return new Blob(['png'], { type: 'image/png' })
+    })
+    fireEvent.click(site)
+
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(/policy/i)
+    expect(open).not.toHaveBeenCalled()
   })
 
   it('moves focus into the share sheet on open and back to its trigger on close', async () => {

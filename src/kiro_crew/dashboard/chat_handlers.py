@@ -384,6 +384,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     end_approve_for_me,
 )
 from kiro_crew.dashboard.chat_api.slot_guards import (  # noqa: F401
+    _background_jobs_response,
     _CommitToken,
     _record_explicit_agent_selection,
     _replay_gap_open,
@@ -1096,6 +1097,7 @@ async def _reset_slot_session(
     session_key: str,
     *,
     skip_if_busy: bool = False,
+    refuse_if: Callable[[], bool] | None = None,
 ) -> bool:
     """Reset a slot's agent session, releasing anything blocked on the old one.
 
@@ -1143,8 +1145,11 @@ async def _reset_slot_session(
         # prewarm the person switched away from before typing) holds no
         # conversation, so its resume pointer would only make the replacement
         # refuse its eager start and try an empty ``session/load``.
+        # ``refuse_if`` (the agent switch's running-job check) is read in the pop's
+        # lock hold; passed only when set, so every other reset's call is unchanged.
+        refusal: dict[str, Any] = {"refuse_if": refuse_if} if refuse_if is not None else {}
         reloaded = await state.sessions.reset(
-            session_key, skip_if_busy=skip_if_busy, forget_unused_start=True
+            session_key, skip_if_busy=skip_if_busy, forget_unused_start=True, **refusal
         )
     except BaseException:
         # Raised or cancelled mid-teardown: the session is in a state this slot
@@ -1255,7 +1260,9 @@ _SESSION_START_REPEAT_REFUSAL_AT = 2
 #: one above them -- the mirror of ``INJECT_KIND_OPENS_TURN`` in
 #: ``website/src/pages/chat/RecoveryCard.tsx`` (``recovery`` and
 #: ``user_replay`` continue the same turn and are deliberately absent).
-_TURN_OPENING_INJECT_KINDS = frozenset({"cron", "synthesis", "workflow", "heartbeat", "resource"})
+_TURN_OPENING_INJECT_KINDS = frozenset(
+    {"cron", "synthesis", "workflow", "heartbeat", "resource", "subagent_health"}
+)
 
 
 def _has_conversation(slot: _ChatSlot) -> bool:

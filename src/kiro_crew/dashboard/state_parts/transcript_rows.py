@@ -337,6 +337,7 @@ _TURN_INJECT_KINDS: frozenset[str] = frozenset(
         "automation_notice",
         "workflow",
         "heartbeat",
+        "subagent_health",
     }
 )
 

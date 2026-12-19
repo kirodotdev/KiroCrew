@@ -11,6 +11,7 @@ leaves none behind to hold that lock.
 from __future__ import annotations
 
 import os
+import secrets
 import sys
 import threading
 import time
@@ -61,6 +62,60 @@ def hold_state_dir(state_dir: Path) -> IO[bytes]:
         fh.close()
         raise SystemExit(f"another channel server holds {state_dir}; not starting a second")
     return fh
+
+
+#: The environment name of the descriptor the host passed for the secret.
+PROOF_FD_ENV = "CHANNEL_PROOF_FD"
+#: The secret's length, as the host reads it (``channel_host.shim.SECRET_BYTES``).
+#: Spelled here too so this module, which runs first, imports nothing of the host's.
+SECRET_BYTES = 32
+
+
+def close_proof_fd() -> None:
+    """Close the host's descriptor unused: this process hands over no secret."""
+    raw = os.environ.pop(PROOF_FD_ENV, "")
+    if raw.isdigit():
+        try:
+            os.close(int(raw))
+        except OSError:
+            pass
+
+
+def host_secret() -> bytes:
+    """Make this process's secret and hand it to the host; empty when it may hold none.
+
+    The host passes one end of a socket pair (``CHANNEL_PROOF_FD``). This process
+    first closes its memory and descriptors to other processes of its own user (a
+    sandboxed chat shares the process table): on Linux, a non-dumpable process.
+    Only when the kernel confirms that does it make a secret, write it once and
+    close the descriptor, so nothing it starts later inherits it. The secret stays
+    in memory: never logged, saved or put in an answer. Under it the server
+    vouches for each poll answer the host asks it to (``server.events_poll``).
+    """
+    raw = os.environ.pop(PROOF_FD_ENV, "")
+    if not raw.isdigit():
+        return b""
+    fd = int(raw)
+    try:
+        if sys.platform != "linux":
+            return b""
+        import ctypes
+
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+        # PR_SET_DUMPABLE off, then PR_GET_DUMPABLE read back: both must answer 0.
+        if prctl(4, 0, 0, 0, 0) != 0 or prctl(3, 0, 0, 0, 0) != 0:
+            return b""
+        secret = secrets.token_bytes(SECRET_BYTES)
+        if os.write(fd, secret) != SECRET_BYTES:
+            return b""
+        return secret
+    except (OSError, AttributeError):
+        return b""
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 def exit_with_parent(expected: int | None = None) -> None:
