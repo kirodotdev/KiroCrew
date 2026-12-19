@@ -638,6 +638,27 @@ def _source_owned_diverged(existing: dict, info: McpServerInfo) -> bool:
     return any(existing.get(key) != value for key, value in info.source_owned.items())
 
 
+def _source_server_info(name: str, spec: dict) -> McpServerInfo:
+    """The server a source entry *name* -> *spec* in mcp.json describes."""
+    return McpServerInfo(
+        name=name,
+        command=spec.get("command", ""),
+        args=spec.get("args"),
+        env=spec.get("env") or {},
+        url=spec.get("url", ""),
+        declared_type=_declared_type(spec),
+        headers=spec.get("headers") or {},
+        scopes=_spec_scopes(spec),
+        client_id=_spec_client_id(spec),
+        oauth_withheld=oauth_withheld(spec.get("oauth")),
+        config_client_secret=names_client_secret(spec.get("oauth")),
+        oauth_issuer=oauth_issuer(spec.get("oauth")),
+        oauth_client_credentials=uses_client_credentials(spec.get("oauth")),
+        source="discovered",
+        source_owned=_declared_source_owned(spec),
+    )
+
+
 def discover_servers_to_sync() -> list[McpServerInfo]:
     """Find MCP servers in mcp.json that need syncing to the agent config.
 
@@ -658,23 +679,7 @@ def discover_servers_to_sync() -> list[McpServerInfo]:
         # reach the agent config the sessions load.
         if mcp_entry_is_muted(spec):
             continue
-        info = McpServerInfo(
-            name=name,
-            command=spec.get("command", ""),
-            args=spec.get("args"),
-            env=spec.get("env") or {},
-            url=spec.get("url", ""),
-            declared_type=_declared_type(spec),
-            headers=spec.get("headers") or {},
-            scopes=_spec_scopes(spec),
-            client_id=_spec_client_id(spec),
-            oauth_withheld=oauth_withheld(spec.get("oauth")),
-            config_client_secret=names_client_secret(spec.get("oauth")),
-            oauth_issuer=oauth_issuer(spec.get("oauth")),
-            oauth_client_credentials=uses_client_credentials(spec.get("oauth")),
-            source="discovered",
-            source_owned=_declared_source_owned(spec),
-        )
+        info = _source_server_info(name, spec)
         if name not in agent_names:
             out.append(info)
         else:
@@ -783,9 +788,47 @@ def sync_discovered_servers() -> list[McpServerInfo]:
     with _SYNC_MUTEX:
         to_sync = discover_servers_to_sync()
         sync_to_agent_config(to_sync)
-        if to_sync:
-            register_servers_for_cc(to_sync)
+        for_cc = to_sync + _cc_remotes_missing_type({s.name for s in to_sync})
+        if for_cc:
+            register_servers_for_cc(for_cc)
         return to_sync
+
+
+def _cc_remotes_missing_type(
+    skip: set[str], mcp_json_path: Path | None = None
+) -> list[McpServerInfo]:
+    """Source remotes whose Claude Code sidecar entry has a ``url`` and no ``type``.
+
+    An earlier sync wrote remote entries without ``type``, which Claude Code skips.
+    Such a server is not in the agent-config delta once that config matches its
+    source, so it is offered to the sidecar writer here. That writer still rewrites
+    only an entry carrying Kiro Crew's marker; an unmarked one stays as it is.
+    """
+    if mcp_json_path is None:
+        mcp_json_path = Path.home() / ".mcp.json"
+    try:
+        sidecar = loads_user_json(mcp_json_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return []
+    entries = sidecar.get("mcpServers") if isinstance(sidecar, dict) else None
+    if not isinstance(entries, dict):
+        return []
+    out: list[McpServerInfo] = []
+    for name, spec in _load_mcp_json().items():
+        entry = entries.get(name)
+        if (
+            name in skip
+            or not isinstance(spec, dict)
+            or mcp_entry_is_muted(spec)
+            or not isinstance(entry, dict)
+            or "url" not in entry
+            or "type" in entry
+        ):
+            continue
+        info = _source_server_info(name, spec)
+        if info.is_remote:
+            out.append(info)
+    return out
 
 
 def kirocrew_managed_names() -> set[str]:
@@ -877,7 +920,11 @@ def register_servers_for_cc(
 
     for s in servers:
         if s.is_remote:
-            entry: dict = {"url": s.url}
+            # Claude Code skips a remote entry that has no "type" ("has a url
+            # but no type"), so the transport must be explicit. A declared SSE
+            # server keeps its transport; every other remote is streamable HTTP.
+            transport = "sse" if s.declared_type == "sse" else "http"
+            entry: dict = {"type": transport, "url": s.url}
             if s.headers:
                 entry["headers"] = s.headers
             if s.name in _managed:
