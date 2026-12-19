@@ -448,8 +448,13 @@ async def start_background(
         # before it, any finished run inserted after it, or its own cancel
         # (``finished_at``), and goes before a stamped run it ties with, so it is never
         # kept over the stamped run just before it or any run after it; equal keys keep
-        # insertion order.
-        other_ids = [done_id for done_id in completed if done_id in self._runs]
+        # insertion order. A run whose restart or resume is already reserved
+        # (``_start_ids_in_flight``) still reads finished here but is never pruned.
+        other_ids = [
+            done_id
+            for done_id in completed
+            if done_id in self._runs and done_id not in self._start_ids_in_flight
+        ]
         stamps = [self._runs[done_id].started_at or 0.0 for done_id in other_ids]
         earlier, before = 0.0, []
         for stamp in stamps:

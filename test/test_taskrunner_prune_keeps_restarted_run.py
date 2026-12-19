@@ -244,3 +244,15 @@ async def test_plans_cancelled_after_a_restarted_run_do_not_outlive_it(
         await runner._tasks[task_id]
     assert await _prune_once(runner, tmp_path) == plans[:1]
     assert "first" in _stored_ids(tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_resume_is_reserved_is_not_pruned(tmp_path: Path) -> None:
+    """A resume reserved but not yet running still reads failed; a start must keep it."""
+    runner = TaskRunner(sessions=_sessions(), auto_test=False, work_dir=tmp_path)
+    _seed(runner, tmp_path, "resuming", "failed", at=500.0)
+    for i in range(_FINISHED_RUNS_KEPT):
+        _seed(runner, tmp_path, f"run{i:02d}", "completed", at=1_000.0 + i)
+    runner._start_ids_in_flight.add("resuming")  # execute_plan between reserve and run
+    assert await _prune_once(runner, tmp_path) == []
+    assert "resuming" in _stored_ids(tmp_path)
