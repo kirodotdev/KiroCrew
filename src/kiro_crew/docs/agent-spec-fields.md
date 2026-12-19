@@ -1512,7 +1512,13 @@ start with `DerivedSpecStale` if it still differs.
 it was assembled from), adds `@kirocrew-work` plus its two grants, subtracts cron
 scheduling and any opt-in server nobody assigned, and derives `permissions` from
 the filtered result through the same version gate the other writers use
-(`_write_derived_permissions`; see the `permissions` row). `_require_fresh_worker_spec` then runs before every worker
+(`_write_derived_permissions`; see the `permissions` row). At gateway start the
+app reconcile writes each app's MCP servers into the default spec again after the
+worker spec is derived, and the backend start wave registers an adopted backend's
+live URL, so when that changes what the worker mirrors (an app's server now
+launches from the interpreter the gateway runs from, after an update), the boot
+re-derives the worker spec after both, before the MCP broker builds its overlay from
+it. `_require_fresh_worker_spec` then runs before every worker
 spawn and has no early `return` by design: it re-derives a stale mirror (a
 missing, empty or unparseable `kirocrew-worker.json` counts as stale, so the
 next spawn rebuilds it once) and refuses the dispatch when it cannot, rather than starting a worker on grants the
