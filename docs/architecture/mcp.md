@@ -5252,7 +5252,9 @@ nothing else (`kiro_crew/ui_index.py`). Like `search_docs` it is dispatched
 before the session lookup, takes every location it returns from packaged files
 (cached per mtime and size of both, one entry, build data only), and never
 contacts the gateway or opens a path a caller names: `lang` and `surface` are
-validated tags, and an unknown surface is refused. Apart from the installed
+validated tags, and an unknown surface is refused. A refused `lang` names the shape
+it takes (a 2-3 letter code with at most one more part), the shape the catalogue's
+`lang` description states. Apart from the installed
 apps' display names, read only for a question that acts on one named app (see
 "A named app" below), it never loads config or reads user state. The search
 itself says what this build draws, not what the user's screen shows. Two bounded asks of the gateway add to it: which
@@ -5491,7 +5493,10 @@ list, nor for a description-labelled location other than the few opted in by
 are named by their first alias ("Model") and matched by id; the approval-mode
 picker is described too and stays out, and only when `guide_catalog.ui_find_params_ok` accepts it (no trust-root
 page, a route the index knows, no ceiling-widening label). `next` names it for
-`guide_start` when no result has a `guide_ref`. A search hit grants no guide or change
+`guide_start` when no result has a `guide_ref`. Both refs are `{action_id, params?}`
+while a `guide_start` action is `{id, params?, note?}` and the catalog refuses any
+other key, so `find_ui`'s description tells the agent to pass a ref as
+`{id: its action_id, params: its params}`, never unchanged. A search hit grants no guide or change
 authority. An agent offers a `caution: true` guide only when the user asked for
 that very action, and says what it removes and that it cannot be undone.
 
