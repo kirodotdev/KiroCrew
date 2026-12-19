@@ -1086,20 +1086,19 @@ class KasHarness(MembershipHarness):
             agents_dir = paths_mod.kiro_agents_dir()
             spec_notices: list[str] = []
             # A session bound to an app's own agent projects that app's registered
-            # file, read by its path; a bound file that is gone refuses the session
-            # instead of falling back to a checkout's spec of the same name.
+            # file, read by its path, as it starts (an unattended task's as judged); a
+            # bound file that is gone refuses the session instead of falling back to a
+            # checkout's spec of the same name.
             from kiro_crew.apps.agent_launch import AppAgentLaunchError, read_bound_app_spec
 
             try:
-                bound = read_bound_app_spec(session_key, agent)
+                bound = read_bound_app_spec(session_key, agent, at_spawn=True)
             except AppAgentLaunchError as exc:
                 raise AcpAgentUnavailable(exc.detail, agent=agent) from exc
             if snapshot is not None and snapshot.spec is not None:
                 spec, prompt_dir = snapshot.spec, agents_dir
             elif bound is not None:
-                from kiro_crew.template_mcp_additions import merge_at_spawn
-
-                spec, prompt_dir = merge_at_spawn(agent, bound), agents_dir
+                spec, prompt_dir = bound, agents_dir
                 # No file to name: the app's line names the app instead.
                 spec_notices.extend(n for n in (shell_refused_notice(agent, spec, None),) if n)
             else:

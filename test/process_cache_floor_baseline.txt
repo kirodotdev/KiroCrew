@@ -31,7 +31,6 @@ agent_sdk/spec_hooks.py::_user_file_doc_counts
 agent_spec_injections.py::_FILTERS
 appearance_packs/transfer.py::_shared_opener
 approval_mode_policy.py::_deny_hooks
-apps/agent_launch.py::_KAS_BINDINGS
 apps/agent_launch.py::_LAUNCH_SOURCES
 apps/agent_turn_sdk.py::_own_agent_by_session
 apps/agent_turn_sdk.py::_turn_approver
