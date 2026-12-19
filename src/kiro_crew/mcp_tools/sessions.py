@@ -213,7 +213,7 @@ def _transcript_size(size_bytes: object) -> str | None:
         return None
 
 
-def _crew_list_sessions(crew: str, limit: int, session_key: str) -> str:
+def _crew_list_sessions(crew: str, limit: int, session_key: str, budget: int | None = None) -> str:
     qs = _crew_qs({"crew": crew, "limit": str(limit)})
     resp = mcp_core._get(f"/api/crew-sessions/list?{qs}", session_key)
     if not isinstance(resp, dict) or resp.get("error"):
@@ -221,7 +221,7 @@ def _crew_list_sessions(crew: str, limit: int, session_key: str) -> str:
     rows = resp.get("sessions") or []
     if not rows:
         return mcp_core._redact_history_output(f"No sessions found on crew '{crew}'.")
-    lines = [f"\U0001f5c2\ufe0f Sessions on crew '{crew}' ({len(rows)}, newest first):"]
+    listed: list[tuple[str, str]] = []
     for r in rows:
         key = r.get("key")
         title = r.get("title") or key
@@ -233,13 +233,13 @@ def _crew_list_sessions(crew: str, limit: int, session_key: str) -> str:
             meta_bits.append(size)
         if r.get("created"):
             meta_bits.append(f"created {str(r['created'])[:16]}")
-        lines.append("\n---")
-        lines.append(f"**{title}**  ·  `{key}`")
+        rest = f"  ·  `{key}`"
         if meta_bits:
-            lines.append(f"_{'  ·  '.join(meta_bits)}_")
+            rest += f"\n_{'  ·  '.join(meta_bits)}_"
         if r.get("preview"):
-            lines.append(f"\n{r['preview']}")
-    return mcp_core._redact_history_output("\n".join(lines))
+            rest += f"\n\n{r['preview']}"
+        listed.append((title, rest))
+    return _listing_reply(f"\U0001f5c2\ufe0f Sessions on crew '{crew}'", listed, budget)
 
 
 def _crew_get_session(
@@ -645,6 +645,64 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
     return output
 
 
+#: What ends a session title cut short to fit a listing.
+_TITLE_CUT = " …[truncated]"
+
+
+def _listing_reply(heading: str, rows: list[tuple[Any, str]], budget: int | None) -> str:
+    """The session *rows* under *heading* and their count, redacted, fitted to *budget*.
+
+    A row is a session's title and the rest of its block. *budget* is the gateway's
+    ``read_budget`` for a caller whose engine cuts a tool result shorter than the
+    tool-reply cut. A listing that fits is the plain rendering. Otherwise a title
+    longer than a quarter of the limit is cut short (a stored title has no bound of
+    its own), the reply keeps the newest sessions that then fit, counts those in its
+    first line, and a line under it says how many older ones were left out. The newest
+    session is always kept: a block that passes the limit alone goes out whole, for
+    the tool layer to cut.
+
+    shortcut: the tool has no offset argument, so a session left out is reached by a
+    search, not by a second page.
+    """
+
+    def render(page: dict[str, Any]) -> str:
+        shown = page["entries"]
+        lines = [f"{heading} ({len(shown)}, newest first):"]
+        if len(shown) < len(rows):
+            lines.append(
+                f"Only the newest {len(shown)} of {len(rows)} sessions are listed, to fit "
+                f"one tool reply; the {len(rows) - len(shown)} older ones are left out. "
+                "search_chat_history finds an older session by its words."
+            )
+        return mcp_core._redact_history_output("\n".join([*lines, *shown]))
+
+    def block(name: str, rest: str) -> str:
+        return f"\n---\n**{name}**{rest}"
+
+    ceiling = MAX_RESPONSE_LEN if budget is None else min(budget, MAX_RESPONSE_LEN)
+    text = render({"entries": [block(name, rest) for name, rest in rows]})
+    # Unicode normalization turns one character into at most three, so a third of the
+    # ceiling fits without sanitizing.
+    if len(text) * 3 <= ceiling or len(sanitize_string(text)) <= ceiling:
+        return text
+    limit = MAX_READ_REPLY_CHARS if budget is None else min(budget, MAX_READ_REPLY_CHARS)
+    # A stored title has no bound of its own, so one session's could pass the limit alone.
+    cap = limit // 4
+    kept = max(cap - len(_TITLE_CUT), 0)
+    names = [(str(name), rest) for name, rest in rows]
+    blocks = [
+        block(name if len(name) <= cap else name[:kept] + _TITLE_CUT, rest) for name, rest in names
+    ]
+    # Sized by raw length, so the render below is usually the only one: fit_page_reply
+    # returns it when it fits, and leaves more out when sanitizing lengthens it.
+    room = limit - len(render({"entries": []}))
+    shown = 0
+    while shown < len(blocks) and room > len(blocks[shown]):
+        room -= len(blocks[shown]) + 1
+        shown += 1
+    return fit_page_reply({"entries": blocks[: max(shown, 1)]}, 0, render, budget)
+
+
 def _transcript_reply(header: str, messages: list[dict], budget: int | None = None) -> str:
     """*messages* under *header*, redacted, fitted to the tool-reply cut.
 
@@ -804,7 +862,7 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
     )
     if refusal:
         return refusal
-    refusal, _ = _owner_history_refusal(session_key)
+    refusal, budget = _owner_history_refusal(session_key)
     if refusal:
         return refusal
     limit = args.get("limit", 20)
@@ -817,7 +875,7 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
         refusal = _refuse_crew_read(session_key, "list_sessions")
         if refusal:
             return refusal
-        return _crew_list_sessions(crew, limit, session_key)
+        return _crew_list_sessions(crew, limit, session_key, budget)
 
     cl = _listing_log()
     list_ws: str | None = None if all_workspaces else mcp_core._caller_workspace(cl, session_key)
@@ -867,7 +925,7 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
             summaries = {str(k): str(v) for k, v in resp["summaries"].items() if v}
 
     scope_label = "across all workspaces" if all_workspaces else "in this workspace"
-    lines = [f"\U0001f5c2\ufe0f Sessions {scope_label} ({len(rows)}, newest first):"]
+    listed: list[tuple[str, str]] = []
     for r in rows:
         key = r["key"]
         title = r.get("title") or key
@@ -885,14 +943,13 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
             meta_bits.append(f"last active {last_active_utc:%Y-%m-%dT%H:%M} UTC")
         if created:
             meta_bits.append(f"created {_utc_minute(created)}")
-        lines.append("\n---")
-        lines.append(f"**{title}**  ·  `{key}`")
-        lines.append(f"_{'  ·  '.join(meta_bits)}_")
+        rest = f"  ·  `{key}`\n_{'  ·  '.join(meta_bits)}_"
         summary = summaries.get(key)
         if summary:
-            lines.append(f"\n{summary}")
+            rest += f"\n\n{summary}"
+        listed.append((title, rest))
 
-    output = mcp_core._redact_history_output("\n".join(lines))
+    output = _listing_reply(f"\U0001f5c2\ufe0f Sessions {scope_label}", listed, budget)
     mcp_core.sel().log_tool_invocation(
         session_key=session_key,
         source="mcp",
