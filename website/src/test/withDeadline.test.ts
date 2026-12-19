@@ -130,6 +130,12 @@ describe('withDeadline', () => {
       e => name(e) === 'TimeoutError')
   })
 
+  it('rejects with TimeoutError when the attempt ignores its signal', async () => {
+    // A step after the fetch (an auth refusal awaiting the shared refresh) never sees the abort.
+    await expect(withDeadline(20, undefined, () => new Promise<never>(() => {}))).rejects.toSatisfy(
+      e => name(e) === 'TimeoutError')
+  })
+
   it('resolves untouched when the attempt beats the deadline', async () => {
     await expect(withDeadline(5_000, undefined, () => Promise.resolve('ok'))).resolves.toBe('ok')
   })

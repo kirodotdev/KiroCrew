@@ -62,10 +62,18 @@ export function withDeadline<T>(
     outer?.removeEventListener('abort', relay)
   }
   try {
-    return attempt(ac.signal).then(
-      (value) => { release(); return value },
-      (e: unknown) => { release(); throw expired ?? e },
+    const settled = attempt(ac.signal).then(
+      (value) => value,
+      (e: unknown) => { throw expired ?? e },
     )
+    // The bound covers the whole attempt, not only the fetch its signal reaches: a step
+    // that ignores the signal (an auth refusal awaiting the shared silent refresh) still ends.
+    const bound = new Promise<never>((_, reject) => {
+      const fail = () => reject(expired ?? ac.signal.reason)
+      if (ac.signal.aborted) fail()
+      else ac.signal.addEventListener('abort', fail, { once: true })
+    })
+    return Promise.race([settled, bound]).finally(release)
   } catch (e) {
     release()   // a synchronous throw never reaches the handlers above
     throw e
