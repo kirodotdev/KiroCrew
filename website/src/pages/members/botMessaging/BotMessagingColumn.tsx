@@ -33,6 +33,9 @@ function Column({ bot, botLabel, children }: { bot: string; botLabel: string; ch
         {channel && (
           <div className="absolute inset-0 z-30 flex bg-bg">
             <ChannelPane
+              // Keyed: a channel's own state and its pending callbacks (a reaction
+              // that fails late) stay with it, never land in the next channel.
+              key={channel.id}
               bot={paneBot}
               channelId={channel.id}
               headerLead={(

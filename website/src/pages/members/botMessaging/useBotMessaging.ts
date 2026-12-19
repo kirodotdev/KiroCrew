@@ -155,7 +155,9 @@ export function useTimeline(channelId: string, latest: Msg[] | undefined) {
         // Joined to the rows held when it was asked for, then to the latest page as
         // it is now: a refresh that moved past them while it was out leaves a gap,
         // so it starts over from that page rather than show the rows around it.
-        const held = union(page, union(p.rows, latest ?? []))
+        // The held copies win over the page captured at the ask (an edit shown
+        // since), and the latest page as it is now wins over both.
+        const held = union(page, union(latest ?? [], p.rows))
         const now = latestNow.current ?? []
         if (now.length > 0 && held.length > 0 && now[0].id > held[held.length - 1].id) return fresh(channelId)
         return { ...p, rows: union(held, now), fetched: true, more: page.length >= TIMELINE_PAGE, loading: false }

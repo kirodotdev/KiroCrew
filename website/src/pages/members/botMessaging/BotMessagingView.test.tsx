@@ -416,6 +416,21 @@ describe('Bot messaging channel pane', () => {
     cleanup()
   })
 
+  it('a reaction that fails after a switch shows no error in the next channel', async () => {
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([TEAM, OPS])
+    let fail: (e: Error) => void = () => {}
+    vi.spyOn(botMessagingApi, 'addReaction').mockImplementation(() => new Promise<void>((_r, reject) => { fail = reject }))
+    await act(async () => { renderIn(<BotMessagingColumn bot="momo" botLabel="Momo Helper"><span /></BotMessagingColumn>) })
+    await act(async () => { botMessagingView.openChannel('team') })
+    await screen.findByText('hi')
+    await react('thumbs-up')
+    await act(async () => { botMessagingView.openChannel('ops') })
+    await screen.findByText('hi')
+    await act(async () => { fail(new Error('offline')) })
+    expect(screen.queryByTestId('bot-messaging-action-error')?.textContent ?? '').toBe('')
+    cleanup()
+  })
+
   it('a channel left open reads as closed once bot messaging is off', async () => {
     act(() => { botMessagingView.openChannel('team') })
     let open: string | null = 'unset'
@@ -598,6 +613,35 @@ describe('Bot messaging channel pane', () => {
     expect(screen.getByText('m101 edited')).toBeInTheDocument()
   })
 
+  it('a page that answers late does not undo an edit shown meanwhile', async () => {
+    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
+    let latest = rows(201, 400)
+    let answer: (page: Msg[]) => void = () => {}
+    let asks = 0
+    vi.spyOn(botMessagingApi, 'listMessages').mockImplementation((_id, before) => {
+      if (!before) return Promise.resolve(latest)
+      asks += 1
+      return asks === 1 ? Promise.resolve(rows(1, 200)) : new Promise<Msg[]>(r => { answer = r })
+    })
+    let live: () => void = () => {}
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => { live = cb; return () => {} })
+    renderPane()
+    await screen.findByText('m400')
+    await act(async () => { fireEvent.click(screen.getByTestId('bot-messaging-show-older')) })
+    await screen.findByText('m1')
+    // A second page above is asked for and left out while row 201 is edited and
+    // then pushed off the latest page.
+    await act(async () => { fireEvent.click(screen.getByTestId('bot-messaging-show-older')) })
+    latest = [{ ...latest[0], text: 'm201 edited' }, ...latest.slice(1)]
+    await act(async () => { live() })
+    await screen.findByText('m201 edited')
+    latest = [...rows(202, 400), { id: 401, by: 'momo', ts: 1901, text: 'm401', reacts: {} }]
+    await act(async () => { live() })
+    await screen.findByText('m401')
+    await act(async () => { answer([]) })
+    expect(screen.getByText('m201 edited')).toBeInTheDocument()
+  })
+
   it('a page still loading for one channel does not hold another channel\'s control', async () => {
     const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([TEAM, OPS])
@@ -619,6 +663,35 @@ describe('Bot messaging channel pane', () => {
     expect(screen.getByTestId('bot-messaging-show-older')).not.toBeDisabled()
     await act(async () => { fail(new Error('offline')) })
     expect(screen.queryByTestId('bot-messaging-older-error')?.textContent ?? '').toBe('')
+  })
+
+  it('older unread messages loaded above are not read until the pane shows them', async () => {
+    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 250 }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockImplementation(async (_id, before) => (before ? rows(51, 100) : rows(101, 300)))
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue(undefined)
+    // 100px rows by id from 51, in a 100px pane scrolled to its end (row 300).
+    const isPane = (el: HTMLElement) => el.dataset.testid === 'bot-messaging-messages'
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return isPane(this) ? 25000 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return isPane(this) ? 100 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? (Number(this.dataset.msgId) - 51) * 100 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? 100 : 0 })
+    renderPane()
+    await screen.findByText('m300')
+    const pane = screen.getByTestId('bot-messaging-messages')
+    let top = 24900
+    Object.defineProperty(pane, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v } })
+    await act(async () => { fireEvent.scroll(pane) })
+    await act(async () => { fireEvent.click(screen.getByTestId('bot-messaging-show-older')) })
+    await screen.findByText('m51')
+    // Loaded, not shown: the pane still shows only the newest row.
+    await act(async () => { fireEvent.scroll(pane) })
+    expect(mark).not.toHaveBeenCalled()
+    await act(async () => {
+      pane.scrollTop = 0
+      fireEvent.scroll(pane)
+    })
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 300))
   })
 
   it('an unread reply below the fold is marked read only once the pane reaches it', async () => {

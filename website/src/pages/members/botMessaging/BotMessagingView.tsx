@@ -522,11 +522,17 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, headerLea
   const draftHeld = useBotMessagingDraftHeld()
   const unread = c?.unread ?? 0
   // Read only through the newest message the owner has reached in the scroll pane
-  // (ConversationBody reports it), never through one still below the fold.
-  const [reached, setReached] = useState({ ch: channelId, id: 0 })
+  // (ConversationBody reports it), never through one still below the fold; and
+  // `low`, the oldest row the pane has shown, so a page loaded above is not read
+  // until the owner scrolls up to it.
+  const [reached, setReached] = useState({ ch: channelId, id: 0, low: Infinity })
   const shownThrough = reached.ch === channelId ? reached.id : 0
-  const onReached = useCallback((id: number) => {
-    setReached(r => (r.ch === channelId ? (id > r.id ? { ch: channelId, id } : r) : { ch: channelId, id }))
+  const shownFrom = reached.ch === channelId ? reached.low : Infinity
+  const onReached = useCallback((id: number, low: number) => {
+    setReached(r => {
+      if (r.ch !== channelId) return { ch: channelId, id, low }
+      return id > r.id || low < r.low ? { ch: channelId, id: Math.max(id, r.id), low: Math.min(low, r.low) } : r
+    })
   }, [channelId])
   // One try per message shown: a refused mark is not sent again until a newer
   // message shows, so a mark the server keeps refusing cannot loop.
@@ -535,14 +541,19 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, headerLea
   // The unread messages are the newest ones by others: when there are more of them
   // than such rows are loaded and older pages are left, some were never shown, and
   // a mark through the newest would clear them too. No mark until they are loaded.
-  const unreadHidden = paging.hasOlder && unread > msgs.filter(m => !m.system && m.by !== me).length
+  const others = msgs.filter(m => !m.system && m.by !== me)
+  const unreadHidden = paging.hasOlder && unread > others.length
+  // The oldest unread message, loaded: a mark is a cursor that reads everything at
+  // or below it, so none goes until the pane has shown that one too.
+  const oldestUnread = unread > 0 ? others[others.length - unread]?.id ?? 0 : 0
+  const unreadShown = shownFrom <= oldestUnread
   useEffect(() => {
     const key = `${channelId}:${shownThrough}`
-    if (unread > 0 && isMember && !unreadHidden && history.isSuccess && shownThrough > 0 && tried.current !== key) {
+    if (unread > 0 && isMember && !unreadHidden && unreadShown && history.isSuccess && shownThrough > 0 && tried.current !== key) {
       tried.current = key
       markRead(channelId, shownThrough).then(() => setMarkFailed(false), () => setMarkFailed(true))
     }
-  }, [channelId, unread, isMember, unreadHidden, history.isSuccess, shownThrough]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [channelId, unread, isMember, unreadHidden, unreadShown, history.isSuccess, shownThrough]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!c) return null
   return (
     <ConversationBody
@@ -576,8 +587,9 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
   infoOpen?: boolean
   headerLead?: ReactNode
   notice?: ReactNode
-  /** Told the newest message id whose row the scroll pane has shown in full. */
-  onReached?: (id: number) => void
+  /** Told the newest message id whose row the scroll pane has shown in full, and
+   *  the oldest one it shows now. */
+  onReached?: (id: number, low: number) => void
 }) {
   const { t } = useTranslation()
   const title = useTitle(c, bot)
@@ -602,15 +614,17 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
     const bottom = el.scrollTop + el.clientHeight
     const atBottom = bottom >= el.scrollHeight - 8
     setBelow(!atBottom)
-    if (atBottom) {
-      onReached(real[real.length - 1].id)
-      return
-    }
+    // Every row shows when they all fit; else the ones whose box meets the view.
+    const fits = el.scrollHeight <= el.clientHeight
     let seen = 0
+    let low = Infinity
     el.querySelectorAll<HTMLElement>('[data-msg-id]').forEach(row => {
-      if (row.offsetTop + row.offsetHeight <= bottom) seen = Math.max(seen, Number(row.dataset.msgId))
+      const id = Number(row.dataset.msgId)
+      if (fits || (row.offsetTop < bottom && row.offsetTop + row.offsetHeight > el.scrollTop)) low = Math.min(low, id)
+      if (row.offsetTop + row.offsetHeight <= bottom) seen = Math.max(seen, id)
     })
-    if (seen > 0) onReached(seen)
+    if (atBottom) seen = real[real.length - 1].id
+    if (seen > 0) onReached(seen, low)
   }, [msgs, onReached, infoOpen])
   useEffect(() => { report() }, [report])
   useEffect(() => {
