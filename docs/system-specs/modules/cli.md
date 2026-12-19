@@ -2536,7 +2536,8 @@ else in an update route calls `dep_sync.sync_or_reinstall` or
    that cannot be installed fails the update. An update that finds its release
    already promoted (the unattended update built it earlier, before an extra
    reached the running tree) and that tree lacking a package a carried extra
-   needs (`wheel_engine_extras.missing_from_tree`, read off that tree's own pins)
+   needs, or holding it at a version outside its pin
+   (`wheel_engine_extras.missing_from_tree`, read off that tree's own pins)
    rebuilds that release like any update, with the carried extras in the one pip
    command, after pointing the stable link back at the running tree before
    anything else that update does, so a failed update leaves the running tree as

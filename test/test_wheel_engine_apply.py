@@ -479,7 +479,12 @@ class TestApplyWheelUpdateOrchestration:
         assert not (promoted / wheel_engine._SHADOW_SENTINEL).exists()
 
     def _promoted_9_9_9(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, has_sdk: bool
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        *,
+        has_sdk: bool,
+        sdk_version: str = "1.4.0",
     ) -> tuple[ManagedVenvLayout, list[str]]:
         """9.9.9 promoted by the unattended update, whose own metadata pins lark-oapi
         for `feishu`, while the running tree, the legacy venv, carries `feishu`."""
@@ -497,11 +502,13 @@ class TestApplyWheelUpdateOrchestration:
         if has_sdk:
             installed["lark-oapi"] = ()
         for name, requires in installed.items():
-            info = site / f"{name.replace('-', '_')}-9.9.9.dist-info"
+            version = sdk_version if name == "lark-oapi" else "9.9.9"
+            info = site / f"{name.replace('-', '_')}-{version}.dist-info"
             info.mkdir(parents=True)
             lines = "".join(f"Requires-Dist: {r}\n" for r in requires)
             (info / "METADATA").write_text(
-                f"Metadata-Version: 2.1\nName: {name}\nVersion: 9.9.9\n{lines}", encoding="utf-8"
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n{lines}",
+                encoding="utf-8",
             )
         os.symlink(str(promoted.resolve()), str(layout.stable_link))
         monkeypatch.setattr(wheel_engine, "_carried_extras", lambda: ("feishu",))
@@ -544,6 +551,22 @@ class TestApplyWheelUpdateOrchestration:
         assert layout.stable_link.resolve(strict=True) == promoted.resolve()
         assert calls == ([] if has_sdk else ["manifest", "download", "build", "verify"])
         assert extras == ([] if has_sdk else [("feishu",)])
+
+    def test_a_promoted_tree_with_the_sdk_outside_its_pin_is_built_again(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """lark-oapi 2.0 in the promoted tree does not meet 9.9.9's `<2,>=1.4` pin
+        for `feishu`, so it counts as missing and the release is built again."""
+        layout, calls = self._promoted_9_9_9(
+            monkeypatch, tmp_path, has_sdk=True, sdk_version="2.0.0"
+        )
+        extras = self._rebuild(monkeypatch, calls)
+
+        result = self._apply()
+
+        assert result == layout.versioned_tree("9.9.9")
+        assert calls == ["manifest", "download", "build", "verify"]
+        assert extras == [("feishu",)]
 
     @pytest.mark.parametrize(
         ("refused", "error"),

@@ -10,6 +10,7 @@ carried extras.
 from __future__ import annotations
 
 import logging
+from importlib import metadata as _metadata
 from pathlib import Path
 from typing import Final
 
@@ -23,6 +24,7 @@ from kiro_crew.platform.wheel_engine_contract import (
 )
 from kiro_crew.release_channel import distribution_name
 from packaging.requirements import Requirement
+from packaging.version import InvalidVersion
 
 # The update's own logger: its log lines and tests filter on this name.
 logger = logging.getLogger("kiro_crew.platform.wheel_engine")
@@ -70,8 +72,9 @@ def missing_from_tree(tree: Path, extras: tuple[str, ...]) -> list[str]:
     """The requirements the carried *extras* need that *tree* does not have.
 
     Read off *tree*'s own Kiro Crew ``Requires-Dist`` lines gated on one of
-    *extras*, minus the distributions installed in *tree*. The apply reads it for
-    the tree the stable link already names: an empty list lets it finish the
+    *extras*, minus the distributions installed in *tree* at a version the pin
+    allows: one installed outside its pin counts as missing. The apply reads it
+    for the tree the stable link already names: an empty list lets it finish the
     handoff, anything else makes it build that release again with the extras.
     """
     found = _extras._installed(_extras.site_packages(tree))
@@ -84,7 +87,17 @@ def missing_from_tree(tree: Path, extras: tuple[str, ...]) -> list[str]:
             marker is not None
             and not marker.evaluate({"extra": ""})
             and any(marker.evaluate({"extra": extra}) for extra in extras)
-            and _extras.dist_name(req.name) not in found
+            and not _satisfies(found.get(_extras.dist_name(req.name)), req)
         ):
             missing.append(str(req))
     return missing
+
+
+def _satisfies(dist: _metadata.Distribution | None, req: Requirement) -> bool:
+    """Whether *dist* is installed at a version *req*'s specifier allows."""
+    if dist is None:
+        return False
+    try:
+        return req.specifier.contains(dist.version, prereleases=True)
+    except InvalidVersion:
+        return False
