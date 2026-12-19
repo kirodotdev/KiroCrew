@@ -607,22 +607,15 @@ def _keep(_stmt: ast.stmt) -> bool:
 
 
 def _timing_point(stmt: ast.stmt) -> bool:
-    """``turn_timing.lap``/``lap_start`` (no-ops off, pinned above) and the fabric's
-    ``pre_claim_*`` marks (main's line ignores them, ``test_turn_timing.py``)."""
+    """``turn_timing.lap``/``lap_start`` and the fabric's ``pre_claim_*`` marks through
+    ``turn_timing.fabric_mark``: each a no-op off (``test_turn_timing.py``)."""
     call = stmt.value if isinstance(stmt, ast.Expr) else None
     if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
         return False
     owner = call.func.value
     if not (isinstance(owner, ast.Name) and owner.id == "turn_timing"):
         return False
-    if call.func.attr in ("lap", "lap_start"):
-        return True
-    first = call.args[0] if call.args else None
-    return (
-        call.func.attr == "mark"
-        and isinstance(first, ast.Constant)
-        and str(first.value).startswith("pre_claim_")
-    )
+    return call.func.attr in ("lap", "lap_start", "fabric_mark")
 
 
 def _other_lanes_boot_lines(stmt: ast.stmt) -> bool:
