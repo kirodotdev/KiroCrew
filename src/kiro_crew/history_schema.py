@@ -117,6 +117,7 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         "tags",
         "forked_from",
         "forked_from_created_at",
+        "fork_copy_end_mid",
         "fork_point_mid",
         "fork_point_ts",
         "fork_direction",
@@ -291,6 +292,9 @@ def carry_provenance(dest: dict, src: dict) -> None:
 #: than exclude the machine callers it happens to know about: an unmarked row
 #: simply does not count, which keeps the next machine caller harmless by default.
 HUMAN_TURN_META_KEY = "human"
+
+#: The row was stamped at delivery after a queue or hold, not at send time.
+DELAYED_DELIVERY_META_KEY = "delayed_delivery"
 
 #: ``meta`` key marking a row whose turn first ran WITHOUT the person's authority
 #: over session directives (an app's, a peer session's or a restored queue card's
