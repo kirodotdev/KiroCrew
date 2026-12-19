@@ -14527,11 +14527,11 @@
         "effort_model_unknown_hint": "Le modèle est choisi à l'exécution, donc l'effort ne s'applique que si le modèle résolu le prend en charge. Par défaut, l'effort est High."
       },
       "audience": {
-        "all_sources": "Toutes les sources",
+        "all_sources": "Tous les Bots",
         "global": "Global (tous les Bots)",
-        "show_documents_for": "Afficher les documents de",
+        "show_documents_for": "Bot",
         "bots_failed": "Impossible de charger les Bots.",
-        "for_bot": "Pour {{name}}",
+        "for_bot": "Uniquement pour le Bot {{name}}",
         "removed_bot": "un Bot supprimé",
         "add_for": "Disponible pour"
       }

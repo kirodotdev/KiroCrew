@@ -14972,11 +14972,11 @@
         "word_count_other": "{{n}} sözcük"
       },
       "audience": {
-        "all_sources": "Tüm kaynaklar",
+        "all_sources": "Tüm Bot'lar",
         "global": "Genel (tüm Bot'lar)",
-        "show_documents_for": "Belgeleri gösterilecek",
+        "show_documents_for": "Bot",
         "bots_failed": "Bot'lar yüklenemedi.",
-        "for_bot": "{{name}} için",
+        "for_bot": "Yalnızca Bot {{name}} için",
         "removed_bot": "kaldırılmış bir bot",
         "add_for": "Kimin için"
       }

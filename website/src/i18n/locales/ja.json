@@ -13831,11 +13831,11 @@
         "effort_model_unknown_hint": "モデルは実行時に選択されるため、effort は解決されたモデルが対応している場合にのみ適用されます。デフォルトは High の effort で動きます。"
       },
       "audience": {
-        "all_sources": "すべてのソース",
+        "all_sources": "すべての Bot",
         "global": "グローバル（すべての Bot）",
-        "show_documents_for": "表示する文書",
+        "show_documents_for": "Bot",
         "bots_failed": "Bot の一覧を読み込めませんでした。",
-        "for_bot": "{{name}} 用",
+        "for_bot": "Bot {{name}} 専用",
         "removed_bot": "削除された Bot",
         "add_for": "対象"
       }

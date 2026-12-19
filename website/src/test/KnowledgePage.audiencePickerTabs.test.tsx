@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
 /**
- * "Show documents for" shows only on the tabs it filters: List (and its
+ * The Bot picker shows only on the tabs it filters: List (and its
  * search) and Sources. The Graph and Settings read every source, so a picker
  * there would claim a filter that is not applied (GPT 6.1 on PR #53649).
  * The real page; only the API, the lazy graph and the settings body are stubbed.
@@ -54,7 +54,7 @@ async function openTab(name: RegExp) {
   await userEvent.click(await screen.findByRole('tab', { name }))
 }
 
-const picker = () => screen.queryByRole('combobox', { name: 'Show documents for' })
+const picker = () => screen.queryByRole('combobox', { name: 'Bot' })
 
 describe('KnowledgePage — the audience picker shows where it filters', () => {
   it('shows on List', async () => {

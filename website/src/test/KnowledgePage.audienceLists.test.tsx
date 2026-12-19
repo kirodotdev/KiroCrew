@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
 /**
- * Every list the List tab shows follows the "Show documents for" picker, the
+ * Every list the List tab shows follows the page's Bot picker, the
  * way /items and /source-counts do: an expanded source group (the No source
  * group included) and a document's related items (GPT 6.1 on PR #53649).
  * The real page; only the API and the markdown body are stubbed.

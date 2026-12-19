@@ -1,5 +1,5 @@
 // The Add Source form picks whom a new source is for with its own "For" choice,
-// which starts from the page's "Show documents for" picker. The picker alone
+// which starts from the page's Bot picker. The picker alone
 // no longer decides it (UX review on #53649).
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'

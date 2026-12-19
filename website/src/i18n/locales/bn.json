@@ -14179,11 +14179,11 @@
         "effort_model_unknown_hint": "মডেল রান টাইমে বেছে নেওয়া হয়, তাই effort প্রযোজ্য হয় শুধুমাত্র যখন নির্ধারিত মডেল এটি সমর্থন করে। ডিফল্ট High effort ব্যবহার করে।"
       },
       "audience": {
-        "all_sources": "সব উৎস",
+        "all_sources": "সব Bot",
         "global": "গ্লোবাল (সব Bot)",
-        "show_documents_for": "যার নথি দেখাবে",
+        "show_documents_for": "Bot",
         "bots_failed": "Bot তালিকা লোড করা যায়নি।",
-        "for_bot": "{{name}}-এর জন্য",
+        "for_bot": "শুধু Bot {{name}}-এর জন্য",
         "removed_bot": "সরানো একটি Bot",
         "add_for": "কার জন্য"
       }

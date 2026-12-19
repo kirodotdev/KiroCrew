@@ -14179,11 +14179,11 @@
         "effort_model_unknown_hint": "Das Modell wird zur Laufzeit gewählt, daher gilt der Aufwand nur, wenn das aufgelöste Modell ihn unterstützt. Standard läuft mit High-Aufwand."
       },
       "audience": {
-        "all_sources": "Alle Quellen",
+        "all_sources": "Alle Bots",
         "global": "Global (alle Bots)",
-        "show_documents_for": "Dokumente zeigen für",
+        "show_documents_for": "Bot",
         "bots_failed": "Die Bots konnten nicht geladen werden.",
-        "for_bot": "Für {{name}}",
+        "for_bot": "Nur für Bot {{name}}",
         "removed_bot": "einen entfernten Bot",
         "add_for": "Verfügbar für"
       }

@@ -388,12 +388,14 @@ export interface AddAudienceDraft {
   handledFailure?: IngestionJob
 }
 
-export default function SourcesList({ audience = '', audienceBots = [], addFor: pageFor, setAddFor: setPageFor, audienceDraft: pageDraft, onIngest, uploadNamespace, setUploadNamespace, namespaces, ingestionJobs, uploadAccept, supportedFormatsDisplay, acceptsNoExtension }: {
+export default function SourcesList({ audience = '', audienceBots = [], addFor: pageFor, setAddFor: setPageFor, audienceDraft: pageDraft, onShowAddChange, onIngest, uploadNamespace, setUploadNamespace, namespaces, ingestionJobs, uploadAccept, supportedFormatsDisplay, acceptsNoExtension }: {
   /** The page's audience picker: which sources show, and where the form's For starts. */
   audience?: string; audienceBots?: AudienceBot[]
   /** The form's For value, when the page holds it (see `addFor` below). */
   addFor?: string; setAddFor?: (v: string) => void
   audienceDraft?: React.MutableRefObject<AddAudienceDraft>
+  /** Told when the add form opens or closes, and closed when this list unmounts. */
+  onShowAddChange?: (open: boolean) => void
   onIngest: (files: File[], bot: string | undefined) => void; uploadNamespace: string; setUploadNamespace: (v: string) => void
   namespaces: NamespaceInfo[]; ingestionJobs: IngestionJob[]
   // Derived once in index.tsx next to `uploadAccept` (same source list, so the
@@ -414,6 +416,11 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
   // The MB figure is rounded for display, so the pre-check uses the exact bytes.
   const maxUploadBytes = maxUploadMb === null ? null : servedUploadMb(dashCfg?.knowledge_upload_max_bytes)
   const [showAdd, setShowAdd] = useState(false)
+  // The page's notices hand off to the chat only while no draft is open.
+  useEffect(() => {
+    onShowAddChange?.(showAdd)
+    return () => onShowAddChange?.(false)
+  }, [showAdd, onShowAddChange])
   // Whom a new source is for ('' is Global), held by the page so a tab switch
   // that remounts this list keeps it. Set once when a closed form opens, from
   // the page picker's own value, never from the loaded bot list, so it does not

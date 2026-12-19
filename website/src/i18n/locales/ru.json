@@ -14875,11 +14875,11 @@
         "effort_model_unknown_hint": "Модель выбирается во время выполнения, поэтому effort применяется, только если выбранная модель его поддерживает. По умолчанию используется effort High."
       },
       "audience": {
-        "all_sources": "Все источники",
+        "all_sources": "Все Bot",
         "global": "Глобально (все Bot)",
-        "show_documents_for": "Показать документы для",
+        "show_documents_for": "Bot",
         "bots_failed": "Не удалось загрузить список Bot.",
-        "for_bot": "Для {{name}}",
+        "for_bot": "Только для Bot {{name}}",
         "removed_bot": "удалённого Bot",
         "add_for": "Доступно для"
       }

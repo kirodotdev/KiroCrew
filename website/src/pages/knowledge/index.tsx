@@ -297,6 +297,8 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   // its form opens; it lives here so a tab switch keeps it (#53649).
   const [addFor, setAddFor] = useState('')
   const audienceDraft = useRef<AddAudienceDraft>({ form: 'closed' })
+  // Whether SourcesList's Add Source form is open, for the notices out here.
+  const [addOpen, setAddOpen] = useState(false)
   // Whose documents the page shows and adds: '' every source, 'global', or a
   // bot's name. The Memory page links here with ?audience=<bot>.
   const [audience, setAudience] = useState(() => new URLSearchParams(window.location.search).get(AUDIENCE_PARAM) ?? '')
@@ -787,13 +789,17 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         )}
         {audienceFilters && audienceBotsError ? (
           <div className="pb-3">
-            <ErrorNotice askAgent testId="knowledge-audience-bots-error"
+            {/* No hand-off while the Add Source form is open: navigating to the
+                chat would discard its unsaved name, path, link and KB drafts. */}
+            <ErrorNotice askAgent={!addOpen} testId="knowledge-audience-bots-error"
               title={i18nT('pages.knowledge.audience.bots_failed')}
               message={errMessage(audienceBotsError)} />
           </div>
         ) : null}
-        <EmbeddingStatus />
-        {isEmpty && tab === 'list' ? (
+        <EmbeddingStatus handOff={!addOpen} />
+        {/* A document picked elsewhere (the Graph) shows its detail even when
+            the picked audience has none of its own. */}
+        {isEmpty && tab === 'list' && !selectedId ? (
           <>
             {listFilterBar}
             <div className="flex flex-col items-center justify-center py-12 animate-rise" data-testid="knowledge-onboarding">
@@ -926,7 +932,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         ) : tab === 'settings' ? (
           <SettingsTab />
         ) : (
-          <SourcesList audience={audience} audienceBots={audienceBots} addFor={addFor} setAddFor={setAddFor} audienceDraft={audienceDraft} onIngest={handleFiles} uploadNamespace={uploadNamespace} setUploadNamespace={setUploadNamespace} namespaces={namespaces} ingestionJobs={ingestion.jobs} uploadAccept={uploadAccept} supportedFormatsDisplay={supportedFormatsDisplay} acceptsNoExtension={acceptsNoExtension} />
+          <SourcesList audience={audience} audienceBots={audienceBots} addFor={addFor} setAddFor={setAddFor} audienceDraft={audienceDraft} onShowAddChange={setAddOpen} onIngest={handleFiles} uploadNamespace={uploadNamespace} setUploadNamespace={setUploadNamespace} namespaces={namespaces} ingestionJobs={ingestion.jobs} uploadAccept={uploadAccept} supportedFormatsDisplay={supportedFormatsDisplay} acceptsNoExtension={acceptsNoExtension} />
         )}
       </div>
 

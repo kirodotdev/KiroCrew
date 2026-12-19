@@ -7768,11 +7768,11 @@
         "effort_model_unknown_hint": "The model is picked at run time, so effort applies only when the resolved model supports it. Default runs High effort."
       },
       "audience": {
-        "all_sources": "All sources",
+        "all_sources": "All bots",
         "global": "Global (every bot)",
-        "show_documents_for": "Show documents for",
+        "show_documents_for": "Bot",
         "bots_failed": "Couldn't load the bots.",
-        "for_bot": "For {{name}}",
+        "for_bot": "Only for bot {{name}}",
         "removed_bot": "a removed bot",
         "add_for": "Available to"
       }
