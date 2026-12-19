@@ -397,7 +397,25 @@ def test_legacy_escaped_row_reaffirmed_with_identical_value_is_a_no_op(
 
 @pytest.mark.parametrize("store", ["v2"], indirect=True)
 def test_reaffirmed_fact_with_new_provenance_does_not_create_conflict_proposal(store):
-    fact(store, value="aurora")
+    initial = fact(store, value="aurora")
+    initial_rev = initial["record_revision"]
+    initial_meta = store.db.execute(
+        "SELECT source_ref, observed_at, revision FROM memory_record_meta WHERE record_id='key:user.work_email'"
+    ).fetchone()
+    assert initial_meta is not None
+
+    # Create a real pending conflict proposal for a different value first.
+    pending_msg = store.set_semantic(
+        "user.work_email",
+        "borealis",
+        0.9,
+        "consolidation:chat:alice",
+        metadata={"source_ref": "span-1"},
+    )
+    assert pending_msg is not None
+
+    # Reaffirming the stored value with new provenance must be a no-op that
+    # preserves the owner's provenance and does not bump revision.
     result = store.set_semantic(
         "user.work_email",
         "aurora",
@@ -410,14 +428,19 @@ def test_reaffirmed_fact_with_new_provenance_does_not_create_conflict_proposal(s
         store.db.execute(
             "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
         ).fetchone()[0]
-        == 0
-    )
-    assert (
-        store.db.execute(
-            "SELECT COUNT(*) FROM memory_revisions WHERE operation='observe'"
-        ).fetchone()[0]
         == 1
     )
+    after_meta = store.db.execute(
+        "SELECT source_ref, observed_at, revision FROM memory_record_meta WHERE record_id='key:user.work_email'"
+    ).fetchone()
+    assert after_meta == initial_meta
+    assert after_meta[2] == initial_rev
+    # The existing pending proposal's base_revision still matches current revision.
+    pending_base_rev = store.db.execute(
+        "SELECT base_revision FROM memory_revisions WHERE status='conflict'"
+    ).fetchone()[0]
+    assert pending_base_rev == after_meta[2]
+
     # A non-provenance metadata change still creates a conflict proposal.
     proposal = store.set_semantic(
         "user.work_email",
@@ -431,7 +454,7 @@ def test_reaffirmed_fact_with_new_provenance_does_not_create_conflict_proposal(s
         store.db.execute(
             "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
         ).fetchone()[0]
-        == 1
+        == 2
     )
 
 

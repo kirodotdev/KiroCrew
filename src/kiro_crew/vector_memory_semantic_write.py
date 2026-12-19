@@ -172,13 +172,21 @@ def _write_semantic(
                     "source_ref": correction.source_ref,
                     "observed_at": correction.observed_at,
                 }
-            metadata_changed = bool(
-                existing
-                and metadata
-                and any(
-                    current.get(field, "") != value
+            non_provenance_metadata = (
+                {
+                    field: value
                     for field, value in metadata.items()
                     if field not in record_meta._PROPOSAL_PROVENANCE
+                }
+                if metadata
+                else None
+            )
+            metadata_changed = bool(
+                existing
+                and non_provenance_metadata
+                and any(
+                    current.get(field, "") != value
+                    for field, value in non_provenance_metadata.items()
                 )
             )
             changed = bool(
@@ -225,10 +233,16 @@ def _write_semantic(
                     _log_kept_value(key, reason, event_id)
                 return reason
             if private_policy and existing and not changed and source != "user_explicit":
-                # A model reaffirming an owner fact must not erase its origin.
-                if metadata:
+                # A model reaffirming an owner fact must not erase its origin
+                # or bump the revision (which would make pending proposals stale).
+                if non_provenance_metadata:
                     self._record_mutation(
-                        kind, key, before, source, metadata=metadata, operation="observe"
+                        kind,
+                        key,
+                        before,
+                        source,
+                        metadata=non_provenance_metadata,
+                        operation="observe",
                     )
                 if not _consolidation:
                     self.db.commit()
