@@ -12481,6 +12481,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.background_compaction",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: background_compaction",
+      "help": "Turn on the 'background_compaction' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.bot_chat_app_tools",
       "kind": "core",
       "type": "boolean",

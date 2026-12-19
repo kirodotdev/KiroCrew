@@ -233,6 +233,7 @@ async def run_bg_oneliner(
     start_priority: StartPriority = StartPriority.BACKGROUND,
     memory_gate: bool = True,
     confirm_session: Callable[[Any], Awaitable[None]] | None = None,
+    prompt_gate: Callable[[], None] | None = None,
 ) -> str:
     """Stream a single prompt through an ephemeral background session and return
     the accumulated text.
@@ -241,6 +242,9 @@ async def run_bg_oneliner(
     set and before anything is sent; raising refuses the turn, and the session
     is destroyed as after any other failure. For a caller that must judge what
     this session itself consumed, which a check before acquisition cannot see.
+    ``prompt_gate`` is handed to the session's prompt, which calls it as close to
+    the write as the session allows (under the write lock on a Kiro handle); a
+    raise there ends the turn with nothing sent.
 
     ``start_priority`` orders the session's start; FOREGROUND only for a caller a
     person is waiting on (rule: ``kiro_crew.start_priority``). A BACKGROUND call
@@ -348,7 +352,10 @@ async def run_bg_oneliner(
         # quoted history, not an attachment. Inlining it would send image blocks
         # that a text-only background model rejects, so the turn goes out
         # text-only; the scrub only swaps a readable reference for the marker.
-        async for event in session.prompt(strip_image_refs(prompt), allow_image=False):
+        prompt_kwargs: dict[str, Any] = {"allow_image": False}
+        if prompt_gate is not None:
+            prompt_kwargs["prompt_gate"] = prompt_gate
+        async for event in session.prompt(strip_image_refs(prompt), **prompt_kwargs):
             text = refusal.fold(event, text)
             if event.kind == EVENT_TEXT_CHUNK:
                 if max_output_bytes is not None:
