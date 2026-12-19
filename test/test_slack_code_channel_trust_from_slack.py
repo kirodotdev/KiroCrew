@@ -411,7 +411,7 @@ def test_trust_on_a_card_whose_prompt_is_gone_changes_no_mode(chan: Any) -> None
 def test_a_channel_card_spent_inside_the_mode_change_grants_nothing(
     chan: Any, monkeypatch: Any
 ) -> None:
-    """The prompt is answered during apply_approval_mode's own await (a declared override)."""
+    """The prompt is answered during apply_approval_mode's own await (a launch grant)."""
     ts = _post_card(chan)
 
     async def click() -> asyncio.Future:
@@ -424,7 +424,10 @@ def test_a_channel_card_spent_inside_the_mode_change_grants_nothing(
             wait_until(fut.done)
 
         override = SimpleNamespace(
-            is_declared=True, deactivate=lambda _who: spend(), is_active=lambda: False
+            is_declared=False,
+            is_cli_launch=True,
+            deactivate=lambda _who: spend(),
+            is_active=lambda: False,
         )
         monkeypatch.setattr(chat_handlers, "safety_override", lambda: override)
         assert await approval_picker.handle_trust_call(chan.orch, _click(OWNER, ts))
