@@ -1931,6 +1931,40 @@ ExecStart={ path="}"
   return 1
 }
 
+# The data home a loaded launchd agent serves, from its `launchctl print`
+# output ($1): the KIROCREW_HOME in its own `environment` block (the service
+# install bakes it into the plist), else `<its HOME>/.kiro/crew`. The
+# `default` and `inherited` environment blocks are launchd's, not the agent's.
+# A leading `~` is expanded against the agent's HOME, as config_dir() does.
+_rg_launchd_home() {
+  printf '%s\n' "$1" | awk -v dflt="$HOME" '
+    $0 == "\tenvironment = {" { inb = 1; next }
+    inb && $0 == "\t}" { inb = 0 }
+    inb && index($0, "\t\tKIROCREW_HOME => ") == 1 { kh = substr($0, 20) }
+    inb && index($0, "\t\tHOME => ") == 1 { h = substr($0, 11) }
+    END {
+      if (h == "") h = dflt
+      if (kh == "") kh = h "/.kiro/crew"
+      else if (kh == "~") kh = h
+      else if (substr(kh, 1, 2) == "~/") kh = h substr(kh, 2)
+      print kh
+    }'
+}
+
+# Whether two paths name one directory: physical paths when both exist (a
+# symlinked home matches its target), else the paths with trailing `/` cut.
+_rg_same_dir() {
+  _rg_a="$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P)" || _rg_a=""
+  _rg_b="$(CDPATH= cd -P -- "$2" 2>/dev/null && pwd -P)" || _rg_b=""
+  if [ -z "$_rg_a" ] || [ -z "$_rg_b" ]; then
+    _rg_a="$1"
+    _rg_b="$2"
+    while [ "${_rg_a%/}" != "$_rg_a" ] && [ "$_rg_a" != / ]; do _rg_a="${_rg_a%/}"; done
+    while [ "${_rg_b%/}" != "$_rg_b" ] && [ "$_rg_b" != / ]; do _rg_b="${_rg_b%/}"; done
+  fi
+  [ -n "$_rg_a" ] && [ "$_rg_a" = "$_rg_b" ]
+}
+
 _running_gateway_restart_command() {
   _rg_uid="$(id -u 2>/dev/null || true)"
   _rg_other=0
@@ -1959,8 +1993,14 @@ _running_gateway_restart_command() {
   if [ "$_rg_other" = 1 ]; then
     return 1
   fi
+  # The launchd label is one per user, not per data home. When the replaced venv
+  # is this data home's own (_KC_VENV_PER_HOME=1), the agent counts only when it
+  # serves THIS run's home, otherwise the lock probe below decides; a shared venv
+  # (pipx, KIROCREW_VENV) runs under every home, as _rg_unit_up reads it.
   if [ -n "$_rg_uid" ] && command -v launchctl >/dev/null 2>&1 \
-     && launchctl print "gui/$_rg_uid/dev.kirocrew.gateway" >/dev/null 2>&1; then
+     && _rg_print="$(launchctl print "gui/$_rg_uid/dev.kirocrew.gateway" 2>/dev/null)" \
+     && { [ "$_KC_VENV_PER_HOME" != 1 ] \
+          || _rg_same_dir "$(_rg_launchd_home "$_rg_print")" "$_DATA_HOME"; }; then
     echo "launchctl kickstart -k gui/$_rg_uid/dev.kirocrew.gateway"
     return 0
   fi
