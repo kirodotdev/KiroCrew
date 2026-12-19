@@ -1058,15 +1058,20 @@ async def _commit_person_wait(svc: AutoNudgeService, loop: NudgeLoop, *, held: b
 
 
 def _ledger_backstop_secs() -> int:
-    """The runaway backstop: the configured monitoring runtime ceiling."""
+    """The runaway backstop: the shorter of the monitoring runtime ceiling and the
+    patrol's idle backstop, so a ledger nobody is working on stops well before the
+    full ceiling."""
+    from kiro_crew.conductor_patrol import PATROL_LEDGER_IDLE_BACKSTOP_SECS
+
     try:
         from kiro_crew.monitoring.limits import runtime_ceiling_secs
 
-        return int(runtime_ceiling_secs())
+        ceiling = int(runtime_ceiling_secs())
     except Exception:  # noqa: BLE001 - a config fault falls back to the shipped value
         from kiro_crew.monitoring.limits import DEFAULT_RUNTIME_CEILING_SECS
 
-        return DEFAULT_RUNTIME_CEILING_SECS
+        ceiling = DEFAULT_RUNTIME_CEILING_SECS
+    return min(ceiling, PATROL_LEDGER_IDLE_BACKSTOP_SECS)
 
 
 async def _extend_for_open_ledger(self: AutoNudgeService, loop: NudgeLoop, bound: str) -> bool:

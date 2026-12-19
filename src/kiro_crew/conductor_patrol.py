@@ -46,11 +46,17 @@ logger = logging.getLogger(__name__)
 #: The one interval of every work-ledger patrol: this default patrol, and a loop the
 #: conductor arms itself (``monitor_start`` forces it for ``watch="work-ledger"``).
 #: No cycle cap: the patrol runs until every item is closed and the conductor's turn
-#: is over (the gateway then ends it), or until the conductor or a person stops it. Its one bound is the runaway backstop
-#: :func:`patrol_max_runtime_secs`, measured from the ledger's last activity
+#: is over (the gateway then ends it), or until the conductor or a person stops it.
+#: Its bound is the runaway backstop, measured from the ledger's last activity
 #: (``firing._extend_for_open_ledger``, ``rfc-permanent-patrol.md``).
 PATROL_INTERVAL_SECS = 300
 PATROL_MAX_CYCLES = 0
+
+#: How long a work ledger may sit unchanged before a ledger-watching loop stops
+#: extending itself. Open items left over a weekend would otherwise keep the patrol
+#: waking for up to the full operator ceiling (7 days as shipped). Never raises the
+#: operator's ``monitoring.max_runtime_secs``: a lower ceiling still wins.
+PATROL_LEDGER_IDLE_BACKSTOP_SECS = 12 * 3600
 
 
 def patrol_max_runtime_secs() -> int:
