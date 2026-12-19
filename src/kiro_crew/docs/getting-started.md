@@ -136,12 +136,17 @@ key** on the **Kiro account** tab instead of signing in. **Save key** writes it 
 `agent.kas_api_key_sign_in` and the Kiro Agent harness; the key is never shown
 again. While you are signed in, the form's **Use this key instead of my sign-in**
 box (`agent.kas_api_key_first`) puts the key ahead of your sign-in, which is kept
-for later, and **Use my sign-in instead** turns that back. A saved key shows
-**Replace key** and **Remove key**, even while unused; **Remove key** takes it
-out of `.env` and turns both key settings off. A key set in the gateway's own
-environment cannot be replaced or removed here: it shows only **Stop using key**,
-while the engine uses it. Running agents restart on the new sign-in once their
-running chats finish. A teammate and a relayed remote pane do not see the form.
+for later. While the key comes first and your sign-in is still valid, **Use my
+sign-in instead** puts the sign-in first again and keeps the key as a fallback.
+A saved key shows **Replace key** and **Remove key**, even while unused;
+**Remove key** takes it out of `.env` and turns both key settings off. A key set
+in the gateway's own environment cannot be replaced or removed here: in place of
+**Remove key** it shows **Stop using key** while the engine uses it, which turns
+both key settings off and leaves the key set. Saving a key or changing which one
+comes first lets running work finish and starts agents on the new sign-in at
+their next turn. **Remove key** and **Stop using key** act like **Sign out**: an
+idle chat's running sub-agents that use the key are cancelled. A teammate and a
+relayed remote pane do not see the form.
 
 **Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
 holds one Kiro account at a time, and every chat, sub-agent and cron job on the
