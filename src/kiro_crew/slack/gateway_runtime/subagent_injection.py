@@ -262,10 +262,11 @@ def _settle_inline(
     if state is None or not confirmed:
         return
     from kiro_crew.dashboard.handlers.messaging import _settle_collected_on_slot
+    from kiro_crew.dashboard.state import _displaying_slot
 
     for parent_key, ids in confirmed.items():
-        slot_name = dashboard_slot_key(parent_key)
-        slot = state.get_slot(slot_name) if slot_name else None
+        slot = _displaying_slot(state, parent_key)
+        slot_name = slot.key if slot is not None else dashboard_slot_key(parent_key)
         if slot is None:
             continue
         try:
@@ -409,23 +410,29 @@ async def _route_parked_in_tab(
 async def _parent_tab(self: GatewayOrchestrator, parent_key: str) -> tuple[str, Any, str]:
     """The tab showing *parent_key*: ``(slot name, slot, the slot its events carry)``.
 
-    The slot name is empty when no tab shows the parent. A tab restored as a
-    sidebar row loads its window first, off the loop, so a completion delivered
+    The slot name is empty when no tab shows the parent. The tab is asked for by
+    the parent key it runs on (``_slot_for_parent``, so a Task Runner result chat
+    and a workflow result tab are found), else the key folded. A tab restored as
+    a sidebar row loads its window first, off the loop, so a completion delivered
     into it lands in its transcript.
     """
     slot_name = dashboard_slot_key(parent_key)
     slot = None
-    if self.dashboard_state and slot_name:
+    if self.dashboard_state:
         from kiro_crew.dashboard.handlers.messaging import _slot_for_parent
 
         slot = _slot_for_parent(self.dashboard_state, parent_key)
-        if slot is None:
+        if slot is None and slot_name:
             slot = self.dashboard_state.get_slot(slot_name)
+        if slot is not None:
+            slot_name = getattr(slot, "key", "") or slot_name
         if getattr(slot, "window_pending", False) is True:
             await load_window_off_loop(slot)
             slot = _slot_for_parent(self.dashboard_state, parent_key) or (
-                self.dashboard_state.get_slot(slot_name)
+                self.dashboard_state.get_slot(slot_name) if slot_name else None
             )
+            if slot is not None:
+                slot_name = getattr(slot, "key", "") or slot_name
     key = getattr(slot, "key", "")
     return slot_name, slot, key if isinstance(key, str) and key else subagent_event_slot(parent_key)
 

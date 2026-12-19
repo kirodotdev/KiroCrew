@@ -301,9 +301,15 @@ def _interactive_approval(
         # over a request-ID resolver because a tool permission ID names no agent,
         # unlike spawn approvals (``spawn:<agent_id>``). Treating a tool request ID
         # as an agent ID loses the dashboard slot and hides the approval prompt.
-        # ``dashboard_slot_key`` answers "which tab shows this conversation?", so a
-        # channel-born session gets its prompt in the tab it is open in too.
-        parent_slot = dashboard_slot_key(parent_session_key)
+        # The published tab name, else ``dashboard_slot_key``, answers "which tab
+        # shows this conversation?", so a channel-born session gets its prompt in
+        # the tab it is open in too, and a Task Runner result chat or workflow
+        # result tab is found (its name is not its key's fold).
+        from kiro_crew.session_surface import dashboard_tab_name
+
+        parent_slot = dashboard_tab_name(parent_session_key) or dashboard_slot_key(
+            parent_session_key
+        )
 
         # NO heuristic fallback. A background caller (cron / taskrunner /
         # autonudge) that supplies neither an authoritative parent session
@@ -337,11 +343,9 @@ def _interactive_approval(
         if parent_session_key.startswith("subagent:") and self.dashboard_state is not None:
             from kiro_crew.dashboard.handlers.files import _subagent_parent_session_key
 
+            root_key = _subagent_parent_session_key(self.dashboard_state, parent_session_key)
             prompt_slot = (
-                dashboard_slot_key(
-                    _subagent_parent_session_key(self.dashboard_state, parent_session_key)
-                )
-                or approval_slot
+                dashboard_tab_name(root_key) or dashboard_slot_key(root_key) or approval_slot
             )
 
         # Per-source auto-approve (e.g. cron, taskrunner, subagent)

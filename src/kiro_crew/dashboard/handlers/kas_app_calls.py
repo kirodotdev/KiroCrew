@@ -271,7 +271,14 @@ async def kas_app_call(
     if not isinstance(channel, kas_mcp_apps.AppChannel) or channel.session_id != kas_session_id:
         return _refused(409, "agent_not_running", AGENT_NOT_RUNNING_MESSAGE, denied)
 
-    slot_key = dashboard_slot_key(session_key) or session_key.removeprefix("dashboard:")
+    from kiro_crew.dashboard.state import _displaying_slot
+
+    slot = _displaying_slot(state, session_key)
+    slot_key = (
+        slot.key
+        if slot is not None
+        else dashboard_slot_key(session_key) or session_key.removeprefix("dashboard:")
+    )
     # The route is a _CardAsks: only this handler makes one for a card.
     asks = cast(
         _CardAsks,

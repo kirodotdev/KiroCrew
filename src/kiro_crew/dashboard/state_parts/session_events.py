@@ -762,13 +762,12 @@ async def _notify_inbound_unbind(
 def _unbind_notice_title(self: DashboardState, key: str) -> str:
     """Name the detached session the way the user saw it, falling back to *key*.
 
-    A title only exists while a slot is displaying the session; the raw key
-    still identifies it, so nothing beyond the in-memory slot is worth a lookup.
+    A title only exists while a slot is displaying the session
+    (``_displaying_slot``, so a Task Runner result chat and a workflow result tab
+    are found too); the raw key still identifies it, so nothing beyond the
+    in-memory slot is worth a lookup.
     """
-    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-    slot_key = dashboard_slot_key(key)
-    slot = self.get_slot(slot_key) if slot_key else None
+    slot = _displaying_slot(self, key)
     if slot is None:
         return key
     return slot.display_title or key

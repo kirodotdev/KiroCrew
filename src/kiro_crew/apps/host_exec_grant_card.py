@@ -209,8 +209,14 @@ def _dashboard_state(request: Any) -> Any | None:
 
 
 def _slot_of(request: Any) -> str:
-    """The dashboard tab of the calling session, or ``""``. Where the card shows, nothing more."""
+    """The dashboard tab of the calling session, or ``""``. Where the card shows, nothing more.
+
+    The published tab name comes first (``dashboard_tab_name``), so a Task Runner
+    result chat and a workflow result tab are found; the key's fold answers when
+    no published name names one.
+    """
     from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+    from kiro_crew.session_surface import dashboard_tab_name
 
     headers = getattr(request, "headers", None)
     try:
@@ -218,7 +224,7 @@ def _slot_of(request: Any) -> str:
     except Exception:  # noqa: BLE001 - an unreadable header names no tab
         return ""
     key = key.strip() if isinstance(key, str) else ""
-    return dashboard_slot_key(key) if key else ""
+    return (dashboard_tab_name(key) or dashboard_slot_key(key)) if key else ""
 
 
 async def _ask(app: str, state: Any, slot: str, text: str, purpose: str) -> bool:
