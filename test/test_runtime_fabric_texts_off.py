@@ -37,7 +37,7 @@ from kiro_crew import (
 )
 
 #: consumer -> (main's sha256, the trunk's sha256). Every main column equals main
-#: a0c32180523's (worker_spec main bc9af61eb55's; conductor_spec, team_lead_spec and
+#: a0c32180523's (worker_spec main f746b2b2d63's; conductor_spec, team_lead_spec and
 #: member:conductor.patrol main 3b6a41bc3d2's); in CI's merge into main the off side is compared with main's rendering
 #: at that first parent instead (``_mains_rendering_shas``).
 HASHES = {
@@ -50,8 +50,8 @@ HASHES = {
         "b6d79ca60db68c67549e5bc1ec73910cab9f7f15bd9435a4dc9964c6832745db",
     ),
     "worker_spec": (
-        "4309ca6b8b02604e79efc04b47326c92c5f69347e672e7385b07f6dac3890b21",
-        "8fb92813a6e631486371490dd65c2f36d4aac51c2411b3dd457d3f71c6d752f1",
+        "efde2c2b6f35a4a1f651822a0811b59dcd2921ccedcc044abfa0936f3f7baa91",
+        "4615bcea53fc7bbbbf86bf4f3bd563c5089af0395ae4d056b6d5163c30ac41c8",
     ),
     "member:conductor.patrol": (
         "29f939816b29f62e49cfda63d5459e08272444a2975926db7d3066aeaa63bb47",
@@ -341,16 +341,16 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # Each value is sha256 of `git show <rev>:src/kiro_crew/<path>`. docs/agent-spec-fields.md
-# and docs/work-ledger.md are main a22f1735424's; docs/subagents.md is main 684531414b5's;
+# is main a22f1735424's; docs/work-ledger.md main f746b2b2d63's; docs/subagents.md main 684531414b5's;
 # docs/configuration.md is main 803b78efb25's; docs/memory-and-learning.md is main 77474d3d2ba's;
 # goal-conductor/references/patrol-statuses.md is bbada8bc9ac0's (main 50336802860);
 # config/prompt.md is 3b5a03a20bf's; docs/session-control.md is main 4240bfcd4aa's;
-# builtin_skills/goal-conductor/SKILL.md is main 66cfa8a183c's;
+# builtin_skills/goal-conductor/SKILL.md is main f746b2b2d63's;
 # the other files are a0c32180523's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "8c7fc8c3c61b10ad5f41e3902e278ce9b0fb1f8bb788a2908108bb838202c93d",
-    "builtin_skills/goal-conductor/SKILL.md": "e57352f64faf9f11114eb7a9d1d5300d3bc0a1a864daaa6007115f50beb76ef6",
+    "builtin_skills/goal-conductor/SKILL.md": "015f37fed50921340ce004e5e7fa5d3c66c69c685b91e11e7d358477e5e2566e",
     "builtin_skills/goal-conductor/references/dispatch.md": "31eb1701c9cddb7317f30340110e0ec8de96c267a0bd0185f9f433427c97ec57",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "f997b166408cfa52c630f2c42a68addc45e614cb092cfb1c5efba0ef84d1b42f",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
@@ -362,7 +362,7 @@ MAINS_STATIC_FILE_SHAS = {
     "docs/memory-and-learning.md": "1868db80e26b0827e9a22d3e9847b60a44d3966327b1b59bf408e8a42061583c",
     "docs/session-control.md": "b9e02c47c1fa5fc6ab28226eabc8fcaf445810e5aea2792b77fabd4b01ad1828",
     "docs/subagents.md": "d9f3516290796528f37f13bf5e50e78c81b7c48b90a5d4e86360a7cc3d39f0f0",
-    "docs/work-ledger.md": "1dbb2c0e11d0c889111c4f6fbeccc17a65f4a755766159e6c17cdb2af15cba24",
+    "docs/work-ledger.md": "f0ece293d2ea5c9702d923ded63681c40503e4e3351bf9089c74ee47b2307d8f",
 }
 
 

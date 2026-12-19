@@ -148,12 +148,12 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
 #: ``~/.kiro/agents``, so the real ``HOME`` would make the digest this host's.
 # main 08a9e063961c value (the work list, last changed by main 0865e318a50; the dashboard
 # list is main 3b6a41bc3d2's, last changed by cf65a918f2f and 747f6d58e32;
-# the core list is main 23fefc1c0e2's, last changed by cb92d481811):
+# the core list is main 79390bfe051's, last changed by f746b2b2d63):
 # sha256(json.dumps(
 # <module>._list_tools(), sort_keys=True)) with
 # KIROCREW_HOME and HOME both empty folders and KIRO_HOME / XDG_* unset
 MAINS_LIST_SHAS = {
-    "mcp_core_tool_list": "4a1ee9a236141305b9ce7646992b25c216c4dd7a9e61c6e05e9e29b60b153090",
+    "mcp_core_tool_list": "6fbbc259b4bd8bbb3256cda4cd98c69baccd61135e95cda32b5e2d171ff01ebc",
     "mcp_dashboard_tool_list": "09b01713b2535f957e354891fb23dd25c14ffabf718a2909bfcac622a37b1690",
     "mcp_work_tool_list": "fce280a36fae7877b6afb00a0578da95389d131a2b58f672b6dc1553eed7108c",
 }
