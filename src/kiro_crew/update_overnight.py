@@ -57,11 +57,12 @@ import logging
 import os
 import random
 import time as _time
-from datetime import datetime, time, timezone, tzinfo
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 from kiro_crew import quiescence, shutdown_event, update_ownership
+from kiro_crew.log_gate import info_past_default_gate
 
 logger = logging.getLogger(__name__)
 
@@ -227,13 +228,27 @@ async def sleep_until_next(
     build that ran past the trigger still gets its night. The target is re-read
     every wake (at most ``_MAX_SLEEP_SECS`` apart, on the wall clock), so a
     suspend, a clock jump or a zone change moves it; a window the host slept
-    through is skipped.
+    through is skipped. While this gateway runs its own night
+    (:func:`_runs_its_night`), the log names the first night a wait skipped, and
+    says at each call when the night follows the local offset because no zone loads.
     """
+    from kiro_crew import host_timezone
+
     jitter = await asyncio.to_thread(jitter_secs)
     if anchor is None:
         anchor = _wall()
-    _name, zone = overnight_zone()
+    # Read the host's zone now: a call at boot would otherwise see the empty zone
+    # published before the first read, and follow the local offset instead.
+    await host_timezone.ensure_host_timezone()
+    name, zone = overnight_zone()
     now = _wall()
+    if name == "local" and await asyncio.to_thread(_runs_its_night):
+        info_past_default_gate(
+            logger,
+            "Overnight update: no usable time zone is configured or detected, so the "
+            "night follows this computer's clock, now at %s",
+            timezone(datetime.fromtimestamp(now, tz=zone).utcoffset() or timedelta(0)),
+        )
     tonight, tonight_end = current_trigger(now, zone, jitter)
     if tonight <= now < tonight_end and tonight_end != handled:
         return tonight_end
@@ -243,7 +258,22 @@ async def sleep_until_next(
         trigger, window_end = next_trigger(anchor, zone, jitter)
         now = _wall()
         if trigger <= now:
-            return window_end if now < window_end else None
+            if now < window_end:
+                return window_end
+            if await asyncio.to_thread(_runs_its_night):
+                # The night the next call runs: the one *now* sits in while it is open.
+                upcoming, upcoming_end = current_trigger(now, zone, jitter)
+                if upcoming_end <= now:
+                    upcoming, _end = next_trigger(now, zone, jitter)
+                info_past_default_gate(
+                    logger,
+                    "Overnight update: the night of %s ended before the update could run "
+                    "(this computer may have been asleep, or its clock or time zone changed); "
+                    "the next night runs from %s",
+                    datetime.fromtimestamp(window_end, tz=zone).date().isoformat(),
+                    datetime.fromtimestamp(upcoming, tz=zone).isoformat(timespec="minutes"),
+                )
+            return None
         if end <= now:
             return None
         await _sleep(min(trigger - now, end - now, _MAX_SLEEP_SECS))
@@ -376,6 +406,16 @@ def overnight_enabled() -> bool:
     except Exception:
         logger.warning("overnight update: config unreadable; skipping tonight", exc_info=True)
         return False
+
+
+def _runs_its_night() -> bool:
+    """Whether this gateway runs the night: the switch on, and no desktop app hosts it. BLOCKING.
+
+    The desktop app runs the night of a gateway it hosts, on its own schedule.
+    """
+    from kiro_crew import update_boot_apply
+
+    return not update_boot_apply.hosted_by_desktop() and overnight_enabled()
 
 
 def _lifecycle_answer(method: str) -> str:

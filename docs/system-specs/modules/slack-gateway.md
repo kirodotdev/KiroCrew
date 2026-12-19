@@ -592,7 +592,14 @@ The update coordinator (`update_schedule._run_update_checks`) checks at boot,
 every 12 hours and once a night: `update_overnight.sleep_until_next` wakes it at
 the interval or at the next local 00:00 plus a per-host jitter (up to 20 minutes,
 seeded from the install id, else from the host name and data home when no id was
-minted), whichever comes first. With `overnight_update` on, it
+minted), whichever comes first. The night follows the configured zone, else the
+host's (read afresh at each wait), else the process's current UTC offset (`local`).
+A night whose window closed before the wait woke, because the host slept or its
+clock or zone moved, is skipped. While the gateway runs its own night
+(`overnight_update` on and no desktop app hosting it, which runs its own), one
+INFO line names the first skipped night and the next night to run, and each wait
+that follows `local` says so; both pass the log's default WARNING gate
+(`log_gate.info_past_default_gate`). With `overnight_update` on, it
 builds a new version BESIDE the running install and leaves it staged. That is only
 possible on a `cli.sh` managed-venv install; a git checkout (`git reset`) and a
 policy `apply_command` rewrite the tree the process serves from, so
