@@ -433,16 +433,14 @@ class TestAnOffStopsTheOldYoloMove:
 
 
 class TestTheGatewayGrantRecordOrder:
-    """Pins a base gap deferred to https://github.com/kirodotdev/KiroCrew/issues/55021.
+    """An ad-hoc arm is fenced by an Off that lands while it is audited or saved.
 
-    The record is saved before the grant goes live (``test_gateway_yolo_record.py``);
-    an ad-hoc arm is still not fenced by an Off that lands during its audit.
+    The record is saved before the grant goes live (``test_gateway_yolo_record.py``).
     """
 
-    def test_an_ad_hoc_activation_is_not_fenced_by_an_off_while_it_audits(
+    def test_an_off_while_an_ad_hoc_activation_audits_refuses_it(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Pins a base gap: an off during the audit does not refuse the activation."""
         kept_yolo.restore_at_boot()
         grant = so.safety_override()
         real_log = grant._log_sel
@@ -455,8 +453,24 @@ class TestTheGatewayGrantRecordOrder:
             return real_log(*args, **kwargs)
 
         monkeypatch.setattr(grant, "_log_sel", _log_then_off)
-        assert grant.activate("dashboard").active
+        assert not grant.activate("dashboard").active
         assert fired
+        assert not grant.has_grant()
+        assert kept_grants.read_record(kept_grants.YOLO_RECORD, "yolo") is None
+        # The refusal is retryable: the next arm, with no Off during it, goes in.
+        assert grant.activate("dashboard").active
+
+    def test_an_off_before_an_ad_hoc_activation_does_not_refuse_it(self, home: Path) -> None:
+        kept_yolo.restore_at_boot()
+        grant = so.safety_override()
+        grant.deactivate("dashboard")
+        assert grant.activate("dashboard").active
+
+    def test_a_re_arm_of_a_live_grant_is_not_refused(self, home: Path) -> None:
+        kept_yolo.restore_at_boot()
+        grant = so.safety_override()
+        assert grant.activate("dashboard").active
+        assert grant.activate("dashboard").active
 
 
 class TestTheOldYoloMoves:
