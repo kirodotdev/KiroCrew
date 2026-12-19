@@ -9,10 +9,13 @@ What these routes serve:
 * ``GET /v1/conversations``: every kept conversation of the caller, the ones a turn
   started for itself included, ordered by ``created_at`` and then by id.
 * ``GET /v1/conversations/{conversation_id}/items``: what was said in the
-  conversation, turn after turn: each kept turn's input items, then its reply. A
-  turn that did not complete is listed too, and each of its items reads
-  ``status: incomplete``. A turn still running is not listed until it ends. Every
-  item is a ``message``: no other kind of item is kept.
+  conversation, turn after turn: each kept turn's input items, then its output in
+  turn order: its reply's ``message`` items, its ``mcp_call`` items and its
+  ``mcp_approval_request`` items, as the turn's ``Response`` holds them
+  (``crew_api_response_feed`` says what an app is given of a call). A turn that did
+  not complete is listed too, and each of its ``message`` items reads ``status:
+  incomplete``; a call keeps its own status. A turn still running is not listed until
+  it ends.
 
 Both page by ``after`` (an id of the list), ``limit`` (1 to 100, default 20) and
 ``order`` (``desc`` by default: newest first). ``after`` is looked up only in the
@@ -150,9 +153,10 @@ def _items(
             continue
         completed = kept["response"]["status"] == "completed"
         for item in [*kept["input"], *kept["response"]["output"]]:
-            # The contract has no field for the turn's own status on an item: an item
+            # The contract has no field for the turn's own status on an item: a message
             # of a turn that did not complete reads incomplete.
-            items.append(item if completed else {**item, "status": "incomplete"})
+            message = item["type"] == "message"
+            items.append(item if completed or not message else {**item, "status": "incomplete"})
     redacted: list[dict[str, Any]] = _texts_redacted(items)
     return redacted
 

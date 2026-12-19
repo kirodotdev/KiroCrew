@@ -122,6 +122,10 @@ _ASK: Final = "ask"
 BUILTIN: Final = "builtin"
 #: The fields of a tool call a ``tool_call`` frame names.
 _CALL_FIELDS: Final = ("server", "tool_name", "title", "arguments")
+#: The most characters a record keeps of a tool's server, name or title: a name past it
+#: is cut and ends with ``[cut]``. A call id past it is not kept, nor is its call.
+LABEL_MAX: Final = 1024
+_LABEL_CUT: Final = " [cut]"
 
 #: Reads the approval records of the requests waiting on the slot, as
 #: ``crew_api_approvals.record_raised`` returns them; never raises.
@@ -151,6 +155,8 @@ class _Turn:
     #: Per open tool call id, the latest non-empty output its mid-stream frames sent:
     #: the dashboard keeps it when the final frame carries none.
     outputs: dict[str, str] = field(default_factory=dict)
+    #: Kept for a reader of its slot after it ends (:func:`watch`).
+    watched: bool = False
 
     def add(self, kind: str, text: Any = "", size: int | None = None) -> None:
         self.size += (len(text) or 1) if size is None else size
@@ -159,8 +165,10 @@ class _Turn:
 
     def end(self, result: str) -> None:
         # An approval whose id is still unread has no item: every reader then agrees.
+        # On a watched record a read already under way settles it instead: its reader
+        # waits for that read (``crew_api_response_feed.Feed.pending``).
         for kind, ask in self.parts:
-            if kind == _ASK:
+            if kind == _ASK and not (self.watched and ask.task is not None and not ask.task.done()):
                 ask.settle(None, wake=False)
         self.result = result
         self._wake()
@@ -181,6 +189,9 @@ class _Ask:
     name: str
     arguments: str
     lookup: Lookup
+    #: The tool name the engine gave, read when the card was registered: an app is
+    #: given only this name, and the card's row can be gone by the time it reads.
+    tool_name: str = ""
     approval_id: str | None = None
     settled: bool = False
     task: Any = None
@@ -222,6 +233,9 @@ class _Book:
     #: last row the chat held when it opened. Kept apart from ``turns``: a record
     #: past its text bound leaves ``turns`` while the turn runs on.
     starts: dict[str, tuple[int, str]] = field(default_factory=dict)
+    #: Per watched slot key, the records of its turns in the order they opened, kept
+    #: after each turn ends (:func:`watch`).
+    watched: dict[str, list[_Turn]] = field(default_factory=dict)
 
 
 _BOOKS: weakref.WeakKeyDictionary[Any, _Book] = weakref.WeakKeyDictionary()
@@ -252,6 +266,34 @@ def turn_start(state: Any, key: str) -> tuple[int, str] | None:
     return records.starts.get(key) if records is not None else None
 
 
+def watch(state: Any, key: str) -> None:
+    """Keep the records of the turns of slot *key* that open from now on for
+    :func:`watched` until :func:`unwatch`, even once each turn ends: a ``POST
+    /v1/responses`` turn reads its own records, and a turn can end before its reader
+    first looks. Never raises."""
+    records = book(state)
+    if records is not None:
+        records.watched[key] = []
+
+
+def watched(state: Any, key: str) -> list[_Turn]:
+    """The records kept for the watched slot *key*, oldest first; none when unwatched."""
+    records = book(state)
+    return records.watched.get(key, []) if records is not None else []
+
+
+def _is_watched(state: Any, key: str, record: _Turn) -> bool:
+    records = book(state)
+    return records is not None and any(r is record for r in records.watched.get(key, []))
+
+
+def unwatch(state: Any, key: str) -> None:
+    """Stop keeping the record of slot *key*. Never raises."""
+    records = book(state)
+    if records is not None:
+        records.watched.pop(key, None)
+
+
 def open_turn(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
     """Open the record of crew-log turn *turn* of *slot*, whose last row when the
     turn opened has the ``meta.mid`` *start_mid*. Never raises."""
@@ -267,7 +309,7 @@ def open_turn(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
             # Its end never came: it ends here so no reader waits on it.
             older.end("incomplete")
         agent = getattr(slot, "agent", "")
-        records.turns[slot.key] = _Turn(
+        record = records.turns[slot.key] = _Turn(
             key=slot.key,
             history_key=slot_history_key(slot),
             turn=turn,
@@ -275,15 +317,21 @@ def open_turn(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
             created_at=int(time.time()),
             model=agent if isinstance(agent, str) else "",
         )
+        if slot.key in records.watched:
+            record.watched = True
+            records.watched[slot.key].append(record)
     except Exception as exc:  # noqa: BLE001 - the turn never fails for it
         logger.warning("Crew API chat stream record not opened: %s", type(exc).__name__)
 
 
 def _fits(state: Any, key: str, record: _Turn, cost: int) -> bool:
     """Whether *record* can keep *cost* more characters; past its bound it ends and
-    leaves the book. The caller charges the cost."""
+    leaves the book. A watched record (:func:`watch`) does not end: it keeps no more
+    tool texts, so its reader still reads the reply. The caller charges the cost."""
     if record.size + cost <= MAX_TEXT_CHARS:
         return True
+    if _is_watched(state, key, record):
+        return False
     records = book(state)
     if records is not None and records.turns.get(key) is record:
         del records.turns[key]
@@ -304,7 +352,10 @@ def _add(
         if payload is None and not (text or kind in (_CUT, _DROP)):
             return False
         cost = (len(text) or 1) if payload is None else max(size, 1)
-        if not _fits(state, key, record, cost):
+        # A watched record keeps its reply text past the bound: the rows a reader
+        # would otherwise read hold that text too.
+        watched = payload is None and _is_watched(state, key, record)
+        if not watched and not _fits(state, key, record, cost):
             return False
         if payload is None:
             record.add(kind, text)
@@ -320,6 +371,14 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _label(value: object) -> str:
+    """*value*'s text, cut to :data:`LABEL_MAX`."""
+    text = _text(value)
+    if len(text) <= LABEL_MAX:
+        return text
+    return text[: LABEL_MAX - len(_LABEL_CUT)] + _LABEL_CUT
+
+
 def note_tool_call(state: Any, key: str, frame: dict[str, Any]) -> None:
     """A ``tool_call`` frame of slot *key* went out, with its redacted texts: the call
     opens, or a refining frame names its fields anew. Never raises."""
@@ -328,10 +387,12 @@ def note_tool_call(state: Any, key: str, frame: dict[str, Any]) -> None:
         record = running(state, key)
         if record is None or not isinstance(call, str) or not call or call in record.done:
             return
+        if len(call) > LABEL_MAX:
+            return
         named = {
-            "server": _text(frame.get("mcp_server")),
-            "tool_name": _text(frame.get("tool_name")),
-            "title": _text(frame.get("tool")),
+            "server": _label(frame.get("mcp_server")),
+            "tool_name": _label(frame.get("tool_name")),
+            "title": _label(frame.get("tool")),
             "arguments": _text(frame.get("input_preview")),
         }
         known = record.calls.get(call)
@@ -341,7 +402,20 @@ def note_tool_call(state: Any, key: str, frame: dict[str, Any]) -> None:
             return
         part = {"call": call, **merged}
         size = len(call) + sum(len(v) for v in merged.values())
-        if _add(state, key, _CALL, payload=part, size=size):
+        added = _add(state, key, _CALL, payload=part, size=size)
+        if not added and _is_watched(state, key, record):
+            # Past the bound a watched record still keeps the call, so its reader still
+            # gives the call's item: with its arguments cut, unless they were kept
+            # before the bound and this refinement leaves them be.
+            if known is None or known["arguments"] != merged["arguments"]:
+                merged = {**merged, "arguments": "[cut]"}
+            if merged == known:
+                # A refinement that names the same fields again adds nothing.
+                return
+            part = {"call": call, **merged}
+            record.add(_CALL, part, len(call) + sum(len(v) for v in merged.values()))
+            added = True
+        if added:
             record.calls[call] = merged
     except Exception as exc:  # noqa: BLE001 - the broadcast never fails for it
         logger.warning("Crew API chat stream call not fed: %s", type(exc).__name__)
@@ -373,8 +447,15 @@ def note_tool_result(state: Any, key: str, frame: dict[str, Any]) -> None:
             del record.outputs[call]
             record.size -= len(call) + len(held)
         output = output or held or ""
-        part = {"call": call, "output": output}
-        if _add(state, key, _RESULT, payload=part, size=len(call) + len(output)):
+        part: dict[str, Any] = {"call": call, "output": output}
+        added = _add(state, key, _RESULT, payload=part, size=len(call) + len(output))
+        if not added and _is_watched(state, key, record):
+            # Past the bound a watched record still keeps that the call ended, with no
+            # output and ``cut`` set, so its reader does not report it unfinished.
+            part = {"call": call, "output": "", "cut": True}
+            record.add(_RESULT, part, len(call) or 1)
+            added = True
+        if added:
             record.done.add(call)
     except Exception as exc:  # noqa: BLE001 - the broadcast never fails for it
         logger.warning("Crew API chat stream result not fed: %s", type(exc).__name__)
@@ -404,7 +485,8 @@ def note_approval(
     state: Any, slot: Any, request_id: str, lookup: Lookup, *, now: bool = False
 ) -> None:
     """The chat's native approval card registered *request_id*. Its id is read with
-    *lookup* when a reader reaches it, or at once when *now*. Never raises."""
+    *lookup* at once when *now* or the record is watched, else when a reader reaches
+    it. Never raises."""
     try:
         record = running(state, slot.key)
         if record is None or record.result is not None:
@@ -414,18 +496,28 @@ def note_approval(
             return
         from kiro_crew.dashboard.crew_api_approvals import PENDING_ARGUMENTS_MAX
 
-        server, name = _text(meta.get("mcp_server")), _text(meta.get("tool_name"))
+        server, name = _label(meta.get("mcp_server")), _label(meta.get("tool_name"))
         ask = _Ask(
             record=record,
             request_id=request_id,
             server_label=server or BUILTIN,
-            name=name or _text(meta.get("tool_title")),
+            name=name or _label(meta.get("tool_title")),
             # The bound the Owner approval list gives the same request's input.
             arguments=_text(meta.get("tool_input"))[:PENDING_ARGUMENTS_MAX],
             lookup=lookup,
+            tool_name=name,
         )
         size = len(request_id) + len(ask.server_label) + len(ask.name) + len(ask.arguments)
-        if _add(state, slot.key, _ASK, payload=ask, size=size) and now:
+        added = _add(state, slot.key, _ASK, payload=ask, size=size)
+        if not added and _is_watched(state, slot.key, record):
+            # Past the bound a watched record still keeps the approval, without its
+            # arguments: its reader gives the approval's item.
+            ask.arguments = ""
+            record.add(_ASK, ask, len(request_id) + len(ask.server_label) + len(ask.name))
+            added = True
+        if added and (now or record.watched):
+            # Read while the request still waits: a quick answer ends it, an ended
+            # request is not listed, and a watched record's reader can be busy.
             ask.start()
     except Exception as exc:  # noqa: BLE001 - the prompt never fails for it
         logger.warning("Crew API chat stream approval not fed: %s", type(exc).__name__)

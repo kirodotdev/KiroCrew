@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any, Final, TypeVar
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.cron_service.model import CREW_API_TAG_PREFIX
-from kiro_crew.dashboard import local_authorization
+from kiro_crew.dashboard import crew_api_chat_stream, local_authorization
 from kiro_crew.dashboard.chat_runner import _run_chat
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY, _sync_dashboard_slots
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
@@ -439,6 +439,8 @@ async def _turn(
             )
         # One run's session, removed when it ends: nobody views its card.
         slot._dashboard_card_exempt = True
+        # The turn's live record is read by the run (``crew_api_response_feed``).
+        crew_api_chat_stream.watch(state, slot.key)
         slot.agent = parsed.model
         # The run was admitted under the cron key, and its turn runs on this session:
         # bind it to the admitted root and budget, so work the turn starts (a
@@ -477,7 +479,9 @@ async def _turn(
                         "Crew API schedule run in no conversation: %s", type(exc).__name__
                     )
         # Every Response of the run names the conversation it ran in.
-        answering = _Answering(response_id, answering.created_at, parsed, conversation_id)
+        answering = _Answering(
+            response_id, answering.created_at, parsed, conversation_id, app=grant is not None
+        )
         if state._slots.get(slot.key) is not slot or slot.is_closing:
             raise Refusal(500, "internal_error", "the turn could not be run")
         # The gateway wrote the prompt and no person typed it. A grant's row is a
@@ -550,7 +554,8 @@ async def _turn(
                 listed = [*items, *final["output"]] if kept and noted else []
                 if stream_of_turn is not None:
                     await stream_of_turn.ended_with(
-                        [item["id"] for item in listed], final["status"]
+                        [item["id"] for item in listed if item["type"] == "message"],
+                        final["status"],
                     )
             return kept
 
@@ -587,6 +592,7 @@ async def _turn(
                 cron_svc.finish_session_key(job.id, session_key)
                 cron_svc.clear_active_session_key(job.id, session_key)
             # As ``crew_api_responses._run`` ends its turn: the session is not reset.
+            crew_api_chat_stream.unwatch(state, slot.key)
             if state._slots.pop(slot.key, None) is not None:
                 _sync_dashboard_slots(state)
 
@@ -655,7 +661,12 @@ def _last_checks(
 def _summary(final: dict[str, Any]) -> str:
     """The run's line on the Schedule page: the reply, or why there is none."""
     if final["status"] == "completed":
-        texts = [part["text"] for item in final["output"] for part in item["content"]]
+        texts = [
+            part["text"]
+            for item in final["output"]
+            if item["type"] == "message"
+            for part in item["content"]
+        ]
         return "\n".join(texts) or "(no reply)"
     error = final.get("error") or {}
     return f"{final['status']}: {error.get('message') or final['status']}"

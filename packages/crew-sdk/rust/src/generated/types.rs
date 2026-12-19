@@ -5896,7 +5896,7 @@ impl ::std::str::FromStr for ListEnvelopeObject {
         }
     }
 }
-#[doc = "The id is the instance-wide approval id."]
+#[doc = "The id is the instance-wide approval id. Amendment, 2026-12-18, proposed: in a turn's output an app credential gets `name` as in McpCallItem and an empty `arguments`. `approval_url` is not given yet."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,
@@ -6039,7 +6039,7 @@ impl ::std::str::FromStr for McpApprovalResponseInputType {
         }
     }
 }
-#[doc = "Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as \"internal tool\". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools."]
+#[doc = "Arguments and output are summaries only, as in the crew log. A delegated credential sees only its own connector's tool names; built-in tools show as \"internal tool\". Amendment, 2026-12-16, proposed - in the machine owner's chat items (GET /v1/crew/chats/{chat_id}/items) they are the full texts the dashboard shows the owner, redacted as it redacts them, and server_label is builtin for the agent's own tools. Amendment, 2026-12-18, proposed - in a turn's output (POST /v1/responses, GET /v1/responses/{response_id}, GET /v1/conversations/{conversation_id}/items) the machine owner gets the same texts as in the chat items. An app credential gets `name` only when the engine named the tool, never the call's title, which the model can write, and \"internal tool\" otherwise; `arguments` is empty and `output` is null, since both can hold what the Bot read on the owner's machine. For the owner the arguments and outputs of one turn hold at most 1 MiB of characters together, the most reply text a stored response keeps; a text past it is cut and ends with \" [cut]\". Its `server_label` is as the owner's. `error` is null, because no part of a turn says a call was refused."]
 #[derive(
     :: serde :: Deserialize,
     :: serde :: Serialize,
@@ -6071,6 +6071,13 @@ pub struct McpCallItem {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub output: ::std::option::Option<::std::string::String>,
     pub server_label: ::std::string::String,
+    #[doc = "Amendment, 2026-12-18, proposed: in a turn's output, `in_progress` while the call runs, `completed` once its result came, `incomplete` when the turn ended first. Known values: in_progress, completed, incomplete. Open set: a later server may send others."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub status: ::std::option::Option<::std::string::String>,
     #[serde(rename = "type")]
     pub type_: McpCallItemType,
     /// Fields the spec does not list, as the server sent them.
@@ -8362,7 +8369,7 @@ impl ::std::str::FromStr for ResponseStatus {
         Ok(Self(value.to_string()))
     }
 }
-#[doc = "SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know."]
+#[doc = "SSE events of `POST /v1/responses` (stream=true) and `GET /v1/responses/{id}?stream=true`. Each SSE `event:` line carries the type and each `data:` line is this object as JSON. `sequence_number` increases only within this turn's stream and is used by `starting_after`; it is unrelated to the event stream's `seq`. `response.reasoning_summary_*` is sent only when the request carries reasoning.summary (phase 2). Not sent: `response.reasoning_text.*`, `response.refusal.*`, `response.output_text.annotation.added`, `response.web_search_call.*`, `response.file_search_call.*`, `response.code_interpreter_call.*`, `response.image_generation_call.*`. Clients skip `crew.*` events they do not know. Amendment, 2026-12-18, proposed: each item of the turn's output has its own `output_index`, in turn order. A `message` item is `response.output_item.added`, its `response.content_part.added`, its deltas, then `response.output_text.done`, `response.content_part.done` and `response.output_item.done`; a tool call or an approval ends it first. An `mcp_call` item is `response.output_item.added` (`in_progress`) and `response.mcp_call.in_progress`, then, when its result came, `response.mcp_call.completed` and `response.output_item.done` (`completed`), or at the turn's end `response.output_item.done` alone (`incomplete`). An `mcp_approval_request` item is `response.output_item.added` and `response.output_item.done` at once. A `message` item whose text the engine withdrew (a model fallback after a refusal) ends `incomplete` and is left out of the Response's `output`. Not sent: `response.mcp_call.failed` and `response.mcp_call_arguments.*`."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ResponseStreamEvent {
     #[serde(

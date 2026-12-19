@@ -26,6 +26,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from jsonschema import Draft202012Validator
+from test_crew_api_response_tools import _ToolTurn
 from test_crew_api_responses import _hermetic_home, _Turn  # noqa: F401 -- autouse fixture
 
 from kiro_crew.cron import CronService, CronStoreBusy
@@ -616,6 +617,28 @@ async def test_a_schedule_run_is_dispatched_as_automation(client, as_owner) -> N
     assert client.turn.entered[0]["kwargs"]["_sound_automation"] is True
     # Nobody typed it: the owner's run is the schedule's, a grant's the app's.
     assert client.turn.entered[0]["kwargs"]["_turn_actor"] == ("cron" if as_owner else "app")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("as_owner", [False, True])
+async def test_a_run_with_a_tool_call_keeps_it_and_summarizes_the_reply(
+    client, monkeypatch, as_owner
+) -> None:
+    headers = AS_OWNER if as_owner else _as_grant()
+    model = OWNER_MODEL if as_owner else BOT
+    _, created = await _create(client, {**ASK, "model": model}, headers=headers)
+    job = client.state.crons.get_job(created["id"].removeprefix("sch_"))
+    monkeypatch.setattr(runs, "_run_chat", _ToolTurn())
+    # The schedule's line holds the reply's text, not the call.
+    assert await runs.fire(client.state, job, client.state.crons) == "Let me look. \nFound it."
+    response, kept = await _call(
+        client, "GET", f"/v1/responses/{job.crew_api_response}", headers=headers
+    )
+    assert response.status == 200, kept
+    call = kept["output"][1]
+    assert call["type"] == "mcp_call"
+    # A grant's run is given what an app is given of a call.
+    assert call["arguments"] == ("" if not as_owner else '{"path": "notes.md"}')
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 import yaml
 from test_crew_api_response_stream import _ask_stream, _events
+from test_crew_api_response_tools import _ToolTurn
 from test_crew_api_responses import (
     AS_OWNER,
     ASK,
@@ -749,30 +750,63 @@ def _stream_fault(raw: str, answered: Any) -> str:
         return "the stream does not close on the event of the Response's status"
     if last.get("response") != answered:
         return "the stream closes on another Response than the one read as JSON"
-    carried = "".join(e["delta"] for e in events if e["type"] == "response.output_text.delta")
-    text = answered["output"][0]["content"][0]["text"] if answered["output"] else ""
-    if carried != text:
+    carried: dict[str, str] = {}
+    for event in events:
+        if event["type"] == "response.output_text.delta":
+            carried[event["item_id"]] = carried.get(event["item_id"], "") + event["delta"]
+    texts = {
+        item["id"]: item["content"][0]["text"]
+        for item in answered["output"]
+        if item["type"] == "message" and item["content"][0]["text"]
+    }
+    if carried != texts:
         return "the deltas do not carry the Response's text"
     return ""
 
 
-async def _broken_reads(client, record: dict[str, Any]) -> list[str]:
-    """Every read of every changed copy of *record* that breaks the invariant."""
+async def _broken_reads(
+    client, record: dict[str, Any], response_id: str = "", side: Any = None
+) -> list[str]:
+    """Every read of every changed copy of *record* that breaks the invariant.
+
+    With *side*, *record* is the side file of the turn *response_id* and the record
+    file holds *side*: a side file no answer can be built from is moved aside and the
+    turn reads with its messages only.
+    """
     directory = _store(client).directory
-    path = directory / f"{record['id']}.json"
+    response_id = response_id or record["id"]
+    main = directory / f"{response_id}.json"
+    path = directory / f"{response_id}.tools" if side is not None else main
+    kept = {p: p.read_text(encoding="utf-8") for p in directory.glob(f"{response_id}.*")}
     broken = []
     for at in _paths(record):
         for how, changed in _changes(record, at):
             where = f"{'/'.join(map(str, at))} {how}"
             statuses, bodies = [], {}
             for read in READS:
+                for other, text in kept.items():
+                    other.write_text(text, encoding="utf-8")
                 path.write_text(changed, encoding="utf-8")
-                response = await client.get(f"{PATH}/{record['id']}{read}", headers=AS_OWNER)
+                response = await client.get(f"{PATH}/{response_id}{read}", headers=AS_OWNER)
                 raw = bodies[read] = await response.text()
                 statuses.append(response.status)
-                aside = [p for p in directory.iterdir() if ".damaged-" in p.name]
-                for moved in aside:
+                moved_all = [p for p in directory.iterdir() if ".damaged-" in p.name]
+                for moved in moved_all:
                     moved.unlink()
+                aside = [p for p in moved_all if p.name.startswith(path.name + ".damaged-")]
+                if side is not None:
+                    # Only the side file changed: the turn always reads, with or without it.
+                    if response.status != 200:
+                        broken.append(f"{where}, GET {read}: {response.status}")
+                    elif aside and path.exists():
+                        broken.append(f"{where}, GET {read}: the side file was copied aside")
+                    elif not aside and not path.exists():
+                        broken.append(f"{where}, GET {read}: the side file is gone")
+                    elif not main.exists() or [p for p in moved_all if p not in aside]:
+                        broken.append(f"{where}, GET {read}: the record file was moved")
+                    elif SECRET in raw and not set(at) & set(AS_SENT):
+                        broken.append(f"{where}, GET {read}: the credential came back")
+                    continue
                 if at == ("created_by_grant",) and isinstance(
                     json.loads(changed).get("created_by_grant"), str
                 ):
@@ -804,6 +838,8 @@ async def _broken_reads(client, record: dict[str, Any]) -> list[str]:
                 fault = _stream_fault(bodies["?stream=true"], json.loads(bodies[""]))
                 if fault:
                     broken.append(f"{where}, GET ?stream=true: {fault}")
+    for other, text in kept.items():
+        other.write_text(text, encoding="utf-8")
     return broken
 
 
@@ -837,6 +873,22 @@ async def _kept_cut_short(client, monkeypatch) -> str:
     return answered["id"]
 
 
+async def _kept_tools_json(client, monkeypatch) -> str:
+    monkeypatch.setattr(responses, "_run_chat", _ToolTurn(approval=True))
+    _response, answered = await _ask(client, WALKED)
+    assert [item["type"] for item in answered["output"]][1:3] == [
+        "mcp_call",
+        "mcp_approval_request",
+    ]
+    return answered["id"]
+
+
+async def _kept_tools_stream(client, monkeypatch) -> str:
+    monkeypatch.setattr(responses, "_run_chat", _ToolTurn(approval=True))
+    _response, sent = await _ask_stream(client, {**WALKED, "stream": True})
+    return sent[0]["response"]["id"]
+
+
 WALKED = {**TALK, "metadata": {"trace": "t-1"}, "temperature": 0.1}
 #: A kept turn of each kind, so every field a record can hold is on the walk: the
 #: stream's deltas, the failure of a stream closed on an error event, the cut-short reason.
@@ -845,6 +897,11 @@ KINDS = {
     "answered as a stream": (_kept_stream, {"deltas", "item_id"}),
     "a stream closed on an error event": (_kept_error_stream, {"error", "code", "message"}),
     "cut at the time limit": (_kept_cut_short, {"reason"}),
+    "with a tool call and an approval, as JSON": (
+        _kept_tools_json,
+        {"server_label", "name", "arguments", "output"},
+    ),
+    "with a tool call and an approval, as a stream": (_kept_tools_stream, {"marks", "call"}),
 }
 
 
@@ -858,9 +915,13 @@ async def test_no_change_to_a_record_file_gets_a_credential_or_a_broken_answer_o
     response_id = await make(client, monkeypatch)
     path = _store(client).directory / f"{response_id}.json"
     record = json.loads(path.read_text(encoding="utf-8"))
-    walked = {step for at in _paths(record) for step in at if isinstance(step, str)}
+    side_path = path.with_name(f"{response_id}.tools")
+    side = json.loads(side_path.read_text(encoding="utf-8")) if side_path.exists() else {}
+    walked = {step for doc in (record, side) for at in _paths(doc) for step in at}
     assert {*reached, *AS_SENT} <= walked
     assert await _broken_reads(client, record) == []
+    if side:
+        assert await _broken_reads(client, side, response_id, side=record) == []
 
 
 @pytest.mark.asyncio

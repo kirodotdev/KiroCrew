@@ -251,8 +251,13 @@ async def _find(
     return built
 
 
+#: The keys whose string values are free text: a reply's or a failure's, and a tool
+#: call's or an approval's.
+_TEXT_KEYS: Final = ("text", "message", "server_label", "name", "arguments", "output")
+
+
 def _texts_redacted(node: Any) -> Any:
-    """*node* with every ``text`` and ``message`` string in it redacted.
+    """*node* with every string under a :data:`_TEXT_KEYS` key in it redacted.
 
     ``metadata`` is left as it is: the owner's own pairs go back as they were sent,
     as in the turn's answer.
@@ -264,7 +269,7 @@ def _texts_redacted(node: Any) -> Any:
                 if key == "metadata"
                 else (
                     _redact(value)
-                    if key in ("text", "message") and isinstance(value, str)
+                    if key in _TEXT_KEYS and isinstance(value, str)
                     else _texts_redacted(value)
                 )
             )
@@ -287,14 +292,19 @@ def _redacted(found: dict[str, Any]) -> dict[str, Any]:
 
     A stream's deltas are judged joined, as the text they carry, since a credential
     can lie across two of them. They are used only when redaction changes nothing in
-    them and the reply they carry; otherwise the stream is made from the redacted
-    ``Response`` alone.
+    them, in its marks and in the reply they carry; otherwise the stream is made from
+    the redacted ``Response`` alone.
     """
     response = _texts_redacted(found["response"])
     stream = found["stream"]
     if stream is not None:
         carried = "".join(stream["deltas"])
-        if _redact(carried) != carried or response != found["response"]:
+        marks = stream.get("marks", [])
+        if (
+            _redact(carried) != carried
+            or _texts_redacted(marks) != marks
+            or response != found["response"]
+        ):
             stream = None
     return {
         "response": response,
