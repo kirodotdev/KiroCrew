@@ -1650,6 +1650,14 @@ class DashboardConfig:
             "Never reads your messages. No effect while tips are off.",
         ),
     )
+    tips_rotation: bool = field(
+        default=True,
+        metadata=_meta(
+            "Rotate Tips",
+            "Show each tip at most twice, then move to tips you have not seen. "
+            "Off picks tips at random. No effect while tips are off.",
+        ),
+    )
     github_hosts: list[str] = field(
         default_factory=list,
         metadata=_meta(

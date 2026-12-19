@@ -43,6 +43,8 @@ counter                                        one increment per
 ``kirocrew.tips.context_pick``                 one new tip pick made with the
                                                contextual-tips setting on
                                                (``placement``, ``signal``, ``result``)
+``kirocrew.tips.arm``                          one point per install per UTC day: its
+                                               tip-rotation arm (``arm``)
 ``kirocrew.feature_video.status``              saved feature-video status
                                                (``status``, ``feature``)
 =============================================  ====================================
@@ -101,6 +103,7 @@ UI_CONTROL_CLICKED = "kirocrew.ui.control.clicked"
 ONBOARDING_STEP = "kirocrew.onboarding.step"
 TIPS_FEEDBACK = "kirocrew.tips.feedback"
 TIPS_CONTEXT_PICK = "kirocrew.tips.context_pick"
+TIPS_ARM = "kirocrew.tips.arm"
 FEATURE_VIDEO_STATUS = "kirocrew.feature_video.status"
 
 OTHER = "other"
@@ -852,8 +855,14 @@ TIP_SOURCE_VALUES: tuple[str, ...] = ("curated", "catalog", "generated", "explor
 
 #: How the tip was chosen: ``context`` when a contextual trigger chose it,
 #: ``rotation`` when contextual tips were on and no trigger matched (the usual
-#: random pick), ``other`` when they were off or the pick is not known.
-TIP_PICK_VALUES: tuple[str, ...] = ("context", "rotation", OTHER)
+#: random pick), ``holdout`` for a card tip picked on an install in the rotation's
+#: holdout arm (``tips_rotation``), ``other`` when none of these applies or the
+#: pick is not known.
+TIP_PICK_VALUES: tuple[str, ...] = ("context", "rotation", "holdout", OTHER)
+
+#: An install's tip-rotation arm: ``treatment`` rotates the card tips, ``holdout``
+#: keeps the weighted-random pick, ``other`` is the rotation switched off or no install id.
+TIP_ARM_VALUES: tuple[str, ...] = ("treatment", "holdout", OTHER)
 
 #: Where a contextual pick was made, and what chose it.
 TIP_PLACEMENT_VALUES: tuple[str, ...] = ("card", "thinking", OTHER)
@@ -941,6 +950,14 @@ def record_tip_context_pick(placement: object, signal: object, result: object) -
         )
     except Exception:
         logger.debug("tips context pick counter failed", exc_info=True)
+
+
+def record_tips_arm(arm: object) -> None:
+    """This install's tip-rotation arm, once per UTC day (``metrics/tips_arm.py``). Never raises."""
+    try:
+        _emit(TIPS_ARM, {"arm": _closed(arm, TIP_ARM_VALUES)})
+    except Exception:
+        logger.debug("tips arm counter failed", exc_info=True)
 
 
 # -- feature_video.status -----------------------------------------------------

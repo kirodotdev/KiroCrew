@@ -4400,6 +4400,7 @@ class DashboardConfig:
     tips_recency_decay: float = 0.6    # weighted-random newer-bias decay (clamped to [0, 1])
     tips_model: str = "auto"  # model for tips generation ("auto" inherits the account's governed model)
     tips_explore_ratio: float = 0.2    # probability of random catalog pick vs personalized (clamped to [0, 1])
+    tips_rotation: bool = True         # card tips rotate: at most 2 picks per tip, unseen first; 20% of installs (hash of the install id) keep the random pick (tips_rotation.py); live-read
     tips_contextual: bool = False      # contextual tips: a matching trigger picks the tip (tips_context.py); live-read
 
 @dataclass

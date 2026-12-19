@@ -37,7 +37,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from kiro_crew.metrics import feature_usage
+from kiro_crew.metrics import feature_usage, tips_arm
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +120,7 @@ def record_today() -> int:
     except Exception:
         logger.debug("app presence pass failed; retrying on the next wake", exc_info=True)
         return 0
+    tips_arm.record()
     for app in apps:
         feature_usage.record_app_present(app.get("name"), _status(app), _backend(app, running), ids)
     if apps and _destination_attached() and _set_pending(day) < MAX_PASSES_PER_DAY:
@@ -190,11 +191,11 @@ def _note_export(metrics_data: Any, result: Any) -> None:
 
 
 def _carries_present(metrics_data: Any, recorded_ns: int) -> bool:
-    """Whether *metrics_data* has an app.present point collected at or after *recorded_ns*."""
+    """Whether *metrics_data* has an app.present or tips.arm point collected at or after *recorded_ns*."""
     for rm in getattr(metrics_data, "resource_metrics", None) or ():
         for sm in getattr(rm, "scope_metrics", None) or ():
             for metric in getattr(sm, "metrics", None) or ():
-                if metric.name != feature_usage.APP_PRESENT:
+                if metric.name not in (feature_usage.APP_PRESENT, feature_usage.TIPS_ARM):
                     continue
                 points = getattr(metric.data, "data_points", None) or ()
                 if any(p.time_unix_nano >= recorded_ns for p in points):

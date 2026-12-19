@@ -10,6 +10,7 @@ Kiro Crew can surface a compact feature tip while a chat turn is running, either
 - The composer card does not fetch or display in temporary sessions, split view, or the embedded sessions view, and it yields to functional above-composer surfaces such as question cards, queued messages, folder suggestions, and active subagent or workflow progress.
 - Composer candidates include hand-authored actionable tips, generated tips, and a catalog fallback built from allowlisted feature docs. A background model call uses the local context to generate candidates; selection blends random exploration with weighted, newer-biased selection.
 - Hand-authored tips show in the dashboard's language: the tip card and the Settings tip list look up each tip's title, body and button label in the language catalog by tip id. A tip whose served text differs from the catalog's English shows as served.
+- A tip is picked at most twice per machine while another tip is eligible; the card then moves to tips you have not seen, the one most people click first. A fifth of installs, chosen by a fixed hash of the install id, keep the weighted-random pick so the change can be measured against them. `dashboard.tips_rotation: false` turns the rotation off for everyone.
 - At most one composer tip is offered at a time. The same offered tip is returned until feedback clears it.
 - Displaying, acknowledging, dismissing, or snoozing a composer tip starts the card's cadence gate; the default minimum gap is six hours. The client also applies a 20-minute local display gate unless a shorter configured cadence applies.
 
@@ -32,6 +33,7 @@ While a turn runs, the "Thinking…" line can also show one short tip about a da
 | Settings → Chat → Discovery → Feature Tips | Turns Feature Tips off or back on. The toggle is disabled with an instance-config hint when `dashboard.tips_enabled` is false. |
 | Settings → Chat → Discovery → All tips | Lists every hand-written tip, including ones you dismissed, each with its own button to open its setting. Browsing it does not change which tip appears next. Empty when `dashboard.tips_enabled` is false. |
 | `dashboard.tips_enabled: false` in config | Instance-wide kill switch. |
+| `dashboard.tips_rotation: false` in config | Picks card tips at random instead of rotating them. On by default. |
 | `dashboard.tips_contextual: true` in config | Picks the tip from what you just did instead of at random. Off by default. See below. |
 
 ## Contextual tips
@@ -46,6 +48,8 @@ The step reads fixed values the gateway already keeps (first-use times, days of 
 
 Tip generation reads local preferences, projects, and recent history, then uses the configured `dashboard.tips_model` (default `auto`) to generate candidates. The local `tips_state.json` file is written with owner-only permissions and contains generated tips plus their feedback state. Temporary sessions do not fetch or display memory-personalized tips.
 
+With usage data on, each install also sends one count a day naming its rotation arm (`kirocrew.tips.arm`: `treatment`, `holdout` or `other`). The arm is worked out on the machine from its install id, and the count carries no more identity than the other usage counts.
+
 ## Configuration
 
 ```yaml
@@ -56,6 +60,7 @@ dashboard:
   tips_recency_decay: 0.6     # newer-tip weighting
   tips_model: auto            # model for candidate generation
   tips_explore_ratio: 0.2     # random-selection probability
+  tips_rotation: true         # at most two picks per tip, then tips not yet seen
   tips_contextual: false      # pick the tip from what you just did
 ```
 

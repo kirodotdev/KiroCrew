@@ -11985,6 +11985,7 @@
         "tips_model": "auto",
         "tips_explore_ratio": 0.2,
         "tips_contextual": false,
+        "tips_rotation": true,
         "github_hosts": [],
         "gitlab_hosts": [],
         "jira_hosts": [],
@@ -14449,6 +14450,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.tips_rotation",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Rotate Tips",
+      "help": "Show each tip at most twice, then move to tips you have not seen. Off picks tips at random. No effect while tips are off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.github_hosts",
