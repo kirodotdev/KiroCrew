@@ -345,6 +345,21 @@ export const sidebarCollision: CollisionDetection = (input) => {
     }),
   })
   if (paneWithin.length) return paneWithin
+  // A pinned drag released on an unpinned row of its OWN container (the Flat
+  // lane, which has no folder target around its rows): that row takes no pinned
+  // drag, and the nearest-edge fallback below would hand the drop to a
+  // neighbouring pinned row and save a reorder. Resolve to the row itself, which
+  // the drop handler ignores, so the pinned order stays as it was.
+  if (activeData?.pinned === true && args.pointerCoordinates) {
+    const ownRow = pointerWithinDeepest({
+      ...args,
+      droppableContainers: args.droppableContainers.filter(c => {
+        const d = c.data?.current as { type?: string; container?: string } | undefined
+        return d?.type === 'manual-session' && d.container === activeData.container
+      }),
+    })
+    if (ownRow.length) return ownRow
+  }
   // No pointer coordinates (keyboard / synthetic) and no sidebar droppable at
   // all: the pane is the only conceivable target, so degrade to closestCenter
   // over everything rather than resolving to nothing. Pointer drags never take
