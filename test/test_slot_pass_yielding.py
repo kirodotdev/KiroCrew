@@ -33,6 +33,8 @@ def _state(rows: dict[str, dict], seen: list[int] | None = None, beats: list[int
         _slots_under_construction=(),
         _drop_orphaned_mcp_report=lambda slot: None,
         serialize_slot=serialize_slot,
+        _folders=[],
+        folders_generation=lambda: 0,
     )
     state.serialize_slots_yielding = lambda **k: slots_frame.serialize_slots_yielding(state, **k)
     return state

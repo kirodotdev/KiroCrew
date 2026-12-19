@@ -3,7 +3,7 @@
  *  sorted and dormant rows and the hidden-folder reveal, and the folder-scoped
  *  create-failure notice. Built once per shell render (`createFolderBlocks`). */
 import { Fragment } from 'react'
-import { X, Eye, EyeOff, FolderPlus, FolderX, XCircle, MessageSquare, MessageSquarePlus, Plus, Pencil, Pin, PinOff, Link2, MoreVertical, Settings, TextSearch } from 'lucide-react'
+import { X, Eye, EyeOff, FolderPlus, FolderX, XCircle, MessageSquare, MessageSquarePlus, Plus, Pencil, Pin, PinOff, CircleDot, CircleOff, Link2, MoreVertical, Settings, TextSearch } from 'lucide-react'
 import { FolderBody } from '../../components/FolderBody'
 import { FolderRail } from '../../components/FolderRail'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -21,6 +21,7 @@ import { ChannelBrandIcon, hasChannelBrandIcon } from '../../components/ChannelB
 import { DndDroppable } from '../../components/dnd'
 import { collectFolderSubtreeIds, countWithSubfolders, folderNameText } from '../../utils/folderTree'
 import type { ChatFolder } from '../../types'
+import { badgeSkipAncestor } from '../../utils/sessionsBadgeSkip'
 import { i18nT } from '../../i18n/t'
 import { PrivateChatRow } from './PrivateChatRow'
 import { MateFolderFace, MateFolderOpenItem, isMateManaged } from './MateFolderFace'
@@ -262,6 +263,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
       : pinnedFolderAncestors.has(folder.id)
         ? i18nT('pages.chatSidebar.holds_pinned_folder', { name: folder.name, pinned: pinnedDescendantOf.get(folder.id)?.name ?? '' })
         : null
+    const badgeSkipBy = badgeSkipAncestor(folder, folders)
     // A Bot's folder is managed for the person; an empty sub-folder offers
     // only its delete, which the server allows from the person's browser, and
     // any other one only the way to its Bot.
@@ -380,6 +382,23 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
               : <><Pin size={13} /> {i18nT('pages.chatSidebar.pin_folder')}</>}
           </Item>
         )}
+        {columnId === undefined && (badgeSkipBy !== null ? (
+          <Item data-testid={tid('skip-badge')} disabled className="flex-wrap">
+            <CircleOff size={13} /> {i18nT('pages.chatSidebar.skip_sessions_badge')}
+            <span className="basis-full pl-[21px] text-[11px] text-muted" data-testid={tid('skip-badge-reason')}>
+              <span className="block w-0 min-w-full whitespace-normal">{i18nT('pages.chatSidebar.skip_sessions_badge_inherited', { name: badgeSkipBy.name })}</span>
+            </span>
+          </Item>
+        ) : (
+          <Item data-testid={tid('skip-badge')} title={i18nT('pages.chatSidebar.skip_sessions_badge_title')}
+            {...offlineMenuRow(connected, i18nT('utils.offline.change_folder_settings'), folder.skip_sessions_badge ? i18nT('pages.chatSidebar.count_in_sessions_badge') : i18nT('pages.chatSidebar.skip_sessions_badge'), () => {
+              updateFolderMutation.mutate({ id: folder.id, body: { skip_sessions_badge: !folder.skip_sessions_badge } })
+            }, gatewayConnecting)}>
+            {folder.skip_sessions_badge
+              ? <><CircleDot size={13} /> {i18nT('pages.chatSidebar.count_in_sessions_badge')}</>
+              : <><CircleOff size={13} /> {i18nT('pages.chatSidebar.skip_sessions_badge')}</>}
+          </Item>
+        ))}
         {/* Hide this folder from the session lists (flat lane + tree).
          *  Same state the filter menu's checkboxes drive, reached from the
          *  folder itself — which is where the user is looking when they

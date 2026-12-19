@@ -12,6 +12,8 @@ records and who may write them) and ``chat_folders_routes`` (the
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import functools
 import importlib as _importlib
 import logging
 import os
@@ -47,6 +49,14 @@ from kiro_crew.dashboard.folder_ownership import (  # re-exported: callers impor
     _subtree_holds_foreign_folder,
 )
 from kiro_crew.dashboard.handlers._shared import body_not_object_error, read_bounded_json
+from kiro_crew.dashboard.sessions_badge_skip import (
+    OwedFolder,
+    PendingFolder,
+    committed_folder_of,
+    folder_skips_badge,
+    pending_moves,
+    settle_hold,
+)
 from kiro_crew.dashboard.slot_ownership import (
     audit_app_slot_denial,
     deny_app_slot_access,
@@ -270,30 +280,87 @@ async def api_chat_slot_folder(request: web.Request) -> web.Response:
             )
         previous = slot.folder_id
         previous_changed = slot._folder_changed
+        moves = pending_moves(state)
+        move_key = slot.key
+        committed = committed_folder_of(slot, moves)
+        pending = PendingFolder(committed)
+        owed = OwedFolder(committed, slot)
+        moves[move_key] = pending
+
+        def _push_placement() -> None:
+            if state.folders_generation() == folders_generation_before and folder_skips_badge(
+                state, committed
+            ) == folder_skips_badge(state, committed_folder_of(slot, moves)):
+                state.push_slot_patch(slot.key, ("folder_id",))
+            else:
+                state.push_slots_update()
+
         if folder_id != slot.folder_id:
             slot._folder_changed = True  # re-inject [FOLDER] breadcrumb on next turn
         slot.folder_id = folder_id
+
+        def _roll_back() -> None:
+            if slot.folder_id == folder_id:
+                slot.folder_id = (
+                    previous if any(f["id"] == previous for f in state._folders) else ""
+                )
+                slot._folder_changed = previous_changed
+            slot._dirty = True
+            settle_hold(moves, move_key, pending, owed, owe=slot.folder_id != committed)
+            _push_placement()
+
         # The check above reads the store unlocked, so a delete can land between it
         # and here. _unhide_folder re-checks existence under the store lock, which
         # is the only place the answer cannot go stale — reject rather than persist a
         # placement into a folder that no longer exists.
-        if not await _unhide_folder(
-            state,
-            folder_id,
-            # The person filing a session INTO this folder claims it; a re-file
-            # into the folder it already sits in changes nothing.
-            claim_for_person=folder_id != previous and _audit_origin(request)[0] == "dashboard",
-        ):
+        try:
+            unhidden = await _unhide_folder(
+                state,
+                folder_id,
+                # The person filing a session INTO this folder claims it; a re-file
+                # into the folder it already sits in changes nothing.
+                claim_for_person=folder_id != previous and _audit_origin(request)[0] == "dashboard",
+            )
+        except BaseException:
+            _roll_back()
+            raise
+        if not unhidden:
             # `previous` was captured before the await, and a delete of that folder
             # can land inside it: put the slot back only into a folder that exists.
-            slot.folder_id = previous if any(f["id"] == previous for f in state._folders) else ""
-            slot._folder_changed = previous_changed
+            _roll_back()
             return web.json_response(
                 {"error": "folder not found", "code": "folder_not_found"}, status=400
             )
-        if not await save_slot_off_loop(
-            state, slot, force=True, expected_history_key=authorized_history_key
-        ):
+
+        loop = asyncio.get_running_loop()
+
+        def _placement_committed() -> None:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(
+                    functools.partial(settle_hold, moves, move_key, pending, owed, owe=False)
+                )
+
+        try:
+            saved = await save_slot_off_loop(
+                state,
+                slot,
+                force=True,
+                expected_history_key=authorized_history_key,
+                after_commit_under_lock=_placement_committed,
+            )
+        except BaseException:
+            if moves.get(move_key) is pending:
+                slot._dirty = True
+            raise
+        finally:
+            settle_hold(
+                moves,
+                move_key,
+                pending,
+                owed,
+                owe=slot._dirty and bool(state.conversation_log),
+            )
+        if not saved:
             # Refused without writing: the session was permanently deleted or
             # rebound mid-persist. Roll back the live fields — but only while
             # they still hold THIS request's value: a non-endpoint writer may
@@ -309,6 +376,7 @@ async def api_chat_slot_folder(request: web.Request) -> web.Response:
             # value while this save awaited: mark dirty so the
             # next flush reconverges the durable record to the live state.
             slot._dirty = True
+            settle_hold(moves, move_key, pending, owed, owe=slot.folder_id != committed)
             source, caller = _audit_origin(request)
             sel().log_api_access(
                 caller=caller,
@@ -325,10 +393,7 @@ async def api_chat_slot_folder(request: web.Request) -> web.Response:
         # occupied. Inside the lock, in the same span as the save it attests to:
         # recorded outside it, a refused save could still leave the claim behind.
         note_folder_filed(state, folder_id)
-    if state.folders_generation() == folders_generation_before:
-        state.push_slot_patch(slot.key, ("folder_id",))
-    else:
-        state.push_slots_update()
+    _push_placement()
     source, caller = _audit_origin(request)
     sel().log_api_access(
         caller=caller,

@@ -849,6 +849,8 @@ def _clean_peer_slot(row: object) -> dict[str, object] | None:
     # ``True`` counts, and it can only hide the peer's own row.
     if row.get("slack_list_hidden") is True:
         out["slack_list_hidden"] = True
+    if row.get("sessions_badge_skipped") is True:
+        out["sessions_badge_skipped"] = True
     return out
 
 

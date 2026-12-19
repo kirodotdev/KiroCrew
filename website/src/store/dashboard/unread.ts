@@ -2,6 +2,8 @@ import { safeSetItem, safeSetSessionItem } from '../../utils/safeStorage'
 import { newerTs } from '../../lib/slotReadRelay'
 import { slotListHoldTest } from '../../utils/slotListHold'
 import { crewRootOf, mateRootOf, mateThreadsHidingSessions, slackRowHidden } from '../../lib/crewMode'
+import { isChatPageSurface } from '../../utils/channelOrigin'
+import { slotSurfaceKey } from '../slotIdentity'
 import { isEmbeddableHubOrigin } from '../../lib/tunnelOrigin'
 import { isRelayedPane } from '../../lib/basePath'
 import { relayedHostOrigin } from '../../lib/relayHubOrigin'
@@ -383,11 +385,29 @@ export const crewMemberKeys = (slots: readonly { key: string; mode?: string; cre
   }).map(s => s.key))
 }
 
+type BadgeSkipRow = { key: string; mode?: string; surface?: string; crew_root?: string; sessions_badge_skipped?: boolean; pending_approval?: boolean; needs_input?: boolean }
+
+export const badgeSkipTest = (slots: readonly BadgeSkipRow[], crewMembers: ReadonlySet<string>): ((key: string) => boolean) => {
+  const byKey = new Map(slots.map(s => [s.key, s]))
+  const waitingRoots = new Set<string>()
+  for (const s of slots) {
+    if (!crewMembers.has(s.key) || !(s.pending_approval || s.needs_input)) continue
+    const root = crewRootOf(s)
+    if (root) waitingRoots.add(root)
+  }
+  return key => {
+    const row = byKey.get(key)
+    return row?.sessions_badge_skipped === true && isChatPageSurface(slotSurfaceKey(row)) && !row.pending_approval && !row.needs_input && !waitingRoots.has(key)
+  }
+}
+
 /** The unread keys an embedded instance reports to the Instances hub. */
 export const relayedUnreadKeys = (state: DashboardState): string[] => {
   const isHeldOrphan = statusHeldOrphanTest(state)
-  const crewMembers = crewMemberKeys(state.slots ?? [])
-  return (state.unreadSlots ?? []).filter(key => !isHeldOrphan(key) && !crewMembers.has(key))
+  const slots = state.slots ?? []
+  const crewMembers = crewMemberKeys(slots)
+  const badgeSkipped = badgeSkipTest(slots, crewMembers)
+  return (state.unreadSlots ?? []).filter(key => !isHeldOrphan(key) && !crewMembers.has(key) && !badgeSkipped(key))
 }
 
 /** True while slot-list state can hide absent unread sessions from the hub count. */

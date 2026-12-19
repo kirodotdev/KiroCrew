@@ -90,6 +90,7 @@ class TestRemovableFolderIds:
             ("color", "#3b82f6"),
             ("icon", "🧪"),
             ("pinned", True),
+            ("skip_sessions_badge", True),
             ("channel", "discord"),
         ],
     )

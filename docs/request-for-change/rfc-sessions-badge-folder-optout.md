@@ -3,10 +3,10 @@ title: "Sessions badge folder opt-out: a per-folder flag that keeps a folder's s
 status: draft
 author: neilieva
 created: 2026-11-23
-last-audited: 2026-11-23
-audited-at: 06eb5cc15c
-doc-pr: null
-implementation-prs: []
+last-audited: 2026-12-19
+audited-at: 2060272ffc
+doc-pr: 41753
+implementation-prs: [55878]
 tracking-issues: [38262]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Sessions badge folder opt-out
 
-**Status:** `draft`. Nothing here is built. Measured against main `06eb5cc15c`.
+**Status:** `draft`. No maintainer acceptance is recorded, and open question 4 waits on a maintainer's answer. The implementation is [#55878](https://github.com/kirodotdev/KiroCrew/pull/55878): the folder field, the row stamp and the move push are in `src/kiro_crew/dashboard/sessions_badge_skip.py`, the count is `badgeSkipTest` in `website/src/store/dashboard/unread.ts`, and the menu item is in `website/src/pages/chat-sidebar/folderBlocks.tsx`. Designed against main `06eb5cc15c` and re-audited at `2060272ffc`.
 
 ## 1. Summary
 
@@ -72,33 +72,29 @@ The existing controls each miss:
 `skip_sessions_badge` is an optional boolean on a folder. `api_chat_folder_update` handles it the way it handles `pinned`:
 
 - Strict boolean. Any other type answers `400 skip_sessions_badge_invalid`.
-- The person's only. An app or crew member caller gets `403 skip_sessions_badge_forbidden`, audited as `chat.folder_skip_sessions_badge`, the same shape as `chat.folder_pinned`. So an app or crew member can't turn the flag on. One that files its own session into a folder the person already flagged is a separate case. §8 asks the maintainer to accept it as a cost (open question 4).
+- The person's only. An app or crew member caller gets `403 skip_sessions_badge_forbidden`, audited as `chat.folder_skip_sessions_badge`, the same shape as `chat.folder_pinned`. So an app or crew member can't turn the flag on. One that files its own session into a folder the person already flagged is a separate case. §8 asks the maintainer to accept it as a cost (open question 4). A dashboard session that isn't the owner's (a channel allowlist link) gets `403 owner_only` from `require_owner_for_dashboard_caller`, as `steering_dirs` does.
 - Absent means off. Turning it off deletes the key.
 - Not in `LAYOUT_ONLY_FIELDS`, so a mate's home folder refuses it through the existing check.
 - Not added to the agent's `chat_folder_update` tool.
+- In `_KEEP_FIELDS` (`dashboard/chat_folder_cleanup.py`), so **Clean up empty folders** keeps an empty folder that has it, as it keeps a pinned one.
 
 The route already pushes a slot list after the write, so every client re-reads the stamp in §5.2.
 
 ### 5.2 The row stamp
 
-Once per slot-list pass, beside `stamp_slack` in `_build_rows`, the gateway builds the set of folder ids that skip the badge: the subtree (`chat_folder_subtree_ids`) of every folder with the flag. A row whose `folder_id` is in that set gets `sessions_badge_skipped: true`. Other rows get no key. The stamp is added after `serialize_slot`, as `slack_list_hidden` is, so the per-slot row memo doesn't cache it.
+Once per slot-list pass, beside `stamp_slack` in `_build_rows`, the gateway reads the set of folder ids that skip the badge: every folder that has the flag or sits under one (`skip_folder_ids` in `dashboard/sessions_badge_skip.py`, which passes the flagged folders to `chat_folder_subtrees_ids`; that helper indexes the tree by parent once and walks it once, so building the set costs time linear in the folder count). A row whose `folder_id` is in that set gets `sessions_badge_skipped: true`. Other rows get no key. The stamp is added after `serialize_slot`, as `slack_list_hidden` is, so the per-slot row memo doesn't cache it. The set comes from committed folder state only: `mutate_folders` records it after a confirmed write (`note_committed_folders`), so a write still waiting on the disk, or rolled back, never stamps a row. The same holds for a session's placement: while `api_chat_slot_folder` saves a move, the stamp reads the folder the session was in before the move (`pending_moves`), and the new folder takes over only once the save commits. A save that fails, or a request cancelled during it, leaves the session dirty, so the hold stays until the periodic flush writes the move and the session reads clean, and the next slot list after that shows the new folder's stamp. A session that keeps changing stays dirty, so its stamp can lag the folder on disk until it goes quiet, but it never runs ahead of it. A later move while the hold stays keeps the folder on disk as its hold. A session with no durable record yet has nothing for the save to commit, so its new folder applies when the route answers.
 
 The peer row mapper forwards it the way it forwards `slack_list_hidden`: only a real `true`.
 
 **Nested folders.** A folder skips the badge when it or any ancestor has the flag. A subfolder can't opt back in. A subfolder's own stored value is kept while an ancestor has the flag, and it takes effect again if the ancestor is turned off. In the ⋯ menu, a subfolder under a flagged ancestor shows the item disabled, and the item's own text names the ancestor ("Left out of Sessions badge by <ancestor>"). The text is in the label because the existing menu code notes that a disabled item can't rely on its title. Moving or deleting a folder goes through the folder routes, which already push a full slot list.
 
-**Moving a session.** A move that changes whether the row is stamped (into a flagged subtree from outside one, or back out) sends a full slot list. Any other move sends what it sends today. `api_chat_slot_folder` (`src/kiro_crew/dashboard/chat_folders.py`) already chooses between the two pushes. It sends `push_slot_patch(slot.key, ("folder_id",))` only when the folders generation is unchanged. Otherwise it calls `push_slots_update`, because filing into a hidden folder unhides it and a one-row patch can't carry the folder tree. The pin route also sends a full list when ranks moved, because a one-row patch can't carry other rows' ranks. This design adds the stamp change as one more reason for the full list. Listing the stamp in `_SLOT_PATCH_FIELDS` (`state_parts/slots_push.py`) wouldn't carry it: `push_slot_patch` copies each field from the `serialize_slot` row, and the stamp is built outside that row. `push_lineage_patch` does send stamps built outside that row. It is a separate method with its own record of what it last sent, and the session tree feeds it, not a route. A stamp patch here would need a new method too. It would also need an explicit `false` when a row leaves the set, because the client merges a patch (§5.3) and a missing key clears nothing. The route decides which push to send from the same skip-set helper `_build_rows` uses, so the set has one definition.
+**Moving a session.** A move that changes whether the row is stamped (into a flagged subtree from outside one, or back out) sends a full slot list. Any other move sends what it sends today. `api_chat_slot_folder` (`src/kiro_crew/dashboard/chat_folders.py`) already chooses between the two pushes. It sends `push_slot_patch(slot.key, ("folder_id",))` only when the folders generation is unchanged. Otherwise it calls `push_slots_update`, because filing into a hidden folder unhides it and a one-row patch can't carry the folder tree. The pin route also sends a full list when ranks moved, because a one-row patch can't carry other rows' ranks. This design adds the stamp change as one more reason for the full list. Listing the stamp in `_SLOT_PATCH_FIELDS` (`state_parts/slots_push.py`) wouldn't carry it: `push_slot_patch` copies each field from the `serialize_slot` row, and the stamp is built outside that row. `push_lineage_patch` does send stamps built outside that row. It is a separate method with its own record of what it last sent, and the session tree feeds it, not a route. A stamp patch here would need a new method too. It would also need an explicit `false` when a row leaves the set, because the client merges a patch (§5.3) and a missing key clears nothing. The route decides which push to send from the same skip-set helper `_build_rows` uses, so the set has one definition. The move's save stays best effort, as on main: a failed write marks the session dirty and the periodic flush retries it. A failure while the folder is unhidden puts the session back in its old folder.
 
 ### 5.3 The count
 
-One predicate in `unread.ts`, beside `crewMemberKeys`:
+One test in `unread.ts`, beside `crewMemberKeys`: `badgeSkipTest(slots, crewMembers)` answers true for a key whose row has `sessions_badge_skipped` and neither `pending_approval` nor `needs_input`, unless one of the Crew Mode workers `crewMemberKeys` leaves out is waiting with the key as its root. That approval or question is answered on the root, and the worker's own row adds nothing to the count.
 
-```ts
-export const badgeSkipped = (row: { sessions_badge_skipped?: boolean; pending_approval?: boolean; needs_input?: boolean }): boolean =>
-  row.sessions_badge_skipped === true && !row.pending_approval && !row.needs_input
-```
-
-`countUnreadByMode` and `relayedUnreadKeys` skip a key whose row matches it, next to their existing `crewMembers.has(key)` check. `pending_approval` and `needs_input` are the same two `ChatSlot` fields `slackRowHidden` reads. A waiting session counts exactly as it does today, so if it is unread it is in the badge. Once the person answers, the row leaves the badge even if it is still unread. A turn that ended in an error is not exempt: it keeps its dot but stays out of the badge (open question 3). The client merges a slot patch into the existing row (`sseSlotPatch` in `dashboardSlice.ts` assigns only the patched fields), so a later title, pin or mute patch keeps the stamp. The predicate stays separate from `crewMemberKeys` because that set is also what the person's lists leave out, and these rows stay listed.
+`countUnreadByMode` and `relayedUnreadKeys` skip a key it matches, next to their existing `crewMembers.has(key)` check. The test matches only a row the Sessions page shows (`isChatPageSurface(slotSurfaceKey(row))`), so the flag changes only the Sessions badge: a Bot DM filed in a flagged folder still counts in the Bots badge and in the hub count. `pending_approval` and `needs_input` are the same two `ChatSlot` fields `slackRowHidden` reads. A waiting session counts exactly as it does today, so if it is unread it is in the badge. Once the person answers, the row leaves the badge even if it is still unread. A turn that ended in an error is not exempt: it keeps its dot but stays out of the badge (open question 3). The client merges a slot patch into the existing row (`sseSlotPatch` in `dashboardSlice.ts` assigns only the patched fields), so a later title, pin or mute patch keeps the stamp. The predicate stays separate from `crewMemberKeys` because that set is also what the person's lists leave out, and these rows stay listed.
 
 Each count changes like this:
 
@@ -112,7 +108,7 @@ Each count changes like this:
 
 One item in the folder ⋯ menu, beside Pin folder: "Don't count in Sessions badge", and "Count in Sessions badge again" when the flag is on. It calls `updateFolderMutation.mutate({ id, body: { skip_sessions_badge: !on } })`, as the pin item does. It is hidden where the pin item is hidden (`columnId !== undefined`), not shown on a folder `isMateManaged` reports (the route refuses it there), and disabled offline the same way. Its title says what the flag does: unread sessions here stay marked in the sidebar, and only ones waiting on your answer or approval count in the Sessions badge.
 
-`ChatFolder` gets `skip_sessions_badge?: boolean` and `ChatSlot` gets `sessions_badge_skipped?: boolean`. Two label keys and a title key are added to every locale, as for the pin.
+`ChatFolder` gets `skip_sessions_badge?: boolean` and `ChatSlot` gets `sessions_badge_skipped?: boolean`. Two label keys, a title key and the disabled item's reason key are added to every locale, as for the pin.
 
 ## 6. Migration plan
 
