@@ -60,7 +60,7 @@ const TIPS = {
     id: 'delegate-independent-work',
     feature: 'Subagents',
     title: 'Delegate independent work',
-    body: 'Independent tasks? Type **Run these tasks in parallel.** in chat. Open Subagent settings to set how many run at once. Open Subagent settings to set how many run at once.',
+    body: 'Independent tasks? Type **Run these tasks in parallel.** in chat. Open Subagent settings to set how many run at once.',
     why: '',
     doc: '',
     doc_link: 'subagents.md',

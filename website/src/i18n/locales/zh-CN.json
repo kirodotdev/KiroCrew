@@ -6191,7 +6191,7 @@
         "always_on_service_title": "离开时也让 Crew 可用",
         "always_on_service_body": "不在电脑前也想用 {{productName}}？在使用 systemd 的 Linux 或使用 launchd 的 macOS 上，运行 **kirocrew service install**。",
         "interfaces_title": "从其他界面继续",
-        "interfaces_body": "想在终端或 Slack 中使用 Crew？打开聊天平台设置即可完成设置。",
+        "interfaces_body": "想在终端或 Slack 中使用 Crew？按钮可以连接 Slack 和其他聊天应用。",
         "approval_modes_title": "选择审批模式",
         "approval_modes_body": "审批模式选择器可用时，在消息框中打开它并选择一个可用模式。**常规**、**读取**和**信任**设定此聊天的审批方式，并可结束当前生效的全局覆盖。若提供 **YOLO**，它会作用于所有聊天。",
         "shortcuts_help_title": "查看所有键盘快捷键",
