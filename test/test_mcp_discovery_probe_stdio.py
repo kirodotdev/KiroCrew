@@ -1557,11 +1557,18 @@ class TestWindowsProbeReapsTheLaunchedServer:
         # The base interpreter, so the pid the server records is the process the
         # launcher started, not a venv redirector's extra child.
         python = getattr(sys, "_base_executable", sys.executable)
+        # cmd.exe decodes a batch file in the console code page, so the file holds
+        # only ASCII and every path arrives as a launch argument, which cmd.exe
+        # reads as Unicode. A non-ASCII temp path then reaches the server intact.
         launcher = tmp_path / "launch.cmd"
-        launcher.write_text(
-            f'@"{python}" "{server_py}" "{pidfile}" "{stop}" {self._SERVER_LIFETIME_SECS}\r\n',
-            encoding="utf-8",
-        )
+        launcher.write_text('@"%~1" "%~2" "%~3" "%~4" %5\r\n', encoding="ascii")
+        launch_args = [
+            python,
+            str(server_py),
+            str(pidfile),
+            str(stop),
+            str(self._SERVER_LIFETIME_SECS),
+        ]
         monkeypatch.setattr("kiro_crew.mcp_discovery._get_probe_timeout", lambda: 0.25)
         monkeypatch.setattr("kiro_crew.mcp_discovery._PROBE_TEARDOWN_WAIT_SECS", 0.5)
 
@@ -1585,7 +1592,9 @@ class TestWindowsProbeReapsTheLaunchedServer:
 
         monkeypatch.setattr(platform_compat, "kill_process_tree", _reap_once_ready)
 
-        result = await probe_server(McpServerInfo(name="win-cmd", command=str(launcher)))
+        result = await probe_server(
+            McpServerInfo(name="win-cmd", command=str(launcher), args=launch_args)
+        )
 
         assert result.status == "error"  # timed out, as designed
         assert ready == [True], "the launcher never started the server before the reap"
