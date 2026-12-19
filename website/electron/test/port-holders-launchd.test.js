@@ -154,3 +154,44 @@ test("off macOS a PID-1 gateway stays service-managed and launchctl is never run
   assert.strictEqual(result.serviceHolder, true);
   assert.deepStrictEqual(launchctl, []);
 });
+
+test("launchdServicePids with agentsOnly leaves out app instance rows", () => {
+  assert.deepStrictEqual([...launchdServicePids(LISTING, { agentsOnly: true })], [8108]);
+});
+
+const SHIM_COMMAND = "/Applications/KiroCrew.app/Contents/MacOS/KiroCrew -e const { spawn } = require(\"child_process\"); /opt/kirocrew gateway";
+
+function agentProbe({ command = SHIM_COMMAND, failDomain = null } = {}) {
+  const calls = [];
+  const probe = holders((file, args, _options, callback) => {
+    calls.push(file);
+    if (file === "/bin/ps") callback(null, `${command}\n`, "");
+    else if (args[1] === failDomain) callback(new Error("boom"), "", "");
+    else callback(null, LISTING, "");
+  });
+  return { isLaunchdAgent: probe.isLaunchdAgent, calls };
+}
+
+test("isLaunchdAgent is true for a LaunchAgent running the app as Node and false for an app instance", async () => {
+  const { isLaunchdAgent } = agentProbe();
+  assert.strictEqual(await isLaunchdAgent(8108), true);
+  assert.strictEqual(await isLaunchdAgent(14317), false);
+});
+
+test("isLaunchdAgent is false without asking launchd when the parent is not the app run as Node", async () => {
+  for (const command of ["/bin/zsh -l", "/Applications/KiroCrew.app/Contents/MacOS/KiroCrew", "/usr/bin/python3 -e x"]) {
+    const { isLaunchdAgent, calls } = agentProbe({ command });
+    assert.strictEqual(await isLaunchdAgent(8108), false, command);
+    assert.deepStrictEqual(calls, ["/bin/ps"], command);
+  }
+});
+
+test("isLaunchdAgent is null when a domain cannot be read", async () => {
+  assert.strictEqual(await agentProbe({ failDomain: "system" }).isLaunchdAgent(8108), null);
+});
+
+test("isLaunchdAgent is null without asking launchd when the parent command cannot be read", async () => {
+  const { isLaunchdAgent, calls } = agentProbe({ command: "" });
+  assert.strictEqual(await isLaunchdAgent(8108), null);
+  assert.deepStrictEqual(calls, ["/bin/ps"]);
+});
