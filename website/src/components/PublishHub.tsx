@@ -372,6 +372,7 @@ export function PublishHub({
       error: m.state.error,
       artifactId: (m.state.variables as { artifact_id: string } | undefined)?.artifact_id,
       provider: (m.state.variables as { provider: string } | undefined)?.provider ?? '',
+      httpStatus: (m.state.error as { status?: number } | null)?.status,
     }),
   })
   const lastWithdrawal = withdrawals.filter(w => w.slug === artifact.slug).at(-1)
@@ -684,7 +685,9 @@ export function PublishHub({
         title={i18nT('components.publishHub.unpublish_failed')}
         message={unpublishMessage}
         messagePlacement="below"
-        footer={<p>{i18nT('components.publishHub.unpublish_failed_next_step', {
+        // A 409 means the publication changed and no destination was contacted, so a
+        // reachability step would point at the wrong place; the reason says what to do.
+        footer={lastWithdrawal?.httpStatus === 409 ? undefined : <p>{i18nT('components.publishHub.unpublish_failed_next_step', {
           provider: coreProviders.find(p => p.name === lastWithdrawal?.provider)?.display_name
             || lastWithdrawal?.provider || '',
         })}</p>}
@@ -738,8 +741,13 @@ export function PublishHub({
         </p>
       )}
 
+      {/* Above the list / destination switch, so every view shows the publication and a
+          pending or refused withdrawal: an expired publication opens on its own
+          destination, and a reopened panel lands there again. */}
+      {!result && withdrawal && <div className="mb-3">{withdrawal}</div>}
+
       {/* Provider list. Also shown when the preselected destination (an expired
-          publication's own) is not among those listed, so its card stays reachable. */}
+          publication's own) is not among those listed. */}
       {!selected && (
         <div className="space-y-2">
           {/* The lookup never holds the list back: the destinations stay usable
@@ -797,7 +805,6 @@ export function PublishHub({
               <p className="text-[12px] text-muted">{i18nT('components.publishHub.update_reviewed_first')}</p>
             </div>
           )}
-          {withdrawal}
           {unified.filter(p => !(liveSite && p.id === publicWebRow?.id)).map(p => {
             const Icon = p.icon
             return (

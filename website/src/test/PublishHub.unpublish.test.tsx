@@ -266,6 +266,37 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     expect(deletes(fetchSpy)).toHaveLength(1)
   })
 
+  it('shows a pending or refused withdrawal when a reopened panel lands on the expired destination', async () => {
+    let settle: (r: Response) => void = () => {}
+    mockFetch(fetchSpy, () => new Promise<Response>(res => { settle = res }) as unknown as Response)
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const expired = artifact(publication({ expired: true, expires_at: '2026-01-01T00:00:00Z' }))
+    const Host = ({ open }: { open: boolean }) => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>{open ? <PublishHub artifact={expired} /> : null}</MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(<Host open />)
+    fireEvent.click(await screen.findByRole('button', { name: /back/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /^remove expired copy$/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^remove expired copy$/i }))
+    await waitFor(() => expect(deletes(fetchSpy)).toHaveLength(1))
+
+    // Reopened: the panel preselects MarkBin again, and no Back is pressed.
+    rerender(<Host open={false} />)
+    rerender(<Host open />)
+    expect(await screen.findByRole('button', { name: /back/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /unpublishing/i })).toBeTruthy()
+
+    rerender(<Host open={false} />)
+    settle(new Response(JSON.stringify({ error: 'destination is not reachable' }), { status: 503 }))
+    await waitFor(() => expect(qc.getMutationCache().getAll().at(-1)?.state.status).toBe('error'))
+    rerender(<Host open />)
+    expect(await screen.findByRole('button', { name: /back/i })).toBeTruthy()
+    expect(screen.getByText(/destination is not reachable/)).toBeTruthy()
+    expect(screen.getByText('Check that MarkBin is reachable, then try again.')).toBeTruthy()
+  })
+
   it('keeps the refusal on screen when the refetch finds no publication', async () => {
     mockFetch(fetchSpy, () => new Response(
       JSON.stringify({ error: 'artifact test-doc is not published' }), { status: 409 },
@@ -274,6 +305,8 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     fireEvent.click(await screen.findByRole('button', { name: /unpublish/i }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
     expect(await screen.findByText(/is not published/)).toBeTruthy()
+    // No destination was contacted, so no reachability step: the reason says what to do.
+    expect(screen.queryByText(/is reachable, then try again/)).toBeNull()
     // Another tab withdrew it: the refetched artifact has no publication.
     rerender(<PublishHub artifact={artifact(null)} />)
     expect(screen.queryByTestId('publish-hub-publication')).toBeNull()

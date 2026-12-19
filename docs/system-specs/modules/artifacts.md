@@ -992,8 +992,10 @@ confirm read "Remove expired copy" (title "Remove the expired copy?"). Confirmin
 publication the user confirmed; when the slug now carries a different one (withdrawn
 and published again from another tab), the route answers 409 and removes nothing.
 A refusal keeps the publication on screen with the reason and the next step, as the
-withdrawal rule below requires. The card renders outside destination discovery, so a
-failed or empty provider listing does not hide it, and while the withdrawal is pending
+withdrawal rule below requires; on a 409 the reason alone is shown, since no destination
+was contacted. The card and the refusal render outside destination discovery and above
+the switch between the destination list and a destination's step, so a failed or empty
+provider listing or a preselected destination does not hide them, and while the withdrawal is pending
 the destinations and the publish buttons are disabled. The withdrawal is a react-query
 mutation keyed `['artifact-unpublish', slug]` and read back with `useMutationState`, so
 it lives in the app's query client rather than the panel: closing and reopening the
