@@ -13,7 +13,7 @@ anyone to run it:
 - ``scripts/<name>.py`` / ``scripts/<name>.sh`` not inside a longer path, the
   layout every auto-skill ships its scripts under, and ``./scripts/<name>``
   where it starts a word (at the line start or after a space, a quote, a
-  backtick or an opening bracket);
+  backtick or an opening bracket, with nothing else before it in its word);
 - an interpreter invocation of a bare name: ``python3 <name>.py``,
   ``bash <name>.sh`` (flags between the two allowed);
 - ``./<name>.py`` / ``./<name>.sh``;
@@ -41,7 +41,13 @@ _REFERENCE_PATTERNS = (
     re.compile(rf"(?i)\b(?:run|execute|invoke)\s+`?({_NAME})"),
 )
 
-_FENCE = re.compile(r"^\s*(```|~~~)")
+# A fence opener, after any blockquote (``>``) and list item (``1.``, ``1)``,
+# ``-``, ``*``, ``+``) markers. ``lead`` holds the markers, ``run`` the fence.
+_FENCE = re.compile(
+    r"^(?P<lead>(?:[ \t]*(?:>|(?:\d{1,9}[.)]|[-*+])[ \t]))*)\s*(?P<run>`{3,}|~{3,})"
+)
+_QUOTES = re.compile(r"^(?:[ \t]*>)*")
+_CLOSER = re.compile(r"^\s*(`{3,}|~{3,})\s*\Z")
 
 #: Bounds on the refused-script report a staged candidate's ``.meta.json``
 #: carries. The detail read refuses a ``.meta.json`` over its document cap
@@ -107,6 +113,13 @@ def _cited_names(line: str) -> list[str]:
     names: list[str] = []
     for pattern in _REFERENCE_PATTERNS:
         for match in pattern.finditer(line):
+            # ``./scripts/`` is a citation only where its word starts there,
+            # behind nothing but opening quotes, backticks or brackets; inside
+            # a longer token (a URL, ``?path=(./scripts/x.py)``) it is not.
+            before = line[: match.start()]
+            token = "" if not before or before[-1].isspace() else before.split()[-1]
+            if match.group(0).startswith("./scripts/") and token.strip("`'\"([<"):
+                continue
             name = match.group(1)
             if name not in names:
                 names.append(name)
@@ -126,22 +139,54 @@ def reconcile_script_references(procedure_md: str, shipped: Iterable[str]) -> tu
     shipped_names = {str(n).strip() for n in shipped if str(n).strip()}
     missing: list[str] = []
     out: list[str] = []
-    in_fence = False
+    # The open fence's run, "" outside a fence, and the blockquote depth it
+    # opened at. Only a run of the same character at least as long, with
+    # nothing after it, at the same quote depth closes it, so a fence shown
+    # inside a fenced template stays fenced text; a line at a shallower depth
+    # leaves the blockquote and so ends its fence. A fence line is never read
+    # for citations, whether it opens, closes or neither. A backtick run with a
+    # backtick after it opens nothing (```code``` is an inline span), so that
+    # line is read as ordinary text.
+    opener = ""
+    depth = 0
     fence_markers: list[str] = []
     for line in procedure_md.split("\n"):
-        if _FENCE.match(line):
+        if opener:
+            quotes = _QUOTES.match(line)
+            if (quotes.group().count(">") if quotes else 0) < depth:
+                if fence_markers:
+                    out.append(" ".join(fence_markers))
+                    fence_markers = []
+                opener = ""
+            else:
+                rest = line
+                for _ in range(depth):
+                    rest = rest.lstrip(" \t")[1:]
+                close = _CLOSER.match(rest)
+                if close and close.group(1).startswith(opener):
+                    out.append(line)
+                    if fence_markers:
+                        out.append(" ".join(fence_markers))
+                        fence_markers = []
+                    opener = ""
+                    continue
+                if _FENCE.match(line):
+                    out.append(line)
+                    continue
+        fence = None if opener else _FENCE.match(line)
+        if fence and fence.group("run")[0] == "`" and "`" in line[fence.end() :]:
+            fence = None
+        if fence:
             out.append(line)
-            if in_fence and fence_markers:
-                out.append(" ".join(fence_markers))
-                fence_markers = []
-            in_fence = not in_fence
+            opener = fence.group("run")
+            depth = fence.group("lead").count(">")
             continue
         absent = [n for n in _cited_names(line) if n not in shipped_names]
         for name in absent:
             if name not in missing:
                 missing.append(name)
         markers = [marker_for(n) for n in absent if marker_for(n) not in line]
-        if in_fence:
+        if opener:
             fence_markers.extend(m for m in markers if m not in fence_markers)
             out.append(line)
         elif markers:

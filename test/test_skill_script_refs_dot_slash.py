@@ -49,6 +49,11 @@ def test_dot_slash_scripts_citation_of_a_shipped_script_is_unchanged():
         "1. see src/scripts/foo.py",
         "1. see https://example.com/./scripts/collect_logs.py",
         "1. Open https://example.com/view?path=./scripts/collect_logs.py for the docs",
+        "1. Open https://example.com/view?path=(./scripts/collect_logs.py) for the docs",
+        '1. Open https://example.com/view?path="./scripts/collect_logs.py" for the docs',
+        "1. See [the docs](https://example.com/view?path=[./scripts/collect_logs.py])",
+        "1. See [the docs](/view?path=[./scripts/collect_logs.py])",
+        "1. Open //example.com/view?path=(./scripts/collect_logs.py) for docs",
     ],
 )
 def test_a_longer_path_ending_in_scripts_is_left_alone(line):
