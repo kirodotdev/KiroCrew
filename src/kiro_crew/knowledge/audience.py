@@ -177,7 +177,10 @@ class Scope:
             params.append(self.view[1] or "")
         if not preds:
             return "SELECT id FROM sources WHERE 0", []
-        return "SELECT id FROM sources WHERE " + " OR ".join(preds), params
+        # SQLite resolves the first column named audience: the stored value on
+        # current schemas, or NULL (Global) on a read-only pre-migration library.
+        sources = "(SELECT sources.*, NULL AS audience FROM sources)"
+        return f"SELECT id FROM {sources} WHERE " + " OR ".join(preds), params
 
     def source_ids(self, db: sqlite3.Connection) -> frozenset[str]:
         """The ids of the sources this scope leaves out, read now."""
@@ -454,6 +457,16 @@ def readable_adjacency(
     return adjacency
 
 
+def entity_mention_sql(scope: Scope, *, alias: bool = False) -> tuple[str, list[Any]]:
+    """Whether entity ``e`` has a readable mention and, for an alias, no hidden mention."""
+    hidden, params = hidden_item_sql("i", scope)
+    mention = "SELECT 1 FROM mentions m JOIN items i ON i.id = m.item_id WHERE m.entity_id = e.id"
+    visible = f"EXISTS ({mention} AND NOT {hidden})"
+    if alias:
+        return f"{visible} AND NOT EXISTS ({mention} AND {hidden})", [*params, *params]
+    return visible, params
+
+
 def visible_among_entities(
     db: sqlite3.Connection, entity_ids: Iterable[str], scope: Scope
 ) -> set[str]:
@@ -465,7 +478,7 @@ def visible_among_entities(
     ids = sorted(set(entity_ids))
     if not scope:
         return set(ids)
-    cond, params = hidden_item_sql("i", scope)
+    cond, params = entity_mention_sql(scope)
     seen: set[str] = set()
     for start in range(0, len(ids), _ID_CHUNK):
         chunk = ids[start : start + _ID_CHUNK]
@@ -473,8 +486,7 @@ def visible_among_entities(
         seen.update(
             row[0]
             for row in db.execute(
-                f"SELECT DISTINCT m.entity_id FROM mentions m JOIN items i ON i.id = m.item_id "  # noqa: S608
-                f"WHERE m.entity_id IN ({marks}) AND NOT {cond}",
+                f"SELECT e.id FROM entities e WHERE e.id IN ({marks}) AND {cond}",  # noqa: S608
                 [*chunk, *params],
             ).fetchall()
         )

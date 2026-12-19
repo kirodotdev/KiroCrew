@@ -69,7 +69,12 @@ async def list_namespaces(request: web.Request) -> web.Response:
 # ---------- Items ----------
 
 
-def _attach_file_paths(store, items: list[dict], scope_source: str | None = None) -> None:
+def _attach_file_paths(
+    store,
+    items: list[dict],
+    scope_source: str | None = None,
+    scope: audience.Scope = audience.EVERYTHING,
+) -> None:
     """Attach _file_path to items for sub-grouping in the Sources UI.
 
     Folder/vault sources group by file path (from folder_file_state); the
@@ -80,6 +85,9 @@ def _attach_file_paths(store, items: list[dict], scope_source: str | None = None
     it holds by location is owned elsewhere, and the owner's file name is not
     this source's. Such an item gets this source's label when its state lists
     it, and none otherwise."""
+    if scope:
+        # Select readable sources before their file or artifact labels enter the page-wide map.
+        audience.cite_readable_holders(store.db, items, scope)
     if scope_source and scope_source != _NO_SOURCE:
         source_ids = {scope_source}
     else:
@@ -283,6 +291,7 @@ def _items_page(
     offset: int,
     order_by: str,
     scope_source: str | None = None,
+    scope: audience.Scope = audience.EVERYTHING,
 ) -> tuple[int, list[dict]]:
     """One page of the item listing, with its total, in one off-loop take.
 
@@ -302,7 +311,7 @@ def _items_page(
         [*params, limit, offset],
     ).fetchall()
     items = [store._serialize_item(r) for r in rows]
-    _attach_file_paths(store, items, scope_source)
+    _attach_file_paths(store, items, scope_source, scope)
     return total, items
 
 
@@ -429,11 +438,7 @@ async def list_items(request: web.Request) -> web.Response:
             filtered.sort(key=_added_instant, reverse=sort == "newest")
         total = len(filtered)
         items = filtered[offset : offset + limit]
-        await asyncio.to_thread(_attach_file_paths, store, items, source_id)
-        if caller_view:
-            await asyncio.to_thread(
-                lambda: audience.cite_readable_holders(store.db, items, caller_view)
-            )
+        await asyncio.to_thread(_attach_file_paths, store, items, source_id, caller_view)
         return web.json_response({"items": items, "total": total, "page": page, "limit": limit})
     else:
         where, params = ["1=1"], []  # type: list[str], list[object]
@@ -477,11 +482,8 @@ async def list_items(request: web.Request) -> web.Response:
             offset,
             _DATE_ORDER.get(sort, _SOURCE_ORDER),
             source_id,
+            caller_view,
         )
-        if caller_view:
-            await asyncio.to_thread(
-                lambda: audience.cite_readable_holders(store.db, items, caller_view)
-            )
         return web.json_response({"items": items, "total": total, "page": page, "limit": limit})
 
 

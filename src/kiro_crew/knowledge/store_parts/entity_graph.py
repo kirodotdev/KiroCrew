@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from kiro_crew import _sqlite_compat
+from kiro_crew.knowledge.audience import EVERYTHING, Scope, entity_mention_sql
 
 if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
@@ -436,25 +437,39 @@ def entity_alias_index_ready(self: KnowledgeStore) -> bool:
     )
 
 
-def find_entity(self: KnowledgeStore, name):
-    row = self.db.execute("SELECT * FROM entities WHERE name = ?", (name,)).fetchone()
-    if row:
-        return dict(row)
-    row = self.db.execute("SELECT * FROM entities WHERE LOWER(name) = LOWER(?)", (name,)).fetchone()
-    if row:
-        return dict(row)
-    # The alias leg. Graph search calls this for every word, word pair and CJK
-    # sub-run of a query, and ingestion for every alias of every new entity, so
+def find_entity(self: KnowledgeStore, name, *, scope: Scope = EVERYTHING):
+    """Resolve an entity; scoped searches need only its readable identity fields."""
+
+    def gate(*, alias=False):
+        if not scope.boundary:
+            return "", []
+        hidden, source_params = scope.sources_sql()
+        visible, mention_params = entity_mention_sql(scope, alias=alias)
+        # The uncorrelated branch skips mention reads when no source is hidden.
+        # Keep it in the lookup statement so a new private source cannot race it.
+        return f" AND (NOT EXISTS ({hidden}) OR ({visible}))", [*source_params, *mention_params]
+
+    fields = "e.id, e.name, e.entity_type" if scope.boundary else "e.*"
+    condition, params = gate()
+    for predicate in ("name = ?", "LOWER(name) = LOWER(?)"):
+        row = self.db.execute(
+            f"SELECT {fields} FROM entities e WHERE {predicate}{condition} LIMIT 1",  # noqa: S608
+            [name, *params],
+        ).fetchone()
+        if row:
+            return dict(row)
+    # Graph search calls this for every word, word pair and CJK sub-run, so
     # once the alias index is built this is one indexed probe. The key is
     # ``str.casefold()``, so an alias matches across Unicode case (``MÜNCHEN``,
     # ``Straße``/``STRASSE``) as the scan below does; every alias writer keeps
     # it current through ``index_entity_aliases``.
     name_cf = name.casefold()
+    condition, params = gate(alias=True)
     if self.entity_alias_index_ready():
         row = self.db.execute(
-            "SELECT e.* FROM entity_aliases a JOIN entities e ON e.id = a.entity_id "
-            "WHERE a.alias_key = ? ORDER BY e.rowid LIMIT 1",
-            (name_cf,),
+            f"SELECT {fields} FROM entity_aliases a JOIN entities e ON e.id = a.entity_id "  # noqa: S608
+            f"WHERE a.alias_key = ?{condition} ORDER BY e.rowid LIMIT 1",
+            [name_cf, *params],
         ).fetchone()
         return dict(row) if row else None
     # Until the post-bind build has run on a library that predates the index:
@@ -469,8 +484,9 @@ def find_entity(self: KnowledgeStore, name):
     # raise, are the ones the scan met first.
     candidates = sorted(
         self.db.execute(
-            "SELECT rowid, aliases FROM entities "
-            "WHERE aliases IS NOT NULL AND aliases NOT IN ('', '[]')"
+            "SELECT e.rowid, e.aliases FROM entities e "  # noqa: S608
+            f"WHERE aliases IS NOT NULL AND aliases NOT IN ('', '[]'){condition}",
+            params,
         ).fetchall(),
         key=lambda row: row[0],
     )
@@ -482,7 +498,8 @@ def find_entity(self: KnowledgeStore, name):
             # entity. Re-reading by rowid AND the aliases just matched returns
             # only the row that carries them; a replaced row is skipped.
             row = self.db.execute(
-                "SELECT * FROM entities WHERE rowid = ? AND aliases = ?", (rowid, raw)
+                f"SELECT {fields} FROM entities e WHERE e.rowid = ? AND aliases = ?{condition}",  # noqa: S608
+                [rowid, raw, *params],
             ).fetchone()
             if row:
                 return dict(row)

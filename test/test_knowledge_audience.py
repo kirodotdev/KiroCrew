@@ -86,6 +86,32 @@ def test_each_search_leg_returns_only_what_the_reader_may_read(library, who, leg
     assert _seen(retriever.search(WORD, limit=5, scope=hidden)) == allowed
 
 
+@pytest.mark.parametrize("indexed", [True, False])
+def test_search_resolves_only_readable_entity_names_and_aliases(library, indexed, monkeypatch):
+    store, ids, _ = library
+    shared = store.add_entity("Harbor", "place")
+    items = {
+        key: store.db.execute("SELECT id FROM items WHERE source_id = ?", (sid,)).fetchone()[0]
+        for key, sid in ids.items()
+    }
+    store.add_mention(items["global"], shared)
+    store.add_mention(items["a"], shared)
+    store.add_entity_aliases(shared, ["Beacon"])
+    if not indexed:
+        monkeypatch.setattr(store, "entity_alias_index_ready", lambda: False)
+    search = HybridRetriever(store).search
+    for reader in (audience.OWNER, audience.for_member("member-a")):
+        assert _seen(search("Beacon", scope=audience.scope_for(reader))) == {"global", "a"}
+    scope = audience.scope_for(audience.for_member("member-b"))
+    assert _seen(search("Harbor", scope=scope)) == {"global"}
+    assert search("Beacon", scope=scope) == search("Uncharted", scope=scope) == []
+
+    # A hidden alias must not displace a later readable alias of the same spelling.
+    other = store.add_entity("Lighthouse", "place", aliases=["Beacon"])
+    store.add_mention(items["b"], other)
+    assert _seen(search("Beacon", scope=scope)) == {"b"}
+
+
 def test_a_document_also_in_a_global_source_stays_visible(library):
     store, ids, _ = library
     a_item = store.db.execute("SELECT id FROM items WHERE source_id = ?", (ids["a"],)).fetchone()[0]
@@ -130,6 +156,29 @@ def test_a_library_before_the_audience_column_hides_nothing():
     db.execute("CREATE TABLE sources (id TEXT)")
     assert not audience.any_bot_source(db)
     assert audience.source_audiences(db) == {}
+
+
+def test_bot_search_before_the_audience_column_matches_the_owner(tmp_path):
+    path = str(tmp_path / "legacy.db")
+    store = KnowledgeStore(path)
+    try:
+        source = store.add_source("Global docs", "local_folder", "/g")
+        item = store.add_item("A note", "Solstice", "chunk", source)
+        entity = store.add_entity("Harbor", "place", aliases=["Beacon"])
+        store.add_mention(item, entity)
+        store.db.execute("ALTER TABLE sources DROP COLUMN audience")
+    finally:
+        store.close()
+
+    store = KnowledgeStore.open_read_only(path)
+    try:
+        search = HybridRetriever(store).search
+        for term, leg in (("Beacon", "graph"), ("Solstice", "keyword")):
+            expected = search(term)
+            assert [(r["id"], r["match_type"]) for r in expected] == [(item, leg)]
+            assert search(term, scope=audience.scope_for(audience.for_member("b"))) == expected
+    finally:
+        store.close()
 
 
 def test_every_existing_source_migrates_to_global(tmp_path):
@@ -515,6 +564,31 @@ def test_a_visible_row_cites_a_holder_the_reader_may_read(library):
     assert rows and rows[0]["source"] == ids["global"]
     assert rows[0]["source_name"] == "Global docs"
     assert rows[0].get("section_title") != "B part"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["", WORD], ids=["browse", "search"])
+async def test_list_labels_come_only_from_readable_holders(library, query):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    store, ids, _ = library
+    rows = dict(store.db.execute("SELECT source_id, id FROM items"))
+    shared = rows[ids["a"]]
+    public = rows[ids["global"]]
+    store.add_source_location(shared, ids["global"])
+    store.add_source_location(public, ids["a"])
+    store.db.execute(
+        "INSERT INTO folder_file_state (source_id, file_path, item_ids, last_seen) "
+        "VALUES (?, ?, ?, 'now')",
+        (ids["a"], "internal-notes.md", json.dumps([shared, public])),
+    )
+    store.db.commit()
+    async with TestClient(TestServer(_page_app(store, {"app": "notes"}))) as client:
+        response = await client.get("/api/knowledge/items", params={"q": query})
+        assert response.status == 200
+        items = (await response.json())["items"]
+    assert {item["id"] for item in items} == {shared, public}
+    assert all("_file_path" not in item for item in items)
 
 
 def test_a_write_from_a_session_the_gateway_cannot_vouch_for_is_refused():

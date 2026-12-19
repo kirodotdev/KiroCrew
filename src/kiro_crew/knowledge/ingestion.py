@@ -318,9 +318,7 @@ def _coerce_aliases(
         if not truncated:
             continue
         # A lone surrogate (from a JSON "\ud800" escape in the model output)
-        # cannot be bound by SQLite, so the alias-fallback find_entity(alias)
-        # would raise and drop the whole chunk's entities. Such a spelling can
-        # match nothing stored anyway; leave it out.
+        # cannot be bound by SQLite for identity lookup or storage.
         try:
             truncated.encode("utf-8")
         except UnicodeEncodeError:

@@ -642,7 +642,7 @@ class HybridRetriever:
 
         entity_ids = set()
         for term in candidates:
-            ent = self.store.find_entity(term)
+            ent = self.store.find_entity(term, scope=scope)
             if ent:
                 entity_ids.add(ent["id"])
 
