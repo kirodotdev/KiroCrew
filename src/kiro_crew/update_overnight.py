@@ -94,6 +94,26 @@ def look_again_tonight(outcome: str) -> bool:
     return outcome.startswith("nothing") or outcome == "changed"
 
 
+#: The night's log line for each word :func:`run_night` returns; a ``nothing (...)``
+#: or ``restarted onto ...`` outcome already reads as one.
+_SENTENCES = {
+    "desktop": "the desktop app hosts this gateway; the night is the app's, so not restarting here",
+    "off": "Update overnight is off; not restarting",
+    "refused": "the restart was refused; not restarting now",
+    "shutdown": "the gateway is shutting down; not restarting now",
+    "window_closed": "the night's window closed before the restart; trying the next night",
+    "changed": "the update changed during the checks; looking again while the window is open",
+    "armed": "another version is armed for the next start; left to a person",
+    "done_tonight": "tonight's overnight update already had its one run; trying the next night",
+    "restarted": "restarting onto the update",
+}
+
+
+def said(outcome: str) -> str:
+    """*outcome* as the sentence the night's log line prints."""
+    return _SENTENCES.get(outcome, outcome)
+
+
 def _wall() -> float:
     """The one wall-clock read here; a test replaces it."""
     return _time.time()
@@ -407,8 +427,15 @@ def _offered_now(version: str) -> bool:
     )
 
 
-def waiting_version(running: str) -> str:
-    """The version a restart now would bring in, or ``""``. BLOCKING.
+def _nothing(why: list[str] | None, reason: str) -> str:
+    """``""``, a route's answer when it finds nothing to restart onto; adds *reason* to *why*."""
+    if why is not None:
+        why.append(reason)
+    return ""
+
+
+def waiting_version(running: str, why: list[str] | None = None) -> str:
+    """The version a restart now would bring in, or ``""`` with its reason added to *why*. BLOCKING.
 
     Only a version other than *running* that the restart's exec target really
     runs: the edition's answer (its launcher reaches it), else a staged managed
@@ -421,20 +448,24 @@ def waiting_version(running: str) -> str:
 
     note = update_restart_ready.current()
     if note is None or note.reason != update_restart_ready.REASON_STAGED:
-        return ""
+        return _nothing(why, "no update build is staged")
     if not note.version or note.version == running:
-        return ""
-    if not _offered_now(note.version) or not _wheel_installs():
-        return ""
+        return _nothing(why, "the staged build is the running version")
+    if not _offered_now(note.version):
+        return _nothing(why, f"the last update check no longer offers the staged {note.version}")
+    if not _wheel_installs():
+        return _nothing(why, "this install does not update itself unattended")
     from kiro_crew.platform import wheel_apply
     from kiro_crew.service.live_target import read_target
 
-    if read_target() is not None or not wheel_apply.restart_reaches(note.version):
-        return ""
+    if read_target() is not None:
+        return _nothing(why, "the gateway runs a live-target checkout")
+    if not wheel_apply.restart_reaches(note.version):
+        return _nothing(why, f"a restart would not reach the staged {note.version}")
     return note.version
 
 
-def relaunch_first(running: str) -> str:
+def relaunch_first(running: str, why: list[str] | None = None) -> str:
     """The update a gateway started through the stable link cannot build yet, or ``""``. BLOCKING.
 
     A service or the ``~/.local/bin`` launcher starts the gateway as
@@ -449,21 +480,30 @@ def relaunch_first(running: str) -> str:
     same arm and restart: its installer replaces the files the gateway runs
     from, so the next start hands it to the silent helper, which installs it and
     starts the gateway again.
+
+    A ``""`` adds its reason to *why*, except for an offered update on a gateway
+    that builds beside itself (``relaunch_before_apply`` False): that route is
+    :func:`waiting_version`'s.
     """
     from kiro_crew.dashboard.handlers.updates_verdict import _update_info
     from kiro_crew.platform import wheel_apply
 
     version = str(_update_info.get("latest_version") or "")
-    if not version or version == running or not _offered_now(version):
-        return ""
+    checked = _update_info.get("check_status")
+    if not version or version == running:
+        return _nothing(why, f"no newer version than {running} is offered; last check {checked}")
+    if not _offered_now(version):
+        return _nothing(why, f"{version} is not offered now; last check {checked}")
     if _desktop_installs():
         # While the desktop app runs it owns the install, and the boot hand-off
         # would only keep the arm waiting: a restart then brings nothing in.
         from kiro_crew.platform.desktop_installer_update import desktop_app_running
 
-        return "" if desktop_app_running() else version
+        if desktop_app_running():
+            return _nothing(why, "the desktop app is running and installs the update itself")
+        return version
     if not _wheel_installs():
-        return ""
+        return _nothing(why, "this install does not update itself unattended")
     if not wheel_apply.relaunch_before_apply():
         return ""
     # The scheduler leaves a build that would detach the sandbox's userns
@@ -473,10 +513,10 @@ def relaunch_first(running: str) -> str:
 
     try:
         if wheel_apply.userns_reattach_needed(version):
-            return ""
+            return _nothing(why, f"{version} would detach the sandbox's AppArmor profile")
     except WheelUpdateError:
         # A version no tree can be named for: nothing to arm.
-        return ""
+        return _nothing(why, f"no install tree can be named for {version}")
     return version
 
 
@@ -608,7 +648,8 @@ async def run_night(
         if record.get("to") == running:
             return f"restarted onto {running} tonight"
         return "done_tonight"
-    version = await asyncio.to_thread(waiting_version, running)
+    why: list[str] = []
+    version = await asyncio.to_thread(waiting_version, running, why)
     # A gateway that runs through the stable link cannot build beside itself, and
     # a headless Windows desktop install cannot replace the files it runs from
     # (``relaunch_first``): its one restart arms the update, and the next start
@@ -616,16 +657,14 @@ async def run_night(
     relaunch = False
     target = version
     if not version:
-        pending = await asyncio.to_thread(relaunch_first, running)
+        pending = await asyncio.to_thread(relaunch_first, running, why)
         if pending:
             relaunch = True
             target = pending
         else:
-            from kiro_crew import update_restart_ready
-
-            note = update_restart_ready.current()
-            # Says whether an update was found but nothing staged, the case a person asks about.
-            return f"nothing (ready: {note.reason if note else 'none'})"
+            # The last reason is this install's: relaunch_first names one for the
+            # offer and on its own route, else waiting_version's stands.
+            return f"nothing ({why[-1]})"
     refusal = update_ownership.restart_refusal()
     target_refusal = None if refusal else (await updates._resolve_restart_target())[2]
     if refusal or target_refusal:

@@ -692,6 +692,12 @@ task, so the check, a staging build and the restart never overlap:
   closed window ends the looks; the once-a-night guard is unchanged. A look that
   finds the same nothing logs below the default level, so a night still logs one
   line. A night whose staging build was put off keeps its short retry instead.
+- the line: `Overnight update: <text>` at WARNING, where
+  `update_overnight.said` reads the returned word as a sentence (the words stay
+  the return values `look_again_tonight` reads). A `nothing` night names why: the
+  last reason a route read gave (`relaunch_first`'s for the offer, with the last
+  check's status, and on its own route; otherwise `waiting_version`'s, such as
+  no update build staged). `test_update_overnight_line.py` pins both.
 - the restart waits for nothing (decision entry
   `2026-12-13-the-overnight-restart-waits-for-nothing-and-resumes-every-chat.md`,
   superseding the grace and the waits of 2026-12-08): it reads why the gateway is busy for the
