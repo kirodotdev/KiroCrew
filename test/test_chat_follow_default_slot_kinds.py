@@ -104,6 +104,10 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
         "no kept model: the request's model field names an agent or Bot (slot.agent); "
         "slot.model is never written here, and the session is removed when the request returns"
     ),
+    ("dashboard/crew_api_schedule_runs.py", "_turn"): (
+        "no kept model: a schedule run's model names an agent or Bot (slot.agent); "
+        "slot.model is never written here, and the session is removed when the run ends"
+    ),
     ("dashboard/crew_api_bot_wake.py", "_new_slot"): (
         "excluded: app: a grant's wake session carries the grant's claim; the owner's names "
         "the Bot as slot.agent, writes no slot.model, and is removed when its turn ends"
@@ -142,6 +146,7 @@ _CALLS_PER_SITE: dict[tuple[str, str], int] = {
     ("apps/chat_slot_sdk.py", "open"): 2,
     ("dashboard/handlers/cron_runs.py", "api_cron_to_chat"): 2,
     ("dashboard/crew_api_responses.py", "_run"): 2,
+    ("dashboard/crew_api_schedule_runs.py", "_turn"): 2,
     ("dashboard/crew_api_bot_wake.py", "_new_slot"): 2,
     ("dashboard/handlers/taskrunner.py", "_open_result_slot"): 2,
     ("dashboard/openai_compat.py", "api_completions"): 2,

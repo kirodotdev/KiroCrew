@@ -45,6 +45,7 @@ from .argv_floor_self_python import (  # noqa: F401  (served under these names f
     _ast_expr_is_inert,
     _import_rebinds_accepted_name,
     _python_body_is_data,
+    _submitted_body,
 )
 from .inline_payload import (
     _INLINE_DYNAMIC_EXEC_RE,
@@ -1661,7 +1662,8 @@ def _heredoc_data_view(text_lower: str, *, python_programs: bool = False) -> str
         for doc in cmd.heredocs:
             if not doc.quoted and any(ch in doc.body for ch in "$`\\"):
                 continue
-            if python and not python_programs and not _python_body_is_data(doc.body):
+            cased = _submitted_body(text_lower, doc.start, doc.end)
+            if python and not python_programs and not _python_body_is_data(doc.body, cased):
                 continue
             if cmd is stored and any(
                 ln.lstrip(" \t\f").startswith("#") and "coding" in ln

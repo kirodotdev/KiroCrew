@@ -263,6 +263,36 @@ def _withdraw_children_for_successor() -> None:
     os.environ.pop(REEXEC_CHILDREN_ENV, None)
 
 
+def _drop_workspace_fallback_for_successor() -> str | None:
+    """Unset the ``KIROCREW_WORKSPACE`` this image set for its fallback root.
+
+    ``workspace_root()`` exports the fallback so the processes it starts agree on
+    one root (``loader_locations._fall_back_from``). The exec successor must not
+    read that as a root the person chose: it resolves the saved root and the
+    default again, and waits for a saved root, like any start. A value the person
+    set is kept: with one set, this image never falls back. Read from
+    ``sys.modules`` so a process that never resolved a root imports nothing.
+    Returns the value it removed, for :func:`_restore_workspace_fallback`.
+    """
+    locations = sys.modules.get("kiro_crew.config.loader_locations")
+    fallback = getattr(locations, "_fallen_back", None)
+    if fallback is None:
+        return None
+    exported = os.path.realpath(fallback)
+    if os.environ.get("KIROCREW_WORKSPACE") != exported:
+        return None
+    del os.environ["KIROCREW_WORKSPACE"]
+    os.environ.pop("KIROCREW_WORKSPACE_IS_FALLBACK", None)
+    return exported
+
+
+def _restore_workspace_fallback(exported: str | None) -> None:
+    """Put the export back after an exec that failed: this image keeps running on it."""
+    if exported is not None:
+        os.environ["KIROCREW_WORKSPACE"] = exported
+        os.environ["KIROCREW_WORKSPACE_IS_FALLBACK"] = "1"
+
+
 def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
     """Re-enter a validated stable launcher, preserving its dispatch pathname.
 
@@ -280,6 +310,7 @@ def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
     cancel_wheel_applies_in_flight("exec")
     previous_alarm = _disarm_process_alarm_before_exec()
     _publish_children_for_successor()
+    dropped_workspace = _drop_workspace_fallback_for_successor()
     from kiro_crew.inherited_signal_ignores import kept_across_exec
 
     try:
@@ -287,6 +318,7 @@ def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
             os.execv(launcher, argv)
     except OSError:
         _withdraw_children_for_successor()
+        _restore_workspace_fallback(dropped_workspace)
         _rearm_process_alarm_after_failed_exec(previous_alarm)
         raise
 
@@ -324,6 +356,7 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     cancel_wheel_applies_in_flight("exec")
     previous_alarm = _disarm_process_alarm_before_exec()
     _publish_children_for_successor()
+    dropped_workspace = _drop_workspace_fallback_for_successor()
     from kiro_crew.inherited_signal_ignores import kept_across_exec
 
     try:
@@ -331,6 +364,7 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
             os.execv(resolved, argv)
     except OSError:
         _withdraw_children_for_successor()
+        _restore_workspace_fallback(dropped_workspace)
         _rearm_process_alarm_after_failed_exec(previous_alarm)
         raise
 

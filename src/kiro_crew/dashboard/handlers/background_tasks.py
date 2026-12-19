@@ -90,6 +90,12 @@ def _provider(state: Any, slot: Any) -> Any:
         return None
 
 
+def _bot_slot(slot: Any) -> bool:
+    from kiro_crew.dashboard.background_tasks import is_bot_slot
+
+    return is_bot_slot(slot)
+
+
 async def _gets_jobs(request: web.Request, slot: Any) -> tuple[bool, web.Response | None]:
     """:func:`bt.chat_gets_jobs` for *slot*, off the loop: it reads the session's binding.
 
@@ -122,7 +128,15 @@ def _availability(
     session_id, backend = bt.provider_session(provider)
     if not bt.preview_on():
         return False, None, backend or None, session_id
-    if not gets_jobs:
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    # A chat whose session start stated jobs on is one they are for: a Bot's thread
+    # names its Bot on the slot, not the conductor agent its session runs.
+    if (
+        not gets_jobs
+        and bt.session_jobs_record(effective_session_key(slot)) is not True
+        and not (_bot_slot(slot) and bt.provider_jobs_on(provider))
+    ):
         return False, _UNAVAILABLE_CHAT, backend or None, session_id
     if backend == bt.BACKEND_KAS and bt.provider_engine_has_jobs(provider) is False:
         return False, _UNAVAILABLE_FLOOR, backend, session_id

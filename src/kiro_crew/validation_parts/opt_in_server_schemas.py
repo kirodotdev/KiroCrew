@@ -703,6 +703,12 @@ MCP_GUIDE_SCHEMAS: dict[str, ToolSchema] = {
                 str,
                 max_len=16,
                 pattern=re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?$"),
+                # find_ui's catalogue (mcp_guide_tool_list) states the same shape.
+                pattern_hint=(
+                    "expected a language code of 2-3 letters with at most one more part "
+                    "of 2-8 letters or digits after '-' or '_', such as 'en', 'zh-CN' "
+                    "or 'zh-Hant'"
+                ),
             ),
             FieldSpec("surface", str, max_len=64, pattern=re.compile(r"^[a-z][a-z0-9-]{0,63}$")),
             FieldSpec(

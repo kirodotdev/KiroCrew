@@ -493,6 +493,9 @@ async def open_card(
             "does not put cards in front of the user: report a question to your "
             "conductor instead",
         )
+    if _arrived_asking_nobody(request):
+        # A Bot's job wake when this request arrived (``open_agent_ask`` reads it now).
+        return harness_ops.refusal("needs_person", NOBODY_TEXT)
     ask_id = uuid.uuid4().hex
     trust_host = _trust_host(state, session_key, op, args, request, hidden)
     try:
@@ -521,6 +524,43 @@ def approved_upload(state: Any, approval: str) -> tuple[list[Any], int] | None:
     ask = asks.get(approval) if isinstance(asks, dict) else None
     groups = ask.get(_UPLOAD_FIELD) if isinstance(ask, dict) else None
     return groups if isinstance(groups, tuple) else None
+
+
+#: Request key: whether the caller's turn asked nobody when the op request arrived
+#: (:func:`note_arrival`), so a wake stopped while its request waits stays one.
+WAKE_AT_ARRIVAL = "kirocrew_bot_wake_at_arrival"
+
+
+def asks_nobody(state: Any, session_key: str, request: Any = None) -> bool:
+    """Whether the caller's turn is a Bot's job wake, or one may be waiting to start.
+
+    Such a turn asks nobody and takes no grant (``background_tasks.slot_asks_nobody``,
+    ``wake_waits``): its browser calls get no Trust or YOLO, no card and no quick
+    ask. A site grant still covers its call, as a call that needs no card runs as
+    before. *request* also answers yes when it arrived from such a turn. Never raises.
+    """
+    from kiro_crew.dashboard.background_tasks import slot_asks_nobody, wake_waits
+
+    if _arrived_asking_nobody(request):
+        return True
+    slot = _person_slot(state, session_key)
+    return slot is not None and (slot_asks_nobody(slot) or wake_waits(state, slot))
+
+
+def _arrived_asking_nobody(request: Any) -> bool:
+    """Whether *request* arrived from a turn that asks nobody (:func:`note_arrival`)."""
+    try:
+        return request is not None and request.get(WAKE_AT_ARRIVAL) is True
+    except Exception:  # noqa: BLE001 -- not a request that carries the mark
+        return False
+
+
+def note_arrival(state: Any, session_key: str, request: Any) -> None:
+    """Mark *request* with :func:`asks_nobody` as it reads on arrival. Never raises."""
+    try:
+        request[WAKE_AT_ARRIVAL] = asks_nobody(state, session_key)
+    except Exception:  # noqa: BLE001 -- an in-gateway caller: no Bot slot to read
+        pass
 
 
 def _person_slot(state: Any, session_key: str) -> Any:
@@ -561,7 +601,7 @@ def trusts_all_tools(state: Any, session_key: str, op: str, request: Any = None)
     if op not in OPS:
         return False
     slot = _person_slot(state, session_key)
-    if slot is None:
+    if slot is None or asks_nobody(state, session_key, request):
         return False
     from kiro_crew.dashboard.chat_runner import _slot_is_trusted
 

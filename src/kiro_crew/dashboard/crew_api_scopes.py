@@ -112,7 +112,10 @@ _WORKFLOWS: Final = _pub("workflows:run", needs=("workflows.run",))
 # Keyed by (METHOD, path pattern), the pattern being the route's canonical path.
 ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("POST", "/v1/responses"): _pub("responses:write"),
-    ("GET", "/v1/responses/{response_id}"): _pub("conversations:read", "responses:write"),
+    # schedules:manage reads only its own grant's schedule runs (crew_api_response_reads).
+    ("GET", "/v1/responses/{response_id}"): _pub(
+        "conversations:read", "responses:write", "schedules:manage"
+    ),
     ("POST", "/v1/responses/{response_id}/cancel"): _pub("responses:write"),
     ("GET", "/v1/responses/{response_id}/input_items"): _pub("conversations:read"),
     ("POST", "/v1/files"): _pub("responses:write"),

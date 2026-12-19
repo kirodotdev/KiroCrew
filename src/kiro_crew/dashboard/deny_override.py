@@ -451,6 +451,12 @@ def slot_deny_waivers(slot: Any, event: Any) -> frozenset[str]:
     waivers = getattr(slot, "_deny_waivers", None)
     if not waivers or not slot_may_override(slot, event):
         return frozenset()
+    from kiro_crew.dashboard.background_tasks import slot_asks_nobody
+
+    if slot_asks_nobody(slot):
+        # A Bot's job turn, or a typed turn that reads one, takes no grant: the
+        # call gets its (declined) override card instead (:func:`override_offer_key`).
+        return frozenset()
     return frozenset(waivers)
 
 
@@ -486,8 +492,13 @@ def _overlay_patterns() -> "set[str] | None":
 
 
 def override_offer_key(tool_result: Any, slot: Any, event: Any) -> str | None:
-    """The refusal key a card may offer to override for *tool_result*, else ``None``."""
-    if not slot_may_override(slot, event):
+    """The refusal key a card may offer to override for *tool_result*, else ``None``.
+
+    A Bot's job turn follows no chat mode, yet a call that would get the card
+    there gets it too: born declined (``permission_prompt``), its refusal says
+    nobody may answer it. No grant answers it (``grant_answers.grant_answering``).
+    """
+    if not slot_may_override(slot, event) and not _asks_nobody_but_eligible(slot, event):
         return None
     return unlocked_deny_key(getattr(tool_result, "tier", ""), getattr(tool_result, "reason", ""))
 
@@ -499,6 +510,15 @@ def override_offer_scoped(tool_result: Any, slot: Any, event: Any) -> tuple[str,
     """
     key = override_offer_key(tool_result, slot, event)
     return None if key is None else (key, deny_scope.rule_stop(key))
+
+
+def _asks_nobody_but_eligible(slot: Any, event: Any) -> bool:
+    """:func:`slot_may_override` but for the mode, on a Bot's turn that asks nobody."""
+    from kiro_crew.dashboard.background_tasks import slot_asks_nobody
+
+    if not slot_is_owners(slot) or not slot_asks_nobody(slot):
+        return False
+    return call_may_override(event) and deny_override_enabled()
 
 
 def unlocked_deny_key(tier: str, reason: str) -> str | None:

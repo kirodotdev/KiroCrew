@@ -81,9 +81,11 @@ def grant_answering(
     ``False`` for an ask that is not the current permission request, which then
     reads only the turn's card origin.
     Also ``""`` on a turn that reads the end of a workflow run channel content
-    started or whose origin was not kept (``_turn_run_from_channel``).
+    started or whose origin was not kept (``_turn_run_from_channel``), and on a turn
+    that asks nobody: a background job's wake in a Bot's chat, or a typed turn there
+    that reads one (``background_tasks.wake_asks_nobody``).
     """
-    if getattr(turn, "_card_origin", False):
+    if getattr(turn, "_card_origin", False) or _wake_asks_nobody(turn, slot):
         return ""
     if per_request and getattr(turn, "_no_auto_approve", False):
         return ""
@@ -106,6 +108,13 @@ def grant_answering(
 #: The grant answering an ask: the chat's own "Approve for me" (a deny rule whose
 #: stop is Normal, :mod:`kiro_crew.security.deny_scope`).
 ANSWERED_BY_APPROVE_FOR_ME = "approve_for_me"
+
+
+def _wake_asks_nobody(turn: Any, slot: Any) -> bool:
+    # circular import: background_tasks reaches the chat runner, which imports this.
+    from kiro_crew.dashboard import background_tasks
+
+    return background_tasks.wake_asks_nobody(turn, slot)
 
 
 def _chat_mode(state: Any, slot: Any, turn: Any) -> str:
@@ -134,6 +143,8 @@ def deny_rule_mode(state: Any, slot: Any, turn: Any) -> str:
     """
     if getattr(turn, "_card_origin", False) or getattr(turn, "_no_auto_approve", False):
         return deny_scope.STOP_NORMAL
+    if _wake_asks_nobody(turn, slot):
+        return deny_scope.STOP_NORMAL  # a Bot's job turn, or a typed turn that reads one
     if not (slot_is_owners(slot) and turn_follows_chat_mode(slot)):
         return deny_scope.STOP_NORMAL
     if getattr(slot, "_turn_run_from_channel", False) is True:

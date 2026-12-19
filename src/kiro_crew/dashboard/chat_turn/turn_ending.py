@@ -132,7 +132,14 @@ def _yolo_counts(state: Any, slot: _ChatSlot) -> bool:
     """
     from kiro_crew.dashboard import chat_yolo
 
-    return chat_yolo.scope() == chat_yolo.SCOPE_GATEWAY or bool(state.yolo_reaches(slot))
+    if chat_yolo.scope() == chat_yolo.SCOPE_GATEWAY or bool(state.yolo_reaches(slot)):
+        return True
+    # A Bot's job turn reads YOLO as off (``running_asks_nobody``), yet the chat's own
+    # YOLO is on: the continuation would run under it once the next turn opens.
+    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
+    return running_asks_nobody(slot) and bool(chat_yolo_reaches(slot))
 
 
 async def _turn_ending_chain(turn: _ChatTurn) -> None:
@@ -461,7 +468,9 @@ async def _turn_ending_chain(turn: _ChatTurn) -> None:
         # recovery instead of being overridden by the announced action.
         no_pending_steers=(not getattr(slot, "_pending_steers", None)),
     ):
-        if state.is_yolo_active() and _yolo_counts(state, slot) or _slot_is_trusted(slot):
+        # The grant itself: a Bot's job turn reads Trust as off, yet the grant is on.
+        yolo = _yolo_counts(state, slot)
+        if state.is_yolo_active() and yolo or _slot_is_trusted(slot, granted=True):
             # auto-approve downgrade: with no human
             # approval between an injected continuation and the tool it triggers,
             # a terminal-promise detector false-accept could auto-dispatch an

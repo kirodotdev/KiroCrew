@@ -1677,8 +1677,18 @@ Tighten only: quota and wake limits can only go down, bots can only be removed, 
 |---|---|---|---|
 | `name` | string | no |  |
 | `message` | string | no |  |
-| `schedule` | [ScheduleSpec](schemas.md#schedulespec) | no |  |
+| `schedule` | [UpdateScheduleSpec](schemas.md#updateschedulespec) | no |  |
 | `status` | `active`, `paused` | no |  |
+
+## UpdateScheduleSpec
+
+Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `every_secs` | integer (at least 60) | no |  |
+| `cron` | string | no | Five-field cron expression. |
+| `timezone` | string | no | IANA time zone. Keeps the schedule's own when omitted. |
 
 ## Usage
 

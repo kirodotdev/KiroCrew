@@ -142,6 +142,7 @@ class _ChatTurn:
     # A turn KAS started for a background job: its approvals follow the
     # background-turn mode rule (``tool_approval``).
     _kas_wake: "bool"
+    _kas_wake_mark: "tuple[str, tuple[int, int]] | None"
     # That turn's event stream, closed in ``_run_chat``'s ``finally``: while it is
     # open the client holds back the next prompt (``agent_started``).
     _agent_turn_stream: "Any"

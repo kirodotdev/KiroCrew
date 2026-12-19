@@ -182,3 +182,10 @@ with the same code and approves it. `CREW_BOT` names the Bot the app asks for
 `PORT` (default 5180) and `CREW_CLIENT_ID` change the defaults. The server
 refreshes the token before it expires. A restart of the server forgets the
 token and the key, so open the new address and connect again.
+
+## Release
+
+Install it with `npm i @aws/kiro-crew-ui @aws/kiro-crew react`. It is released
+to npm by `.github/workflows/publish-crew-ui-ts.yml` when a maintainer pushes a
+`kiro-crew-ui-ts-v<version>` tag that matches `package.json`. To use changes
+that are not released, build it from this folder with `npm run build`.

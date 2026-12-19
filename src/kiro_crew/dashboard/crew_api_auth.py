@@ -28,7 +28,7 @@ would get now, or ``None`` while it still holds.
 the two conversation routes, the event stream, the two read-only approval routes,
 ``/v1/crew/capabilities``, ``/v1/crew/info``, the Bot and artifact routes, the chat
 list, one chat's items, the knowledge search, the memory recall, the notification
-send and the two file routes) served through
+send, the two file routes and the schedules) served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 
 The frozen ``/v1/chat/completions`` is outside this module: it keeps the credentials
@@ -135,6 +135,11 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     "/v1/crew/workflows/runs": "crew_api.workflows.runs.start",
     "/v1/crew/workflows/runs/{run_id}": "crew_api.workflows.runs.read",
     "/v1/crew/workflows/runs/{run_id}/cancel": "crew_api.workflows.runs.cancel",
+    # The path's GET lists, under its own name (crew_api_schedules.LIST_OPERATION).
+    "/v1/crew/schedules": "crew_api.schedules.create",
+    # The path's DELETE removes, under its own name (crew_api_schedules.DELETE_OPERATION).
+    "/v1/crew/schedules/{schedule_id}": "crew_api.schedules.update",
+    "/v1/crew/schedules/{schedule_id}/run": "crew_api.schedules.run",
 }
 
 #: The routes that serve an app credential, by their ``crew_api_scopes.ROUTES`` key.
@@ -183,6 +188,11 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("POST", "/v1/crew/workflows/runs"),
         ("GET", "/v1/crew/workflows/runs/{run_id}"),
         ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"),
+        ("GET", "/v1/crew/schedules"),
+        ("POST", "/v1/crew/schedules"),
+        ("PATCH", "/v1/crew/schedules/{schedule_id}"),
+        ("DELETE", "/v1/crew/schedules/{schedule_id}"),
+        ("POST", "/v1/crew/schedules/{schedule_id}/run"),
     }
 )
 

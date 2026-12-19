@@ -43,6 +43,7 @@ DELETE /v1/conversations/{conversation_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}
 DELETE /v1/crew/owner/grants/{grant_id}
+DELETE /v1/crew/schedules/{schedule_id}
 DELETE /v1/files/{file_id}
 GET /.well-known/oauth-authorization-server
 GET /api/admin/compliance/yolo-status
@@ -304,6 +305,7 @@ GET /v1/crew/owner/approvals/{approval_id}
 GET /v1/crew/owner/grant-requests
 GET /v1/crew/owner/grant-requests/{request_id}
 GET /v1/crew/owner/grants
+GET /v1/crew/schedules
 GET /v1/crew/workflows/runs
 GET /v1/crew/workflows/runs/{run_id}
 GET /v1/models
@@ -318,6 +320,7 @@ PATCH /api/memory/provider/items/{id}
 PATCH /api/security/soft-confirm-allows
 PATCH /v1/crew/artifacts/{artifact_id}
 PATCH /v1/crew/owner/grants/{grant_id}
+PATCH /v1/crew/schedules/{schedule_id}
 POST /api/agent-ask/open
 POST /api/agent-ask/{ask_id}/wait
 POST /api/agent-ask/{ask_id}/withdraw
@@ -631,6 +634,8 @@ POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore
 POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/resume
+POST /v1/crew/schedules
+POST /v1/crew/schedules/{schedule_id}/run
 POST /v1/crew/workflows/runs
 POST /v1/crew/workflows/runs/{run_id}/cancel
 POST /v1/files

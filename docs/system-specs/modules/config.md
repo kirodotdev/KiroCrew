@@ -593,6 +593,38 @@ Resolution order:
 
 Values from (1) and (2) lose one surrounding quote pair and have `~` expanded; a non-absolute result is logged and replaced by (3).
 
+With neither (1) nor (2), nobody chose a root, so a default (3) that cannot be
+created (a `~/workplace` link to a volume that is gone, a file in the way, no
+permission, a read-only filesystem: any `OSError`) does not stop the start: it is
+replaced by `fallback_workspace_root()`, `<data home>-workspace` (for the default
+data home `~/.kiro/crew-workspace`), with one warning that names the default, its
+error, the folder used and the fix (run `kirocrew setup` or set
+`KIROCREW_WORKSPACE`). The folder sits beside the data home, not inside it, because
+the essential-context guard refuses paths under the data home as managed state; it
+is one per data home, so `_home_runs_file()` needs no new base. The switch holds for
+the rest of the process: a volume that mounts later does not move session folders,
+the outbox or run directories, and `workspace_root(create=False)` returns the same
+root, so the callers that match paths against it agree. A process that has not
+switched answers `create=False` with the default and creates nothing. Nothing is
+saved, so the next start uses the default again once it can be created; task runs
+started on a fallback start are then listed only on starts that use the fallback, as
+runs under a saved root are only on starts that use it. The switch also sets
+`KIROCREW_WORKSPACE` to the fallback in the switching process, so every process it
+starts afterwards (MCP backends, helpers) resolves the same root and writes to the
+same outbox even when the volume mounts later; a process started some other way (a
+CLI command in the person's own terminal) resolves the default. An in-app restart
+(`reexec_python_module`, `reexec_launcher`) unsets that export before the exec, so
+the successor resolves a saved root and the default again and runs the saved-root
+boot wait, like any start; a value the person set is kept. A gateway that
+`kirocrew restart` spawns (`_spawn_detached_gateway`) drops an inherited value that
+names this data home's fallback (`env_without_workspace_fallback`), since a shell
+the fallen-back gateway started carries it. Choosing the default
+can fail too (the macOS probe of `/Volumes/workplace` raises when `/Volumes` cannot
+be searched); that error falls back the same way. When the
+fallback cannot be created either, `workspace_root()` raises an `OSError` of the
+default's own type that names both. A root that was chosen keeps its error: an
+override (1) never falls back, and a saved root (2) falls back only to (3), as below.
+
 A saved root (2) that cannot be created or resolved (a component is a file, a
 permission refusal, a volume that is not mounted yet) is replaced by (3), with a
 warning that names the saved root, its error and the root used instead. When (3)
