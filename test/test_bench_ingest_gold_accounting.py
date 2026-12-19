@@ -17,6 +17,7 @@ exact inner-product stand-in the store's own dedup tests use.
 
 from __future__ import annotations
 
+import itertools
 import math
 from pathlib import Path
 
@@ -50,7 +51,9 @@ def _turn(turn_id: str, text: str) -> BenchTurn:
     return BenchTurn(turn_id=turn_id, session_id=turn_id[1], speaker=speaker, text=said)
 
 
-def _query(gold_turn: str, *, unanswerable: bool) -> BenchQuery:
+def _query(gold_turn: str, *, unanswerable: bool, session_only: bool = False) -> BenchQuery:
+    """*session_only*: gold names the turn's session but no turn, as LongMemEval's
+    ``answer_session_ids`` can."""
     return BenchQuery(
         query_id=f"q-{gold_turn}-{unanswerable}",
         question="What did Ana say first?",
@@ -58,7 +61,7 @@ def _query(gold_turn: str, *, unanswerable: bool) -> BenchQuery:
         raw_category="5" if unanswerable else "1",
         unanswerable=unanswerable,
         gold_session_ids=(gold_turn[1],),
-        gold_turn_ids=(gold_turn,),
+        gold_turn_ids=() if session_only else (gold_turn,),
     )
 
 
@@ -133,16 +136,68 @@ def _embed(near: bool):
     return embed
 
 
-# (case, granularity, episodic_max, near-duplicate, swap the sessions, gold query
-#  unanswerable) -> (attempted, written, dropped_fragments, dropped_gold, live ids)
+# (case, granularity, episodic_max, near-duplicate, swap the sessions, D2:1 repeats
+#  D1:1, gold query kind) -> (attempted, written, dropped_fragments, dropped_gold,
+#  live ids)
 EVICTIONS = {
-    "merged-away": ("turn", 10_000, True, False, False, (3, 2, 1, ("D1:1",), {"D1:2", "D2:1"})),
-    "capped-turn": ("turn", 2, False, False, False, (3, 2, 1, ("D1:1",), {"D1:2", "D2:1"})),
-    "capped-session": ("session", 1, False, False, False, (2, 1, 1, ("D1:1",), {"2"})),
-    "merged-unscored": ("turn", 10_000, True, False, True, (3, 2, 1, (), {"D1:2", "D2:1"})),
+    "merged-away": (
+        "turn",
+        10_000,
+        True,
+        False,
+        False,
+        "scored",
+        (3, 2, 1, ("D1:1",), {"D1:2", "D2:1"}),
+    ),
+    "capped-turn": (
+        "turn",
+        2,
+        False,
+        False,
+        False,
+        "scored",
+        (3, 2, 1, ("D1:1",), {"D1:2", "D2:1"}),
+    ),
+    "capped-session": ("session", 1, False, False, False, "scored", (2, 1, 1, ("D1:1",), {"2"})),
+    "capped-session-gold": ("session", 1, False, False, False, "session", (2, 1, 1, ("1",), {"2"})),
+    "reinserted": ("turn", 1, False, False, True, "scored", (3, 1, 2, ("D1:1",), {"D2:1"})),
+    "merged-unscored": (
+        "turn",
+        10_000,
+        True,
+        True,
+        False,
+        "unanswerable",
+        (3, 2, 1, (), {"D1:2", "D2:1"}),
+    ),
     # Left alone: main counts these right.
-    "kept-distinct": ("turn", 10_000, False, False, False, (3, 3, 0, (), {"D1:1", "D1:2", "D2:1"})),
-    "shorter-refused": ("turn", 10_000, True, True, False, (3, 2, 1, ("D1:1",), {"D1:2", "D2:1"})),
+    "kept-distinct": (
+        "turn",
+        10_000,
+        False,
+        False,
+        False,
+        "scored",
+        (3, 3, 0, (), {"D1:1", "D1:2", "D2:1"}),
+    ),
+    "shorter-refused": (
+        "turn",
+        10_000,
+        True,
+        True,
+        False,
+        "scored",
+        (3, 2, 1, ("D1:1",), {"D1:2", "D2:1"}),
+    ),
+    "repeat-refused": (
+        "turn",
+        10_000,
+        False,
+        False,
+        True,
+        "scored",
+        (3, 2, 1, (), {"D1:1", "D1:2"}),
+    ),
 }
 
 
@@ -150,12 +205,18 @@ EVICTIONS = {
 def test_a_fragment_the_store_no_longer_holds_is_dropped(
     tmp_path: Path, monkeypatch, case: str
 ) -> None:
-    granularity, cap, near, swap, unanswerable, expected = EVICTIONS[case]
+    granularity, cap, near, swap, repeat, kind, expected = EVICTIONS[case]
     if near:
         monkeypatch.setattr(vm, "faiss", _Faiss, raising=False)
         monkeypatch.setattr(vm, "_HAS_FAISS", True)
-    s1, s2 = [_turn("D1:1", SHORT), _turn("D1:2", OTHER)], [_turn("D2:1", LONG)]
-    inst = _instance(*((s2, s1) if swap else (s1, s2)), _query("D1:1", unanswerable=unanswerable))
+    # The cap evicts the oldest of equal-importance rows, so write order must be
+    # the stamp order whatever the wall clock does.
+    ticks = itertools.count()
+    monkeypatch.setattr(vm, "_now_iso", lambda: f"2024-01-01T00:00:{next(ticks):02d}+00:00")
+    s1 = [_turn("D1:1", SHORT), _turn("D1:2", OTHER)]
+    s2 = [_turn("D2:1", SHORT if repeat else LONG)]
+    query = _query("D1:1", unanswerable=kind == "unanswerable", session_only=kind == "session")
+    inst = _instance(*((s2, s1) if swap else (s1, s2)), query)
     loaded = ingest_instance(
         inst,
         db_path=tmp_path / "s.db",
@@ -173,5 +234,38 @@ def test_a_fragment_the_store_no_longer_holds_is_dropped(
         )
         assert got == expected
         assert all(loaded.store.has_episodic_text(text) for text in loaded.text_to_turn)
+    finally:
+        loaded.close()
+
+
+@pytest.mark.parametrize(
+    "granularity, lone, expected",
+    [
+        ("turn", True, (2, 1, ("1",))),
+        ("session", True, (1, 1, ("1",))),
+        # Left alone: the gold session keeps a live fragment.
+        ("turn", False, (2, 1, ())),
+    ],
+)
+def test_a_session_only_gold_session_left_with_no_fragment_is_dropped_gold(
+    tmp_path: Path, monkeypatch, granularity: str, lone: bool, expected: tuple
+) -> None:
+    """A scored query names session 1 but no turn; a longer near-duplicate from the
+    distractor session merges over session 1's only fragment."""
+    monkeypatch.setattr(vm, "faiss", _Faiss, raising=False)
+    monkeypatch.setattr(vm, "_HAS_FAISS", True)
+    s1 = [_turn("D1:1", SHORT)] + ([] if lone else [_turn("D1:2", OTHER)])
+    s2 = [_turn("D2:1", LONG)] + ([_turn("D2:2", OTHER)] if lone else [])
+    query = _query("D1:1", unanswerable=False, session_only=True)
+    loaded = ingest_instance(
+        _instance(s1, s2, query),
+        db_path=tmp_path / "s.db",
+        embed_fn=_embed(True),
+        config=IngestConfig(granularity=granularity),  # type: ignore[arg-type]
+    )
+    try:
+        r = loaded.report
+        assert (r.written, r.dropped_fragments, r.dropped_gold) == expected
+        assert bool(r.recall_ceiling_note) is lone
     finally:
         loaded.close()
