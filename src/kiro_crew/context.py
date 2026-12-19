@@ -1773,6 +1773,12 @@ class ContextBuilder:
         # The same, for `shadow` mode: what `enforce` would have sent, never
         # what was sent, so turning `enforce` on later skips nothing unsent.
         self._lessons_shadow_shown: OrderedDict[str, _ShownLessons] = OrderedDict()
+        # Each session's last request a person sent (up to the message cap), under
+        # the same key, lock and session bound: a turn that matches no skill ranks a
+        # re-send after a compaction by it (`store_admission.lesson_query`). In memory only.
+        # The count is how many requests that bound has dropped since start.
+        self._lesson_queries: OrderedDict[str, str] = OrderedDict()
+        self._lesson_queries_dropped = 0
         self._lessons_shown_lock = threading.Lock()
         # Per-session record of triggered-skill BODIES injected, so a later match
         # in the same provider window sends the cheap pointer line instead of the
