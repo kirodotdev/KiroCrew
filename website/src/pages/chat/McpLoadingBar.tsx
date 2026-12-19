@@ -1,5 +1,5 @@
-import { memo, useEffect, useId, useMemo, useState } from 'react'
-import { motion, useReducedMotion } from 'framer-motion'
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useAppSelector } from '../../store'
 import { slotRowByKey } from '../../store/slotIndex'
@@ -11,6 +11,9 @@ import { fmtNumber } from '../../i18n/format'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { mcpSessionLoading } from '../../lib/mcpSessionReport'
 import { SESSION_DOT_CLASS } from './McpToolsPanel'
+import { focusComposerElement, queryComposer } from './composerFocus'
+import { isTouchDevice } from '../../utils/isTouchDevice'
+import { RING_MASK, RING_SIZE, mcpRingGradient } from './mcpRingPaint'
 
 /** How long a finished ring stays full before it is gone: long enough to see
  *  the last segment light, then the leave (LEAVE_DELAY_S + LEAVE_S). */
@@ -18,46 +21,27 @@ export const MCP_RING_FINISH_MS = 700
 const LEAVE_DELAY_S = 0.45
 const LEAVE_S = 0.25
 
-const RING_SIZE = 16
-const RING_R = 6
-const RING_STROKE = 2.5
-const RING_C = 2 * Math.PI * RING_R
-
 /**
- * One segment per server this chat is starting, clockwise from the top, the
- * ready ones first and lit. A long list keeps every segment: the gap between
- * them shrinks with their length instead.
+ * The ring, painted by `mcpRingPaint.ts` (the context ring in Mochi is drawn
+ * the same way). Shortcut: conic stops do not transition, so an arc lights at
+ * once.
  */
 export function McpRing({ ready, total }: { ready: number; total: number }) {
-  const step = RING_C / total
-  const gap = total > 1 ? Math.min(1.6, step * 0.35) : 0
-  const length = step - gap
   return (
-    <svg
-      width={RING_SIZE}
-      height={RING_SIZE}
-      viewBox={`0 0 ${RING_SIZE} ${RING_SIZE}`}
-      className="shrink-0 -rotate-90"
+    <span
       aria-hidden="true"
       data-testid="mcp-ring"
-    >
-      {Array.from({ length: total }, (_, i) => (
-        <circle
-          key={i}
-          data-testid="mcp-ring-segment"
-          data-lit={i < ready ? 'true' : 'false'}
-          cx={RING_SIZE / 2}
-          cy={RING_SIZE / 2}
-          r={RING_R}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={RING_STROKE}
-          strokeDasharray={`${length} ${RING_C - length}`}
-          strokeDashoffset={-i * step}
-          className={`transition-colors duration-200 ${i < ready ? 'text-ok' : 'text-muted/35'}`}
-        />
-      ))}
-    </svg>
+      data-ready={ready}
+      data-total={total}
+      className="shrink-0 rounded-full"
+      style={{
+        width: RING_SIZE,
+        height: RING_SIZE,
+        background: mcpRingGradient(ready, total),
+        WebkitMask: RING_MASK,
+        mask: RING_MASK,
+      }}
+    />
   )
 }
 
@@ -72,8 +56,10 @@ export function McpRing({ ready, total }: { ready: number; total: number }) {
  * neither drawn nor counted; the session-options MCP view lists them with their
  * reasons.
  *
- * When nothing is connecting any more the ring shows full for
- * `MCP_RING_FINISH_MS`, fading out at the end, then renders nothing. A report
+ * When every server it waited for has connected, the ring shows full for
+ * `MCP_RING_FINISH_MS`, fading out at the end, then renders nothing. An open
+ * list stays open through that finish, its rows lit, and fades with the pill
+ * as one piece. When a server it waited for fails instead, it just goes. A report
  * without `states` (a gateway or backend that does not say which servers are
  * connecting) never shows it.
  *
@@ -91,8 +77,14 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
   const [openSlot, setOpenSlot] = useState<string | null>(null)
   // The slot whose ring was last on screen while loading.
   const [shownSlot, setShownSlot] = useState<string | null>(null)
-  // The total of a ring that just finished, keyed by its slot; cleared by a timer.
-  const [finished, setFinished] = useState<{ slot: string; total: number } | null>(null)
+  // Every server this loading run has waited for, one per line; a server that
+  // fails mid-run stays on it, so the finish can tell it never connected.
+  const [waited, setWaited] = useState('')
+  // The servers last shown connecting: the rows an open list keeps through the finish.
+  const [pending, setPending] = useState('')
+  // A ring that just finished, keyed by its slot; cleared by a timer.
+  const [finished, setFinished] = useState<{ slot: string; total: number; open: boolean; names: string[] } | null>(null)
+  const barRef = useRef<HTMLDivElement>(null)
   const listId = useId()
   const [attachList, listEdges, , attachListRows] = useScrollEdgesY<HTMLDivElement>()
 
@@ -102,16 +94,26 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
   // empty frame between loading and finishing and its button keeps focus.
   if (loading) {
     if (shownSlot !== slot) setShownSlot(slot)
+    // Another slot's run is not this one's: start the list again there.
+    const seen = waited && shownSlot === slot ? waited.split('\n') : []
+    const grown = [...seen, ...connecting.filter(n => !seen.includes(n))].join('\n')
+    if (waited !== grown) setWaited(grown)
+    if (pending !== connecting.join('\n')) setPending(connecting.join('\n'))
     if (finished !== null) setFinished(null)
   } else if (shownSlot !== null) {
     setShownSlot(null)
     // A ring that stops loading always closes its list, so the next session in
     // this slot (after a reset, or when every server failed) starts closed.
     setOpenSlot(null)
-    // Only a ring that was on screen for this slot finishes; a cleared report
-    // (a reset) or a switch to another slot just ends it.
-    if (shownSlot === slot && report !== null && ready.length > 0) {
-      setFinished({ slot, total: ready.length })
+    // Only a ring that was on screen for this slot, whose every awaited server
+    // connected, finishes; a failure, a cleared report (a reset) or a switch to
+    // another slot just ends it.
+    const names = waited ? waited.split('\n') : []
+    const rows = pending ? pending.split('\n') : []
+    setWaited('')
+    setPending('')
+    if (shownSlot === slot && report !== null && ready.length > 0 && names.every(n => ready.includes(n))) {
+      setFinished({ slot, total: ready.length, open: openSlot === slot, names: rows })
     }
   }
   if (finished !== null && (finished.slot !== slot || report === null)) setFinished(null)
@@ -127,17 +129,35 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
   const finishing = !loading && finished !== null && finished.slot === slot && report !== null
   // Reduced motion: no shrink and no fade; the full ring shows, then is gone.
   const still = useReducedMotion() === true
-  if (!slot || (!loading && !finishing)) return null
+  const visible = slot !== null && (loading || finishing)
+
+  // However the pill goes (finish, failure, reset), focus it held moves to this
+  // chat's composer rather than falling to the page. A removed element fires no
+  // blur, so `hadFocus` still says it held focus once it is gone.
+  const hadFocus = useRef(false)
+  useEffect(() => {
+    if (visible || !hadFocus.current) return
+    hadFocus.current = false
+    const active = document.activeElement
+    if (isTouchDevice() || (active !== null && active !== document.body)) return
+    const composer = queryComposer()
+    if (composer) focusComposerElement(composer)
+  }, [visible])
+  if (!visible) return null
 
   const readyCount = finishing ? finished.total : ready.length
   const totalCount = finishing ? finished.total : total
-  const expanded = loading && openSlot === slot
+  const expanded = loading ? openSlot === slot : finished?.open === true
+  const rows = loading ? connecting : (finished?.names ?? [])
   const nums = { ready: fmtNumber(readyCount), total: fmtNumber(totalCount) }
 
   return (
     // `relative z-[2]` clears the transcript's bottom mask, as the task pill does.
     <div className="px-4 mx-auto w-full relative z-[2]" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
       <motion.div
+        ref={barRef}
+        onFocus={() => { hadFocus.current = true }}
+        onBlur={e => { if (!barRef.current?.contains(e.relatedTarget as Node | null)) hadFocus.current = false }}
         data-testid="mcp-loading-motion"
         data-leaving={finishing && !still ? 'true' : 'false'}
         className={`origin-left ${expanded ? '' : 'inline-flex max-w-full'}`}
@@ -172,7 +192,17 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
               ? <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
               : <ChevronRight size={12} className="shrink-0" aria-hidden="true" />}
           </button>
+          {/* Keyed by slot: another chat's list never plays its exit under this pill. */}
+          <AnimatePresence key={slot} initial={false}>
           {expanded && (
+            <motion.div
+              key="list"
+              className="overflow-hidden"
+              initial={still ? false : { height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: still ? 0 : 0.18, ease: 'easeOut' }}
+            >
             <div
               id={listId}
               ref={attachList}
@@ -186,16 +216,18 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
                   aria-label={i18nT('pages.chat.mcpLoadingBar.list_label')}
                   className="space-y-0.5 list-none m-0 p-0"
                 >
-                  {connecting.map(name => (
+                  {rows.map(name => (
                     <li key={name} data-testid="mcp-loading-row" className="flex items-center gap-2 text-[12px] font-mono">
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${SESSION_DOT_CLASS.no_report}`} aria-hidden="true" />
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${SESSION_DOT_CLASS[loading ? 'no_report' : 'started']}`} aria-hidden="true" />
                       <span className="min-w-0 truncate text-text" translate="no">{name}</span>
                     </li>
                   ))}
                 </ul>
               </div>
             </div>
+            </motion.div>
           )}
+          </AnimatePresence>
         </div>
       </Glass>
       </motion.div>

@@ -5992,6 +5992,7 @@
         "ready_of_total": "{{ready}} of {{total}} MCP servers ready",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Switched off",
+        "state_registry_dropped": "Left out by policy",
         "list_label": "MCP servers in this session"
       },
       "taskProgressBar": {

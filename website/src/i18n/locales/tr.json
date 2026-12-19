@@ -11666,7 +11666,8 @@
         "list_label": "Bu oturumdaki MCP sunucuları",
         "ready_of_total": "{{total}} MCP sunucusundan {{ready}} tanesi hazır",
         "ring_count": "{{ready}} / {{total}} MCP",
-        "state_disabled": "Kapalı"
+        "state_disabled": "Kapalı",
+        "state_registry_dropped": "İlke gereği dışarıda bırakıldı"
       },
       "mcpOAuthBanner": {
         "authenticated": "kimliği doğrulandı.",

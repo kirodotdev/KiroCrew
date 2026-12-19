@@ -10428,6 +10428,7 @@
         "ready_of_total": "MCP 서버 {{total}}개 중 {{ready}}개 준비됨",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "꺼짐",
+        "state_registry_dropped": "정책에 따라 제외됨",
         "list_label": "이 세션의 MCP 서버"
       },
       "taskProgressBar": {

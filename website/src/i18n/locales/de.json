@@ -10660,6 +10660,7 @@
         "ready_of_total": "{{ready}} von {{total}} MCP-Servern bereit",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Ausgeschaltet",
+        "state_registry_dropped": "Durch Richtlinie ausgelassen",
         "list_label": "MCP-Server dieser Sitzung"
       },
       "taskProgressBar": {

@@ -41,6 +41,12 @@ describe('mcpSessionServerState', () => {
     expect(mcpSessionServerState('off', waiting)).toBe('awaiting_auth')
   })
 
+  it('reads a server left out by policy out of states, never as unreported', () => {
+    const r = report({ ready: ['a'], states: { connecting: ['b'], registry_dropped: ['p'] } })
+    expect(mcpSessionServerState('p', r)).toBe('registry_dropped')
+    expect(SESSION_DOT_CLASS.registry_dropped).not.toBe(SESSION_DOT_CLASS.no_report)
+  })
+
   it('answers no_report for an unreported name, NOT absent', () => {
     // The backend's init drain is time bounded and a late frame still arrives,
     // so "we have not heard" must never render as "it is not there".

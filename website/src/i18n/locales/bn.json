@@ -10660,6 +10660,7 @@
         "ready_of_total": "{{total}}টির মধ্যে {{ready}}টি MCP সার্ভার প্রস্তুত",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "বন্ধ করা আছে",
+        "state_registry_dropped": "নীতির কারণে বাদ পড়েছে",
         "list_label": "এই সেশনের MCP সার্ভার"
       },
       "taskProgressBar": {

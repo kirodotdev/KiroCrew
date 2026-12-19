@@ -11124,6 +11124,7 @@
         "ready_of_total": "Готово MCP-серверов: {{ready}} из {{total}}",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Отключён",
+        "state_registry_dropped": "Исключён политикой",
         "list_label": "MCP-серверы этого сеанса"
       },
       "taskProgressBar": {

@@ -4,10 +4,12 @@ import userEvent from '@testing-library/user-event'
 import { Provider } from 'react-redux'
 import { configureStore } from '@reduxjs/toolkit'
 import McpLoadingBar, { MCP_RING_FINISH_MS } from '../pages/chat/McpLoadingBar'
+import { mcpRingGradient } from '../pages/chat/mcpRingPaint'
 import dashboardReducer, { sseMcpReportUpdate } from '../store/dashboardSlice'
 import { mcpSessionLoading } from '../lib/mcpSessionReport'
 import type { ChatSlot, McpSessionReport } from '../types'
 import { i18next } from '../i18n/all'
+import { SESSION_DOT_CLASS } from '../pages/chat/McpToolsPanel'
 
 // The system "reduce motion" setting, as Framer Motion reads it.
 const motionPref = vi.hoisted(() => ({ reduced: false }))
@@ -46,7 +48,11 @@ function renderBar(slots: ChatSlot[], activeKey: string | null = 'slot-1') {
 
 const pill = () => screen.queryByTestId('mcp-loading-pill')
 const count = () => screen.getByTestId('mcp-loading-count').textContent
-const segments = () => screen.getAllByTestId('mcp-ring-segment').map(s => s.dataset.lit)
+// [lit, total]: the ring's arcs, read off the element that draws them.
+const segments = () => {
+  const ring = screen.getByTestId('mcp-ring')
+  return [Number(ring.dataset.ready), Number(ring.dataset.total)]
+}
 const finishing = () => screen.getByTestId('mcp-loading-bar').dataset.finishing
 
 afterEach(async () => {
@@ -89,7 +95,7 @@ describe('McpLoadingBar: when it shows', () => {
 describe('McpLoadingBar: the ring and the count', () => {
   it('draws one segment per loading server, the ready ones lit first', () => {
     renderBar([slot('slot-1', report({ ready: ['a', 'b'], states: { connecting: ['c', 'd', 'e'] } }))])
-    expect(segments()).toEqual(['true', 'true', 'false', 'false', 'false'])
+    expect(segments()).toEqual([2, 5])
     expect(count()).toBe('2 / 5 MCP')
     expect(pill()).toHaveAccessibleName('2 of 5 MCP servers ready')
   })
@@ -100,15 +106,15 @@ describe('McpLoadingBar: the ring and the count', () => {
       states: { connecting: ['b'], failed: ['c'], needs_sign_in: ['d'], disabled: ['e'], registry_dropped: ['f'] },
       states_omitted: 3,
     }))])
-    expect(segments()).toEqual(['true', 'false'])
+    expect(segments()).toEqual([1, 2])
     expect(count()).toBe('1 / 2 MCP')
   })
 
   it('lights a segment as each server connects', () => {
     const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b', 'c'] } }))])
-    expect(segments()).toEqual(['true', 'false', 'false'])
+    expect(segments()).toEqual([1, 3])
     update(report({ ready: ['a', 'b'], states: { connecting: ['c'] } }))
-    expect(segments()).toEqual(['true', 'true', 'false'])
+    expect(segments()).toEqual([2, 3])
     expect(count()).toBe('2 / 3 MCP')
   })
 
@@ -116,20 +122,33 @@ describe('McpLoadingBar: the ring and the count', () => {
     vi.useFakeTimers()
     const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b', 'c'] } }))])
     update(report({ ready: ['a', 'b', 'c'], states: {} }))
-    expect(segments()).toEqual(['true', 'true', 'true'])
+    expect(segments()).toEqual([3, 3])
     expect(count()).toBe('3 / 3 MCP')
     expect(finishing()).toBe('true')
     act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
     expect(pill()).toBeNull()
   })
 
-  it('finishes on the servers that connected when a server it waited for fails', () => {
-    vi.useFakeTimers()
+  it('goes away at once, with no full ring, when a server it waited for fails', () => {
     const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
     update(report({ ready: ['a'], failed: ['b'], states: { failed: ['b'] } }))
-    expect(segments()).toEqual(['true'])
-    act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
     expect(pill()).toBeNull()
+  })
+
+  it('shows no full ring when one awaited server failed while another kept connecting', () => {
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b', 'c'] } }))])
+    update(report({ ready: ['a'], failed: ['b'], states: { connecting: ['c'], failed: ['b'] } }))
+    expect(count()).toBe('1 / 2 MCP')
+    update(report({ ready: ['a', 'c'], failed: ['b'], states: { failed: ['b'] } }))
+    expect(pill()).toBeNull()
+  })
+
+  it('draws one arc per server from the top, the ready ones lit', () => {
+    expect(mcpRingGradient(1, 1)).toBe('conic-gradient(var(--ok) 0deg 360deg, transparent 360deg 360deg)')
+    const two = mcpRingGradient(1, 2)
+    expect(two.match(/var\(--ok\)/g)).toHaveLength(1)
+    expect(two.match(/var\(--muted\)/g)).toHaveLength(1)
+    expect(two).toMatch(/^conic-gradient\(var\(--ok\) 0deg 165deg, transparent 165deg 180deg, /)
   })
 
   it('goes away at once when every server it waited for fails', () => {
@@ -200,17 +219,88 @@ describe('McpLoadingBar: the list', () => {
     expect(rows()).toEqual(['slower'])
   })
 
-  it('closes and goes away by itself once the last server connects', async () => {
+  it('stays open through the finish, its rows lit, then goes away as one piece', async () => {
     const user = userEvent.setup()
     const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
     await user.click(pill()!)
     vi.useFakeTimers()
     update(report({ ready: ['a', 'b'], states: {} }))
-    expect(screen.queryByTestId('mcp-loading-list')).toBeNull()
-    expect(pill()).toHaveAttribute('aria-expanded', 'false')
+    expect(rows()).toEqual(['b'])
+    // Each row lights as its server is ready.
+    const dot = screen.getByTestId('mcp-loading-row').querySelector('span')!
+    expect(dot.className).toContain(SESSION_DOT_CLASS.started)
+    expect(pill()).toHaveAttribute('aria-expanded', 'true')
     expect(pill()).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByTestId('mcp-loading-motion').dataset.leaving).toBe('true')
     act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
     expect(pill()).toBeNull()
+    // The next loading in this slot starts closed.
+    update(report({ ready: ['a', 'b'], states: { connecting: ['c'] } }))
+    expect(pill()).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('keeps the last rows through the finish, without bringing back servers that connected earlier', async () => {
+    const user = userEvent.setup()
+    const { update } = renderBar([slot('slot-1', report({ states: { connecting: ['b', 'c'] } }))])
+    await user.click(pill()!)
+    update(report({ ready: ['b'], states: { connecting: ['c'] } }))
+    expect(rows()).toEqual(['c'])
+    update(report({ ready: ['b', 'c'], states: {} }))
+    expect(rows()).toEqual(['c'])
+    expect(count()).toBe('2 / 2 MCP')
+  })
+
+  it('hands focus to the composer when the pill goes while it has focus', () => {
+    vi.useFakeTimers()
+    const composer = document.createElement('textarea')
+    composer.setAttribute('data-composer-input', '')
+    document.body.appendChild(composer)
+    try {
+      const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+      act(() => { pill()!.focus() })
+      update(report({ ready: ['a', 'b'], states: {} }))
+      act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
+      expect(pill()).toBeNull()
+      expect(composer).toHaveFocus()
+    } finally {
+      composer.remove()
+    }
+  })
+
+  it.each([
+    ['a server it waited for fails', report({ ready: ['a'], failed: ['b'], states: { failed: ['b'] } })],
+    ['the session is reset', null],
+  ])('hands focus to the composer when the pill goes at once because %s', (_why, next) => {
+    const composer = document.createElement('textarea')
+    composer.setAttribute('data-composer-input', '')
+    document.body.appendChild(composer)
+    try {
+      const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+      act(() => { pill()!.focus() })
+      update(next)
+      expect(pill()).toBeNull()
+      expect(composer).toHaveFocus()
+    } finally {
+      composer.remove()
+    }
+  })
+
+  it('leaves focus alone when it is not in the pill', () => {
+    vi.useFakeTimers()
+    const composer = document.createElement('textarea')
+    composer.setAttribute('data-composer-input', '')
+    const other = document.createElement('button')
+    document.body.append(composer, other)
+    try {
+      const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b'] } }))])
+      other.focus()
+      update(report({ ready: ['a', 'b'], states: {} }))
+      act(() => { vi.advanceTimersByTime(MCP_RING_FINISH_MS) })
+      expect(other).toHaveFocus()
+    } finally {
+      composer.remove()
+      other.remove()
+    }
   })
 
   it('fades its bottom edge only while rows sit below the fold', async () => {
@@ -256,6 +346,18 @@ describe('McpLoadingBar: the list', () => {
     await user.click(pill()!)
     show('slot-2')
     expect(pill()).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('never shows another session\'s list under this pill', async () => {
+    const user = userEvent.setup()
+    const { show } = renderBar([
+      slot('slot-1', report({ states: { connecting: ['b'] } })),
+      slot('slot-2', report({ states: { connecting: ['c'] } })),
+    ])
+    await user.click(pill()!)
+    expect(rows()).toEqual(['b'])
+    show('slot-2')
+    expect(screen.queryByTestId('mcp-loading-list')).toBeNull()
   })
 
   it('does not carry a finishing ring into another session', () => {

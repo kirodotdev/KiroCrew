@@ -10892,6 +10892,7 @@
         "ready_of_total": "{{ready}} de {{total}} servidores MCP prontos",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Desativado",
+        "state_registry_dropped": "Excluído pela política",
         "list_label": "Servidores MCP desta sessão"
       },
       "taskProgressBar": {

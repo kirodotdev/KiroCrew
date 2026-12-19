@@ -10428,6 +10428,7 @@
         "ready_of_total": "{{ready}} / {{total}} 个 MCP 服务器已就绪",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "已关闭",
+        "state_registry_dropped": "因策略未加载",
         "list_label": "本会话的 MCP 服务器"
       },
       "taskProgressBar": {
