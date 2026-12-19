@@ -1,7 +1,7 @@
 """On Windows a skills.sh bundle holding a file name Windows cannot hold is refused,
 naming the file, before anything is written; control characters are refused too, and
 names are compared a little more strictly than Windows does. Every other name, and
-every name on any other system, comes back as sent."""
+every name on any other system, comes back as the provider returns it elsewhere."""
 
 from __future__ import annotations
 
@@ -124,8 +124,11 @@ class TestOnWindows:
         assert shown in message
 
     @pytest.mark.parametrize("names", _HOLDABLE)
-    async def test_a_holdable_name_comes_back_as_sent(self, monkeypatch, names):
-        assert await _fetch(monkeypatch, _bundle(*names)) == _bundle(*names)
+    async def test_a_holdable_name_comes_back_as_it_does_elsewhere(self, monkeypatch, names):
+        # Main's provider folds `./a` and `a//b` and keeps one entry per path, on every system.
+        on_windows = await _fetch(monkeypatch, _bundle(*names))
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+        assert on_windows == await _fetch(monkeypatch, _bundle(*names))
 
     async def test_a_name_the_provider_drops_is_not_judged(self, monkeypatch):
         # skills.sh drops a ".." name before the check, as it does elsewhere.
