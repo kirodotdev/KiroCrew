@@ -341,14 +341,24 @@ def _learn(args: argparse.Namespace) -> None:
                     return shown
 
                 lines = "".join(f"\n    - {_safe(s)}" for s in result.superseded)
+                # Inside an agent session a re-add of a removed lesson is refused
+                # too, so the restore path is the owner's own terminal.
+                restore = (
+                    "and a re-add from an agent session is refused, so only the owner "
+                    "can restore one: `learn remove --repo-scope=` this rule (the empty "
+                    "scope removes only its global copy), then `learn add` that one "
+                    "from their own terminal."
+                    if origin is not None and origin.source != "user_explicit"
+                    else "so to restore one exactly, `learn remove --repo-scope=` this "
+                    "rule first (the empty scope removes only its global copy); "
+                    "wording that shares few significant words with it can coexist."
+                )
                 lost = (
                     f"\n  REMOVED {len(result.superseded)} stored "
                     f"lesson{'s' if len(result.superseded) != 1 else ''} this rule "
                     f"contains or overlaps:{lines}\n"
                     "  Those are no longer in effect. A verbatim re-add is DECLINED "
-                    "while this rule is stored, so to restore one exactly, "
-                    "`learn remove` this rule first; wording that shares few "
-                    "significant words with it can coexist."
+                    f"while this rule is stored, {restore}"
                 )
             # The category is echoed ONLY where the store adopted the submitted one.
             # It is write-once (write_lesson's exact-rule pass, `resolve_exact_rule` in
@@ -389,6 +399,28 @@ def _learn(args: argparse.Namespace) -> None:
             elif result.outcome is LessonWriteOutcome.DEDUPED:
                 covered = f"Not saved: an existing lesson already covers this ({result.reason})"
                 print(f"{covered}{lost}")
+            elif result.proposal_id is not None:
+                # The store kept the write as a review proposal: name it and who can
+                # act on it, so the refusal is not read as a wording problem.
+                if result.proposal_restores:
+                    why = (
+                        "this lesson was removed earlier, and only the owner can "
+                        "restore a removed lesson"
+                    )
+                    act = (
+                        "To restore it, the owner runs `kirocrew learn add` with this "
+                        "rule from their own terminal, outside any agent session."
+                    )
+                else:
+                    why = "only the owner can change this stored lesson"
+                    act = "The owner can accept it on the Memory page."
+                print(
+                    f"NOT saved: {why} ({result.reason}).\n"
+                    f"  The memory store kept this write as review proposal "
+                    f"{result.proposal_id} instead. {act}{lost}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             else:
                 # REFUSED -- and any outcome a later change adds, which is deliberate:
                 # every branch above names ONE outcome, so a new one lands here and

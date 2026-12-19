@@ -540,6 +540,9 @@ async def api_lessons_create(request: web.Request) -> web.Response:
             source="slack_shared_access",
             resources=f"session={sk}",
         )
+    # The review proposal a refused vector write filed instead; the file store files none.
+    proposal_id: int | None = None
+    proposal_restores = False
     if vs:
         # Embed the rule once off the event loop and reuse it for both the
         # contradiction scan and write_lesson's own dedup pass — the store
@@ -634,6 +637,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         saved_key = result.key
         # The row that already held it, on an exact repeat only.
         matched_key = result.match_key
+        proposal_id, proposal_restores = result.proposal_id, result.proposal_restores
         if origin is not None and origin.gate.loggable:
             await asyncio.to_thread(record_origin_gate, vs, origin.gate)
         # Redacted through the SAME chain this handler already applies to a lesson's
@@ -949,6 +953,16 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     if winner:
         response["winner"] = winner
         response["winner_repo_scope"] = winner_repo_scope
+    # A refusal the store kept as a review proposal names it, and whether it would
+    # bring back a removed lesson, which only the owner can do.
+    if proposal_id is not None:
+        response["proposal_id"] = proposal_id
+        response["proposal_restores"] = proposal_restores
+    # In the vector store a re-add of a superseded rule from a caller that is not the
+    # owner is refused the same way, so the notice must not offer it as the restore
+    # path. The file store keeps no tombstone, so a re-add there just saves.
+    if superseded and vs and lesson_source != "user_explicit":
+        response["restore_needs_owner"] = True
     if stored and scope_unmatched:
         response["scope_unmatched"] = True
     # ``swept`` names what an EARLIER save's background sweep deleted after that save
