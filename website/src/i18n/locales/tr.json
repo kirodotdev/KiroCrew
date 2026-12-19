@@ -8726,6 +8726,10 @@
       "stop_failed_named": "{{name}} durdurulamadı",
       "stop_unknown_named": "{{name}} hâlâ çalışıyor olabilir. Durdur'a yeniden basın.",
       "stop_unconfirmed": "Durduruluyor… henüz onaylanmadı"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} alan",
+      "heading_other": "Frontmatter · {{count}} alan"
     }
   },
   "connectedComputers": {

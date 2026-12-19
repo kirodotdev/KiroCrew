@@ -9074,6 +9074,12 @@
       "stop_failed_named": "Не удалось остановить {{name}}",
       "stop_unknown_named": "{{name}}, возможно, ещё выполняется. Нажми «Остановить» ещё раз.",
       "stop_unconfirmed": "Остановка... пока не подтверждено"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} поле",
+      "heading_few": "Frontmatter · {{count}} поля",
+      "heading_many": "Frontmatter · {{count}} полей",
+      "heading_other": "Frontmatter · {{count}} поля"
     }
   },
   "hooks": {

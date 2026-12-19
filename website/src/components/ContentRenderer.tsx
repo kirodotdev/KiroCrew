@@ -15,6 +15,8 @@
  */
 import { Fragment, memo, useMemo } from 'react'
 import MarkdownRenderer, { BasePathCtx } from './MarkdownRenderer'
+import { splitFrontmatter } from './markdown/frontmatter'
+import { FrontmatterCard } from './markdown/FrontmatterCard'
 import { ImageViewer, CsvViewer, JsonViewer, JsonlViewer, HtmlViewer, PdfViewer, OfficeViewer, SheetViewer, SvgViewer, ExcalidrawViewer, MediaPlayer } from './FileRenderers'
 import { PierreCode, type PierreEditorHandle } from '../pierre'
 import { CodeEditor } from './CodeEditor'
@@ -74,9 +76,14 @@ export const ContentRenderer = memo(function ContentRenderer({
   lang, lineNums, wordWrap, onChange, onSave,
   previewRef, displayContent, isMarkdown,
   markdownClassName, previewStyle, flush, editorRef, diffBase, diffSplit, diffExpandUnchanged, onLiveDiffDegraded,
-  onFileOpen, onFolderOpen,
+  onFileOpen, onFolderOpen, frontmatterStrip = false,
 }: {
   isRichType: boolean
+  /** Show a markdown file's leading YAML frontmatter as a metadata strip.
+   *  Only the file panel turns it on: its comments know the strip's part and
+   *  key; other surfaces (artifacts, the Drive dialog, session docs) restore
+   *  comments by text alone, so they keep the block as plain markdown. */
+  frontmatterStrip?: boolean
   /** A text-backed rich type (json, csv, ...) shown as its source: the code
    *  editor replaces its viewer. Only meaningful with `editing`. */
   richSource?: boolean
@@ -138,6 +145,15 @@ export const ContentRenderer = memo(function ContentRenderer({
   )
   const isRichType = richTypeProp && !(truncated && (fileType === 'json' || fileType === 'excalidraw'))
   const viewer = isRichType && !(richSource && editing)
+  // File panel only (`frontmatterStrip`): split a leading YAML frontmatter block
+  // so it renders as a metadata strip instead of a GFM thematic break + setext
+  // heading. Run only for the markdown preview that shows the strip, so a YAML
+  // file or a file being edited is never parsed for it.
+  const showsPreview = frontmatterStrip && !isRichType && !editing && isMarkdown
+  const frontmatter = useMemo(
+    () => (showsPreview ? splitFrontmatter(displayContent) : { entries: [], body: displayContent, hasFrontmatter: false }),
+    [showsPreview, displayContent],
+  )
   const inner = (
     <>
       {isRichType && fileType === 'image' && filePath && <ImageViewer filePath={filePath} />}
@@ -222,6 +238,10 @@ export const ContentRenderer = memo(function ContentRenderer({
         />
       )}
       {!isRichType && !editing && isMarkdown && (
+        // The strip lives INSIDE `previewRef`: comment capture and highlight lookup
+        // measure text offsets under it, so a comment on strip text anchors like any
+        // other. Collapsing hides the rows without unmounting them (FrontmatterCard),
+        // which keeps every stored offset stable.
         <div ref={previewRef as React.RefObject<HTMLDivElement>} data-hl-scope="" className={markdownClassName ?? 'msg-content text-sm leading-relaxed'}>
           {!placeholder && isPlainText(filePath) ? (
             // `unicode-bidi: plaintext`: each line picks its own direction, so a
@@ -235,9 +255,12 @@ export const ContentRenderer = memo(function ContentRenderer({
               ))}
             </div>
           ) : (
-            <BasePathCtx.Provider value={filePath || null}>
-              <MarkdownRenderer content={displayContent} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} />
-            </BasePathCtx.Provider>
+            <>
+              {frontmatter.hasFrontmatter && <FrontmatterCard entries={frontmatter.entries} />}
+              <BasePathCtx.Provider value={filePath || null}>
+                <MarkdownRenderer content={frontmatter.body} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} />
+              </BasePathCtx.Provider>
+            </>
           )}
         </div>
       )}

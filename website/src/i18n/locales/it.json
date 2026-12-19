@@ -8910,6 +8910,11 @@
       "stop_failed_named": "Impossibile fermare {{name}}",
       "stop_unknown_named": "{{name}} potrebbe essere ancora in corso. Premi di nuovo Ferma.",
       "stop_unconfirmed": "Arresto in corso… non ancora confermato"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} campo",
+      "heading_many": "Frontmatter · {{count}} campi",
+      "heading_other": "Frontmatter · {{count}} campi"
     }
   },
   "hooks": {

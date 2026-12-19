@@ -6235,6 +6235,10 @@
       "turn_on_computer_use_in_settings": "[Ţùŕñ øñ Çøɱþùţèŕ Ùşè ìñ Şèţţìñğş ················]",
       "turn_on_in_settings": "[Ţùŕñ øñ ìñ Şèţţìñğş ·················]"
     },
+    "frontmatterCard": {
+      "heading_one": "[Ƒŕøñţɱàţţèŕ · {{count}} ƒìèĺð ··················]",
+      "heading_other": "[Ƒŕøñţɱàţţèŕ · {{count}} ƒìèĺðş ···············]"
+    },
     "crewPrFacts": {
       "read": "[ŕèàð {{time}} ········]"
     },

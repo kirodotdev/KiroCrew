@@ -8910,6 +8910,11 @@
       "stop_failed_named": "Impossible d’arrêter {{name}}",
       "stop_unknown_named": "{{name}} est peut-être encore en cours. Appuie de nouveau sur Arrêter.",
       "stop_unconfirmed": "Arrêt en cours… pas encore confirmé"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} champ",
+      "heading_many": "Frontmatter · {{count}} champs",
+      "heading_other": "Frontmatter · {{count}} champs"
     }
   },
   "hooks": {

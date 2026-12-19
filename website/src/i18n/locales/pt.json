@@ -8910,6 +8910,11 @@
       "stop_failed_named": "Não foi possível parar {{name}}",
       "stop_unknown_named": "{{name}} pode ainda estar em execução. Pressione Parar de novo.",
       "stop_unconfirmed": "Parando… ainda não confirmado"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} campo",
+      "heading_many": "Frontmatter · {{count}} campos",
+      "heading_other": "Frontmatter · {{count}} campos"
     }
   },
   "hooks": {

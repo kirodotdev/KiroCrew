@@ -8582,6 +8582,9 @@
       "stop_failed_named": "无法停止 {{name}}",
       "stop_unknown_named": "{{name}} 可能仍在运行。请再按一次“停止”。",
       "stop_unconfirmed": "正在停止… 尚未确认"
+    },
+    "frontmatterCard": {
+      "heading_other": "Frontmatter · {{count}} 个字段"
     }
   },
   "hooks": {

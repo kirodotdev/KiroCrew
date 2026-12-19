@@ -8582,6 +8582,9 @@
       "stop_failed_named": "{{name}}을(를) 중지할 수 없습니다",
       "stop_unknown_named": "{{name}}이(가) 아직 실행 중일 수 있습니다. 중지를 다시 눌러 주세요.",
       "stop_unconfirmed": "중지하는 중… 아직 확인되지 않음"
+    },
+    "frontmatterCard": {
+      "heading_other": "Frontmatter · 필드 {{count}}개"
     }
   },
   "hooks": {

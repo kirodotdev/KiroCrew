@@ -8582,6 +8582,9 @@
       "stop_failed_named": "{{name}} を停止できませんでした",
       "stop_unknown_named": "{{name}} はまだ実行中の可能性があります。もう一度「停止」を押してください。",
       "stop_unconfirmed": "停止中… まだ確認されていません"
+    },
+    "frontmatterCard": {
+      "heading_other": "Frontmatter · {{count}} 個のフィールド"
     }
   },
   "hooks": {
