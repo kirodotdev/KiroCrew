@@ -1275,7 +1275,13 @@ side is the irreversible false positive, which nothing undoes.
   `guard` refuses is kept (False). For a create withdrawing the record line it wrote
   (`dashboard/app_chat_launch_resume._roll_back`, app-kit-platform §44), which a
   plain delete could not tell from a conversation another writer started on the file
-  meanwhile; that rollback holds the key's `delete_in_flight_window` around it.
+  meanwhile; that rollback holds the key's `delete_in_flight_window` around it. Its
+  False is also what a delete the platform refused answers (a Windows sharing
+  violation), so a writer removing its own line calls
+  `session_line_delete.delete_own_metadata_line(log, key, guard)`, which tries again,
+  up to three times 0.25 s apart, only while the file is still the one line `guard`
+  accepts. Its callers are that rollback and a reclaimed sub-agent run's inherited
+  record (`memory_provider.resolver.forget_inherited_snapshot`, subagent.md).
 - `delete_in_flight_window(key)` / `delete_in_flight(key)` — process-local
   marker for a permanent delete in progress, keyed by store directory and
   transcript lock stem (every spelling of one session shares it). Non-blocking,
