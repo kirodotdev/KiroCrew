@@ -1113,7 +1113,13 @@ runner's test command) is started by its absolute `shutil.which` hit
 `windows_programs.editor_launch` hands that argv, or an editor named with a folder, to
 `deploy.engine.aws_spawn_command`, which starts a batch head through the system `cmd.exe` on
 the line `shell_quoting.windows_batch_command_line` writes and hands the staged path on as
-given. Any other bare editor name keeps its argv.
+given. Any other bare editor name keeps its argv. An MCP server whose command resolves to a
+`.cmd` or `.bat` starts the same way, from the gateway's pooled backend
+(`mcp_gateway.backend._spawn_backend_process`, through
+`platform_compat_offloop_spawn.create_subprocess_command_line`, which hands the line to the
+loop's subprocess transport as written, whose debug log names only the program, as for an argv
+start) and from the stub's fallback child, so each argument reaches the server as written in
+its config.
 
 When a program the user chose goes through an OS opener that takes no environment, call
 `startfile_with_user_lookup(os.startfile, target)` or
