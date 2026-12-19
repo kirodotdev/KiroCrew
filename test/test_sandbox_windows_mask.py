@@ -440,6 +440,45 @@ def test_mask_argv_writes_a_plan_the_launcher_accepts(monkeypatch, tmp_path) -> 
     assert plan["set_env"]["KIROCREW_SANDBOX_ACTIVE"] == "1"
 
 
+def test_the_plan_names_the_kiro_cli_folders_the_other_platforms_seal(
+    monkeypatch, tmp_path
+) -> None:
+    """The plan's ``kiro_cli`` folders come from the resolvers the Linux and macOS plan
+    seals them with, and the settings folder sits beside the default hooks folder. The
+    MCP registry is a file, kept apart: a link at ``settings/mcp.json`` that leads into
+    the user folder must not make the user folder a refused folder."""
+    home = tmp_path / "home"
+    kiro = home / ".kiro"
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    monkeypatch.setattr(sandbox_windows, "_ensure_run_dir", lambda: str(run_dir))
+    monkeypatch.setattr(sandbox_windows, "config_dir", lambda: tmp_path / "data")
+    monkeypatch.setattr(
+        sandbox_windows, "_resolved_kiro_agents_targets", lambda: [str(kiro / "agents")]
+    )
+    monkeypatch.setattr(
+        sandbox_windows, "_resolved_kiro_hooks_targets", lambda: [str(kiro / "hooks")]
+    )
+    monkeypatch.setattr(sandbox_windows, "_default_kiro_hooks_dirs", lambda: [str(kiro / "hooks")])
+    registry = [str(kiro / "settings" / "mcp.json"), str(home / "mcp.json")]
+    monkeypatch.setattr(sandbox_windows, "_resolved_kiro_mcp_registry_targets", lambda: registry)
+    _argv, plan_path = sandbox_windows.mask_argv(
+        ["codex"], mode="auto", hidden=[str(tmp_path / ".aws")], state=()
+    )
+    plan = launcher.load_plan(plan_path)
+    assert plan["kiro_cli"] == [
+        os.path.realpath(str(kiro / name)) for name in ("agents", "hooks", "settings")
+    ]
+    assert plan["kiro_cli_files"] == [os.path.realpath(path) for path in registry]
+    rules = {"kiro_cli": plan["kiro_cli"], "kiro_cli_files": plan["kiro_cli_files"]}
+    work = os.path.realpath(str(home / "work"))
+    data = str(tmp_path / "data")
+    assert launcher.project_refusal(work, plan["home"], data, **rules) == ""
+    assert "kiro-cli loads" in launcher.project_refusal(
+        os.path.realpath(str(kiro / "settings")), plan["home"], data, **rules
+    )
+
+
 def test_a_plan_that_cannot_be_written_is_not_left_half_written(monkeypatch, tmp_path) -> None:
     run_dir = tmp_path / "run"
     run_dir.mkdir()
@@ -495,6 +534,8 @@ def _plan(tmp_path: Path, **over: object) -> str:
         {"hide": ["relative"]},
         {"write": ["relative"]},
         {"program": ["relative"]},
+        {"kiro_cli": ["relative"]},
+        {"kiro_cli_files": ["relative"]},
         {"home": "relative"},
         {"project": "relative"},
         {"state": [{"env": "X", "home": ["..", "up"], "leaf": ""}]},
@@ -542,6 +583,55 @@ def test_a_project_that_is_or_holds_a_protected_folder_is_refused(tmp_path) -> N
     assert launcher.project_refusal("", home, data) == ""
     # A sibling that only shares a prefix is not inside.
     assert not launcher.is_under(home + "-other", home)
+
+
+def test_a_folder_that_holds_or_sits_in_a_kiro_cli_folder_is_refused(tmp_path) -> None:
+    """kiro-cli runs the hooks, agent specs and MCP servers it loads from these folders
+    outside the mask, and the Linux and macOS sandbox seal them read-only. A Low label
+    on one would let the masked harness write them, so a folder the harness is given
+    that is, holds or sits in one is refused; the older sentences keep their order."""
+    home = str(tmp_path / "home")
+    data = str(tmp_path / "elsewhere" / "crew")
+    kiro = tmp_path / "home" / ".kiro"
+    kiro_cli = [str(kiro / "hooks"), str(kiro / "agents"), str(kiro / "settings")]
+    for folder in (*kiro_cli, kiro / "agents" / "nested", kiro):
+        assert "kiro-cli loads hooks, agents or settings" in launcher.project_refusal(
+            str(folder), home, data, kiro_cli=kiro_cli
+        )
+    assert "user folder" in launcher.project_refusal(home, home, data, kiro_cli=kiro_cli)
+    assert launcher.project_refusal(str(kiro / "work"), home, data, kiro_cli=kiro_cli) == ""
+    assert launcher.project_refusal(str(kiro / "agents-x"), home, data, kiro_cli=kiro_cli) == ""
+    # A registry file a link leads elsewhere refuses the folder that holds it, not its
+    # neighbours.
+    linked = tmp_path / "dotfiles" / "mcp.json"
+    files = [str(linked)]
+    for folder in (linked.parent, tmp_path / "dotfiles-x", linked.parent / "sub"):
+        expected = "kiro-cli loads" if folder == linked.parent else ""
+        reason = launcher.project_refusal(str(folder), home, data, kiro_cli_files=files)
+        assert (expected in reason) if expected else reason == ""
+
+
+def test_a_masked_start_in_a_kiro_cli_folder_writes_no_label(monkeypatch, tmp_path) -> None:
+    """The project, however it was set (the picker or ``set_project``), and every state
+    folder go through the same check in ``Mask.apply`` before any label is written."""
+    agents = tmp_path / "home" / ".kiro" / "agents"
+    hooks = tmp_path / "home" / ".kiro" / "hooks"
+    kiro_cli = [str(agents), str(hooks)]
+    mask, written, _home = _keeper(
+        monkeypatch, tmp_path, refuse=set(), project=str(agents), kiro_cli=kiro_cli
+    )
+    with pytest.raises(launcher.Refusal, match="kiro-cli loads"):
+        mask.apply(b"user")
+    assert written == []
+    shutil.rmtree(tmp_path / "home")
+    recipes = [{"env": "CODEX_HOME", "home": [".codex"], "leaf": ""}]
+    mask, written, _home = _keeper(
+        monkeypatch, tmp_path, refuse=set(), state=recipes, kiro_cli=kiro_cli
+    )
+    mask = launcher.Mask(mask._plan, None, None, {"CODEX_HOME": str(hooks / "state")})
+    with pytest.raises(launcher.Refusal, match="a folder the harness writes holds, or is inside"):
+        mask.apply(b"user")
+    assert written == [] and not (hooks / "state").exists()
 
 
 def test_a_folder_that_holds_or_sits_in_the_gateway_program_is_refused(
