@@ -231,6 +231,9 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # Mobile / instance session and token mints (the original set).
         ("POST", "/api/auth/mobile-link"),
         ("POST", "/api/tailnet/mobile/qr"),
+        # Whether a sign-in link has been opened. Its body is the link itself, and
+        # a pane cannot mint one, so it has none of its own to ask about.
+        ("POST", "/api/auth/mobile-link/status"),
         ("POST", "/api/instances/{id}/connect"),
         ("POST", "/api/instances/{id}/refresh-token"),
         ("POST", "/api/instances/{id}/embed-token"),
@@ -542,6 +545,10 @@ OWNER_ONLY_READS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/file-office-preview"),
         ("GET", "/api/file-office-slide"),
         ("GET", "/api/file-diff"),
+        ("GET", "/api/file-diff/summary"),
+        ("GET", "/api/file-diff/hunks"),
+        ("GET", "/api/file-diff/lines"),
+        ("GET", "/api/file-diff/blob"),
         ("GET", "/api/file-watch"),
         ("GET", "/api/outbox/{filename}"),
         ("GET", "/api/skills/{name}/-/file"),

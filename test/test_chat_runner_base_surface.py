@@ -325,11 +325,15 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
         ("_auto_approve_reason", "function", "(slot: 'Any', yolo_active: 'bool') -> 'str'"),
         ("_name_grant_refusal_for", "async function", "(event: 'object') -> 'Refusal | None'"),
-        ("_native_crew_should_auto_approve", "function", "(native_tracker, state, slot) -> 'bool'"),
+        (
+            "_native_crew_should_auto_approve",
+            "function",
+            "(native_tracker, state, slot, turn=None) -> 'bool'",
+        ),
         ("_persistable_session_policy", "function", "(slot: 'Any', yolo_active: 'bool') -> 'str'"),
         ("_pre_tool_block_reason", "function", "(pre_hook_results: 'Any') -> 'str'"),
         ("_pre_tool_hooks_should_block", "function", "(pre_hook_results: 'Any') -> 'bool'"),
-        ("_slot_is_trusted", "function", "(slot: 'Any') -> 'bool'"),
+        ("_slot_is_trusted", "function", "(slot: 'Any', *, granted: 'bool' = False) -> 'bool'"),
         ("_spec_confirm_hooks_notice", "function", "(agent: 'str', count: 'int') -> 'str'"),
         ("_spec_keys_notice", "function", "(agent: 'str', keys: 'list[str]') -> 'str'"),
     ),
@@ -822,7 +826,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_flush_segment",
             "function",
-            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False) -> 'dict[str, Any]'",
+            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False, strip_provider_banner: 'bool' = False) -> 'dict[str, Any] | None'",
         ),
         (
             "_schedule_widget_registration",

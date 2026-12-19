@@ -1716,6 +1716,8 @@ stored. It changes no precedence.
 
 The same record reaches the session and `kirocrew doctor`. A session on the default agent or `kirocrew-worker` (which mirrors its `mcpServers`) reads it with its spec snapshot (`acp.mcp_prune.spec_dropped_servers`) and records each dropped server as failed on its MCP report, with a reason that names the command and the fix, exactly as the array prune records the servers it leaves out. An `AcpClient` session reads it at spawn and records it on every attempt's report. A session on the shared `AcpRuntime` (kiro, KAS and codex chats, `ACP_BACKENDS_ACP_RUNTIME`, and a chat that shares the runtime) reads it in the off-loop hop that builds its array (`_pooled_session_servers_and_ref_spec`, or a mirrored host's `_mirrored_session_mcp`) and records it with the prune's servers when its report opens, on `session/new`, a late-adopted start and a resume alike. A new chat session then shows one warn notice naming every server Crew left out (these, the array prune's, and pi's registration refusals), each with its own reason (`dashboard/chat_turn/mcp_session._notice_crew_left_out_mcp`), and doctor prints one `mcp servers` row per recorded drop and counts it as an issue, as the settings assistant's `agent_spec_dead_paths` probe lists it. All three readers leave out a server some scope now switches off (`mcp_cleanup.mcp_scope_muted_aliases`), as the MCP tab leaves out its note: a toggle runs no rebuild, so the record can predate the switch, and a `kirocrew-worker` session starts without rebuilding the default agent.
 
+A scheduled job's MCP check (`cron_service/mcp_check.py`) reads the record too: a server a job's runs called that the record names is reported as `program not found` on the job's Schedule row, in the `cron_update` answer (a new job has no runs yet, so `cron_add` names nothing) and in the bell note after an update ("MCP server check" in [learn-cron-dashboard](../system-specs/modules/learn-cron-dashboard.md)).
+
 No scope metadata is persisted. Apply does one-shot edits and forgets; state is
 re-read from disk on the next page load, so external edits (`kiro-cli mcp
 remove`, hand-edits) are picked up naturally.
@@ -5250,7 +5252,9 @@ nothing else (`kiro_crew/ui_index.py`). Like `search_docs` it is dispatched
 before the session lookup, takes every location it returns from packaged files
 (cached per mtime and size of both, one entry, build data only), and never
 contacts the gateway or opens a path a caller names: `lang` and `surface` are
-validated tags, and an unknown surface is refused. Apart from the installed
+validated tags, and an unknown surface is refused. A refused `lang` names the shape
+it takes (a 2-3 letter code with at most one more part), the shape the catalogue's
+`lang` description states. Apart from the installed
 apps' display names, read only for a question that acts on one named app (see
 "A named app" below), it never loads config or reads user state. The search
 itself says what this build draws, not what the user's screen shows. Two bounded asks of the gateway add to it: which
@@ -5489,7 +5493,10 @@ list, nor for a description-labelled location other than the few opted in by
 are named by their first alias ("Model") and matched by id; the approval-mode
 picker is described too and stays out, and only when `guide_catalog.ui_find_params_ok` accepts it (no trust-root
 page, a route the index knows, no ceiling-widening label). `next` names it for
-`guide_start` when no result has a `guide_ref`. A search hit grants no guide or change
+`guide_start` when no result has a `guide_ref`. Both refs are `{action_id, params?}`
+while a `guide_start` action is `{id, params?, note?}` and the catalog refuses any
+other key, so `find_ui`'s description tells the agent to pass a ref as
+`{id: its action_id, params: its params}`, never unchanged. A search hit grants no guide or change
 authority. An agent offers a `caution: true` guide only when the user asked for
 that very action, and says what it removes and that it cannot be undone.
 
@@ -6574,7 +6581,9 @@ at most five seconds, as the start did before
   `secret://` env reference, left out by a registry), at once for a name no report holds, and after
   `MCP_SERVER_WAIT_SECS` (90 s) otherwise. A name no report holds is never
   called missing: some hosts report none of their servers, so the answer sends
-  the model to its tool list. The
+  the model to its tool list, and to load the server's tools first as the
+  `[TOOL NAMES]` block says when that list lacks them (a host that loads tools
+  on demand lists none until loaded). The
   ping doubles as the keepalive, the liveness watchdog knows the tool as one that
   pings (`_KEEPALIVE_TOOL_NAMES`), and a Stop drops the parked call like any
   other deferred tool. No new listener, route or credential.
@@ -7921,6 +7930,17 @@ inline-image budget (`imaging.downscale_image_block`), the same budget the MCP
 gateway's relay holds a brokered server's image blocks to (`mcp_gateway/image_budget.py`).
 The chat's tool row shows the text: when the harness reports the result as its raw MCP
 envelope, `acp/_dispatch_parts/tool_result_events._mcp_content_text` skips the image block.
+Where either tool-result parser serialises a result object it does not otherwise read
+(a kiro-cli `rawOutput.items[].Json` MCP result, the `json` item of kiro-cli's session
+JSONL that `AcpClient._jsonl_tool_results` reads back, KAS's flat
+`{response, imageBase64Urls, message}` `rawOutput`, codex's `rawOutput.result`),
+`_without_image_data` first replaces each image block's `data` and each
+`imageBase64Urls` entry with `[image data omitted]`. Everything that reads the parsed
+`tool_output` gets that text: the Output tab, the transcript row, and a PostToolUse
+hook's `tool_response.output`, so a user hook sees `[image data omitted]` where the
+base64 was. A result with no image field is serialised byte for byte as before
+(`test/test_tool_result_image_data.py`). The scrub does not touch the harness's own
+session files (kiro-cli's replay transcript under `<kiro home>/sessions/cli`).
 
 ### The one allowed exception: caller-agnostic process caches
 
@@ -8076,7 +8096,10 @@ grows, and its current phase as the `message`, which is
 `spawn_sub_agents` their `submit` / `poll` / `hold` / `collect`). A call whose step is stuck past
 `DEFERRED_STEP_STUCK_SECS`, or whose cancel landed, skips that beat. On the pooled
 topology the gateway routes the frame to the one stub whose request carried the
-token, like any progress notification. Each step also runs with
+token, like any progress notification: each pooled request goes upstream with a
+token of its own (`backend_stubs._upstream_progress_token`), since two chats can
+send the same one, and the frame reaches the stub with the stub's own token
+(`backend_routing._progress_frame`). Each step also runs with
 `mcp_caller.current_tool_call_id()` set to the harness call the request was
 approved under, so a step's keepalive POST names its call
 (`mcp_caller.heartbeat_fields`: `tool_call_id` and `phase`) and the session's

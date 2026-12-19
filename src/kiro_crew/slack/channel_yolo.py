@@ -5,8 +5,11 @@ nothing else (``dashboard.chat_yolo``, keyed by ``slack_channel_key``); ``renew`
 arms a live one again, from now, through the same path; ``off`` ends it and any
 other word reports it. A background run in that channel (cron,
 task runner, app, loop) never takes it (``gateway_runtime.turn_approvals``).
-With YOLO on the whole gateway, or off, the commands keep their gateway-wide
-meaning.
+With YOLO on the whole gateway the commands keep their gateway-wide meaning.
+With YOLO off in Settings, ``on`` is refused (``chat_yolo.pick_refused_off``): only Settings
+turns YOLO on, after its typed confirm; ``off`` and the status keep their
+gateway-wide meaning. A ``--slack-only`` gateway serves no Settings
+(``chat_yolo.settings_served``), so there ``on`` still arms the gateway grant.
 """
 
 from __future__ import annotations
@@ -51,7 +54,15 @@ async def run(arg: str, channel: str, caller: str, command: str) -> str:
         if not await asyncio.to_thread(chat_yolo.arm, key, f"slack:{channel}"):
             if not yolo_policy_permits():
                 return "🔒 YOLO mode is disabled by your organization's policy."
-            return "❌ Failed to activate YOLO mode (audit system unavailable)."
+            # ``arm`` answers False for a refused audit, a record the disk did not
+            # save, or a newer change, and cannot say which: name none of them. A
+            # refused save may also have dropped a live grant's record, so say so.
+            reply = "❌ YOLO mode was not turned on for this channel. Try again."
+            if not chat_yolo.last_write_saved():
+                from kiro_crew import kept_grants
+
+                reply = f"{reply}\n⚠ {kept_grants.NOT_SAVED}"
+            return reply
         if arg == "renew":
             reply = "🟢 YOLO mode *renewed* for this channel only."
         else:

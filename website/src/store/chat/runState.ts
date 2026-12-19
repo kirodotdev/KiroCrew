@@ -325,6 +325,15 @@ export const runStateReducers = {
     state.requestBurst = (state.requestBurst ?? 0) + 1
   },
   forkOpenSettled(state: ChatState) { state.pendingForkOpens = Math.max(0, (state.pendingForkOpens ?? 0) - 1) },
+  /** A Fork chat of this session was sent (`forkingSources`). */
+  forkSourceStarted(state: ChatState, action: PayloadAction<string>) {
+    const sources = state.forkingSources ?? []
+    if (!sources.includes(action.payload)) state.forkingSources = [...sources, action.payload]
+  },
+  /** The Fork chat request of this session settled, whatever its outcome. */
+  forkSourceSettled(state: ChatState, action: PayloadAction<string>) {
+    state.forkingSources = (state.forkingSources ?? []).filter(k => k !== action.payload)
+  },
   clearSlotState(state: ChatState) {
     state.messages = []; state.toolLog = []; state.subagents = {}; state.activityTab = 'changes'; state.slotRunning = false; state.slotStopping = false; state.slotState = 'idle'; setPagingCursor(state, false, 0); state.loadingOlder = false; state.lastChunkSeq = undefined; state.lastChunkGen = undefined; state._wsChunkedDuringFetch = false; if (state.activeSlot) delete state.slotStatusDetail[state.activeSlot]; state.voicePlaying = false; state.voiceAudio = null; if (state.activeSlot) { delete state.pendingQuestions?.[state.activeSlot]; delete state.displacedQuestions?.[state.activeSlot] }
     // Only the active slot's status line goes: another slot's line is set by

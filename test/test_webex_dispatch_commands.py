@@ -83,7 +83,9 @@ class TestYolo:
         with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
             with mock.patch.object(webex_dispatch, "sel") as sel_mock:
                 await d.handle_message(_inbound("/yolo on"))
-        assert "Couldn't turn YOLO on" in d.client.sent[-1][1]
+        from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+        assert d.client.sent[-1][1] == ARM_REFUSED_TEXT
         assert sel_mock.return_value.log_api_access.call_args.kwargs["outcome"] == "denied"
 
     @pytest.mark.asyncio

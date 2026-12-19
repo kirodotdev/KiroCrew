@@ -191,6 +191,62 @@ describe('SecurityPanel — deny rule scope', () => {
     await waitFor(() => expect(slider).not.toHaveAttribute('aria-disabled'))
   })
 
+  it('holds a rule at the policy minimum and says why', async () => {
+    const data = scoped()
+    data.user_added[1] = { ...data.user_added[1], scope: 'trust', scope_min: 'trust' }
+    await renderPanel(data)
+    const name = i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: NOTED_PATTERN })
+    fireEvent.click(screen.getByRole('button', { name }))
+    expect(screen.getByTestId('deny-scope-min-lock')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.denyScope.min_lock', {
+        off: i18nT('pages.settings.securityPanel.denyScope.stop_off'),
+        stop: i18nT('pages.settings.securityPanel.denyScope.stop_trust'),
+      }),
+    )
+    // The line names Off as allowed and leaves the locked stops to the strikethrough.
+    expect(screen.getByTestId('deny-scope-min-lock').textContent).toBe(
+      "Your organization's policy allows Off or Trust and higher for this rule.",
+    )
+    const slider = screen.getByRole('slider', { name })
+    // A stop below the minimum snaps back up to it, so nothing is written.
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' })
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' })
+    expect(api.setDeniedCommandScope).not.toHaveBeenCalled()
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    fireEvent.keyUp(slider, { key: 'ArrowRight' })
+    await waitFor(() => expect(api.setDeniedCommandScope).toHaveBeenCalledWith('yolo', ['user-2']))
+  })
+
+  it('marks each locked stop and drops "or higher" at the YOLO minimum', async () => {
+    const data = scoped()
+    data.user_added[1] = { ...data.user_added[1], scope: 'yolo', scope_min: 'yolo' }
+    await renderPanel(data)
+    const name = i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: NOTED_PATTERN })
+    fireEvent.click(screen.getByRole('button', { name }))
+    expect(screen.getByTestId('deny-scope-min-lock')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.denyScope.min_lock_top', {
+        off: i18nT('pages.settings.securityPanel.denyScope.stop_off'),
+        stop: i18nT('pages.settings.securityPanel.denyScope.stop_yolo'),
+      }),
+    )
+    expect(screen.getByTestId('deny-scope-min-lock').textContent).toBe(
+      "Your organization's policy allows Off or YOLO for this rule.",
+    )
+    // Normal, Approve for me and Trust are locked; Off and YOLO are not.
+    expect(screen.getAllByTestId('deny-scope-locked-stop').map(s => s.textContent)).toEqual([
+      i18nT('pages.settings.securityPanel.denyScope.stop_normal'),
+      i18nT('pages.settings.securityPanel.denyScope.stop_approve_for_me'),
+      i18nT('pages.settings.securityPanel.denyScope.stop_trust'),
+    ])
+  })
+
+  it('shows no lock line with no policy minimum', async () => {
+    await renderPanel()
+    const name = i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: NOTED_PATTERN })
+    fireEvent.click(screen.getByRole('button', { name }))
+    expect(screen.queryByTestId('deny-scope-min-lock')).not.toBeInTheDocument()
+  })
+
   it('asks before a built-in slider moves to Off', async () => {
     await renderPanel()
     fireEvent.click(screen.getAllByRole('button', { name: 'Show pattern' })[0])
@@ -241,5 +297,81 @@ describe('SecurityPanel — deny rule scope', () => {
     fireEvent.click(apply)
     await waitFor(() => expect(api.setDeniedCommandScope).toHaveBeenCalledWith('yolo', undefined))
     expect(api.setDeniedCommandScope).toHaveBeenCalledTimes(1)
+  })
+
+  it('steps down past the locked stops to Off with the arrow keys', async () => {
+    const data = scoped()
+    data.user_added[1] = { ...data.user_added[1], scope: 'trust', scope_min: 'trust' }
+    await renderPanel(data)
+    const name = i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: NOTED_PATTERN })
+    fireEvent.click(screen.getByRole('button', { name }))
+    const slider = screen.getByRole('slider', { name })
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' })
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' })
+    await waitFor(() => expect(api.setDeniedCommandScope).toHaveBeenCalledWith('off', ['user-2']))
+  })
+
+  it('a click on a locked stop snaps up to the minimum and never turns the rule off', async () => {
+    const data = scoped()
+    data.user_added[1] = { ...data.user_added[1], scope: 'yolo', scope_min: 'trust' }
+    await renderPanel(data)
+    const name = i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: NOTED_PATTERN })
+    fireEvent.click(screen.getByRole('button', { name }))
+    const slider = screen.getByRole('slider', { name })
+    // An 18 px knob on a 418 px track: each of the five stops is 100 px apart.
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(
+      { left: 0, width: 418, top: 0, height: 10, right: 418, bottom: 10, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
+    )
+    // Approve for me, a stop the Trust minimum locks.
+    fireEvent.pointerDown(slider, { clientX: 209, pointerId: 1 })
+    fireEvent.pointerUp(slider, { clientX: 209, pointerId: 1 })
+    rect.mockRestore()
+    await waitFor(() => expect(api.setDeniedCommandScope).toHaveBeenCalledWith('trust', ['user-2']))
+    expect(api.setDeniedCommandScope).not.toHaveBeenCalledWith('off', expect.anything())
+  })
+
+  it('a step-down key the slider ignored does not make a later click turn the rule off', async () => {
+    const data = scoped()
+    data.user_added[1] = { ...data.user_added[1], scope: 'off', scope_min: 'trust' }
+    await renderPanel(data)
+    const name = i18nT('pages.settings.securityPanel.denyScope.slider_label', { name: NOTED_PATTERN })
+    fireEvent.click(screen.getByRole('button', { name }))
+    const slider = screen.getByRole('slider', { name })
+    // Already at Off: ArrowLeft moves nothing, so the slider reports no change.
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' })
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(
+      { left: 0, width: 418, top: 0, height: 10, right: 418, bottom: 10, x: 0, y: 0, toJSON: () => ({}) } as DOMRect,
+    )
+    fireEvent.pointerDown(slider, { clientX: 209, pointerId: 1 })
+    fireEvent.pointerUp(slider, { clientX: 209, pointerId: 1 })
+    rect.mockRestore()
+    await waitFor(() => expect(api.setDeniedCommandScope).toHaveBeenCalledWith('trust', ['user-2']))
+  })
+
+  it('Set all rules names the stop a policy minimum holds a rule at', async () => {
+    const data = scoped()
+    // user-1 sits at YOLO with an Approve for me minimum; a pick of Normal sends it there.
+    data.user_added[0] = { ...data.user_added[0], scope: 'yolo', scope_min: 'approve_for_me' }
+    await renderPanel(data)
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.settings.securityPanel.denyScope.set_all') }))
+    const dialog = await screen.findByRole('dialog')
+    const slider = within(dialog).getByRole('slider')
+    fireEvent.keyDown(slider, { key: 'Home' })
+    fireEvent.keyDown(slider, { key: 'ArrowRight' })
+    fireEvent.keyUp(slider, { key: 'ArrowRight' })
+    expect(within(dialog).getByTestId('deny-scope-set-all-held')).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.denyScope.set_all_held', {
+        phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_approve_for_me'), count: '1',
+      }),
+    )
+    // The headline counts every rule that changes, the held one included; the
+    // held line above breaks it down. 2 change + 4 kept = 6.
+    const count = within(dialog).getByTestId('deny-scope-set-all-count')
+    expect(count).toHaveTextContent(
+      i18nT('pages.settings.securityPanel.denyScope.set_all_count', {
+        phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_normal'), changed: '2', total: '6', kept: '4',
+      }),
+    )
+    expect(count.textContent).toMatch(/^Rules that change: 2 of 6, to “.+” unless noted below\. Rules left as they are: 4\.$/)
   })
 })

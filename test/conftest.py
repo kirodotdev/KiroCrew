@@ -499,11 +499,14 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _reset_creator_titles,
     _reset_crew_workers_cache,
 )
+from conftest_resets_dashboard_verify import _drain_dashboard_verify_slot  # noqa: E402,F401
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_decision_model_offers,
     _fresh_decision_provider_error_warnings,
     _fresh_spawn_guard_locks,
     _fresh_telegram_approval_nonces,
+    _reset_built_metrics_recorder,
+    _reset_decision_burst_windows,
 )
 from conftest_resets_diag import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_diag_ondemand_baseline,
@@ -516,6 +519,7 @@ from conftest_resets_essential_delivery import (  # noqa: E402,F401 -- bound for
     _forget_retained_essential_receipts,
 )
 from conftest_resets_feature_days import _reset_feature_days  # noqa: E402,F401
+from conftest_resets_file_diff import _isolate_file_diff_jobs  # noqa: E402,F401
 
 # MCP-gateway per-test resets, split from conftest_resets for the file-line cap.
 from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -527,6 +531,7 @@ from conftest_resets_gateway_cutover import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_gh_pr import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_gh_pr_run_workflows,
 )
+from conftest_resets_git_coord import _drop_held_git_output_reads  # noqa: E402,F401
 from conftest_resets_governance_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_declared_fallback_recorded_yet,
 )
@@ -666,6 +671,7 @@ from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for
 from conftest_resets_slack_thread_replies import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_thread_reply_watermarks,
 )
+from conftest_resets_slack_wake import _no_slack_wake_state_carried  # noqa: E402,F401
 from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_text_as_written,
 )
@@ -696,6 +702,9 @@ from conftest_resets_usage_wrapped import (  # noqa: E402,F401 -- bound for pyte
 )
 from conftest_resets_workflows import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_workflow_steps,
+)
+from conftest_resets_workspace_fallback import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_workspace_fallback,
 )
 
 # The in-memory Slack client and the Slack state resets.
@@ -1828,40 +1837,6 @@ def release_engine_installs(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(release_apply, "_install_engine", _record)
     yield calls
-
-
-@per_test_guard
-def _drain_dashboard_verify_slot() -> None:
-    """A verify thread that outlived its route's reply window still owns its browser
-    profile; the test that started it waits for it so the profile is removed within
-    the test's own scope.
-
-    ``dashboard_verify._SLOT`` is the authoritative drain signal: ``shutil.rmtree``
-    runs inside ``_drive``'s ``finally`` block before ``_SLOT.release()`` is called
-    in ``_run_in_slot``, so ``_SLOT.locked() == False`` means the profile is already
-    gone. This fixture covers every file that exercises the dashboard save, snapshot
-    or verify paths, including ``test_dashboard_save_tool*.py``,
-    ``test_dashboard_snapshot.py``, ``test_dashboard_verify.py``,
-    ``test_agent_panel_routes_dashboard.py``, ``test_agent_panel_routes_page.py``,
-    ``test_dashboard_preview_keep.py``, ``test_dashboard_gallery_approvals.py``,
-    ``test_session_dashboard.py`` and ``test_change_cards_settings.py``.
-
-    The import is deferred so the ~34 k tests that never touch the dashboard
-    browser runner pay no import cost: ``sys.modules`` lookup at teardown is
-    effectively free. ``wait_until`` is bound before the ``yield``, since an import
-    at teardown would run while the test's own ``sys.modules`` patches still hold.
-    """
-    from kiro_crew.testing.wait import wait_until
-
-    yield
-    dv = sys.modules.get("kiro_crew.dashboard_verify")
-    if dv is None or not dv._SLOT.locked():
-        return
-    wait_until(
-        lambda: not dv._SLOT.locked(),
-        timeout=dv.RUN_TIMEOUT_SECONDS + 5.0,
-        describe=lambda: "dashboard verify slot still locked after test ended",
-    )
 
 
 @pytest.fixture

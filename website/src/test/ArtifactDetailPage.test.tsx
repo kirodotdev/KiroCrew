@@ -618,6 +618,26 @@ describe('ArtifactDetailPage', () => {
     expect(screen.queryByText(/→ v2/)).toBeNull()
   })
 
+  it('shows a cut-off comment snippet line in the tip on keyboard focus, never in a native title', async () => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue(mkArtifact({ kind: 'markdown' }))
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ slug: 'cr-queue', versions: [1, 2] })
+    vi.mocked(api).artifactEvents = vi.fn().mockResolvedValue({
+      slug: 'cr-queue',
+      events: [{
+        ts: '2026-07-13T05:00:00.000Z', type: 'comment', by: 'agent', version: 2,
+        metadata: { action: 'deleted', comment_snippet: 'delete this paragraph', reason: 'applied in v2: paragraph removed' },
+      }],
+    })
+    renderRoute()
+    const line = await screen.findByText('“delete this paragraph” — applied in v2: paragraph removed')
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(line.textContent)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('shows a stored actor and an unknown event type exactly as stored (#22834)', async () => {
     // `by` and an unknown `type` are stored text: <Trans> must never parse
     // them as markup or fill their placeholders.

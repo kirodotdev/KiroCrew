@@ -649,7 +649,7 @@ describe('CrewChatWindow', () => {
         .mockResolvedValue({ version_match: true, version: '0.9.0', local_version: '0.9.0' })
       renderWindow()
       // The tunnel-down answer reads as an unknown version; its notice is the first frame that answer renders.
-      await screen.findByText(/Could not read which version this crew runs \(capability_peer_not_connected\)/, {}, PEER_ROW_WAIT)
+      await screen.findByText(/This crew has not reported its .* version\. This machine runs 0\.9\.0\. Code: capability_peer_not_connected\./, {}, PEER_ROW_WAIT)
       await waitFor(() => expect(mocks.instancesCapabilities).toHaveBeenCalledTimes(1))
       expect(mocks.crewPeerGet).not.toHaveBeenCalled()
       await act(async () => { await vi.advanceTimersByTimeAsync(5000) })

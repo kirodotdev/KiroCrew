@@ -359,6 +359,74 @@
         }
       }
     },
+    "/v1/crew/owner/cards": {
+      "get": {
+        "operationId": "get_v1_crew_owner_cards",
+        "summary": "The change cards that wait and those finished in the last 24 hours, as GET /api/cards/pending returns them",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/cards/pending",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"in": "query", "name": "slot", "required": false, "schema": {"type": "string", "maxLength": 256}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The cards",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerCardList"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/v1/crew/owner/cards/{card_id}/decision": {
+      "post": {
+        "operationId": "post_v1_crew_owner_cards_card_id_decision",
+        "summary": "Apply, undo or dismiss one change card; apply and undo run the card's plan through the routes it names",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"in": "path", "name": "card_id", "required": true, "schema": {"type": "string"}}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/OwnerCardDecision"}}
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The card after the decision",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerCard"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
     "/v1/crew/owner/artifacts": {
       "get": {
         "operationId": "get_v1_crew_owner_artifacts",
@@ -1086,6 +1154,35 @@
           "last_message": {"type": "string"},
           "has_dm_message": {"type": "boolean"},
           "projections": {"type": "object"}
+        }
+      },
+      "OwnerCardList": {
+        "type": "object",
+        "required": ["cards"],
+        "properties": {
+          "cards": {"type": "array", "items": {"$ref": "#/components/schemas/OwnerCard"}}
+        }
+      },
+      "OwnerCard": {
+        "type": "object",
+        "required": ["id", "kind", "revision", "status", "plan"],
+        "properties": {
+          "id": {"type": "string"},
+          "kind": {"type": "string"},
+          "revision": {"type": "integer"},
+          "status": {
+            "enum": ["pending", "applying", "applied", "partial", "failed", "cancelled", "expired", "undone"]
+          },
+          "plan": {"type": "object", "required": ["apply"]}
+        }
+      },
+      "OwnerCardDecision": {
+        "type": "object",
+        "required": ["decision"],
+        "additionalProperties": false,
+        "properties": {
+          "decision": {"enum": ["apply", "undo", "dismiss"]},
+          "revision": {"type": ["integer", "null"], "minimum": 0}
         }
       },
       "OwnerArtifactList": {

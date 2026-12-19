@@ -267,7 +267,7 @@ class TestResolveContradictions:
         assert kwargs["source"] == "contradiction_check"
         session.destroy.assert_awaited_once()
 
-    async def test_auto_approved_tool_call_is_audited(self):
+    async def test_tool_call_frame_is_audited_as_invoked(self):
         """An auto-approved EVENT_TOOL_CALL (no permission request to reject) is
         still SEL-audited so no invocation escapes the log."""
         from kiro_crew.dashboard.handlers import cron
@@ -284,7 +284,7 @@ class TestResolveContradictions:
         assert result == []  # UNRELATED verdict keeps the lesson
         mock_sel.return_value.log_tool_invocation.assert_called_once()
         _, kwargs = mock_sel.return_value.log_tool_invocation.call_args
-        assert kwargs["outcome"] == "allowed"
+        assert kwargs["outcome"] == "invoked"
         assert kwargs["source"] == "contradiction_check"
         assert kwargs["tool_name"] == "fs_read"
         session.destroy.assert_awaited_once()

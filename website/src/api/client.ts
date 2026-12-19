@@ -1399,6 +1399,17 @@ const CREW_POLL_ROUTINE: readonly BenignDenial[] = [
 const jCrewPeerFolders = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 const jInstanceChatSlots = (r: Response) => parseJson(r, CREW_POLL_ROUTINE)
 
+/**
+ * `POST /api/auth/mobile-link/status` answering `not_found` for a sign-in link the
+ * caller's own session did not lend. The Connect-your-phone dialog asks about every
+ * code it shows and reads that answer as "keep the code up", and a dashboard reached
+ * without a session token of its own (over the tailnet, through the relay) gets it for
+ * every code, so journaling it would file one error report per code shown on a
+ * dashboard that works. Any other failure of that read journals normally.
+ */
+const MOBILE_LINK_NOT_LENT: BenignDenial = { status: 404, code: 'not_found' }
+const jMobileLinkStatus = (r: Response) => parseJson(r, MOBILE_LINK_NOT_LENT)
+
 /** Add transport failures that have no HTTP Response to the same journal as apiFailure.
  *
  *  The journaled report is also PINNED to the rejection (`attachReport`). Every deadline here
@@ -1711,6 +1722,7 @@ const transport: ClientTransport = {
   jKasLoginRead,
   jCrewPeerFolders,
   jInstanceChatSlots,
+  jMobileLinkStatus,
   sessionKeyHeader: _sk,
   checkSessionExpired,
   removeAuthBanner,

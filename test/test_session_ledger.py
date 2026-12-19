@@ -1519,18 +1519,59 @@ async def test_the_read_route_names_a_budget_only_for_a_caller_on_kas(_open_rout
     assert (await routes.api_session_ledger_record(req)).status == 200
 
     answers = {}
+    callers_provider = SimpleNamespace(session_id=SESSION)
     for label in (PROVIDER_LABEL_KAS, PROVIDER_LABEL_DEFAULT, None):
-        monkeypatch.setattr(
-            "kiro_crew.agent_discovery.served_provider_label", lambda served, label=label: label
+        asked: list[object] = []
+
+        def _label(served, label=label, asked=asked):
+            asked.append(served)
+            return label
+
+        monkeypatch.setattr("kiro_crew.agent_discovery.served_provider_label", _label)
+        req = _mk_request("GET", "/api/session-ledger")
+        req.app["state"].sessions.get_provider = lambda key: (
+            callers_provider if key == "chat-r-1" else None
         )
-        resp = await routes.api_session_ledger_get(_mk_request("GET", "/api/session-ledger"))
+        resp = await routes.api_session_ledger_get(req)
         assert resp.status == 200
+        assert asked and all(served is callers_provider for served in asked), "the caller's engine"
         answers[label] = json.loads(resp.text)
 
     on_kas = answers[PROVIDER_LABEL_KAS]
     assert on_kas.pop("read_budget") == KAS_SKILL_READ_CAPACITY < _KAS_CUT
     assert on_kas == answers[PROVIDER_LABEL_DEFAULT] == answers[None]
     assert on_kas["state"]["goal"] == "route goal"
+
+
+@pytest.mark.parametrize("engine", ["kas", "kiro-cli", "none"])
+def test_the_kas_read_budget_is_named_for_a_session_on_kas_alone(monkeypatch, engine):
+    """The helper both ledger routes call: a bound for a session on KAS, nothing otherwise."""
+    from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT, PROVIDER_LABEL_KAS
+    from kiro_crew.skills_body_reads import KAS_SKILL_READ_CAPACITY, kas_read_budget
+
+    label = {"kas": PROVIDER_LABEL_KAS, "kiro-cli": PROVIDER_LABEL_DEFAULT, "none": None}[engine]
+    serving = object()
+    asked: list[object] = []
+
+    def _label(served):
+        asked.append(served)
+        return label
+
+    monkeypatch.setattr("kiro_crew.agent_discovery.served_provider_label", _label)
+    sessions = SimpleNamespace(get_provider=lambda key: serving if key == "chat-1" else None)
+
+    budget = kas_read_budget(sessions, "chat-1")
+
+    assert budget == ({"read_budget": KAS_SKILL_READ_CAPACITY} if engine == "kas" else {})
+    assert asked == [serving], "the engine read is of the session the key names"
+
+
+def test_the_kas_read_budget_is_empty_without_a_live_session():
+    """No session manager, or a key with no live provider, names no budget."""
+    from kiro_crew.skills_body_reads import kas_read_budget
+
+    assert kas_read_budget(None, "chat-1") == {}
+    assert kas_read_budget(SimpleNamespace(get_provider=lambda key: None), "chat-1") == {}
 
 
 #: An astral character the reply's NFC pass rewrites (it decomposes and is excluded

@@ -26,10 +26,10 @@ are plain functions the turn body calls.
 
 The manager fields this module reads (it writes none): ``_agents``, ``_await_late_start``,
 ``_create_shared_session``, ``_ctx_builder``, ``_ensure_dedicated_start_priced``,
-``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_global_approval_mode``,
-``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``, ``_parent_steering_dirs``,
-``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_shutting_down``,
-``_write_state_off_loop``, ``hook_store``.
+``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_get_parent_runtime``,
+``_global_approval_mode``, ``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``,
+``_parent_steering_dirs``, ``_provider_label_of``, ``_sessions``, ``_sharing_plan``,
+``_shutting_down``, ``_write_state_off_loop``, ``hook_store``.
 """
 
 from __future__ import annotations
@@ -128,13 +128,18 @@ def parent_trust_revoked(
     sessions: Any, lineage: tuple[tuple[str, int], ...] | None
 ) -> Callable[[], bool] | None:
     """For ``ParentPolicyAuto``: true while a key of *lineage* has a revocation outstanding
-    that it did not have when the run started. An ``"auto"`` write clears it; an eviction
-    is none."""
+    that it did not have when the run started, or refuses its stored ``"auto"`` now
+    (``chat_yolo.refuses_auto``): a continued run rests on every chat of its lineage, not
+    only the root. An ``"auto"`` write clears a revocation; an eviction is none."""
     if not lineage:
         return None
+    from kiro_crew.dashboard import chat_yolo
 
     def _revoked() -> bool:
-        return any(sessions.approval_revocation(key) not in (0, seen) for key, seen in lineage)
+        return any(
+            sessions.approval_revocation(key) not in (0, seen) or chat_yolo.refuses_auto(key)
+            for key, seen in lineage
+        )
 
     return _revoked
 
@@ -144,12 +149,19 @@ def approval_policy_of(manager: Any, key: str) -> str:
     one, else, for a live sub-agent on its parent's shared runtime (no session in the
     store), ``"auto"`` while that run's lineage starts at a session that is not a
     sub-agent and is not revoked since. A grant of a sub-agent's own is not passed on.
-    A sub-agent's stored ``"auto"`` is judged by the per-chat YOLO of its lineage's
-    root (:func:`yolo_session_of`)."""
+    A sub-agent's stored ``"auto"`` is refused while any chat of its lineage refuses
+    its own, and kept by the root's per-chat YOLO (:func:`yolo_session_of`)."""
     if not key.startswith("subagent:"):
         return manager._sessions.get_approval_policy(key)
     run = _run_on(manager, key)
-    yolo_session = yolo_session_of(getattr(run, "_approval_lineage", None), "")
+    lineage = getattr(run, "_approval_lineage", None)
+    yolo_session = yolo_session_of(lineage, "")
+    from kiro_crew.dashboard import chat_yolo
+
+    # Each chat's refusal vetoes the shared-runtime fallback below too, which reads
+    # no stored policy and so never reaches the getter's own veto.
+    if any(chat_yolo.refuses_auto(chat) for chat, _ in lineage or ()):
+        return ""
     # The keyword only when there is a root chat to name: a store without it
     # answers the plain read.
     policy = (
@@ -157,6 +169,12 @@ def approval_policy_of(manager: Any, key: str) -> str:
         if yolo_session
         else manager._sessions.get_approval_policy(key)
     )
+    if policy == "auto" and yolo_session:
+        # A stored "auto" inherited from a root chat must not outlive that chat's
+        # re-derive: the root's write away from "auto" stamps a revocation.
+        stamped = parent_trust_revoked(manager._sessions, getattr(run, "_approval_lineage", None))
+        if stamped is not None and stamped():
+            return ""
     if policy:
         return policy
     if run is None or run.done or run._session_sharing is not True:
@@ -588,6 +606,8 @@ async def _start_session(
 
         host = guards.planned_host_backend(self, info)
         await guards.check_start(self, info, session_key, agent, host)
+        # The parent's process this start is planned on; re-checked once the session is back.
+        planned_own = self._manager._get_parent_runtime(info.parent_session_key)
         try:
             client = await self._manager._create_shared_session(info, session_key, agent)
         except _StartTimeout as exc:
@@ -663,6 +683,16 @@ async def _start_session(
             _resumed = False
             is_cc = False
         if use_session_sharing:
+            # The parent can be marked to restart on the current sign-in while this start
+            # waits, and its next turn then replaces it: a session opened on the planned
+            # process is ended and opened again while the parent is marked or moved off it.
+            retiring = getattr(self._manager._sessions, "is_retiring", None)
+            if planned_own is not None and getattr(client, "_runtime", None) is planned_own:
+                if (
+                    callable(retiring) and retiring(info.parent_session_key) is True
+                ) or self._manager._get_parent_runtime(info.parent_session_key) is not planned_own:
+                    await client.shutdown()
+                    client = await self._manager._create_shared_session(info, session_key, agent)
             # A shared session's batch is built during its session/new; a
             # PreToolUse hook added meanwhile is not in it, and nothing else
             # re-checks a session this run owns outright. Replaced if stale.

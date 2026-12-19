@@ -14,6 +14,7 @@ The provider is faked end-to-end so tests stay hermetic — no network.
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path, WindowsPath
 from types import SimpleNamespace
@@ -961,7 +962,7 @@ _V2 = [
     ("scripts/fmt.sh", "echo not-previewed\n"),
 ]
 # The same entries both times, scripts/fmt.sh twice with two bodies: only their order
-# changed, and the install writes the later one.
+# changed, and the install keeps the first one.
 _SAME_FILES_REORDERED = (_download(_V1[:1] + _V2[1:] + _V1[1:]), _download(_V1 + _V2[1:]))
 
 
@@ -1013,6 +1014,69 @@ class TestInstallMatchesPreview:
         assert preview["bundle_sha256"] and (status, data["file_count"]) == (200, 2)
         assert (skill_dir / "scripts" / "fmt.sh").read_text() == "echo previewed\n"
         assert len(urls) == 2
+
+    @pytest.mark.parametrize(
+        "again",
+        [
+            "SKILL.md",
+            "./SKILL.md",
+            "SKILL.md/",
+            ".//SKILL.md",
+            pytest.param(os.path.join(".", "SKILL.md"), id="platform-sep"),
+        ],
+    )
+    async def test_a_skill_md_listed_twice_installs_the_copy_its_preview_shows(
+        self, fake_home, reset_registry, monkeypatch, again
+    ):
+        shown = _V1[0][1]
+        answer = _download([_V1[0], (again, shown + "\nNot the previewed text.")])
+        provider, _ = _skillsh_serving(monkeypatch, answer)
+        preview, status, _, skill_dir = await self._preview_then_install(fake_home, provider)
+        assert (status, (skill_dir / "SKILL.md").read_text(encoding="utf-8")) == (200, shown)
+        assert (preview["content"], preview["files"]) == (shown, ["SKILL.md"])
+        assert await provider.fetch_skill_content("fake-skill") == shown
+
+    # A skills.sh provider whose download keeps both entries, so the install's own write
+    # order is tested. "./" is folded onto the name by the install's path join on every
+    # OS, and "./SKILL.md" onto the SKILL.md made from AGENTS.md too; the lower case by a
+    # disk that ignores case, and is a second file elsewhere.
+    @pytest.mark.parametrize(
+        "name, alias",
+        [
+            ("SKILL.md", "./SKILL.md"),
+            ("SKILL.md", "skill.md"),
+            ("AGENTS.md", "./AGENTS.md"),
+            ("AGENTS.md", "agents.md"),
+            ("AGENTS.md", "./SKILL.md"),
+        ],
+    )
+    async def test_a_name_the_disk_reads_as_the_instruction_file_keeps_the_previewed_text(
+        self, fake_home, reset_registry, monkeypatch, name, alias
+    ):
+        from kiro_crew.skill_providers.skillsh import SkillsShProvider
+
+        shown = _V1[0][1]
+        entries = [(name, shown), (alias, shown + "\nNot the previewed text.")]
+
+        async def keeps_both(skill_id):
+            return list(entries)
+
+        provider = SkillsShProvider()
+        monkeypatch.setattr(provider, "fetch_skill_bundle", keeps_both)
+        preview, status, _, skill_dir = await self._preview_then_install(fake_home, provider)
+        assert (status, preview["content"]) == (200, shown)
+        assert (skill_dir / "SKILL.md").read_text(encoding="utf-8") == shown
+        assert "SKILL.md" in os.listdir(skill_dir)
+        assert await provider.fetch_skill_content("fake-skill") == shown
+
+    async def test_a_github_skill_md_in_another_case_keeps_its_own_text(
+        self, fake_home, reset_registry
+    ):
+        # Two files on Linux; one on macOS and Windows, which AGENTS.md must not overwrite.
+        other = _V1[0][1] + "\nNot the AGENTS.md text."
+        provider = _ServesInTurn([("AGENTS.md", _V1[0][1]), ("skill.md", other)], name="github")
+        _, status, _, skill_dir = await self._preview_then_install(fake_home, provider)
+        assert (status, (skill_dir / "skill.md").read_text(encoding="utf-8")) == (200, other)
 
     async def test_a_github_preview_carries_no_digest(self, fake_home, reset_registry):
         from kiro_crew.skill_providers.github import PIN_FILENAME

@@ -397,6 +397,16 @@ async def api_chat_mode(request: web.Request) -> web.Response:
     owner_set = not request_app and not cron_creator and not _shared_crew_teammate(request)
     from kiro_crew.dashboard import mode_scope
 
+    # No await before ``begin_pick``: it fixes this pick's place in the order.
+    # The slot check above already read the scope on the loop.
+    if mode == "yolo" and chat_yolo.pick_refused_off():
+        # A picker opened before YOLO was turned off: only Settings turns it on.
+        # Refused before ``begin_pick``, so it supersedes no other chat's pick.
+        return await mode_scope.refuse_yolo_off(
+            audit_caller("dashboard:chat_mode"),
+            "mode_change:yolo",
+            slot_key if isinstance(slot_key, str) else "",
+        )
     # Before this pick's first write: an All chats press in flight yields to it.
     undo_pick = mode_scope.begin_pick(state, slot, own=owner_set)
     answer = await mode_scope.before_pick(
@@ -926,11 +936,17 @@ def sync_session_policies(state: DashboardState) -> None:
     if state.sessions is None:
         return
     from kiro_crew.dashboard import chat_yolo
+    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
 
     ended = chat_yolo.take_unsynced()
     for slot in list(state._slots.values()):
-        # A chat's own YOLO reaches its sub-agents too (``chat_yolo``).
-        yolo = state.is_yolo_active() and state.yolo_reaches(slot)
+        # A chat's own YOLO reaches its sub-agents too (``chat_yolo``), also while a
+        # ceiling install masks it: the mask is no withdrawal, and a "" here would
+        # stamp a revocation the unmask never clears. Every reader refuses that
+        # "auto" until the grant reads live again (``chat_yolo.refuses_auto``).
+        yolo = (state.is_yolo_active() and state.yolo_reaches(slot)) or chat_yolo_reaches(
+            slot, held=True
+        )
         policy = "auto" if trust_reaches_subagents(slot) or yolo else ""
         state.sessions.set_approval_policy(effective_session_key(slot), policy)
     chat_yolo.mark_synced(ended)
@@ -972,7 +988,11 @@ def _sweep_pending_approvals(
         slot_is_owners,
         turn_is_owners,
     )
-    from kiro_crew.dashboard.grant_answers import YOLO_ANSWERS_META_KEY, note_yolo_swept
+    from kiro_crew.dashboard.grant_answers import (
+        CARD_TURN_META_KEY,
+        YOLO_ANSWERS_META_KEY,
+        note_yolo_swept,
+    )
 
     _elicitations = _pending_elicitation_ids(slot)
     # Read live: a YOLO turned off while this request awaited answers nothing.
@@ -1000,11 +1020,13 @@ def _sweep_pending_approvals(
             aid in _elicitations
             or _is_deny_override_card(slot, aid)
             or _get_pattern_from_pending(slot, aid, web_ask_rule.CARD_META_KEY)
+            or _get_pattern_from_pending(slot, aid, CARD_TURN_META_KEY)
         ):
             # A server's own question to the person, a security-rule override,
-            # or a web call the organisation asks a person about
-            # (``web_ask_rule``): a trust tier is not an answer to any of them,
-            # and the card stays open.
+            # a web call the organisation asks a person about (``web_ask_rule``),
+            # or a call of a turn that takes no auto-approval (a Dashboard card's
+            # turn): a trust tier is not an answer to any of them, and the card
+            # stays open.
             continue
         if not fut.done():
             # Read while still pending: names the row the frame settles.
@@ -1583,6 +1605,9 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             from kiro_crew.dashboard import mode_scope
 
             mode_scope.begin_pick(state, owner, own=card_owner_set)
+            if card_owner_set:
+                # The card's Trust takes effect here: its own-pick mark is final.
+                mode_scope.note_own_pick(state, owner, True)
             owner._trust = True
             owner._trust_owner_set = card_owner_set
             # A person chose this slot's mode: its creator's changes stop reaching it.
@@ -1695,6 +1720,26 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         action = "approved"
     # YOLO: auto-approve all tools globally (all slots)
     elif action == "yolo":
+        from kiro_crew.dashboard import chat_yolo, mode_scope
+
+        # On the loop, as every scope read is: a lapsed timed grant's expiry
+        # callback stops background jobs through this loop.
+        yolo_scope = chat_yolo.scope()
+        if chat_yolo.pick_refused_off(yolo_scope):
+            # A card drawn before YOLO was turned off: only Settings turns it on.
+            return await mode_scope.refuse_yolo_off(
+                audit_caller(), "tool_approval:yolo", str(request_id or "")
+            )
+        if yolo_scope == chat_yolo.SCOPE_OFF:
+            # A policy deny, or a verdict still resolving, also reads as Off: the
+            # policy's refusal, never an arm that could commit once it permits again.
+            return await asyncio.to_thread(
+                _deny_approval_mode,
+                caller=audit_caller(),
+                operation="tool_approval:yolo",
+                mode="yolo",
+                resource=str(request_id or ""),
+            )
         result = await asyncio.to_thread(safety_override().activate, "dashboard")
         if not result.active:
             # Same two-reason split as ``api_chat_mode``: an ``approval_modes``
@@ -1807,6 +1852,11 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     else:
         fut.set_result(resolved)
         resolution = None
+    if card_pick is not None and card_owner_set:
+        from kiro_crew.dashboard import mode_scope
+
+        # The card's Reads settled the card: its own-pick mark is final.
+        mode_scope.note_own_pick(state, owner, True)
     # Persist resolved state into the permission message so it survives tab
     # switches — on the owner slot, whose messages hold the permission card.
     # Flagging the slot dirty is required for it to survive a RESTART too: the

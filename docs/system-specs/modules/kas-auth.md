@@ -124,7 +124,13 @@
 > previous switch to sign-in may have left children running on that key.
 > Save passes the live identity fingerprint and `spare_children=True` to the existing sweep,
 > so running children can finish; a kind switch marks holders for retirement at their next turn
-> even if the fingerprint is unchanged, without cancelling children. Remove keeps the default cancellation path.
+> even if the fingerprint is unchanged, without cancelling children. It also closes each Kiro
+> chat's process to new chats joining it and takes Crew's shared background process and every
+> Kiro-backed sub-agent process out of the slot new work claims. Each of those two kinds ends once
+> idle, or at the background drain's existing time and count limits; a chat's process ends with its
+> last chat, as before.
+> A marked chat is not borrowed for Kiro memory reads and does not host a new sub-agent in its
+> own process. Remove keeps the default cancellation path.
 > The key is sent once and never returned, logged or audited, including any part of it.
 > `GET /api/kas-bundle` adds, for the machine owner only, `api_key_first`,
 > `api_key_can_take_priority`, and `api_key_source`: `env_file`, `launch`, or an empty
@@ -1090,7 +1096,7 @@ process it finds, which can still hold the old account.
 | Idle parent whose sub-agents are still running or queued | Not retired and its sub-agents are not cancelled. It is flagged, and it is retired at its own next turn, or once no sub-agent work is owed to it | Retired, and its sub-agents are cancelled |
 | A sub-agent's own process | A busy one whose spawn stamp proves the old account keeps running: it is taken out of the slot new sub-agents claim and ended once idle, so a new sub-agent starts on a new process. A busy one with no stamp (a spawn whose identity read failed) stays claimable until a sweep finds it idle | Ended with an idle parent the sweep retires. The sub-agents of a parent that was mid-turn keep running while its turn lasts; the sign-out sweep stays incomplete, so the next check that sweeps after that turn retires the parent and cancels them (an unattended acquire within a minute of a pending sweep can take that sweep's result instead, and the parent's own eviction does not cancel them) |
 | A sub-agent session inside its parent's own engine process | Holds that process while it runs, so retiring the parent does not end it (`hold_shared_session`) | The same, unless its parent is retired with its sub-agents cancelled |
-| A sub-agent a parent starts after the change while the parent is still mid-turn, or a queued sub-agent of a deferred parent | When the parent's own process can host it, it starts inside that process with no account check of its own (`subagent_manager/run_start.py`) and uses the token that process holds, which can still be the old account's; otherwise it usually gets a new process on the new account (see the row above for a busy sub-agent process with no stamp) | The same; a new process finds no sign-in |
+| A sub-agent a parent starts after the change while the parent is still mid-turn, or a queued sub-agent of a deferred parent | Once the sweep has flagged the parent, the parent cannot share its process (`session_allocation_parts/companions.py` `is_session_sharing_eligible`), so the sub-agent starts on a dedicated process on the new account; one already planned onto the parent's process starts on the parent's companion process instead (`subagent_manager/run_start.py` `_create_shared_session_impl`), and one whose session opens there after the flag, or after the parent's next turn replaced the flagged parent, is ended before its first turn and opened again on the companion or the parent's new process (`subagent_manager/turn_session.py` `_start_session`). Before that, when the parent's own process can host it, it starts there with no account check of its own and uses the token that process holds, which can still be the old account's | The same; a new process finds no sign-in |
 | Warm-pool processes | Discarded | Discarded |
 | Crew's shared background process (helper turns such as chat titles) | When its spawn stamp proves the old account, the first account check of any kind takes it out of the slot and it is ended once idle. One with no stamp is retired by a sweep that finds it idle; until then helper turns, which run no check, can still use it | Retired by a sweep that finds it idle (an empty vault cannot prove a stamp mismatch); until then helper turns can still use it |
 
@@ -1377,7 +1383,10 @@ started in a new process, runs on whatever account the vault holds then.
   `lts_sign_in.same_account` drives the one oss log warning when the vault and
   kiro-cli hold different accounts, so a Builder ID in the vault beside another
   kiro-cli account is warned about too; the LTS refusal still needs two profile
-  ARNs that differ.
+  ARNs that differ. The spawn-time probe (`auth/bridge.vault_holds_identity`,
+  through `lts_sign_in.vault_selection`) runs that check only with `warn=True`
+  beside a vault entry; a `warn=False` probe (the usage poll among them) reads no
+  kiro-cli store.
 - The product entry point for the flow is the **Kiro sign-in** card, the whole
   Settings > Kiro account tab (settings tab key `kiro-account`,
   `website/src/pages/developer/KiroSignInCard.tsx`). The tab shows on every

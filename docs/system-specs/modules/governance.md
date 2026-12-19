@@ -167,15 +167,39 @@ can reorder strictness or redefine matching):
 
   **Path matcher — Windows namespace aliases.** On Windows `_norm_item` first
   folds a namespace or default-stream alias of a local path to its plain
-  spelling with the keystone's own `_fold_windows_alias`: `\\?\C:\x`,
-  `\\.\C:\x`, `//?/C:/x`, `\??\C:\x` and `C:\x::$DATA` all open `C:\x`, so none
-  of them dodges a deny naming `C:\x`. UNC, volume GUID and named-stream
-  spellings stay as written, as they do in the keystone; off Windows nothing is
-  folded.
+  spelling with `_fold_windows_namespace` (the keystone's `_fold_windows_alias`
+  less its loopback step): `\\?\C:\x`, `\\.\C:\x`, `//?/C:/x`, `\??\C:\x` and
+  `C:\x::$DATA` all open `C:\x`, so none of them dodges a deny naming `C:\x`.
+  A loopback admin share (`\\localhost\C$\x`) opens `C:\x` too, and a deny
+  meets it as that path: `_match_path` folds it before and again after
+  anchoring the item (before, because Win32 `abspath` re-roots `\??\UNC\...`
+  under the CWD's drive; after, so a relative item under a loopback-share CWD
+  counts). The pattern is matched as written. The anchored item is also
+  matched as written, which is the comparison made without the loopback fold, so
+  a rule naming the share (`\\localhost\C$\x\**`, `\\*\C$\x\**`,
+  `\\localhost\[CD]$\x\**`, `\\?\UNC\localhost\C$\x\**`) meets everything it
+  met before: the fold only adds matches. An allow list (`_path_allowed`) does
+  not take the loopback fold: each spelling meets an entry as written, as
+  before, so `C:\x\**` does not admit `\\localhost\C$\x\y` and a loopback-share
+  item is admitted only by an entry naming that share. In a verbatim form
+  (`\\?\UNC\`, `\??\UNC\`) a `..` that only removes a name inside the share is
+  applied before the fold, and one that climbs past the share root leaves the
+  item unfolded: Win32 hands a verbatim path to the redirector as written, so
+  such a path does not name a file below `C:\`, where `C:\..` stays on the
+  drive. Any other device form (`\\.\UNC\`, `//?/UNC/`) is first normalized
+  below its four-character prefix, as Win32 does: `.` and empty names and a
+  name's single trailing dot are dropped and each `..` is applied, so
+  `\\.\UNC\localhost\C$\..\C$\x` folds as the `C:\x` it opens and
+  `\\.\UNC\localhost\C$\..\..\otherhost\C$\x` stays as written. The anchored item
+  is folded too, and the share prefix is matched with either separator, so a deny
+  can also refuse a device spelling that Win32 opens as no file (such as
+  `\\.\UNC\..\localhost\C$\x` or `\\?\UNC/localhost/C$/x`).
+  Other UNC, volume GUID and named-stream spellings
+  stay as written, as they do in the keystone; off Windows nothing is folded.
 
   **Path matcher — Windows `%VAR%` readings.** kiro-cli expands `~`, `$VAR`
   and `${VAR}` only, so it writes a `%VAR%` segment as literal text, while this
-  host's `ntpath.expandvars` expands it. On Windows `_norm_items` therefore
+  host's `ntpath.expandvars` expands it. On Windows `_item_spellings` therefore
   gives two normalized items for such a path: the host's reading and the tool's
   (`paths_resolver._expanded_spellings`). A deny refuses when it meets either.
   An allow list (`_path_allowed`, used by `ScopedRuleset.permits` and by
@@ -3845,7 +3869,7 @@ Consulted at **four** chokepoints — the send gate plus EVERY write path to
 |---|---|
 | `beacon.telemetry_permitted()` | Refuses both heartbeat and receipt egress. Ranked **above** the config flag so the reported reason names the policy, not the (now irrelevant) local value |
 | `PATCH /api/config/kirocrew` (`handlers/core_config_patch.py`) | **403** on `telemetry.beacon_enabled=true` |
-| `kirocrew telemetry enable` (`cli_commands.py`) | Exits **1** without writing config.json |
+| `kirocrew telemetry enable` (`cli_commands_telemetry.py`) | Exits **1** without writing config.json |
 | `kirocrew config set [--local] …` (`cli_config.py`) | Exits **1** without writing. The *generic* setter reaches the same key, and `--local` writes the overlay that takes PRECEDENCE over the base file |
 
 Writing `false` is **always** permitted at both write chokepoints. The ceiling is a
@@ -4587,6 +4611,30 @@ The loopback site binds only when the gateway starts, so the field takes full ef
 at the next start. It is in the authority-only class: registry mode also binds that
 loopback site and loosens the readiness wait, so it is not a pure narrowing, and a
 host's own config can turn it on anyway.
+
+**Minimum deny-rule stop — `deny_rule_min_stop` (policy top level, policy-only).**
+An object from a built-in denied-command rule id, or `*` for every rule (custom and
+edition rules included), to the lowest stop that rule may sit at while it is on:
+`normal`, `approve_for_me`, `trust` or `yolo` (the ladder of
+`security.deny_scope`, without `off`; `parsing.DENY_RULE_MIN_STOPS`, pinned equal
+to it). Any other key or stop, or a value that is not an object, fails the load,
+and a profile carrying it is rejected. Example: `{"deny_rule_min_stop": {"*":
+"trust", "git-publish-push-protected-branch-name": "yolo"}}` keeps every rule's
+card from being answered by Trust or Approve for me, and that one rule's card
+(a push to a protected branch name) from being answered even by YOLO. Read through `deny_scope.policy_min_stop`, a memory read of the
+installed ceiling (the higher of the rule's entry and `*`; `normal`, no minimum,
+when it names neither; `yolo` when the ceiling cannot be read). A rule's stop is
+the higher of its saved stop and this minimum, everywhere the stop is read.
+`PATCH /api/security/denied-commands/scope` refuses a named rule at a lower stop
+other than `off` with 409 `policy_min_stop`, Set all rules writes each rule's own
+minimum when it is higher, and the snapshot names each row's `scope_min`, which the
+Settings slider uses to snap up and show a lock line. It never turns a rule on and
+never stops the owner turning one off: a policy that needs a rule on in every chat
+pins it with `commands`, which also takes its card away. Two tiers fold key by key
+to the higher stop, a key one tier names standing (the restriction class of
+`_intersect_ceilings`). No LTS baseline value: with no entry, every edition
+keeps the saved stops. RFC crew-lts-edition, appendix row "Minimum deny-rule
+stop". Pinned by `test/test_deny_rule_min_stop.py`.
 
 **LTS values under local tiers.** In an LTS build
 `tiers._with_lts_value_floors` fills the authority's `updates.channel`

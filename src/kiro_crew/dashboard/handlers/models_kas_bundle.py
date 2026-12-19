@@ -190,10 +190,16 @@ async def api_models_kas_workload(request: web.Request) -> web.Response:
 
 
 def _crew_sign_in_starts_spawn() -> bool:
-    """Blocking (vault, config and kiro-cli reads); call off the loop. Never raises."""
-    from kiro_crew.agent_sdk import kas_bundle
+    """Blocking (vault, config and kiro-cli reads); call off the loop. Never raises.
 
-    return kas_bundle.crew_sign_in_starts_spawn()
+    Its sign-in questions share one read of kiro-cli's sign-in store
+    (``lts_sign_in.one_kiro_cli_store_read``), each read of which writes an SEL row.
+    """
+    from kiro_crew.agent_sdk import kas_bundle
+    from kiro_crew.lts_sign_in import one_kiro_cli_store_read
+
+    with one_kiro_cli_store_read():
+        return kas_bundle.crew_sign_in_starts_spawn()
 
 
 async def api_models_kas_crew_relay(

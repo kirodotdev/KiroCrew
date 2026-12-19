@@ -86,11 +86,11 @@ describe('ConnectButton', () => {
     render(<ConnectButton onConnect={onConnect} onPoll={onPoll} />);
     fireEvent.click(screen.getByRole('button', { name: 'Connect a Kiro Crew' }));
     await advance(0);
-    expect(screen.getByRole('alert').textContent).toContain('Could not ask the Kiro Crew for access.');
+    expect(screen.getByRole('alert').textContent).toContain('Could not ask Kiro Crew for access. Try again.');
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await advance(0);
     expect(onConnect).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole('alert').textContent).toContain('Could not ask the Kiro Crew for access.');
+    expect(screen.getByRole('alert').textContent).toContain('Could not ask Kiro Crew for access. Try again.');
     expect(onPoll).not.toHaveBeenCalled();
   });
 
@@ -100,7 +100,7 @@ describe('ConnectButton', () => {
     );
     fireEvent.click(screen.getByRole('button'));
     await advance(0);
-    expect(screen.getByRole('alert').textContent).toContain('Could not ask the Kiro Crew for access.');
+    expect(screen.getByRole('alert').textContent).toContain('Could not ask Kiro Crew for access. Try again.');
     unmount();
 
     const onPoll = vi.fn(async (): Promise<ConnectAnswer> => 'pending');

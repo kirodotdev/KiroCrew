@@ -355,6 +355,7 @@ concurrency group, and their version derivation.
 | `publish-installer.yml` | independent publish | Publishes `cli.sh` to the distribution bucket root. Triggered by a push to `main` touching `cli.sh` (path-filtered), plus manual dispatch. **Not** part of a channel release. |
 | `publish-helm.yml` | independent publish | Packages `deploy/helm/kiro-crew` and pushes it to `oci://ghcr.io/<owner>/charts/kiro-crew` under its own `Chart.yaml` version, attests the digest and checks an anonymous pull. Manual dispatch from `main`, or a GitHub Release a person publishes. A chart version already in the registry is never pushed again. **Not** part of a channel release: the chart is versioned separately and pins its Kiro Crew image by digest. |
 | `publish-crew-sdk-ts.yml` | independent publish | Builds `packages/crew-sdk/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew` with npm trusted publishing (`npm` environment, no stored token, with provenance). Triggered by a pushed `kiro-crew-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
+| `publish-crew-ui-ts.yml` | independent publish | Builds `packages/crew-ui/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew-ui` the same way, in its own file because npm's trusted publisher names one workflow file. Triggered by a pushed `kiro-crew-ui-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 | `publish-client-py.yml` | independent publish | Builds `packages/kirocrew-client-py` and uploads it to PyPI as `kirocrew-client` with Trusted Publishing (`pypi` environment, no stored token). Triggered by a pushed `kirocrew-client-v<version>` tag that matches the package's `pyproject.toml` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 | `publish-crew-sdk-rs.yml` | independent publish | Tests and packages `packages/crew-sdk/rust`, checks the `.crate` and publishes it to crates.io as `kiro-crew` with crates.io trusted publishing (`crates-io` environment, no stored token). Triggered by a pushed `kiro-crew-rs-v<version>` tag that matches the crate's `Cargo.toml` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 
@@ -617,10 +618,16 @@ the tarball holds only `package.json`, `README.md`, `LICENSE`, `NOTICE` and the
 built `dist/src` files, with `LICENSE` and `NOTICE` byte for byte the
 repository's own and no source maps. The `publish` job holds only
 `id-token: write`, runs in the `npm` environment, never checks out code, and
-publishes that tarball with `--provenance`. A version with a prerelease part
-(`1.0.0-preview.0`) goes to the `preview` dist-tag, so `latest` does not move;
-any other version goes to `latest`. A `workflow_dispatch` run on the same tag
-retries a failed publish.
+publishes that tarball with `--provenance`. npm keeps the README that the
+package page shows only from a publish to `latest`; a publish to another
+dist-tag, or a later `npm dist-tag add`, leaves the page without one. So while
+npm has no stable version of the package, every version, a prerelease
+(`1.0.0-preview.0`) included, goes to `latest`. Once a stable version exists, a
+version with a prerelease part goes to the `preview` dist-tag, so `latest` does
+not move. The `publish` job reads the published versions from the registry
+right before it publishes, after the environment approval, and fails when it
+cannot read them. A `workflow_dispatch` run on the same tag retries a failed
+publish.
 
 npm lets a trusted publisher be added only to a package that already exists,
 so the first version goes out by hand from the tarball this workflow checked.
@@ -635,7 +642,7 @@ Setup, once:
    its deployment (or lets it fail).
 3. An npm account that may publish to the `@aws` scope downloads that artifact
    and publishes it with two-factor authentication:
-   `npm publish ./aws-kiro-crew-1.0.0-preview.0.tgz --access public --tag preview`.
+   `npm publish ./aws-kiro-crew-1.0.0-preview.0.tgz --access public --tag latest`.
    This first version has no provenance.
 4. On npmjs.com, under the package's Settings, Trusted publishing, that account
    adds a GitHub Actions publisher: organization `kirodotdev`, repository
@@ -648,6 +655,34 @@ Setup, once:
    workflow, with provenance.
 6. Optional, once trusted publishing has worked: under Publishing access, set
    "Require two-factor authentication and disallow tokens".
+
+### The `@aws/kiro-crew-ui` package is on npm
+
+The React hooks and components in `packages/crew-ui/typescript/` are published
+to npm as `@aws/kiro-crew-ui` by `publish-crew-ui-ts.yml`, which works the same
+way as `publish-crew-sdk-ts.yml` above. A maintainer releases it by pushing a
+`kiro-crew-ui-ts-v<version>` tag; the run fails unless the tag version equals
+the `version` in `packages/crew-ui/typescript/package.json`. The `build` job
+also type-checks and builds the package, and its tarball may hold only
+`package.json`, `README.md`, `LICENSE`, `NOTICE`, the built `dist/*.js` and
+`dist/*.d.ts` files and `dist/styles.css`. The example app in `example/` is
+not in the tarball. The dist-tag rule is the same: `latest` while npm has no
+stable version, `preview` for a prerelease after that.
+
+The `npm` environment accepts deployments from tags matching
+`kiro-crew-ui-ts-v*`, and the `release-tags-admin-only` ruleset covers those
+tags, as it does the client's. The first version goes out by hand, with the
+same steps as above and these names:
+
+1. A maintainer pushes `kiro-crew-ui-ts-v1.0.0-preview.0`, and the reviewer
+   rejects the `publish` deployment.
+2. The `kirocrew` npm account, which may publish to the `@aws` scope,
+   downloads the `kiro-crew-ui-ts-tarball` artifact and runs
+   `npm publish ./aws-kiro-crew-ui-1.0.0-preview.0.tgz --access public --tag latest`
+   with two-factor authentication.
+3. That account adds the trusted publisher: organization `kirodotdev`,
+   repository `KiroCrew`, workflow `publish-crew-ui-ts.yml`, environment `npm`,
+   with `npm publish` allowed. The next version is tagged within 2 days.
 
 ### The `kirocrew` CLI is not on PyPI
 
@@ -1354,8 +1389,13 @@ overnight) decides whether the `update-available` handler calls
 `startDownload()` itself; the old `autoDownloadUpdates` store key is no longer
 read, so an old off does not carry over. `runtime/update/overnight.js` runs the
 desktop overnight cycle: shortly after local midnight (a per-night jitter of up
-to 20 minutes, at most once a night, never a version that did not come in
-before, which Settings > About then names: `overnight.failedVersion`), it installs the staged build through the lane's Restart now path, which
+to 20 minutes, at most once a night; a version that did not come in is tried
+again the next night, Settings > About names it (`overnight.failedVersion`) and
+the next gateway the app starts posts its bell entry
+(`overnight.takeNoticeEnvironment`; an LTS sign-in screen, which posts nothing,
+hands it back for the gateway started after the sign-in, and a spawn that
+failed hands it back for the dialog's Retry; a start on another version drops
+it)), it installs the staged build through the lane's Restart now path, which
 stops the gateway with `userStop=false` (so YOLO and chat trust survive) and
 lets the gateway's graceful stop record the chats it cuts, which the first boot
 of the new build resumes. It does not wait for idle. With nothing staged, the
@@ -1902,6 +1942,30 @@ The rules that keep the two from drifting:
   shipped section the only editable one. It tells them apart by the release ref, so
   a fix that deserves a changelog line goes onto the release branch first and is
   then ported as above.
+
+## Tip bank
+
+The tips in `src/kiro_crew/data/tips_curated.json` and `tips_exploratory.json`
+name UI labels, `Settings > A > B` paths, commands, config keys, button routes and
+shortcut actions. `test/test_tips_freshness.py` fails any PR after which one of
+those names no longer exists. It cannot see a name that still exists but now
+means something else (a control that moved tabs, a route that became a
+redirect, a label that was renamed and then reused), so the release lead reads
+this report once per release, on the release branch, before tagging:
+
+```bash
+git fetch --tags
+python3 scripts/tips_freshness.py release-report --out tips-report.md   # latest stable tag..HEAD
+python3 scripts/tips_freshness.py release-report --since v0.16.1        # or name the tag
+```
+
+It prints one line per affected tip (id, what changed, suggested fix) and nothing
+when no tip is affected. Fix each in the release PR: edit the tip in the bank,
+the same text under the key `website/src/utils/curatedTips.ts` maps it to (the id with
+underscores, for example `components.tipCard.curated.interface_cli_mode_body`) in
+`website/src/i18n/locales/en.manual.json`, and its translations, then run
+`npm run i18n:pseudo` in `website/`. The report is advice and has no exit code
+on findings, so it never blocks a release.
 
 ## LTS edition releases
 

@@ -33,7 +33,7 @@ import logging
 import time
 from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, TypeGuard
 
 from kiro_crew.agent_sdk import background_tasks as bt
 
@@ -836,6 +836,276 @@ def uninstall() -> None:
 HOLD_NAME = "background_jobs"
 
 
+#: The row a declined card leaves in a Bot's chat, and the line its linked thread gets.
+WAKE_DECLINE_NOTICE = (
+    "⚠ A turn that a background job started here needed an approval for its next "
+    "step. Nobody asked for this turn, so nobody may approve it, and Kiro Crew "
+    "declined that step. To go on, send a new message here."
+)
+#: The decline's reason, as the tool row and the model's notice name it.
+WAKE_DECLINE_REASON = "a turn a background job started in a Bot's chat has nobody to approve it"
+
+
+def is_bot_slot(slot: Any) -> bool:
+    """Whether *slot* is a Bot's: its thread, an app's turn for it, or its worker. Never raises.
+
+    Read from the slot's key and mode, wider than the sessions that get jobs
+    (``kas_background_jobs.is_bot_thread``), because it only takes approvals away.
+    Unreadable reads as a Bot's.
+    """
+    try:
+        from kiro_crew import members
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        key = effective_session_key(slot)
+        return (
+            getattr(slot, "mode", "") == members.DM_SLOT_MODE
+            or members.is_member_session_key(key)
+            or members.is_member_app_turn_key(key)
+            or members.is_crewmate_worker_session(key)
+        )
+    except Exception:  # noqa: BLE001 -- unknown: treated as a Bot's, which asks nobody
+        return True
+
+
+def agent_turn_pending(client: Any) -> bool:
+    """Whether *client*'s session still holds a turn the agent started, unread.
+
+    The same probe as the runner's (``chat_turn.agent_started``), read here so no
+    module but the runner imports a turn owner. Never raises.
+    """
+    probe = getattr(client, "agent_turn_pending", None)
+    if not callable(probe):
+        return False
+    try:
+        return probe() is True
+    except Exception:  # noqa: BLE001 -- unknown: no pending turn, as the runner reads it
+        logger.debug("agent_turn_pending probe failed", exc_info=True)
+        return False
+
+
+def jobs_held(provider: Any) -> bool:
+    """Whether *provider*'s live session runs a background job or holds or awaits its wake.
+
+    A wake is awaited from a job's end until it starts, at most ``WAKE_GRACE_SECS``:
+    a job whose wake never comes stops holding the session then. Read by the
+    context cap (``chat_turn.context_cap``). Unknown reads as held. Never raises.
+    """
+    if provider is None:
+        return False
+    try:
+        session_id = bt.provider_session(provider)[0]
+        held = bool(session_id) and bool(
+            bt.STORE.running(session_id) or bt.STORE.wake_may_follow(session_id)
+        )
+    except Exception:  # noqa: BLE001 -- unknown: the session stays, as a busy one does
+        return True
+    return held or agent_turn_pending(provider)
+
+
+def wake_has_no_asker(slot: Any) -> bool:
+    """Whether a job's wake turn in *slot* is answered by nobody: a Bot's chat, or a
+    native Slack thread's session read here (its wake's asks are refused in Slack too,
+    ``slack.wake_turns``). Unreadable reads as nobody. Never raises."""
+    if is_bot_slot(slot):
+        return True
+    try:
+        from kiro_crew.constants import SLACK_NAMESPACE
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        return effective_session_key(slot).startswith(f"{SLACK_NAMESPACE}:")
+    except Exception:  # noqa: BLE001 -- unknown: nobody answers
+        return True
+
+
+def note_typed_turn(turn: Any, slot: Any, client: Any) -> None:
+    """Before a typed turn's prompt in a Bot's chat, mark the wakes already taken.
+
+    A wake KAS queued while this turn waited for the slot, or starts before this
+    prompt reaches it, is read by this turn's stream (``STORE.note_prompt_start``);
+    :func:`wake_asks_nobody` then treats the turn as that wake. Unreadable in a
+    Bot's chat: the turn is treated as a wake. Never raises.
+    """
+    # On the slot, so it goes with the slot; each typed turn replaces it.
+    slot._kas_typed_mark = None
+    if not wake_has_no_asker(slot):
+        return
+    try:
+        session_id, backend = bt.provider_session(client)
+        if backend == bt.BACKEND_KAS and session_id and bt.provider_jobs_on(client):
+            pending = agent_turn_pending(client)
+            # Not handed a pending agent turn, the pre-turn drain discards every
+            # frame of a wake that already ended: only a wake still open (or one
+            # started later) reaches this turn's stream.
+            mark = bt.STORE.wake_mark(session_id, ended_taken=not pending)
+            turn._kas_wake_mark = (session_id, mark)
+            slot._kas_typed_mark = turn._kas_wake_mark
+            if pending:
+                # A job's wake waits on the session for a reader, and this turn's
+                # drain hands it over: the session knows, whatever the job store,
+                # which may have dropped and remade its record, still counts.
+                turn._kas_wake = True
+                slot._kas_typed_mark = ("", (-1, 0))
+    except Exception:  # noqa: BLE001 -- unknown: fail closed
+        logger.debug("typed turn's wake mark unreadable; its cards ask nobody", exc_info=True)
+        turn._kas_wake = True
+        slot._kas_typed_mark = ("", (-1, 0))  # no record has it: reads as a wake
+
+
+def bot_wake_session(state: Any, slot: Any) -> str:
+    """The KAS session id of *slot*'s live session when its wake asks nobody
+    (:func:`wake_has_no_asker`), else ``""``.
+
+    Read when a job's wake turn opens (``turn_entry``). Never raises.
+    """
+    try:
+        if not wake_has_no_asker(slot):
+            return ""
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        provider = state.sessions.get_provider(effective_session_key(slot))
+        session_id = bt.provider_session(provider)[0]
+        return session_id if isinstance(session_id, str) else ""
+    except Exception:  # noqa: BLE001 -- unknown: marked later, as every other wake
+        return ""
+
+
+def _is_mark(mark: Any) -> TypeGuard[tuple[str, tuple[int, int]]]:
+    """Whether *mark* is one :func:`note_typed_turn` set: ``(session id, (record, taken))``.
+
+    Anything else (``None``, or a stand-in object) is no mark.
+    """
+    return (
+        isinstance(mark, tuple)
+        and len(mark) == 2
+        and isinstance(mark[1], tuple)
+        and len(mark[1]) == 2
+    )
+
+
+def slot_asks_nobody(slot: Any) -> bool:
+    """:func:`wake_asks_nobody` for *slot*'s current or last turn, read from the slot alone.
+
+    For the grant checks that see no turn (``state.yolo_reaches``,
+    ``tool_approval._slot_is_trusted``): a Bot slot whose turn is a job's wake
+    (``_turn_kas_wake_sid``) or a typed turn that read one. Never raises.
+    """
+    try:
+        if not wake_has_no_asker(slot):
+            return False
+        wake_sid = getattr(slot, "_turn_kas_wake_sid", "")
+        if isinstance(wake_sid, str) and wake_sid:
+            return True
+        mark = getattr(slot, "_kas_typed_mark", None)
+        return _is_mark(mark) and bt.STORE.wakes_unread_since(mark[0], mark[1])
+    except Exception:  # noqa: BLE001 -- unknown: no grant answers
+        return True
+
+
+def wake_waits(state: Any, slot: Any) -> bool:
+    """Whether a job's wake waits, unread, on *slot*'s live session in a chat whose wake
+    asks nobody (:func:`wake_has_no_asker`).
+
+    The turn that reads it asks nobody (:func:`note_typed_turn`), so an ask that
+    reaches the gateway before that turn marks it is treated the same. Only a KAS
+    session that started with jobs on has job wakes: another backend's pending
+    agent turn is not one. Never raises.
+    """
+    try:
+        if not wake_has_no_asker(slot):
+            return False
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        provider = state.sessions.get_provider(effective_session_key(slot))
+        if provider is None:
+            return False
+        session_id, backend = bt.provider_session(provider)
+        if backend != bt.BACKEND_KAS or not session_id or not bt.provider_jobs_on(provider):
+            return False
+        return agent_turn_pending(provider)
+    except Exception:  # noqa: BLE001 -- unknown: treated as waiting, which asks nobody
+        return True
+
+
+def may_wake(state: Any, slot: Any) -> bool:
+    """Whether *slot*'s turn is, or may become, a job wake that asks nobody (a Bot's, or a
+    native Slack session's, :func:`wake_has_no_asker`): such a slot in a job
+    turn, or on a KAS session that started with jobs on. Unknown reads as yes. Never raises.
+    """
+    try:
+        if not wake_has_no_asker(slot):
+            return False
+        if slot_asks_nobody(slot):
+            return True
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        provider = state.sessions.get_provider(effective_session_key(slot))
+        if provider is None:
+            return False
+        session_id, backend = bt.provider_session(provider)
+        return backend == bt.BACKEND_KAS and bool(session_id) and bt.provider_jobs_on(provider)
+    except Exception:  # noqa: BLE001 -- unknown: treated as one that may wake
+        return True
+
+
+def running_asks_nobody(slot: Any) -> bool:
+    """:func:`slot_asks_nobody` while a turn runs on *slot*: an idle slot's standing mode
+    (the picker, what its sub-agents and peers inherit) is the owner's, untouched."""
+    return bool(getattr(slot, "running", False)) and slot_asks_nobody(slot)
+
+
+def wake_asks_nobody(turn: Any, slot: Any) -> bool:
+    """Whether a card *turn* raises is declined unasked: a job's wake turn in a Bot's chat,
+    or in a native Slack thread's session read here (:func:`wake_has_no_asker`).
+
+    Other people write in a Bot's chat, and a typed message names who may answer its
+    turn's cards (``slack.turn_requester``). A turn a job's end starts was typed by
+    nobody, so only the owner could answer its cards, for work someone else asked for.
+    So is a typed turn whose stream reads such a wake (:func:`note_typed_turn`).
+    Each card it would raise is declined instead and the chat is told
+    (:data:`WAKE_DECLINE_NOTICE`); a call the Bot runs without a card runs as before.
+    """
+    if not wake_has_no_asker(slot):
+        return False
+    if getattr(turn, "_kas_wake", False) is True:
+        return True
+    mark = getattr(turn, "_kas_wake_mark", None)
+    if _is_mark(mark) and bt.STORE.wakes_unread_since(mark[0], mark[1]):
+        turn._kas_wake = True  # kept: a later drop of the job record cannot undo it
+        return True
+    # Whatever the slot alone reads as asking nobody, the turn does too, so no
+    # card :func:`slot_asks_nobody` let through (``deny_override``) can be answered.
+    return slot_asks_nobody(slot)
+
+
+def wake_takes_no_grant(turn: Any, slot: Any) -> bool:
+    """Whether *turn*'s calls take no Trust or YOLO answer: a job's wake off the chat's mode.
+
+    A wake turn where :func:`wake_follows_chat_mode` is False, or any turn that asks
+    nobody (:func:`wake_asks_nobody`, a Bot's typed turn that reads a wake included).
+    """
+    wake = getattr(turn, "_kas_wake", False) is True
+    return (wake and not wake_follows_chat_mode(slot)) or wake_asks_nobody(turn, slot)
+
+
+async def tell_linked_thread(state: Any, slot: Any, session_key: str) -> None:
+    """Post :data:`WAKE_DECLINE_NOTICE` into *slot*'s linked Slack thread, if any. Never raises.
+
+    Called once the decline is sent, never while a card is registered: the post awaits.
+    """
+    try:
+        # circular import: chat_runner imports this module. Read by name: the runner
+        # composes it from ``chat_turn.recipient`` at import, where its globals bind.
+        from kiro_crew.dashboard import chat_runner
+
+        deliver = getattr(chat_runner, "_deliver_linked_slack_message")
+        await deliver(
+            state, slot, getattr(state, "sessions", None), session_key, WAKE_DECLINE_NOTICE
+        )
+    except Exception:  # noqa: BLE001 -- the chat row already says it
+        logger.debug("wake decline not posted to the linked thread", exc_info=True)
+
+
 def wake_follows_chat_mode(slot: Any) -> bool:
     """Whether a turn KAS started for a background job may take the chat's Trust or YOLO.
 
@@ -844,9 +1114,9 @@ def wake_follows_chat_mode(slot: Any) -> bool:
     The rule a chat's other background turns follow
     (``deny_override.turn_opens_in_chat_mode``): only while nobody but the owner wrote
     in the chat (``_others_wrote``) and no teammate can reach it (the Shared Crew
-    preview is off). Fails closed.
+    preview is off). Never in a Bot's chat (:func:`is_bot_slot`). Fails closed.
     """
-    if getattr(slot, "_others_wrote", False) is True:
+    if getattr(slot, "_others_wrote", False) is True or is_bot_slot(slot):
         return False
     try:
         from kiro_crew.shared_crew.preview import preview_enabled
@@ -968,15 +1238,24 @@ __all__ = [
     "WS_TASKS_RESET",
     "WS_TASK_UPDATE",
     "WS_WAKE_STATE",
+    "WAKE_DECLINE_NOTICE",
+    "WAKE_DECLINE_REASON",
+    "bot_wake_session",
     "cancel_job",
     "crew_stop",
+    "is_bot_slot",
     "is_kas_wake_slot",
     "install",
+    "note_typed_turn",
+    "slot_asks_nobody",
+    "tell_linked_thread",
     "on_timed_grant_expired",
     "slot_session",
     "uninstall",
     "wake_allowed",
     "wake_paused_until",
+    "wake_asks_nobody",
+    "wake_takes_no_grant",
     "wake_follows_chat_mode",
     "watch",
     "timed_grant_on",

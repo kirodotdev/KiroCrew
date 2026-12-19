@@ -294,6 +294,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "pin_completed_todo_rows": ("function", False, False, "(self) -> 'None'"),
     "purge_chunks": ("function", False, False, "(self) -> 'int'"),
     "project": ("property", False, False, "(self) -> 'str'"),
+    "created_at_for_new_record": ("property", False, False, "(self) -> 'str'"),
     "push_wire_frame": ("function", False, False, "(self, cls: 'str', content: 'str') -> 'None'"),
     "queue_append": (
         "function",
@@ -771,6 +772,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_turn_owner_sent": ("value", "False"),
     "_turn_agent_started": ("value", "False"),
     "_turn_kas_wake_sid": ("value", "''"),
+    "_kas_typed_mark": ("value", "None"),
     "_turn_project_pin": ("value", "None"),
     "_turn_reply_mids": ("value", "[]"),
     "_turn_retries": ("value", "{}"),
@@ -809,6 +811,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "executor": ("value", "'local'"),
     "folder_id": ("value", "''"),
     "fork_direction": ("value", "None"),
+    "fork_copy_end_mid": ("value", "None"),
     "fork_point_mid": ("value", "None"),
     "fork_point_ts": ("value", "None"),
     "forked_from": ("value", "None"),

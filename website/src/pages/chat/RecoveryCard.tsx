@@ -397,6 +397,7 @@ export type InjectKind =
   | 'automation_notice'
   | 'workflow'
   | 'heartbeat'
+  | 'subagent_health'
 
 /**
  * Whether each gateway-stamped inject kind OPENS a turn of its own, or
@@ -443,6 +444,8 @@ export const INJECT_KIND_OPENS_TURN: Readonly<Record<InjectKind, boolean>> = {
   // A heartbeat task's prompt delivered to this chat
   // (`deliver:prompt:dashboard:<slot>`): a dispatch of its own.
   heartbeat: true,
+  // A running sub-agent's health notice: it wakes the parent to decide, a dispatch of its own.
+  subagent_health: true,
 }
 
 /**
@@ -518,7 +521,16 @@ export function resolveInjectCard(m: { content: string; meta?: Record<string, un
   // The behavioural contract for each is pinned in RecoveryCard.test.tsx.
   // `automation_notice` is not a note: the registry's `automation_notice_inject`
   // row hides it, because the refusal's `notice` bar already shows it.
-  if (kind !== 'recovery' && kind !== 'synthesis' && kind !== 'workflow' && kind !== 'heartbeat' && kind !== 'resource') return null
+  if (
+    kind !== 'recovery' &&
+    kind !== 'synthesis' &&
+    kind !== 'workflow' &&
+    kind !== 'heartbeat' &&
+    kind !== 'resource' &&
+    kind !== 'subagent_health'
+  ) {
+    return null
+  }
 
   return {
     kind: 'generic',

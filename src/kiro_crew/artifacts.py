@@ -386,7 +386,7 @@ class ArtifactStore:
     _write_text = _artifacts_disk._write_text
     _read_bytes = _artifacts_disk._read_bytes
     _read_image_asset_bytes = _artifacts_disk._read_image_asset_bytes
-    _refuse_write_outside_root = _artifacts_disk._refuse_write_outside_root
+    _refuse_outside_root = _artifacts_disk._refuse_outside_root
     _write_bytes = _artifacts_disk._write_bytes
     _prune_versions = _artifacts_disk._prune_versions
     _iter_meta_paths = _artifacts_disk._iter_meta_paths

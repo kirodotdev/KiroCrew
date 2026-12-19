@@ -126,8 +126,8 @@ BASELINE: dict[str, tuple[int, str]] = {
         " owner-only refusal, and the fixed reply to a shared user's !channel agent",
     ),
     "slack/handler_runtime/commands_yolo.py": (
-        9,
-        "the !yolo command's fixed on, off, renew, status and policy-refusal replies,"
+        12,
+        "the !yolo command's fixed on, off, renew, status, policy-refusal and off-in-Settings replies,"
         " gateway-wide or for this channel's own YOLO",
     ),
     "slack/handler_runtime/delivery.py": (
@@ -197,6 +197,10 @@ BASELINE: dict[str, tuple[int, str]] = {
     "slack/transport_dispatch.py": (
         5,
         "hook reply, stats, ping, transport error text and the shared-user refusal",
+    ),
+    "slack/wake_turns.py": (
+        1,
+        "_post_notice: the job-end turn's fixed notices (wake cap, turn ceiling, resend)",
     ),
 }
 

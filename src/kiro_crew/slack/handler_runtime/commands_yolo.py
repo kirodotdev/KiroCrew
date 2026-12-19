@@ -81,7 +81,36 @@ async def _bang_yolo(
             await asyncio.to_thread(disable_yolo)
             await slack.post_message(channel, "YOLO mode is already off.", reply_ts)
     elif len(parts) >= 2 and parts[1].lower() == "on":
-        if not yolo_active:
+        from kiro_crew.dashboard import chat_yolo
+
+        # On the loop, as every scope read is: a lapsed timed grant's expiry
+        # callback stops background jobs through this loop.
+        yolo_scope = chat_yolo.scope()
+        # A ``--slack-only`` gateway has no Settings: there ``on`` arms the gateway grant.
+        settings = chat_yolo.settings_served()
+        if not yolo_active and yolo_scope == chat_yolo.SCOPE_CHAT:
+            # Per chat since ``applies`` was read: this channel's own YOLO only.
+            reply = await channel_yolo.run("on", channel, user_id, "!yolo")
+            await slack.post_message(channel, reply, reply_ts)
+        elif not yolo_active and settings and chat_yolo.pick_refused_off(yolo_scope):
+            # Off in Settings: only Settings turns YOLO on, after its typed confirm.
+            await asyncio.to_thread(
+                chat_yolo.audit_off_refusal, user_id, "slack.yolo_mode", "yolo_on", source="slack"
+            )
+            await slack.post_message(channel, chat_yolo.YOLO_OFF_REPLY, reply_ts)
+        elif not yolo_active and settings and yolo_scope == chat_yolo.SCOPE_OFF:
+            # A policy deny, or a verdict still resolving, also reads as Off: never armed.
+            await asyncio.to_thread(
+                chat_yolo.audit_policy_refusal,
+                user_id,
+                "slack.yolo_mode",
+                "yolo_on",
+                source="slack",
+            )
+            await slack.post_message(
+                channel, "🔒 YOLO mode is disabled by your organization's policy.", reply_ts
+            )
+        elif not yolo_active:
             # Off-loop like the sibling renew() below: activate() writes a
             # SEL event, and that filesystem I/O must not run on the loop.
             _result = await asyncio.to_thread(safety_override().activate, "slack")
@@ -95,10 +124,11 @@ async def _bang_yolo(
                 # reasons and they send the operator to two different places, so a
                 # single message is wrong for one of them:
                 #
-                # | verdict   | why the arm failed          | where to look     |
-                # |-----------|-----------------------------|-------------------|
-                # | denied    | an admin's policy forbids   | the org's policy  |
-                # | permitted | the fail-closed SEL audit   | the audit system  |
+                # | verdict   | why the arm failed                  | the reply          |
+                # |-----------|-------------------------------------|--------------------|
+                # | denied    | an admin's policy forbids           | the org's policy   |
+                # | permitted | the audit, the kept record's save,  | no cause: it       |
+                # |           | or a newer change while it saved    | cannot tell which  |
                 #
                 # Posting the policy line unconditionally would tell a solo
                 # operator with no policy at all that a phantom organization had
@@ -109,8 +139,10 @@ async def _bang_yolo(
                     _outcome, _error = "approval_mode_denied_by_policy", ("mode_disabled_by_policy")
                     _msg = "🔒 YOLO mode is disabled by your organization's policy."
                 else:
-                    _outcome, _error = "activation_failed", "audit_unavailable"
-                    _msg = "❌ Failed to activate YOLO mode (audit system unavailable)."
+                    from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+                    _outcome, _error = "activation_failed", "activation_refused"
+                    _msg = ARM_REFUSED_TEXT
                 sel().log_api_access(
                     caller=user_id,
                     operation="slack.yolo_mode",

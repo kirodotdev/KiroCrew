@@ -1764,7 +1764,12 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # Propagate trust/YOLO to session so subagents inherit auto-approve.
     # A scoped grant is excluded on purpose — see _persistable_session_policy.
     # Assigned unconditionally (not only when granting) so a turn that starts
-    # after a grant went away clears any policy an earlier turn stored.
+    # after a grant went away clears any policy an earlier turn stored. A chat's own
+    # YOLO a ceiling install only masks still counts (``chat_yolo_reaches(held=True)``):
+    # a "" here would stamp a revocation the unmask never clears.
+    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
+    origin = turn._directive_channel_origin
     state.sessions.set_approval_policy(
         session_key,
         # A local grant's session stores none: its turn takes no auto-approval.
@@ -1773,8 +1778,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             if grant_of(slot)
             else _persistable_session_policy(
                 slot,
-                state.is_yolo_active()
-                and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+                (state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=origin))
+                or chat_yolo_reaches(slot, channel_origin=origin, held=True),
             )
         ),
     )

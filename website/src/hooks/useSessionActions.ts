@@ -2,9 +2,9 @@ import { useCallback, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../api/client'
 import { apiErrorCode, isSlotCapError, slotAttachedDetail } from '../api/apiError'
-import { store, useAppDispatch, type AppDispatch } from '../store'
+import { store, useAppDispatch, useAppStore, type AppDispatch } from '../store'
 import type { MuteFlag } from '../store/dashboardSlice'
-import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, listForkedSlot, requestSlotFolderOpen, switchSlot } from '../store/chatSlice'
+import { captureForkOrigin, forkMayOpen, forkOpenSettled, forkOpenStarted, forkSourceSettled, forkSourceStarted, listForkedSlot, requestSlotFolderOpen, switchSlot } from '../store/chatSlice'
 import { updateSlotPin, updateSlotMuteFlag, setSlotMuteFlagError, markSlotRead, confirmOrphanUnread, markSlotUnread, slotWriteStampOf } from '../store/dashboardSlice'
 import { slotLastTsOf } from '../store/slotLastTs'
 import { emitSlotRead } from '../lib/slotReadRelay'
@@ -276,8 +276,8 @@ export function useSessionActions(mode?: string, opts?: {
   const [forkError, setForkError] = useState<(ForkFailureNotice & { slotKey: string }) | null>(
     null,
   )
-  // Sources with a fork in flight (see `duplicate`).
-  const forkingSlotsRef = useRef(new Set<string>())
+  // The Provider's store, the one `dispatch` writes, for the repeat-fork guard.
+  const reduxStore = useAppStore()
   const forkMutation = useMutation({
     mutationFn: (slot: string) => api.forkChatSlot(slot),
     // The fork is pending until onSettled, which runs after onSuccess has
@@ -289,7 +289,6 @@ export function useSessionActions(mode?: string, opts?: {
         // A refusal describes a condition that no longer holds: leaving it under the row
         // contradicts the tab this success just opened.
         setForkError(null)
-        queryClient.invalidateQueries({ queryKey: ['slots'] })
         // List the fork before activating it. The chat page clears an active
         // session its slot list lacks and then auto-opens the remembered chat,
         // so switching first lands the user in an unrelated chat.
@@ -366,7 +365,7 @@ export function useSessionActions(mode?: string, opts?: {
     // open (see onMutate). One callback: a second onSettled key would replace
     // this one.
     onSettled: (_data, _err, slotKey) => {
-      forkingSlotsRef.current.delete(slotKey)
+      dispatch(forkSourceSettled(slotKey))
       dispatch(forkOpenSettled())
     },
   })
@@ -486,14 +485,16 @@ export function useSessionActions(mode?: string, opts?: {
   // A second Fork of the same session while its first fork is in flight is
   // dropped, so a double click makes one fork. The same rule as the header New
   // button (`disabled={creatingSlot}`) and the Split View Fork, which disables
-  // itself while its fork is pending. A ref rather than `isPending`, because both
-  // clicks of a double click arrive before React re-renders with the new status.
+  // itself while its fork is pending. Read from the store rather than
+  // `isPending`, because both clicks of a double click arrive before React
+  // re-renders, while a dispatch lands at once. The store is also what the row
+  // renders, so a remounted sidebar shows and enforces the same in-flight set.
   // Keyed by source, so forking another session meanwhile still goes through.
   const duplicate = useCallback((slotKey: string) => {
-    if (forkingSlotsRef.current.has(slotKey)) return
-    forkingSlotsRef.current.add(slotKey)
+    if (reduxStore.getState().chat.forkingSources?.includes(slotKey)) return
+    dispatch(forkSourceStarted(slotKey))
     forkMutate(slotKey)
-  }, [forkMutate])
+  }, [dispatch, forkMutate, reduxStore])
 
   const toggleRead = useCallback((slotKey: string) => {
     // The unread direction stays window-local — markSlotUnread's string form

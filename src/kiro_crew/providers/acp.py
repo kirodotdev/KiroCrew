@@ -1160,7 +1160,13 @@ class AcpProvider(LLMProvider):
     def native_context_documents(self) -> dict[str, str]:
         if isinstance(self._client, AcpSessionProvider):
             return self._client.native_context_documents
-        return {}
+        # A direct client's own record: the agent prompt its envelope carried, for
+        # the agent the client runs now, so a switched agent keeps its own block.
+        from kiro_crew.acp.claude_spec_prompt import native_prompt_key
+
+        recorded = getattr(self._client, "_harness_native_documents", None) or {}
+        key = native_prompt_key(str(getattr(self._client, "_agent", "") or ""))
+        return {key: recorded[key]} if key in recorded else {}
 
     @property
     def session_head_held(self) -> bool:

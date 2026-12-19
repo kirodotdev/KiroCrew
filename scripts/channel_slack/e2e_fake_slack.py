@@ -37,7 +37,7 @@ HERE = Path(__file__).resolve().parent
 PKG = HERE.parent.parent / "src"
 sys.path.insert(0, str(HERE))
 
-from fake_slack import FakeSlack, fake_request, serve  # noqa: E402
+from fake_slack import TEAM, FakeSlack, fake_request, serve  # noqa: E402
 
 BOT_TOOLS = {
     "send_message",
@@ -164,6 +164,13 @@ async def main(out: Path) -> int:
                 "eventId": event["eventId"],
                 "text": event_text(server, event),
                 "at": time.time(),
+                # What the host's shim wrote from an answer the server vouched for,
+                # and whether that server's start still runs.
+                "proven": (
+                    event["data"].get("live"),
+                    event["data"].get("workspace"),
+                    callable(event.get("vouched")) and event["vouched"]() is True,
+                ),
             }
         )
         return True
@@ -317,6 +324,14 @@ async def main(out: Path) -> int:
     checks["inbound_latency_ms"] = round((got[0]["at"] - t0) * 1000) if got else None
     checks["inbound_sender_check"] = len(got) == 2 and not any("mallory" in g["text"] for g in got)
     checks["bot_echo_dropped"] = not any("hello from momo" in g["text"] for g in got)
+    # On Linux the Python server closes itself to its user's other processes, hands
+    # the host a secret and vouches for each answer under it, so its live messages
+    # and its workspace are believed. A server that does not (the Rust build, any
+    # server elsewhere) is believed nothing: its turns can never be the owner's.
+    checks["inbound_proven"] = [list(g["proven"]) for g in got]
+    hands_secret = sys.platform == "linux" and not os.environ.get("SERVER_COMMAND")
+    believed = ("true", TEAM, True) if hands_secret else ("false", "", False)
+    checks["inbound_proven_ok"] = bool(got) and all(g["proven"] == believed for g in got)
 
     # Slack's Stop button on the session: queued as kind "stop", in the thread.
     fake_request(base, "/stop", {"conversation": "C-proj", "user": "alice", "thread": mid})
@@ -388,6 +403,7 @@ async def main(out: Path) -> int:
         and checks["token_not_in_key_file"]
         and checks["token_not_in_facade_env_or_argv"]
         and checks["inbound_sender_check"]
+        and checks["inbound_proven_ok"]
         and checks["bot_echo_dropped"]
         and checks["stop_delivered"]
         and checks["server_kill9"]["delivered"] == checks["server_kill9"]["unique"] == 20

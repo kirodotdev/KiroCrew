@@ -60,3 +60,16 @@ def test_send_to_session_docstring_names_the_not_creator_refusal():
     doc = ScriptContext.send_to_session.__doc__ or ""
     assert "another creator made" in doc
     assert "not_creator" in doc
+
+
+def test_the_session_call_texts_name_the_bot_refusal_and_what_to_use_instead():
+    """A cron bound to a Bot is refused the session calls; each text says so and names notify."""
+    from kiro_crew.cron_script_context import ScriptContext
+
+    texts = [_cron_add_properties()["script"]["description"]] + [
+        getattr(ScriptContext, name).__doc__ or ""
+        for name in ("open_session", "send_to_session", "set_session_mode")
+    ]
+    for text in texts:
+        assert "member_scope_denied" in text
+        assert 'notify(text, session="origin")' in text

@@ -326,6 +326,7 @@ class _ChatSlot:
         "_lock",
         "forked_from",
         "forked_from_created_at",
+        "fork_copy_end_mid",
         "fork_point_mid",
         "fork_point_ts",
         "fork_direction",
@@ -403,6 +404,7 @@ class _ChatSlot:
         "_turn_owner_sent",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
+        "_kas_typed_mark",
         "_turn_wrote_text",
         "_turn_row",
         "_steer_admissions",
@@ -590,6 +592,7 @@ class _ChatSlot:
     _origin: str
     forked_from: str | None
     forked_from_created_at: str
+    fork_copy_end_mid: str | None
     fork_point_mid: str | None
     fork_point_ts: str | None
     fork_direction: str | None
@@ -835,6 +838,8 @@ class _ChatSlot:
     # The ACP session of a turn KAS started for a background job, else "": its
     # reply row names why (``agent_started.agent_origin_meta``).
     _turn_kas_wake_sid: str
+    # A Bot's last typed turn's wake mark (``background_tasks.note_typed_turn``).
+    _kas_typed_mark: "tuple[str, tuple[int, int]] | None"
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool
@@ -967,6 +972,19 @@ class _ChatSlot:
         # file", not "deleted and recreated". Empty means the
         # observation predates this field; the guards then keep prior behavior.
         self._disk_meta_key: str = ""
+
+    @property
+    def created_at_for_new_record(self) -> str:
+        """``created_at`` while this slot has never seen its transcript on disk, else "".
+
+        A record the slot's agent selection creates carries it, so a new chat has one
+        creation time. Once the slot has seen its file, that file's time is the
+        identity the delete guards compare, and a record recreated after a delete
+        must not take it back.
+        """
+        if self._disk_meta_created_at or self._disk_meta_observed:
+            return ""
+        return self.created_at
 
     @property
     def project(self) -> str:

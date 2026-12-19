@@ -326,7 +326,10 @@ def _tool_catalog() -> list[dict[str, Any]]:
                         "refused with not_creator, and ctx.set_session_mode() "
                         "refuses a closed session as unknown slot. "
                         "ctx.send_to_session() on a name no session uses yet "
-                        "opens a new session for this cron. "
+                        "opens a new session for this cron. A Bot's cron is refused "
+                        "these three calls with member_scope_denied; "
+                        'ctx.notify(text, session="origin") instead starts or queues '
+                        "a turn in the chat that owns the job if that chat is reachable. "
                         "When set, 'message' is passed to the script as ctx.message "
                         "(used for arguments) rather than being sent to an LLM.",
                     },

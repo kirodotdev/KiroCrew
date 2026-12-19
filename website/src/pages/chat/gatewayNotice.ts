@@ -66,6 +66,7 @@ const NOTICE_FAMILIES = {
   empty_turn_continuing: { role: 'notice', card: 'notice', tone: 'info' },
   empty_turn_continuing_after_work: { role: 'notice', card: 'notice', tone: 'info' },
   compaction_continuing: { role: 'notice', card: 'notice', tone: 'info' },
+  provider_budget_artifact_give_up: { role: 'notice', card: 'notice', tone: 'info' },
   model_access_fallback: { role: 'notice', card: 'notice', tone: 'warn' },
   model_unavailable: { role: 'notice', card: 'notice', tone: 'info' },
   model_throttled_fallback: { role: 'notice', card: 'notice', tone: 'warn' },
@@ -181,6 +182,7 @@ const COPY_KEY = {
   empty_turn_continuing: 'pages.chat.gatewayNotice.empty_turn_continuing',
   empty_turn_continuing_after_work: 'pages.chat.gatewayNotice.empty_turn_continuing_after_work',
   compaction_continuing: 'pages.chat.gatewayNotice.compaction_continuing',
+  provider_budget_artifact_give_up: 'pages.chat.gatewayNotice.provider_budget_artifact_give_up',
   model_access_fallback: 'pages.chat.gatewayNotice.model_access_fallback',
   model_unavailable: 'pages.chat.gatewayNotice.model_unavailable',
   model_throttled_fallback: 'pages.chat.gatewayNotice.model_throttled_fallback',
@@ -473,6 +475,10 @@ const LEGACY: readonly Legacy[] = [
     token: 'compaction_continuing',
   },
   { re: /^ℹ\uFE0F? Kiro Agent did not reply to the workflow in this chat\.$/u, token: 'workflow_no_reply' }, // emoji-ok: the gateway's workflow no-reply notice
+  {
+    re: /^\u2139\uFE0F? The model returned an internal status instead of an answer, and the automatic continuation is unavailable or already spent\. Send your request again to get the answer\.$/u,
+    token: 'provider_budget_artifact_give_up',
+  },
   {
     re: /^⚠\uFE0F? Your account cannot use model '(?<rejected>[^']*)' — running on '(?<model>[^']*)' instead\.$/u,
     token: 'model_access_fallback',
@@ -802,16 +808,22 @@ function copyOf({ token, args }: Shape): string {
   if (token in COUNTED_KEY && vars.n !== undefined && vars.max !== undefined) {
     return i18nT(COUNTED_KEY[token as keyof typeof COUNTED_KEY], vars)
   }
-  if (token === 'eager_spawn_stopped') {
-    // The failure count sits mid-sentence ("failed to start N times in a row"),
-    // and "times" agrees with it grammatically (ru: раз / раза / раз). Pass a
+  if (token === 'eager_spawn_stopped' || token === 'tool_call_as_text_partial') {
+    // The count sits mid-sentence ("failed to start N times", "N earlier calls"),
+    // and its noun agrees with it grammatically (ru: раз / раза / раз). Pass a
     // numeric `count` so the catalog's plural keys pick the form — a bare
-    // {{failures}} in one fixed form reads "3 раз" in Russian. `count` must be a
+    // number in one fixed form reads "3 раз" in Russian. `count` must be a
     // number: a legacy row carries it as a captured string, so coerce.
-    const n = typeof args.failures === 'number' ? args.failures : Number(vars.failures)
+    const arg = token === 'eager_spawn_stopped' ? 'failures' : 'tool_calls'
+    const n = typeof args[arg] === 'number' ? args[arg] : Number(vars[arg])
     if (Number.isFinite(n)) return i18nT(COPY_KEY[token], { ...vars, count: n })
   }
   if (token === 'kas_signed_out') return withKasRoute(args, i18nT(COPY_KEY[token], vars))
+  // Another session's message: its sender is told on its own transcript, so
+  // this chat's notice names no resend step.
+  if (token === 'queued_message_dropped' && args.from_session === 1) {
+    return i18nT('pages.chat.gatewayNotice.queued_message_dropped_other_session', vars)
+  }
   // No restart can run from this gateway (`restart: 0`): the one step left is
   // to quit and open the app again. A row from before the flag has none and
   // keeps the restart sentence.

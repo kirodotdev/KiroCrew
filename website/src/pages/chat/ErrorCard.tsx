@@ -2,10 +2,11 @@ import { memo, useState, type ReactNode } from 'react'
 import { KiroSignInStrip, requestIdOf } from '../../components/KiroSignInDialog'
 import KiroCliSignInRow from './KiroCliSignInRow'
 import { useMutation } from '@tanstack/react-query'
-import { ChevronRight, ExternalLink, Loader2, MessageSquarePlus, RotateCw, Settings, ShieldCheck, SlidersHorizontal, Wand2 } from 'lucide-react'
+import { ChevronRight, ExternalLink, FileText, FolderOpen, Loader2, MessageSquarePlus, RotateCw, Settings, ShieldCheck, SlidersHorizontal, Wand2 } from 'lucide-react'
 
 import { ApiError, apiErrorCode } from '../../api/apiError'
 import ErrorNotice from '../../components/ErrorNotice'
+import { Btn } from '../../components/ui'
 import { reportForError } from '../../utils/errorReport'
 // The shared two-step restart control. Its module holds only the About panel's
 // update actions (shared components and the api client), not the Settings page.
@@ -13,6 +14,7 @@ import { RestartGatewayButton } from '../settings/AboutPanelUpdateFlow'
 import { CopyCommandButton } from '../../components/settingRef/CopyCommandButton'
 import { fmtDateTime } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { chatErrorDisplayText } from '../../lib/chatErrorRecovery'
 import { LimitContinueRow } from './LimitContinueRow'
@@ -428,6 +430,23 @@ export interface ErrorCardProps {
    */
   onOpenCapabilities?: () => void
   /**
+   * For a `private_template_shadowed` row: open the project agent file that
+   * hides the member's own one, in the side panel. Omitted when no absolute
+   * path can be built from the row or the surface opens no files.
+   */
+  onOpenFile?: () => void
+  /**
+   * The fix affordance for a `project_identity_changed` row that names the
+   * bot's project: switch this chat to it. Omitted where this surface does not
+   * own the chat's project picker, or while the picker is locked.
+   */
+  onSwitchProject?: (project: string) => void
+  /**
+   * The same row's fix when it names no project: open this chat's project
+   * picker. Same surface rule as `onSwitchProject`.
+   */
+  onOpenProjectPicker?: () => void
+  /**
    * The fix affordance for a `turn_timeout` row: open Settings → Chat →
    * Advanced on the Turn Time Limit field, the setting that decides how long
    * a turn may run. Offered BESIDE Resume, not instead of it: resuming is
@@ -770,6 +789,9 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
     installRemovedRestart = false,
     onRestartGateway,
     onOpenCapabilities,
+    onOpenFile,
+    onSwitchProject,
+    onOpenProjectPicker,
     onOpenTurnLimit,
     turnLimitSlot,
     onFreshSession,
@@ -857,6 +879,10 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
       field: i18nT('pages.kiroCrewAgentsPage.built_from'),
     }
     const FixIcon = refusal.fix === 'member' ? Settings : ShieldCheck
+    const projectChanged = refusal.code === 'project_identity_changed'
+    const switchProject = projectChanged && refusalVars.project && onSwitchProject
+      ? () => onSwitchProject(refusalVars.project)
+      : projectChanged && !refusalVars.project ? onOpenProjectPicker : undefined
     return (
       <div
         className="bg-danger-subtle ring-1 ring-inset forced-colors:border ring-danger/20 rounded-md self-center w-full max-w-full min-w-0 px-3 py-2 flex flex-col gap-2 animate-scale-in"
@@ -870,6 +896,24 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
               ? i18nT('pages.chat.errorCard.capabilities_foreign_copy_unnamed', refusalVars)
               : i18nT(CAPABILITY_REFUSAL_COPY[refusal.code], refusalVars)}
         </div>
+        {switchProject && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Btn
+              type="button"
+              primary
+              onClick={switchProject}
+              className={`${ACTION_BTN} max-w-full min-w-0 text-left`}
+              data-testid="error-card-switch-project"
+            >
+              <FolderOpen size={12} className="lucide-inline shrink-0" aria-hidden="true" />
+              <span className="min-w-0" style={{ overflowWrap: 'anywhere' }} data-testid="error-card-switch-project-label">
+                {refusalVars.project
+                  ? i18nT('components.folderProjectHint.use_folder_project', { folder: pathBasename(stripTrailingSeparators(refusalVars.project)) || refusalVars.project })
+                  : i18nT('pages.chat.errorCard.choose_project')}
+              </span>
+            </Btn>
+          </div>
+        )}
         {onOpenCapabilities && refusal.fix && (
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -883,6 +927,20 @@ export const ErrorCard = memo(function ErrorCard(props: ErrorCardProps) {
                 ? i18nT('pages.chat.errorCard.open_crewmate', { name: refusalVars.name })
                 : i18nT('pages.chat.errorCard.open_capabilities')}
             </button>
+          </div>
+        )}
+        {onOpenFile && refusal.code === 'private_template_shadowed' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Btn
+              primary
+              type="button"
+              onClick={onOpenFile}
+              className={ACTION_BTN}
+              data-testid="error-card-open-file"
+            >
+              <FileText size={12} className="lucide-inline shrink-0" aria-hidden="true" />
+              {i18nT('components.openFileChips.open_file')}
+            </Btn>
           </div>
         )}
       </div>

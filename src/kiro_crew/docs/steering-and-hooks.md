@@ -804,7 +804,12 @@ In those files, and in your own `~/.kiro/hooks/*.json` files, a `PreToolUse` or
 engine reads it (`^(?!(?:read|grep)$)` for every tool but those two). A matcher
 with regex syntax (`^ $ ( ) [ ] { } | + \`) that is not a plain tool name or glob
 is kept instead of being dropped. It must compile, fit on one line and be at most
-512 characters. On any other event such a matcher is still dropped.
+512 characters. On any other event such a matcher is still dropped. A JavaScript-only
+form, such as a named group `(?<name>...)`, does not compile and is dropped too.
+When a hook in these files is dropped for its matcher, a dashboard chat on the Kiro
+Agent backend says so in one notice naming the file, the event and the matcher of
+up to three such hooks, and how many more: in a new chat, or on the first turn
+after **Turn on** or an edit brings such a hook in.
 
 The matcher is tested against the one tool id the Kiro Agent states for the call
 (`fs_write`, `read_file`, `invoke_sub_agent`, `remote_web_search`, an MCP tool's
@@ -820,7 +825,8 @@ against that.
 Each test runs in a separate process that is stopped after 2 seconds, so such a
 hook can add up to 2 seconds to a call. A pattern that does not finish or cannot
 be evaluated counts as no match, the hook does not run for that call, and the log
-says so. A timed-out answer is not kept, so the next call tries again.
+says so. In a dashboard chat, the chat also says so the first time it happens to
+each hook. A timed-out answer is not kept, so the next call tries again.
 
 While a `PreToolUse` hook with such a matcher is on, Crew treats it as covering
 every tool, so calls the agent would approve on its own ask for permission and the

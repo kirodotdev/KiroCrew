@@ -100,7 +100,7 @@ describe('side panel: the external terminal fallback note', () => {
     vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ dashboard: { terminal: { external_app: 'kitty' } } } as never)
     ;(window as { externalTerminalAPI?: unknown }).externalTerminalAPI = {
       detect: vi.fn().mockResolvedValue({ apps: [{ id: 'kitty', label: 'kitty' }], capable: true }),
-      open: vi.fn().mockResolvedValue({ ok: false, error: 'launch-failed' }),
+      open: vi.fn().mockResolvedValue({ ok: false, error: 'no-grant' }),
     }
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
       ok: true,
@@ -122,7 +122,7 @@ describe('side panel: the external terminal fallback note', () => {
     fireEvent.click(await screen.findByText('Open in kitty (separate window)', undefined, EXTERNAL_ROW_WAIT))
 
     const note = await screen.findByTestId('side-panel-external-terminal-fallback', undefined, EXTERNAL_ROW_WAIT)
-    expect(note).toHaveTextContent("kitty didn't start, so the built-in terminal opened in a new tab instead.")
+    expect(note).toHaveTextContent('kitty did not open. Choose Open in kitty on the Files tab to try again.')
     // The launch failed, so the note is the shared error surface even though a
     // terminal did open (errors-use-error-notice).
     expect(note).toHaveAttribute('role', 'alert')
