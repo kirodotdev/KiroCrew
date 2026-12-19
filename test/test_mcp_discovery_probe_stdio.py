@@ -1522,7 +1522,11 @@ os.replace(partial, pidfile)
 # sits under the 180 s pytest timeout, so a worker the timeout kills before the
 # finalizer runs leaves nothing behind for long.
 deadline = time.monotonic() + float(sys.argv[3])
-while not stop.exists() and time.monotonic() < deadline:
+while not stop.exists():
+    if time.monotonic() >= deadline:
+        # Ended by its own cap, not by the reap: the test reads this as a failure.
+        pidfile.with_suffix(".expired").write_text("", encoding="utf-8")
+        break
     time.sleep(0.1)
 """
 
@@ -1532,9 +1536,8 @@ class TestWindowsProbeReapsTheLaunchedServer:
     """A real ``.cmd`` launcher (``cmd.exe`` root, as ``npx.cmd`` is) starts a server
     that ignores stdin close; once the probe returns, that server is gone."""
 
-    # The gone-check ends well before the server's own lifetime cap could end it.
-    _READY_SECS = 20.0
-    _GONE_SECS = 20.0
+    # Half the 180 s pytest timeout. A server this cap ends writes an ``.expired``
+    # marker, so the gone-check cannot pass on the cap instead of the reap.
     _SERVER_LIFETIME_SECS = 90
 
     @pytest.mark.asyncio
@@ -1574,7 +1577,7 @@ class TestWindowsProbeReapsTheLaunchedServer:
 
         def _reap_once_ready(pid: int, sig: int) -> None:
             try:
-                wait_until(_server_pid, timeout=self._READY_SECS)
+                wait_until(_server_pid)
                 ready.append(True)
             except AssertionError:
                 ready.append(False)
@@ -1590,6 +1593,6 @@ class TestWindowsProbeReapsTheLaunchedServer:
         assert server_pid is not None
         await async_wait_until(
             lambda: not platform_compat.pid_exists(server_pid),
-            timeout=self._GONE_SECS,
             describe=lambda: f"server pid {server_pid} outlived its launcher's probe",
         )
+        assert not pidfile.with_suffix(".expired").exists(), "the server outlived the reap"
