@@ -4,7 +4,7 @@
 transient-retry sleep (:func:`sleep_before_retry`) through :func:`off_cap_await`, so a
 parked or sleeping run does not hold a place under ``AGENT_BUDGET``'s learned cap while
 it waits. The turn body also asks here whether a shared start may take the parent's KAS
-place (:func:`may_take_shared_slot`) and lets a throttle teach that cap
+place (:func:`may_take_slot`) and lets a throttle teach that cap
 (:func:`teach_throttle`). ``turn_`` and not ``run_``: like ``turn_session``, these are
 plain functions the turn body calls.
 """
@@ -45,7 +45,7 @@ def teach_throttle(exc: BaseException, session_key: str, client: Any) -> None:
     teach_from_throttle(exc, key=session_key, account=account_of(client))
 
 
-def may_take_shared_slot(turn: Any, info: Any) -> bool:
+def may_take_slot(turn: Any, info: Any) -> bool:
     """A shared start takes the parent's KAS place only while the parent's places are
     uncapped or its shared slot is free."""
     from kiro_crew.agent_sdk.kas_subagent_runs import parent_places_capped

@@ -435,10 +435,8 @@ def _turn_seams_case() -> dict[str, Any]:
     async def go() -> dict[str, Any]:
         out: dict[str, Any] = {}
         # Main has no such functions: its turn body (run_turn.py) inlined each answer.
-        if hasattr(turn_session, "may_take_shared_slot"):
-            out["shared"] = [
-                turn_session.may_take_shared_slot(_Turn(t), "info-1") for t in (False, True)
-            ]
+        if hasattr(turn_session, "may_take_slot"):
+            out["shared"] = [turn_session.may_take_slot(_Turn(t), "info-1") for t in (False, True)]
             out["park"] = await turn_session.park_for_dependency(
                 "subagent:a1", _Manager(), "info-1", "sig-429"
             )

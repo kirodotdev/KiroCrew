@@ -343,9 +343,7 @@ async def _run_inner_impl(
     # child gets its own; a start priced shared takes the top-up below. A KAS
     # parent's process holds a bounded number of children; the check reserves the
     # place in the same synchronous step, so racing starts cannot both take it.
-    use_session_sharing = (
-        plan.shared and not inherits_remote and _session.may_take_shared_slot(self, info)
-    )
+    use_session_sharing = plan.shared and not inherits_remote and _session.may_take_slot(self, info)
     # The run has placed itself: its reservation (or none) now counts toward the
     # parent's places instead of admission's prediction, and ``_exec_started``
     # now carries its in-startup count.

@@ -351,7 +351,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.subagent_manager.run_start", "_ensure_dedicated_start_priced_impl"),
         ("kiro_crew.subagent_manager.run_start", "_sharing_plan_impl"),
         ("kiro_crew.subagent_manager.run_start", "_should_use_session_sharing_impl"),
-        ("kiro_crew.subagent_manager.turn_session", "may_take_shared_slot"),
+        ("kiro_crew.subagent_manager.turn_session", "may_take_slot"),
         ("kiro_crew.subagent_manager.turn_session", "park_for_dependency"),
         ("kiro_crew.subagent_manager.turn_session", "refuse_unheld_mcp_selection"),
         ("kiro_crew.subagent_manager.turn_session", "sleep_before_retry"),

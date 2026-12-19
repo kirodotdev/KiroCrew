@@ -1227,7 +1227,7 @@ def harness_servers(client: Any, fused_names: Any) -> tuple[str, ...]:
 # learned throttle cap); off, each does what main's turn body did.
 
 
-def may_take_shared_slot(turn: Any, info: Any) -> bool:
+def may_take_slot(turn: Any, info: Any) -> bool:
     """Whether a shared start may take its parent's KAS place."""
     from kiro_crew.edition_locks import runtime_fabric_on
 
@@ -1235,7 +1235,7 @@ def may_take_shared_slot(turn: Any, info: Any) -> bool:
         return not turn._kas_shared_slot_taken(info)
     from kiro_crew.subagent_manager import turn_off_cap  # noqa: PLC0415 -- on only
 
-    return turn_off_cap.may_take_shared_slot(turn, info)
+    return turn_off_cap.may_take_slot(turn, info)
 
 
 def teach_throttle(exc: BaseException, session_key: str, client: Any) -> None:
