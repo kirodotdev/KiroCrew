@@ -132,6 +132,7 @@ async def test_the_kept_reply_carries_the_notes_sub_agent_record(state):
     status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
 
     assert status == 200, body
+    assert [v["content"] for v in variants] == [_REPLY]
     assert variants[0]["turn_stats"] == _NOTE_STATS
     assert variants[0][RECORD_META_KEY] == record
 
