@@ -308,10 +308,23 @@ than that budget, so there, in the flag, only a seed Crew governs carries them. 
 session's seed that the exclusion leaves out, recorded in this data home, carries the
 same rules; those equal to the session's own count as Crew's copy, not the project's
 (`_project_settings_restrictions_for`), both for the budget and for the pre-prompt
-re-read. A session whose own build failed, or a seed another data home wrote, has its
-copy read as the project's: carried inline, so on Windows such a session can fail to
-start. A Side Chat's seed carries them, so its seed matches a sibling's, while its
-envelope and its inline settings carry its own deny rules for the same paths instead.
+re-read. So does a seed Claude Code saved again: it adds a choice it saves there, such
+as a project MCP server turned off or a tool allowed for good, and its copy carried as
+the project's took the settings past 128 KiB, so the spawn failed with `E2BIG`. The
+file's content is the proof: with those choices dropped and Crew's key order back, it
+must be the bytes this data home recorded, so an owner's edit keeps every rule the
+project's. Only its asks
+equal to the session's own count as Crew's; its deny rules stay the project's, a
+crewmate worker's included. Even those asks stay while the settings carrying them fit
+one spawn's argument limit (`_CLAUDE_SETTINGS_ARG_LIMIT`: 32 pages on Linux,
+Windows' 32,767-character command line counted in UTF-16 code units, macOS's
+`ARG_MAX`), since a start there takes
+them and they keep the file's credential reads at the sensitive-path check; only past
+that limit does the budget leave them out. A session whose own
+build failed, or a seed another data home wrote, has its copy read as the project's:
+carried inline, so on Windows such a session can fail to start. A Side Chat's seed
+carries them, so its seed matches a sibling's, while its envelope and its inline
+settings carry its own deny rules for the same paths instead.
 Pinned by `test/test_claude_credential_ask_rules.py`.
 
 Claude's file-edit tools also ask before they write one of Crew's static write-protected
