@@ -203,6 +203,9 @@ class TestKeystonesAreSealedInEveryMode:
         # The owner's acknowledgement of the YOLO confirmation: a writable record
         # would let an agent pre-satisfy the confirmation the owner's YOLO pick shows.
         "yolo_ack.json",
+        # The owner's learned rules for a Bot's notes: a writable record would let a
+        # prompt-injected Bot silence its own notes to the owner.
+        "notification_bot_rules.json",
         # The Browser Harness prefix the unsandboxed gateway executes: a write
         # would choose the interpreter and the Chromium the gateway runs.
         "browser-harness",
