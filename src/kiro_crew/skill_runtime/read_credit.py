@@ -69,8 +69,7 @@ def _shell_segments_reading_content(command: str) -> list[tuple[list[str], str]]
     program, and the raw text of those words. The shared shell reader splits
     the line, so a quoted or escaped path holding a space is one word, a quote
     inside a comment opens nothing, and a here-document body is data. A
-    command's verb is its first word; leading environment assignments
-    (``FOO=bar cat x``) and absolute paths (``/bin/cat``) are tolerated.
+    command's verb is its first word, read by ``_read_verb``.
     """
     from kiro_crew import skills as sk  # circular import: the facade imports this module
     from kiro_crew.security import shell_commands, shell_normalizer
@@ -86,16 +85,39 @@ def _shell_segments_reading_content(command: str) -> list[tuple[list[str], str]]
                 stdin.append(target.raw if target is not None else glued)
         text = " ".join([*(w.raw for w in cmd.argv), *stdin])
         words = shell_normalizer._shell_tokens(text)
-        for token in words:
-            if "=" in token and not token.startswith("-"):
-                continue  # leading VAR=value assignment
-            verb = token.rsplit("/", 1)[-1]
-            if verb in sk._SHELL_READ_VERBS:
-                # Not the whole line: a write or here-string target is not read, and a
-                # quoted substitution stays one placeholder step.
-                reading.append((words, text))
-            break  # only the command's first word is its verb
+        raw_argv = [w.raw for w in cmd.argv]
+        # The shell-decoded words read `c"at"` as `cat`; the raw ones keep the
+        # backslashes of `C:\Windows\System32\more.com`.
+        decoded = ["".join(shell_normalizer._shell_tokens(raw)) for raw in raw_argv]
+        verbs = {_read_verb(decoded), _read_verb([raw.strip("'\"") for raw in raw_argv])}
+        if verbs & sk._SHELL_READ_VERBS:
+            # Not the whole line: a write or here-string target is not read, and a
+            # quoted substitution stays one placeholder step.
+            reading.append((words, text))
     return reading
+
+
+def _read_verb(words: list[str]) -> str:
+    """The program a command's words run, as a lower-case bare name.
+
+    Its first word past leading ``VAR=value`` assignments, without a directory
+    (``/bin/cat``, ``C:\\Windows\\System32\\more.com``) or a ``.exe``/``.com``
+    suffix. ``cmd /c type x`` runs ``type``. Case-insensitive, as a Windows
+    shell reads ``Get-Content`` and ``TYPE``.
+    """
+    from kiro_crew.program_name import windows_program_name
+    from kiro_crew.security.argv_rules import _cmd_line_args
+
+    words = list(words)
+    while words and "=" in words[0] and not words[0].startswith("-"):
+        words.pop(0)  # leading VAR=value assignment
+    while words:
+        name = windows_program_name(words[0])
+        rest = _cmd_line_args(words[1:]) if name == "cmd" else None
+        if not rest:
+            return name
+        words = rest
+    return ""
 
 
 def _served_key_by_realpath(loader: SkillsLoader) -> dict[str, str]:
