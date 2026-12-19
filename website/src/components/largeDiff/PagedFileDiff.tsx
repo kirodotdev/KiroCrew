@@ -82,11 +82,14 @@ function Stats({ summary }: { summary: FileDiffSummary }) {
   )
 }
 
-export default function PagedFileDiff({ path, fileName, initialBase = 'head', slot, change, recorded, options, autoLineByLine = true, className = '' }: {
+export default function PagedFileDiff({ path, fileName, initialBase = 'head', initialView, slot, change, recorded, options, autoLineByLine = true, className = '' }: {
   /** Absolute path of the file on the gateway host. */
   path: string
   fileName?: string
   initialBase?: FileDiffBase
+  /** The view to open on instead of the kind's default: `text` for a pair whose
+   *  bytes are not UTF-8, which a parsing view would draw as equal. */
+  initialView?: FileDiffView
   /** The chat this view belongs to: enables the `snapshot` base. */
   slot?: string | null
   /** The recorded chat edit shown (`FileDiffSummaryParams.change`): a newer
@@ -106,7 +109,7 @@ export default function PagedFileDiff({ path, fileName, initialBase = 'head', sl
   useLanguageGeneration()
   const name = fileName || pathBasename(path) || path
   const [base, setBase] = useState<FileDiffBase>(initialBase)
-  const [view, setView] = useState<FileDiffView | null>(null)
+  const [view, setView] = useState<FileDiffView | null>(initialView ?? null)
   // A tab reused for another recorded change starts from that change's own
   // base: a base picked while the earlier one was shown would compare the file
   // with git instead of showing this change, or saying that it expired.
@@ -115,7 +118,7 @@ export default function PagedFileDiff({ path, fileName, initialBase = 'head', sl
   if (shownChange !== change) {
     setShownChange(change)
     setBase(initialBase)
-    setView(null)
+    setView(initialView ?? null)
   }
   const baseRef = useRef<HTMLElement>(null)
   // `autoLineByLine` is the view being on screen: a hidden tab stops asking.
@@ -242,7 +245,7 @@ export default function PagedFileDiff({ path, fileName, initialBase = 'head', sl
           </Badge>
         )}
         <span className="flex-1" />
-        <DiffBasePicker key={shownChange ?? ''} ref={baseRef} base={base} slot={slot} onChange={next => { setBase(next); setView(null) }} />
+        <DiffBasePicker key={shownChange ?? ''} ref={baseRef} base={base} slot={slot} onChange={next => { setBase(next); setView(initialView ?? null) }} />
         {summary && <ViewSwitcher views={summary.views} view={summary.view} onChange={setView} />}
         {editor && summary?.new.exists && <OpenInEditorLink editor={editor} line={editorLine} />}
       </div>

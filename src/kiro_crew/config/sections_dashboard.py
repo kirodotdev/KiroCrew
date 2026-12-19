@@ -82,6 +82,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
+    # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
+    # background compaction for KAS dashboard chats (not cron) and stops Crew's own
+    # threshold compaction on them.
+    "background_compaction",
     "bot_chat_app_tools",
     "bridge_approvals",
     "chat_runtime_sharing",

@@ -5790,6 +5790,274 @@
         ],
         "type": "object"
       },
+      "OwnerBotAvatarStaged": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "staged": {
+            "type": "boolean"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "staged"
+        ],
+        "type": "object"
+      },
+      "OwnerBotAvatarUpload": {
+        "properties": {
+          "file": {
+            "format": "binary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
+      "OwnerBotConfig": {
+        "additionalProperties": true,
+        "description": "One Bot's row of the roster (GET /api/members). A value that reads like a credential is shown masked.",
+        "properties": {
+          "acp_backend": {
+            "description": "The harness the Bot's chats start on; empty follows the default. Not in the roster row.",
+            "type": "string"
+          },
+          "approval_mode": {
+            "type": "string"
+          },
+          "autocompact_pct": {
+            "type": "number"
+          },
+          "description": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "kiro_agent": {
+            "type": "string"
+          },
+          "max_workers": {
+            "type": "integer"
+          },
+          "memory_store": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reasoning_effort": {
+            "type": "string"
+          },
+          "session_color": {
+            "description": "Not in the roster row.",
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "source": {
+            "description": "The Bot's stored source, the value PATCH writes, not the roster row's display category.",
+            "type": "string"
+          },
+          "starters": {
+            "description": "The prompts the Bot's empty chat offers. Left out when starters_masked is true.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "starters_masked": {
+            "description": "Present and true when a stored starter is masked, so starters is left out and PATCH refuses a starters list (409 starters_masked).",
+            "type": "boolean"
+          },
+          "worker_conducts": {
+            "type": "boolean"
+          },
+          "worker_model": {
+            "type": "string"
+          },
+          "worker_reasoning_effort": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "slug"
+        ],
+        "type": "object"
+      },
+      "OwnerBotConfigSaved": {
+        "description": "The answer of PUT /api/agents/{name}.",
+        "properties": {
+          "memory_store": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "starters": {
+            "description": "The starters saved, when the body carried a starters list.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "starters_left_out": {
+            "description": "Each starter value left out or cut, when the body carried a starters list.",
+            "items": {
+              "properties": {
+                "characters": {
+                  "description": "Present when reason is dropped_characters; each character taken out, once, as U+XXXX.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "place": {
+                  "description": "The value's 1-based place in the list sent.",
+                  "type": "integer"
+                },
+                "reason": {
+                  "enum": [
+                    "not_text",
+                    "empty",
+                    "too_long",
+                    "credential",
+                    "repeated",
+                    "over_limit",
+                    "dropped_characters"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "place",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "ok",
+          "name"
+        ],
+        "type": "object"
+      },
+      "OwnerBotConfigUpdate": {
+        "additionalProperties": false,
+        "description": "The fields to change (PUT /api/agents/{name}); a field left out keeps its value. Any other field is 400 invalid_request.",
+        "properties": {
+          "acp_backend": {
+            "type": "string"
+          },
+          "approval_mode": {
+            "enum": [
+              "normal",
+              "trust_reads",
+              "trust"
+            ]
+          },
+          "autocompact_pct": {
+            "type": "number"
+          },
+          "avatar": {
+            "description": "The face; {} resets it to the one made from the name, and null is 400 invalid_request. To put a picture staged by POST .../avatar in place: {\"kind\": \"image\", \"promote\": true, \"token\": <the upload's token>}.",
+            "type": "object"
+          },
+          "dashboard_card_send": {
+            "type": "boolean"
+          },
+          "description": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "expected_approval_mode": {
+            "description": "The mode the caller last read; 409 approval_mode_conflict when it changed since. Only beside approval_mode.",
+            "type": "string"
+          },
+          "expected_kiro_agent": {
+            "description": "The template the caller last read; 409 stale_binding when it changed since. Only with kiro_agent as the one other field.",
+            "type": "string"
+          },
+          "kiro_agent": {
+            "type": "string"
+          },
+          "max_workers": {
+            "type": "integer"
+          },
+          "model": {
+            "description": "A model id; an empty string follows the default, and null is 400 invalid_request.",
+            "type": "string"
+          },
+          "reasoning_effort": {
+            "type": "string"
+          },
+          "session_color": {
+            "type": "string"
+          },
+          "show_sessions_in_list": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          },
+          "star_order": {
+            "type": "integer"
+          },
+          "starred": {
+            "type": "boolean"
+          },
+          "starters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "triggers": {
+            "type": "string"
+          },
+          "worker_conducts": {
+            "type": "boolean"
+          },
+          "worker_model": {
+            "type": "string"
+          },
+          "worker_reasoning_effort": {
+            "type": "string"
+          },
+          "workspace": {
+            "description": "A workspace name; a blank one is 400 invalid_request.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "OwnerBotGoals": {
         "description": "A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.",
         "properties": {
@@ -5864,6 +6132,17 @@
           "removed_key_result",
           "removed_goal",
           "limits"
+        ],
+        "type": "object"
+      },
+      "OwnerBotRemoved": {
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
         ],
         "type": "object"
       },
@@ -6944,7 +7223,7 @@
     }
   },
   "info": {
-    "description": "The 73 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 77 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -11687,6 +11966,379 @@
         "x-crew-status": "available",
         "x-crew-tier": "owner",
         "x-crew-wraps": "GET /api/members"
+      }
+    },
+    "/v1/crew/owner/bots/{slug}": {
+      "delete": {
+        "description": "Proposed amendment, 2026-12-18. Removes the Bot as the dashboard's DELETE /api/agents/{name} does, from the same handler: its memory store and crew log stay. The default agent cannot be removed (409), and a Bot made again under the same name since its slug was read is kept (409 changed_since_apply). A Bot that config.local.json sets at all is kept (409 config_overlay_owned) and nothing is removed: that file overrides config.json, so remove the Bot there instead. GET still reads it. A second call answers 404 not_found, so a retry is safe without an Idempotency-Key. The removal files an audit row with the caller and the Bot, and writes the Global memory line the dashboard's removal writes. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is removed. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential.",
+        "operationId": "deleteOwnerBot",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).",
+            "in": "query",
+            "name": "member",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotRemoved"
+                }
+              }
+            },
+            "description": "Removed",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Remove one Bot (Owner view)",
+        "tags": [
+          "bots"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:manage",
+        "x-crew-spec-operation-id": "delete_v1_crew_owner_bots_slug",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "DELETE /api/agents/{name}"
+      },
+      "get": {
+        "description": "Proposed amendment, 2026-12-18. One Bot's configuration: its row of GET /api/members, the roster GET /v1/crew/owner/bots also serves, from the same handler, with acp_backend and session_color added, which that row leaves out. It carries every field PATCH can change: the model, reasoning effort, worker settings, approval mode, workspace, template (kiro_agent), display name, description and face. When the Bot stores a starter the roster masks, starters is left out and starters_masked is true, since the list shown would not be the stored one. 404 not_found when no Bot has the slug; 409 ambiguous_slug when several do and member does not pick one. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "getOwnerBot",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).",
+            "in": "query",
+            "name": "member",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotConfig"
+                }
+              }
+            },
+            "description": "The Bot's row of the roster",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "One Bot's configuration (Owner view)",
+        "tags": [
+          "bots"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:manage",
+        "x-crew-spec-operation-id": "get_v1_crew_owner_bots_slug",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "GET /api/members"
+      },
+      "patch": {
+        "description": "Proposed amendment, 2026-12-18. Changes the fields the body names and leaves every other field as it is. It runs the handler of the Bot profile's PUT /api/agents/{name}, with the same checks and the same body; its refusals keep their codes in the contract error body (invalid_model, approval_mode_conflict, mode_disabled_by_policy and the others). expected_approval_mode, sent beside approval_mode, makes a write a compare-and-set: 409 approval_mode_conflict when the stored mode is no longer the one sent; without approval_mode it is 400 invalid_request. expected_kiro_agent does the same for a PATCH whose only change is kiro_agent (409 stale_binding); beside any other field it is 400 invalid_request. A compare field and the field it guards must be plain strings: null, or a value that still holds the roster's mask, is 400 invalid_request. Any other field whose value still holds the mask is kept as it is when the value is the one GET shows, and is otherwise 400 invalid_request with the field in param. A starters list for a Bot whose GET answers starters_masked is 409 starters_masked with param starters: the list replaces the stored one and would delete the starter GET does not show. A field the body names that is not in OwnerBotConfigUpdate is 400 invalid_request with the field in param, and nothing is written. The save writes the Global memory line the profile's save writes. A Bot with a member id made again under the same name since its slug was read is not changed (409 changed_since_apply). A Bot that config.local.json sets at all, one field or the whole Bot, is not changed here: the PATCH is 409 config_overlay_owned and nothing is written, because that file overrides config.json; change the Bot in that file instead. GET still reads it. Every changed field files one audit row with the caller, the Bot, the field and its value before and after; a change that can give the Bot more trust (approval_mode trust_reads or trust, worker_conducts turned on) is recorded before it is made, and is not made (503 audit_unavailable) when the record cannot be written. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential.",
+        "operationId": "updateOwnerBot",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).",
+            "in": "query",
+            "name": "member",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerBotConfigUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotConfigSaved"
+                }
+              }
+            },
+            "description": "Saved",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Change one Bot's configuration (Owner view)",
+        "tags": [
+          "bots"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:manage",
+        "x-crew-spec-operation-id": "patch_v1_crew_owner_bots_slug",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/agents/{name}"
+      }
+    },
+    "/v1/crew/owner/bots/{slug}/avatar": {
+      "post": {
+        "description": "Proposed amendment, 2026-12-18. Stages a PNG, JPEG or WEBP picture for the Bot, from the handler of the dashboard's POST /api/agents/{name}/avatar; nothing the roster shows changes yet. A PATCH of the same Bot with avatar {\"kind\": \"image\", \"promote\": true, \"token\": <the token this call answered>} then puts the staged picture in place. 413 avatar_too_large past the dashboard's size cap. A Bot with a member id made again under the same name since its slug was read gets no picture (409 changed_since_apply). A Bot that config.local.json sets at all gets no picture (409 config_overlay_owned) and nothing is stored: that file overrides config.json, so change the Bot there instead. GET still reads it. The host owner's credential is required; authenticated remote access is allowed. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is stored.",
+        "operationId": "createOwnerBotAvatar",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).",
+            "in": "query",
+            "name": "member",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerBotAvatarUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotAvatarStaged"
+                }
+              }
+            },
+            "description": "Staged",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Stage a picture for one Bot (Owner view)",
+        "tags": [
+          "bots"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:manage",
+        "x-crew-spec-operation-id": "post_v1_crew_owner_bots_slug_avatar",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "POST /api/agents/{name}/avatar"
       }
     },
     "/v1/crew/owner/bots/{slug}/goals": {

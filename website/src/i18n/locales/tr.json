@@ -6442,6 +6442,7 @@
       "reason_unreadable": "Dosya okunamadı.",
       "reason_base_missing": "Bu dosya, karşılaştırmak için seçtiğiniz şeyde yok.",
       "reason_unknown_ref": "“{{ref}}” adında bir commit, dal veya etiket yok.",
+      "reason_invalid_base": "Bu revizyon adı kabul edilmiyor: bir ad en fazla 255 karakter olabilir.",
       "reason_unmerged": "Bu dosya bir birleştirmenin ortasında, bu yüzden karşılaştırılacak hazırlanan bir kopyası yok.",
       "reason_still_changing": "Sohbet bu dosyayı hâlâ düzenliyor. Bitince yeniden deneyin.",
       "reason_no_snapshot": "Bu sohbet, düzenlemesinden önceki dosyanın tam bir kopyasını saklamadı.",
@@ -9697,6 +9698,9 @@
       "save_row": "Yan yana kaydet",
       "share_text_one": "{{productName}} ile {{year}} yılım: Ajanlarım {{hours}} saat çalıştı. Kendi ekibinizi kurun: {{url}}",
       "share_text_other": "{{productName}} ile {{year}} yılım: Ajanlarım {{hours}} saat çalıştı. Kendi ekibinizi kurun: {{url}}",
+      "share_sites_unavailable": "Paylaşım yapabileceğiniz sitelerin listesi yüklenmedi. “Paylaş” menüsünü kapatın, ardından “Paylaş” düğmesine yeniden basın.",
+      "share_sites_unavailable_all": "Paylaşım yapabileceğiniz sitelerin listesi yüklenmedi. “Paylaş” düğmesine yeniden basın.",
+      "share_sites_unavailable_held": "Paylaşım yapabileceğiniz sitelerin listesi yüklenmedi.",
       "share_text_plain": "{{productName}} ile {{year}} yılım. Kendi ekibinizi kurun: {{url}}",
       "toast_saved": "{{name}} kaydedildi",
       "toast_saved_all_one": "{{count}} görsel kaydedildi.",
@@ -11739,13 +11743,15 @@
       },
       "mcpLoadingBar": {
         "list_label": "Bu oturumdaki MCP sunucuları",
-        "not_counted": "Sayılmayan: {{n}}",
-        "ready_of_total": "{{total}} MCP sunucusundan {{ready}} tanesi hazır",
-        "state_connecting": "Bağlanıyor",
+        "ready_of_total": "{{ready}} / {{total}} MCP, {{total}} MCP sunucusundan {{ready}} tanesi hazır",
+        "ring_count": "{{ready}} / {{total}} MCP",
+        "connecting_count_one": "{{n}} bağlanıyor",
+        "connecting_count_other": "{{n}} bağlanıyor",
+        "connected_count_one": "{{n}} az önce bağlandı",
+        "connected_count_other": "{{n}} az önce bağlandı",
         "state_disabled": "Kapalı",
         "state_registry_dropped": "İlke gereği dışarıda bırakıldı",
-        "still_connecting": "MCP sunucuları hâlâ bağlanıyor. Her biri bağlandıkça araçları görünür.",
-        "untracked": "Bazı sunucular izlenmiyor"
+        "still_connecting": "MCP sunucuları hâlâ bağlanıyor. Her biri bağlandıkça araçları görünür."
       },
       "mcpOAuthBanner": {
         "authenticated": "kimliği doğrulandı.",
@@ -12056,11 +12062,12 @@
         "kind_private_key": "bir özel anahtar",
         "kind_token": "bir API belirteci",
         "preview_label": "Kart önizlemesi",
+        "retry_sites": "Siteleri yeniden yükle",
         "sensitive_in_caption": "Paylaşmadan önce — gönderi metninde şunlar var: {{kinds}}",
         "sensitive_in_card": "Paylaşmadan önce — kartta şunlar var: {{kinds}}",
         "share_on_linkedin": "LinkedIn'de paylaş",
         "share_on_x": "X'te paylaş",
-        "sites_unavailable": "Hangi sitelerde paylaşım yapabileceğiniz denetlenemediği için hiçbir site sunulmuyor. Daha sonra yeniden deneyin.",
+        "sites_unavailable": "Paylaşım yapabileceğiniz sitelerin listesi yüklenmedi. “Yeniden dene” düğmesine basın.",
         "title": "Sosyal medyada paylaş",
         "withdrawn_by_policy": "Paylaşım, ilke gereği kapatıldı. Metninizi saklamak istiyorsanız şimdi kopyalayın — bu iletişim kutusunu kapattığınızda kaydedilmez."
       },
@@ -14174,7 +14181,10 @@
         "usage_limit_windows": "Kullanım sınırı süreleri",
         "usage_limit_windows_desc": "Bir Kiro kullanım sınırı süresini (5 saatlik, haftalık veya aylık) bildirdiğinde, hata kartı hangisinin dolduğunu ve ne zaman sıfırlanacağını söyler; kullanım rozeti ve açılır penceresi her süre için bir çubuk gösterir.",
         "usage_limit_pause": "Kullanım sınırınız sıfırlanana kadar ajan çalışmasını duraklat",
-        "usage_limit_pause_desc": "Planınızın kullanım sınırı dolduğunda ve ne zaman sıfırlanacağını bildirdiğinde, {{productName}}'un kendi alt ajanları, zamanlanmış işleri ve arka plan görevleri başarısız olmak yerine sıfırlanmayı bekler. Her sınır için tek bir bildirim alırsınız."
+        "usage_limit_pause_desc": "Planınızın kullanım sınırı dolduğunda ve ne zaman sıfırlanacağını bildirdiğinde, {{productName}}'un kendi alt ajanları, zamanlanmış işleri ve arka plan görevleri başarısız olmak yerine sıfırlanmayı bekler. Her sınır için tek bir bildirim alırsınız.",
+        "background_compaction": "Uzun Kiro Agent sohbetlerini önceden özetle",
+        "background_compaction_desc": "{{productName}} uzun bir sohbetin özetini önceden yazar, böylece sohbet geçmişini kısaltmak için daha az durur. Zamanlanmış işler dahil değildir.",
+        "background_compaction_cost": "Her özet, sohbetin modeline bir istek daha gönderir ve kredi harcar."
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",

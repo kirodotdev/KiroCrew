@@ -19,15 +19,20 @@ time, so a single line of any length costs bounded memory. A patch line longer t
 
 Lines end at ``\\n`` only, as git reads them; the texts were normalized to
 ``\\n`` endings before they were diffed.
+
+The writers take the engine's deadline as *check*, a call that raises once it has
+passed; a walk calls it every :data:`_CHECK_EVERY_READS` reads, so indexing a
+large text stops with the rest of the computation.
 """
 
 from __future__ import annotations
 
 import bisect
+import codecs
 import json
 import re
 import struct
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
@@ -50,21 +55,33 @@ _OFFSET = struct.Struct("<q")
 _HUNK_HEADER_RE = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 #: Bytes one read of a walk takes; also the most of a line kept to classify it.
 _READ_PIECE = 64 * 1024
+#: Reads (each at most :data:`_READ_PIECE` bytes) between two deadline checks.
+_CHECK_EVERY_READS = 1024
 
 
-def _iter_lines(fh: IO[bytes]) -> Iterator[tuple[int, int, bytes, bool]]:
+def _iter_lines(
+    fh: IO[bytes], check: Callable[[], object] | None = None
+) -> Iterator[tuple[int, int, bytes, bool]]:
     """``(offset, length, head, newline)`` of each line of *fh*.
 
     *length* counts the newline, *newline* says whether the line has one, and
-    *head* holds its first bytes, at most :data:`_READ_PIECE` of them.
+    *head* holds its first bytes, at most :data:`_READ_PIECE` of them. *check*
+    is called every :data:`_CHECK_EVERY_READS` reads.
     """
     offset = 0
+    reads = 0
     while True:
+        reads += 1
+        if check is not None and reads % _CHECK_EVERY_READS == 0:
+            check()
         piece = fh.readline(_READ_PIECE)
         if not piece:
             return
         head, length = piece, len(piece)
         while not piece.endswith(b"\n"):
+            reads += 1
+            if check is not None and reads % _CHECK_EVERY_READS == 0:
+                check()
             piece = fh.readline(_READ_PIECE)
             if not piece:
                 break
@@ -155,14 +172,14 @@ class _Segmenter:
         self.segments += 1
 
 
-def index_patch(patch: Path, out: Path) -> PatchStats:
+def index_patch(patch: Path, out: Path, check: Callable[[], object] | None = None) -> PatchStats:
     """Write ``hunks.bin`` for *patch* to *out*; the patch's counts (whole hunks)."""
     hunks = additions = deletions = 0
     in_hunk = False
     suffix = (0, 0)
     with safe_open.open_read(patch) as fin, safe_open.open_write(out) as fout:
         seg = _Segmenter(fout)
-        for offset, length, head, newline in _iter_lines(fin):
+        for offset, length, head, newline in _iter_lines(fin, check):
             if head.startswith(b"@@"):
                 m = _HUNK_HEADER_RE.match(head)
                 if m:
@@ -218,26 +235,44 @@ def hunk_count(hunks_bin: Path) -> int:
 _ESCAPE_LEAD = re.compile(r"(?<!\\)\\+(?=x[0-9A-Fa-f]{2}|[\udc80-\udcff])")
 
 
-def _shown(data: bytes) -> str:
+def _shown(data: bytes, escape: bool | None = None) -> str:
     """*data* as the viewer draws it.
 
     Text that is UTF-8 is drawn as it is. Where a byte is not UTF-8 it is drawn as its
-    own escape (``\\xe9``), and a run of literal backslashes of the same piece that leads
-    into such an escape, or into a byte that is drawn as one, is doubled, so a file that
-    holds the four characters ``\\xe9`` is not drawn like the byte ``E9``, and two
-    different bytes read as two different texts. Any other backslash (``C:\\temp``,
-    ``C:\\\u00e9``) is left as it is.
+    own escape (``\\xe9``), and a run of literal backslashes that leads into such an
+    escape, or into a byte that is drawn as one, is doubled, so a file that holds the
+    four characters ``\\xe9`` is not drawn like the byte ``E9``, and two different bytes
+    read as two different texts. Any other backslash (``C:\\temp``, ``C:\\\u00e9``) is
+    left as it is.
+
+    *escape* is the diff's one policy (:func:`holds_non_utf8` of either side): True
+    doubles such a run in every piece, valid UTF-8 or not, so a byte in one hunk and
+    the text of its escape in another still read apart. None decides per piece.
     """
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        text = data.decode("utf-8", errors="surrogateescape")
-        text = _ESCAPE_LEAD.sub(lambda match: match.group(0) * 2, text)
-        # Back to bytes and out again: the decoder writes each undecodable byte as its
-        # escape without a Python string per byte.
-        return text.encode("utf-8", errors="surrogateescape").decode(
-            "utf-8", errors="backslashreplace"
-        )
+    if escape is not True:
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+    text = data.decode("utf-8", errors="surrogateescape")
+    text = _ESCAPE_LEAD.sub(lambda match: match.group(0) * 2, text)
+    # Back to bytes and out again: the decoder writes each undecodable byte as its
+    # escape without a Python string per byte.
+    return text.encode("utf-8", errors="surrogateescape").decode("utf-8", errors="backslashreplace")
+
+
+def holds_non_utf8(text: Path) -> bool:
+    """Whether *text* holds a byte sequence that is not UTF-8, read in bounded pieces."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    with safe_open.open_read(text) as fin:
+        while True:
+            piece = fin.read(_READ_PIECE * 16)
+            try:
+                decoder.decode(piece, final=not piece)
+            except UnicodeDecodeError:
+                return True
+            if not piece:
+                return False
 
 
 def _range(count: int, start: int) -> str:
@@ -267,12 +302,19 @@ def _cut_utf8(data: bytes) -> bytes:
 
 
 def read_hunks(
-    patch: Path, hunks_bin: Path, start: int, count: int, *, max_bytes: int | None = None
+    patch: Path,
+    hunks_bin: Path,
+    start: int,
+    count: int,
+    *,
+    max_bytes: int | None = None,
+    escape: bool | None = None,
 ) -> list[Hunk]:
     """Segments ``start .. start + count - 1`` (0-based), clipped to those that exist.
 
     With *max_bytes*, the page stops before the segment that would take its patch
-    text past it; the first segment is always returned.
+    text past it; the first segment is always returned. *escape* is the diff's
+    drawing policy for :func:`_shown`.
     """
     total = hunk_count(hunks_bin)
     start = max(0, start)
@@ -311,7 +353,7 @@ def read_hunks(
                 f"@@ -{_range(old_lines, old_start)} +{_range(new_lines, new_start)} @@"
                 + suffix.decode("utf-8", errors="replace")
             )
-            text = _shown(body).removesuffix("\n")
+            text = _shown(body, escape).removesuffix("\n")
             # The page is charged what it carries: a byte that is not UTF-8 is drawn as a
             # four-character escape, so the source size is not the size of the answer.
             rendered = len(header.encode("utf-8")) + 1 + len(text.encode("utf-8"))
@@ -335,23 +377,23 @@ def read_hunks(
     return out
 
 
-def index_lines(text: Path, out: Path) -> int:
+def index_lines(text: Path, out: Path, check: Callable[[], object] | None = None) -> int:
     """Write ``<side>.lines.bin`` for *text* to *out*; the text's line count."""
     lines = 0
     with safe_open.open_read(text) as fin, safe_open.open_write(out) as fout:
         # A final line with no newline is still a line: the walk yields it too.
-        for offset, _length, _head, _newline in _iter_lines(fin):
+        for offset, _length, _head, _newline in _iter_lines(fin, check):
             if lines % LINE_STRIDE == 0:
                 fout.write(_OFFSET.pack(offset))
             lines += 1
     return lines
 
 
-def index_sheets(text: Path, out: Path) -> None:
+def index_sheets(text: Path, out: Path, check: Callable[[], object] | None = None) -> None:
     """Write ``<side>.sheets.json``: ``[[line, name], ...]`` of each ``### Sheet:`` line."""
     found: list[list[int | str]] = []
     with safe_open.open_read(text) as fin:
-        for number, (_offset, _length, head, _newline) in enumerate(_iter_lines(fin), 1):
+        for number, (_offset, _length, head, _newline) in enumerate(_iter_lines(fin, check), 1):
             if head.startswith(SHEET_HEADER):
                 name = head[len(SHEET_HEADER) :].rstrip(b"\n")
                 found.append([number, name.decode("utf-8", errors="replace")])
@@ -393,6 +435,7 @@ def read_lines(
     *,
     max_bytes: int | None = None,
     cuts: list[tuple[int, int]] | None = None,
+    escape: bool | None = None,
 ) -> list[str]:
     """Lines ``start .. start + count - 1`` (1-based) of *text*, without their newline.
 
@@ -401,7 +444,8 @@ def read_lines(
     appended to it, so a caller can say the line is not whole. With
     *max_bytes*, the page stops before the line that would take its text past
     that many bytes, so it may hold fewer than *count*; it always holds at
-    least one line when one is there.
+    least one line when one is there. *escape* is the diff's drawing policy for
+    :func:`_shown`.
     """
     if start < 1 or count <= 0:
         return []
@@ -438,7 +482,7 @@ def read_lines(
             cut = whole > len(data)
             if cut:
                 data = _cut_utf8(data)
-            shown = _shown(data)
+            shown = _shown(data, escape)
             # Charged as drawn (a byte that is not UTF-8 becomes a four-character escape).
             rendered = len(shown.encode("utf-8"))
             if max_bytes is not None and out and used + rendered > max_bytes:

@@ -750,7 +750,7 @@ class TestTurningItOnAnswersItsSubAgentCards:
             get_slot={mine.key: mine, theirs.key: theirs}.get,
         )
         monkeypatch.setattr(interaction_coordinator, "is_override_record", lambda r: True)
-        monkeypatch.setattr(child_deny_override, "yolo_would_pass", lambda s, r: True)
+        monkeypatch.setattr(child_deny_override, "yolo_would_pass", lambda s, r, _stops: True)
         answered: list[str] = []
         monkeypatch.setattr(
             interaction_coordinator.ApprovalCoordinator,

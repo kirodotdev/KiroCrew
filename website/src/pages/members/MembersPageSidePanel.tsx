@@ -67,6 +67,11 @@ import { type MembersPageDrawers } from './useMembersPageDrawers'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { isWakeKey, isWakeOf } from '../../lib/crewWorkers'
+import { useStore } from 'react-redux'
+import { lookupClosedSession, noLaterPick, openClosedSession } from '../../lib/openClosedSession'
+import type { ClosedSessionActions } from '../../components/markdown/contexts'
+import { hearConfirms } from '../../components/ConfirmDialog'
+import { useAppDispatch, type RootState } from '../../store'
 
 /** The chat side panel's right-dock mount preset — module-pure, so one
  *  constant serves every render. */
@@ -257,8 +262,14 @@ export function useMembersPageSidePanel({
   // key, which the Bot thread's composer gives up (MembersPageThread).
   const [panelSessionFocused, setPanelSessionFocused] = useState(false)
   const openPanelSession = activeMemberKey ? openSessionBy[activeMemberKey] ?? null : null
+  // The latest session pick on this page, which supersedes a closed-session click
+  // that has not resumed yet (`closedSessionActions`): another such click, a
+  // session opened in the panel, another Bot, or leaving the page.
+  const closedClickRef = useRef(0)
+  useEffect(() => () => { closedClickRef.current += 1 }, [activeMemberKey])
   const setOpenPanelSession = useCallback((key: string | null) => {
     if (!activeMemberKey) return
+    if (key) closedClickRef.current += 1
     setOpenSessionBy((prev) => {
       const next = { ...prev }
       if (key) next[activeMemberKey] = key
@@ -511,6 +522,34 @@ export function useMembersPageSidePanel({
     if (!schedAtStakeRef.current()) { openSessionOnChatPage(key); return }
     void schedGuardRef.current().then((ok) => { if (ok) openSessionOnChatPage(key) })
   }, [openSessionOnChatPage, schedAtStakeRef, schedGuardRef])
+  // A link to a CLOSED session (#55751): looked up the way the chat page looks it
+  // up, and its click resumes the session, then leaves for `/chat` (a bare `?sid=`
+  // names no open session there). Once the check finds the session, it asks the
+  // page's whole leave guard, so a kept draft or modal edit resumes nothing.
+  const dispatch = useAppDispatch()
+  const pickStore = useStore<RootState>()
+  const closedSessionActions = useMemo<ClosedSessionActions>(() => ({
+    lookup: lookupClosedSession,
+    open: async (session) => {
+      // Superseded before it resumes by a later pick here (`closedClickRef`) or
+      // anywhere (`noLaterPick`), or by any other question asked meanwhile.
+      const click = ++closedClickRef.current
+      const noLater = noLaterPick(pickStore.getState)
+      let asked = false
+      const stopHearing = hearConfirms(() => { asked = true })
+      try {
+        const outcome = await openClosedSession(
+          { ...session, leaveSplit: true }, dispatch, showActionError,
+          () => click === closedClickRef.current && noLater() && !asked,
+          () => { stopHearing(); return schedGuardRef.current() },
+        )
+        if (outcome === 'opened') navigate('/chat')
+        return outcome
+      } finally {
+        stopHearing()
+      }
+    },
+  }), [dispatch, navigate, pickStore, schedGuardRef, showActionError])
   const drivingSessions = useMemo(() => {
     if (!activeMemberKey) return []
     // Every session in the mate's tree, by the server's own `mate_root` stamp: an
@@ -592,7 +631,7 @@ export function useMembersPageSidePanel({
     dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
     sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, revealPanelAfterOpen, openArtifact,
     openFile, openWorkingTreeDiff, saveFile, submitComments, runInTerminalScope, openFileGuarded, openFolderGuarded, openArtifactGuarded,
-    openSessionGuarded, drivingSessions, openPanelSession, setOpenPanelSession, openSessionInPanel, slotsLoaded,
+    openSessionGuarded, closedSessionActions, drivingSessions, openPanelSession, setOpenPanelSession, openSessionInPanel, slotsLoaded,
     panelSessionFocused, setPanelSessionFocused, browserFollowKeys, browserFollowTitles, watchSessionBrowser,
     dashboardPreviewLink, focusPanelTab, leaveDashboardPreview, requestCloseOverlay, activeTabId,
     ...historySearch,

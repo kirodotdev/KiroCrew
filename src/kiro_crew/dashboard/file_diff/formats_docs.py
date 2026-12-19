@@ -90,7 +90,9 @@ def _block(text: str) -> str:
 _JSON_MIME = re.compile(r"application/(?:[^/\s]*\+)?json")
 
 
-def _payload_summary(mime: str, value: Any, *, redacted: bool = False) -> str:
+def _payload_summary(
+    mime: str, value: Any, *, redacted: bool = False, key: bytes | None = None
+) -> str:
     """``N bytes, crc XXXXXXXX`` for a notebook output payload.
 
     The size is the bytes it holds (base64 decoded, text encoded). The CRC-32 of the
@@ -120,7 +122,7 @@ def _payload_summary(mime: str, value: Any, *, redacted: bool = False) -> str:
     # The kind of payload is hashed too: the array ``[1, 23]`` and the string ``"[1, 23]"``
     # hold the same characters.
     crc = zlib.crc32(text.encode("utf-8", errors="replace"), 1 if is_data else 0)
-    return f"{size} bytes, crc {fingerprint.shown(f'{crc:08x}', redacted=redacted)}"
+    return f"{size} bytes, crc {fingerprint.shown(f'{crc:08x}', redacted=redacted, key=key)}"
 
 
 #: nbformat 3's short payload keys and the MIME type each one names.
@@ -141,7 +143,7 @@ _LEGACY_NON_PAYLOAD_KEYS = frozenset(
 )
 
 
-def _output_lines(output: dict, *, redacted: bool = False) -> str:
+def _output_lines(output: dict, *, redacted: bool = False, key: bytes | None = None) -> str:
     kind = str(output.get("output_type", ""))
     if kind == "stream":
         return f"--- output: stream ({output.get('name', 'stdout')})\n" + _block(
@@ -169,7 +171,9 @@ def _output_lines(output: dict, *, redacted: bool = False) -> str:
         if mime == "text/plain":
             lines.append(_block(_joined(data[mime])))
         else:
-            lines.append(f"[{mime}, {_payload_summary(mime, data[mime], redacted=redacted)}]\n")
+            lines.append(
+                f"[{mime}, {_payload_summary(mime, data[mime], redacted=redacted, key=key)}]\n"
+            )
     return "".join(lines)
 
 
@@ -204,7 +208,8 @@ def write_notebook(src: Path, sink: Sink, *, outputs: bool) -> None:
         if outputs:
             for output in cell.get("outputs") or []:
                 if isinstance(output, dict):
-                    sink.write(_output_lines(output, redacted=sink.redact is not None))
+                    redacted = sink.redact is not None
+                    sink.write(_output_lines(output, redacted=redacted, key=sink.checksum_key))
         sink.write("\n")
 
 
@@ -300,16 +305,59 @@ def _cell_text(
     return f"{shown} {expr}" if expr else shown
 
 
-def _cell_parts(vcell: Any, fcell: Any) -> tuple[Any, Any, bool, bool | None]:
+class _ExcelLeapDay(_dt.datetime):
+    """Serial 60 of Excel's 1900 calendar, its 1900-02-29, a day Python's calendar lacks.
+
+    It holds the 28th and prints as the 29th, so it reads apart from serial 59.
+    """
+
+    def isoformat(self, sep: str = "T", timespec: str = "auto") -> str:
+        return "1900-02-29" + super().isoformat(sep, timespec)[10:]
+
+
+def _serial_dates(book: Any) -> Callable[[Any], tuple[Any, str]]:
+    """Date *book*'s date-styled number cells here, not in its reader.
+
+    The reader dates serial 60 as the 28th, like serial 59, so the two read as one
+    cell. Its date styles are taken off it, so each date cell comes back as its
+    serial, which the reader's own conversion then dates, serial 60 as its own day.
+    """
+    # Here, like write_sheet's own import: loading this module never imports openpyxl.
+    from openpyxl.utils.datetime import from_excel  # type: ignore[import-untyped]
+
+    dates, durations, epoch = book._date_formats, book._timedelta_formats, book.epoch
+    book._date_formats = set()
+
+    def dated(cell: Any) -> tuple[Any, str]:
+        if cell._style_id not in dates:
+            return cell.value, "n"
+        duration = cell._style_id in durations
+        try:
+            stamp = from_excel(cell.value, epoch, timedelta=duration)
+        except (OverflowError, ValueError):
+            return "#VALUE!", "e"  # the reader's error for a serial no date holds
+        if not duration and cell.value >= 60 and stamp.date() == _dt.date(1900, 2, 28):
+            stamp = _ExcelLeapDay.combine(stamp.date(), stamp.time())
+        return stamp, "d"
+
+    return dated
+
+
+def _cell_parts(
+    vcell: Any, fcell: Any, dated: Callable[[Any], tuple[Any, str]] | None = None
+) -> tuple[Any, Any, bool, bool | None]:
     """The value, formula, error flag and formula flag of one cell pair.
 
     A reader cell carries its type; a bare value (a test, a caller with no
     types) is its own value and the formula flag is derived from its text.
+    *dated* dates a number cell (see ``_serial_dates``).
     """
     if not hasattr(vcell, "data_type") and not hasattr(fcell, "data_type"):
         return vcell, fcell, False, None
     kind = getattr(vcell, "data_type", "")
     value = getattr(vcell, "value", None)
+    if dated is not None and kind == "n" and value is not None:
+        value, kind = dated(vcell)
     # An explicit empty text is a null-valued inline string; an absent cell stays
     # null. The first is the empty text, the second no cell at all.
     if kind == "inlineStr" and value is None:
@@ -331,7 +379,12 @@ def _record_cost(cell: str) -> int:
     return len(cell) + 2 + cell.count('"') + cell.count("\\") + cell.count("\n")
 
 
-def _row_segments(vrow: Any, frow: Any, budget: Callable[[], int]) -> Iterator[list[str]]:
+def _row_segments(
+    vrow: Any,
+    frow: Any,
+    budget: Callable[[], int],
+    dated: Callable[[Any], tuple[Any, str]] | None = None,
+) -> Iterator[list[str]]:
     """A row's cell texts in segments of at most ``budget()`` characters each.
 
     *vrow* and *frow* are iterables of reader cells (or bare values), read one
@@ -348,7 +401,7 @@ def _row_segments(vrow: Any, frow: Any, budget: Callable[[], int]) -> Iterator[l
     used = charged = 0
     limit = budget()
     for vcell, fcell in zip(vrow, frow):
-        cell = _cell_text(*_cell_parts(vcell, fcell))
+        cell = _cell_text(*_cell_parts(vcell, fcell, dated))
         if not cell:
             cells.append(cell)  # an empty cell costs its separator only if a full one follows
             continue
@@ -413,13 +466,15 @@ def write_sheet(src: Path, sink: Sink) -> None:
         values = openpyxl.load_workbook(values_fh, read_only=True, data_only=True)
         formulas = openpyxl.load_workbook(formulas_fh, read_only=True, data_only=False)
         try:
-            _write_sheets(values, formulas, sink)
+            _write_sheets(values, formulas, sink, _serial_dates(values))
         finally:
             values.close()
             formulas.close()
 
 
-def _write_sheets(values: Any, formulas: Any, sink: Sink) -> None:
+def _write_sheets(
+    values: Any, formulas: Any, sink: Sink, dated: Callable[[Any], tuple[Any, str]] | None = None
+) -> None:
     # Each row csv.writer writes is one balanced record, so the escaper ends every
     # row outside a quoted field; a sheet's header line goes to the sink directly.
     writer = csv.writer(RecordEscaper(sink), lineterminator="\n")
@@ -449,7 +504,7 @@ def _write_sheets(values: Any, formulas: Any, sink: Sink) -> None:
                 sink.check()
             wrote = False
             column = 0
-            for cells in _row_segments(vcells, fcells, row_room):
+            for cells in _row_segments(vcells, fcells, row_room, dated):
                 sink.check()
                 start = column
                 column += len(cells)

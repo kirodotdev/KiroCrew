@@ -13,9 +13,12 @@ seeking, without recomputing.
 Each computation has a deadline of :data:`DEADLINE_BASE_SECS` plus
 :data:`DEADLINE_PER_MB_SECS` per MiB of the larger side
 (:data:`DEADLINE_PER_MB_REDACTED_SECS` when its sides go through a credential
-pass), at most :data:`DEADLINE_MAX_SECS`. Requests for the same file, base, view, audience and
-file state share one running job (:func:`submit`), which keeps running after the
-request that started it gives up waiting.
+pass, :data:`DEADLINE_PER_MB_RAW_BYTES_SECS` when that pass reads raw bytes and
+that allowance stays under the cap), at most :data:`DEADLINE_MAX_SECS`. Requests
+for the same file, base, view, audience and file state share one running job
+(:func:`submit`), which keeps running after the request that started it gives
+up waiting. Only once no request has asked for it in :data:`_ABANDONED_SECS`
+while another job waits for a worker does it stop, at its next scan step.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from typing import Any
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.dashboard.file_diff import (
     cache,
+    fingerprint,
     formats,
     formats_stream,
     index,
@@ -70,14 +74,24 @@ from kiro_crew.security.text_redaction import _CRED_CLASS
 
 logger = logging.getLogger(__name__)
 
-#: Bumped when anything the engine writes changes shape, so old entries miss.
-ENGINE_VERSION = "3"
+#: Bumped when anything the engine writes changes shape, so old entries miss. "4":
+#: pages follow the diff's one drawing policy (``meta.json`` ``escapes``), so an id
+#: of the earlier page format is never rebuilt into this one. "5": a workbook's
+#: ``cells`` view dates serial 60 as 1900-02-29, so a Cells diff cached before is
+#: computed again.
+ENGINE_VERSION = "5"
 DEADLINE_BASE_SECS = 10.0
 DEADLINE_PER_MB_SECS = 1.0
 #: The same, for a request whose sides go through a credential pass. The pass and
 #: the wide-text check read every byte of both sides: about 2.4 s per MiB of the
 #: larger side on the host that sized this, against about 0.1 s without a pass.
 DEADLINE_PER_MB_REDACTED_SECS = 5.0
+#: The same, for a pass over the sides' raw bytes (a ``hex`` dump, ``media``).
+#: Each side is read in every wide reading it may hold: with a dump's byte pass,
+#: its UTF-8 read-back and the dump's text pass that is 46 to 49 s per MiB of the
+#: larger side for two sides of a shared library, and 22 s for two sides of an
+#: image, on the host that sized this.
+DEADLINE_PER_MB_RAW_BYTES_SECS = 75.0
 DEADLINE_MAX_SECS = 600.0
 #: How long a finished job answers a repeat request before a new one recomputes.
 FINISHED_JOB_TTL_SECS = 30.0
@@ -104,9 +118,10 @@ _WORKERS = 2
 #: Jobs waiting for a worker at once; a new one past it takes the place of the
 #: waiting job asked for longest ago.
 _MAX_WAITING = 4
-#: A waiting job no request asked for in this long is dropped before it runs. The
-#: viewer asks every half second after each answer, and the route holds a request
-#: up to 3 s, so a view still open asks well inside it.
+#: A waiting job no request asked for in this long is dropped before it runs, and a
+#: running one stops at its next scan step while another waits. The viewer asks
+#: every half second after each answer, and the route holds a request up to 3 s,
+#: so a view still open asks well inside it.
 _ABANDONED_SECS = 15.0
 
 #: The audience reads every side as written: the owner, with their switch OFF.
@@ -170,14 +185,21 @@ _META_FILE = "meta.json"
 PAGE_MAX_BYTES = 16 * 1024 * 1024
 
 
-def deadline_secs(size_bytes: int, redacted: bool = False) -> float:
+def deadline_secs(size_bytes: int, redacted: bool = False, raw_bytes: bool = False) -> float:
     """The time one diff may take, given its larger side's size.
 
     *redacted* says the sides go through a credential pass, which earns the
-    larger per-MiB allowance.
+    larger per-MiB allowance. *raw_bytes* says a pass reads the sides' raw
+    bytes, which earns its own while that stays under :data:`DEADLINE_MAX_SECS`:
+    past it the diff keeps the allowance it has without, so a pass the cap may
+    not cover does not hold a worker for the whole cap.
     """
+    mib = size_bytes / 2**20
+    raw = DEADLINE_BASE_SECS + DEADLINE_PER_MB_RAW_BYTES_SECS * mib
+    if raw_bytes and raw <= DEADLINE_MAX_SECS:
+        return raw
     per_mb = DEADLINE_PER_MB_REDACTED_SECS if redacted else DEADLINE_PER_MB_SECS
-    return min(DEADLINE_MAX_SECS, DEADLINE_BASE_SECS + per_mb * size_bytes / 2**20)
+    return min(DEADLINE_MAX_SECS, DEADLINE_BASE_SECS + per_mb * mib)
 
 
 def valid_base(base: str) -> bool:
@@ -423,9 +445,16 @@ def _core_flagged(window: bytes, redactor: Callable[[str], str]) -> bool:
     """The binary and wide-text detectors, for an audience that needs the core pass."""
     if redaction_mode(redactor) == REDACTION_OWNER_VIEW:
         return False
-    from kiro_crew.platform.context import binary_content_is_flagged, wide_content_is_flagged
+    from kiro_crew.platform.context import (
+        binary_content_is_flagged,
+        scan_verdicts_not_kept,
+        wide_content_is_flagged,
+    )
 
-    return binary_content_is_flagged(window) or wide_content_is_flagged(window)
+    # A window is bytes no gate scans again: its verdict would only evict the
+    # verdicts the shared cache keeps for other uploads.
+    with scan_verdicts_not_kept():
+        return binary_content_is_flagged(window) or wide_content_is_flagged(window)
 
 
 def _wide_flagged(
@@ -442,26 +471,26 @@ def _wide_flagged(
     same check a text side gets, where the pass reads past such a character.
     """
     if redaction_mode(redactor) != REDACTION_OWNER_VIEW:
-        from kiro_crew.platform.context import wide_content_is_flagged
+        from kiro_crew.platform.context import scan_verdicts_not_kept, wide_content_is_flagged
 
-        if wide_content_is_flagged(window):
-            return True
+        with scan_verdicts_not_kept():  # as in ``_core_flagged``
+            if wide_content_is_flagged(window):
+                return True
     return any(_refused(text, redactor) for text in scan.step(block))
 
 
-def _utf8_left_after_byte_pass(window: bytes, redactor: Callable[[str], str]) -> bool:
-    """Whether *window*, read as UTF-8, still holds what *redactor* masks after the byte pass.
+def _utf8_left_after_byte_pass(masked: bytes, redactor: Callable[[str], str]) -> bool:
+    """Whether a step of the byte pass's output, read as UTF-8, still holds what *redactor* masks.
 
     The byte pass reads each byte as one Latin-1 character, so a credential
     whose UTF-8 form holds a multi-byte character (an invisible joiner inside a
-    key name) reads as other characters there and is not masked. The window is
-    put through that pass and read back as UTF-8: anything still masked would
-    reach the dump. Both reads call *redactor* as the byte pass does.
+    key name) reads as other characters there and is not masked. Its output is
+    read back as UTF-8, a step at a time, so each side goes through the byte
+    pass once: anything still masked would reach the dump.
     """
-    if window.isascii():
+    if masked.isascii():
         return False  # the two readings are the same characters
-    passed = redactor(window.decode("latin-1"))
-    left = passed.encode("latin-1", errors="replace").decode("utf-8", errors="replace")
+    left = masked.decode("utf-8", errors="replace")
     return redactor(left) != left
 
 
@@ -517,6 +546,7 @@ def _raw_windows(path: Path, deadline: float) -> Iterator[tuple[bytes, bytes]]:
     with safe_open.open_read(path) as fh:
         while True:
             remaining(deadline)
+            _stop_if_abandoned()
             block = fh.read(_MEDIA_SCAN_CHUNK)
             if not block:
                 return
@@ -534,16 +564,14 @@ def _vet_byte_side(side: Side, req: DiffRequest, deadline: float) -> None:
     NUL bytes and matches nothing, and its bytes would reach the dump unmasked.
     The delivery gates' wide-text detector finds it; a flagged side is refused
     rather than shown, for every audience that needs the core credential pass.
-    A UTF-8 credential the byte pass cannot see (:func:`_utf8_left_after_byte_pass`)
-    is refused the same way, for every audience with a pass.
+    A UTF-8 credential the byte pass cannot see is refused after that pass
+    instead (:func:`_utf8_left_after_byte_pass`), for every audience with a pass.
     """
     if side.raw is None or side.size == 0 or req.redactor is None:
         return
     scan = wide_text.Scan()
     for window, block in _raw_windows(side.raw, deadline):
-        if _wide_flagged(window, block, scan, req.redactor) or _utf8_left_after_byte_pass(
-            window, req.redactor
-        ):
+        if _wide_flagged(window, block, scan, req.redactor):
             raise DiffRefusal("unsupported", "wide_credential_detected")
 
 
@@ -594,6 +622,7 @@ def _vet_pdf_text(side: Side, req: DiffRequest, staging: Path, name: str, deadli
             tail = ""
             while True:
                 remaining(deadline)
+                _stop_if_abandoned()
                 block = fh.read(_MEDIA_SCAN_CHUNK)
                 if not block:
                     return
@@ -638,6 +667,7 @@ def _text_of(
     view: str,
     deadline: float,
     redactor: Callable[[str], str] | None = None,
+    checksum_key: bytes | None = None,
 ) -> Path:
     """*side* normalized to the view's text, at ``<name>.norm``.
 
@@ -652,7 +682,13 @@ def _text_of(
         return dst
     src = side.raw
     result = formats.normalize_to_file(
-        kind, view, src, dst, deadline=deadline, cell_redactor=redactor  # type: ignore[arg-type]
+        kind,  # type: ignore[arg-type]
+        view,  # type: ignore[arg-type]
+        src,
+        dst,
+        deadline=deadline,
+        cell_redactor=redactor,
+        checksum_key=checksum_key,
     )
     if not result.ok:
         # A partial text is never diffed, cached or served.
@@ -732,11 +768,13 @@ def _compute_into(
     kind = formats.detect_kind(req.path, _head_bytes(new, old))
     views = _views(kind)
     view = req.view if req.view in views else views[0]
-    # A byte view's pass costs more per MiB than the larger allowance covers, so
-    # it keeps the plain one: a diff that cannot finish does not hold a worker
-    # five times as long.
+    # Once the raw-bytes allowance would pass the cap, a byte view keeps the plain
+    # one, as the larger one would not cover its pass either: a diff that cannot
+    # finish in it does not hold a worker five times as long.
     deadline = started + deadline_secs(
-        max(old.size, new.size, req.size_hint), redacted and view not in _BYTE_VIEWS
+        max(old.size, new.size, req.size_hint),
+        redacted and view not in _BYTE_VIEWS,
+        raw_bytes=redacted and (view in _BYTE_VIEWS or view == "media"),
     )
     diff_id = content_key(
         old,
@@ -781,6 +819,7 @@ def _compute_into(
     small = None
     redacted = False
     redacted_count = 0
+    escapes = False
     if view == "media":
         for name, side in zip(_SIDES, (old, new)):
             if side.raw is None:
@@ -810,7 +849,7 @@ def _compute_into(
     else:
         try:
             redacted, redacted_count, line_counts = _texts(
-                req, staging, (old, new), kind, view, deadline
+                req, staging, (old, new), kind, view, deadline, fingerprint.diff_key(diff_id)
             )
         except DiffRefusal as exc:
             if status == "clean":
@@ -827,8 +866,15 @@ def _compute_into(
                 ),
                 None,
             )
+        # One drawing policy for every page of this diff: a byte that is not UTF-8
+        # on either side escapes the text of every piece alike (``index._shown``).
+        escapes = any(
+            index.holds_non_utf8(txt)
+            for txt in (staging / f"{name}.txt" for name in _SIDES)
+            if txt.is_file()
+        )
         patch = _git_diff(staging, deadline)
-        counts = index.index_patch(patch, staging / "hunks.bin")
+        counts = index.index_patch(patch, staging / "hunks.bin", lambda: remaining(deadline))
         stats = {
             "additions": counts.additions,
             "deletions": counts.deletions,
@@ -852,7 +898,12 @@ def _compute_into(
     }
     if small is not None:
         summary["small"] = small
-    meta = {"mode": req.mode, "rules": req.rules, "name": os.path.basename(req.path)}
+    meta = {
+        "mode": req.mode,
+        "rules": req.rules,
+        "name": os.path.basename(req.path),
+        "escapes": escapes,
+    }
     safe_open.write_text(staging / _META_FILE, json.dumps(meta))
     safe_open.write_text(staging / cache.SUMMARY_FILE, json.dumps(summary))
     return summary, diff_id
@@ -900,7 +951,8 @@ class _CountingRedactor:
     A placeholder already in the text it is given (a capture-time pass, an
     earlier pass of this diff) is not counted again, so ``replaced`` is how many
     values this diff's passes hid. It carries the wrapped redactor's
-    ``redaction_mode``, which ``redaction_mode`` reads.
+    ``redaction_mode``, which ``redaction_mode`` reads. Each call is a scan step
+    (:func:`_stop_if_abandoned`).
     """
 
     def __init__(self, redactor: Callable[[str], str]) -> None:
@@ -909,6 +961,7 @@ class _CountingRedactor:
         self.replaced = 0
 
     def __call__(self, text: str) -> str:
+        _stop_if_abandoned()
         out = self._redactor(text)
         if out is not text and out != text:
             self.replaced += max(0, out.count(_PLACEHOLDER_HEAD) - text.count(_PLACEHOLDER_HEAD))
@@ -922,13 +975,24 @@ def _texts(
     kind: str,
     view: str,
     deadline: float,
+    checksum_key: bytes | None = None,
 ) -> tuple[bool, int, dict[str, int | None]]:
-    """Both sides as indexed ``<name>.txt``; whether a credential pass ran, how many values it hid, and line counts."""
+    """Both sides as indexed ``<name>.txt``; whether a credential pass ran, how many values it hid, and line counts.
+
+    *checksum_key* keys the checksums a redacted audience sees, one key for both sides.
+    """
     counting = _CountingRedactor(req.redactor) if req.redactor is not None else None
+    # The vets run the pass over scan windows whose text is never shown: they get the
+    # plain redactor, so only the passes that write a side count what they hid.
+    vet_req = req
     if counting is not None:
         req = dataclasses.replace(req, redactor=counting)
     redacted = False
     line_counts: dict[str, int | None] = {"old": None, "new": None}
+
+    def check() -> None:
+        remaining(deadline)
+
     for name, side in zip(_SIDES, sides):
         if view in _BYTE_VIEWS and side.size > formats_stream.HEX_MAX_BYTES:
             # Past the dump's cap the answer is the same whatever the bytes hold,
@@ -937,17 +1001,20 @@ def _texts(
     if _copies_source_text(kind, view):
         # Both sides before either is written: a refusal serves neither.
         for side in sides:
-            _vet_wide_text_side(side, req, deadline)
+            _vet_wide_text_side(side, vet_req, deadline)
     for name, side in zip(_SIDES, sides):
         if req.redactor is not None and view in _BYTE_VIEWS and side.raw is not None:
             # A dump of the bytes hides a credential from the text pass that
             # follows, so the bytes are redacted first.
-            _vet_byte_side(side, req, deadline)
+            _vet_byte_side(side, vet_req, deadline)
             masked = staging / f"{name}.masked"
             try:
                 redact_stream.redact_bytes_file(side.raw, masked, req.redactor, deadline=deadline)
             except redact_stream.RedactionTimeout as exc:
                 raise DiffRefusal("timeout") from exc
+            for window, _block in _raw_windows(masked, deadline):
+                if _utf8_left_after_byte_pass(window, req.redactor):
+                    raise DiffRefusal("unsupported", "wide_credential_detected")
             side = dataclasses.replace(side, raw=masked, size=masked.stat().st_size)
             redacted = True
         if req.redactor is not None and _escapes_text(kind, view) and side.raw is not None:
@@ -961,7 +1028,7 @@ def _texts(
                 raise DiffRefusal("timeout") from exc
             side = dataclasses.replace(side, raw=pre, size=pre.stat().st_size)
             redacted = True
-        norm = _text_of(side, staging, name, kind, view, deadline, req.redactor)
+        norm = _text_of(side, staging, name, kind, view, deadline, req.redactor, checksum_key)
         txt = staging / f"{name}.txt"
         (staging / f"{name}.masked").unlink(missing_ok=True)
         (staging / f"{name}.pre").unlink(missing_ok=True)
@@ -977,9 +1044,9 @@ def _texts(
         (staging / f"{name}.raw").unlink(missing_ok=True)
         if txt.stat().st_size > GIT_DIFF_MAX_BYTES:
             raise DiffRefusal("too_large")  # git's diff refuses it: never a failed diff
-        line_counts[name] = index.index_lines(txt, staging / f"{name}.lines.bin")
+        line_counts[name] = index.index_lines(txt, staging / f"{name}.lines.bin", check)
         if kind == "sheet" and view == "cells":
-            index.index_sheets(txt, staging / f"{name}.sheets.json")
+            index.index_sheets(txt, staging / f"{name}.sheets.json", check)
     return redacted, (counting.replaced if counting is not None else 0), line_counts
 
 
@@ -1063,7 +1130,8 @@ class Job:
         # while the working file's stat, the only identity the job key holds, stays.
         self.git_base = git_base
         # When a request last asked for it (``submit``): a waiting job no request
-        # has asked for in ``_ABANDONED_SECS`` is dropped before it runs.
+        # has asked for in ``_ABANDONED_SECS`` is dropped before it runs, and a
+        # running one stops while another waits (``_stop_if_abandoned``).
         self.asked = 0.0
 
 
@@ -1084,6 +1152,8 @@ _waiting: list[tuple[str, Job, DiffRequest]] = []
 #: job, and never more than ``_MAX_WAITING``.
 _drains = 0
 _jobs_lock = threading.Lock()
+#: The job this worker thread runs (``_run``); unset outside one.
+_running = threading.local()
 _executor: concurrent.futures.ThreadPoolExecutor | None = None
 
 
@@ -1134,11 +1204,33 @@ def _drop_abandoned(now: float) -> None:
     """Forget waiting jobs no request asked for lately; caller holds ``_jobs_lock``.
 
     A view the reader has closed stops asking, so its job gives up its place
-    before it runs instead of holding an open view behind it.
+    before it runs instead of holding an open view behind it. A running one gives
+    up its worker instead (:func:`_stop_if_abandoned`).
     """
     for place in range(len(_waiting) - 1, -1, -1):
         if now - _waiting[place][1].asked > _ABANDONED_SECS:
             _forget(place)
+
+
+def _stop_if_abandoned() -> None:
+    """Stop the job this worker runs if no request asked for it lately and another waits.
+
+    The running counterpart of :func:`_forget`: it leaves the table first, so a
+    viewer that comes back starts afresh, then refuses with ``timeout``, which
+    nobody reads.
+    """
+    job = getattr(_running, "job", None)
+    if job is None or not _waiting or _monotonic() - job.asked <= _ABANDONED_SECS:
+        return
+    with _jobs_lock:
+        now = _monotonic()
+        _drop_abandoned(now)  # a waiting job nobody asks for either is no reason to stop
+        # A request may have asked for this one since.
+        if not _waiting or now - job.asked <= _ABANDONED_SECS:
+            return
+        for key in [k for k, j in _jobs.items() if j is job]:
+            del _jobs[key]
+    raise DiffRefusal("timeout")
 
 
 def _drain() -> None:
@@ -1155,11 +1247,14 @@ def _drain() -> None:
 
 
 def _run(job: Job, req: DiffRequest) -> None:
+    _running.job = job
     try:
         result = compute(req, job)
     except Exception:
         logger.exception("file diff failed for %s", req.path)
         result = refusal_summary(DiffRefusal("unreadable", "internal_error"), diff_id=job.diff_id)
+    finally:
+        _running.job = None
     job.finished_at = _monotonic()
     job.future.set_result(result)
 
@@ -1168,9 +1263,10 @@ def submit(req: DiffRequest) -> Job:
     """The job computing *req*: a running or fresh one for the same request, else a new one.
 
     At most ``_MAX_WAITING`` jobs wait for a worker. A waiting job no request has
-    asked for in ``_ABANDONED_SECS`` is forgotten, a new job past the limit takes
-    the place of the one asked for longest ago, and a free worker takes the job
-    asked for most recently, so a view the reader closed never holds an open one.
+    asked for in ``_ABANDONED_SECS`` is forgotten (a running one stops while
+    another waits), a new job past the limit takes the place of the one asked
+    for longest ago, and a free worker takes the job asked for most recently,
+    so a view the reader closed never holds an open one.
     Blocking: a kept job's cache entry is checked on disk. Call it off the event loop.
     """
     global _drains
@@ -1286,6 +1382,15 @@ def current_rules(entry_mode: str, entry_rules: str) -> bool:
     return entry_mode == REDACTION_NONE or entry_rules == rules_token(entry_mode)
 
 
+def _entry_escapes(path: Path) -> bool | None:
+    """The entry's drawing policy (``meta.json`` ``escapes``); None when it names none."""
+    try:
+        escapes = json.loads(safe_open.read_text(path / _META_FILE)).get("escapes")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return escapes if isinstance(escapes, bool) else None
+
+
 def read_summary(diff_id: str) -> dict[str, Any] | None:
     path = cache.entry(diff_id)
     if path is None:
@@ -1336,7 +1441,12 @@ def hunks_page(diff_id: str, start: int, count: int) -> dict[str, Any] | None:
         sheets = {side: index.load_sheets(path / f"{side}.sheets.json") for side in _SIDES}
     try:
         hunks = index.read_hunks(
-            path / "patch", path / "hunks.bin", start, count, max_bytes=PAGE_MAX_BYTES
+            path / "patch",
+            path / "hunks.bin",
+            start,
+            count,
+            max_bytes=PAGE_MAX_BYTES,
+            escape=_entry_escapes(path),
         )
         # Inside the guard too: another computation can evict the entry between
         # the read above and this stat.
@@ -1369,6 +1479,7 @@ def lines_page(diff_id: str, side: str, start: int, count: int) -> dict[str, Any
             count,
             max_bytes=PAGE_MAX_BYTES,
             cuts=cuts,
+            escape=_entry_escapes(path),
         )
     except OSError:
         return None  # a file of the entry that is gone or not a regular file: expired

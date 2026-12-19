@@ -1022,10 +1022,8 @@ def test_yolo_would_answer_a_soft_confirm_card(turn_attrs, eligible, expected):
 def test_yolo_would_answer_an_override_card(slot_attrs, turn_attrs, expected):
     turn = _turn(**{"_bot_limit_held": False, "_web_ask": "", **turn_attrs})
     slot = _owner_slot(**slot_attrs)
-    # A rule below the YOLO stop, so a live YOLO would answer it.
-    assert (
-        yolo_would_answer(slot, turn, _soft_event(), override_card=True, stop="trust") is expected
-    )
+    # The rule's stop is not read here: the sweep reads it as saved when YOLO is on.
+    assert yolo_would_answer(slot, turn, _soft_event(), override_card=True) is expected
 
 
 def _sweep(
@@ -1037,8 +1035,12 @@ def _sweep(
     owner_sent=True,
     live=True,
     run_from_channel=False,
+    stop_of=lambda _key, shown=False: "trust",
 ):
-    """Run *mode*'s sweep over open *cards* (request id -> card meta); the futures."""
+    """Run *mode*'s sweep over open *cards* (request id -> card meta); the futures.
+
+    *stop_of* is each rule's stop as saved now (below YOLO unless a test says).
+    """
     import asyncio
 
     from kiro_crew.dashboard import chat_handlers
@@ -1063,7 +1065,7 @@ def _sweep(
         state = MagicMock()
         state.yolo_reaches.return_value = reaches
         state.is_yolo_active.return_value = live
-        chat_handlers._sweep_pending_approvals(state, slot, mode, lambda c: c)
+        chat_handlers._sweep_pending_approvals(state, slot, mode, lambda c: c, stop_of)
         swept = {
             json.loads(m["cls"])["request_id"]
             for m in slot.messages
@@ -1135,16 +1137,159 @@ def test_an_override_marked_before_a_channel_runs_end_folded_in_waits(monkeypatc
     }
 
 
-def test_pin_a_yolo_sweep_reads_the_stop_recorded_on_the_card(monkeypatch):
-    # Pins today's behaviour, tracked in https://github.com/kirodotdev/KiroCrew/issues/55136:
-    # the sweep answers from the card's mark, not the stop saved now; the answer's
-    # own re-check then refuses the call (fails closed).
+def test_a_yolo_sweep_leaves_an_override_whose_rule_moved_to_the_yolo_stop(monkeypatch):
+    # Given: an override card drawn while its rule was below YOLO, then the rule
+    # moved to the YOLO stop (https://github.com/kirodotdev/KiroCrew/issues/55136)
+    seen: list[str] = []
+
+    def _at_yolo(key: str, shown: bool = False) -> str:
+        seen.append(key)
+        return "yolo"
+
+    # When: YOLO is turned on
+    answered = _sweep(monkeypatch, "yolo", _YOLO_CARDS, stop_of=_at_yolo)
+    # Then: the override card stays open for a person; the soft-confirm card is answered
+    assert answered == {
+        "soft": ("approved", True),
+        "override": None,
+        "aws": None,
+        "held-override": None,
+    }
+    assert seen == [_RM_ROOT]
+
+
+def test_a_yolo_sweep_answers_an_override_whose_rule_moved_below_the_yolo_stop(monkeypatch):
     from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ONCE
+
+    # Given: an override card drawn while its rule was at the YOLO stop: the mark
+    # does not read the stop, so the card carries it
+    slot = _owner_slot()
+    turn = _turn(_bot_limit_held=False, _web_ask="")
+    assert yolo_would_answer(slot, turn, _soft_event(), override_card=True)
+    card = {DENY_OVERRIDE_META_KEY: _RM_ROOT, YOLO_ANSWERS_META_KEY: "1"}
+    # When: the rule is now at Trust and YOLO is turned on
+    answered = _sweep(
+        monkeypatch, "yolo", {"override": card}, stop_of=lambda _key, shown=False: "trust"
+    )
+    # Then: the card is answered Allow once, judged again by the call's own re-check
+    assert answered == {"override": (DENY_OVERRIDE_ONCE, True)}
+
+
+@pytest.mark.parametrize(("real_stop", "answered"), [("trust", True), ("yolo", False)])
+def test_a_yolo_sweep_reads_a_redacted_cards_stop_by_its_real_rule(
+    monkeypatch, real_stop, answered
+):
+    from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_KEY_SHOWN_AS, DENY_OVERRIDE_ONCE
+
+    asked: list[tuple[str, bool]] = []
+
+    def _stops(key: str, shown: bool = False) -> str:
+        asked.append((key, shown))
+        return real_stop
+
+    card = {
+        DENY_OVERRIDE_META_KEY: "x",
+        YOLO_ANSWERS_META_KEY: "1",
+        DENY_OVERRIDE_KEY_SHOWN_AS: "1",
+    }
+    got = _sweep(monkeypatch, "yolo", {"override": card}, stop_of=_stops)
+    assert got == {"override": (DENY_OVERRIDE_ONCE, True) if answered else None}
+    assert asked == [("x", True)]
+
+
+def test_the_saved_stops_map_a_redacted_custom_rule_back_to_its_rule(home_for_stops):
+    from kiro_crew.dashboard.chat_turn.tool_approval import _deny_override_card_meta
+    from kiro_crew.dashboard.deny_override import DenyOverrideOffer
+    from kiro_crew.security import deny_scope
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    pattern = f"curl -H {github_classic()}"
+    home_for_stops(
+        {
+            "user_added": [{"id": "u1", "pattern": pattern, "enabled": True}],
+            "scope": {"u1": "approve_for_me"},
+        }
+    )
+    meta: dict[str, str] = {}
+    _deny_override_card_meta(meta, DenyOverrideOffer(key=pattern, reason="denied", detail=""))
+    shown = meta[DENY_OVERRIDE_META_KEY]
+    assert shown != pattern
+    lookup = deny_scope.rule_stops_now()
+    assert lookup(pattern) == "approve_for_me"
+    assert lookup(shown, shown=True) == "approve_for_me"
+    # A shown key no rule is shown as reads as YOLO: the card waits for a person.
+    assert lookup("[REDACTED] nothing", shown=True) == "yolo"
+
+
+def test_an_override_card_marks_a_key_its_redaction_changed():
+    from kiro_crew.dashboard.chat_turn.tool_approval import _deny_override_card_meta
+    from kiro_crew.dashboard.deny_override import (
+        DENY_OVERRIDE_KEY_SHOWN_AS,
+        DenyOverrideOffer,
+        deny_override_key_fields,
+    )
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    assert deny_override_key_fields(_RM_ROOT, _RM_ROOT) == {DENY_OVERRIDE_META_KEY: _RM_ROOT}
+    assert deny_override_key_fields("", "")[DENY_OVERRIDE_KEY_SHOWN_AS] == "1"
+    secret = f"echo {github_classic()}"
+    meta: dict[str, str] = {}
+    _deny_override_card_meta(meta, DenyOverrideOffer(key=secret, reason="denied", detail=""))
+    assert meta[DENY_OVERRIDE_META_KEY] != secret
+    assert meta[DENY_OVERRIDE_KEY_SHOWN_AS] == "1"
+
+
+def test_pin_two_rules_shown_alike_read_the_strictest_stop(home_for_stops):
+    # Pins today's behaviour, tracked in https://github.com/kirodotdev/KiroCrew/issues/55784:
+    # two custom rules that differ only by a redacted value show one key, so a
+    # redacted card reads the stricter stop of the two (fails closed).
+    from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
+    from kiro_crew.security import deny_scope
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    first, second = (f"curl -H {github_classic(seed=seed)}" for seed in (1, 2))
+    assert first != second and _redact_display_text(first) == _redact_display_text(second)
+    rules = [{"id": "u1", "pattern": first}, {"id": "u2", "pattern": second}]
+    home_for_stops({"user_added": rules, "scope": {"u1": "trust", "u2": "yolo"}})
+    lookup = deny_scope.rule_stops_now()
+    assert lookup(first) == "trust"
+    assert lookup(_redact_display_text(first), shown=True) == "yolo"
+
+
+@pytest.mark.parametrize("user_added", [5, True, 1.5, "x", None, {}])
+def test_a_malformed_custom_rule_list_reads_no_custom_rule(user_added):
     from kiro_crew.security import deny_scope
 
-    monkeypatch.setattr(deny_scope, "rule_stop", lambda _key: deny_scope.STOP_YOLO)
-    answered = _sweep(monkeypatch, "yolo", _YOLO_CARDS)
-    assert answered["override"] == (DENY_OVERRIDE_ONCE, True)
+    assert deny_scope._shown_rule_keys({"user_added": user_added}, (), ()) == {}
+
+
+def test_a_malformed_custom_pattern_does_not_hold_other_cards(home_for_stops):
+    # A hand-edited row whose pattern is a list names no rule; the others still read.
+    from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
+    from kiro_crew.security import deny_scope
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    pattern = f"curl -H {github_classic()}"
+    rules = [{"id": "bad", "pattern": []}, {"id": "u1", "pattern": pattern}]
+    home_for_stops({"user_added": rules, "scope": {"u1": "approve_for_me"}})
+    lookup = deny_scope.rule_stops_now()
+    assert lookup(_redact_display_text(pattern), shown=True) == "approve_for_me"
+
+
+@pytest.fixture
+def home_for_stops(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+
+    def _seed(state: dict) -> None:
+        (tmp_path / "denied_commands.json").write_text(json.dumps(state), encoding="utf-8")
+
+    return _seed
+
+
+def test_a_yolo_sweep_with_no_saved_stops_leaves_every_override(monkeypatch):
+    answered = _sweep(monkeypatch, "yolo", _YOLO_CARDS, stop_of=None)
+    assert answered["override"] is None
+    assert answered["soft"] == ("approved", True)
 
 
 def test_a_yolo_turned_off_before_the_sweep_answers_nothing(monkeypatch):

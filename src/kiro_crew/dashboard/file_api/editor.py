@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         _FILE_BUSY_ERROR,
         _FILE_DIFF_PAIR_MAX_BYTES,
         _FILE_READ_CAP,
+        _LOSSY,
         _MAX_UPLOAD_BYTES,
         _READ_PATH_EXTRA_MAGIC,
         _STREAM_HOLDBACK_JWT_MAX,
@@ -486,6 +487,15 @@ def _too_large(status: str) -> dict:
     return {"diff": "", "original": "", "status": status, "reason": "too_large"}
 
 
+def _decoded(data: bytes) -> tuple[str, bool]:
+    """*data* as text with universal newlines, and whether it was not UTF-8."""
+    try:
+        text, lossy = data.decode("utf-8"), False
+    except UnicodeDecodeError:
+        text, lossy = data.decode("utf-8", errors="replace"), True
+    return text.replace("\r\n", "\n").replace("\r", "\n"), lossy
+
+
 async def api_file_diff(request: web.Request) -> web.Response:
     """GET /api/file-diff?path=... — returns git diff and HEAD content for a file."""
     owner_denied = await require_owner_dashboard_request(request, "file_diff")
@@ -764,18 +774,17 @@ async def api_file_diff(request: web.Request) -> web.Response:
                     return _too_large("error")
                 return _too_large({0: "clean", 1: "modified"}.get(quiet.returncode, "error"))
             original = ""
+            head_lossy = False
             if head_oid:
                 head = platform_compat.run_killing_tree_on_timeout(
                     [*_git, "show", "--no-textconv", head_oid],
                     cwd=dirpath,
                     capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
                     timeout=10,
                     env=_env,
                 )
-                original = head.stdout if head.returncode == 0 else ""
+                if head.returncode == 0:
+                    original, head_lossy = _decoded(head.stdout)
             if head_commit:
                 # Literal: as a glob, a name holding `[`, `*` or `?` also matches
                 # other files, and their changes would show as this file's.
@@ -860,7 +869,13 @@ async def api_file_diff(request: web.Request) -> web.Response:
                 # Still HTTP 200: the request succeeded, only the diff did not.
                 return {"diff": "", "original": original, "status": "error"}
             status = "modified" if diff else "clean"
-            return {"diff": diff, "original": original, "status": status, "_rel": rel}
+            return {
+                "diff": diff,
+                "original": original,
+                "status": status,
+                "_rel": rel,
+                _LOSSY: head_lossy,
+            }
         except (
             subprocess.TimeoutExpired,
             subprocess.CalledProcessError,
@@ -918,6 +933,7 @@ async def api_file_diff(request: web.Request) -> web.Response:
         if result.get("reason") == "too_large":
             return result
         rel = result.pop("_rel", None)
+        lossy = bool(result.pop(_LOSSY, False))
         original = result.get("original", "")
         raw_diff = result.get("diff", "")
         # Git's patch of the raw file is never served: it is only the verdict
@@ -955,9 +971,12 @@ async def api_file_diff(request: web.Request) -> web.Response:
                     return _too_large(result.get("status", "error"))
                 # Universal newlines, as git's text-mode stdout gives HEAD, so
                 # a CRLF file does not diff as every line changed.
-                current = redact_fn(
-                    data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-                )
+                text, work_lossy = _decoded(data)
+                current = redact_fn(text)
+                # Two bytes that are not UTF-8 decode to one replacement character, so
+                # this pair can hide the change git saw: the panel pages it instead.
+                if lossy or work_lossy:
+                    result["lossy"] = True
                 if not within_pair_budget(result["original"], current):
                     return _too_large(result.get("status", "error"))
                 result["diff"] = _diff_redacted_bodies(
@@ -975,6 +994,7 @@ async def api_file_diff(request: web.Request) -> web.Response:
     # A ``too_large`` answer starts no paged diff: the panel reads this route on
     # every open of a tracked file, and the paged view asks ``/summary`` itself.
     result = await asyncio.to_thread(_run_redacted)
+    result.pop(_LOSSY, None)
     _sel().log_api_access(
         caller=request.get("user", "dashboard"),
         operation="file_diff",

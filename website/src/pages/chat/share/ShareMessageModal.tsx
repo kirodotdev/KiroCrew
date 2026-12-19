@@ -1,6 +1,6 @@
 import { saveBlob } from '../../../utils/download'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, Copy, Download, Loader2 } from 'lucide-react'
+import { AlertTriangle, Check, Copy, Download, Loader2, RotateCw } from 'lucide-react'
 import {
   Dialog, DialogContent, DialogHeader, DialogBody, DialogTitle, DialogDescription,
 } from '../../../components/ui/dialog'
@@ -106,9 +106,17 @@ export default function ShareMessageModal({ onClose, onCloseAutoFocus, messageTe
   const [sites, setSites] = useState<readonly ShareSite[] | null>(null)
   const siteShown = (site: IntentSite) => sites === null || sites.includes(site)
   const [sitesError, setSitesError] = useState<string | null>(null)
+  const [sitesRetrying, setSitesRetrying] = useState(false)
+  // Kept apart from `sitesError`: closing the notice must not take away Retry.
+  const [sitesFailed, setSitesFailed] = useState(false)
   const applySites = (read: { sites: ShareSite[]; failed: boolean }) => {
     setSites(read.sites)
+    setSitesFailed(read.failed)
     setSitesError(read.failed ? i18nT('pages.chat.share.sites_unavailable') : null)
+  }
+  const retrySites = async () => {
+    setSitesRetrying(true)
+    try { applySites(await readShareSites()) } finally { setSitesRetrying(false) }
   }
   useEffect(() => {
     let live = true
@@ -350,6 +358,12 @@ export default function ShareMessageModal({ onClose, onCloseAutoFocus, messageTe
                 </Btn>
                 {siteShown('x') && <Btn disabled={busy !== null || !shareEnabled || sites === null} onClick={() => openIntent('x')} data-testid="share-x">{i18nT('pages.chat.share.share_on_x')}</Btn>}
                 {siteShown('linkedin') && <Btn disabled={busy !== null || !shareEnabled || sites === null} onClick={() => openIntent('linkedin')} data-testid="share-linkedin">{i18nT('pages.chat.share.share_on_linkedin')}</Btn>}
+                {/* The notice was closed but the read failed: keep a way to retry. */}
+                {shareEnabled && sitesFailed && !sitesError && sites?.length === 0 && (
+                  <Btn busy={sitesRetrying} onClick={() => { void retrySites() }} data-testid="share-sites-retry">
+                    {sitesRetrying ? <Loader2 size={14} className="animate-spin lucide-inline" /> : <RotateCw size={14} className="lucide-inline" />} {i18nT('pages.chat.share.retry_sites')}
+                  </Btn>
+                )}
               </div>
               {intentLink && shareEnabled ? <ShownLink url={intentLink} plain testId="share-intent-url" /> : null}
 
@@ -363,11 +377,18 @@ export default function ShareMessageModal({ onClose, onCloseAutoFocus, messageTe
                 testId="share-export-error"
               />
               {/* No hand-off either: the same unsaved edits are on screen. */}
+              {/* Block variant: the inline one draws no actions. */}
+              {/* Withdrawn by policy: no site can be offered and a Retry leads nowhere. */}
               <ErrorNotice
-                variant="inline"
-                message={sitesError}
+                message={shareEnabled ? sitesError : null}
                 onDismiss={() => setSitesError(null)}
                 testId="share-sites-error"
+                actions={
+                  <Btn busy={sitesRetrying} onClick={() => { void retrySites() }} data-testid="share-sites-retry">
+                    {sitesRetrying && <Loader2 size={14} className="animate-spin lucide-inline" />}
+                    {i18nT('pages.chat.thread.retry')}
+                  </Btn>
+                }
               />
 
               {shareEnabled && !exportError && (

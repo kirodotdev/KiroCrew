@@ -684,6 +684,7 @@ make this tool possible:
 <a href="https://github.com/ctyndall" title="ctyndall"><img src="https://github.com/ctyndall.png?size=64" width="64" height="64" alt="ctyndall" /></a>
 <a href="https://github.com/cullenglassner" title="Cullen Glassner"><img src="https://github.com/cullenglassner.png?size=64" width="64" height="64" alt="Cullen Glassner" /></a>
 <a href="https://github.com/cwu98" title="Cary"><img src="https://github.com/cwu98.png?size=64" width="64" height="64" alt="Cary" /></a>
+<a href="https://github.com/cyan-jiffy" title="cyan-jiffy"><img src="https://github.com/cyan-jiffy.png?size=64" width="64" height="64" alt="cyan-jiffy" /></a>
 <a href="https://github.com/cykhoo0108" title="CY Khoo"><img src="https://github.com/cykhoo0108.png?size=64" width="64" height="64" alt="CY Khoo" /></a>
 <a href="https://github.com/d-a-v-e-aaa" title="d-a-v-e-aaa"><img src="https://github.com/d-a-v-e-aaa.png?size=64" width="64" height="64" alt="d-a-v-e-aaa" /></a>
 <a href="https://github.com/d-fay" title="Dustin Fay"><img src="https://github.com/d-fay.png?size=64" width="64" height="64" alt="Dustin Fay" /></a>

@@ -2382,7 +2382,9 @@ a backend named when the chat was created (its pick, `members.session_backend_pi
 is not one. A start that loses a guard on a backend configuration gives (what it gives
 the origin chat, with a workflow step's key resolved to its run's origin, and
 `subagent_start_backend` with no backend named) starts with no prompt; the first time for an (agent, backend, lost guards) set one line says so: a
-notice row in the origin chat when it has a tab, else the run's `guard_note`, which
+notice row in the origin chat when an open tab shows it (`_displaying_slot`, so a Task
+Runner result chat and a workflow result tab are found too), else the run's
+`guard_note`, which
 its completion event, fallback notification, `spawn_status`, `spawn_list`, blocking
 `spawn_sub_agents` records, and CLI `spawn list` and `spawn run` (stderr) carry.
 That line and the prompt's sentence below
@@ -3968,8 +3970,10 @@ A guard-ratchet in `test/test_spawn_silent_flag.py` fails any new
 `dashboard_state.notify` site in the injection routes that does not decide
 `info.silent`.
 
-The parent's tab is looked up first (`_parent_tab`); a tab restored as a
-sidebar row loads its window off the loop before the completion lands. When
+The parent's tab is looked up first (`_parent_tab`, by the parent key the open slot
+shows through `_slot_for_parent`, so a Task Runner result chat and a workflow
+result tab are found by their published name, not the key folded); a tab restored
+as a sidebar row loads its window off the loop before the completion lands. When
 that lookup or load raises (an unreadable stored window), `_subagent_done`
 logs it and treats the tab as closed: the completion takes the parent's own
 route now, as a parked completion does, instead of escaping before any route
@@ -3979,7 +3983,11 @@ The failure card (`_subagent_event` on `subagent_injection_failed`) and the
 orphan notice (`_orphan_notify`) load a restored tab the same way and treat an
 unreadable window as no tab too. The failure card then goes out as its
 `subagent_injection_failed` frame only, and `_orphan_notify` returns `False`,
-so the manager sends the notice to the owner instead.
+so the manager sends the notice to the owner instead. The failure card's tab and
+`_orphan_notify` resolve the open tab showing the parent (`_displaying_slot`,
+else the published tab name and the fold), so a Task Runner result chat and a
+workflow result tab are found; `notify_injection_failed` names the tab through
+the published tab name first for the same reason.
 
 ### Two-Level Timeout
 
@@ -4000,7 +4008,7 @@ On timeout (inner or outer):
 
 **Person-only directives are refused out loud.** A completion's turn is not a person's, and no session applier reads its stream, so `_inject_with_retry` streams with `person_only_directive_refuser` (`dashboard/session_directive_apply.py`, the observer the cron turn and workflow steps use) on the parent's key: each completed `set_project`, `reset_conversation`, `chat_tag` or `suggest_followup` call is refused with `refuse_user_origin_directive` (its wording, and a SEL `denied` row), and the refusals of every attempt lead the reply the channel or cron route delivers. Nothing is applied. The reply itself loses each line that only quotes a directive marker (`session_directive.strip_quoted_markers`), which the model read in a tool result.
 
-**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. A child that registers while a cron turn streams on its parent key records the agent that turn is judged as (`parent_agent`, from `cron_turn_agents`); its report turn hands the gate that name and notes it for its own spawns, so a `task` profile bound to it judges the turn in place of the surface profile, as on the cron turn. A child that waits in the queue until that turn has ended records the note held on the key when it is registered at its drain, usually none; a child that registers with no noted turn records none. A wave's flush-only record names the agent a held member of its wave recorded, so the turn that hands back those held reports is judged as theirs would be. With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
+**The report turn is gated with the parent's session key.** Every attempt hands `stream_and_collect` the parent's session key, so the tool gate judges each call by the profile bound to the parent's surface (and the held limits of the Bot the parent session runs as), the identity the spawn gate gives that turn's spawns. A child that registers while a cron turn streams on its parent key records the agent that turn is judged as (`parent_agent`, from `cron_turn_agents`); its report turn hands the gate that name and notes it for its own spawns, so a `task` profile bound to it judges the turn in place of the surface profile, as on the cron turn. A child that waits in the queue until that turn has ended records the note held on the key when it is registered at its drain, usually none; a child that registers with no noted turn records none. A wave's flush-only record names the agent a held member of its wave recorded, so the turn that hands back those held reports is judged as theirs would be. A cron parent whose job shows in chat gets its report as a queued turn of the job's tab instead; the queued completion carries the recorded agent, and the turn drained from it notes it for that turn's spawns until a person's words reach the card or the turn ([governance.md](governance.md)). With no profile bound there, the call is approved as before. It is marked unattended only under `hooks.fail_closed_unattended` ([governance.md](governance.md)).
 
 **Reconnect recovery**: `subscribe_subagents` in `ws.py` restores both managed and native subagent cards. Managed subagents are authoritative in `SubagentManager` while the gateway that ran them is alive: running records replay as `subagent_snapshot`, and recently completed records replay as `subagent_done`, including terminal `elapsed` and cumulative `credits`. Managed results remain disk-backed and are not copied into inline Redux card payloads. The `agent` on those frames, on the live `subagent_done`, and in the crew log's `subagent/spawned` entry a restarted gateway folds the panel from (`admission/gate_reporting.py`) is `SubagentInfo.run_agent`: the spawn's own `agent`, else the execution record's `template_id`, the same name the `subagent_spawn` frame and the run's `state.json` carry, so a `crew=` or inherited spawn keeps its agent chip instead of the client's `kirocrew` default.
 
@@ -5321,7 +5329,9 @@ when the parent's own call already returned every member it carries:
   takes the flagged ids only at the landed release of the turn that received
   them, where they go on `_subagents_inline_collected`, the synthesis turn's
   bookkeeping, and a completion of theirs already queued there is settled
-  (`_settle_collected_on_slot`).
+  (`_settle_collected_on_slot`). The tab showing the parent is resolved by
+  `_displaying_slot`, so a Task Runner result chat and a workflow result tab are
+  settled there too.
 - **A mark is pending until its turn releases, for every parent.** `written`
   means the reply's bytes reached kiro-cli's pipe, not that the parent's model
   finished with them: a cron deadline, a stop, a reap or a failure can still

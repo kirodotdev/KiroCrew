@@ -643,6 +643,15 @@ async def run_gateway(
 
         async def _apply_slice_limits() -> None:
             try:
+                # First: an install that predates the install-time linger step gets
+                # it once (service.linger_keep), which starts the manager the slice
+                # limits are applied to.
+                from kiro_crew.service import linger_keep
+
+                await asyncio.to_thread(linger_keep.catch_up_once)
+            except Exception:
+                logging.getLogger(__name__).warning("linger check failed", exc_info=True)
+            try:
                 await asyncio.to_thread(ensure_agents_slice_limits)
             except Exception:
                 logging.getLogger(__name__).warning(
@@ -898,6 +907,16 @@ async def run_gateway(
 
     # Off-loop: resolving a secret:// channel reference reads and decrypts the vault.
     credentials = await asyncio.to_thread(cfg.load_credentials)
+
+    # ── Windows setup-script proxy notice ──
+    # One WARNING when the Windows proxy is set only by a setup (PAC) script,
+    # which the proxy resolvers cannot run. After load_credentials, so a proxy
+    # set only in .env is exported first. Registry read scheduled in the
+    # background and never awaited.
+    from kiro_crew.http_proxy import start_pac_proxy_notice
+
+    start_pac_proxy_notice()
+
     orchestrator = GatewayOrchestrator(
         cfg,
         no_dashboard=no_dashboard,

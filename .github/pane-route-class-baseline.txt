@@ -40,6 +40,7 @@ DELETE /api/projects/{id}
 DELETE /api/workflows/kas/recipes
 DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
+DELETE /v1/crew/owner/bots/{slug}
 DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}
 DELETE /v1/crew/owner/grants/{grant_id}
@@ -320,6 +321,7 @@ PATCH /api/knowledge/sources/{id}
 PATCH /api/memory/provider/items/{id}
 PATCH /api/security/soft-confirm-allows
 PATCH /v1/crew/artifacts/{artifact_id}
+PATCH /v1/crew/owner/bots/{slug}
 PATCH /v1/crew/owner/grants/{grant_id}
 PATCH /v1/crew/schedules/{schedule_id}
 POST /api/agent-ask/open
@@ -631,6 +633,7 @@ POST /v1/crew/knowledge/search
 POST /v1/crew/memory/recall
 POST /v1/crew/notifications
 POST /v1/crew/owner/approvals/{approval_id}/decision
+POST /v1/crew/owner/bots/{slug}/avatar
 POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore
 POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
 POST /v1/crew/owner/cards/{card_id}/decision

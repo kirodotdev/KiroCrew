@@ -926,16 +926,22 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         "activity_event", {"slot": slot.key, "kind": "status", "text": "Creating session…"}
     )
     _person_turn = _is_person_turn(turn)
-    # A run's end turn, which the settle leaves its session to. Read only for a live
-    # Kiro Agent session, the one kind the settle resets for the switch, so a turn on
-    # another harness loads no router module here.
-    _observes_a_run = False
-    if not is_slash and _on_kiro_agent(state.sessions.get_provider(session_key)):
-        from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
+    from kiro_crew.kas_workflows.router import KasWorkflowRouter, is_observe_turn
 
-        _observes_a_run = is_kas_observe_turn(message)
+    # A run's end turn, which the settle leaves its session to. Read only for a live
+    # Kiro Agent session, the one kind the settle resets for the switch.
+    _observes_a_run = (
+        not is_slash
+        and _on_kiro_agent(state.sessions.get_provider(session_key))
+        and is_observe_turn(message)
+    )
     # The live session settled before the claim: model picks, owed resets, the Kiro
-    # account check, the context cap and the hook projection checks.
+    # account check, the context cap and the hook projection checks. A Kiro Workflows
+    # observe or reconnect turn reads the session a run lives in, so no background
+    # compaction switch replaces it first.
+    _workflow_turn = not is_slash and (
+        is_observe_turn(message) or KasWorkflowRouter.is_turn_action(message)
+    )
     default_model = (
         await _settle_live_session(
             state,
@@ -950,6 +956,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             # The claim below re-projects a scheduled run's batch for a person.
             person_projection=False,
             require_binding=functools.partial(_require_current_binding, turn),
+            switch_background=not _workflow_turn,
         )
     ).default_model
     # A linked channel can retain a dashboard-owned key. Resolve both the
