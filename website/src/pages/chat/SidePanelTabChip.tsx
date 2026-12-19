@@ -92,9 +92,11 @@ function DraggablePinnedChip({ tab, active, instantLayout, onSelect }: {
       as="div"
       value={tab.id}
       {...itemProps}
-      // Android fires a native `contextmenu` on a long press, which cancels the
-      // touch the hold just armed. A pinned chip has no menu of its own, so it
-      // is swallowed while a drag holds the pointer, as the session tabs do.
+      // A pinned chip has no menu of its own, so a `contextmenu` is swallowed
+      // while a drag holds the pointer, as the session tabs do.
+      // `useLongPressReorder` already swallows Android's long-press one for the
+      // whole touch, so what reaches this guard is a right-click during a mouse
+      // drag.
       onContextMenu={e => { if (dragging) e.preventDefault() }}
       data-testid={`side-panel-pinned-chip-${tab.id}`}
       data-dragging={dragging ? 'true' : undefined}

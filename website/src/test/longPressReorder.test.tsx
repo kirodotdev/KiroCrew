@@ -181,6 +181,22 @@ describe('useLongPressReorder', () => {
     }
   })
 
+  // A chip with no menu loses the drag the same way: Android's cancel ends the
+  // touch the hold armed. So the swallow does not wait for a hold-release owner.
+  it('swallows the native contextmenu on a chip with no hold-release too', () => {
+    vi.useFakeTimers()
+    const { chip, start } = mount()
+    fireEvent.pointerDown(chip, { pointerType: 'touch', clientX: 10, clientY: 10 })
+    expect(fireEvent.contextMenu(chip)).toBe(false)
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS) })
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(fireEvent.contextMenu(chip)).toBe(false)
+    expect(captured!.dragging).toBe(true)
+    act(() => { fireEvent.pointerUp(window) })
+    expect(captured!.dragging).toBe(false)
+    expect(fireEvent.contextMenu(chip)).toBe(true)
+  })
+
   it('cancels the pending arm once the finger travels — the swipe is a scroll', () => {
     vi.useFakeTimers()
     const { chip, start } = mount()

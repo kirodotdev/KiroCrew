@@ -120,7 +120,7 @@ describe('the side panel strip follows the pinned order', () => {
     expect(item.querySelectorAll('button')).toHaveLength(0)
   })
 
-  it("keeps Android's long-press context menu from ending an armed drag", () => {
+  it('swallows a contextmenu while a mouse drag holds a pinned chip', () => {
     renderPanel()
     const item = screen.getByTestId('side-panel-pinned-chip-files')
     expect(fireEvent.contextMenu(item)).toBe(true) // no drag held: the event is left alone
@@ -129,6 +129,17 @@ describe('the side panel strip follows the pinned order', () => {
     // fireEvent returns false when a handler prevented the default.
     expect(fireEvent.contextMenu(item)).toBe(false)
     fireEvent.pointerUp(window, { clientX: 150, clientY: 10, pointerId: 1, pointerType: 'mouse' })
+  })
+
+  it("holds Android's long-press contextmenu off a pinned chip before the drag arms", () => {
+    renderPanel()
+    const item = screen.getByTestId('side-panel-pinned-chip-files')
+    fireEvent.pointerDown(item, { clientX: 150, clientY: 10, pointerId: 1, button: 0, pointerType: 'touch' })
+    expect(item.getAttribute('data-dragging')).toBeNull() // the 450 ms hold has not armed yet
+    // Not swallowed, Android cancels the touch and the hold never arms a drag.
+    expect(fireEvent.contextMenu(item)).toBe(false)
+    fireEvent.pointerUp(window, { clientX: 150, clientY: 10, pointerId: 1, pointerType: 'touch' })
+    expect(fireEvent.contextMenu(item)).toBe(true)
   })
 })
 

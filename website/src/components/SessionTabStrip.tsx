@@ -106,9 +106,10 @@ function ReorderableSessionTab({ value, tabRef, style, className, instant, child
       ref={tabRef}
       // A press on the close button is a close, never the start of a drag.
       onPointerDown={e => { if (!(e.target as HTMLElement).closest('button')) itemProps.onPointerDown(e) }}
-      // Android fires a native `contextmenu` on a long press, which can cancel
-      // the touch the hold just armed. The strip has no menu of its own, so it
-      // is swallowed only while a drag holds the pointer.
+      // The strip has no menu of its own, so a `contextmenu` is swallowed while
+      // a drag holds the pointer. `useLongPressReorder` already swallows
+      // Android's long-press one for the whole touch, so what reaches this
+      // guard is a right-click during a mouse drag.
       onContextMenu={e => { if (dragging) e.preventDefault() }}
       data-dragging={dragging ? 'true' : undefined}
       // Position only: closing a tab also changes the others' widths, and a
