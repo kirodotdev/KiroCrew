@@ -106,6 +106,11 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
+    from kiro_crew.dashboard.chat_turn.pre_tool_gate import (
+        _CUT_HOOK_NOTE,
+        _pre_tool_hook_note,
+        _pre_tool_hook_note_cut,
+    )
     from kiro_crew.dashboard.chat_turn.recipient import (
         _cross_surface_images,
         _cross_surface_reply_text,
@@ -1153,6 +1158,12 @@ async def _fire(
     slot = turn.slot
     state = turn.state
     injected: list[str] = []
+    if event == HOOK_EVENT_PRE_TOOL_USE:
+        # The notes exit-0 hooks leave for the model (``_pre_tool_hook_note``), apart
+        # from ``injected``: a note never joins the list a BLOCKED: marker is read
+        # from, and is steered only once the call is approved.
+        notes: list[tuple[str, str]] = []
+        turn._pre_tool_hook_notes = notes
     if state._hook_store is None:
         if event == HOOK_EVENT_PRE_TOOL_USE:
             injected.append("BLOCKED:system:hook store not initialized")
@@ -1213,6 +1224,13 @@ async def _fire(
             # ``r.stdout``/``r.stderr`` are already redacted over the full
             # stream by run_script_hook, so slicing here cannot cut a secret.
             if r.exit_code == 0 and r.stdout:
+                if event == HOOK_EVENT_PRE_TOOL_USE:
+                    note = _pre_tool_hook_note(r.stdout)
+                    if not note and _pre_tool_hook_note_cut(r.stdout):
+                        # Cut at the stream cap: say so rather than drop it.
+                        note = _CUT_HOOK_NOTE
+                    if note:
+                        notes.append((r.hook_name, note))
                 injected.append(r.stdout)
                 logger.info("Hook %s stdout: %s", r.hook_name, r.stdout[:200])
                 state.broadcast_ws(

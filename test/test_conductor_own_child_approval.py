@@ -21,10 +21,8 @@ from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import chat_runner  # noqa: F401  (composes tool_approval's names)
 from kiro_crew.dashboard.chat_turn import tool_approval
-from kiro_crew.dashboard.chat_turn.tool_approval import (
-    _conductor_own_child_call,
-    _conductor_own_child_verbs_enabled,
-)
+from kiro_crew.dashboard.chat_turn.own_child_lineage import _conductor_own_child_verbs_enabled
+from kiro_crew.dashboard.chat_turn.tool_approval import _conductor_own_child_call
 from kiro_crew.hook_runtime.hook_types import HooksConfig
 
 _RULE_NS = _conductor_own_child_call.__globals__

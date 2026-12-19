@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import time
-from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from kiro_crew.agent_sdk.spec_hooks import post_tool_identity, spec_keys_notice
@@ -85,9 +84,14 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.grant_override import _answer_override_by_grant
     from kiro_crew.dashboard.chat_turn.native_cards import _safe_native_crew_debug_title
+    from kiro_crew.dashboard.chat_turn.own_child_lineage import (
+        _conductor_own_child_verbs_enabled,
+        _vouched_creator_of,
+    )
     from kiro_crew.dashboard.chat_turn.pre_tool_gate import (
         _lesson_triggers_advise,
         _pre_tool_hooks_refused,
+        _steer_pre_tool_hook_notes,
     )
     from kiro_crew.dashboard.chat_turn.tool_rows import _tcid_identity_key, _tool_meta
     from kiro_crew.dashboard.chat_turn.turn_ledgers import _wt_note_approved
@@ -346,29 +350,6 @@ _CONDUCTOR_OWN_CHILD_VERBS = frozenset({"session_send", "session_close"})
 _CONDUCTOR_OWN_CHILD_AGENTS = frozenset({"kirocrew-conductor", "kirocrew-team-lead"})
 
 
-def _vouched_creator_of(target: str, slots: Mapping[str, Any]) -> str:
-    """The slot that created live slot *target*, by gateway-vouched lineage only, or ``""``.
-
-    The settled session tree's parent edge first (the crew log's own record, which
-    an adoption moves and a ``session_release`` clears); with no settled tree, the
-    birth stamp ``_created_by`` ONLY when ``_lineage_minted`` says THIS process
-    stamped it at ``session_create`` time. Never the saved ``created_by`` a restore
-    reads back from transcript metadata: that file is editable by an agent's file
-    tools, and the slot list's display stamp (``crew_mode.live_stamps``) falls back
-    to it, so a display rule cannot be the proof an approval exemption rests on.
-    """
-    from kiro_crew import crew_mode
-
-    if crew_mode.lineage_is_settled():
-        tracked = crew_mode.persisted_tree_slots()
-        if tracked is not None and target in tracked:
-            return crew_mode.persisted_parents().get(target, "")
-    child = slots.get(target)
-    if child is None or not bool(getattr(child, "_lineage_minted", False)):
-        return ""
-    return str(getattr(child, "_created_by", "") or "")
-
-
 def _crew_root_own_worker_call(state: Any, slot: Any, event: Any) -> bool:
     """A Crew Mode conductor's OWN read of one of ITS crew members.
 
@@ -417,23 +398,6 @@ def _targets_own_child(state: Any, slot: Any, event: Any, verbs: frozenset[str])
     if not isinstance(target, str) or target == slot.key or target not in slots:
         return False
     return _vouched_creator_of(target, slots) == slot.key
-
-
-def _conductor_own_child_verbs_enabled() -> bool:
-    """``agent.conductor_own_child_verbs``, failing CLOSED (prompt) when config
-    cannot be read or the ``agent`` section was discarded, as
-    ``member_dispatch_enabled`` does for its own default-on switch."""
-    from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
-
-    try:
-        cfg = KiroCrewConfig.load()
-    except Exception:
-        logger.warning("conductor_own_child_verbs: config read failed — prompting", exc_info=True)
-        return False
-    if cfg.degraded_sections & {DEGRADED_WHOLE_CONFIG, "agent"}:
-        return False
-    return bool(cfg.agent.conductor_own_child_verbs)
 
 
 def _conductor_own_child_call(state: Any, slot: Any, event: Any) -> bool:
@@ -692,12 +656,16 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # passed. The trust arm and _on_permission_prompt's approved answer read it so
     # the hooks run once per call; every request starts unfired.
     turn._pre_tool_hooks_fired = False
+    turn._pre_tool_hook_notes = []
     # A call an earlier sub-agent activity event named is a native child's, on any
     # transport (the set the directive refusal reads), so "Trust all tools" does not
     # answer its override card for it (``grant_answers.override_answered_by``).
     _tc = getattr(event, "tool_call_id", "") or ""
     if _tc and _tc in (getattr(turn, "_native_child_tc", None) or ()):
         event.native_child_call = True
+    turn._pre_tool_hook_note_child = bool(getattr(event, "sub_session_id", "")) or (
+        getattr(event, "native_child_call", False) is True
+    )
     # The rules a person overrode for this session on the deny card, if any apply
     # to this request (``deny_override``): the gate and every transport approval
     # of the request below carry the same keys.
@@ -1150,6 +1118,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     outcome="auto_approved",
                     request_id=event.request_id,
                 )
+                await _steer_pre_tool_hook_notes(turn)
             return _Flow.CONTINUE
         try:
             validated_tool = _validate_tool_name(
@@ -1220,6 +1189,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         if _unattended:
             if _unattended == "approved":
                 _wt_note_approved(turn, event)
+                await _steer_pre_tool_hook_notes(turn)
             return _Flow.CONTINUE
         # Hooks passed — fall through to patterns/trust-reads/trust/yolo/interactive
     # Native crew auto-approve: when a native subagent (crew pipeline)
@@ -1336,6 +1306,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 )
             },
         )
+        await _steer_pre_tool_hook_notes(turn)
         return _Flow.CONTINUE
     # Session-trusted patterns: auto-approve commands matching user globs.
     # Security: shell scope comes from structured tool_input; non-shell
@@ -1572,6 +1543,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     request_id=event.request_id,
                     metadata={"reason": "trusted_pattern", "pattern": matched},
                 )
+                await _steer_pre_tool_hook_notes(turn)
                 return _Flow.CONTINUE
     # Trust-reads: auto-approve read-only bash commands
     # Detect bash tools by tool_input content (title is human-readable)
@@ -1691,6 +1663,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 request_id=event.request_id,
                 metadata={"reason": "trust_reads"},
             )
+            await _steer_pre_tool_hook_notes(turn)
             return _Flow.CONTINUE
     # Trust mode (per-slot) or YOLO mode (global) — auto-approve.
     # Both are UNCONDITIONAL grants: the decision consumes no
@@ -1755,6 +1728,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                 else {"reason": _auto_approve_reason(slot, yolo_active)}
             ),
         )
+        await _steer_pre_tool_hook_notes(turn)
         return _Flow.CONTINUE
     _bg().note_card_call(event, slot.key)  # to the card, which a YOLO switched on may answer
     return None

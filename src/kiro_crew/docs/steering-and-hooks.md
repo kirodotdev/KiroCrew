@@ -198,7 +198,7 @@ tool call before it runs, or block it outright.
 |---|---|---|
 | `AgentSpawn` | a session starts | stdout is added to the session's context |
 | `UserPromptSubmit` | you send a message | stdout is added to the turn's context |
-| `PreToolUse` | before a tool runs | allows the tool |
+| `PreToolUse` | before a tool runs | allows the tool; a JSON `additionalContext` is a note to the model (below) |
 | `PostToolUse` | after a tool ran | nothing |
 | `Stop` | the turn ends | usually nothing — but see the continuation contract below |
 | `SessionLaneChanged` | a dashboard user moves a session between board lanes, or starts one in a folder whose tags include a lane — an agent's move fires nothing | nothing |
@@ -233,6 +233,33 @@ tool is running by the time hooks fire, so the same hook is informational there
 — it can log, audit, or trigger a side effect, and no exit code stops the call.
 Write a `PreToolUse` hook as a policy that holds where it is consulted, not as a
 guarantee the tool can never run.
+
+**A `PreToolUse` hook can leave a note without blocking.** A hook that exits 0
+and prints this JSON object on stdout, the shape Claude Code uses, asks for a note:
+
+```json
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "This edit takes the file past 1000 lines."}}
+```
+
+Once the call is approved, the text goes to the model in a `[Hook context]`
+block that names the hook, as a note from automation, never as your words or an
+attachment. The model reads it at its next step. The notes of one call share 2000
+characters: a note cut at that limit says so, and the model and the activity feed
+are told how many notes were cut or left out. Only `additionalContext` is read: `permissionDecision`, `decision`
+and every other key are ignored, so a note never allows, approves or softens a
+call. A hook that exits 2 still blocks, and a blocked or declined call sends no
+note. Any other stdout gives no note, as before.
+
+The note is shown in a dashboard chat, on a call whose `PreToolUse` hooks Kiro
+Crew runs at its approval request, and only on an engine that takes a note
+mid-turn: kiro-cli or the KAS engine. On any other engine the call still
+runs, and the activity feed says the note was not shown. A dashboard chat turn
+that a cron, a heartbeat or a linked Slack reply started gets the note too. It
+is not shown for a hook kiro-cli runs itself, for a folder's `.kiro/hooks` file
+the KAS engine runs itself, on a surface that runs no dashboard chat turn, for a
+sub-agent's call, or at the informational run described below. In each of those
+cases the hook still runs and decides the call as before; only the note is not
+sent.
 
 **Approving a call does not run its `PreToolUse` hooks again.** The approval
 card adds no run of its own. On a backend that also reports a call's start to
