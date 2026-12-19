@@ -549,6 +549,36 @@ class TestRules:
         res = tr.apply_drafts(root, ctx, {})
         assert not any("apps-tip" in r for r in res.retired)
 
+    def test_a_button_on_the_wrong_pane_is_not_a_reason_to_retire(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path)
+        route = "/settings/display?highlight=general.language"  # the control exists, on another tab
+        tip = {
+            "id": "lang-tip",
+            "title": "Lang",
+            "body": "Open it.",
+            "action": {"kind": "route", "label": "Open", "route": route},
+        }
+        _write(root, tf.BANK_FILES["curated"], _bank([tip]))
+        res = tr.apply_drafts(root, _ctx(root), {"retire": [{"id": "lang-tip"}]})
+        assert not res.retired
+
+    def test_a_removed_shortcut_retires_its_thinking_tip_without_a_model(
+        self, tmp_path: Path
+    ) -> None:
+        root = _tree(tmp_path)
+        tip = {
+            "id": "e01-stash",
+            "body": "Stash a draft.",
+            "requires": [],
+            "source": "https://x",
+            "shortcut": "stash-prompt",
+        }
+        _write(root, tf.BANK_FILES["exploratory"], _bank([tip]))
+        ctx = _ctx(root)
+        ctx["changes"]["shortcuts_removed"] = ["stash-prompt"]
+        res = tr.apply_drafts(root, ctx, {})
+        assert [r for r in res.retired if "e01-stash" in r]
+
     def test_text_that_cannot_be_written_never_empties_a_bank(self, tmp_path: Path) -> None:
         root = _tree(tmp_path)
         _write(root, tf.BANK_FILES["exploratory"], _bank([]))

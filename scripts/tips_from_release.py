@@ -814,7 +814,9 @@ def _gone_now(tip: dict, snap: tf.Snapshot, corpus: str) -> bool:
     """True when something the tip names, or the control its button highlights, is missing on
     this checkout. A removal found in the release tags is only a candidate until this holds."""
     route = str((tip.get("action") or {}).get("route", ""))
-    return bool(_live_problems(tip, snap, corpus) or (route and highlight_problems(snap, route)))
+    anchors = parse_qs(urlparse(route).query).get("highlight", [])
+    # A control on another pane is a button to correct, not a reason to retire the tip.
+    return bool(_live_problems(tip, snap, corpus) or any(snap.entry(a) is None for a in anchors))
 
 
 def _live_problems(tip: dict, snap: tf.Snapshot, corpus: str) -> list[str]:
@@ -948,6 +950,7 @@ def apply_drafts(root: Path, ctx: dict, drafts: dict) -> Result:
         for t in tips
         if (route := (t.get("action") or {}).get("route", "")).split("?")[0] in gone_routes
         or _control_removed(old, new, route)
+        or t.get("shortcut") in set(ctx["changes"]["shortcuts_removed"])
     ]
     for tid in dict.fromkeys([*by_release, *nominated]):
         found = next(((n, t) for n, tips in banks.items() for t in tips if t["id"] == tid), None)

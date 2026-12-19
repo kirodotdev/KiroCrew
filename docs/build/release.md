@@ -1987,7 +1987,8 @@ the pull request gets the normal review (CODEOWNERS). Without the Bedrock role o
 rule-based updates and retirements run. Re-run it for any release with
 `gh workflow run tips-release-draft.yml -f version=X.Y.Z` (an existing draft branch is kept
 unless you also pass `-f replace=true`), or locally with
-`python3 scripts/tips_from_release.py run --version X.Y.Z --out /tmp/tips`.
+`python3 scripts/tips_from_release.py run --version X.Y.Z --out /tmp/tips`, then
+`npm --prefix website run i18n:pseudo` when it touched a catalog (the workflow does this itself).
 
 ## LTS edition releases
 
