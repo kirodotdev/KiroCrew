@@ -896,7 +896,7 @@ def _refuse_if_dangling_symlink(target: str) -> None:
         f"the governance ceiling {safe_terminal_line(target)} is a DANGLING symlink -> "
         f"{_symlink_target_display(target)}. "
         "mount(2) cannot seal it and it would leave the path writable inside the "
-        "sandbox. Remove or repoint it, or lower agent.sandbox to run without the seal "
+        "sandbox. Remove the link, or lower agent.sandbox to run without the seal "
         "deliberately."
     )
 
@@ -927,7 +927,8 @@ def _refuse_if_symlink_leaf(target: str) -> None:
             f"{_symlink_target_display(target)}. The mask would "
             "bind over the link's target, not the name, leaving the leaf replaceable in a "
             "writable parent so a sandboxed process could point the pre-created staging "
-            "directory at a tree it controls. Remove or repoint it."
+            "directory at a tree it controls. Remove the link. To keep what it points at, "
+            "put a real directory at this name instead."
         )
 
 
