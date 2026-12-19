@@ -20491,6 +20491,7 @@
       "bot_channels_create_app": "{{channel}} অ্যাপ তৈরি করো",
       "bot_channels_create_app_body": "এই Bot-এর জন্য এখনও {{channel}} অ্যাপ নেই? দরকারি সেটিংস আগে থেকে ভরা অবস্থায় একটি তৈরি করো, তোমার ওয়ার্কস্পেসে ইনস্টল করো, তারপর নিচে এর দুটি টোকেন কপি করো।",
       "bot_channels_title": "চ্যানেল",
+      "profile_permissions_channels_hint": "{{trust}}-এ, {{name}}-এর এটি কার কথা শোনে অংশে রাখা লোকদের লাইভ Slack মেসেজ, যা এই Bot-এর সার্ভার যাচাই করেছে, তোমাকে না জিজ্ঞেস করেই টুল চালাতে পারে। অন্য Slack মেসেজ এই অনুমতি অনুসরণ করে না।",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "{{channel}} যুক্ত করো",
       "bot_channels_restart_caption": "{{productName}} আবার চালু হলে পরিবর্তন কার্যকর হয়।",

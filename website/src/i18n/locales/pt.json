@@ -20965,6 +20965,7 @@
       "bot_channels_create_app": "Criar o app do {{channel}}",
       "bot_channels_create_app_body": "Este Bot ainda não tem um app do {{channel}}? Crie um com as configurações necessárias já preenchidas, instale-o no seu workspace e depois copie abaixo os dois tokens dele.",
       "bot_channels_title": "Canais",
+      "profile_permissions_channels_hint": "Em {{trust}}, uma mensagem ao vivo do Slack das pessoas listadas em Quem ele ouve para {{name}}, verificada pelo servidor deste Bot, pode executar ferramentas sem perguntar a você. As outras mensagens do Slack não seguem esta permissão.",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "Conectar {{channel}}",
       "bot_channels_restart_caption": "As alterações entram em vigor quando o {{productName}} reinicia.",
