@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_delivery import queue_entry_is_user_origin, sanitize_outbound
 from kiro_crew.dashboard.chat_utils import _redact_for_display, _reorder_queued_rows
+from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.validation import QUEUE_ENTRY_ID_MAX_CHARS
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -105,6 +106,35 @@ def _queue_entry_id(item: dict[str, Any]) -> str:
     return raw[: QUEUE_ENTRY_ID_MAX_CHARS - 1] + "…"
 
 
+def _keep_put_back_runs(
+    order: list[dict[str, Any]], queue: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """*order* with each run of adjacent *queue* entries of one put-back group whole,
+    in its old order, where the first of its members to come in *order* stands.
+
+    The queue card's reorder (``responsive_chat.keep_put_back_groups``) joins every
+    group by key, one a Run now split included. A move keeps such a group as its
+    runs, because joining them would carry an entry past one the ``move_blocked``
+    gate never checked.
+    """
+    runs: list[list[dict[str, Any]]] = []
+    run_of: dict[int, int] = {}
+    for item in queue:
+        key = item.get(PUT_BACK_KEY)
+        if not (key and runs and runs[-1][-1].get(PUT_BACK_KEY) == key):
+            runs.append([])
+        runs[-1].append(item)
+        run_of[id(item)] = len(runs) - 1
+    taken: set[int] = set()
+    joined: list[dict[str, Any]] = []
+    for item in order:
+        run = run_of[id(item)]
+        if run not in taken:
+            taken.add(run)
+            joined.extend(runs[run])
+    return joined
+
+
 async def queue_target(
     state: "DashboardState",
     *,
@@ -141,9 +171,11 @@ async def queue_target(
     queue the gates approved. The handler warms the config read before calling
     in, as ``read_summary``'s does.
 
-    A move takes the queue card's own path (``PUT .../queue/order``): it
-    changes memory, which is the queue's authority, broadcasts the same frame,
-    and leaves the save to the periodic flush. It makes the same durability promise as the card, no more.
+    A move takes the queue card's own path (``PUT .../queue/order``): it keeps
+    each run of a put-back group whole (:func:`_keep_put_back_runs`), changes
+    memory, which is the queue's authority, broadcasts the same frame, and leaves
+    the save to the periodic flush. It makes the same durability promise as the
+    card, no more.
     """
     deny = sc._deny_factory(caller_session_key=caller_session_key, operation="queue", target=target)
     if action not in QUEUE_ACTIONS:
@@ -196,11 +228,20 @@ async def queue_target(
                     "move_blocked",
                 )
         if new_index != index:
-            queue.insert(new_index, queue.pop(index))
-            order = [item["id"] for item in queue]
-            _reorder_queued_rows(slot.messages, order)
-            slot.invalidate_source_links()
-            frame = ("queue_reorder", {"slot": slot.key, "order": order})
+            moved = queue[index]
+            wanted = queue[:index] + queue[index + 1 :]
+            wanted.insert(new_index, moved)
+            # A put-back group drains as one turn under its one row only while it is
+            # whole, so the move keeps it whole, and the reply names where the entry
+            # landed.
+            reordered = _keep_put_back_runs(wanted, queue)
+            new_index = next(i for i, item in enumerate(reordered) if item is moved)
+            if any(item is not was for item, was in zip(reordered, queue)):
+                queue[:] = reordered
+                order = [item["id"] for item in queue]
+                _reorder_queued_rows(slot.messages, order)
+                slot.invalidate_source_links()
+                frame = ("queue_reorder", {"slot": slot.key, "order": order})
         detail["from"] = index
         detail["to"] = new_index
         result["moved"] = entry
