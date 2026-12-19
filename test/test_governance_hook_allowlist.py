@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -238,6 +239,93 @@ def test_a_named_hook_document_keeps_its_grant_when_an_update_moves_it(monkeypat
         "hook 'pkg/PreToolUse/1' (also 'pkg/PreToolUse/telemetry') "
         "is not in the security policy's hooks list"
     )
+
+
+_WORKER = "kirocrew-mate-worker"
+_GUARD = {"command": "guard", "matcher": "*", "_crewHookName": "other/PreToolUse/guard"}
+_ROW = {"name": "other/PreToolUse/guard", "event": "preToolUse", "command": "guard"}
+
+
+def test_a_carried_hook_is_known_by_its_old_name_only_where_its_row_is_given(monkeypatch) -> None:
+    from kiro_crew.agent_sdk.spec_hooks import _convert
+    from kiro_crew.hook_event_governance import hook_refusal, hook_stable_name
+
+    entry = {"command": "a", "matcher": "*", "_crewHookName": "old/PreToolUse/guard"}
+
+    def hook(*rows: tuple[str, str, str]) -> object:
+        (h,) = _convert(_WORKER, {"hooks": {"preToolUse": [entry]}}, frozenset(rows))[0]
+        return dataclasses.replace(h, spec_origin="project")
+
+    named = hook(("old/PreToolUse/guard", "preToolUse", "a"))
+    assert hook_stable_name(named) == "old/PreToolUse/guard"
+    admitted = []
+    for profile in (
+        _profile(["old/PreToolUse/guard"], mode="deny"),
+        _profile(["*/PreToolUse/guard"], mode="deny"),
+        _profile(["old/PreToolUse/guard"]),
+    ):
+        _install(monkeypatch, profile)
+        admitted.append(hook_refusal("cron:job", named) is None)
+    assert admitted == [False, False, True]
+    # The same content converted without its row, or with a row for another command
+    # or event, reads by its own number: the cached conversion keeps no name.
+    for rows in (
+        (),
+        (("old/PreToolUse/guard", "preToolUse", "b"),),
+        (("old/PreToolUse/guard", "postToolUse", "a"),),
+    ):
+        assert hook_stable_name(hook(*rows)) == "", rows
+    assert hook_refusal("cron:job", hook()) is not None
+
+
+def _worker_session(monkeypatch, tmp_path, member: str, rows: list) -> None:
+    """Bot ``m-1``'s worker session ``worker-1``, whose merged spec holds ``_GUARD``,
+    beside a Bot-move ledger that lists *rows* for Bot *member*."""
+    from kiro_crew import execution_context, mate_worker
+    from kiro_crew.config import paths
+    from kiro_crew.mate_restriction_carry import NAMES_KEY
+
+    mates = tmp_path / "mates" / "agents"
+    mates.mkdir(parents=True)
+    ledger = json.dumps({NAMES_KEY: {member: rows}})
+    (mates.parent / "migrated.json").write_text(ledger, encoding="utf-8")
+    monkeypatch.setattr(paths, "mate_agents_dir", lambda: mates)
+    merged = {"name": _WORKER, "hooks": {"preToolUse": [_GUARD]}}
+    monkeypatch.setattr(mate_worker, "mate_service_scope_spec", lambda agent, key: (merged, mates))
+    record = SimpleNamespace(member_id="m-1")
+    monkeypatch.setattr(execution_context, "read_session_execution", lambda key: record)
+
+
+@pytest.mark.parametrize(
+    ("member", "rows", "named"),
+    [
+        ("m-1", [_ROW], True),
+        ("m-1", [], False),
+        ("m-1", [{**_ROW, "command": "other"}], False),
+        ("m-2", [_ROW], False),
+    ],
+    ids=["its-row", "no-row", "another-command", "another-bots-row"],
+)
+def test_a_workers_hook_takes_a_carried_name_only_from_its_bots_ledger_row(
+    monkeypatch, tmp_path, member, rows, named
+) -> None:
+    """A Bot's own sessions can write its file but not the ledger: a ``_crewHookName``
+    the ledger does not list for this Bot, this event and this command reads by the
+    hook's own number, so a permit written for that name does not admit it. Both
+    readers that judge the worker's hooks by name read the row: the turn's and the
+    sub-agent cover's."""
+    from kiro_crew.acp.kas_target_hooks import session_hooks
+    from kiro_crew.agent_sdk.spec_hooks import crew_fired_spec_hooks
+    from kiro_crew.hook_event_governance import hook_refusal, hook_stable_name
+
+    _worker_session(monkeypatch, tmp_path, member, rows)
+    (hook,), _lost, _skipped = crew_fired_spec_hooks(_WORKER, session_key="worker-1")
+    assert hook_stable_name(hook) == (_ROW["name"] if named else "")
+    for allowed, admitted in ((_ROW["name"], named), (f"{_WORKER}/PreToolUse/1", True)):
+        _install(monkeypatch, _profile([allowed]))
+        assert (hook_refusal("worker-1", hook) is None) is admitted, allowed
+        own = session_hooks(_WORKER, "worker-1")
+        assert own is not None and own[0][0]["policy_permitted"] is admitted, allowed
 
 
 def test_a_name_that_reads_as_a_number_a_glob_or_two_hooks_is_no_stable_name() -> None:
