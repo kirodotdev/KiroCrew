@@ -95,6 +95,7 @@ async def settle(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
     bound_s: float = SETTLE_BOUND_S,
+    hard_refusal: Callable[[], str | None] | None = None,
 ) -> str:
     """Wait while the user manager reports ``stopping``; return how the wait ended.
 
@@ -107,6 +108,12 @@ async def settle(
     probe's cached answer (``expire``): the refusal says the manager changed, a dead
     manager's socket files can outlive it, and the retry must see that it is gone,
     or that the next one runs, even when it was gone before the first read.
+
+    Every start after a refused scope goes through here, so this is also where Shared
+    Crew's hard-limit mode holds: with ``dashboard.shared_crew.hard_limits`` on and no
+    scope possible now (:func:`hard_mode_refusal_now`), the wait raises
+    :class:`~kiro_crew.shared_crew.containment.ContainmentUnavailable` instead of
+    returning, so no retry starts an agent without its limits.
     """
     outcome = NOT_EXITING
     read = state or manager_state
@@ -119,7 +126,37 @@ async def settle(
                 break
     # Off the loop: the expiry takes the probe's lock, which a probe refresh holds.
     await asyncio.to_thread(expire)
+    reason = await asyncio.to_thread(hard_refusal or hard_mode_refusal_now)
+    if reason is not None:
+        from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+        raise ContainmentUnavailable(reason)
     return outcome
+
+
+def hard_mode_refusal_now() -> str | None:
+    """Hard mode's refusal for a start after a refused scope, or ``None``.
+
+    Read fresh, not from the admission service's last report, which can predate the
+    manager's exit: the config says whether hard mode is on, and the cgroup probe
+    (just expired by :func:`settle`) whether a scope can be made now. A config that
+    cannot be read refuses: a refusal costs only the retry, an unscoped start costs
+    the limits.
+    """
+    try:
+        from kiro_crew.config.sections_shared_crew import load_shared_crew_config
+
+        hard = load_shared_crew_config().hard_limits
+    except Exception:  # noqa: BLE001 - fail closed on any config error
+        return "hard_limits: the Shared Crew config could not be read"
+    if not hard:
+        return None
+    from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
+
+    available, why = _probe_cgroup_scope()
+    return (
+        None if available else f"hard_limits: no cgroup scope after the user manager exit ({why})"
+    )
 
 
 async def spawn_riding_out_manager_exit(runtime: AcpRuntime) -> None:

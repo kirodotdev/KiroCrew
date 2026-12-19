@@ -442,6 +442,36 @@ async def test_ensure_ready_retries_a_refused_scope_after_the_manager_settles(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("hard_on", [True, False])
+async def test_a_client_retry_after_a_refused_scope_obeys_hard_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hard_on: bool
+) -> None:
+    from kiro_crew import sandbox_cgroup
+    from kiro_crew.acp import user_manager_exit
+    from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+    client = AcpClient(work_dir=tmp_path)
+    seen = _counted_start(client, lambda proc: _reaped_with(proc, 1))
+    _patch_wait(monkeypatch, seen["read"], ManualClock(monotonic_start=1000.0))
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "")
+    monkeypatch.setattr(sandbox_cgroup, "expire_cgroup_scope_probe", lambda: None)
+    monkeypatch.setattr(
+        user_manager_exit,
+        "hard_mode_refusal_now",
+        lambda: "hard_limits: no cgroup scope" if hard_on else None,
+    )
+
+    if hard_on:
+        with pytest.raises(ContainmentUnavailable):
+            await finished(client.ensure_ready(), "the start")
+        assert seen["spawns"] == 1, "no agent starts without its limits"
+    else:
+        with pytest.raises(AcpError):
+            await finished(client.ensure_ready(), "the start")
+        assert seen["spawns"] == 2
+
+
+@pytest.mark.asyncio
 async def test_a_second_refused_scope_names_the_linger_remedy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

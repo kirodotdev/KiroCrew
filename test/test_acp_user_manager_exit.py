@@ -14,6 +14,7 @@ import asyncio
 import functools
 import subprocess
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -426,3 +427,98 @@ def test_the_default_expiry_reaches_the_cgroup_probe(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(sandbox_cgroup, "expire_cgroup_scope_probe", lambda: calls.append("x"))
     user_manager_exit._expire_probe()
     assert calls == ["x"]
+
+
+# --------------------------------------------------------------------------- #
+# Shared Crew hard-limit mode: no start after a refused scope runs without a scope.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_hard_mode_with_no_scope_ends_the_wait_with_its_refusal() -> None:
+    from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+    calls: list[str] = []
+    with pytest.raises(ContainmentUnavailable) as raised:
+        await finished(
+            user_manager_exit.settle(
+                state=lambda: "",
+                expire=lambda: calls.append("expire"),
+                hard_refusal=lambda: "hard_limits: no cgroup scope",
+            ),
+            "the settle",
+        )
+    assert calls == ["expire"], "the probe is re-read before hard mode is asked"
+    assert raised.value.reason == "hard_limits: no cgroup scope"
+
+
+@pytest.mark.parametrize(
+    "hard, scope, refused",
+    [(False, (False, "no bus"), False), (True, (True, ""), False), (True, (False, "no bus"), True)],
+)
+def test_hard_mode_refuses_only_when_on_and_no_scope_can_be_made(
+    monkeypatch: pytest.MonkeyPatch, hard: bool, scope: tuple[bool, str], refused: bool
+) -> None:
+    from kiro_crew import sandbox_cgroup
+    from kiro_crew.config import sections_shared_crew
+
+    monkeypatch.setattr(
+        sections_shared_crew,
+        "load_shared_crew_config",
+        lambda: sections_shared_crew.SharedCrewConfig(hard_limits=hard),
+    )
+    monkeypatch.setattr(sandbox_cgroup, "_probe_cgroup_scope", lambda: scope)
+    reason = user_manager_exit.hard_mode_refusal_now()
+    assert (reason is not None) is refused
+    if refused:
+        assert "no bus" in reason
+
+
+def test_a_config_that_cannot_be_read_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.config import sections_shared_crew
+
+    def _broken() -> Any:
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(sections_shared_crew, "load_shared_crew_config", _broken)
+    assert user_manager_exit.hard_mode_refusal_now() is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hard_on", [True, False])
+async def test_a_runtime_retry_after_a_refused_scope_obeys_hard_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hard_on: bool
+) -> None:
+    from kiro_crew import sandbox_cgroup
+    from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+    rt = AcpRuntime(work_dir=tmp_path / "wd")
+    results: list[BaseException | None] = [_refused(), None]
+    spawns: list[str] = []
+
+    async def _spawn_admitted() -> None:
+        spawns.append("spawn")
+        result = results.pop(0)
+        if result is not None:
+            raise result
+
+    async def _revive() -> bool:
+        return True
+
+    monkeypatch.setattr(rt, "_spawn_admitted", _spawn_admitted)
+    monkeypatch.setattr(rt, "_revive_after_failed_start", _revive)
+    monkeypatch.setattr(user_manager_exit, "manager_state", lambda: "")
+    monkeypatch.setattr(sandbox_cgroup, "expire_cgroup_scope_probe", lambda: None)
+    monkeypatch.setattr(
+        user_manager_exit,
+        "hard_mode_refusal_now",
+        lambda: "hard_limits: no cgroup scope" if hard_on else None,
+    )
+
+    if hard_on:
+        with pytest.raises(ContainmentUnavailable):
+            await finished(rt.spawn(), "the spawn")
+        assert spawns == ["spawn"], "no agent starts without its limits"
+    else:
+        await finished(rt.spawn(), "the spawn")
+        assert spawns == ["spawn", "spawn"]
