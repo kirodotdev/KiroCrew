@@ -1741,7 +1741,11 @@ def _idle_slot(monkeypatch: Any, queue: list[dict[str, Any]]) -> tuple[Any, list
     return slot, sent
 
 
-_IDLE_STATE = SimpleNamespace(is_yolo_active=lambda: False, flush_slot_now=lambda s: True)
+# No live session under any key: no chat's session has the workflow tools.
+_NO_SESSIONS = SimpleNamespace(get_provider=lambda key: None)
+_IDLE_STATE = SimpleNamespace(
+    is_yolo_active=lambda: False, flush_slot_now=lambda s: True, sessions=_NO_SESSIONS
+)
 
 
 async def _admitted(key: str = "k") -> bool:
@@ -1977,7 +1981,7 @@ async def test_the_resolved_slot_is_asked_right_before_the_turn(monkeypatch: Any
         key="bot", running=False, is_closing=False, project="/p", _queue=[], _lock=asyncio.Lock()
     )
     monkeypatch.setattr(deliver, "_idle_slot_admits_drain", lambda st, s: True)
-    state = SimpleNamespace(is_yolo_active=lambda: False)
+    state = SimpleNamespace(is_yolo_active=lambda: False, sessions=_NO_SESSIONS)
 
     async def resolve(st: Any, key: str) -> Any:
         slot.project = "/other"  # switched while the slot was being resolved
