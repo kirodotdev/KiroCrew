@@ -165,8 +165,7 @@ your work pool — Issue Radar crews label issues `claimed`, humans assign
 themselves. A candidate someone else already owns is excluded, listed in the
 plan as skipped with the reason, never dispatched over.
 
-**Keep the host healthy, as your prompt's host-health rule says**: it names the
-goal, what `resource_status` and a posture wake tell you, and the hard bounds.
+**Keep the host healthy, as your prompt's host-health rule says.**
 
 **Capacity decides the wave, not your plan**; `unknown` counts as `tight`. Read
 `references/round-0.md` before you queue an item.
@@ -187,8 +186,8 @@ Round 0's `action=goal` must exist first. Read
 `<this skill's dir>/references/dispatch.md` when it refuses or answers
 `outcome=outcome_unknown`: never dispatch again before you read the board.
 
-Every seed opens with the item's `budget: <N>m` line (your prompt's item-budget
-rule) and is written as the short path says. Without `work_dispatch`, or to
+Every seed follows your prompt's item-budget rule and is written as the short
+path says. Without `work_dispatch`, or to
 bind an existing session to a new item (Patrol step 4), read
 `<this skill's dir>/references/manual-dispatch.md` and follow its four steps
 in order.
@@ -357,13 +356,10 @@ and the no-progress check from
 `work_ledger_read`, not from memory, and read the goal's item total from its
 `conductor.goal_items_used`, not by counting `items`:
 
-- **Concurrency cap.** A bound the user set is `concurrency_cap` (`work_ledger_record` `action=goal`
-  `concurrency_cap=<N>`, 1 to 32), written before the first `create`. With no
-  bound set, the store's own 32 refuses first. A `create` past a user-set cap
-  is refused `goal_concurrency_cap_reached`. Either refusal is about how much
-  runs in parallel, never about the total: keep patrolling what is in flight
-  and dispatch the refused work when an item lands. Never ask to raise the
-  cap: wait for a seat.
+- **Concurrency cap.** A bound the user set is `concurrency_cap=<N>` on
+  `action=goal`, written before the first `create`. A refusal is about parallel
+  work: keep patrolling, dispatch it when an item lands, never ask to raise the
+  cap.
 - **Item total.** The goal's total, every round's items and re-plans
   included, has no cap. It is `goal_items_used` on `work_ledger_read`'s
   `conductor` block, so a round report can state it. Only a goal the user
