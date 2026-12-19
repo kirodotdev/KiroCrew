@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import importlib as _importlib
 import json
 import logging
@@ -73,6 +74,7 @@ from kiro_crew.dashboard.handlers.terminal_session import (
     _TERMINAL_MAX_SESSIONS,
     _completion_cfg,
     _completion_disabled,
+    _get_close_requests,
     _get_config,
     _get_registry,
     _is_enabled,
@@ -100,8 +102,7 @@ from kiro_crew.dashboard.handlers.terminal_transport import (
     _write_terminal_input,
 )
 from kiro_crew.dashboard.origin import check_origin, mark_audit_claimed
-from kiro_crew.executors import subprocess_executor  # noqa: F401 -- facade name
-from kiro_crew.executors import discovery_executor
+from kiro_crew.executors import discovery_executor, subprocess_executor
 from kiro_crew.notifications.bus import NotificationBus
 from kiro_crew.sandbox import RLIMIT_PROFILE_NONE, spawn_shim_argv
 from kiro_crew.security import (  # noqa: F401 - is_sensitive_path: tests patch it here
@@ -664,6 +665,11 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
 
     # Reserve a placeholder so concurrent requests see the slot as taken
     placeholder = not existing and not at_cap
+    reserved = placeholder
+    # A DELETE's close request for this id belongs to the reservation below: each
+    # step that releases it unpublished drops the request in the same step, before
+    # any await, so a same-id open that reserves next never inherits it.
+    close_requests = _get_close_requests(request)
     if placeholder:
         registry[session_id] = None
 
@@ -706,6 +712,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                     cwd = _resolve_cwd(cfg, None)
             except (OSError, ValueError, asyncio.TimeoutError, _PathProbeBusy):
                 registry.pop(session_id, None)
+                close_requests.discard(session_id)
                 placeholder = False
                 # The placeholder held the displaced shell's slot, so the shell
                 # goes back in this same step: during the refusal's awaits below
@@ -800,10 +807,36 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             if remote_argv is not None:
                 argv, cwd = remote_argv, os.path.expanduser("~")
                 env = _remote_pty_env({"KIROCREW_TERMINAL": "1"})
+            sess = _TerminalSession(
+                session_id=session_id, master_fd=-1, proc=None, ws=ws, shell=shell,  # wokeignore:rule=master
+                fence_shells=fence_shells, remote=remote_argv is not None,
+                chat_slot=local_chat_slot,
+            )
+            # Starting a ConPTY child blocks for the length of a process start,
+            # so it runs on the subprocess pool, never the loop thread. A
+            # cancellation while it runs waits for it, then ends the shell it
+            # started, the way the POSIX branch below owns a cancelled spawn.
+            spawn = asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(),
+                functools.partial(WindowsPty, argv, cwd=cwd, env=env, cols=80, rows=24),
+            )
+
+            async def _end_cancelled_spawn() -> None:
+                try:
+                    sess.winpty = await spawn
+                except Exception:
+                    return  # the spawn failed: no shell was started
+                await _kill_session(sess)
+
             try:
-                wp = WindowsPty(argv, cwd=cwd, env=env, cols=80, rows=24)
+                wp = await asyncio.shield(spawn)
+            except asyncio.CancelledError:
+                # The reservation stays held until the shell is gone.
+                await platform_compat._run_cleanup_shielded(_end_cancelled_spawn())
+                raise
             except Exception as exc:
                 registry.pop(session_id, None)
+                close_requests.discard(session_id)
                 placeholder = False
                 _sel().log_api_access(
                     caller=caller, operation="terminal.ws.open",
@@ -816,11 +849,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                     ))
                     await ws.close()
                 return ws
-            sess = _TerminalSession(
-                session_id=session_id, master_fd=-1, proc=None, winpty=wp, ws=ws, shell=shell,  # wokeignore:rule=master
-                fence_shells=fence_shells, remote=remote_argv is not None,
-                chat_slot=local_chat_slot,
-            )
+            sess.winpty = wp
             registry[session_id] = sess
             placeholder = False
             _sel().log_api_access(
@@ -970,6 +999,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                     if not isinstance(exc, Exception):
                         raise exc
                 registry.pop(session_id, None)
+                close_requests.discard(session_id)
                 placeholder = False
                 # WS already prepared — send error over WS then close. A timed-out
                 # descriptor close carries no text of its own.
@@ -1016,10 +1046,30 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         # release retires that ownership before another handler can reserve it.
         if placeholder:
             registry.pop(session_id, None)
+            close_requests.discard(session_id)
         # An open refused, failed or cancelled before going ahead leaves the
         # displaced shell untouched: it goes back unless its id was opened afresh.
         if evicted is not None and not _restore_evicted_shell(registry, evicted):
             await _end_evicted_shell(request.app, evicted, max_sessions)
+
+    # A DELETE that arrived while this shell was starting was answered as a
+    # close: end the shell now that it is published, as that DELETE would have.
+    if reserved and session_id in close_requests:
+        close_requests.discard(session_id)
+        if registry.get(session_id) is sess:
+            del registry[session_id]
+            _sel().log_api_access(
+                caller=caller,
+                operation="terminal.ws.open",
+                outcome="denied",
+                source="dashboard",
+                resources=f"session={session_id},closed_while_opening=1",
+            )
+            # The shell ends first, so a slow close handshake cannot keep it
+            # running outside the registry.
+            await _kill_session(sess)
+            await _close_terminal_ws_bounded(ws)
+        return ws
 
     # A switch-off applied while this open awaited skipped its reservation: read the
     # switch again now that the shell is published, so this read or the applier ends it.

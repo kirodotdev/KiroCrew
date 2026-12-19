@@ -53,17 +53,21 @@ class TestApiTerminalDelete:
         )
 
     @pytest.mark.asyncio
-    async def test_opening_reservation_refusal_is_audited_without_releasing_it(self):
+    async def test_a_close_of_an_opening_reservation_is_recorded_for_its_opener(self):
+        """The opener still owns the reservation, so DELETE leaves it in place and
+        records the close; the opener ends the shell once it is published."""
         registry = {"abc123": None}
         request = _make_request(registry=registry)
         with patch.object(terminal, "_sel") as audit:
             response = await terminal.api_terminal_delete(request)
-        assert response.status == 409
+        assert response.status == 200
+        assert json.loads(response.body) == {"deleted": "abc123"}
         assert registry == {"abc123": None}
+        assert request.app["state"]._terminal_close_requested == {"abc123"}
         audit.return_value.log_api_access.assert_called_once_with(
             caller="testuser",
             operation="terminal.session.delete",
-            outcome="denied",
+            outcome="ok",
             source="dashboard",
             resources="session=abc123,reservation_in_flight=1",
         )
@@ -291,6 +295,49 @@ class TestTerminalReservationOwnership:
         o.spawn.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_close_for_a_failed_open_is_not_inherited_by_a_same_id_retry(
+        self, opening, monkeypatch
+    ):
+        """A DELETE lands while the directory probe runs, and the probe then fails.
+        The failed open drops the close request in the step that releases the id,
+        so a retry that reserves the id while the refusal is still being sent
+        keeps its shell."""
+        o = opening
+        valid_cwd = o.request.query["cwd"]
+        probing, fail_probe = asyncio.Event(), asyncio.Event()
+        refusing, release = asyncio.Event(), asyncio.Event()
+
+        async def probe(*_args, **_kwargs):
+            probing.set()
+            await await_until(fail_probe, what="the test failing the probe")
+            raise OSError("no such directory")
+
+        async def pause(*_args, **_kwargs):
+            refusing.set()
+            await await_until(release, what="the test releasing the refusal")
+
+        monkeypatch.setattr(terminal, "_run_path_probe", probe)
+        o.ws.prepare.side_effect = pause
+        task = o.start(terminal.api_terminal_ws(o.request))
+        try:
+            await await_until(probing, what="the directory probe starting")
+            assert (await terminal.api_terminal_delete(o.request)).status == 200
+            fail_probe.set()
+            await await_until(refusing, what="the refusal being sent")
+            assert o.request.app["state"]._terminal_close_requested == set()
+            monkeypatch.setattr(terminal, "_run_path_probe", AsyncMock(return_value=valid_cwd))
+            replacement_ws = o.make_ws()
+            o.constructor.return_value = replacement_ws
+            assert await terminal.api_terminal_ws(o.request) is replacement_ws
+            successor = o.registry["abc123"]
+        finally:
+            release.set()
+            await await_until(task, what="the failed open finishing")
+        assert o.registry == {"abc123": successor}
+        assert successor.proc is o.spawn.return_value
+        terminal._kill_session.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_unrequested_starting_directory_does_not_need_probe_capacity(
         self, opening, monkeypatch
     ):
@@ -303,7 +350,11 @@ class TestTerminalReservationOwnership:
 
     @pytest.mark.parametrize("stage", ["prepare", "spawn"])
     @pytest.mark.asyncio
-    async def test_delete_during_successful_setup_refuses_until_publication(self, opening, stage):
+    async def test_delete_during_successful_setup_ends_the_shell_once_published(
+        self, opening, stage
+    ):
+        """A DELETE while the open is still setting up succeeds at once and leaves
+        the reservation with its opener, which ends the shell once published."""
         o = opening
         entered, release = asyncio.Event(), asyncio.Event()
         proc = o.spawn.return_value
@@ -318,18 +369,18 @@ class TestTerminalReservationOwnership:
         task = o.start(terminal.api_terminal_ws(o.request))
         try:
             await await_until(entered, what="the paused step being entered")
-            assert (await terminal.api_terminal_delete(o.request)).status == 409
+            assert (await terminal.api_terminal_delete(o.request)).status == 200
             assert (await terminal.api_terminal_ws(o.request)).status == 409
             assert o.registry == {"abc123": None}
         finally:
             release.set()
             await await_until(task, what="the opening handler finishing")
-        sess = o.registry["abc123"]
-        assert sess.proc is proc
         o.spawn.assert_awaited_once()
-        assert (await terminal.api_terminal_delete(o.request)).status == 200
-        terminal._kill_session.assert_awaited_once_with(sess)
+        terminal._kill_session.assert_awaited_once()
+        assert terminal._kill_session.await_args.args[0].proc is proc
+        o.ws.close.assert_awaited_once_with()
         assert o.registry == {}
+        assert o.request.app["state"]._terminal_close_requested == set()
 
     @pytest.mark.asyncio
     async def test_a_switch_off_during_setup_ends_the_shell_once_published(
@@ -588,7 +639,7 @@ class TestTerminalReservationOwnership:
                 ), "setup close ran on the event loop"
                 # Another request progresses while close is held off-loop, and
                 # the unpublished shell still belongs to its opening handler.
-                assert (await terminal.api_terminal_delete(o.request)).status == 409
+                assert (await terminal.api_terminal_ws(o.request)).status == 409
                 assert o.registry == {"abc123": None}
                 o.ws.send_str.assert_not_awaited()
                 if outcome in {"cancel_close", "cancel_close_cleanup_error"}:
@@ -741,7 +792,7 @@ class TestTerminalReservationOwnership:
                     await await_until(cancelled, what="the cancellation's loop turn")
                     assert not submitted[0].cancelled()
                     assert not task.done()
-                assert (await terminal.api_terminal_delete(o.request)).status == 409
+                assert (await terminal.api_terminal_ws(o.request)).status == 409
                 expire.set()
                 # Bound the wait so a delete that waits without limit fails
                 # here instead of hanging the worker.
