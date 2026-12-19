@@ -337,10 +337,16 @@ def stored_auto_permitted(session: str = "") -> bool:
     session-wide YOLO grant is live; YOLO revocation already clears what it wrote.
     A ``gateway --approval yolo`` grant (``is_cli_launch``) reaches dashboard chats
     only, so it keeps no ``"auto"`` here. A chat's own YOLO (``chat_yolo``) keeps it
-    for that chat's *session* only.
+    for that chat's *session* only, and the ``"auto"`` that one wrote holds only while it
+    reads live (``chat_yolo.refuses_auto``), whatever ``trust`` is: a ceiling install
+    masks it from before the new ceiling publishes until its ``yolo`` verdict resolves.
     shortcut: a CLI launch keeps none, a dashboard session included; check the
     session's channel if that ever needs to differ.
     """
+    from kiro_crew.dashboard import chat_yolo
+
+    if chat_yolo.refuses_auto(session):
+        return False
     if session_mode_permitted("trust"):
         return True
     from kiro_crew.safety_override import safety_override
@@ -348,8 +354,6 @@ def stored_auto_permitted(session: str = "") -> bool:
     so = safety_override()
     if bool(so.is_active()) and so.is_cli_launch is not True:
         return True
-    from kiro_crew.dashboard import chat_yolo
-
     return chat_yolo.live(session)
 
 

@@ -295,8 +295,11 @@ export function conductorDefaultPicker(slot: {
 } | undefined, defaultAgent: string): boolean {
   if (!slot || !gatewayRunsCrewMode() || slot.mode || slot.instance_id || slot.origin === 'app') return false
   if (!memoryModeAllowsCrewMode(slot.memory_mode) || !runsConductor(defaultAgent, 'template') || !showsAsCrewMode(slot)) return false
-  // `isRootSession` (command-center/model.ts) imports this module, so not reused here.
-  return !slot.created_by && !creatorParent(slot.parent)
+  // A conductor `session_release` let go keeps its `created_by` birth stamp and is
+  // a root by the gateway's own stamp, so the stamp outranks the birth stamp; a
+  // creator `parent` edge still refuses. `isRootSession` (command-center/model.ts)
+  // imports this module, so not reused here.
+  return (crewModeRoot(slot) || !slot.created_by) && !creatorParent(slot.parent)
 }
 
 /** Rows of a normal chat's agent picker: every conductor left out, since the
