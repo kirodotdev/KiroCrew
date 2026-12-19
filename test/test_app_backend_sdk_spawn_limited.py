@@ -9,7 +9,10 @@ deep copy, a pickle, a subclass, a moved or forged token) is refused with nothin
 started; ``kill_and_reap(tree=True)`` acts only on a ``Process`` ``spawn_limited``
 (or, from level 87, ``spawn_python``) returned, never a pid, reads the descendants
 before it signals anything and only from the child it started, ends each of them before
-the child, and goes through ``platform_compat`` alone on both platforms.
+the child, and goes through ``platform_compat`` alone on both platforms. With ``grace``
+(level 101) the group is read before the descendants and the stop goes to the gateway's
+graceful group stop, where no graceful stop applies it changes nothing, and a real tree
+gets SIGTERM before SIGKILL with no member that ignored it left running.
 """
 
 from __future__ import annotations
@@ -17,9 +20,11 @@ from __future__ import annotations
 import asyncio
 import copy
 import inspect
+import math
 import os
 import pickle
 import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -110,7 +115,13 @@ def test_the_signatures_carry_no_knob_that_adds_reach() -> None:
     assert spawn["profile"].default == "tool"
     assert spawn["stdin"].default == _DEVNULL
     assert spawn["start_new_session"].default is True
-    assert list(inspect.signature(sdk.kill_and_reap).parameters) == ["proc", "timeout", "tree"]
+    # grace (level 101) reaches no process tree=True does not: it sends SIGTERM first.
+    assert list(inspect.signature(sdk.kill_and_reap).parameters) == [
+        "proc",
+        "timeout",
+        "tree",
+        "grace",
+    ]
     assert inspect.signature(sdk.kill_and_reap).parameters["tree"].default is False
 
 
@@ -630,6 +641,111 @@ def test_without_tree_any_handle_goes_to_the_gateway_kill_as_before(signals) -> 
     assert seen == [("reap", "p", FALLBACK_TIMEOUT_SECS)]
 
 
+# ── kill_and_reap(tree=True, grace=...) (level 101) ────────────────────────
+
+
+def test_grace_is_a_level_101_keyword_the_pin_tool_does_not_count() -> None:
+    grace = inspect.signature(sdk.kill_and_reap).parameters.get("grace")
+    assert grace is not None, "kill_and_reap takes no grace"
+    assert grace.kind is inspect.Parameter.KEYWORD_ONLY and grace.default is None
+    assert sdk.SDK_LEVEL >= 101
+    # Passed only beside tree=True; an app checks the level itself, as for tree.
+    assert "grace" not in sdk._KEYWORD_LEVELS
+
+
+@pytest.mark.parametrize(
+    ("tree", "grace", "error"),
+    [
+        (True, True, TypeError),
+        (True, "1", TypeError),
+        (False, 1, TypeError),
+        (True, -0.5, ValueError),
+        (True, math.nan, ValueError),
+        (True, math.inf, ValueError),
+    ],
+)
+def test_a_grace_out_of_shape_is_refused_before_anything_is_signalled(
+    chokepoint, signals, monkeypatch, tree, grace, error
+) -> None:
+    seen, _tree = signals
+    proc = _spawned(monkeypatch, _Transport())
+    with pytest.raises(error):
+        _run(sdk.kill_and_reap(proc, tree=tree, grace=grace))
+    assert seen == []
+
+
+@pytest.fixture
+def graceful(
+    signals: tuple[list[tuple[Any, ...]], dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """The group read and the gateway's graceful stop, recorded into ``signals``'s list.
+
+    ``answer["group"]`` is the group the read finds (the child's pid by default, as
+    ``start_new_session=True`` makes it).
+    """
+    seen, _tree = signals
+    answer: dict[str, Any] = {"group": UNALLOCATABLE_PID}
+
+    def group_of(pid: int, *, reaped: bool) -> int | None:
+        seen.append(("group", pid, reaped))
+        return answer["group"]
+
+    async def stop(proc: object, **kwargs: Any) -> None:
+        seen.append(("stop", proc, kwargs))
+
+    monkeypatch.setattr(platform_compat, "_isolated_group_of_live_child", group_of)
+    monkeypatch.setattr(platform_compat, "terminate_and_reap", stop)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    return answer
+
+
+def _with_grace(proc: asyncio.subprocess.Process, grace: float) -> None:
+    try:
+        _run(sdk.kill_and_reap(proc, timeout=FALLBACK_TIMEOUT_SECS, tree=True, grace=grace))
+    except TypeError as exc:
+        pytest.fail(f"kill_and_reap(tree=True) takes no grace: {exc}")
+
+
+def test_a_grace_reads_the_group_before_the_tree_and_stops_both_gracefully(
+    chokepoint, signals, graceful, monkeypatch
+) -> None:
+    seen, tree = signals
+    proc = _spawned(monkeypatch, _Transport())
+    _root, parent, child = unallocatable_pids(3)
+    tree["descendants"] = [(parent, "s-parent"), (child, "s-child")]
+    _with_grace(proc, 2.5)
+    stop = {
+        "grace": 2.5,
+        "reap_timeout": FALLBACK_TIMEOUT_SECS,
+        "pgid": proc.pid,
+        "pinned": [(child, "s-child"), (parent, "s-parent")],
+    }
+    # The group is read before the walk yields, so a leader reaped during it still
+    # leaves its group addressable; nothing is killed outside the graceful stop.
+    assert seen == [("group", proc.pid, False), ("read", proc.pid), ("stop", proc, stop)]
+
+
+@pytest.mark.parametrize("case", ["no group of its own", "windows", "reaped"])
+def test_where_no_graceful_stop_applies_grace_changes_nothing(
+    chokepoint, signals, graceful, monkeypatch, case
+) -> None:
+    seen, tree = signals
+    proc = _spawned(monkeypatch, _Transport(returncode=0 if case == "reaped" else None))
+    tree["descendants"] = [(unallocatable_pids(2)[1], "s")]
+    monkeypatch.setattr(platform_compat, "IS_LINUX", True)
+    if case == "no group of its own":
+        graceful["group"] = None
+    if case == "windows":
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    _run(sdk.kill_and_reap(proc, timeout=FALLBACK_TIMEOUT_SECS, tree=True))
+    without = list(seen)
+    seen.clear()
+    _with_grace(proc, 2.5)
+    read = [("group", proc.pid, False)] if case == "no group of its own" else []
+    assert seen == [*read, *without]
+    assert not [entry for entry in seen if entry[0] == "stop"]
+
+
 # ── real children ───────────────────────────────────────────────────────────
 
 
@@ -729,3 +845,98 @@ def test_real_children_end_their_whole_tree_and_run_under_the_profile(monkeypatc
         for profile, (limited, direct) in results["nofile"].items():
             # The gateway's own limited spawn under the same profile is the reference.
             assert limited.strip() and limited == direct, (profile, results)
+
+
+#: SIGTERM ignored: only the SIGKILL after the grace ends it.
+_STAYS = (
+    "import pathlib, signal, sys, time\n"
+    "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "pathlib.Path(sys.argv[1]).touch()\n"
+    "time.sleep(600)\n"
+)
+#: SIGTERM cleans up and exits, as git removes its index.lock.
+_CLEANS = (
+    "import pathlib, signal, sys, time\n"
+    "def done(*_):\n"
+    "    pathlib.Path(sys.argv[1] + '-cleaned').touch()\n"
+    "    sys.exit(0)\n"
+    "signal.signal(signal.SIGTERM, done)\n"
+    "pathlib.Path(sys.argv[1]).touch()\n"
+    "time.sleep(600)\n"
+)
+#: A leader that ends on SIGTERM, with one of each kind in its group and one of each in a
+#: session of its own; each child touches its file once its handler is set.
+_LEADER = (
+    "import os, subprocess, sys\n"
+    "here = sys.argv[1]\n"
+    f"codes = {{'stays': {_STAYS!r}, 'cleans': {_CLEANS!r}}}\n"
+    "kids = [\n"
+    "    subprocess.Popen(\n"
+    "        [sys.executable, '-c', codes[kind], os.path.join(here, f'{where}-{kind}')],\n"
+    "        stdin=subprocess.DEVNULL,\n"
+    "        start_new_session=where == 'outside',\n"
+    "    )\n"
+    "    for where in ('member', 'outside')\n"
+    "    for kind in ('stays', 'cleans')\n"
+    "]\n"
+    "sys.stdout.write(' '.join(str(kid.pid) for kid in kids) + '\\n')\n"
+    "sys.stdout.flush()\n"
+    "for kid in kids:\n"
+    "    kid.wait()\n"
+)
+_READY = ("member-stays", "member-cleans", "outside-stays", "outside-cleans")
+
+
+async def _graceful_tree(
+    here: Path, results: dict[str, Any], kids: list[int], grace: float
+) -> None:
+    results["step"] = "start the tree"
+    plan = await sdk.sandboxed_argv_async([sys.executable, "-c", _LEADER, str(here)])
+    proc = await sdk.spawn_limited(plan, stdout=_PIPE)
+    try:
+        assert proc.stdout is not None
+        kids.extend(int(pid) for pid in (await proc.stdout.readline()).split())
+        results["step"] = "wait for every handler"
+        await async_wait_until(
+            lambda: all((here / name).exists() for name in _READY), timeout=default_timeout()
+        )
+        results["step"] = "stop the tree with a grace"
+        try:
+            await sdk.kill_and_reap(proc, tree=True, grace=grace)
+        except TypeError as exc:
+            pytest.fail(f"kill_and_reap(tree=True) takes no grace: {exc}")
+        results["child_returncode"] = proc.returncode
+        results["step"] = f"wait for {kids} to go"
+        await async_wait_until(
+            lambda: all(_gone(pid) for pid in kids), timeout=FALLBACK_TIMEOUT_SECS
+        )
+        results["kids_gone"] = True
+    finally:
+        if proc.returncode is None:
+            await platform_compat.kill_and_reap(proc)
+    results["step"] = "done"
+
+
+@_REAL_CHILDREN
+def test_a_real_tree_gets_sigterm_before_sigkill_and_keeps_no_member_running(
+    monkeypatch, tmp_path
+) -> None:
+    """The leader ends on SIGTERM at once; the members that ignore it still end."""
+    monkeypatch.setattr(sandbox, "sandboxed_spawn_argv_async", _unsandboxed)
+    results: dict[str, Any] = {"step": "not started"}
+    kids: list[int] = []
+    try:
+        # The grace is how long the members that ignore SIGTERM are held; the ones that
+        # clean up do it on the signal itself, well inside it.
+        tree = _graceful_tree(tmp_path, results, kids, 3.0)
+        asyncio.run(asyncio.wait_for(tree, default_timeout()))
+    except asyncio.TimeoutError:
+        pytest.fail(f"the graceful stop did not finish; stopped at: {results['step']}")
+    finally:
+        kill_leftovers(kids)
+    assert results.get("kids_gone") is True, results
+    assert results["child_returncode"] is not None, results
+    if platform_compat.IS_POSIX:
+        # SIGTERM reached a member and a descendant outside the group before any SIGKILL.
+        assert (tmp_path / "member-cleans-cleaned").exists(), results
+        assert (tmp_path / "outside-cleans-cleaned").exists(), results
