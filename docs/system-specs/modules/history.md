@@ -3372,7 +3372,10 @@ writer:
   are not UTF-8) writes nothing there and takes the whole-file path. A line 0
   ending in `\r\n` is read as ending in `\n`. A non-durable merge whose new line 0
   is byte-equal to the stored line re-serialized (the bytes a rewrite would
-  publish) writes nothing at all and returns True, so `require_write` callers and
+  publish) has its callback return `history_rewrite.KEEP_HEAD`: the rows are read
+  through the same checks the copy makes, without writing them, and a body the
+  copy would refuse takes the whole-file path, which raises on it as a rewrite
+  does. Otherwise the merge writes nothing at all and returns True, so `require_write` callers and
   `after_commit_under_lock` still see the fields as committed: opening a Bot chat
   and admitting a turn merge fields that are usually there already, and a copy of
   a long transcript under the session lock otherwise costs seconds per merge. A

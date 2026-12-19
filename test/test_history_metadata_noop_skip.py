@@ -128,3 +128,17 @@ def test_appends_racing_unchanged_merges_all_survive(log):
     assert errors == []
     contents = [json.loads(line).get("content") for line in path.read_text().splitlines()[1:]]
     assert [c for c in contents if c.startswith("reply")] == [f"reply {i}" for i in range(50)]
+
+
+def test_an_unchanged_merge_over_a_damaged_row_fails_as_a_rewrite_does(log):
+    # The copy a rewrite makes refuses a row that is not UTF-8; skipping the
+    # copy must not turn that refusal into a reported success.
+    path = _transcript(log, {"memory_mode": "persistent"})
+    with path.open("ab") as fh:
+        fh.write(b'{"role": "user", "content": "\xff"}\n')
+    before = path.read_bytes()
+
+    with pytest.raises(UnicodeDecodeError):
+        log.update_metadata_if(KEY, {"memory_mode": "persistent"}, lambda meta: True)
+
+    assert path.read_bytes() == before

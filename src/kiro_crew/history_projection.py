@@ -70,6 +70,8 @@ from kiro_crew.history_projection_contract import (
     _history_facade,
 )
 from kiro_crew.history_rewrite import (
+    KEEP_HEAD,
+    KeepHead,
     rewrite_head_streaming,
     rewrite_metadata_line,
     rewrite_transcript,
@@ -637,17 +639,19 @@ class SessionMetadataProjection:
         previous_mtime = _history_facade()._safe_mtime(path)
         # A merge that changes nothing writes nothing: copying a long transcript
         # to restate its own line 0 costs seconds under the lock every writer of
-        # the session waits on. The line on disk already carries *fields*, so the
-        # update counts as written. A durable caller still rewrites, because the
-        # line it reads may not have been synced yet.
+        # the session waits on. The rows still get the copy's checks, so a body
+        # the copy would refuse takes the whole-file path below as a rewrite
+        # does. The line on disk already carries *fields*, so the update counts
+        # as written. A durable caller still rewrites, because the line it reads
+        # may not have been synced yet.
         unchanged = False
 
-        def replace_head(head: str) -> bytes | None:
+        def replace_head(head: str) -> bytes | KeepHead | None:
             nonlocal unchanged
             new_head = self._metadata_replacement(key, head, fields)
             if new_head is not None and not durable and new_head == _reserialized(head):
                 unchanged = True
-                return None
+                return KEEP_HEAD
             return new_head
 
         # Only line 0 changes, so the rows are copied in chunks rather than read
@@ -659,7 +663,7 @@ class SessionMetadataProjection:
             fsync=durable,
             replace_budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS,
         )
-        if unchanged:
+        if unchanged and streamed is False:
             return True
         if streamed is not None:
             if streamed:
