@@ -117,7 +117,7 @@ A new change-card kind, `dispatch.grant`. It can be raised only on a user-sent t
 - the conductor proposes it with `propose_change(kind="dispatch.grant", params=…)` on a turn the owner sent, when it knows it will need to act on wakes;
 - the owner opens it from the conductor's row in the grant list (§7), "Grant dispatch".
 
-When a `crew=` call is refused `crew_owner_unverifiable` or `owner_only` on a conductor mode slot with no grant, the refusal's hint says a grant would admit it and that the conductor may propose one on the next turn the owner sends. The conductor cannot raise the card on the wake itself, and Crew never raises one on its own.
+When a `crew=` call is refused `crew_owner_unverifiable` on a conductor mode slot with no grant, the refusal's hint says a grant would admit it on a turn no person sent. The conductor may propose one on the next turn the owner sends. The conductor cannot raise the card on the wake itself, and Crew never raises one on its own.
 
 The card shows the grantee's title, key and instance token, its parent conductor (if any), and every scope field; for `own_open_at_grant` it lists the item ids. The owner may narrow any field before confirming; never widen past what was asked. `create` is unticked on the card unless the conductor asked for it and the owner ticks it.
 
@@ -149,21 +149,22 @@ In Phase 2 the same token binds each sub-grant edge: a sub-grant names its paren
 | 3 | `_lineage_minted` / `_created_by`, if the slot holds a sub-grant | 2 | DM slot |
 | 4 | `slot_is_crew_mode_root`, if the slot runs a conductor mode agent and holds a sub-grant | 2 | `ephemeral_caller` |
 | 7 | bound worker, if the slot runs a conductor mode agent and holds a sub-grant | 2 | — |
-| 8 | owner-sent turn | 1 | — |
+| 8 | owner-sent turn, for a turn no person sent | 1 | A turn a person sent that is not the owner's |
 
-Phase 1 lifts only arm 8: a Phase 1 holder is a conductor mode root, so arms 3, 4 and 7 already admit it. Every other arm still refuses: not owner-minted namespace (1), the shared caller resolver (2: app scope, cron or workflow slot, channel turn), private memory (5), a non-owner `user` claim (6). A slot that does not run a conductor mode agent never matches a grant.
+Phase 1 lifts only arm 8: a Phase 1 holder is a conductor mode root, so arms 3, 4 and 7 already admit it. Every other arm still refuses: not owner-minted namespace (1), the shared caller resolver (2: app scope, cron or workflow slot, channel turn), private memory (5), a non-owner `user` claim (6). Arm 6 reads `request["user"]`, which the internal-secret MCP request never carries, so it does not refuse a person who typed into the owner's tab. Arm 8 (`_turn_owner_sent is True`) is the only arm that does, and `session_control.crew_*` is not in `_USER_TURN_OPERATIONS`, so the shared resolver does not refuse that person either. A grant that stood in for arm 8 would therefore admit their typed instruction, so it applies only to a turn no person sent (condition 2 below). A slot that does not run a conductor mode agent never matches a grant.
 
 A grant **matches** a call when all of these hold:
 
 1. The grant is live: not expired, not revoked, and (Phase 2) every ancestor grant is live.
-2. The caller slot's key and instance token equal the grant's holder.
-3. The verb is in `verbs`; the resolved crew is in `crews`.
-4. **The item fence.** The call names, or resolves to, one item on the holder's own ledger, read at the time of the call (`remote_ingest.settled_item`, `dashboard/handlers/remote_ingest.py`), and:
+2. **No person sent the turn.** The running turn has `_turn_user_sent is not True` (a patrol tick, a work-ledger wake, a worker report). No text that is not the owner's has been steered into it (`_turn_foreign_steered is not True`). A non-owner person's turn (a channel user with a dashboard token, a Shared Crew teammate) gets `not_owner_turn` as today, grant or not. Both flags are gateway memory that the turn runner writes. The gate reads them as `_slot_refusal` reads `_turn_owner_sent`, never from the agent-writable metadata line.
+3. The caller slot's key and instance token equal the grant's holder.
+4. The verb is in `verbs`; the resolved crew is in `crews`.
+5. **The item fence.** The call names, or resolves to, one item on the holder's own ledger, read at the time of the call (`remote_ingest.settled_item`, `dashboard/handlers/remote_ingest.py`), and:
    - the item is open (not accepted, rejected or abandoned);
    - for `own_open_at_grant`, its id is in the grant's snapshot;
    - for `create`, the item is unbound;
    - for `send`, `read`, `stop` and `close`, the target `(crew, slot)` is the item's **current** binding (`worker_instance_id`, `worker_session_key`). The in-memory dispatch record (`_fenced_target`, `dispatched_by`) is never enough on its own, and the retired-binding path (`holds_retired_slot`) is never taken under a grant.
-5. A `create` keeps the grant (Phase 2: the grant tree) under its `max_sessions`.
+6. A `create` keeps the grant (Phase 2: the grant tree) under its `max_sessions`.
 
 This fence applies to every granted verb on every use, not only at grant time. Under a grant, each of these is refused `grant_item_out_of_scope`:
 
@@ -328,12 +329,13 @@ Each phase is one PR, independently shippable and abandonable. Phase 1 is comple
 
 ### Phase 1: owner grant to a local conductor
 
-Grant store, instance token, the `dispatch.grant` card kind with the host-owner apply check, the §4 gate change for arm 8 only, the item fence on every verb, `_grant_audit` failing closed, the UI list and revoke, the `work_ledger_read` block. No `child_ceiling`, no sub-grants, no remote fields.
+Grant store, instance token, the `dispatch.grant` card kind with the host-owner apply check, the §4 gate change for arm 8 only (admitting a turn no person sent), the item fence on every verb, `_grant_audit` failing closed, the UI list and revoke, the `work_ledger_read` block. No `child_ceiling`, no sub-grants, no remote fields.
 
 Exit criteria:
 
 - With no grant in force, every call in the existing remote-dispatch suites decides as on main.
 - A conductor mode root with a grant is admitted on a patrol turn for an in-scope item and verb, and refused for an out-of-scope crew or verb, and after expiry or revoke.
+- **Who sent the turn.** Under a grant, a non-owner person's turn (`_turn_user_sent` true, `_turn_owner_sent` false) gets `not_owner_turn`. So does a patrol or wake turn with non-owner text steered in (`_turn_foreign_steered` true). A missing `user` claim changes neither result.
 - **Approver.** A card applied by an internal-auth request makes no grant. A Shared Crew teammate who passes `_is_owner_browser` is refused `owner_only` by `_is_host_owner_browser` and makes no grant. A non-owner channel dashboard user makes no grant. An apply whose scope differs from the displayed scope is refused `plan_mismatch`.
 - **Item fence, for each of `send`, `read`, `stop` and `close`:** a slot in the in-memory record with no item, a slot bound to a closed item, an open item outside the snapshot, a retired binding, and another conductor's item's slot are each refused `grant_item_out_of_scope` under the grant. The same calls on an owner-sent turn decide as on main.
 - **Item fence, for `create`:** a closed item, a bound item and an item outside the snapshot are refused.
@@ -384,11 +386,12 @@ The base rule is "a `crew=` call is the owner's own act, on a turn the owner sen
 | **Stale dispatch record or closed item.** The in-memory record outlives the item it was for. | Every granted verb re-reads the item and its current binding; the record alone is never enough, and retired bindings are owner-turn only. |
 | **Forgery through disk.** An agent edits a transcript or metadata line. | Nothing about a grant is on disk. A restart ends all grants. |
 | **Widening through sub-grants.** | The child is the intersection of the parent's `child_ceiling`, the parent's own scope and the request, under the store lock; the budget is shared; a snapshot cannot delegate; revoke cascades. Every right a descendant can hold was on the root card. |
-| **A non-owner `user` claim.** | Arm 6 still refuses; a grant never admits it. |
+| **A non-owner `user` claim.** | Arm 6 still refuses a request that carries one. |
+| **A non-owner person types into the conductor's tab.** A channel user with a dashboard token or a Shared Crew teammate. The MCP request has no `user` claim, so arm 6 does not see them. | Arm 8 refuses today and a grant does not lift it for a turn a person sent: the grant matches only a turn no person sent, with no foreign text steered in (§4, condition 2). |
 | **A compromised hub.** | It already holds the peer owner's link and can do anything over the owner-only proxy; a grant adds nothing there. What a grant adds on the peer, agent-origin turns acting alone, is bounded by the peer owner's opt-in and ceiling, one slot, single use, a lease, and the peer's own approval policy and deny rules. |
 | **Replay of a passed grant.** A retry, a stranded-copy rebind or a copied body. | Single-use `(grant_id, generation, nonce)`, one bind per `(grant_id, generation)` per peer boot, bound to one item and the peer's boot; consumed, bound and revoked sets in memory. |
 | **A stale grant on a peer after revoke or hub restart.** | Revoke is pushed, and the lease deadline is checked at every use: it is set from a peer-issued challenge, so no late renewal moves it, and the grant stops within `lease` seconds of revoke (at most 1,800 s). A new hub boot drops the old boot's grants. |
-| **Consent fatigue.** A conductor proposes cards until the owner confirms one. | Cards need an owner-sent turn; one pending card per grantee; a refused card cannot be proposed again for that grantee for 10 minutes; the card states the scope plainly and lets the owner narrow it. |
+| **Consent fatigue.** A conductor proposes cards until the owner confirms one. | A wake or worker report cannot raise a card (`cards.propose` needs a person-sent turn). Only the host owner can apply one (`_is_host_owner_browser`). A grantee has one pending card. A refused card cannot be proposed again for that grantee for 10 minutes. The card states the scope plainly and lets the owner narrow it. |
 
 ### Blast radius
 
