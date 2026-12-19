@@ -158,6 +158,13 @@ carries the claim instead, through `--ctty-fd=`, which brings the loop-side cost
 **0.5ms**: the interpreter startup it adds is paid by the CHILD after `exec`, not by the
 loop waiting for it.
 
+`--group-anchor-fd=` (`create_subprocess_limited(group_anchor_fd=...)`, passed by script
+hooks only) makes the shim fork, after its session step and before the limits, a process
+that stays in the child's process group until a pipe the caller keeps reads EOF. The
+caller can then still signal the group by its id after the command was reaped
+([memory-skills-hooks](../system-specs/modules/memory-skills-hooks.md)). It is the only
+process the shim leaves running, and it is forked twice, so it is never the command's child.
+
 ### Defaults: one safe blanket limit, three opt-in knobs
 
 - **`RLIMIT_NOFILE = 1024` (default-on)**, max open file descriptors. It is
