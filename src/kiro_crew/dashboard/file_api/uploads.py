@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import hashlib
 import ntpath
@@ -49,6 +50,7 @@ if TYPE_CHECKING:
         _run_path_probe,
         _sel,
         _validate_dashboard_path,
+        _write_all,
         data_home,
         ensure_directory,
         is_owner_only_target,
@@ -120,16 +122,33 @@ def _inside_upload_dir(dest: Path, root: Path) -> bool:
 
 
 def _write_file_restricted(path: Path, data: bytes) -> None:
-    """Write file with owner-only permissions (0o600)."""
+    """Write *data* whole to *path* with owner-only permissions (0o600), or leave no file.
+
+    A write that fails, a disk that cuts it short among them, removes the file this call
+    made before it raises, while the name still holds that file: a cancelled request's
+    worker thread runs on to here with no handler left to clean up after it.
+    """
     fd = os.open(
         str(path),
         os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
         0o600,
     )
+    made: os.stat_result | None = None
     try:
-        os.write(fd, data)
-    finally:
-        os.close(fd)
+        try:
+            made = os.fstat(fd)
+            _write_all(fd, data, path)
+        finally:
+            os.close(fd)
+    except BaseException:
+        if made is not None:
+            # Pinned where the folder resolves to, so an uploads folder that links to
+            # another disk is cleaned as well; the identity check still guards the name.
+            with contextlib.suppress(OSError):
+                pinned_fs.unlink_verified_by_name(
+                    path.parent.resolve(), path.name, (made.st_dev, made.st_ino), links_only=True
+                )
+        raise
 
 
 def _log_upload_diagnostic(dest: Path, data: bytearray, ext: str, safe_name: str) -> None:
@@ -566,7 +585,9 @@ async def api_upload_file(request: web.Request) -> web.Response:
             except Exception as exc:
                 if (refused := await _refuse_path_too_long(exc, fname, dest)) is not None:
                     return refused
-                await _cleanup(dest)
+                # The writer removes its own file on a failure, and the name is not
+                # this request's to remove: another file may hold it.
+                await _cleanup()
                 raise
             # Register the stored file for cleanup BEFORE the next await: a
             # request cancelled during the diagnostic below must remove it.

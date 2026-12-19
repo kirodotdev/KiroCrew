@@ -89,13 +89,43 @@ def _rows_or_empty(value: Any) -> list:
     return value if isinstance(value, list) else []
 
 
+def _seed_store(path: Path) -> None:
+    """Create the empty store at ``path`` whole, or leave no store there.
+
+    The seed goes to a fresh name beside the store, is synced, and is linked into place:
+    a write the disk cuts short leaves no file for the next start to misread, and a link
+    replaces nothing, so a store another start made first is the one kept. Where the link
+    fails for another reason, as on a filesystem with no hard links, the move renames
+    behind an existence check instead, which replaces a store another start makes between
+    the check and the rename.
+    """
+    # Imported here, not at the top: that module loads a SQLite driver, and importing
+    # this store loads none.
+    from kiro_crew.sqlite_quarantine import move_without_overwrite
+
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    try:
+        write_text_owner_only_in_home(tmp, json.dumps({"version": _STORE_VERSION, "loops": []}))
+        with open(tmp, "rb+") as fh:
+            os.fsync(fh.fileno())
+        move_without_overwrite(tmp, path)
+    except FileExistsError:
+        # Another start made the store first; that one is read.
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
 @contextmanager
 def _locked_file(path: Path, mode: str) -> Iterator[Any]:
     # Owner-only in the data home (the store and its sidecar lock), like the
     # mkstemp-written commits that replace it.
     ensure_directory(path.parent)
     if "r" in mode and not path.exists():
-        write_text_owner_only_in_home(path, json.dumps({"version": _STORE_VERSION, "loops": []}))
+        _seed_store(path)
     # "r" -> "r+": Windows msvcrt.locking requires WRITE access on the fd — a
     # read-only handle fails with EACCES, which platform_compat.file_lock
     # swallows (best-effort), silently degrading the reader's lock to a no-op

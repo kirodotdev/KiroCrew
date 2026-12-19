@@ -65,6 +65,7 @@ from kiro_crew import (  # noqa: F401
 )
 from kiro_crew._facade_compose import compose as _facade_compose
 from kiro_crew.atomic_write import (  # noqa: F401
+    _write_all,
     atomic_write,
     open_access_control_source,
     pinned_parent_replace_supported,

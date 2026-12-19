@@ -19,6 +19,7 @@ import logging
 import mimetypes
 import os
 import stat
+import sys
 import threading
 import zipfile
 from pathlib import Path
@@ -26,11 +27,13 @@ from unittest.mock import MagicMock, patch
 
 import aiohttp
 import pytest
+import short_write_fakes
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers.files import _write_file_restricted, api_upload_file
+from kiro_crew.testing.links import make_dir_link
 
 
 def _make_app() -> web.Application:
@@ -88,6 +91,79 @@ def test_write_file_restricted_preserves_binary_bytes_in_windows_text_mode(
 
     assert destination.read_bytes() == payload
     assert state["translated"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", short_write_fakes.KINDS)
+async def test_an_upload_the_disk_cuts_short_is_stored_whole_or_refused(
+    upload_dir: Path, mock_sel, monkeypatch, kind: str
+) -> None:
+    """``write(2)`` may store part of the file and report the count with no error."""
+    payload = b"%PDF-1.7\n" + b"x" * 50_000 + b"\n%%EOF\n"
+    form = aiohttp.FormData()
+    form.add_field("file", payload, filename="report.pdf", content_type="application/pdf")
+    with monkeypatch.context() as patched:
+        short_write_fakes.install(patched, upload_dir, kind)
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.post("/api/upload/file", data=form)
+            status, body = resp.status, await resp.text()
+    if kind == "partial":
+        assert status == 200, body
+        (stored,) = upload_dir.iterdir()
+        assert stored.read_bytes() == payload
+    else:
+        assert status == 500, body
+        assert list(upload_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("kind", short_write_fakes.KINDS)
+def test_a_write_the_disk_cuts_short_leaves_the_whole_file_or_none(
+    tmp_path: Path, monkeypatch, kind: str
+) -> None:
+    """The writer removes its own file: a cancelled upload's worker thread runs on after
+    the request is gone, with no handler left to remove what it wrote."""
+    payload = b"%PDF-1.7\n" + b"x" * 50_000 + b"\n%%EOF\n"
+    destination = tmp_path / "report.pdf"
+    with monkeypatch.context() as patched:
+        short_write_fakes.install(patched, tmp_path, kind)
+        if kind == "partial":
+            _write_file_restricted(destination, payload)
+        else:
+            with pytest.raises(OSError):
+                _write_file_restricted(destination, payload)
+    if kind == "partial":
+        assert destination.read_bytes() == payload
+    else:
+        assert list(tmp_path.iterdir()) == []
+
+
+def test_a_write_cut_short_in_a_linked_folder_leaves_no_file(tmp_path: Path, monkeypatch) -> None:
+    """An uploads folder that is a link to another folder is cleaned up as well."""
+    target = tmp_path / "bigger-disk"
+    target.mkdir()
+    make_dir_link(tmp_path / "uploads", target)
+    with monkeypatch.context() as patched:
+        short_write_fakes.install(patched, target, "then_enospc")
+        with pytest.raises(OSError):
+            _write_file_restricted(tmp_path / "uploads" / "report.pdf", b"x" * 50_000)
+    assert list(target.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows renames no file open for writing")
+async def test_an_upload_cut_short_keeps_the_file_that_took_its_name(
+    upload_dir: Path, mock_sel, monkeypatch
+) -> None:
+    """A file that takes the upload's name before the write fails is left whole."""
+    form = aiohttp.FormData()
+    form.add_field("file", b"x" * 50_000, filename="notes.txt", content_type="text/plain")
+    with monkeypatch.context() as patched:
+        taken = short_write_fakes.install_swap(patched, upload_dir, b"another writer's file")
+        async with TestClient(TestServer(_make_app())) as client:
+            status = (await client.post("/api/upload/file", data=form)).status
+    assert status == 500
+    (name,) = taken
+    assert name.read_bytes() == b"another writer's file"
 
 
 @pytest.mark.asyncio
