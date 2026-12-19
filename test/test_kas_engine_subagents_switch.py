@@ -647,6 +647,9 @@ def test_only_the_kas_projection_and_the_contract_read_the_switch():
         "acp/kas_parent_grants.py",
         # The KAS projection's reading of a shell grant beside `denyByDefault`.
         "acp/kas_shell_grant_lift.py",
+        # The re-export a fabric spawn reads `own_agents_keep_their_servers` through for
+        # the owner's own turn: dashboard code reaches the ACP layer only via agent_sdk.
+        "agent_sdk/kas_subagent_runs.py",
         "context_assembly/agent_spec.py",
         # KAS chat sharing: below the native sub-agent floor, the mount the switch
         # turns on is not in the spec the sharing check reads, so it refuses.
