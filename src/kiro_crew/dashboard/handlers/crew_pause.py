@@ -205,24 +205,36 @@ async def _pause(request: web.Request) -> web.Response:
             saved = False
         else:
             asked = [*asked, *late]
-    results = await asyncio.gather(*(_stop_reading_wake(state, key) for key in asked))
+    settled = True
+
+    async def _stop_and_record(key: str) -> tuple[bool, bool]:
+        nonlocal settled
+        ok, wake = await _stop_reading_wake(state, key)
+        if ok and not wake and key in wakes:
+            # A Bot's typed turn that stopped, and was not a job wake nor read one:
+            # continued. Recorded as soon as its own stop returns, not after every
+            # other stop, and shielded so a cancelled request still writes it.
+            # shortcut: a restart before this write still loses its Continue; closing
+            # that needs the wake reading (``bt.STORE``, memory only) kept on disk.
+            try:
+                await asyncio.shield(asyncio.to_thread(crew_pause.pause, root, [], [key]))
+            except OSError:
+                # Unrecorded, the typed turn is not continued; nothing a wake read is.
+                logger.warning(
+                    "crew pause: could not record the typed turn %s of %s",
+                    key,
+                    root,
+                    exc_info=True,
+                )
+                settled = False
+        return ok, wake
+
+    results = await asyncio.gather(*(_stop_and_record(key) for key in asked))
     really = [key for key, (ok, _wake) in zip(asked, results, strict=True) if ok]
     # Only a turn that stopped is continued on resume. One that kept running (a
     # compaction declined the cancel) stays held when it ends, like the rest.
     if len(really) != len(asked):
         await asyncio.to_thread(crew_pause.settle_stopped, root, asked, really, earlier)
-    # A Bot's typed turn that stopped, and was not a job wake nor read one: continued.
-    wake_read = {key for key, (ok, wake) in zip(asked, results, strict=True) if ok and wake}
-    settled = True
-    if typed := [k for k in really if k in wakes and k not in wake_read]:
-        try:
-            await asyncio.to_thread(crew_pause.pause, root, [], typed)
-        except OSError:
-            # Unrecorded, the typed turn is not continued; nothing a wake read is.
-            logger.warning(
-                "crew pause: could not record the typed turns of %s", root, exc_info=True
-            )
-            settled = False
     workers_stopped = [key for key in really if key != root]
     slot = state.get_slot(root)
     if slot is not None:
