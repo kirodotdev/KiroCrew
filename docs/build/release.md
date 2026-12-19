@@ -355,6 +355,7 @@ concurrency group, and their version derivation.
 | `publish-installer.yml` | independent publish | Publishes `cli.sh` to the distribution bucket root. Triggered by a push to `main` touching `cli.sh` (path-filtered), plus manual dispatch. **Not** part of a channel release. |
 | `publish-helm.yml` | independent publish | Packages `deploy/helm/kiro-crew` and pushes it to `oci://ghcr.io/<owner>/charts/kiro-crew` under its own `Chart.yaml` version, attests the digest and checks an anonymous pull. Manual dispatch from `main`, or a GitHub Release a person publishes. A chart version already in the registry is never pushed again. **Not** part of a channel release: the chart is versioned separately and pins its Kiro Crew image by digest. |
 | `publish-crew-sdk-ts.yml` | independent publish | Builds `packages/crew-sdk/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew` with npm trusted publishing (`npm` environment, no stored token, with provenance). Triggered by a pushed `kiro-crew-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
+| `publish-crew-ui-ts.yml` | independent publish | Builds `packages/crew-ui/typescript`, checks the tarball and publishes it to npm as `@aws/kiro-crew-ui` the same way, in its own file because npm's trusted publisher names one workflow file. Triggered by a pushed `kiro-crew-ui-ts-v<version>` tag that matches the package's `package.json` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 | `publish-client-py.yml` | independent publish | Builds `packages/kirocrew-client-py` and uploads it to PyPI as `kirocrew-client` with Trusted Publishing (`pypi` environment, no stored token). Triggered by a pushed `kirocrew-client-v<version>` tag that matches the package's `pyproject.toml` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 | `publish-crew-sdk-rs.yml` | independent publish | Tests and packages `packages/crew-sdk/rust`, checks the `.crate` and publishes it to crates.io as `kiro-crew` with crates.io trusted publishing (`crates-io` environment, no stored token). Triggered by a pushed `kiro-crew-rs-v<version>` tag that matches the crate's `Cargo.toml` version, plus manual dispatch on such a tag. **Not** part of a channel release. |
 
@@ -654,6 +655,34 @@ Setup, once:
    workflow, with provenance.
 6. Optional, once trusted publishing has worked: under Publishing access, set
    "Require two-factor authentication and disallow tokens".
+
+### The `@aws/kiro-crew-ui` package is on npm
+
+The React hooks and components in `packages/crew-ui/typescript/` are published
+to npm as `@aws/kiro-crew-ui` by `publish-crew-ui-ts.yml`, which works the same
+way as `publish-crew-sdk-ts.yml` above. A maintainer releases it by pushing a
+`kiro-crew-ui-ts-v<version>` tag; the run fails unless the tag version equals
+the `version` in `packages/crew-ui/typescript/package.json`. The `build` job
+also type-checks and builds the package, and its tarball may hold only
+`package.json`, `README.md`, `LICENSE`, `NOTICE`, the built `dist/*.js` and
+`dist/*.d.ts` files and `dist/styles.css`. The example app in `example/` is
+not in the tarball. The dist-tag rule is the same: `latest` while npm has no
+stable version, `preview` for a prerelease after that.
+
+The `npm` environment accepts deployments from tags matching
+`kiro-crew-ui-ts-v*`, and the `release-tags-admin-only` ruleset covers those
+tags, as it does the client's. The first version goes out by hand, with the
+same steps as above and these names:
+
+1. A maintainer pushes `kiro-crew-ui-ts-v1.0.0-preview.0`, and the reviewer
+   rejects the `publish` deployment.
+2. The `kirocrew` npm account, which may publish to the `@aws` scope,
+   downloads the `kiro-crew-ui-ts-tarball` artifact and runs
+   `npm publish ./aws-kiro-crew-ui-1.0.0-preview.0.tgz --access public --tag latest`
+   with two-factor authentication.
+3. That account adds the trusted publisher: organization `kirodotdev`,
+   repository `KiroCrew`, workflow `publish-crew-ui-ts.yml`, environment `npm`,
+   with `npm publish` allowed. The next version is tagged within 2 days.
 
 ### The `kirocrew` CLI is not on PyPI
 
