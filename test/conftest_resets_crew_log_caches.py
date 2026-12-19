@@ -27,6 +27,7 @@ _MAPS = {
     "kiro_crew.crew_log.writer_groups": ("_UNIT_SLOTS",),
     "kiro_crew.tracing.provider": ("_span_counts",),
     "kiro_crew.tracing.runs": ("_segments",),
+    "kiro_crew.tracing.sessions": ("_generations", "_lineage"),
     "kiro_crew.tracing.steps": ("_queued_at",),
     "kiro_crew.tracing.turn_anomalies": ("_rate",),
     "kiro_crew.tracing.turns": ("_ended_tools", "_rollups"),
