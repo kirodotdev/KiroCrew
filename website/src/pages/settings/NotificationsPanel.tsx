@@ -592,11 +592,23 @@ function MouseHapticsPluginStatus() {
       }
     },
     enabled: onLoopback,
+    // The plugin is on this computer, so the browser's offline flag says nothing about reaching it.
+    networkMode: 'always',
     // A non-plugin answer is final, and a failed request is reported instead of retried.
     retry: false,
     staleTime: 0,
   })
   const pluginFound = pluginQuery.data === true
+  const { refetch } = pluginQuery
+
+  // React Query refetches on a visibility change only; a click back into a window left visible beside
+  // Options+ fires `focus` alone, so probe again on it.
+  useEffect(() => {
+    if (!onLoopback) return
+    const onFocus = () => { void refetch() }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [onLoopback, refetch])
 
   // Cached data can show connected before this mount's probe returns, so wake the bridge too.
   useEffect(() => {

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, render, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 import { server } from '../../integration/mocks/server'
 import { NotificationsPanel } from '../pages/settings/NotificationsPanel'
@@ -380,6 +380,30 @@ describe('NotificationsPanel mouse haptics', () => {
       detail: 'Error: Haptics plugin probe failed with status 503',
     })
     expect(screen.getByRole('link', { name: 'How to get the plugin' })).toBeInTheDocument()
+  })
+
+  it('looks for the plugin even while the browser reports it is offline', async () => {
+    turnHapticsOn()
+    const plugin = installPlugin()
+    onlineManager.setOnline(false)
+    try {
+      renderSoundPage()
+      expect(await screen.findByText(/Plugin connected/)).toBeTruthy()
+      expect(plugin.requests()).toBe(1)
+    } finally {
+      onlineManager.setOnline(true)
+    }
+  })
+
+  it('looks again when a window left visible gets focus back', async () => {
+    turnHapticsOn()
+    server.use(http.get(STATUS_URL, () => HttpResponse.json({ plugin: 'SomethingElse', api: 1 })))
+    renderSoundPage()
+    expect(await screen.findByText(/Plugin not found/)).toBeTruthy()
+    const plugin = installPlugin()
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(await screen.findByText(/Plugin connected/)).toBeTruthy()
+    expect(plugin.requests()).toBe(1)
   })
 
   it('shows not-found guidance without an alert when a successful answer is not the plugin', async () => {
