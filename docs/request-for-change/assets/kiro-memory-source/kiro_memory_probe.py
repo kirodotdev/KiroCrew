@@ -409,12 +409,18 @@ def probe(ns: argparse.Namespace, result: dict[str, Any]) -> dict[str, Any]:
             for m in mems:
                 if str(m.get("title", "")).startswith(TEST_PREFIX):
                     pick_id = pick_id or m.get("id")
-            # Walk every page once per repeat: the 1,000 / 1,200 numbers.
+            # Walk every page once per repeat: the 1,000 / 1,200 numbers. A walk
+            # in which any page failed or timed out is counted apart, not timed.
             start, cursor, pages = time.perf_counter(), (msg.get("result") or {}).get("nextCursor"), 1
-            while cursor and pages < 20:
+            all_ok = outcome(msg)["outcome"] == "ok"
+            while all_ok and cursor and pages < 20:
                 _, page = engine.call("_kiro/memory/list", {"limit": 100, "cursor": cursor})
+                all_ok = outcome(page)["outcome"] == "ok"
                 cursor, pages = (page.get("result") or {}).get("nextCursor"), pages + 1
-            timings["list_all_pages"].append(ms + (time.perf_counter() - start) * 1000)
+            if all_ok:
+                timings["list_all_pages"].append(ms + (time.perf_counter() - start) * 1000)
+            else:
+                result["list_all_pages_failed"] = result.get("list_all_pages_failed", 0) + 1
             ms, _ = engine.call("_kiro/memory/getSyncStatus", {})
             timings["getSyncStatus"].append(ms)
         if pick_id:

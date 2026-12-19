@@ -58,6 +58,12 @@ def timing(run: dict[str, Any], key: str) -> str:
     return "not measured" if not t else f"p50 {t.get('p50')} ms, p95 {t.get('p95')} ms (n={t.get('n', '?')})"
 
 
+def pages_failed(run: dict[str, Any]) -> str:
+    """Page walks left out of the all-pages timing because a page failed or timed out."""
+    n = run.get("list_all_pages_failed")
+    return f", {n} walk(s) with a failed or timed-out page not timed" if n else ""
+
+
 def ok_count(run: dict[str, Any], step: str) -> str:
     """How many round trips answered *step* ok, out of all of them."""
     trips = dig(run, "write_pass", "round_trips") or []
@@ -168,7 +174,7 @@ def answers(runs: dict[str, dict[str, Any]], cli_version: str) -> list[str]:
 
     for label, run in (("n100", n100), ("n1000", n1000)):
         if run:
-            out.append(f"§7 {label}: first page {timing(run, 'list_100')}; all pages {timing(run, 'list_all_pages')}; get {timing(run, 'get')}.")
+            out.append(f"§7 {label}: first page {timing(run, 'list_100')}; all pages {timing(run, 'list_all_pages')}{pages_failed(run)}; get {timing(run, 'get')}.")
     return out
 
 
