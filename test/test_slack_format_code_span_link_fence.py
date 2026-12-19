@@ -1,0 +1,88 @@
+"""Inline code stays verbatim, and a one-line ```x``` is not a fence."""
+
+from kiro_crew.slack.format import _render_blocks, ends_inside_code_fence, to_slack_mrkdwn
+
+
+def test_markdown_link_inside_inline_code_is_not_converted():
+    assert to_slack_mrkdwn("see `[a](http://x.y)` ok") == "see `[a](http://x.y)` ok"
+
+
+def test_link_outside_inline_code_still_converts():
+    """Guard: passes on base too; it pins behaviour the fix must keep."""
+    assert to_slack_mrkdwn("`c` [a](http://x.y)") == "`c` <http://x.y|a>"
+
+
+def test_one_line_triple_backtick_span_is_not_a_fence():
+    text = "```inline``` then **bold**\nnext **b**"
+    assert to_slack_mrkdwn(text) == "```inline``` then *bold*\nnext *b*"
+    assert ends_inside_code_fence(text) is False
+
+
+def test_real_fence_with_info_string_still_toggles():
+    """Guard: passes on base too; it pins behaviour the fix must keep."""
+    assert ends_inside_code_fence("```py\nx = 1") is True
+    assert to_slack_mrkdwn("```py\n**x**\n```") == "```py\n**x**\n```"
+
+
+def test_tilde_and_longer_fences_hold_their_code():
+    assert to_slack_mrkdwn("~~~\n**x**\n~~~\n**y**") == "~~~\n**x**\n~~~\n*y*"
+    wrapped = "````md\n```py\n**x**\n```\n**z**\n````\n**y**"
+    assert to_slack_mrkdwn(wrapped) == "````md\n```py\n**x**\n```\n**z**\n````\n*y*"
+    assert ends_inside_code_fence("~~~\nx") is True
+    assert ends_inside_code_fence("````md\n```\nx\n```") is True
+
+
+def test_carried_fence_state_and_empty_block():
+    """Guard: passes on base too; it pins behaviour the fix must keep."""
+    assert ends_inside_code_fence("", start=True) is True
+    assert ends_inside_code_fence("x\n```", start=True) is False
+    assert to_slack_mrkdwn("**x**\n```\n**y**", in_code=True) == "**x**\n```\n*y*"
+
+
+def _converted(*blocks: str) -> list[str]:
+    """Convert pre-cut *blocks* the way ``_render_blocks`` carries fence state."""
+    out, _ = _render_blocks(
+        "".join(blocks),
+        presplit=lambda _text, _limit: list(blocks),
+        keep_tables=True,
+        redactor=lambda value: value,
+    )
+    return out
+
+
+def test_tilde_fence_carried_across_a_cut_closes_on_its_own_closer():
+    first, second = _converted("~~~\n**a**\n", "**b**\n~~~\nafter **bold**")
+    assert first == "~~~\n**a**\n"
+    assert second == "**b**\n~~~\nafter *bold*"
+
+
+def test_tilde_fence_carried_across_a_cut_ignores_a_backtick_line():
+    _, second = _converted("~~~\n**a**\n", "```\n**b**\n~~~\nafter **bold**")
+    assert second == "```\n**b**\n~~~\nafter *bold*"
+
+
+def test_four_backtick_fence_carried_across_a_cut_ignores_an_inner_three():
+    _, second = _converted("````md\n**a**\n", "```\n**b**\n```\n**c**\n````\nafter **bold**")
+    assert second == "```\n**b**\n```\n**c**\n````\nafter *bold*"
+
+
+def test_open_fence_after_returns_the_opener_line():
+    from kiro_crew.slack.format import open_fence_after
+
+    assert open_fence_after("x\n~~~py\ny") == "~~~py"
+    assert open_fence_after("y", "~~~py") == "~~~py"
+    assert open_fence_after("~~~\n", "````") == "````"  # a ~~~ line is body here
+    assert open_fence_after("````\n", "````") == ""
+
+
+def test_a_fence_indented_under_a_list_item_still_holds_its_code():
+    text = "- Run:\n    ```bash\n    echo **x** [a](http://y)\n    ```\n- **next**"
+    expected = "- Run:\n    ```bash\n    echo **x** [a](http://y)\n    ```\n- *next*"
+    assert to_slack_mrkdwn(text) == expected
+    assert ends_inside_code_fence("- Run:\n\t```bash\n\techo **x**") is True
+
+
+def test_an_indented_fence_carries_across_a_block_cut():
+    first = "- Run:\n    ```bash\n    echo **a**\n"
+    _, second = _converted(first, "    echo **b**\n    ```\n**c**")
+    assert second == "    echo **b**\n    ```\n*c*"

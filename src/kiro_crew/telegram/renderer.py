@@ -350,10 +350,19 @@ def _md_to_telegram_html(text: str) -> str:
         stash.append(fragment)
         return f"\x00{len(stash) - 1}\x00"
 
+    span_sources: dict[str, str] = {}
+
     def _keep_fence(m: re.Match[str]) -> str:
         inner = telegram_fallback_fence_text(m)
         if m.group(1) is None:  # ```x``` on one line is a code span, not an empty block
-            return _keep(f"<code>{html.escape(inner)}</code>") if inner else ""
+            if not inner:
+                return ""
+            marker = _keep(f"<code>{html.escape(inner)}</code>")
+            # An inline span around it shows the text the screen reads. The canonical
+            # reading drops every backtick, so a body backtick is dropped here too: kept,
+            # it could show a key whole that no reading scans whole.
+            span_sources[marker] = inner.replace("`", "")
+            return marker
         return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
 
     text = _stash_fences(
@@ -361,9 +370,14 @@ def _md_to_telegram_html(text: str) -> str:
         lambda _source, body: _keep(f"<pre>{html.escape(body.rstrip(chr(10)))}</pre>"),
         _keep_fence,
     )
-    text = TELEGRAM_FALLBACK_INLINE_CODE.sub(
-        lambda m: _keep(f"<code>{html.escape(m.group(1))}</code>"), text
-    )
+
+    def _keep_inline(m: re.Match[str]) -> str:
+        body = re.sub(
+            r"\x00\d+\x00", lambda p: span_sources.get(p.group(0), p.group(0)), m.group(1)
+        )
+        return _keep(f"<code>{html.escape(body)}</code>")
+
+    text = TELEGRAM_FALLBACK_INLINE_CODE.sub(_keep_inline, text)
     text = html.escape(text)
     text = TELEGRAM_FALLBACK_HEADING.sub(
         lambda m: f"<b>{telegram_fallback_heading_text(m)}</b>", text
@@ -1012,7 +1026,9 @@ class TelegramRenderer(Renderer):
 
         Runs on a worker thread: both the redaction and the grade scan.
         """
-        safe = _display_safe(text)
+        # NUL is dropped before redaction: the plain fallback and the HTML pass both
+        # drop it later, and a key split by one would join after the screen.
+        safe = _display_safe(text.replace("\x00", ""))
         repaired = repaired_after_a_sent_tail(self._sent_tail, safe, _default_redactor)
         return repaired if repaired is not None else safe
 

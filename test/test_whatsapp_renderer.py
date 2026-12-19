@@ -328,6 +328,20 @@ class TestFenceGrammarIsTheSharedOne:
         assert "**keep me literal**" in out
         assert "*keep me literal*" not in out.replace("**keep me literal**", "")
 
+    def test_triple_backticks_inside_a_longer_fence_do_not_pair_with_the_delimiters(self):
+        """WhatsApp pairs every ``` marker, so the body's own ones must be broken."""
+        out = to_whatsapp_text("a\n\n````md\n```python\nprint(1)\n```\n````\n\nb")
+        assert [line for line in out.split("\n") if "```" in line] == ["```", "```"]
+        assert "print(1)" in out
+
+    def test_a_tilde_block_holding_a_triple_backtick_line_stays_one_block(self):
+        out = to_whatsapp_text("~~~\n```\n~~~")
+        assert out.count("```") == 2
+
+    def test_a_paired_inline_triple_backtick_span_is_kept(self):
+        """Guard: passes on base too; it pins behaviour the fix must keep."""
+        assert to_whatsapp_text("a ```x``` b") == "a ```x``` b"
+
     def test_a_tilde_fence_is_code_not_prose(self):
         """``~~~`` is a fence too, and its body must survive the
         strikethrough rule (``~~x~~`` -> ``~x~``) that would otherwise eat it.
