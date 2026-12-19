@@ -40,6 +40,7 @@ from kiro_crew.dashboard.session_activity import (
     session_work_pending,
 )
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.tracing import work as trace_work
 from kiro_crew.validation import WORK_LEDGER_READ_SCHEMA, ValidationError, validate_tool_args
 
@@ -87,6 +88,12 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     published_only = _code_channel_caller(request)
     if published_only:
         compact = True
+    summary = False
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.handlers import fabric_work_ledger_read as fabric
+
+        summary = fabric.summary_asked(options) and not published_only
+        compact = compact or summary
     tail = int(options.get("events", _MAX_EVENT_TAIL))
     remote_on = await asyncio.to_thread(_remote_dispatch_on)
     if remote_on:
@@ -115,6 +122,10 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             event_tails = await asyncio.to_thread(
                 lambda: {item.item_id: _tail_events(key, item.item_id, tail) for item in shown}
             )
+        if runtime_fabric_on() and summary:
+            from kiro_crew.dashboard.handlers import fabric_work_ledger_read as fabric
+
+            event_tails = await asyncio.to_thread(fabric.open_tails, key, shown)
     assert record is not None
 
     state: DashboardState = request.app["state"]
@@ -220,9 +231,16 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         # recognise it; the whole goal stays on the plain read. ``goal_id`` and
         # ``goal_version`` still say whether it changed since that read.
         conductor["goal"] = _goal_line(record.goal)
+    if runtime_fabric_on() and summary:
+        from kiro_crew.dashboard.handlers import fabric_work_ledger_read as fabric
+
+        page = fabric.summary_page(state, key, record, items, shown, rows, event_tails, options)
+        return web.json_response({"conductor": conductor, **page, **budget})
     payload: dict[str, Any] = {"conductor": conductor, "items": rows, **budget}
     if compact:
         payload["compact"] = True
+    elif runtime_fabric_on() and not options.get("batch", True):
+        pass  # ``batch=false``, not a tool argument: settle's hold check reads no batch
     else:
         # The whole board, never the filtered rows.
         payload["accept_batch"] = work_ledger.accept_batch(items)
@@ -503,6 +521,10 @@ def _read_options(
     ignored: a filter that silently did not apply would hand back the whole board
     as if it were the narrowed one.
     """
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.handlers import fabric_work_ledger_read as fabric
+
+        return fabric.read_options(request)
     raw: dict[str, Any] = {}
     for name in request.query:
         value = request.query.get(name, "")

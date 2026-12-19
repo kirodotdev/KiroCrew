@@ -81,6 +81,7 @@ from kiro_crew.agent_sdk.tool_gate import (
 from kiro_crew.agent_sdk.tool_search import resume_takes_tool_search_replay
 from kiro_crew.bot_chat_ending_fence import runtime_close_leaves_servers
 from kiro_crew.config.paths import kiro_sessions_dir
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.platform_compat import pid_exists
 from kiro_crew.providers.cleanup import _is_safe_path
@@ -1374,6 +1375,14 @@ async def _start_kiro_runtime_impl(
 
         # A live reload re-sends exactly the policy this SID stated.
         self.kas_memory_mode = handle.kas_memory_mode
+        if share is not None and runtime_fabric_on():
+            from typing import cast
+
+            from kiro_crew.runtime_ownership import table
+            from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
+
+            # This session is up: its shared process may take the next start.
+            cast(FabricRuntimeOwnership, table()).mark_started(share.lease)
         # Replace the placeholder AcpClient with the real AcpSessionProvider
         provider = AcpSessionProvider(
             handle,
@@ -1443,19 +1452,39 @@ async def _start_kiro_runtime_impl(
             # The text can be backend-authored (an RPC error frame), so it is
             # redacted and folded to one printable, bounded line: a newline or
             # an escape sequence in it must not forge or recolor a log line.
-            logger.warning(
-                "Kiro session setup failed on runtime PID %s (%s: %s); killing the runtime",
-                runtime.pid,
-                type(setup_exc).__name__,
-                sanitize_sink_text(str(setup_exc), _SETUP_FAILURE_LOG_CAP),
-            )
+            if not runtime_fabric_on():
+                logger.warning(
+                    "Kiro session setup failed on runtime PID %s (%s: %s); killing the runtime",
+                    runtime.pid,
+                    type(setup_exc).__name__,
+                    sanitize_sink_text(str(setup_exc), _SETUP_FAILURE_LOG_CAP),
+                )
+            else:
+                logger.warning(
+                    "Kiro session setup failed on runtime PID %s (%s: %s); %s",
+                    runtime.pid,
+                    type(setup_exc).__name__,
+                    sanitize_sink_text(str(setup_exc), _SETUP_FAILURE_LOG_CAP),
+                    # A shared start leaves it (``abandon``): killed only by its last lease.
+                    (
+                        "leaving the shared runtime"
+                        if share is not None and share.lease is not None
+                        else "killing the runtime"
+                    ),
+                )
         try:
             if share is not None and share.lease is not None:
                 # A SHARED runtime is left, not killed: co-tenants may be
                 # mid-turn on it. The session is evicted (keeping its record),
                 # the lease released, and the runtime killed only when this
                 # start held its last lease.
-                await share.abandon(runtime, getattr(handle, "session_id", None))
+                if not runtime_fabric_on():
+                    await share.abandon(runtime, getattr(handle, "session_id", None))
+                else:
+                    # The fabric's placement (``chat_share_fabric``) takes the failure.
+                    await share.abandon(  # type: ignore[call-arg]
+                        runtime, getattr(handle, "session_id", None), setup_exc
+                    )
                 _keep_abandoned_close(self, runtime, getattr(handle, "session_id", None), setup_exc)
             else:
                 killed = False

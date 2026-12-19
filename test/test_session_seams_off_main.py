@@ -1,0 +1,61 @@
+"""With the Runtime Fabric off, the dead-turn bell (``chat_turn/turn_reply_seams``, run in
+``chat_runner``'s namespace) and a tab's focus run as on main.
+
+Off, the bell rings without asking the worker recovery whether it carries the turn on
+(that asks the work ledger), and a focus event does not reach the quiet-workers module.
+"""
+
+from __future__ import annotations
+
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from kiro_crew.dashboard import chat_runner, slot_retention
+
+
+def _no_recovery(monkeypatch) -> None:
+    from kiro_crew.dashboard import worker_recovery
+
+    def _asked(*a, **k):
+        raise AssertionError("asked the worker recovery")
+
+    monkeypatch.setattr(worker_recovery, "takes_dead_turn", _asked)
+
+
+def test_off_the_dead_turn_bell_asks_no_worker_recovery(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    _no_recovery(monkeypatch)
+    rung: list[str] = []
+    monkeypatch.setattr(chat_runner, "_ring_turn_died", lambda turn, note: rung.append(note))
+    chat_runner._notify_turn_died(SimpleNamespace(session_key="dashboard:w"), "chat_error")
+    assert rung == ["chat_error"]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_on_a_bound_workers_dead_turn_is_the_recoverys(monkeypatch):
+    from kiro_crew.dashboard import worker_recovery
+
+    monkeypatch.setattr(worker_recovery, "takes_dead_turn", lambda turn, note: True)
+    rung: list[str] = []
+    monkeypatch.setattr(chat_runner, "_ring_turn_died", lambda turn, note: rung.append(note))
+    chat_runner._notify_turn_died(SimpleNamespace(session_key="dashboard:w"), "chat_error")
+    assert rung == []
+
+
+def test_off_a_focus_event_reaches_no_quiet_workers(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    quiet = sys.modules.get("kiro_crew.dashboard.quiet_workers")
+    if quiet is not None:
+
+        def _opened(*a, **k):
+            raise AssertionError("reached quiet_workers")
+
+        monkeypatch.setattr(quiet, "note_person_opened", _opened)
+    else:
+        monkeypatch.setitem(sys.modules, "kiro_crew.dashboard.quiet_workers", None)
+    state = SimpleNamespace(_foreground_slots={}, last_focused_slot=None)
+    slot_retention.note_foreground(state, 1, "chat-1")
+    assert state._foreground_slots == {1: "chat-1"}
+    assert state.last_focused_slot == "chat-1"

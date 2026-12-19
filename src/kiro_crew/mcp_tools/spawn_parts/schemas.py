@@ -34,6 +34,7 @@ from kiro_crew.agent_discovery import (
     spec_is_toolless,
 )
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_listing_relay import built_for_a_tool_server
@@ -376,7 +377,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         "injection-failure alerts still ring. Spawns under a silent cron are "
         "always silent, with or without this flag."
     )
-    return [
+    tools: list[dict[str, Any]] = [
         {
             "name": "spawn_run",
             "description": (
@@ -885,3 +886,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "inputSchema": {"type": "object", "properties": {}},
         },
     ]
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import listed  # noqa: PLC0415 -- on only
+
+        return listed(tools)
+    return tools

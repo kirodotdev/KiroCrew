@@ -158,7 +158,7 @@ _SECTION_KEYS_RENAMED: dict = {
     # older spellings would leave two of them in the file at once, so a user who
     # turns the canonical grant OFF could still have an old `yolo: true` sitting
     # beside it — a contradiction in the one key that controls standing,
-    # unattended auto-approval. See sections_agent._read_skip_permissions.
+    # unattended auto-approval. See sections_agent_permissions._read_skip_permissions.
     "agent": frozenset({"dangerouslySkipPermissions", "yolo"}),
     # RENAMED: knowledge.auto_add_documents was auto_ingest_doc_links;
     # sections._read_auto_add_documents still reads the old spelling.
@@ -276,6 +276,7 @@ _logged_extra_key_sets: set[bytes] = set()
 
 def _unknown_keys_of(raw: dict, obj: object, recognized_extra: frozenset) -> dict:
     recognized = {f.name for f in fields(obj)} | recognized_extra  # type: ignore[arg-type]
+    recognized -= _unserved_fabric_names()
     return {k: v for k, v in raw.items() if k not in recognized and not k.startswith("_")}
 
 
@@ -447,6 +448,7 @@ def _misspelling_hints(prefix: str, keys: dict, obj: object) -> list[str]:
     if obj is None or not is_dataclass(obj):
         return []
     names = [f.name for f in fields(obj) if not f.name.startswith("_")]
+    names = [n for n in names if n not in _unserved_fabric_names()]
     hints: list[str] = []
     for key in sorted(keys):
         match = difflib.get_close_matches(key, names, n=1, cutoff=_MISSPELLING_CUTOFF)
@@ -505,6 +507,43 @@ def _collect_extra_section_keys(data: dict, cfg: object) -> dict:
         if unknown:
             captured[section] = unknown
     return captured
+
+
+#: The keys only the runtime fabric reads, per section: main never wrote them.
+_FABRIC_FIELDS: tuple[tuple[str, str], ...] = (
+    ("agent", "chat_runtime_sharing_isolate_people"),
+    ("agent", "workflow_default_width"),
+    ("dashboard", "session_create_rate"),
+    ("resource_limits", "background_cpu_weight"),
+    ("work_ledger", "auto_resume"),
+    ("work_ledger", "auto_resume_tries"),
+)
+
+
+def _unserved_fabric_names() -> frozenset[str]:
+    """Off, the fabric's field names, which main captured as unknown keys. On, none."""
+    from kiro_crew.config.schema import served
+
+    return frozenset(k for s, k in _FABRIC_FIELDS if not served(f"{s}.{k}"))
+
+
+def hold_fabric_keys(data: dict, held: dict | None = None) -> dict:
+    """Off, take the stored fabric keys out of *data*; with *held*, put them back as stored."""
+    taken: dict = {}
+    for s, k in _FABRIC_FIELDS:
+        if isinstance(data.get(s), dict) and k in _unserved_fabric_names() and k in data[s]:
+            taken[(s, k)] = data[s].pop(k)
+        if held and (s, k) in held:
+            data[s][k] = held[(s, k)]
+    return taken
+
+
+def drop_fabric_fields(emitted: dict) -> None:
+    """With the runtime fabric off, *emitted* without the fabric's keys from the model:
+    :func:`restore_extra_section_keys` then fills back the stored ones, as main did."""
+    for section, key in _FABRIC_FIELDS:
+        if isinstance(emitted.get(section), dict) and key in _unserved_fabric_names():
+            emitted[section].pop(key, None)
 
 
 def restore_extra_section_keys(emitted: dict, extra_keys: dict) -> None:
@@ -591,6 +630,33 @@ def overlay_read_view(data: dict, base_shadow: dict) -> dict | None:
     return view
 
 
+#: The runtime fabric's settings main's loader dropped from a stored file
+#: (``ResourceLimitsConfig.from_raw`` keeps only the keys it models), so main's
+#: ``to_dict()`` never held them. Main kept the others as keys it does not read.
+_FABRIC_KEYS_MAIN_DROPPED = frozenset({"resource_limits.background_cpu_weight"})
+
+
+def drop_unserved_fabric_keys(document: dict, *, main_kept: bool) -> None:
+    """Remove from *document* (a ``to_dict()`` copy a reader shows or checks) the
+    runtime fabric's settings :func:`schema.served` refuses: the ones main kept
+    when *main_kept*, else the ones main's loader dropped.
+
+    Off, a stored one is still in ``to_dict()`` (:func:`drop_fabric_fields` keeps
+    it, so a save does not lose it), yet it is a modelled field, so
+    :func:`drop_extra_section_keys` does not remove it. A reader that shows main's
+    view calls this after that drop: with both halves when main dropped the key
+    everywhere, with ``main_kept=False`` when main showed its unread keys.
+    """
+    from kiro_crew.config.schema import served
+
+    for section, name in _FABRIC_FIELDS:
+        path, block = f"{section}.{name}", document.get(section)
+        if (path in _FABRIC_KEYS_MAIN_DROPPED) == main_kept or not isinstance(block, dict):
+            continue
+        if not served(path):
+            block.pop(name, None)
+
+
 def _deep_merge(base: dict, overlay: dict) -> dict:
     """Recursively merge *overlay* into *base*, returning a new dict.
 
@@ -609,7 +675,7 @@ def _deep_merge(base: dict, overlay: dict) -> dict:
 
 #: Renamed keys a reader still accepts, per section: each canonical key and its
 #: older spellings, in the order the reader tries them
-#: (``sections_agent._read_skip_permissions``,
+#: (``sections_agent_permissions._read_skip_permissions``,
 #: ``memory_sections._read_auto_add_documents``).
 _RENAMED_KEY_SPELLINGS: dict[str, dict[str, tuple[str, ...]]] = {
     "agent": {"dangerously_skip_permissions": ("dangerouslySkipPermissions", "yolo")},

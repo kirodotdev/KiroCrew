@@ -25,11 +25,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import running_bot_turns, runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import follow_engine_promotion
 from kiro_crew.context import build_cancelled_turn_preamble, session_store_for_turn
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import (
     TURN_BUILD_ADMISSION_TIMEOUT_SECS,
     EmbedAdmissionTimeout,
@@ -52,6 +53,7 @@ from kiro_crew.messaging.dispatch import (
     build_directive_consumer,
     charge_turn_failure,
     consume_reinjection,
+    conv_gen_at_claim,
     delivery_is_muted,
     driver_reinjection_landed,
     driver_turn_landed,
@@ -61,6 +63,7 @@ from kiro_crew.messaging.dispatch import (
     rollback_skill_bodies,
     slot_workspace,
     store_predecessor,
+    turn_still_due,
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.empty_turn_copy import UNFINISHED_TURN_NOTICE
@@ -469,6 +472,7 @@ async def _run_turn(
             model=(None if resumed_key is not None else _pick_before or None),
         )
         _acquired = True
+        _conv_gen = conv_gen_at_claim(self.sessions, session_key)  # at the claim
         # Whose chat this turn answers and on which provider, for the mid-turn
         # steer check. A tuple of this turn's own, so the finally removes this
         # record and never a later turn's that took the key after a reset.
@@ -678,6 +682,10 @@ async def _run_turn(
             resumed=resumed,
             needs_reinjection=_needs_reinjection,
             runtime_source="telegram",
+            # With the runtime fabric on, a person's message builds as their turn.
+            **cast(
+                "dict[str, Any]", {"person_turn": msg.person_origin} if runtime_fabric_on() else {}
+            ),
             context_provider=provider,
             # Temporary mode reads NO memory, which is the half the transcript
             # gate cannot cover: refusing to WRITE still leaves yesterday's
@@ -769,6 +777,9 @@ async def _run_turn(
             hook_agent=str(_alloc.get("agent") or ""),
             is_new_session=is_new,
         )
+        # Opts in to the pre-output re-send (driver_fabric).
+        resend_gate = turn_still_due(self.sessions, session_key, _claim_token.stop_gen, _conv_gen)
+        setattr(driver, "still_due", resend_gate)
         accumulated = await driver.run(full_message)
         if resumed_key is None:
             # The route's pick is what `/model` shows and what a cold start

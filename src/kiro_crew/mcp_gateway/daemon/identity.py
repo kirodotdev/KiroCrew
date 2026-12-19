@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Optional
 
 from kiro_crew import platform_compat
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import CallerContext, new_tenant_nonce
 from kiro_crew.mcp_gateway import socketsec
 from kiro_crew.mcp_gateway.claim import MAX_SESSION_BINDINGS
@@ -90,6 +91,8 @@ class _StubConn:
         "resource_holder",
         "bound_agents",
         "attested_pids",
+        "per_chat",
+        "request_callers",
         "control_plane_target",
     )
 
@@ -153,6 +156,11 @@ class _StubConn:
         #: factor :func:`_token_agents` is asked with again when a binding
         #: arrives after this connection registered (:func:`_refresh_bound_agents`).
         self.attested_pids: tuple[int, ...] = ()
+        #: The chat engine's launch of a per-chat copy's front session
+        #: (``per_chat_copy.PerChatLaunch``); ``None`` on every other connection.
+        self.per_chat: Any = None
+        #: A per-chat copy's request id -> its calling session (``http_front``).
+        self.request_callers: Any = None
         #: Whether the target the daemon resolves for this connection passed the
         #: control-plane check before any spawn (``connection._attest_control_plane``):
         #: the one target a confined caller may start.
@@ -191,6 +199,8 @@ def _conn_index_add(conn: _StubConn) -> None:
 #: a few hundred covers any real host; the oldest is dropped past the cap rather
 #: than letting a long-running daemon accumulate them without bound. Dropping a
 #: binding only costs a re-claim — the identity itself is never invented here.
+#: With the runtime fabric on, only bindings whose runtime is gone are dropped
+#: (``identity_fabric.drop_gone_over``).
 #: ONE named bound, shared with the gateway-side binding cache
 #: (``mcp_gateway.claim.MAX_SESSION_BINDINGS``), so the gateway never replays a
 #: binding this table has already evicted.
@@ -217,6 +227,11 @@ def _bind_token(
         return
     _TOKEN_BINDINGS.pop(token, None)
     _TOKEN_BINDINGS[token] = (caller, pid, pid_start_id)
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.identity_fabric import drop_gone_over  # noqa: PLC0415
+
+        drop_gone_over(_TOKEN_BINDINGS, _MAX_TOKEN_BINDINGS, "token bindings")
+        return
     while len(_TOKEN_BINDINGS) > _MAX_TOKEN_BINDINGS:
         _TOKEN_BINDINGS.popitem(last=False)
 
@@ -414,11 +429,18 @@ def _bind_agents(
     live session's binding outlives newer ones, because losing it leaves a
     reconnecting stub's private backend with no declared env. Only when the
     table is still over the cap is the oldest entry dropped, with a warning.
+    With the runtime fabric on, every live entry is kept and the overflow is
+    logged once (``identity_fabric.drop_gone_over``).
     """
     if not token:
         return
     _AGENT_BINDINGS.pop(token, None)
     _AGENT_BINDINGS[token] = (agents, pid, pid_start_id)
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.identity_fabric import drop_gone_over  # noqa: PLC0415
+
+        drop_gone_over(_AGENT_BINDINGS, _MAX_TOKEN_BINDINGS, "agent bindings")
+        return
     if len(_AGENT_BINDINGS) <= _MAX_TOKEN_BINDINGS:
         return
     for old_token, (_agents, old_pid, _start) in list(_AGENT_BINDINGS.items()):
@@ -644,13 +666,18 @@ def _caller_from_register(register: dict[str, Any]) -> Optional[CallerContext]:
     session_key = str(src.get("session_key") or src.get("sessionKey") or "")
     if not session_key:
         return None
-    return CallerContext(
+    caller = CallerContext(
         session_key=session_key,
         session_type=str(src.get("session_type") or src.get("sessionType") or "unknown"),
         principal_id=str(src.get("principal_id") or src.get("principalId") or ""),
         channel_id=str(src.get("channel_id") or src.get("channelId") or ""),
         from_gateway=True,
     )
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.identity_fabric import with_origin  # noqa: PLC0415
+
+        return with_origin(caller, register, src)
+    return caller
 
 
 def _peer_admitted(writer: asyncio.StreamWriter, socket_path: Path) -> bool:
@@ -902,6 +929,10 @@ async def _resolve_register_identity(
             stub_uuid=stub_uuid,
         )
 
+    if caller is not None and runtime_fabric_on():
+        from kiro_crew.mcp_gateway.identity_fabric import stub_origin  # noqa: PLC0415
+
+        caller = stub_origin(caller, register)
     conn = _StubConn(
         stub_uuid,
         indexed_pids,

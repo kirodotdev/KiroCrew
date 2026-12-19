@@ -113,7 +113,7 @@ from kiro_crew.agent_sdk.backends import (
 ACP_BACKENDS_SESSION_SHARING = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_CODEX, ACP_BACKEND_KAS})
 
 # Backends a top-level DASHBOARD CHAT slot may share a runtime on, behind the
-# off-by-default ``chat_runtime_sharing`` feature preview. Deliberately SEPARATE
+# off-by-default ``runtime_fabric`` feature preview. Deliberately SEPARATE
 # from ``ACP_BACKENDS_SESSION_SHARING`` above (harness-parity H6): serving several
 # SUBAGENT sessions on one process does not establish that a top-level chat may
 # share one, because the two teardowns differ and it is the CHAT teardown whose
@@ -191,7 +191,7 @@ ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS = frozenset(
 
 # One row per member of ``ACP_BACKENDS_CHAT_RUNTIME_SHARING``: the backend and the
 # default of its own switch under the preview (``agent.chat_runtime_sharing_harnesses``,
-# Settings > Developer > Feature previews > ACP runtime sharing). KAS defaults on:
+# Settings > Developer > Feature previews > Runtime Fabric). KAS defaults on:
 # it shared before the per-harness switches existed, so an upgrade keeps it
 # sharing. codex, claude, goose and deepseek default off: they are new to chat
 # sharing, so an operator turns each on deliberately. ``test_chat_runtime_sharing``

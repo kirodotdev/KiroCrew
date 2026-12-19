@@ -34,6 +34,7 @@ from kiro_crew.dashboard.handlers._shared import (
     member_scope_denied_refusal,
 )
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.session_control_calls import (
     CALLER_OTHER,
     classify_caller,
@@ -42,7 +43,8 @@ from kiro_crew.metrics.session_control_calls import (
 )
 from kiro_crew.sel import sel
 from kiro_crew.tracing import workers as trace_workers
-from kiro_crew.validation import MAX_BROADCAST_TARGETS, MAX_SHORT_STRING
+from kiro_crew.validation import MAX_SHORT_STRING
+from kiro_crew.validation_parts.input_bounds import max_broadcast_targets
 
 logger = logging.getLogger(__name__)
 
@@ -477,6 +479,10 @@ async def _create(request: web.Request) -> web.Response:
                 "backend is taken only for a session on this gateway, not with crew",
                 code="backend_with_crew",
             )
+        if runtime_fabric_on():  # off, ``mcp_servers`` is ignored, as on main
+            from kiro_crew import fabric_session_create as session_create_fabric
+
+            session_create_fabric.refuse_mcp_servers_elsewhere(body, crew_routes.has_crew)
         # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
         # the hub; decided once with the replay record (`routed_to_crew`).
         if await session_control_replay.routed_to_crew("create", body):
@@ -552,6 +558,10 @@ async def _create(request: web.Request) -> web.Response:
             "trigger_skills": body.get("skills"),
             "context_withheld": context_withheld,
         }
+        if runtime_fabric_on():  # off, the create is main's, and so is the ready worker
+            from kiro_crew import fabric_session_create as session_create_fabric
+
+            asked.update(session_create_fabric.create_asks(body))
         # A conductor that recorded its goal may hold a ready worker: a create that
         # asks for exactly that session takes it, and any other create closes it.
         result = (
@@ -573,7 +583,21 @@ async def _create(request: web.Request) -> web.Response:
                 **asked,
             )
     except sc.SessionControlError as exc:
+        # The exemption is taken in ``create_session``, after the body parsed: a body
+        # that never did (``body`` unbound) took none, so there is nothing to give back.
+        if runtime_fabric_on() and "body" in locals():
+            from kiro_crew import fabric_session_create as session_create_fabric
+
+            session_create_fabric.release_ledger_exempt(
+                state, _read_session_key(request), str(body.get("ledger_item_id") or "")
+            )
         return _refusal(exc)
+    except Exception:
+        if runtime_fabric_on():  # off, the error escapes untouched, as on main
+            from kiro_crew import fabric_session_create as session_create_fabric
+
+            session_create_fabric.release_ledger_exempt(state, _read_session_key(request), "")
+        raise
     if not dry_run and isinstance(result, dict):
         # Before the first message: that starts the worker's first turn, which takes
         # the link this registers.
@@ -1232,9 +1256,9 @@ async def _broadcast(request: web.Request) -> web.Response:
             # short strings is therefore millions of synchronous passes that occupy
             # the event loop first and are refused second. Refusing the length here
             # makes the cost of an oversized list one integer comparison.
-            if len(targets) > MAX_BROADCAST_TARGETS:
+            if len(targets) > (limit := max_broadcast_targets()):
                 raise sc.SessionControlError(
-                    f"a broadcast reaches at most {MAX_BROADCAST_TARGETS} sessions "
+                    f"a broadcast reaches at most {limit} sessions "
                     f"and this one names {len(targets)}; send to a named subset "
                     "instead",
                     code="too_many_targets",

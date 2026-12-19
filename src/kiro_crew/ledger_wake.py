@@ -35,6 +35,7 @@ from typing import Any
 
 from kiro_crew import irq, platform_compat
 from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
 from kiro_crew.work_vocab import WORK_WAKE_STATUSES, wake_statuses
 
@@ -542,6 +543,11 @@ def repeats_wait(
     REASON is not on an event, so the caller checks it against the cause it last
     delivered (:func:`cause_token`) before it treats the newest report as a repeat.
     """
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import breaks_repeat  # noqa: PLC0415 -- on only
+
+        if breaks_repeat(text, previous_text):
+            return False
     current = (status or "").strip()
     if current not in _WAIT_STATUSES or (previous_status or "").strip() != current:
         return False
@@ -637,7 +643,7 @@ def _read_rate(conductor_key: str, *, strict: bool = False) -> dict[str, Any]:
         path = _rate_path(conductor_key)
         if not path.is_file():
             return {}
-        if path.stat().st_size > _MAX_RATE_BYTES:
+        if path.stat().st_size > _max_rate_bytes():
             logger.warning("wake gate: the rate file is past its own bound; ignoring it")
             return {}
         value = json.loads(read_bytes_with_retry(path).decode("utf-8"))
@@ -649,6 +655,44 @@ def _read_rate(conductor_key: str, *, strict: bool = False) -> dict[str, Any]:
         logger.debug("wake gate: reading the rate file failed", exc_info=True)
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _max_rate_bytes() -> int:
+    """The rate file's size bound: main's, or the runtime fabric's with it on."""
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import MAX_RATE_BYTES  # noqa: PLC0415 -- on only
+
+        return MAX_RATE_BYTES
+    return _MAX_RATE_BYTES
+
+
+def _max_tracked_items() -> int:
+    """Items one conductor tracks in the rate file: main's, or the fabric's with it on."""
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import MAX_TRACKED_ITEMS  # noqa: PLC0415
+
+        return MAX_TRACKED_ITEMS
+    return _MAX_TRACKED_ITEMS
+
+
+def _read_shared(conductor_key: str) -> dict[str, Any]:
+    """The rate map for a reader that changes nothing: main's read; with the runtime
+    fabric on, the shared parse (``ledger_wake_fabric.read_rate_shared``)."""
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import read_rate_shared  # noqa: PLC0415
+
+        return read_rate_shared(conductor_key)
+    return _read_rate(conductor_key)
+
+
+def _read_for_write(conductor_key: str) -> dict[str, Any]:
+    """The rate map :func:`note_wake` changes: main's read; with the fabric on, the
+    shared parse with each entry copied."""
+    if runtime_fabric_on():
+        from kiro_crew.ledger_wake_fabric import read_rate_for_write  # noqa: PLC0415
+
+        return read_rate_for_write(conductor_key, strict=True)
+    return _read_rate(conductor_key)
 
 
 def _as_number(value: Any) -> float:
@@ -689,7 +733,7 @@ def within_rate_limit(conductor_key: str, item_id: str, *, now: float | None = N
     unchanged fact cannot spend the hour's allowance.
     """
     moment = time.time() if now is None else now
-    entry = _read_rate(conductor_key).get(item_id)
+    entry = _read_shared(conductor_key).get(item_id)
     if not isinstance(entry, dict):
         return True
     charged = _wake_times(entry, since=moment - _RATE_WINDOW_SECS)
@@ -713,7 +757,7 @@ def already_woke(conductor_key: str, item_id: str, token: str, *, watcher: str =
     """
     if not token:
         return False
-    return token in _seen_tokens(_read_rate(conductor_key).get(item_id), watcher)
+    return token in _seen_tokens(_read_shared(conductor_key).get(item_id), watcher)
 
 
 def _delivered(entry: Any, watcher: str) -> int:
@@ -733,7 +777,7 @@ def delivered_seq(conductor_key: str, item_id: str, *, watcher: str = "") -> int
     deliverable token out of it and re-announce files already handed over. A missing
     or damaged value reads as ``0``.
     """
-    return _delivered(_read_rate(conductor_key).get(item_id), watcher)
+    return _delivered(_read_shared(conductor_key).get(item_id), watcher)
 
 
 def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
@@ -804,7 +848,10 @@ def note_wake(
     moment = time.time() if now is None else now
     try:
         with _rate_lock(conductor_key):
-            current = _read_rate(conductor_key, strict=True)
+            if runtime_fabric_on():
+                current = _read_for_write(conductor_key)
+            else:
+                current = _read_rate(conductor_key, strict=True)
             entry = current.get(item_id)
             remembered = _seen_tokens(entry, watcher)
             charged = [moment] + list(_wake_times(entry, since=moment - _RATE_WINDOW_SECS))
@@ -848,13 +895,14 @@ def note_wake(
                 marks[watcher] = max(delivered, _delivered(entry, watcher))
                 entry["delivered"] = dict(list(marks.items())[-_MAX_WATCHERS_PER_ITEM:])
             current[item_id] = entry
-            if len(current) > _MAX_TRACKED_ITEMS:
+            tracked = _max_tracked_items()
+            if len(current) > tracked:
                 ordered = sorted(
                     current.items(),
                     key=lambda kv: max(_wake_times(kv[1], since=-1.0), default=-1.0),
                     reverse=True,
                 )
-                current = dict(ordered[:_MAX_TRACKED_ITEMS])
+                current = dict(ordered[:tracked])
             return _write_rate(conductor_key, current)
     except OSError:
         logger.debug("wake gate: the rate file could not be locked or read", exc_info=True)
@@ -908,6 +956,10 @@ def _write_rate(conductor_key: str, current: dict[str, Any]) -> bool:
             except OSError:
                 pass
             raise
+        if runtime_fabric_on():
+            from kiro_crew.ledger_wake_fabric import remember_written  # noqa: PLC0415
+
+            remember_written(path, current)
     except (OSError, ValueError, TypeError):
         logger.debug("wake gate: writing the rate file failed", exc_info=True)
         return False
@@ -1067,4 +1119,8 @@ def wake_turn_text(briefs: str) -> str:
         return ""
     if len(head) > MAX_WAKE_BRIEF_CHARS:
         head = head[:MAX_WAKE_BRIEF_CHARS].rstrip() + "\n(brief list truncated)"
-    return f"{head}\n{WAKE_READ_POINTER}"
+    if not runtime_fabric_on():
+        return f"{head}\n{WAKE_READ_POINTER}"
+    from kiro_crew.fabric_texts import text  # noqa: PLC0415 -- on only
+
+    return f"{head}\n{text('wake_read_pointer', WAKE_READ_POINTER)}"

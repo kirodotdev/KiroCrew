@@ -587,9 +587,15 @@ class SubagentManager:
         # always resolves the cap.
         self._last_sizing_fields: tuple[object, ...] | None = None
         self._config_sub: live.Subscription | None = None
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        # With the runtime fabric on, these decide whether chats share, and so the
+        # auto bound (``_auto_ceiling``); main's cap reads none of them.
+        shared = ("agent.acp_backend", "agent.chat_runtime_sharing_harnesses")
+        fabric = (*shared, "dashboard.feature_previews") if runtime_fabric_on() else ()
         try:
             self._config_sub = live.watch_object(
-                self, *self.LIVE_CONFIG_PATHS, name="SubagentManager"
+                self, *self.LIVE_CONFIG_PATHS, *fabric, name="SubagentManager"
             )
         except Exception:
             logger.warning("SubagentManager could not subscribe to live config", exc_info=True)
@@ -1119,5 +1125,6 @@ class SubagentManager:
     commit_identity_sweep_retire = _cancellation_surface.commit_identity_sweep_retire
     snapshot_teardown_children_only = _cancellation_surface.snapshot_teardown_children_only
     cancel_for_teardown = _cancellation_surface.cancel_for_teardown
+    close_live_shared_sessions = _cancellation_surface.close_live_shared_sessions
     retry_owed_teardown_sweeps = _cancellation_surface.retry_owed_teardown_sweeps
     cancel_all = _cancellation_surface.cancel_all

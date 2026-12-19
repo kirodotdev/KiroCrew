@@ -50,7 +50,9 @@ def prepare_runtime(
     agent: str | None, crew_agent: str | None, cwd: str | None
 ) -> CapabilityPreparation:
     """Off-loop cold-start preparation; do not call for an existing session."""
-    cfg = KiroCrewConfig.load()
+    from kiro_crew.config import live
+
+    cfg = live.adopted()
     member = resolve_crew_identity(cfg, agent, crew_agent)
     if not member:
         return CapabilityPreparation("")

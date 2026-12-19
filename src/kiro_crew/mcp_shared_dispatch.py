@@ -15,14 +15,12 @@ from __future__ import annotations
 
 import collections
 import concurrent.futures
-import contextlib
 import functools
 import logging
-import os
 import sys
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.install_liveness import install_pruned, is_pooled_backend, respawned_by_pool
@@ -49,6 +47,17 @@ from kiro_crew.mcp_shared_calls import (
     _StepPool,
     progress_heartbeat,
     request_progress_token,
+)
+from kiro_crew.mcp_shared_dispatch_requests import (
+    JSONRPC_METHOD_NOT_FOUND,
+    _approved_tool_call_id,
+    _tool_call_name,
+)
+from kiro_crew.mcp_shared_dispatch_wake import (
+    _EOF_JOIN_SECS,
+    _POLL_SECS,
+    _WORKER_WAIT_SECS,
+    _WakePipe,
 )
 from kiro_crew.mcp_shared_listing import (
     caller_tool_policy,
@@ -87,109 +96,11 @@ from kiro_crew.validation_parts.wire_envelopes import (
     validate_jsonrpc_request,
 )
 
+if TYPE_CHECKING:
+    from kiro_crew.mcp_shared_dispatch_fabric import LoopFabric
+
 #: The family logs as ``kiro_crew.mcp_shared``, the name callers and log filters use.
 logger = logging.getLogger("kiro_crew.mcp_shared")
-
-
-#: JSON-RPC 2.0 "method not found". Spelled here, not imported from
-#: ``kiro_crew.acp.types``: importing that module runs the ``kiro_crew.acp``
-#: package, which pulls the whole ACP client into every stdio MCP server.
-JSONRPC_METHOD_NOT_FOUND = -32601
-
-
-def _tool_call_name(params: dict[str, Any]) -> str | None:
-    """The tool a ``tools/call`` names, or ``None`` when it names none usable."""
-    name = params.get("name")
-    return name if isinstance(name, str) and name else None
-
-
-def _approved_tool_call_id(params: dict[str, Any], caller: "CallerContext | None") -> str:
-    """The harness ACP ``toolCallId`` a ``tools/call`` was approved under, or ``""``.
-
-    The gateway-authored caller block wins; the request's own
-    ``_meta.progressToken`` (the same value, before the gateway promoted it) is
-    the fallback for the non-pooled topology, where no block is injected.
-    """
-    if caller is not None and caller.tool_call_id:
-        return caller.tool_call_id
-    meta = params.get("_meta")
-    token = meta.get("progressToken") if isinstance(meta, dict) else None
-    if isinstance(token, bool) or not isinstance(token, (str, int)):
-        return ""
-    return str(token)
-
-
-#: Backstop wait while only a worker runs. Not a latency: the wake pipe ends
-#: the wait as soon as the worker finishes (see :class:`_WakePipe`).
-_WORKER_WAIT_SECS = 1.0
-
-
-#: Poll interval when no wake pipe could be made (parked calls included), and
-#: the shortest wait for a parked call's next ``due_at``.
-_POLL_SECS = 0.1
-
-
-#: How long the loop waits at stdin EOF for the running call before it exits.
-_EOF_JOIN_SECS = 5.0
-
-
-class _WakePipe:
-    """A self-pipe that wakes the read loop's ``select`` when work finishes.
-
-    The tool worker and the deferred-step pool write one byte when they finish;
-    the loop selects on stdin AND :attr:`read_fd`, so a finished call is
-    answered at once instead of at the next poll tick. POSIX only: Windows
-    ``select`` cannot take a pipe, so its stdin-pump loop keeps the
-    _POLL_SECS tick.
-
-    Writes and close share one lock, so a worker still running after the loop
-    exits (EOF joins it with a timeout) never writes into a closed -- or
-    reused -- descriptor.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.read_fd: int | None = None
-        self._write_fd: int | None = None
-        if not platform_compat.IS_POSIX:
-            return
-        try:
-            r, w = os.pipe()
-        except OSError:
-            return
-        try:
-            os.set_blocking(r, False)
-            os.set_blocking(w, False)
-        except OSError:
-            os.close(r)
-            os.close(w)
-            return
-        self.read_fd, self._write_fd = r, w
-
-    def wake(self, *_args: Any) -> None:
-        """Never raises: a full pipe already wakes the loop. Accepts and ignores
-        a future, so it doubles as a ``Future.add_done_callback`` hook."""
-        with self._lock:
-            if self._write_fd is None:
-                return
-            with contextlib.suppress(OSError):
-                os.write(self._write_fd, b"\0")
-
-    def drain(self) -> None:
-        with self._lock:
-            if self.read_fd is None:
-                return
-            with contextlib.suppress(OSError):
-                while os.read(self.read_fd, 4096):
-                    pass
-
-    def close(self) -> None:
-        with self._lock:
-            for fd in (self.read_fd, self._write_fd):
-                if fd is not None:
-                    with contextlib.suppress(OSError):
-                        os.close(fd)
-            self.read_fd = self._write_fd = None
 
 
 def _run_stdio_dispatch_loop(
@@ -202,6 +113,9 @@ def _run_stdio_dispatch_loop(
     error_prefix_is_error: bool = False,
     reports_inflight: bool = False,
     instructions: str = "",
+    step_workers: int | None = None,
+    pending_wait_max_secs: float | None = None,
+    offload_calls: bool = False,
     tools_owner: Callable[..., Any] | None = None,
 ) -> bool:
     """Read/dispatch body of :func:`run_mcp_stdio_loop`.
@@ -328,6 +242,22 @@ def _run_stdio_dispatch_loop(
     _applies_tool_policy = serves_managed_tools(
         call_tool_fn if tools_owner is None else tools_owner
     )
+    # The runtime fabric's half of this loop; off it stays None and the loop is main's.
+    # *step_workers*, *pending_wait_max_secs* and *offload_calls* are read only by it.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    fabric: LoopFabric | None = None
+    if runtime_fabric_on():
+        from kiro_crew import mcp_shared_dispatch_fabric  # noqa: PLC0415 -- on only
+
+        fabric = mcp_shared_dispatch_fabric.LoopFabric(
+            server_name,
+            step_workers=step_workers,
+            pending_wait_max_secs=pending_wait_max_secs,
+            offload_calls=offload_calls,
+            deferred=_deferred,
+        )
+        call_tool_fn = fabric.wrap_call(call_tool_fn)
 
     def _tool_response(text: str) -> dict[str, Any]:
         """Frame a tool result, flagging ``Error:`` prose when opted in."""
@@ -488,6 +418,8 @@ def _run_stdio_dispatch_loop(
             ),
         }
         respond(first_req_id, None, error=error)
+        if fabric is not None:
+            fabric.pending_since.clear()
         while _pending_calls:
             queued = _pending_calls.popleft()
             queued_id = queued.get("id")
@@ -610,6 +542,15 @@ def _run_stdio_dispatch_loop(
                 )
                 _cancel_deferred(str(cancelled_rid))
         elif method == "tools/list":
+            if fabric is not None:
+                lister = functools.partial(
+                    listable_tools,
+                    server_name,
+                    list_tools_fn,
+                    applies_policy=_applies_tool_policy,
+                )
+                fabric.answer_list(req_id, _req_caller(params), lister, _answer_internal_error)
+                return
             respond(
                 req_id,
                 {
@@ -1007,7 +948,9 @@ def _run_stdio_dispatch_loop(
                         progress_token=_current_progress_token,
                     )
                     # The handler decides the result type, so admission bounds retention.
-                    if len(_deferred) >= DEFERRED_PARKED_MAX:
+                    if len(_deferred) >= (
+                        DEFERRED_PARKED_MAX if fabric is None else fabric.parked_max(boxed)
+                    ):
                         # A refused call may already have acted (a spawn POSTed
                         # its children), which a retry would repeat.
                         _abandon_or_refuse(entry, functools.partial(_refuse_table_full, entry))
@@ -1205,6 +1148,17 @@ def _run_stdio_dispatch_loop(
         at most once per entry at a time, so a slow step is never doubled.
         """
         nonlocal _step_pool
+        if fabric is not None:
+            fabric.service_deferred(
+                deferred=_deferred,
+                cancelled_ids=_cancelled_ids,
+                harvest=_harvest_step,
+                run_step=_run_step,
+                wake=_wake.wake,
+                abandon_or_refuse=_abandon_or_refuse,
+                refuse_pool_start=_refuse_pool_start,
+            )
+            return
         now = time.monotonic()
         for key, entry in list(_deferred.items()):
             try:
@@ -1283,6 +1237,8 @@ def _run_stdio_dispatch_loop(
             if queued_id is None or str(queued_id) not in _cancelled_ids:
                 live.append(queued)
                 continue
+            if fabric is not None:
+                fabric.forget_pending(queued)  # its wait and its bytes end with it
             queued_params = queued.get("params")
             queued_params = queued_params if isinstance(queued_params, dict) else {}
             _sel_audit(
@@ -1463,7 +1419,13 @@ def _run_stdio_dispatch_loop(
                 # Worker just finished: deliver (or register a deferred).
                 _deliver_finished_worker(0.1)
             req: dict[str, Any] | _Skipped | _NoFrame | None
-            if not worker_busy and _pending_calls:
+            if not worker_busy and _pending_calls and fabric is not None:
+                req = fabric.take_next(
+                    _pending_calls, _req_caller, _cancelled_ids, _sel_audit, _req_caller_key
+                )
+                if req is None:
+                    continue
+            elif not worker_busy and _pending_calls:
                 # Dispatch a queued tools/call (FIFO) before reading new input.
                 req = _pending_calls.popleft()
             elif worker_busy or _deferred:
@@ -1555,9 +1517,12 @@ def _run_stdio_dispatch_loop(
                     # at dispatch time via _cancelled_ids, or at the cap: a cancelled
                     # call is no load, so it is settled then and holds no slot.
                     elif method == "tools/call" and req_id is not None:
-                        if len(_pending_calls) >= PENDING_CALLS_MAX:
+                        cap = PENDING_CALLS_MAX if fabric is None else fabric.pending_max(req)
+                        if len(_pending_calls) >= cap:
                             _settle_cancelled_pending()
-                        if len(_pending_calls) >= PENDING_CALLS_MAX:
+                            if fabric is not None:  # the settled calls' bytes are free
+                                cap = fabric.pending_max(req)
+                        if len(_pending_calls) >= cap:
                             # Rejection is a tool-invocation decision -- audit it
                             # (security-controls: all invocation decisions emit SEL).
                             _sel_audit(
@@ -1576,6 +1541,8 @@ def _run_stdio_dispatch_loop(
                             )
                         else:
                             _pending_calls.append(req)
+                            if fabric is not None:
+                                fabric.note_pending(req)
                     # Any other request with an id gets the answer the idle path
                     # gives it: _dispatch serves tools/list, initialize and the like
                     # inline and answers an unknown method (a client's version
@@ -1607,4 +1574,6 @@ def _run_stdio_dispatch_loop(
                 entry.stepping.cancel()
         if _step_pool is not None:
             _step_pool.shutdown()
+        if fabric is not None:
+            fabric.shutdown()
         _wake.close()

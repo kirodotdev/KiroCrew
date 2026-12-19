@@ -132,10 +132,11 @@ async def test_recall_has_own_admission_and_cancels_queued_native_work(monkeypat
         assert await asyncio.to_thread(entered.wait, 2)
         tasks += [
             asyncio.create_task(runner(emb._shared_sync_embed, str(i), priority=0))
-            for i in range(7)
+            for i in range(pools._EMBED_ADMISSION_WIDTH - 1)
         ]
 
-        await async_wait_until(lambda: backend._jobs.qsize() == 7)
+        # Every one the recall admission lets through waits on the native job.
+        await async_wait_until(lambda: backend._jobs.qsize() == pools._EMBED_ADMISSION_WIDTH - 1)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -337,6 +338,7 @@ def entered_recall_pool(monkeypatch):
     pool.shutdown(wait=True)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.asyncio
 async def test_server_deadline_retains_running_worker_admission(
     entered_recall_pool, expire_recall_deadline
@@ -358,7 +360,7 @@ async def test_server_deadline_retains_running_worker_admission(
             await await_until(task, what="the recall deadline")
         assert len(entered_recall_pool) == 1
         admission = asyncio.get_running_loop()._kirocrew_recall_admission
-        assert admission._value == pools._MAX_EMBED_WORKERS - 1
+        assert admission._value == pools._EMBED_ADMISSION_WIDTH - 1
         assert await pools.run_in_embed_pool(lambda: "prompt") == "prompt"
     finally:
         release.set()

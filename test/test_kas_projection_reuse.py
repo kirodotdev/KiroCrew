@@ -27,6 +27,7 @@ from kiro_crew.acp import batch_guard, kas_env_launch
 from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.kas_agents import build_kas_custom_agents, to_client_custom_agent
 from kiro_crew.acp.types import ACP_BACKEND_KAS
+from kiro_crew.agent_discovery_parts import dir_revision
 from kiro_crew.agent_sdk.tool_search import CUSTOM_AGENT_JOB_TOOLS
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
@@ -215,6 +216,11 @@ class TestOneStartReadsEachFileOnce:
         monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: agents)
         monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", agents)
         monkeypatch.setattr(agent_mod, "ensure_agent_materialized", lambda agent: None)
+        # Files older than the racy window, as an installed agent's are: a declared
+        # name read within it is not kept (agent_parts/spec_lookup._scanned_name).
+        monkeypatch.setattr(dir_revision, "_AGENTS_DIR_RACY_WINDOW_NS", 0)
+        # And POSIX's rule: on Windows no declared name is kept (its ctime is creation).
+        monkeypatch.setattr(dir_revision, "_PIN_EVERY_ENTRY_ON_BYTES", False)
         for skill in ("alpha", "beta"):
             folder = root / "skills" / skill
             folder.mkdir(parents=True)
@@ -243,6 +249,7 @@ class TestOneStartReadsEachFileOnce:
 
     @pytest.mark.asyncio
     async def test_each_file_is_read_once_and_the_entries_do_not_move(self, kiro, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         from kiro_crew import build_reuse, hooks
         from kiro_crew.apps import manager_lookup
 
@@ -271,6 +278,13 @@ class TestOneStartReadsEachFileOnce:
 
         real_reuse = build_reuse.reuse
         monkeypatch.setattr(build_reuse, "reuse", lambda key, compute, **_: compute())
+
+        class _KeepsNothing(dict):
+            def __setitem__(self, key, value):
+                return None
+
+        # The declared-name table kept across starts is reuse too.
+        monkeypatch.setattr(agent_mod, "_SCANNED_NAMES", _KeepsNothing())
         before = await self._start()
         assert len(app_reads) > 1 and len(skill_reads) > 2, "without reuse each target reads"
         assert len(spec_reads) > len(set(spec_reads)), "without reuse each target scans"
@@ -281,6 +295,7 @@ class TestOneStartReadsEachFileOnce:
         app_reads.clear()
 
         monkeypatch.setattr(build_reuse, "reuse", real_reuse)
+        monkeypatch.setattr(agent_mod, "_SCANNED_NAMES", {})
         after = await self._start()
 
         assert after == before
@@ -355,17 +370,37 @@ class TestOneSpawnReadsEachInstalledAppOnce:
         return start, app_reads
 
     @pytest.mark.asyncio
-    async def test_each_app_is_read_once_and_the_handshake_does_not_move(self, spawn, monkeypatch):
+    @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+    async def test_each_app_is_read_once_and_the_handshake_does_not_move(
+        self, request, spawn, monkeypatch, fabric
+    ):
         from kiro_crew import build_reuse
 
         start, app_reads = spawn
+        if fabric:
+            request.getfixturevalue("runtime_fabric_on")
+            from kiro_crew.apps import declared_agents_fabric as memo
+
+            noted = memo._noted_declared_agents
+            monkeypatch.setattr(
+                memo,
+                "_noted_declared_agents",
+                lambda entry, note: app_reads.append(entry.name) or noted(entry, note),
+            )
+        else:
+            monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         real_reuse = build_reuse.reuse
         monkeypatch.setattr(build_reuse, "reuse", lambda key, compute, **_: compute())
         before = await start()
         assert before["enabled"] is False
         # Crew's added servers stay behind the loader; the author's own grant is direct.
         assert before["neverDefer"] == [*_CUSTOM_JOB_IDS, "own::one"]
-        assert app_reads == [*self.APPS, *self.APPS], "without reuse each ask reads"
+        # The spec read and the servers Crew added each ask; with the Runtime Fabric on
+        # the app loader's owner ask (``kas_app_loader``) is a third.
+        if fabric:
+            assert app_reads == [*self.APPS] * 3, "without reuse each ask reads"
+        else:
+            assert app_reads == [*self.APPS, *self.APPS], "without reuse each ask reads"
         app_reads.clear()
 
         monkeypatch.setattr(build_reuse, "reuse", real_reuse)
@@ -375,9 +410,12 @@ class TestOneSpawnReadsEachInstalledAppOnce:
         assert app_reads == list(self.APPS)
 
     @pytest.mark.asyncio
-    async def test_the_next_spawn_reads_the_apps_and_the_spec_again(self, spawn, tmp_path):
+    async def test_the_next_spawn_reads_the_apps_and_the_spec_again(
+        self, spawn, tmp_path, monkeypatch
+    ):
         """Nothing is kept past one spawn: an app or a spec changed between two
         spawns of one runtime is read fresh by the second."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         start, app_reads = spawn
         first = await start()
         spec = {"name": "mine", "prompt": "p", "tools": ["fs_read", "@other/two"]}

@@ -20,6 +20,7 @@ from kiro_crew.dashboard.effort_overlay_mark import (
 )
 from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
 from kiro_crew.requested_start_agent import requested_start_agent
+from kiro_crew.runtime_ownership import is_shared_chat_runtime
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
@@ -548,7 +549,8 @@ def schedule_eager_spawn(
     the other reloads and app callers stay BACKGROUND (rule:
     ``kiro_crew.start_priority``).
 
-    ``focus_resume`` is set by the focus-driven resume prefetch alone. Its start
+    ``focus_resume`` is set by the focus-driven resume prefetch alone (with the
+    runtime fabric on, also by a person's own ``/clear`` respawn). Its start
     keeps that BACKGROUND place in the queues, and the session layer is told the
     owner came back to the chat, so the re-open is done as one a person is about
     to wait on (rule: ``acp.mcp_start_wait.person_waits``).
@@ -1070,12 +1072,20 @@ async def _eager_spawn(
             return
         if state.get_slot(slot.key) is not slot or slot.running:
             return
-        if _eager_spawn_sem.locked() and not (
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        _permit: Any = _eager_spawn_sem
+        if runtime_fabric_on():
+            # Joins a shared place, or waits its turn to found one (``chat_eager_spawn_fabric``).
+            from kiro_crew.dashboard import chat_eager_spawn_fabric  # noqa: PLC0415 -- on only
+
+            _permit = chat_eager_spawn_fabric.start_place(start_priority, focus_resume)
+        elif _eager_spawn_sem.locked() and not (
             focus_resume or start_priority is StartPriority.FOREGROUND
         ):
             logger.info("Eager spawn: concurrency cap reached, skipping slot %s", slot.key)
             return
-        async with _eager_spawn_sem:
+        async with _permit as joins_shared:
             if (
                 state.get_slot(slot.key) is not slot
                 or slot.running
@@ -1143,7 +1153,8 @@ async def _eager_spawn(
                     slot.key,
                 )
                 return
-            admitted = await _admit_prefetch(
+            # On: a start that joins a shared process takes no place in the population.
+            admitted = joins_shared or await _admit_prefetch(
                 sessions, session_key, allowance, signal_generation=signal_generation
             )
             while (
@@ -1482,6 +1493,12 @@ async def _spawn_admitted_prefetch(
     # AGAIN here rather than reusing the admission value: the host
     # may have tightened while the handshake ran, and a cap read
     # before the spawn cannot see that.
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on() and is_shared_chat_runtime(_provider) and not (allow_resume and resumed):
+        # On a shared process this session costs no process of its own, so it takes
+        # no place in the population below; the idle sweep still reaps it.
+        return
     allowance = await asyncio.to_thread(_prewarm_allowance)
     await _cap_armed_prefetches(sessions, session_key, cap=allowance)
     if allowance <= 0:

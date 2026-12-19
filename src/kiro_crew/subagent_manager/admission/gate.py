@@ -33,7 +33,6 @@ if TYPE_CHECKING:
         _dedicated_start_price_gb,
         _inherited_member_agent,
         _parent_runs_remotely,
-        _shared_start_price_gb,
         _spawn_memory_floor_and_cost,
         _spawning_agents,
         _startup_memory_reserve_gb,
@@ -77,9 +76,9 @@ class _GateMixin(ManagerComponent):
     # one defined in this class body, and a member without the suffix runs on its
     # owner's globals.
     #
-    # The execution a spawn runs under (store, identity, template, app):
-    # ``gate_execution``.
+    # Spawn execution (store, identity, template, app), KAS price, floor: ``gate_execution``.
     resolve_spawn_execution = _gate_execution.resolve_spawn_execution
+    lean_price, floor_lifted = _gate_execution.lean_price, _gate_execution.floor_lifted
 
     def spawn_impl(
         self,
@@ -137,6 +136,7 @@ class _GateMixin(ManagerComponent):
         _depth: int | None = None,
         _root_session_key: str | None = None,
         _card_turn: bool = False,
+        _person_child: bool | None = None,
         _first_run_key: str | None = None,
         _guard_consent: "tuple | None" = None,
     ) -> "SubagentInfo | PreparedSpawn | ClaimPoint | MemoryReadPoint | None":
@@ -855,6 +855,7 @@ class _GateMixin(ManagerComponent):
             "_memory_mode": _memory_mode,
             "_depth": _depth,
             "_root_session_key": _root_session_key,
+            **({"_person_child": True} if _person_child else {}),  # only when true: older builds
             # Same rule for the asking turn: `spawn_async` re-enters from this
             # dict (prepare -> write -> re-enter), so a follow-up whose asking
             # ordinal was pinned by its watcher would otherwise be re-read from
@@ -1110,8 +1111,7 @@ class _GateMixin(ManagerComponent):
             loaded_cfg = KiroCrewConfig.load()
         except Exception:
             logger.debug("Subagent spawn: config unreadable; pricing at defaults", exc_info=True)
-        # Clamped once here, so every price below is built on the same
-        # non-negative cost.
+        # Clamped once here, so every price below is built on the same non-negative cost.
         min_mem, start_cost = _spawn_memory_floor_and_cost(
             loaded_cfg.agent if loaded_cfg is not None else None
         )
@@ -1200,7 +1200,7 @@ class _GateMixin(ManagerComponent):
                 start_cost, settled, _cost_bucket(agent, execution, remote=remote_child)
             )
             if starts_shared:
-                candidate_price = _shared_start_price_gb(candidate_price)
+                candidate_price = self.lean_price(parent_session_key, candidate_price)
                 priced_shared = True
                 nested_shared = _is_child
             # RSS grows after a process starts. Reserve the unobserved part so
@@ -1220,7 +1220,8 @@ class _GateMixin(ManagerComponent):
         # at all, so an unanswered read can never hold back a start it does not
         # gate. ``min_mem`` is still the raw floor here: the reserve above is
         # only added to a positive one.
-        floor_off = min_mem <= 0
+        adm, sp = self._manager._admission, (parent_session_key if starts_shared else None)
+        floor_off = min_mem <= 0 or adm.floor_lifted_for(execution, backend, sp)
         # The per-lane memory share: while another lane waits for
         # memory below its share, a root start of a lane already at or above its
         # own waits too, whatever the host reads, so the memory goes to the
@@ -1491,8 +1492,7 @@ class _GateMixin(ManagerComponent):
         if (
             not should_queue
             and not _dispatch_now
-            and not _is_child
-            and not self._manager._admission.root_may_start()
+            and not self._manager._admission.root_start_ok(queue_params, _is_child)
         ):
             should_queue, slot_free = True, False
         # The macOS kernel memory-pressure hold, the floor's second input: a root
@@ -1505,7 +1505,7 @@ class _GateMixin(ManagerComponent):
         pressure_level = (
             None
             if _dispatch_now or _is_child or memory_wait is not None
-            else self._manager._memory_pressure_hold(floor_gb=floor_gb)
+            else adm.pressure_for({}, execution, backend, floor_gb, None, sp)
         )
         verdict = (
             self._manager._memory_pressure_holds(

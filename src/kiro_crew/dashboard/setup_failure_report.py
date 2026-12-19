@@ -1,0 +1,103 @@
+"""The gateway's report on a worker's item when the worker's session failed to start.
+
+A session bound to a work item that fails at setup (``_claim_session`` raised, so no
+agent ran) can report nothing itself, and its item would stay open with no reason
+until the stale backstop (1000-worker run: 408 such items). The gateway files one
+``blocked`` report carrying the error text (``work_ledger.apply_setup_failure_report``),
+recorded exactly as the memory guard's report is
+(:func:`kiro_crew.dashboard.memory_guard_report.record_gateway_report`), so the
+conductor wakes through the existing report wake.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+from kiro_crew import session_ledger, work_ledger
+from kiro_crew.work_ledger import MAX_SUMMARY_CHARS
+
+logger = logging.getLogger(__name__)
+
+_OPERATION = "setup_failure_report"
+_PREFIX = "The worker's session failed to start: "
+
+
+def summary_for(error_text: str) -> str:
+    """The report's summary: the error text after a fixed lead, cut to the cap."""
+    text = " ".join(str(error_text or "unknown error").split())
+    full = _PREFIX + text
+    return full if len(full) <= MAX_SUMMARY_CHARS else full[: MAX_SUMMARY_CHARS - 1] + "…"
+
+
+async def record_setup_failure(state: Any, session_key: str, error_text: str) -> str:
+    """File the ``blocked`` report on *session_key*'s bound item; the item id or ``""``.
+
+    ``""`` when the session is bound to no item, the item is closed, done or holds a
+    reasoned report, or the record did not land. Never raises.
+    """
+    # Imported on use: the recorder reaches the work-ledger handlers and the crew log's
+    # storage, which a gateway that never fails a worker's start does not load.
+    from kiro_crew.dashboard.memory_guard_report import record_gateway_report
+
+    worker_key = session_ledger.ledger_key(session_key)
+    try:
+        binding = await asyncio.to_thread(work_ledger.read_binding, worker_key)
+        if binding is None:
+            return ""
+        conductor_key, item_id = binding
+        return await record_gateway_report(
+            state,
+            worker_key,
+            conductor_key,
+            item_id,
+            summary_for(error_text),
+            apply=work_ledger.apply_setup_failure_report,
+            operation=_OPERATION,
+        )
+    except Exception:
+        logger.exception("setup failure: report on %s's item failed", worker_key)
+        return ""
+
+
+#: Reports in flight, held so a spawned one is not collected before it lands.
+_IN_FLIGHT: set[asyncio.Task[Any]] = set()
+
+
+def note_turn_failure(turn: Any, error_text: str) -> None:
+    """Report a failed turn on its worker's item when its session never started.
+
+    A turn whose session claim raised has no ``client``; any other failed turn had a
+    running agent, which reports for itself. Spawned, so the error card never waits
+    on the ledger. Never raises. Called after the arm decided ``turn.died_notice``,
+    which tells a start a retry can cure from a deterministic refusal. Nothing with
+    the runtime fabric off: main files no report, and the stale backstop tells.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return
+    try:
+        if getattr(turn, "client", None) is not None:
+            return
+        state, session_key = turn.state, turn.session_key
+    except Exception:  # noqa: BLE001 - an unset turn local reads as "no session"
+        return
+    if not session_key:
+        return
+    # A bound worker's start that failed on something a retry can cure (the turn
+    # rang the dead-turn bell) is retried by the worker recovery, which files this
+    # same report once its tries are spent.
+    from kiro_crew.dashboard import worker_recovery
+
+    if worker_recovery.retries_start(turn, error_text):
+        return
+    try:
+        task = asyncio.get_running_loop().create_task(
+            record_setup_failure(state, session_key, error_text)
+        )
+    except RuntimeError:
+        return
+    _IN_FLIGHT.add(task)
+    task.add_done_callback(_IN_FLIGHT.discard)

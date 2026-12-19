@@ -884,6 +884,21 @@ def darwin_process_environ(pid: int) -> list[bytes] | None:
         return None
 
 
+def linux_process_environ(pid: int, proc_root: str = "/proc") -> list[bytes] | None:
+    """Exec-time environment of *pid* from ``<proc_root>/<pid>/environ``, or None.
+
+    The Linux twin of :func:`darwin_process_environ`, with the same contract: the
+    raw ``KEY=VALUE`` entries, and None when the file cannot be read (the process
+    is gone, or another uid's), never an empty list for an unreadable one.
+    """
+    try:
+        with open(f"{proc_root}/{pid}/environ", "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return None
+    return [token for token in raw.split(b"\0") if token]
+
+
 class DarwinKinfoProc(NamedTuple):
     """One process as ``sysctl KERN_PROC`` describes it -- zombies included.
 

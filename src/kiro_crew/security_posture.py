@@ -897,6 +897,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_api/followup_card.py",
         "dashboard/chat_api/pending_context.py",
         "dashboard/chat_api/resume.py",
+        "dashboard/chat_api/resume_redact.py",
         "dashboard/chat_api/resume_window.py",
         "dashboard/chat_api/slot_create.py",
         "dashboard/chat_api/slot_detail.py",
@@ -940,6 +941,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_turn/permission_prompt.py",
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/prompt_file_notice.py",
+        "dashboard/chat_turn/prompt_mentions.py",
         "dashboard/chat_turn/queue_drain.py",
         "dashboard/chat_turn/recipient.py",
         "dashboard/chat_turn/session_events.py",
@@ -951,6 +953,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_turn/tool_results.py",
         "dashboard/chat_turn/tool_rows.py",
         "dashboard/chat_turn/turn_admission.py",
+        "dashboard/chat_turn/turn_channel_pin.py",
         "dashboard/chat_turn/turn_entry.py",
         "dashboard/chat_turn/turn_failures.py",
         "dashboard/chat_turn/turn_ledgers.py",
@@ -1024,6 +1027,8 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/state_parts/slot_directory.py",
         "dashboard/state_parts/slot_turns.py",
         "dashboard/state_parts/slots_frame.py",
+        # The fabric's sliced pass reads the redaction stamp only to rebuild rows.
+        "fabric_slots_push.py",
         "dashboard/state_parts/transcript_rows.py",
         # Owners extracted from dashboard/handlers/source_providers.py, which keeps
         # the HTTP handlers. They redact provider data before it is cached or
@@ -1172,6 +1177,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # RESULTS and agent-authored names before they are persisted or returned,
         # but the egress boundary itself is the transport the result crosses, not
         # these modules.
+        "dispatch_batch_tool_fabric.py",
         "mcp_dashboard_folder_runs.py",
         "mcp_dashboard_references.py",
         "mcp_dashboard_session_runs.py",
@@ -1244,6 +1250,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "workflows/agent_exec.py",
         "workflows/agent_pool.py",
         "workflows/runner.py",
+        "workflows/runner_errors.py",
         "workflows/store.py",
         "apps/event_bus.py",
         "suggestions.py",

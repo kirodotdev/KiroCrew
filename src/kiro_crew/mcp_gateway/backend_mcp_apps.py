@@ -355,6 +355,7 @@ def _audit_visibility_withhold(
                 f"server={self.pool_key.server_name} "
                 f"declared={','.join(hidden.declared) or '-'} "
                 f"unreadable={','.join(hidden.unreadable) or '-'}"
+                + (f" sent_by={pending.sent_by}" if pending.sent_by else "")
             ),
         )
     except Exception:  # pragma: no cover — audit must never break delivery

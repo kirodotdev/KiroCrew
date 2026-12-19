@@ -42,9 +42,14 @@ from kiro_crew.config.sections_agent_fields import (
     coerce_refusal_fallback_model,
     coerce_role_efforts,
     coerce_role_models,
-    normalize_agent_model,
+    resolve_effort,
+    resolve_model,
 )
-from kiro_crew.config.sections_defaults import DEFAULT_MODEL
+from kiro_crew.config.sections_defaults import (
+    DEFAULT_CHAT_RUNTIME_SHARING_MAX_SESSIONS,
+    DEFAULT_MODEL,
+    DEFAULT_SUBAGENT_AUTO_MAX,
+)
 from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB as _DEFAULT_SPAWN_MIN_MEMORY_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_COST_GB as _DEFAULT_SUBAGENT_COST_GB
 from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_CREDITS as _DEFAULT_SUBAGENT_MAX_CREDITS
@@ -979,28 +984,46 @@ class AgentConfig:
         ),
     )
     chat_runtime_sharing_max_sessions: int = field(
-        default=10,
+        default=DEFAULT_CHAT_RUNTIME_SHARING_MAX_SESSIONS,
         metadata=_meta(
             "Chat Runtime Sharing: max sessions per process",
-            "How many dashboard chat sessions one shared agent process may serve "
-            "before the next session starts another, while the chat_runtime_sharing "
-            "feature preview is on. This is the blast radius of one process dying: a "
-            "larger value pools more sessions onto one process and loses more of them "
-            "at once. Has no effect while the preview is off, which keeps one process "
-            "per session. Clamped to 1..64.",
+            (
+                "How many dashboard chat sessions one shared agent process may serve "
+                "before the next session starts another, while the chat_runtime_sharing"
+                " feature preview is on. This is the blast radius of one process dying:"
+                " a larger value pools more sessions onto one process and loses more of"
+                " them at once. Has no effect while the preview is off, which keeps one"
+                " process per session. Clamped to 1..64."
+            ),
+        ),
+    )
+    chat_runtime_sharing_isolate_people: bool | None = field(
+        default=None,
+        metadata=_meta(
+            "Chat Runtime Sharing: one process per person",
+            "With the runtime_fabric feature preview on; no effect while it is off. "
+            "Unset (the default): on while Shared Crew is on, off otherwise. Off: "
+            "every shared dashboard chat, cron run and workflow step joins one pool "
+            "of shared agent processes, whoever started it, so sessions on "
+            "one process see each other's sandbox mounts and process credentials. "
+            "On: only one confirmed person's "
+            "sessions share a process, and an app, a system caller, an unknown caller "
+            "or a workflow step gets a process of its own. Either way an app's "
+            "sessions pool per app, apart from a person's.",
         ),
     )
     chat_runtime_sharing_harnesses: dict = field(
         default_factory=_chat_runtime_sharing_harness_defaults,
         metadata=_meta(
             "Chat Runtime Sharing: harnesses",
-            "Which harnesses may share one agent process between dashboard chats "
-            "while the chat_runtime_sharing feature preview is on, by harness name, "
-            "each true or false. A harness switched off keeps one process per chat. "
-            "A harness that is absent takes its default "
-            "(KAS: on, codex: off, claude: off, goose: off, deepseek: off). "
-            "Has no effect "
-            "while the preview is off. Applies to chats started after the change.",
+            (
+                "Which harnesses may share one agent process between dashboard chats "
+                "while the chat_runtime_sharing feature preview is on, by harness name,"
+                " each true or false. A harness switched off keeps one process per "
+                "chat. A harness that is absent takes its default (KAS: on, codex: off,"
+                " claude: off, goose: off, deepseek: off). Has no effect while the "
+                "preview is off. Applies to chats started after the change."
+            ),
             properties={
                 name: {"type": "boolean", "default": default}
                 for name, default in _chat_runtime_sharing_harness_defaults().items()
@@ -1011,27 +1034,30 @@ class AgentConfig:
         default=True,
         metadata=_meta(
             "Agent-started Turns",
-            "Show a reply the agent starts on its own between your messages, such "
-            "as Claude Code answering when a background command finishes, as its "
-            "own message in the dashboard chat, with its tool calls and "
-            "permission prompts. Only the claude backend starts such turns. Set "
-            "false to turn it off: that reply then shows under your next message. "
-            "Applies from the next turn.",
+            (
+                "Show a reply the agent starts on its own between your messages, such "
+                "as Claude Code answering when a background command finishes, as its "
+                "own message in the dashboard chat, with its tool calls and permission "
+                "prompts. Only the claude backend starts such turns. Set false to turn "
+                "it off: that reply then shows under your next message. Applies from "
+                "the next turn."
+            ),
         ),
     )
     max_subagents: int = field(
         default=0,
         metadata=_meta(
             "Max SubAgents",
-            "Maximum amount of subagents at one time. 0 = auto: the "
-            "subagent_auto_max ceiling, with free memory bounding each start "
-            "through spawn_min_memory_gb long before that on most hosts (sized "
-            "from host memory when spawn_min_memory_gb is 0, 3 when host memory "
-            "cannot be read; see dynamic-subagent-sizing docs). "
-            "Default; set a fixed cap by pinning an integer >= 3 (values of 1 or "
-            "2 are raised to 3). A live edit moves the subagent cap at once; the "
-            "MCP gateway's spawn-gate ceiling, raised to this figure, follows "
-            "at the next gateway restart.",
+            (
+                "Maximum amount of subagents at one time. 0 = auto: the "
+                "subagent_auto_max ceiling, with free memory bounding each start "
+                "through spawn_min_memory_gb long before that on most hosts (sized from"
+                " host memory when spawn_min_memory_gb is 0, 3 when host memory cannot "
+                "be read; see dynamic-subagent-sizing docs). Default; set a fixed cap "
+                "by pinning an integer >= 3 (values of 1 or 2 are raised to 3). A live "
+                "edit moves the subagent cap at once; the MCP gateway's spawn-gate "
+                "ceiling, raised to this figure, follows at the next gateway restart."
+            ),
         ),
     )
     max_stop_hook_nudges: int = field(
@@ -1048,19 +1074,20 @@ class AgentConfig:
         default=_DEFAULT_SPAWN_MIN_MEMORY_GB,
         metadata=_meta(
             "Spawn Min Memory GB",
-            "Available memory (GB) that must remain after admitting a subagent start. A "
-            "dedicated-process start is priced at what such a runtime settles at (about 1 GB "
-            "until runs of that agent have been measured, then their learned size capped at "
-            "2 GB, never below subagent_cost_gb); one that shares its parent's runtime at "
-            "about 0.35 GB "
-            "less. A spawn that does not fit waits in the queue and is re-checked when "
-            "memory can have moved, at the latest after admit_wait_secs; one in "
-            "temporary or incognito memory mode, or with "
-            "task_queue_enabled off, is lost if the gateway restarts. On macOS a start also "
-            "waits while the kernel reports memory pressure and one of this gateway's "
-            "dedicated subagents is running. 0 disables the check, that wait included, "
-            "and then sizes the auto subagent cap (max_subagents=0) from available memory "
-            "instead.",
+            (
+                "Available memory (GB) that must remain after admitting a subagent "
+                "start. A dedicated-process start is priced at what such a runtime "
+                "settles at (about 1 GB until runs of that agent have been measured, "
+                "then their learned size capped at 2 GB, never below subagent_cost_gb);"
+                " one that shares its parent's runtime at about 0.35 GB less. A spawn "
+                "that does not fit waits in the queue and is re-checked when memory can"
+                " have moved, at the latest after admit_wait_secs; one in temporary or "
+                "incognito memory mode, or with task_queue_enabled off, is lost if the "
+                "gateway restarts. On macOS a start also waits while the kernel reports"
+                " memory pressure and one of this gateway's dedicated subagents is "
+                "running. 0 disables the check, that wait included, and then sizes the "
+                "auto subagent cap (max_subagents=0) from available memory instead."
+            ),
         ),
     )
     resource_pressure_gb: float = field(
@@ -1095,17 +1122,21 @@ class AgentConfig:
         default=True,
         metadata=_meta(
             "Posture Admission Gate",
-            "While available memory is at or below resource_critical_gb, defer scheduled cron "
-            "firings to the next tick, and TaskRunner steps and workflow ctx.agent() calls by "
-            "admit_wait_secs, until memory frees. Background helper turns (titles, labels, "
-            "summaries, history consolidation) are skipped while it lasts. Scheduled "
-            "auto-nudge prompt-loop ticks are held and re-checked every 30 seconds; the loop stays "
-            "on and spends no cycle, and a Fire now press still runs. Subagent "
-            "spawns are not gated on this posture; they wait on spawn_min_memory_gb instead. "
-            "Manually triggered cron runs and direct chat turns are never gated; an unreadable "
-            "probe admits (fail-open). Set false to make the critical posture advisory-only "
-            "for these deferrals; it does not stop the host memory guard (see "
-            "resource_critical_gb).",
+            (
+                "While available memory is at or below resource_critical_gb, defer "
+                "scheduled cron firings to the next tick, and TaskRunner steps and "
+                "workflow ctx.agent() calls by admit_wait_secs, until memory frees. "
+                "Background helper turns (titles, labels, summaries, history "
+                "consolidation) are skipped while it lasts. Scheduled auto-nudge "
+                "prompt-loop ticks are held and re-checked every 30 seconds; the loop "
+                "stays on and spends no cycle, and a Fire now press still runs. "
+                "Subagent spawns are not gated on this posture; they wait on "
+                "spawn_min_memory_gb instead. Manually triggered cron runs and direct "
+                "chat turns are never gated; an unreadable probe admits (fail-open). "
+                "Set false to make the critical posture advisory-only for these "
+                "deferrals; it does not stop the host memory guard (see "
+                "resource_critical_gb)."
+            ),
         ),
     )
     task_queue_enabled: bool = field(
@@ -1348,16 +1379,18 @@ class AgentConfig:
         default=True,
         metadata=_meta(
             "Adaptive Concurrency",
-            "Run the adaptive concurrency controller: a runtime execution cap "
-            "beneath max_subagents (the ceiling, never written) that starts AT "
-            "that ceiling, halves when two signals that admitted work is failing "
-            "agree (attributable start timeouts, slow starts on several MCP "
-            "servers, failing backend inits, fd or process counts near their "
-            "limit, a low completion rate) and earns +1 back per clean window. "
-            "It never reads event-loop lag or free memory: spawn_min_memory_gb "
-            "bounds memory per start. The MCP gateway daemon's spawn gate is "
-            "shaped too, and it does react to loop lag and low memory. Set false "
-            "to run at the user cap only.",
+            (
+                "Run the adaptive concurrency controller: a runtime execution cap "
+                "beneath max_subagents (the ceiling, never written) that starts AT that"
+                " ceiling, halves when two signals that admitted work is failing agree "
+                "(attributable start timeouts, slow starts on several MCP servers, "
+                "failing backend inits, fd or process counts near their limit, a low "
+                "completion rate) and earns +1 back per clean window. It never reads "
+                "event-loop lag or free memory: spawn_min_memory_gb bounds memory per "
+                "start. The MCP gateway daemon's spawn gate is shaped too, and it does "
+                "react to loop lag and low memory. Set false to run at the user cap "
+                "only."
+            ),
         ),
     )
     adaptive_concurrency_mode: str = field(
@@ -1468,6 +1501,18 @@ class AgentConfig:
             enum=["cancel", "wait"],
         ),
     )
+    workflow_default_width: int = field(
+        default=16,
+        metadata=_meta(
+            "Workflow default width",
+            "With the runtime_fabric feature preview on: how many agents a workflow "
+            "run with no concurrency of its own runs at once; the rest wait in line. "
+            "Bounded by the gateway's agent budget. Clamped to 1..256. With it off, "
+            "this setting is not read.",
+            min=1,
+            max=256,
+        ),
+    )
     workflow_run_timeout_secs: int = field(
         default=3600,
         metadata=_meta(
@@ -1487,12 +1532,14 @@ class AgentConfig:
         default=20,
         metadata=_meta(
             "SubAgent Memory Buffer %",
-            "Percent of available memory reserved for the OS and other processes "
-            "when sizing the TaskRunner's auto parallel-step cap "
-            "(taskrunner.max_parallel_steps=0). The auto subagent cap is sized "
-            "from memory only when spawn_min_memory_gb is 0 or less and so "
-            "disables the per-start floor; then it uses this same figure. "
-            "Otherwise spawn_min_memory_gb bounds each subagent start.",
+            (
+                "Percent of available memory reserved for the OS and other processes "
+                "when sizing the TaskRunner's auto parallel-step cap "
+                "(taskrunner.max_parallel_steps=0). The auto subagent cap is sized from"
+                " memory only when spawn_min_memory_gb is 0 or less and so disables the"
+                " per-start floor; then it uses this same figure. Otherwise "
+                "spawn_min_memory_gb bounds each subagent start."
+            ),
         ),
     )
     chat_turn_timeout_secs: int = field(
@@ -1693,36 +1740,38 @@ class AgentConfig:
         ),
     )
     subagent_auto_max: int = field(
-        default=32,
+        default=DEFAULT_SUBAGENT_AUTO_MAX,
         metadata=_meta(
             "SubAgent Auto-Size Max",
-            "How many subagents may run at once when max_subagents=0 (auto). A "
-            "high count ceiling, not a memory figure: free memory bounds each "
-            "start through spawn_min_memory_gb and is reached long before this on "
-            "most hosts. It stands in for what the memory floor does not model, "
-            "the LLM provider's concurrency and the host's file-descriptor and "
-            "process limits. 3 applies instead when host memory cannot be read. "
-            "Also the upper bound of the TaskRunner's auto parallel-step cap. "
-            "Ignored when max_subagents is set explicitly. Like max_subagents, "
-            "a live edit reaches the MCP spawn-gate ceiling at the next gateway "
-            "restart.",
+            (
+                "How many subagents may run at once when max_subagents=0 (auto). A high"
+                " count ceiling, not a memory figure: free memory bounds each start "
+                "through spawn_min_memory_gb and is reached long before this on most "
+                "hosts. It stands in for what the memory floor does not model, the LLM "
+                "provider's concurrency and the host's file-descriptor and process "
+                "limits. 3 applies instead when host memory cannot be read. Also the "
+                "upper bound of the TaskRunner's auto parallel-step cap. Ignored when "
+                "max_subagents is set explicitly. Like max_subagents, a live edit "
+                "reaches the MCP spawn-gate ceiling at the next gateway restart."
+            ),
         ),
     )
     subagent_spawn_stagger_secs: float = field(
         default=0.25,
         metadata=_meta(
             "SubAgent Spawn Stagger (seconds)",
-            "Delay between successive subagent spawns (initial fill and queued "
-            "drain) to bound cold-start CPU/memory spikes. Starts stay "
-            "serialized; the interval only decides how fast a wide fan-out "
-            "fills. Only a start that launches its own process waits on it or "
-            "resets it: one that shares its parent's runtime starts at once. Raise it if this "
-            "host or the model provider is the bottleneck -- a spawn still has "
-            "to leave spawn_min_memory_gb free after its start and clear the host "
-            "budget, and the adaptive "
-            "controller cuts the cap when admitted work fails (timeouts, slow "
-            "starts, fd or process exhaustion), so this is a smoothing "
-            "interval rather than the memory guard.",
+            (
+                "Delay between successive subagent spawns (initial fill and queued "
+                "drain) to bound cold-start CPU/memory spikes. Starts stay serialized; "
+                "the interval only decides how fast a wide fan-out fills. Only a start "
+                "that launches its own process waits on it or resets it: one that "
+                "shares its parent's runtime starts at once. Raise it if this host or "
+                "the model provider is the bottleneck -- a spawn still has to leave "
+                "spawn_min_memory_gb free after its start and clear the host budget, "
+                "and the adaptive controller cuts the cap when admitted work fails "
+                "(timeouts, slow starts, fd or process exhaustion), so this is a "
+                "smoothing interval rather than the memory guard."
+            ),
         ),
     )
     windows_background_qos: bool = field(
@@ -1912,74 +1961,13 @@ class AgentConfig:
         # collapses to "" (off) rather than "auto".
         self.refusal_fallback_model = coerce_refusal_fallback_model(self.refusal_fallback_model)
 
-    def resolve_model(self, role: str) -> str:
-        """Effective model id for a task ``role`` — INDEPENDENT of the chat model.
-
-        Returns the role's own pin (``role_models[role]``) or :data:`DEFAULT_MODEL`
-        (``"auto"``). It deliberately does NOT inherit ``agent.model``: background
-        workers (lite / heartbeat) run unattended, so riding the interactive chat
-        flagship on every cycle would be a silent cost regression. ``"auto"`` lets
-        the provider pick a served model, entitlement-safe on every tier. Callers
-        that write a kiro agent spec / cc_model store this verbatim.
-        """
-        return normalize_agent_model(self.role_models.get(role, "")) or DEFAULT_MODEL
-
-    def resolve_effort(self, role: str) -> str:
-        """Effective reasoning effort for a task ``role`` — INDEPENDENT of the chat
-        default.
-
-        Returns ``role_efforts[role]`` or ``""`` (the provider/model default). It
-        does not inherit ``agent.reasoning_effort``, for the same reason
-        :meth:`resolve_model` does not inherit ``agent.model``. Effort only takes
-        effect on reasoning-capable models; on others it is ignored downstream.
-        """
-        return self.role_efforts.get(role, "")
+    # config/sections_agent_fields.py
+    resolve_model = resolve_model
+    resolve_effort = resolve_effort
 
 
 # The field's default label, read once for ``yolo_duration_to_secs``'s unknown label.
 _YOLO_DURATION_DEFAULT = field_default(AgentConfig, "yolo_duration")
-
-
-def _read_skip_permissions(agent_data: dict) -> bool:
-    """Read the standing auto-approve declaration, honouring older spellings.
-
-    The key was renamed from ``yolo`` so the config itself warns about what it
-    does. Canonical spelling is ``dangerously_skip_permissions`` — snake_case
-    like every other key in this file, which is also what ``save()`` writes, so
-    a save/load round-trip preserves it.
-
-    Two other spellings are accepted on read, most-specific first:
-    ``dangerouslySkipPermissions`` (the camelCase form used by other agent tools,
-    so a config copied from one still works) and the legacy ``yolo`` (so no
-    existing config silently loses auto-approve on upgrade).
-
-    Requires a REAL ``bool``, not Python truthiness: a stringly-typed value
-    from a templated/generated config — ``"false"``, ``"0"``, ``"no"``, or any
-    other non-empty string a hand-edit or a config generator might write — is
-    truthy in Python, so a bare ``bool(...)`` here would silently turn
-    "explicitly disabled" into the standing, unattended tool-auto-approve
-    grant this key controls. A non-bool value is never treated as an
-    affirmative grant; it falls through to check the next spelling, then to
-    ``False``. With no spelling present at all it reads the field's default.
-    """
-    malformed = False
-    for key in ("dangerously_skip_permissions", "dangerouslySkipPermissions", "yolo"):
-        if key in agent_data:
-            value = agent_data[key]
-            if isinstance(value, bool):
-                return value
-            # Once per disk read of the config files: ``load()`` runs this on every call.
-            from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
-
-            _warn_agent_field_once(
-                "agent.%s must be a real boolean, got %r — treating as unset",
-                key,
-                value,
-            )
-            malformed = True
-    if malformed:
-        return False
-    return field_default(AgentConfig, "dangerously_skip_permissions")
 
 
 def yolo_duration_to_secs(label: str) -> int:

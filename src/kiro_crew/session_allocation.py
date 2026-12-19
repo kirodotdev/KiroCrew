@@ -38,6 +38,7 @@ from kiro_crew import keepalive_route as _keepalive_route
 from kiro_crew.agent_sdk.kas_default_model import serve_kiro_cli_default_model
 from kiro_crew.agent_spec_format import iter_agent_spec_files
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.queue_drain import entry_channel, wake_other_drains
 from kiro_crew.metrics.sessions import discard_session_start, record_session_started
 from kiro_crew.runtime_ownership import PidRefcount
@@ -177,12 +178,23 @@ def widen_cold_start_semaphore(sem: PrioritySemaphore, width: int) -> None:
     sem.widen_to(width + FOREGROUND_COLD_START_RESERVE)
 
 
+def _registry_lock() -> asyncio.Lock:
+    """The registry's lock: main's ``asyncio.Lock``, or with the runtime fabric on
+    ``cpu_lane.ClaimPathLock``, which a person's claim takes so a holder's calls are
+    never held back. Chosen per construction, never at import."""
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+        return cpu_lane.ClaimPathLock()
+    return asyncio.Lock()
+
+
 @dataclass(slots=True)
 class SessionRegistryState:
     """Mutable state exclusively owned by the allocation boundary."""
 
     sessions: dict[str, Any] = field(default_factory=dict)
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    lock: asyncio.Lock = field(default_factory=lambda: _registry_lock())
     closing: bool = False
     update_pause_owned: bool = False
     update_restart_fenced: bool = False
@@ -1109,6 +1121,12 @@ class SessionAllocationService:
             if host_chosen
             else {}
         )
+        if runtime_fabric_on() and host_chosen:
+            # A step on its chat's own process joins that chat's user servers, as
+            # the engine's dedupe does on main (``kas_mcp_session_scope``).
+            from kiro_crew.agent_sdk.kas_mcp_sessions import share_parent_scope  # noqa: PLC0415
+
+            share_parent_scope(key, parent_session_key)
         try:
             handle = await runtime.create_session(
                 cwd=cwd or None,
@@ -1412,7 +1430,7 @@ class SessionAllocationService:
     def conversation_provider(self, key: str) -> str:
         return self._owner._session_map.get_provider(self._owner._fold_key(key))
 
-    def release(self, key: str, *, cleanup: bool = False, wake_queue: bool = False) -> None:
+    def release(self, key: str, *, cleanup: bool = False, wake_queue: bool = False) -> bool:
         """Release the current registry occupant's semaphore.
 
         This intentionally preserves the existing key-only lease identity: it
@@ -1424,6 +1442,9 @@ class SessionAllocationService:
         of its own turn, so a message queued while such a holder ran would wait for
         the person's next message. With it set, the drains of the channels whose
         entries are queued on the key are woken once the lease is free.
+
+        Returns whether a held permit was released: the caller's agent-budget claim
+        ends with it (``session_parts.claims.release``), and not otherwise.
         """
         key = self._owner._fold_key(key)
         # Read first, as reading clears it: the work this release schedules runs turns.
@@ -1436,7 +1457,8 @@ class SessionAllocationService:
                 "release(%s): permit already died with a reset session; not unlocking the successor",
                 key,
             )
-            return
+            return False
+        released = False
         session = self._sessions.get(key)
         if session:
             if (
@@ -1467,6 +1489,7 @@ class SessionAllocationService:
                     key,
                 )
             else:
+                released = True
                 # The holding this release ends is over, so its record goes in the
                 # same step. A waiter the permit was just handed to names itself
                 # when it next runs; until then the record names nobody, rather
@@ -1521,6 +1544,7 @@ class SessionAllocationService:
                         )
                     self._owner._background_tasks.add(task)
                     task.add_done_callback(self._owner._background_tasks.discard)
+        return released
 
     async def _safe_cleanup(self, provider: LLMProvider, session_id: str) -> None:
         try:

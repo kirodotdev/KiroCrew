@@ -202,18 +202,22 @@ def test_the_switch_defaults_off_and_reads_only_a_real_bool():
 
 
 def test_switch_off_advertises_exactly_todays_schemas(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: False)
     # The session_harness preview filters `backend`; held on so only `crew` varies here.
     monkeypatch.setattr("kiro_crew.session_harness_preview.session_harness_enabled", lambda: True)
     monkeypatch.setattr("kiro_crew.worker_guidance.enabled", lambda cfg=None: True)
     # `crew_list` is the one row the switch hides outright.
-    base = [t for t in mcp_dashboard.TABLE.list() if t["name"] != "crew_list"]
+    # With the Runtime Fabric off (every test's default) its part is left out too.
+    base = mcp_dashboard.TABLE.list()
+    base = [t for t in base if t["name"] != "crew_list"]
     assert mcp_dashboard._list_tools() == base
     for tool in mcp_dashboard._list_tools():
         assert "crew" not in tool["inputSchema"].get("properties", {})
 
 
 def test_switch_on_adds_crew_to_the_five_tools_only(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr("kiro_crew.remote_dispatch.remote_dispatch_enabled", lambda: True)
     monkeypatch.setattr("kiro_crew.session_harness_preview.session_harness_enabled", lambda: True)
     monkeypatch.setattr("kiro_crew.worker_guidance.enabled", lambda cfg=None: True)

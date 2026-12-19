@@ -41,6 +41,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 logger = logging.getLogger(__name__)
 
 #: The one interval of every work-ledger patrol: this default patrol, and a loop the
@@ -385,13 +387,33 @@ def is_fixed_patrol_payload(loop: Any) -> bool:
         # Gated, as armed: an ungated row would hand delivery to the structured
         # monitor controller, whose envelope carries text this grant never covered.
         and getattr(loop, "gate", False) is True
-        and getattr(loop, "message", None) in SHIPPED_PATROL_MESSAGES
+        and getattr(loop, "message", None) in _shipped_patrol_messages()
         and not getattr(loop, "banner", "")
         and not getattr(loop, "judge", None)
         and monitor is not None
         and getattr(monitor, "kind", None) == PATROL_WATCH
         and not getattr(monitor, "wake_instructions", "")
     )
+
+
+def _shipped_patrol_messages() -> frozenset[str]:
+    """:data:`SHIPPED_PATROL_MESSAGES`; with the runtime fabric on, also the texts an
+    on run arms a default patrol with (``conductor_patrol_fabric``)."""
+    if runtime_fabric_on():
+        from kiro_crew.conductor_patrol_fabric import on_run_messages  # noqa: PLC0415
+
+        return SHIPPED_PATROL_MESSAGES | on_run_messages()
+    return SHIPPED_PATROL_MESSAGES
+
+
+def fire_text(loop: Any) -> str:
+    """The text every nudge fire path sends for *loop*: its stored text, as on main;
+    with the runtime fabric on, ``conductor_patrol_fabric.fire_text_on``."""
+    if runtime_fabric_on():
+        from kiro_crew.conductor_patrol_fabric import fire_text_on  # noqa: PLC0415 -- on only
+
+        return fire_text_on(loop)
+    return loop.message
 
 
 async def attested_caller_slot(request: Any, state: Any) -> str:

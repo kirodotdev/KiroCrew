@@ -52,6 +52,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 )
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.channel_spec_hooks import SessionSpecGate
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
@@ -62,6 +63,7 @@ from kiro_crew.llm_helpers import (
     provider_model_pin_refused,
     stream_and_collect,
 )
+from kiro_crew.llm_helpers_parts.backend_errors import wide_fanout_transient_retries
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.security.redaction_switch import always_scan
 from kiro_crew.session_directive import strip_quoted_markers
@@ -632,7 +634,25 @@ def build_agent_fn(
         if memory_scope is not None:
             if session is not None:
                 key = memory_scope.worker_key(f"named:{session}")
-            await memory_scope.prepare(context_builder, key)
+            if runtime_fabric_on():
+                from kiro_crew.workflow_memory_fabric import prepare_step
+
+                await prepare_step(
+                    memory_scope,
+                    context_builder,
+                    key,
+                    opts,
+                    default_agent,
+                    backend_kwargs,
+                    session,
+                    cwd=step_cwd or cwd,
+                )
+            else:
+                await memory_scope.prepare(context_builder, key)
+        if runtime_fabric_on():  # the step runs on a slot its run reserved
+            from kiro_crew.workflow_memory_fabric import note_run_child
+
+            note_run_child(key, run_id)
 
         # On a KAS chat's own process when it may host the step (shared_nodes),
         # else a process of its own as before.
@@ -701,6 +721,8 @@ def build_agent_fn(
                     prompt,
                     approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
                     max_turns=_MAX_TURNS_PER_STEP,
+                    transient_retries=wide_fanout_transient_retries(),
+                    budget_key=key,
                     on_complete=stop.on_complete,
                     on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
                     spec_hooks=SessionSpecGate(provider, key),

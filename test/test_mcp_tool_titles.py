@@ -39,6 +39,7 @@ def _install_builtins_that_declare_agent_tools() -> None:
 
 @pytest.mark.parametrize("server", sorted(_SERVERS))
 def test_every_listed_tool_carries_its_declared_title(server: str, monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     # The title table covers every DECLARED tool. ``kirocrew-core`` lists an app's
     # tools only while that app is enabled, and the isolated test home has
     # none installed, so the gate is held open here to compare the whole table.

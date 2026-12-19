@@ -53,6 +53,8 @@ import os
 import time
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 ENABLED = os.environ.get("KIROCREW_TURN_TIMING", "") == "1"
 
 logger = logging.getLogger("kiro_crew.turn_timing")
@@ -131,6 +133,10 @@ def begin(slot_key: str, origin: str, t0: float | None = None) -> None:
             "task": _owner_task(),
         }
     )
+    if runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.begin(t0)
 
 
 def ensure(slot_key: str, origin: str) -> None:
@@ -183,6 +189,11 @@ def gate_acquired(queue: object, wait_ms: object) -> None:
     """Add one start-queue wait to the turn (called from ``notify_start_queue``)."""
     if not ENABLED:
         return
+    if runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.gate_acquired(queue, wait_ms)
+        return
     if not isinstance(queue, str) or queue not in _WAIT_FIELDS:
         return
     if isinstance(wait_ms, bool) or not isinstance(wait_ms, (int, float)):
@@ -218,6 +229,11 @@ def note(**fields: object) -> None:
 def emit(outcome: str) -> None:
     """Write the record once, then close it."""
     if not ENABLED:
+        return
+    if runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.emit(outcome)
         return
     rec = _current.get()
     if rec is None or rec["emitted"]:
@@ -266,6 +282,113 @@ def emit(outcome: str) -> None:
         if key not in ("is_new", "resumed", "priority"):
             parts.append(f"{key}={value}")
     logger.info(" ".join(parts))
+
+
+# The runtime fabric's timing points. Each returns at once with timing or the switch
+# off (with *func* itself for ``pool_call``, None for ``prep_window_open`` and
+# ``stage_open``); with both on it runs the same-named function of
+# :mod:`kiro_crew.turn_timing_fabric`.
+
+
+def own_first_ready(readiness: Any, start: float) -> None:
+    if ENABLED and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.own_first_ready(readiness, start)
+
+
+def lap_start(group: str) -> None:
+    if ENABLED and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.lap_start(group)
+
+
+def lap(group: str, name: str) -> None:
+    if ENABLED and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.lap(group, name)
+
+
+def tool_event(event: Any) -> None:
+    if ENABLED and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.tool_event(event)
+
+
+def note_attended(attended: bool) -> None:
+    if ENABLED and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.note_attended(attended)
+
+
+def pool_call(func: Any) -> Any:
+    if ENABLED and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        return turn_timing_fabric.pool_call(func)
+    return func
+
+
+def segment(name: str) -> None:
+    if ENABLED and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.segment(name)
+
+
+def prep_window_open() -> object:
+    if ENABLED and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        return turn_timing_fabric.prep_window_open()
+    return None
+
+
+def prep_window_close(window: object) -> None:
+    if window is not None and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.prep_window_close(window)
+
+
+def note_runtime(client: object) -> None:
+    if ENABLED and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.note_runtime(client)
+
+
+def note_first_event() -> None:
+    if ENABLED and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.note_first_event()
+
+
+def stage_open() -> dict[str, Any] | None:
+    if ENABLED and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        return turn_timing_fabric.stage_open()
+    return None
+
+
+def stage_mark(rec: dict[str, Any] | None, name: str) -> None:
+    if rec is not None and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.stage_mark(rec, name)
+
+
+def stage_emit(rec: dict[str, Any] | None, stage: str, slot_key: str) -> None:
+    if rec is not None and runtime_fabric_on():
+        from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
+
+        turn_timing_fabric.stage_emit(rec, stage, slot_key)
 
 
 def sse_first_frame(slot_key: str) -> None:

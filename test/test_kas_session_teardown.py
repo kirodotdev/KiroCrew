@@ -23,11 +23,14 @@ from kiro_crew.acp.runtime import (
     AcpRuntime,
     AcpRuntimeError,
 )
+from kiro_crew.acp.runtime_session_registry import _CLOSE_TIMEOUT
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     METHOD_KAS_SESSION_DELETE,
+    METHOD_SESSION_CLOSE,
     METHOD_SESSION_TERMINATE,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.testing.wait import await_until, finished
 
 
@@ -118,10 +121,26 @@ def _readiness_subject(tmp_path, monkeypatch, wait_mcp_ready):
     return runtime, handle, send, sibling_queue
 
 
+def _set_fabric(monkeypatch, fabric: str) -> None:
+    """Run the case with the runtime fabric off (main's answer) or on, in every run."""
+    if fabric == "on":
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    else:
+        monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    assert runtime_fabric_on() is (fabric == "on")
+
+
 def _assert_readiness_cleanup(runtime, send, sibling_queue, *, resumed):
     assert runtime._session_queues == {"sibling": sibling_queue}
-    if resumed:
+    if resumed and not runtime_fabric_on():
+        # Main's answer with the runtime fabric off: unregistered locally, nothing sent.
         send.assert_not_awaited()
+    elif resumed:
+        # Closed, never deleted: the engine lets go of its copy and the stored
+        # conversation stays loadable. Only the failed id; the sibling is untouched.
+        send.assert_awaited_once()
+        assert send.await_args.args == (METHOD_SESSION_CLOSE, {"sessionId": "failed"})
+        assert send.await_args.kwargs == {"timeout": _CLOSE_TIMEOUT}
     else:
         send.assert_awaited_once_with(
             METHOD_KAS_SESSION_DELETE,
@@ -134,6 +153,7 @@ class TestReadinessFailureLifetime:
     """Fresh failures are disposable; resumed KAS history is not."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("fabric", ["off", "on"])
     @pytest.mark.parametrize("resumed", [False, True], ids=["new", "load"])
     @pytest.mark.parametrize(
         "failure_type",
@@ -141,8 +161,9 @@ class TestReadinessFailureLifetime:
         ids=["readiness-error", "timeout"],
     )
     async def test_failure_cleans_up_for_the_session_lifetime(
-        self, tmp_path, monkeypatch, resumed, failure_type
+        self, tmp_path, monkeypatch, resumed, failure_type, fabric
     ):
+        _set_fabric(monkeypatch, fabric)
         failure = failure_type("managed MCP startup failed")
         runtime, handle, send, sibling_queue = _readiness_subject(
             tmp_path,
@@ -158,10 +179,12 @@ class TestReadinessFailureLifetime:
         _assert_readiness_cleanup(runtime, send, sibling_queue, resumed=resumed)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("fabric", ["off", "on"])
     @pytest.mark.parametrize("resumed", [False, True], ids=["new", "load"])
     async def test_cancellation_cleans_up_for_the_session_lifetime(
-        self, tmp_path, monkeypatch, resumed
+        self, tmp_path, monkeypatch, resumed, fabric
     ):
+        _set_fabric(monkeypatch, fabric)
         entered = asyncio.Event()
 
         async def wait_mcp_ready(*_a, **_k):

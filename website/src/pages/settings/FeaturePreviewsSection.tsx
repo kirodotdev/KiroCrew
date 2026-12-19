@@ -17,7 +17,7 @@ import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
 import { guidanceDirs, rulesDirs, WORKER_GUIDANCE_DOC } from '../../lib/workerGuidance'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_PAUSE, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, readPreviewFlag, setPreviewFlag, setRemoteCrewChat, PREVIEW_KAS_BACKGROUND_JOBS } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_PAUSE, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, readPreviewFlag, setPreviewFlag, setRemoteCrewChat, PREVIEW_KAS_BACKGROUND_JOBS, PREVIEW_RUNTIME_FABRIC } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -142,6 +142,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_SLACK_V2: return i18nT('pages.developer.featurePreviewsTab.slack_v2')
     case PREVIEW_MCP_EVENTS: return i18nT('pages.developer.featurePreviewsTab.mcp_events')
     case PREVIEW_CHAT_RUNTIME_SHARING: return i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')
+    case PREVIEW_RUNTIME_FABRIC: return i18nT('pages.developer.featurePreviewsTab.runtime_fabric')
     case PREVIEW_KAS_SUBAGENTS: return i18nT('pages.developer.featurePreviewsTab.kas_subagents')
     case PREVIEW_KAS_BACKGROUND_JOBS: return i18nT('pages.developer.featurePreviewsTab.kas_background_jobs')
     case PREVIEW_POD_HOST_SIGN_IN: return i18nT('pages.developer.featurePreviewsTab.pod_host_sign_in')
@@ -293,6 +294,7 @@ export function FeaturePreviewsSection() {
     && (slackV2Configured || !slackV2)
   const restartBadge = <RestartRequiredBadge />
   const chatRuntimeSharing = usePreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING)
+  const runtimeFabric = usePreviewFlag(PREVIEW_RUNTIME_FABRIC)
   const kasSubagents = usePreviewFlag(PREVIEW_KAS_SUBAGENTS)
   const kasBackgroundJobs = usePreviewFlag(PREVIEW_KAS_BACKGROUND_JOBS)
   const podHostSignIn = usePreviewFlag(PREVIEW_POD_HOST_SIGN_IN)
@@ -822,16 +824,39 @@ export function FeaturePreviewsSection() {
             each session start (`acp.chat_runtime_sharing.chat_runtime_sharing_enabled`).
             NO ingress button: there is no new page, only fewer processes. Its
             per-harness switches show only while it is on, inside the same row;
-            the gateway checks both. */}
+            the gateway checks both. With Runtime Fabric on the gateway shares
+            whatever this stores, so the row shows on and is locked.
+            shortcut: reads the SAVED Fabric flag, not the value the gateway froze
+            at start, so between saving Fabric and the restart it shows what holds
+            after the restart; serve the frozen value if that gap matters. */}
         {!previewsOff && (
           <div>
             <SettingsToggle
               label={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing')}
               hint={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_desc')}
-              checked={chatRuntimeSharing}
+              checked={chatRuntimeSharing || runtimeFabric}
+              disabled={runtimeFabric}
               onChange={v => setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, v)}
             />
             {chatRuntimeSharing && <ChatRuntimeSharingHarnessRows />}
+          </div>
+        )}
+        {/* Runtime Fabric (`runtime_fabric`): a gateway switch read once at start
+            (`edition_locks.freeze_runtime_fabric`), so it applies after a restart.
+            Chat sharing follows it, and the gateway reads the per-harness switches
+            then too (`chat_share_fabric.resolve_chat_share`): they show here while
+            it is on, unless the sharing row above already shows them. */}
+        {!previewsOff && (
+          <div>
+            <SettingsToggle
+              /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
+              label={i18nT('pages.developer.featurePreviewsTab.runtime_fabric')}
+              description={i18nT('pages.developer.featurePreviewsTab.runtime_fabric_desc_summary')}
+              hint={i18nT('pages.developer.featurePreviewsTab.runtime_fabric_desc')}
+              checked={runtimeFabric}
+              onChange={v => setPreviewFlag(PREVIEW_RUNTIME_FABRIC, v)}
+            />
+            {runtimeFabric && !chatRuntimeSharing && <ChatRuntimeSharingHarnessRows />}
           </div>
         )}
         {/* KAS sub-agents (`kas_subagents`): a gateway switch read at each KAS

@@ -405,13 +405,44 @@ class WorkflowScope:
     def worker_key(self, label: str) -> str:
         return f"wf-worker:{self.run_id}:{hashlib.sha256(label.encode()).hexdigest()}"
 
-    async def prepare(self, context: Any, key: str) -> str:
+    async def prepare(
+        self,
+        context: Any,
+        key: str,
+        *,
+        step_agent: str | None = None,
+        mcp_servers: list[str] | None = None,
+        backend: str | None = None,
+        session: str | None = None,
+        cwd: str | None = None,
+    ) -> str:
+        """Bind the run's record to *key*.
+
+        *session* is the ``session=`` name a step's call gave, whose servers are
+        fixed at its first call (``workflow_memory_fabric.bind_step``).
+
+        A step (*step_agent* given, ``""`` for the run's template) binds the record
+        its MCP servers make (``automated_mcp_scope.step_execution``: what the call
+        names in *mcp_servers*, nothing else on the default agent; *cwd* is where the
+        step starts, whose spec the names are checked against). A call without
+        *step_agent* (the turn's own re-bind, the author turn) keeps a step's record
+        already on *key*, so it never widens a step back to the run's set.
+        """
         execution = self.execution_context
         if execution is None:
             raise WorkflowMemoryError("Workflow execution context is unavailable")
         # Runtime session records carry this same immutable snapshot. The run
         # record remains the authority on restart; no workflow anchor is stored.
-        await asyncio.to_thread(bind_session_execution, key, execution)
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():  # a step's own MCP scope is the fabric's
+            from kiro_crew.workflow_memory_fabric import bind_step  # noqa: PLC0415
+
+            await asyncio.to_thread(
+                bind_step, key, execution, step_agent, mcp_servers, backend, session, cwd
+            )
+        else:
+            await asyncio.to_thread(bind_session_execution, key, execution)
         modes = getattr(context, "_session_memory_modes", None)
         if isinstance(modes, dict):
             modes[key] = stricter_memory_mode(execution.memory_mode, modes.get(key, "persistent"))

@@ -29,6 +29,7 @@ from kiro_crew.chat_attachments import (
     same_text_modulo_images,
     store_image_file,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history_schema import (
     _parse_transcript_ts,
     metadata_now_iso,
@@ -308,7 +309,12 @@ def append(
         # chained read rebuilds it and actually sees this session (a stale
         # index would silently omit it from the chain).
         if created_with_tab_id:
-            self.invalidate_tab_id_cache()
+            if runtime_fabric_on():
+                from kiro_crew.history_projection_reads_fabric import note_created
+
+                note_created(self._read_projection, key, tab_id)
+            else:
+                self.invalidate_tab_id_cache()
 
         # Rotate if file exceeds size limit. Pass the logical key so the
         # rotation's invalidation reaches every cache-key spelling; the

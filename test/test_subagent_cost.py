@@ -105,6 +105,7 @@ def test_auto_cap_prices_slots_at_a_typical_run(cost_log, monkeypatch, heavy, he
     # 171.8 GB available, 20% buffer, pool of 2, ~2 GB a slot, the heavy agent's
     # p90 reserved once: floor((171.8 * 0.8 - 2 * 2 - heavy_peak) / 2). Pricing
     # every slot at that p90 instead would swing the term between 32 and 4.
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _seed(cost_log, _heavy_agent_window(heavy))
     monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 171.8)
     cfg = types.SimpleNamespace(
@@ -123,10 +124,11 @@ def test_auto_cap_prices_slots_at_a_typical_run(cost_log, monkeypatch, heavy, he
     assert typical == pytest.approx(2.0, abs=0.01)
     assert peak == pytest.approx(heavy_peak, abs=0.01)
     assert subagent._host_mem_term(cfg) == mem_term
-    # What users get: min(mem_term, 32), so the default ``subagent_auto_max``
-    # clamp binds in every case.
-    assert subagent.compute_memory_sized_parallel_cap(cfg) == min(mem_term, 32) == 32
-    assert subagent.compute_max_subagents(cfg) == AgentConfig().subagent_auto_max == 32
+    # What users get: the term under the default ``subagent_auto_max`` clamp.
+    ceiling = AgentConfig().subagent_auto_max
+    assert subagent.compute_memory_sized_parallel_cap(cfg) == min(mem_term, ceiling)
+    # The sub-agent cap prices from the settled figure (none here), so it is the clamp.
+    assert subagent.compute_max_subagents(cfg) == ceiling
 
 
 def _floor_off_cfg() -> types.SimpleNamespace:
@@ -150,6 +152,7 @@ def test_one_huge_whole_run_peak_does_not_pin_the_cap(cost_log, monkeypatch):
     # from the runtime's own settled size, so the build's peak does not count.
     # The TaskRunner's figure keeps the whole-run reserve: nothing re-checks
     # memory when one of its steps starts.
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import time
 
     ts = time.time()
@@ -172,8 +175,9 @@ def test_one_huge_whole_run_peak_does_not_pin_the_cap(cost_log, monkeypatch):
     cfg = _floor_off_cfg()
     # floor((93 * 0.8 - 2 * 0.9 - 0.91) / 0.9) = 79: p50 0.9, p90 0.91
     assert subagent._host_mem_term(cfg, settled=True) == 79
-    assert subagent.compute_memory_sized_parallel_cap(cfg, settled=True) == 32
-    assert subagent.compute_max_subagents(cfg) == 32
+    ceiling = AgentConfig().subagent_auto_max
+    assert subagent.compute_memory_sized_parallel_cap(cfg, settled=True) == ceiling
+    assert subagent.compute_max_subagents(cfg) == ceiling
     # The TaskRunner's figure still reserves the 132.3 GB whole-run peak.
     _mem_typical, mem_peak = sc.read_cap_costs("mem_gb")
     assert mem_peak == pytest.approx(132.3)

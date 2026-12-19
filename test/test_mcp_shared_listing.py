@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import queue
 import sys
 import threading
 from typing import Any
@@ -116,14 +117,22 @@ def test_each_option_adds_only_its_own_part_of_the_initialize_result() -> None:
     assert "instructions" not in only_identity
 
 
-def test_a_server_passes_the_loop_only_the_options_it_sets() -> None:
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_a_server_passes_the_loop_only_the_options_it_sets(request, fabric) -> None:
+    """A declared in-flight report passes in both states, as on main; with the runtime
+    fabric on a server that offloads its calls reports too (``StdioServer.inflight``)."""
+    if fabric:
+        request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert _server().loop_options() == {}
     declared = _server(advertise_caller_identity=True, reports_inflight=True, instructions="i")
-    assert declared.loop_options() == {
-        "advertise_caller_identity": True,
-        "reports_inflight": True,
-        "instructions": "i",
-    }
+    want = {"advertise_caller_identity": True, "reports_inflight": True, "instructions": "i"}
+    assert declared.loop_options() == want
+    offloads = _server(offload_calls=True).loop_options()
+    assert offloads == (
+        {"reports_inflight": True, "offload_calls": True} if fabric else {"offload_calls": True}
+    )
     # The loop takes no ``before_first_request``: the server's own ``run`` owns that step.
     assert "before_first_request" not in _server(before_first_request=lambda: None).loop_options()
 
@@ -234,22 +243,28 @@ def test_a_malformed_frame_is_left_for_the_loop_to_refuse(client: _Client) -> No
     assert frames is not None and list(frames.pending) == [bad]
 
 
+@pytest.mark.parametrize("posix", [True, False], ids=["posix", "pump"])
 def test_a_silent_client_does_not_hold_the_handlers_back(
-    client: _Client, monkeypatch: pytest.MonkeyPatch
+    client: _Client, monkeypatch: pytest.MonkeyPatch, posix: bool
 ) -> None:
     """The wait for the client's next frame is bounded, and a wait that ends with no
-    frame ends the early answers. The read is scripted, so no time passes here."""
-    waits: list[float | None] = []
+    frame ends the early answers. The read is scripted, so no time passes here; where
+    the platform reads through a pump, the pump reads nothing (it reads through
+    ``_frame_within`` too, so a real one would take frames from the script)."""
+    waits: list[tuple[bool, float | None]] = []
     script = iter([_INITIALIZE, mcp_shared.NO_FRAME])
+    pumped: queue.Queue[Any] = queue.Queue()
 
     def _next(_stdin: Any, _pump: Any, timeout: float | None, _wake: Any = None) -> Any:
-        waits.append(timeout)
+        waits.append((_pump is pumped, timeout))  # each read goes through the pump, if any
         return next(script)
 
     monkeypatch.setattr(mcp_shared, "_frame_within", _next)
+    monkeypatch.setattr(listing.platform_compat, "IS_POSIX", posix)
+    monkeypatch.setattr(mcp_shared, "_start_stdin_pump", lambda _stdin: pumped)
     listing.serve_before_handlers(_server())
     assert [rid for rid, _result, _error in client.answers] == [1]
-    assert waits == [listing.EARLY_FRAME_WAIT_SECS] * 2
+    assert waits == [(not posix, listing.EARLY_FRAME_WAIT_SECS)] * 2
     frames = listing.take_early_frames()
     assert frames is not None and list(frames.pending) == []
 

@@ -497,7 +497,6 @@ mcp_gateway/daemon/identity.py::_CONN_INDEX
 mcp_gateway/daemon/identity.py::_SESSION_MOUNTS
 mcp_gateway/daemon/identity.py::_SESSION_MOUNTS_EVICTED
 mcp_gateway/daemon/identity.py::_TOKEN_BINDINGS
-mcp_gateway/folder_scope.py::_FOLDERS
 mcp_gateway/footprint_probe.py::_reading
 mcp_gateway/gatewayd.py::_AGENT_BINDING_EVENT
 mcp_gateway/gatewayd.py::_OWNER_PORT_EVENT
@@ -618,7 +617,6 @@ sandbox_cgroup.py::_CGROUP_SCOPE_PROBE
 sandbox_cgroup.py::_CGROUP_SCOPE_PROBE_SESSION
 sandbox_cgroup.py::_CPU_DELEGATED
 sandbox_slice.py::_SLICE_OOM_SEEN
-sandbox_slice.py::_SLICE_RECLAIM_LAST_AT
 sandbox_slice.py::_SLICE_THROTTLE_EDGE_AT
 sandbox_slice.py::_SLICE_THROTTLE_PROBE_SEEN
 sandbox_spawn.py::_NAMESPACE_LAUNCHERS

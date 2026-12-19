@@ -46,10 +46,20 @@ def _sizing_fields(cfg: KiroCrewConfig) -> tuple[object, ...]:
     whether a change could possibly move the resolved cap -- ``reconfigure``
     receives only the reloaded ``cfg``, not the ``ConfigChange`` that
     produced it (:func:`kiro_crew.config.live.watch_object` calls
-    ``owner.reconfigure(cfg)``), so this diffs values rather than paths.
+    ``owner.reconfigure(cfg)``), so this diffs values rather than paths. With the
+    runtime fabric on, the first item is whether the auto bound's shared figure applies
+    (1) or the unshared one (0), so a live switch of whether chats share moves the cap.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    shares: tuple[object, ...] = ()
+    if runtime_fabric_on():
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+
+        shares = (limits_off.unless_unshared(None, 1, 0),)
     agent = cfg.agent
     return (
+        *shares,
         agent.max_subagents,
         agent.subagent_auto_max,
         agent.spawn_min_memory_gb,

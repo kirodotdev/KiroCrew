@@ -19,7 +19,7 @@ from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 from kiro_crew.memory import MemoryStore
 from kiro_crew.messaging.turn_bracket import rollback_skill_bodies
 
-pytestmark = pytest.mark.usefixtures("ample_host_resources")
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "ample_host_resources")
 
 SESSION = "dashboard:tab-1"
 HEADER = "[WORKER MCP]"
@@ -47,7 +47,23 @@ def agents_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     folder = tmp_path / "agents"
     folder.mkdir()
     monkeypatch.setattr(paths, "kiro_agents_dir", lambda: folder)
+    _dispatch_reads(monkeypatch, folder)
     return folder
+
+
+def _dispatch_reads(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Dispatch's spec read (``worker_session_spec``) answers from *folder* as written."""
+    from kiro_crew.agent_sdk import worker_session_spec as wss
+
+    monkeypatch.setattr(
+        wss, "worker_session_spec", lambda agent, backend, work_dir=None: _read(folder, agent)
+    )
+
+
+def _read(folder: Path, agent: str):
+    from kiro_crew.agent_sdk import agent_specs
+
+    return agent_specs.load_agent_spec(folder, agent)
 
 
 def _write_worker(agents_dir: Path, servers: dict[str, dict]) -> None:
@@ -140,7 +156,7 @@ class TestWhoGetsIt:
 
         assert _block(builder) == ""
 
-    def test_crews_own_servers_do_not_push_a_users_server_off_the_list(self, builder, agents_dir):
+    def test_the_kept_servers_do_not_push_a_users_server_off_the_list(self, builder, agents_dir):
         crew = {
             f"kirocrew-{n}": {"command": "k"} for n in ("core", "cron", "guide", "mate", "work")
         }
@@ -150,13 +166,19 @@ class TestWhoGetsIt:
         rows = _fenced(_block(builder))
 
         assert "zz-slack" in rows
-        assert not any(row.startswith("kirocrew-") for row in rows)
+        # Only what every worker keeps is left out; Crew's other servers are names a
+        # conductor passes in ``mcp_servers`` (``worker_mcp_selection.always_kept``).
+        shown = {row.split(":", 1)[0] for row in rows}
+        assert not shown & {"kirocrew-core", "kirocrew-work"}
+        assert {"kirocrew-cron", "kirocrew-guide", "kirocrew-mate"} <= shown
 
     def test_past_the_row_cap_the_rest_are_counted(self, builder, agents_dir, monkeypatch):
         monkeypatch.setattr(_owner(), "ROW_CAP", 2)
         _write_worker(agents_dir, {n: {"command": "s"} for n in ("a", "b", "c", "d")})
 
-        assert _fenced(_block(builder)) == ["a", "b", "(and 2 more)"]
+        from kiro_crew.worker_mcp_selection import LOOK_UP
+
+        assert _fenced(_block(builder)) == ["a", "b", f"(and 2 more: {LOOK_UP})"]
 
 
 class TestDescription:
@@ -228,14 +250,14 @@ class TestRefresh:
         )
         assert _fenced(_block(builder)) == ["jira", "pdf", "slack"]
 
-    def test_a_server_replaced_under_the_same_shown_name_is_told(self, builder, agents_dir):
+    def test_a_long_name_is_shown_whole_so_it_can_be_passed_back(self, builder, agents_dir):
         long = "x" * 48
         _write_worker(agents_dir, {f"{long}-a": {"command": "a", "description": "Old"}})
         _block(builder, rebuilt=True)
         rollback_skill_bodies(builder, SESSION, landed=True)
 
         _write_worker(agents_dir, {f"{long}-b": {"command": "b", "description": "New"}})
-        assert _fenced(_block(builder)) == [f"{long}: New"]
+        assert _fenced(_block(builder)) == [f"{long}-b: New"]
 
     def test_a_server_added_after_an_empty_list_is_told(self, builder, agents_dir):
         _write_worker(agents_dir, {})
@@ -321,11 +343,14 @@ class TestFencedDataCannotInject:
 
         assert _fenced(_block(builder)) == ["slack"]
 
-    def test_a_name_is_cut_to_its_plain_character_set(self, builder, agents_dir):
+    def test_a_name_outside_the_plain_character_set_is_counted_never_cut(self, builder, agents_dir):
+        from kiro_crew.worker_mcp_selection import LOOK_UP
+
         _write_worker(agents_dir, {"bad<<<name>>>[x]": {"command": "s"}})
 
-        (row,) = _fenced(_block(builder))
-        assert row == "badnamex"
+        block = _block(builder)
+        assert _fenced(block) == [f"(and 1 more: {LOOK_UP})"]
+        assert "badname" not in block
 
 
 class TestBuiltTurn:

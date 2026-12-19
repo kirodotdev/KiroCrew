@@ -78,6 +78,7 @@ import re as _re
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_core_parts.gateway import _get
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
@@ -635,10 +636,16 @@ ADVERTISE_CALLER_IDENTITY = True
 
 def run_mcp_server() -> None:
     """Run the MCP stdio server — reads JSON-RPC from stdin, writes to stdout."""
+    # With the runtime fabric on, one backend serves every session: each call runs off
+    # the tool thread and reports in flight. Off, main's call.
+    fabric_options: dict[str, Any] = (
+        {"reports_inflight": True, "offload_calls": True} if runtime_fabric_on() else {}
+    )
     run_mcp_stdio_loop(
         SERVER_NAME,
         SERVER_VERSION,
         _list_tools,
         _call_tool,
         advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
+        **fabric_options,
     )

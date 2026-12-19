@@ -283,6 +283,7 @@ from kiro_crew.dashboard.state_parts.slot_directory import (  # noqa: E402,F401 
     _normalize_slot_key,
     _slot_index_from_key,
     creator_slot_cap_refusal,
+    live_slot_cap,
     max_slots_per_creator,
     native_subagent_output_tail,
     request_slot_origin,
@@ -332,13 +333,21 @@ from kiro_crew.dashboard.state_parts.slot_turns import (  # noqa: E402,F401 -- r
     _note_authorized_elsewhere,
     context_entry_expired,
 )
+from kiro_crew.dashboard.state_parts.slots_diff import (  # noqa: E402,F401 -- re-exported; see state_parts
+    FULL_FRAME_REASONS,
+    DiffBase,
+    _diff_frame_text,
+)
 from kiro_crew.dashboard.state_parts.slots_frame import (  # noqa: E402,F401 -- re-exported; see state_parts
     _CHANNEL_LABELS,
     _SLOTS_BROADCAST_BYTES_PER_S,
     _SLOTS_BROADCAST_INTERVAL_S,
     _SLOTS_BROADCAST_MAX_INTERVAL_S,
+    SLOT_PASS_SLICE_S,
     _attach_slot_parents,
+    _build_rows,
     _expected_binding,
+    _finish_rows,
     _lineage_seed_lock,
     _link_label,
     _live_roster_of,
@@ -351,11 +360,16 @@ from kiro_crew.dashboard.state_parts.slots_frame import (  # noqa: E402,F401 -- 
     _slots_serialization_note,
     _slots_ws_frame,
 )
+from kiro_crew.dashboard.state_parts.slots_patch import (  # noqa: E402,F401 -- re-exported; see state_parts
+    _SLOT_PATCH_FIELDS,
+)
 from kiro_crew.dashboard.state_parts.slots_push import (  # noqa: E402,F401 -- re-exported; see state_parts
     _DEFERRED_SLOTS_FLUSH_DELAY_S,
-    _SLOT_PATCH_FIELDS,
     _new_card_store,
+    _pass_clock,
     _slots_broadcast_clock,
+    broadcast,
+    push_slots_reading_failure,
 )
 from kiro_crew.dashboard.state_parts.source_links import (  # noqa: E402,F401 -- re-exported; see state_parts
     _CHIP_STATUS_KEYS,
@@ -530,6 +544,7 @@ _OWNERS = (
     "kiro_crew.dashboard.state_parts.sidebar_stores",
     "kiro_crew.dashboard.state_parts.slots_diff",
     "kiro_crew.dashboard.state_parts.slots_frame",
+    "kiro_crew.dashboard.state_parts.slots_patch",
     "kiro_crew.dashboard.state_parts.slots_push",
     "kiro_crew.dashboard.state_parts.refresh_coalesce",
     "kiro_crew.dashboard.state_parts.slot_list_hold",

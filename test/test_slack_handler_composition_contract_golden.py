@@ -1057,7 +1057,8 @@ _GOLDEN_DIGESTS: dict[str, str] = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", sorted(SCENARIOS))
-async def test_golden_transcript(world, scenario: str) -> None:
+async def test_golden_transcript(world, scenario: str, monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     await SCENARIOS[scenario](world)
     digest = world.digest()
     assert digest == _GOLDEN_DIGESTS.get(

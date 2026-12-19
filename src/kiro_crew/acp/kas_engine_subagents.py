@@ -162,9 +162,13 @@ def engine_subagents_on(
     sub-agents keeps its own process
     (``chat_runtime_sharing.spec_grants_native_subagents``), and this mount is not
     in the spec that check reads, so the preview keeps it off instead.
-    *member_dispatch* and *crew_panel* do not narrow it.
+    *member_dispatch* and *crew_panel* do not narrow it. With the runtime fabric on
+    the preview does not narrow it either: there a chat shares only on an engine at
+    the native sub-agent floor, which routes every sub-agent frame to its parent's
+    session (``chat_runtime_sharing_fabric.KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE``).
     """
     from kiro_crew.acp.chat_runtime_sharing import chat_runtime_sharing_enabled
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.members import is_member_app_turn_key
 
     del member_dispatch, crew_panel
@@ -174,7 +178,7 @@ def engine_subagents_on(
         and not hands_work_to_sessions(agent)
         and _is_chat_key(session_key)
         and not is_member_app_turn_key(session_key)
-        and not chat_runtime_sharing_enabled(cfg)
+        and (True if runtime_fabric_on() else not chat_runtime_sharing_enabled(cfg))
     )
 
 
@@ -256,9 +260,9 @@ def contract_engine_subagent_mode(
     if provider_label != PROVIDER_LABEL_KAS or not agent or not session_key:
         return ""
     try:
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config import live
 
-        cfg = KiroCrewConfig.load()
+        cfg = live.adopted()
         if not engine_subagents_on(
             cfg, agent, session_key, member_dispatch=False, crew_panel=False
         ):

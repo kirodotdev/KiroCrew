@@ -386,9 +386,9 @@ _STEP_RE: Final = re.compile(
 def configured_mode() -> str:
     """``memory.dream`` from the live config; the default when unreadable."""
     try:
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config import live
 
-        raw = getattr(KiroCrewConfig.load().memory, "dream", None)
+        raw = getattr(live.adopted().memory, "dream", None)
     except Exception:
         logger.debug("Could not read memory.dream; using the default", exc_info=True)
         raw = None

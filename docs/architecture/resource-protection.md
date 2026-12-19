@@ -28,7 +28,7 @@ anything that survived a gateway crash. No single mechanism is a single point of
 | Cooperative-cancel grace | `acp/client_turn_control.py`, `acp/client_lifecycle.py`, `acp/client_timeouts.py` | Per cancel | `max(_CANCEL_GRACE_SECS, caller budget)`, floor 10s | No | Read loop abandons the turn as unresponsive once the grace elapses |
 | Process group kill | `acp/client_lifecycle.py` | Process cleanup | Immediate | No | `killpg(SIGTERM)`, `killpg(SIGKILL)`, then `_kill_escaped_children` for descendants that changed PGID |
 | Per-process resource limits | `security/helpers.py` (`apply_resource_limits`, re-exported by the `security` package), delivered **after `exec`** by `_spawn_exec_shim.py` via `sandbox_rlimit.py` (`create_subprocess_limited` / `spawn_shim_argv`) | Every agent-influenced spawn (see the profile list below) | Kernel-enforced `RLIMIT_NOFILE=1024` default-on; `RLIMIT_NPROC` / `RLIMIT_CPU` / `RLIMIT_AS` opt-in (default off) | Yes, the kernel enforces at fork/alloc/open time, no sweep needed | Kernel refuses `open()` past the FD cap (EMFILE); on opt-in NPROC/CPU/AS: EAGAIN, SIGXCPU, ENOMEM |
-| Windows Job object (fork bomb + memory) | `platform_compat_winproc.py` (`apply_job_limits`) via `sandbox_slice.py` (`apply_windows_resource_ceiling`) | The ACP agent spawn tree on Windows (`AcpClient._spawn` and `AcpRuntime._spawn`), where `cgroup_scope_argv` is a no-op | `ActiveProcessLimit` plus `JobMemoryLimit`, read from the SAME `resource_limits` config as the cgroup path, so the per-spawn `max_processes` and `max_memory_mb` keys govern both platforms. The aggregate slice, CPU and rlimit keys (`cpu_weight`, `max_address_space_mb`, `max_cpu_percent`, `max_cpu_seconds`, `max_open_files`, `max_total_memory_mb`, `max_total_processes`, `max_user_processes`, `scope_memory_high_pct`, `slice_reclaim_trigger_pct`) are not enforced on Windows; a value set for any of them logs one warning naming it. The memory limit is the true `MemoryMax` equivalent, and its default is derived from `GlobalMemoryStatusEx` because the POSIX `os.sysconf` probe does not exist on Windows and the flat fallback it fell back to could equal or exceed physical RAM on a small host, leaving the ceiling unable to engage. The process limit is NOT a one-for-one `TasksMax` mapping: `TasksMax` counts tasks (threads) while `ActiveProcessLimit` counts processes, so the same budget binds more loosely here, though it still bounds a fork bomb | Yes, the kernel refuses the spawn or allocation | Fork bomb bounded: past the process limit the member's `CreateProcess` fails with `ERROR_NOT_ENOUGH_QUOTA` (1816); past the memory limit allocations fail. `KILL_ON_JOB_CLOSE` is deliberately NOT set (it would make a gateway exit kill running agents, a lifecycle change rather than a ceiling); omitting it also means the limits do not depend on a held handle, since a job stays alive while processes are assigned. The handle is kept only by an admitted Windows cleanup tree, whose teardown ends the job after its exact-handle drain ([platform-compat](../system-specs/common/platform-compat.md#windows-session-tree-teardown)); a gateway exit just closes it. Applied while the child is still suspended (`CREATE_SUSPENDED`), then resumed via `resume_process_main_thread`, because job membership covers a member's FUTURE descendants only. Fails soft: any Win32 error logs a SECURITY warning and returns `False`, never failing the spawn |
+| Windows Job object (fork bomb + memory) | `platform_compat_winproc.py` (`apply_job_limits`) via `sandbox_slice.py` (`apply_windows_resource_ceiling`) | The ACP agent spawn tree on Windows (`AcpClient._spawn` and `AcpRuntime._spawn`), where `cgroup_scope_argv` is a no-op | `ActiveProcessLimit` plus `JobMemoryLimit`, read from the SAME `resource_limits` config as the cgroup path, so the per-spawn `max_processes` and `max_memory_mb` keys govern both platforms. The aggregate slice, CPU and rlimit keys (`background_cpu_weight`, `cpu_weight`, `max_address_space_mb`, `max_cpu_percent`, `max_cpu_seconds`, `max_open_files`, `max_total_memory_mb`, `max_total_processes`, `max_user_processes`, `scope_memory_high_pct`, `slice_reclaim_trigger_pct`) are not enforced on Windows; a value set for any of them logs one warning naming it. The memory limit is the true `MemoryMax` equivalent, and its default is derived from `GlobalMemoryStatusEx` because the POSIX `os.sysconf` probe does not exist on Windows and the flat fallback it fell back to could equal or exceed physical RAM on a small host, leaving the ceiling unable to engage. The process limit is NOT a one-for-one `TasksMax` mapping: `TasksMax` counts tasks (threads) while `ActiveProcessLimit` counts processes, so the same budget binds more loosely here, though it still bounds a fork bomb | Yes, the kernel refuses the spawn or allocation | Fork bomb bounded: past the process limit the member's `CreateProcess` fails with `ERROR_NOT_ENOUGH_QUOTA` (1816); past the memory limit allocations fail. `KILL_ON_JOB_CLOSE` is deliberately NOT set (it would make a gateway exit kill running agents, a lifecycle change rather than a ceiling); omitting it also means the limits do not depend on a held handle, since a job stays alive while processes are assigned. The handle is kept only by an admitted Windows cleanup tree, whose teardown ends the job after its exact-handle drain ([platform-compat](../system-specs/common/platform-compat.md#windows-session-tree-teardown)); a gateway exit just closes it. Applied while the child is still suspended (`CREATE_SUSPENDED`), then resumed via `resume_process_main_thread`, because job membership covers a member's FUTURE descendants only. Fails soft: any Win32 error logs a SECURITY warning and returns `False`, never failing the spawn |
 | cgroup v2 scope (fork bomb + memory) | `sandbox_slice.py` (`cgroup_scope_argv`) | Every agent-influenced spawn tree (each ACP harness process tree gets a scope; subagent sessions sharing that runtime stay in its tree, while a dedicated subagent process gets its own; each cron, app-backend, hook, git or tool spawn also gets its own) | `pids.max=8192` (`TasksMax`) plus `memory.max=65% of host RAM` (`MemoryMax`, `MemorySwapMax=0`) and `memory.high=90% of that MemoryMax` (`MemoryHigh`, `resource_limits.scope_memory_high_pct`, `0` = off) per transient `systemd-run --user --scope` under `kirocrew-agents.slice`, default-on where cgroup v2 delegation exists | Yes, the kernel enforces at `fork()`/alloc time; OOM-kills one process in the scope on a memory breach (`OOMPolicy=continue`, where systemd takes it on a scope, keeps the rest running), `fork()` fails EAGAIN past `pids.max` — **per scope**: the aggregate across concurrent scopes is bounded by the slice row below | Fork bomb bounded to `pids.max`; memory balloon OOM-killed at `memory.max`. Unavailable (no delegation, macOS): no-op plus one loud SECURITY warning, `RLIMIT_NOFILE` still applies |
 | cgroup v2 slice (aggregate across concurrent spawns) | `sandbox_slice.py` (`ensure_agents_slice_limits`), applied at gateway startup | ALL concurrent agent scopes together (they are siblings under `kirocrew-agents.slice`) | `memory.max=80% of host RAM` (`MemoryMax`, `MemorySwapMax=0`) plus a host-sized `pids.max` (`TasksMax`, at least 32768 unless the host's own task ceiling is lower) on the slice, via `systemctl --user set-property --runtime`; overridable via `resource_limits.max_total_memory_mb` / `max_total_processes`. A pod (`KIROCREW_POD`) writes these on its own per-instance child slice instead, and on the parent fills only a property systemd shows as `infinity`, so it never replaces a value the host's gateway set | Yes — cgroup v2 bounds a descendant by the **minimum** effective limit of itself and all ancestors, so N scopes at 65% each can no longer jointly exceed the slice ceiling | Kernel OOM-kills a process in some scope inside the slice on an aggregate breach; the resource-pressure sampler logs new kills with victim scopes, slice `memory.current`, and whether the slice ceiling (vs a scope's own) engaged. Same availability gate and single SECURITY warning as the scope row |
 | macOS memory (none) | None: `sandbox_slice.py` (`cgroup_scope_argv`) is a no-op off Linux, and the `session_host` rlimit profile sets only `RLIMIT_NOFILE` | The ACP agent spawn tree on macOS | **No ceiling.** `resource_limits.max_memory_mb` set or unset, nothing bounds the agent tree's resident memory: macOS has no cgroup or Job-object equivalent, `RLIMIT_AS` is never applied to the session host, and macOS accepts `RLIMIT_AS` without enforcing it anyway. The orphan MCP reaper below bounds leaked processes, not memory. Recorded in [`docs/decisions/2026-10-09-macos-has-no-agent-tree-memory-ceiling.md`](../decisions/2026-10-09-macos-has-no-agent-tree-memory-ceiling.md) | No | A runaway tree grows until the macOS kernel (jetsam) kills processes or the host stalls. What stands in front of that: the xdist `-n auto` cap (`resource_limits.xdist_auto_cap`) and the extractor's own RSS watchdog, each for its own child only. `session.watchdog_rss_max_mb` recycles an IDLE session that grew past its limit, holds one it finds already over the limit at that session's own size, and never stops a session mid-turn, so it is not a ceiling. Operators who need one run the gateway in a Linux VM or container, where the cgroup rows apply |
@@ -49,6 +49,15 @@ anything that survived a gateway crash. No single mechanism is a single point of
 | Background session recycle | `session_parts/policy.py` plus `session_background.py` | Background sessions (cron, subagent) | 70% context usage (`_BG_RECYCLE_PCT`) | No | Recycles the session before context overflow |
 | Watchdog process liveness | `taskrunner_parts/run_steps.py` | Task runner steps | 2 consecutive dead checks (`_DEAD_THRESHOLD`) at 30s intervals | Yes, part of the watchdog loop | Resets the session to trigger crash recovery |
 | Config bound clamp | `config/loader_builders.py` | Subagent count, timeouts and pool size at load time | `subagent_auto_max` and `max_subagents` to 64 (`SUBAGENT_AUTO_MAX_CEILING`), a positive `subagent_timeout_secs` raised to 60 with no upper bound (0 is no deadline; a subagent has no turn limit setting, only a spawn's own `max_turns`), `chat_turn_timeout_secs` 300..86400 (`CHAT_TURN_TIMEOUT_MAX`; 14400 is the default, not the ceiling), `session_start_timeout_secs`, `tool_approval_timeout_secs` 30..7200 and cross-field to 60s under the turn ceiling (`APPROVAL_TURN_MARGIN_SECS`), `loop_stall_exit_after_secs` 10..300, `dashboard.chat_entry_cache_max_entries` and `dashboard.chat_entry_cache_max_bytes`, `pool_size` 0..10, `session.reconcile_max_kills` (floor 0, its off value) (`_SECURITY_BOUNDED_FIELDS`) | No | `_clamp_security_bounds` clamps out-of-range ints, logs a WARNING, emits SEL `config_bounds_clamped` (`outcome=clamped`) |
+
+With the runtime fabric on, where chats share processes (`limits_off.HOST_MEMORY`
+lifted), the soft ceilings in the scope and slice rows are not applied unless a
+`resource_limits.scope_memory_high_pct` is stored, which a scope keeps; the hard `MemoryMax` rows still apply
+(see [the aggregate slice ceiling](#the-aggregate-slice-ceiling-memoryhigh-on-kirocrew-agentsslice)).
+Then `admission_check` does not refuse background work at a critical posture either
+(`resource_status._host_memory_lifted`): the agent budget admits active work by free memory
+instead (`agent_budget._read_free`). A gateway whose default backend's chats do not share
+keeps every row as written.
 
 ## Per-workflow coverage matrix
 
@@ -231,7 +240,9 @@ and soft enforcement boundary. Each scope has:
   `_CGROUP_FALLBACK_MAX_MEMORY_MB` when host RAM cannot be read), the **memory-balloon**
   ceiling. It scales with the machine, where a flat 8 GB cap was both too tight on big boxes
   and too loose on small ones. There is deliberately **no floor**: a floor could push a tiny
-  box above 65%, and 65% is the ceiling on our take. It is a **per-scope** cap (each spawn
+  box above 65%, and 65% is the ceiling on our take. It is lowered with the slice's own
+  default on a small host (`_with_host_room`, below), so a scope's default line never sits
+  above the slice's: 4,707 MiB on a 7,779 MiB host. It is a **per-scope** cap (each spawn
   tree gets its own scope), so it bounds a single runaway tree while leaving headroom for the
   OS and the gateway; the aggregate across concurrent scopes is bounded separately by the
   slice ceiling below. It is a
@@ -243,7 +254,17 @@ and soft enforcement boundary. Each scope has:
   version 253; an older `systemd-run` refuses it as an unknown assignment and would fail
   the spawn, so until the probe answers yes the property is left out. The gateway asks at
   startup in the background, and a spawn that finds no answer yet asks again at most once a
-  minute.
+  minute. With the runtime fabric preview on, an engine start
+  (`runtime_spawn_launch._launch_tools`) asks the probe itself each time the answer is
+  still unknown, which can take up to 10 s.
+- **No stop of its own for a scope whose root the kernel killed**, with the runtime fabric
+  preview on or off, as on main. `OOMPolicy=continue` leaves a scope's tree running when the
+  kernel kills its root, and the root's exit stops nothing. The scope reaper then judges the
+  scope by its usual rules
+  ([session](../system-specs/modules/session.md#reaping-abandoned-agent-scopes)), and
+  `kirocrew doctor` lists one older than ten minutes that it keeps because no agent runtime
+  is left in it or a member is not this install's, for the operator to stop
+  ([2026-11-10 decision](../decisions/2026-11-10-a-runtime-scope-with-no-agent-runtime-left-is-the-operators-to-stop.md)).
 - **`MemoryHigh`** = `memory.high`, default **90% of that scope's own `MemoryMax`**
   (`_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`, resolved by `_scope_memory_high_mb`; override via
   `resource_limits.scope_memory_high_pct`, accepted 1-100, `0` emits no `MemoryHigh` and
@@ -255,6 +276,8 @@ and soft enforcement boundary. Each scope has:
   keeps an anon-heavy single tree (a JVM build) reaching its hard `MemoryMax` at nearly the
   same point as before on a small host. The value is floored at 1 MB and never exceeds
   `MemoryMax`. Not enforced on Windows or macOS.
+  With the runtime fabric on only a stored percentage is applied: see the aggregate
+  slice ceiling below for when the automatic 90% is lifted.
 - **`CPUWeight`**, default **50** from `_CGROUP_DEFAULT_CPU_WEIGHT` (systemd's own default is
   100; override via `resource_limits.cpu_weight`), the **CPU fair-share** control, emitted
   only when the `cpu` controller is delegated. It is a proportional share, never a hard
@@ -262,6 +285,17 @@ and soft enforcement boundary. Each scope has:
   contention. A hard cap, `CPUQuota`, is available **opt-in only** via
   `resource_limits.max_cpu_percent` (`200` = 2 cores) and is off by default because hard
   quotas slow legitimate builds.
+- **Background `CPUWeight`**, default **1** from `_CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT`
+  (`resource_limits.background_cpu_weight`, at least 1, never above `cpu_weight`; runtime fabric on only): the scope of
+  an agent engine no person waits on (a dispatched worker's, a workflow step's, memory
+  cleanup's; `acp/launch_fabric.no_person_waits`, the same class its placement used,
+  `runtime_ownership._person_start`) and every MCP server and tool it starts. Rewritten into
+  the scope's argv by `sandbox.background_scope_argv`; no other property changes. Under CPU
+  contention a person's engine, a conductor's and their MCP servers get the CPU first; an
+  idle host still gives background engines every core. Linux with a delegated cpu
+  controller only: elsewhere the argv carries no `CPUWeight` and is left as it is. With
+  the runtime fabric off (`edition_locks.runtime_fabric_on`) `background_scope_argv` returns the argv as it is: every
+  engine's scope has the one `CPUWeight`.
 
 The spawn shim additionally writes `oom_score_adj=1000` on the child it execs (inherited by
 its descendants), biasing the kernel OOM killer toward tool subprocesses so a
@@ -312,9 +346,25 @@ concurrent agent trees, each legitimately under its own 65% ceiling, can still *
 physical RAM** and livelock a swapless host: nothing individually breaches, everything
 collectively starves. The containment for that failure mode is one level up, on the slice
 every agent scope is parented under. `sandbox._ensure_agent_slice_memory_high()` sets
-**`MemoryHigh`** on `kirocrew-agents.slice`, always **75% of physical RAM**
+**`MemoryHigh`** on `kirocrew-agents.slice`, **75% of physical RAM**
 (`_SLICE_MEMORY_HIGH_FRACTION`, with a `_SLICE_FALLBACK_MEMORY_HIGH_MB` = 12288 MB fallback
-when RAM cannot be read). The ceiling is deliberately **not config-driven**: the slice is
+when RAM cannot be read); under 15,360 MiB, where the slice's `MemoryMax` keeps a fixed room
+outside it, 0.75 / 0.80 of that lower `MemoryMax` instead, so it stays below the kill line
+on every host size (4,412 MiB of 4,707 on a 7,779 MiB host). With the runtime fabric off
+that is the line, as on main. With it on, where chats share processes
+(`limits_off.HOST_MEMORY` lifted) it applies `MemoryHigh=infinity` and each scope gets
+no `MemoryHigh` (`sandbox_slice._desired_slice_memory_high`,
+`sandbox_cgroup._scope_memory_high_mb`): 50 chats on a 32 GB host passed 23.1 GB, the
+kernel throttled every KAS engine together, and their `initialize` timed out at 90 s.
+The hard `MemoryMax` ceilings, the slice's and each scope's, stay on by default, so
+the slice is OOM-killed before the host and the gateway outside it. They stay at main's value
+or lower (`_with_host_room` lowers them on a host under 15,360 MiB). While
+`limits_off.HOST_MEMORY` is lifted the automatic scope percentage is lifted, and a
+`resource_limits.scope_memory_high_pct` the operator stored is kept (`0` emits none, as
+without the fabric; a value outside 0..100 counts as unset). No setting gives the slice
+ceiling back. The only ways back to it, and to the automatic scope percentage, are the
+runtime fabric off, or a gateway whose default backend's chats do not share processes
+(Claude and Codex among them), whose soft ceilings are main's or lower. The ceiling is deliberately **not config-driven**: the slice is
 UID-global — every gateway instance under the user (live, dev-backend, pods where delegation
 applies) parents scopes into the same slice — so a per-instance config key would let one
 permissively-configured instance lift or lower the ceiling that protects the others.
@@ -447,7 +497,7 @@ The tight and critical bell notes also carry one **Reduce memory use** button wh
 sharing switch is off (`notifications/memory_sharing_hint.py`); the page it opens names
 the switch, and the body gains no line, since the banner card shows only two. MCP sharing (`mcp_gateway.enabled`) is offered first and opens
 `/mcp?view=sharing`; once it is on, ACP runtime sharing (the `chat_runtime_sharing`
-Feature Preview) opens Settings > Developer > Feature Previews, except in a build that
+Feature Preview, while the `runtime_fabric` preview is off; with Runtime Fabric on, sharing is on and there is no button) opens Settings > Developer > Feature Previews, except in a build that
 locks Feature Previews. With both on, or the config unreadable, the notes carry no
 button. The recovery note never does.
 
@@ -475,13 +525,47 @@ bounds, and the sampler's self-heal reads that child. Where systemd shows the pa
 so a host that runs only pods keeps an aggregate hard cap; a value already set is never
 replaced. A pod can start in a new login session before the host gateway sees its own ceiling
 gone, so the sampler's self-heal re-applies a gateway's ceiling once per new enforcement epoch
-(a new login session), whatever the slice then reads. Each write logs the slice's previous `pids.max` and `memory.max`, at WARNING when
+(a new login session), whatever the slice then reads. With the runtime fabric on, a process
+with it off (a terminal `kirocrew` command, an app backend's child) still writes main's
+values on this one per-user slice, once per process per login session, so the same self-heal
+also puts this gateway's own values back (`sandbox_slice_fabric.restore_own_slice_pair`), each half
+only one way, so a restore never raises `MemoryMax`; a restore does not write `TasksMax`. It
+writes its own `MemoryMax` (with `MemorySwapMax=0`, which only tightens) only when the slice's `memory.max` reads above its own line, on
+any host size: an off process writes a higher line only under 15 GiB, but a line raised by hand,
+or by a gateway with a higher configured `max_total_memory_mb`, is put back too on the next
+tick; off and main leave it. A lower line, configured by a neighbour or set by hand, stays, and so does a lower
+`TasksMax` (`ensure_agents_slice_limits(tasks=False)`; the start and the self-heal above
+still write `TasksMax`). It
+writes its own `MemoryHigh` only when the slice reads it finite where its own answer lifts
+`MemoryHigh`, or finite and above its own finite line where it does not (memory guards on, or
+a backend whose chats do not share processes, Claude and Codex among them); a finite line
+never goes over a `max`. The `MemoryHigh` half goes first, both under the reconcile mutex,
+whether or not an agent spawn has applied its `MemoryHigh` yet. It writes neither half when
+the result would hold `memory.high` above `memory.max` (for example a `memory.max` set by hand
+under its own finite `MemoryHigh`), while its `MemoryHigh` is disarmed (a failed apply keeps it
+so until the next login session), or when the `MemoryHigh` write fails: the pair it read then
+stays. So a restore never leaves `memory.high` above `memory.max`. A gateway whose configured
+`max_total_memory_mb` is below its own finite `MemoryHigh` has that inverted pair as its own
+start pair, as on main, so after an off process of another configuration writes main's pair it
+writes neither half and the off pair stays, as on main, which has no restore. The restore logs which half it found past, at WARNING the first
+time and at INFO after. `infinity` wins and the lower `MemoryMax` wins, so two gateways never
+take turns. With the fabric off the
+self-heal reads and calls exactly what main's does (`test_agents_slice_sticky.py`). Each write logs the slice's previous `pids.max` and `memory.max`, at WARNING when
 it lowers either:
 
 - **`MemoryMax`** plus **`MemorySwapMax=0`** on `kirocrew-agents.slice`, default **80% of
   physical RAM** (`_CGROUP_TOTAL_MEMORY_FRACTION`; 12288 MB fallback when RAM cannot be
-  read; override via `resource_limits.max_total_memory_mb`). The fraction sits *above* the
-  per-scope 65% — a slice tighter than one scope would silently shrink a single spawn's
+  read; override via `resource_limits.max_total_memory_mb`), lowered on a small host so
+  at least `_CGROUP_HOST_ROOM_MB` (3 GiB) stays outside the slice, and never under half the
+  RAM (`_with_host_room`). On a 7.6 GiB host 1.9 GB was in use outside the slice and the
+  kernel ran its host-wide killer with 0.7-0.9 GB still available, under the 80% line, so
+  the host fell before the slice. The room equals 20% at 15 GiB, so 16 GiB and larger hosts
+  keep 80%; a 7,779 MiB host gets 4,707 MiB. The room is fixed: a person's browser and
+  editor outside the slice are not in it, so on a small desktop the host can still fill first.
+  With the runtime fabric off (`edition_locks.runtime_fabric_on`) there is no room: `_with_host_room` returns the share as it
+  is, so the slice, its `MemoryHigh` and a scope's default line are 80%, 75% and 65% of RAM
+  on every host (`test_runtime_fabric_off_engines.py`).
+  The fraction sits *above* the per-scope 65% — a slice tighter than one scope would silently shrink a single spawn's
   documented headroom — and below 100% so the OS and the gateway keep breathing room when
   agent work saturates the ceiling. The two memory knobs are deliberately independent:
   per-scope answers "how big may one tree get", aggregate answers "how much may all trees
@@ -733,6 +817,10 @@ explicit `-n N`, non-xdist runs, and venvs without xdist installed are untouched
 value already present in the environment is never overridden. Configured via
 `resource_limits.xdist_auto_cap`: `-1` (default) auto-computes, `0` disables the injection
 entirely, `N > 0` pins a fixed worker cap.
+With the runtime fabric on, where `limits_off.HOST_MEMORY` is lifted for the child's own
+backend, the automatic cap (`-1`) is lifted and nothing is injected: xdist's own `auto`
+resolution and the scope's `MemoryMax` bound the run. A stored `N > 0` is still injected
+and `0` still injects nothing, and a value already in the environment is still kept.
 
 In **this repo's own** test suite the variable is read by the worker budget in the
 rootdir `conftest.py` rather than by xdist, and it is honoured as a **ceiling** —

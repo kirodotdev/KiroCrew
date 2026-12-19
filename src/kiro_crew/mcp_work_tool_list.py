@@ -14,6 +14,7 @@ import copy
 from typing import Any
 
 from kiro_crew import work_preview
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_shared_listing import StdioServer
 from kiro_crew.work_vocab import (
     ACCEPTANCE_SHAPES,
@@ -61,7 +62,12 @@ def _tool_definitions(remote_dispatch: bool = False) -> list[dict[str, Any]]:
 
 def _base_tool_definitions() -> list[dict[str, Any]]:
     """The tool surface with the remote-dispatch preview off."""
-    return _ledger_tool_definitions() + copy.deepcopy(_CHECK_TOOL_DEFINITIONS)
+    tools = _ledger_tool_definitions() + copy.deepcopy(_CHECK_TOOL_DEFINITIONS)
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import listed  # noqa: PLC0415 -- on only
+
+        return listed(tools)
+    return tools
 
 
 def _ledger_tool_definitions() -> list[dict[str, Any]]:
@@ -551,5 +557,9 @@ SERVER = StdioServer(
     version=SERVER_VERSION,
     list_tools=_list_tools,
     advertise_caller_identity=True,
+    # One process serves every session's ledger calls: each runs off the tool
+    # thread (``mcp_shared_calls.OnStepPool``).
+    reports_inflight=True,
+    offload_calls=True,
     before_first_request=_redeem_pickup,
 )

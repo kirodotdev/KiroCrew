@@ -1,0 +1,213 @@
+"""Hand KAS a user stdio MCP server wrapped in the lazy launcher.
+
+KAS keeps every declared stdio server running from session start to session
+close. :mod:`kiro_crew.kas_mcp_lazy` keeps the server's process only while it is
+needed: after the handshake, and again from the first call on. This module
+rewrites one declaration (a ``customAgents`` entry or a ``session/new`` element)
+so KAS starts that launcher with the server's own command after ``--``.
+
+The rewrite keeps everything else of the declaration (name, env, any other key),
+so a stateless server's declaration is still the same in every session of one
+engine process and KAS still runs one copy of it there. A declaration whose env
+says ``KIROCREW_MCP_LAZY=off`` is left as it is: a server that must keep running
+while nobody calls it (one that pushes notifications from start) opts out there.
+
+The launcher is also given ``--cache`` (:func:`cache_dir`) and ``--key``, a digest of
+the declaration, where it writes its server's answers for :func:`list_generation`
+and the list ask; nothing is answered from that file. The key leaves out the env
+entries the caller names (a per-session scope), so an isolated server's sessions
+share one file.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Collection, Mapping
+from pathlib import Path
+from typing import Any
+
+from kiro_crew import kas_mcp_lazy, platform_compat
+from kiro_crew.agent_spec_format import _VOLATILE_VALUE_SENTINEL, volatile_env_keys
+from kiro_crew.config.paths import config_dir
+
+#: The env entry a declaration opts out of the lazy launcher with (``off``).
+LAZY_ENV = "KIROCREW_MCP_LAZY"
+MODE_SESSION = "session"
+
+
+def launcher_path() -> str:
+    """The launcher file KAS runs with ``-I -S`` (it imports nothing of the package)."""
+    return kas_mcp_lazy.__file__
+
+
+def is_wrapped(entry: Mapping[str, Any]) -> bool:
+    args = entry.get("args")
+    return isinstance(args, list) and launcher_path() in args
+
+
+def opted_out(env: Mapping[str, Any]) -> bool:
+    return str(env.get(LAZY_ENV, "") or "").strip().lower() in {"off", "0", "false", "no"}
+
+
+def cache_dir() -> Path:
+    """Where the launcher keeps each server's handshake and list answers."""
+    return config_dir() / "cache" / "mcp-lazy"
+
+
+def cache_key(entry: Mapping[str, Any], ignored_env: Collection[str] = ()) -> str:
+    """A digest of *entry*, its env entries named in *ignored_env* left out.
+
+    A per-launch nonce (``volatile_env_keys``) keeps its name and loses its value,
+    as in ``without_volatile_mcp_env``. The env is hashed, never kept: a value may
+    be a token.
+    """
+    raw, nonce = entry.get("env"), volatile_env_keys()
+    if isinstance(raw, dict):
+        env: Any = {
+            k: _VOLATILE_VALUE_SENTINEL if k in nonce else v
+            for k, v in raw.items()
+            if k not in ignored_env
+        }
+    elif isinstance(raw, list):
+        env = [
+            (
+                {**e, "value": _VOLATILE_VALUE_SENTINEL}
+                if isinstance(e, dict) and e.get("name") in nonce
+                else e
+            )
+            for e in raw
+            if not (isinstance(e, dict) and e.get("name") in ignored_env)
+        ]
+    else:
+        env = raw
+    shape = {**dict(entry), "env": env}
+    blob = json.dumps(shape, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+#: The most of one record :func:`list_generation` reads. shortcut: a record is one
+#: server's handshake and lists (the catalog's ``mcp-time`` record is 4.9 KB on the
+#: a test host); raise it if a real server's lists pass 256 KiB.
+RECORD_READ_MAX_BYTES = 256 << 10
+
+
+def list_generation(key: str) -> str:
+    """A digest of the lists the launchers last recorded for *key*, or ``"0"``.
+
+    Carried on the declaration so it changes when the server's lists do. KAS keeps
+    one connection, and one tool list, per identical declaration for every session
+    of an engine, and does not take a server's ``list_changed`` into a session it
+    already listed for: a new chat kept calling a tool the server had dropped. A running
+    launcher asks its server's lists again and records them
+    (``kas_mcp_lazy.LIST_RECHECK_SECS``); the next session's
+    declaration then differs and KAS opens a process that lists the current tools.
+
+    Runs on a worker thread, never the gateway's loop (``kas_mcp_list_ask``), over a
+    folder the agent sandbox can write, so the read refuses a link, never blocks on a
+    FIFO, takes only a regular file and reads at most :data:`RECORD_READ_MAX_BYTES`;
+    anything else is ``"0"``.
+    """
+    if not key.isalnum():
+        return "0"
+    try:
+        with platform_compat.pinned_directory(cache_dir()) as folder:
+            text = folder.read_text(f"{key}.json", max_bytes=RECORD_READ_MAX_BYTES)
+        data = json.loads(text)
+    except (OSError, ValueError, MemoryError, RecursionError):
+        return "0"
+    lists = data.get("lists") if isinstance(data, dict) else None
+    if not isinstance(lists, dict) or not lists:
+        return "0"
+    blob = json.dumps(lists, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def _option(entry: Mapping[str, Any], name: str) -> int | None:
+    """The index of option *name*'s value in a wrapped *entry*'s launcher args."""
+    args = entry.get("args")
+    if not is_wrapped(entry) or not isinstance(args, list) or "--" not in args:
+        return None
+    try:
+        at = args.index(name, 0, args.index("--"))
+    except ValueError:
+        return None
+    return at + 1 if at + 1 < len(args) else None
+
+
+def declared_key(entry: Mapping[str, Any]) -> str | None:
+    """The cache key a wrapped *entry* was declared with, or ``None``."""
+    at = _option(entry, "--key")
+    return str(entry["args"][at]) if at is not None else None
+
+
+def declared_generation(entry: Mapping[str, Any]) -> str | None:
+    """The ``--gen`` a wrapped *entry* was declared with, or ``None``."""
+    at = _option(entry, "--gen")
+    return str(entry["args"][at]) if at is not None else None
+
+
+def with_current_generation(
+    entry: dict[str, Any], generations: Mapping[str, str] | None = None
+) -> dict[str, Any]:
+    """*entry*, or a copy declared with its key's generation now when that changed.
+
+    *generations* (cache key -> ``--gen``) wins over the recorded lists for a key it names.
+    """
+    at, key = _option(entry, "--gen"), declared_key(entry)
+    if at is None or key is None:
+        return entry
+    gen = (generations or {}).get(key) or list_generation(key)
+    if entry["args"][at] == gen:
+        return entry
+    args = list(entry["args"])
+    args[at] = gen
+    return {**entry, "args": args}
+
+
+def _taskkill_option() -> tuple[str, ...]:
+    """``--taskkill <full path>`` on Windows, from the system directory; else nothing.
+
+    The launcher imports nothing of the package, so it cannot resolve the path
+    itself, and a bare ``taskkill`` is looked up in the current directory first.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return ()
+    found = platform_compat.trusted_system_bin("taskkill")
+    return ("--taskkill", found) if found else ()
+
+
+def wrapped(
+    entry: dict[str, Any],
+    mode: str,
+    ignored_env: Collection[str] = (),
+) -> dict[str, Any]:
+    """A copy of stdio *entry* that KAS starts through the lazy launcher in *mode*.
+
+    *ignored_env* names the env entries the cache key leaves out (:func:`cache_key`).
+    """
+    if is_wrapped(entry):
+        return entry
+    command = entry.get("command")
+    raw_args = entry.get("args")
+    args = [a for a in raw_args if isinstance(a, str)] if isinstance(raw_args, list) else []
+    argv = platform_compat.isolated_python_argv("-I", "-S", launcher_path())
+    out = dict(entry)
+    key = cache_key(entry, ignored_env)
+    out["command"] = argv[0]
+    out["args"] = [
+        *argv[1:],
+        "--mode",
+        mode,
+        "--cache",
+        str(cache_dir()),
+        "--key",
+        key,
+        "--gen",
+        list_generation(key),
+        *_taskkill_option(),
+        "--",
+        str(command),
+        *args,
+    ]
+    return out

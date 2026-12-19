@@ -276,6 +276,7 @@ async def _run_inner_impl(
         if error:
             info.error_code = code
             raise RuntimeError(error)
+    await _session.refuse_unheld_mcp_selection(execution, info.backend)
     await self._await_identity_write(
         info,
         asyncio.ensure_future(
@@ -341,7 +342,7 @@ async def _run_inner_impl(
     # parent's process holds a bounded number of children; the check reserves the
     # place in the same synchronous step, so racing starts cannot both take it.
     use_session_sharing = (
-        plan.shared and not inherits_remote and not self._kas_shared_slot_taken(info)
+        plan.shared and not inherits_remote and _session.may_take_shared_slot(self, info)
     )
     # The run has placed itself: its reservation (or none) now counts toward the
     # parent's places instead of admission's prediction, and ``_exec_started``
@@ -1068,6 +1069,7 @@ async def _run_inner_impl(
                 if not acp_error_is_transient(exc):
                     msg = await _park(self, info, exc, client, result_text or turns, full_message)
                     continue
+                _session.teach_throttle(exc, session_key, client)
                 # Post-activity: continue instead of re-running. "Activity"
                 # is ANY text chunk, approved tool turn, or auto-allowed
                 # tool call — a mutating tool may have executed before the
@@ -1132,7 +1134,7 @@ async def _run_inner_impl(
                     else None
                 )
                 if _signal is not None and not _signal.terminal:
-                    _parked = await self._manager._yield_for_dependency(info, _signal)
+                    _parked = await _session.park_on_dep(session_key, self._manager, info, _signal)
                     if _parked is False:
                         raise
                     if _parked:
@@ -1237,7 +1239,7 @@ async def _run_inner_impl(
                     )
                 except Exception:
                     logger.debug("SEL audit for transient retry failed", exc_info=True)
-                await asyncio.sleep(delay)
+                await _session.sleep_before_retry(session_key, delay)
                 if not _had_activity:
                     await _discard_failed_prompt(client, f"Subagent {info.id}")
                 msg = _TRANSIENT_CONTINUE_MSG if _had_activity else full_message
@@ -1269,7 +1271,7 @@ async def _run_inner_impl(
     _fused_names = _harness is not None and (
         capabilities_for(_harness).names_crew_tools_by_fused_name
     )
-    _harness_servers = _rts.servers_reader(client, _fused_names)
+    _harness_servers = lambda: _session.harness_servers(client, _fused_names)  # noqa: E731
 
     from kiro_crew.context_management import cap_streaming_text
     from kiro_crew.security import StreamRedactor

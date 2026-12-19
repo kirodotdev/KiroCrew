@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from kiro_crew.code_fingerprint import code_fingerprint
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.json_line import parse_json_object_line, recover_line_id
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import hazards, socketsec
@@ -78,6 +79,7 @@ from kiro_crew.start_priority import priority_from_wire
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway import gatewayd as facade
+    from kiro_crew.mcp_gateway.http_front import VirtualIdentity
 else:
     from kiro_crew.mcp_gateway.daemon import facade
 
@@ -400,8 +402,14 @@ async def _handle_connection(
     *,
     stop_event: Optional[asyncio.Event] = None,
     admission: Optional[Admission] = None,
+    virtual: Optional[VirtualIdentity] = None,
 ) -> None:
     """Process one stub connection end-to-end.
+
+    *virtual* is set for a connection the daemon opened on itself for an HTTP MCP
+    session (:mod:`kiro_crew.mcp_gateway.http_front`): it has no peer process to
+    check, and its identity is the grant's caller rather than anything the
+    Register frame says.
 
     Phases:
 
@@ -424,14 +432,14 @@ async def _handle_connection(
        stdout pump. Exits on any of: stub EOF, backend death, shutdown
        cancellation; :func:`_teardown_connection` then undoes the attach.
     """
-    if not _peer_admitted(writer, socket_path):
+    if virtual is None and not _peer_admitted(writer, socket_path):
         return
     register = await _read_first_frame(reader)
     if register is None:
         logger.debug("stub disconnected before first frame")
         return
 
-    if await _serve_control_frame(
+    if virtual is None and await _serve_control_frame(
         register, writer, pool, hot_keys, stop_event=stop_event, admission=admission
     ):
         return
@@ -475,6 +483,13 @@ async def _handle_connection(
     # a connection's blast radius beyond itself.
     poolable_requested = register.get("poolable") is True
     exclusive_stub_uuid = "" if poolable_requested else stub_uuid
+    per_chat = None
+    if virtual is not None and runtime_fabric_on():
+        from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415 -- on only
+
+        per_chat, poolable_requested, exclusive_stub_uuid = connection_fabric.placement(
+            virtual, stub_uuid, poolable_requested, exclusive_stub_uuid
+        )
 
     # Retreat: a server OBSERVED behaving per-client while shared is not pooled
     # again, whatever the overlay still says. This is the consuming half of the
@@ -557,7 +572,12 @@ async def _handle_connection(
         facade._audit_reserved_stub_prefix_denied(stub_uuid)
         return
 
-    conn = await _resolve_register_identity(register, writer, stub_uuid, pool_key)
+    if virtual is not None and runtime_fabric_on():
+        from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415 -- on only
+
+        conn = connection_fabric.virtual_conn(register, stub_uuid, pool_key, virtual, facade)
+    else:
+        conn = await _resolve_register_identity(register, writer, stub_uuid, pool_key)
     if _confined(conn):
         try:
             await _attest_control_plane(conn, pool_key, resolver)
@@ -784,6 +804,11 @@ async def _handle_connection(
             # re-targeted this connection's identity via ``conn.caller``.
             # Sync per-frame so the very next forward carries the new caller.
             caller = conn.caller
+            sender = None
+            if conn.request_callers and runtime_fabric_on():
+                from kiro_crew.mcp_gateway import connection_fabric  # noqa: PLC0415
+
+                sender = connection_fabric.sender_of(conn, msg)
             # Agent-binding pickup: a binding that arrived after this stub
             # registered (``control._apply_agent_binding`` refreshes
             # ``conn.bound_agents``). A private backend started without the
@@ -876,6 +901,7 @@ async def _handle_connection(
                                 wait_deadline=deadline,
                                 on_queued=_on_queued if queue_aware else None,
                                 priority=start_priority,
+                                **({} if per_chat is None else {"per_chat": per_chat}),
                                 queue_session=_queue_session,
                             ),
                             stub_uuid=stub_uuid,
@@ -967,6 +993,7 @@ async def _handle_connection(
                                 else time.monotonic() + _LEGACY_SPAWN_WAIT_SECS
                             ),
                             priority=start_priority,
+                            **({} if per_chat is None else {"per_chat": per_chat}),
                             queue_session=_queue_session,
                         ),
                         stub_uuid=stub_uuid,
@@ -1048,6 +1075,7 @@ async def _handle_connection(
                     caller=forward_caller,
                     tenant_nonce=conn.tenant_nonce,
                     admitted=_admission(conn, backend),
+                    **({} if sender is None else {"sent_by": sender.session_key}),
                 )
             except ForwardWithdrawn:
                 # Never written: confinement landed while the call waited.
@@ -1147,6 +1175,7 @@ async def _handle_connection(
                             caller=forward_caller,
                             tenant_nonce=conn.tenant_nonce,
                             admitted=_admission(conn, replacement),
+                            **({} if sender is None else {"sent_by": sender.session_key}),
                         )
                     except ForwardWithdrawn:
                         _drop_if_confined(conn, replacement)
@@ -1178,6 +1207,7 @@ async def _handle_connection(
                             caller=_caller_for_backend(replacement, caller, conn),
                             tenant_nonce=conn.tenant_nonce,
                             admitted=_admission(conn, replacement),
+                            **({} if sender is None else {"sent_by": sender.session_key}),
                         )
                     except ForwardWithdrawn:
                         _drop_if_confined(conn, replacement)

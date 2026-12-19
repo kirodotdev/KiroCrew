@@ -317,6 +317,7 @@ async def forward_from_stub(
     caller: Optional[CallerContext] = None,
     tenant_nonce: str = "",
     admitted: Optional[Callable[[], bool]] = None,
+    sent_by: str = "",
 ) -> None:
     """Forward one JSON-RPC message from ``stub_uuid`` to the backend.
 
@@ -468,6 +469,7 @@ async def forward_from_stub(
                 progress_token=progress_token,
                 upstream_progress_token=upstream_token,
                 session_key=(caller.session_key if caller is not None else ""),
+                sent_by=sent_by,
                 tool_name=tool_name,
                 tool_arguments=tool_arguments,
                 resource_uri=resource_uri,

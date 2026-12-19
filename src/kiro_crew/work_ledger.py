@@ -157,15 +157,23 @@ def rebuild_from_projection(slot_key: str) -> dict[str, Any]:
             _stored_view(raw) for raw in (folded.get("items") or ()) if isinstance(raw, dict)
         ]
         omitted = folded.get("omitted")
-        if len(fold_items) >= WORK_ITEM_LIMIT and (not isinstance(omitted, int) or omitted > 0):
+        ceiling = WORK_ITEM_LIMIT
+        from kiro_crew import edition_locks
+
+        if edition_locks.runtime_fabric_on():
+            from kiro_crew.work_vocab import work_stored_item_limit  # noqa: PLC0415
+
+            ceiling = work_stored_item_limit()  # the fold's lifted bound, read per call
+        if len(fold_items) >= ceiling and (not isinstance(omitted, int) or omitted > 0):
             # The fold holds at most ``WORK_ITEM_LIMIT`` items and counts creates past
-            # that in ``omitted``. A board the writer admits (at most 32 open) never
-            # fills it, so this is defensive. A full fold reporting omissions may be a
+            # that in ``omitted``. A board the writer admits (at most 32 open; with the
+            # runtime fabric on, no open bound where chats share and 32 where they do
+            # not) never fills it, so this is defensive. A full fold reporting omissions may be a
             # PREFIX of the board: rebuilding from it would unlink every newer item,
             # open ones included, so it is refused. An unreadable count counts as full.
             raise WorkLedgerError(
                 f"the crew log's fold holds {len(fold_items)} items for this board, its "
-                f"ceiling of {WORK_ITEM_LIMIT}, and omitted {omitted!r}; a board that "
+                f"ceiling of {ceiling}, and omitted {omitted!r}; a board that "
                 "minted more than the fold retains cannot be rebuilt from the record -- "
                 "keep the cache as it stands",
                 code=CODE_CREW_LOG_INCOMPLETE,
@@ -572,6 +580,8 @@ def _rebuild_locked(
             record = dataclasses.replace(
                 record,
                 concurrency_cap=existing.concurrency_cap,
+                concurrency_cap_set=existing.concurrency_cap_set,
+                kept_cap=existing.kept_cap,
                 goal_items_base=existing.goal_items_base,
             )
             # A trusted header from before the per-goal count keeps its legacy
@@ -695,7 +705,7 @@ def _rebuild_locked(
     else:
         base = min(record.goal_items_base, total)
     record = dataclasses.replace(record, created_total=total, goal_items_base=base)
-    _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, record.to_dict())
+    _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, record.to_stored_dict())
     # The identity breadcrumb beside the record, as the bootstrap writes it, so a
     # cache rebuilt into an empty directory carries the same two files a new one does.
     atomic_write(conductor_dir(slot_key) / _KEY_FILE, slot_key + "\n", mode=0o600)
@@ -966,7 +976,7 @@ def mark_goal_recorded(slot_key: str) -> None:
         if record is None or record.recorded_at:
             return
         record.recorded_at = _now_iso()
-        _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, record.to_dict())
+        _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, record.to_stored_dict())
 
 
 def mark_item_recorded(slot_key: str, item_id: str) -> None:
@@ -1043,6 +1053,9 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
     DEFAULT_GOAL_CONCURRENCY_CAP,
     DEFAULT_STALE_WINDOW_SECS,
     EVENT_KINDS,
+    FABRIC_DEFAULT_GOAL_CONCURRENCY_CAP,
+    FABRIC_MAX_GOAL_CONCURRENCY_CAP,
+    FABRIC_MAX_ITEMS_PER_CONDUCTOR,
     ITEM_STATES,
     LEGACY_GOAL_BASE,
     MAX_ARTIFACT_KEY_CHARS,
@@ -1061,10 +1074,12 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
     MAX_TITLE_CHARS,
     MAX_WAKE_AT_SECS,
     MIN_PR,
+    PAST_DEFAULTS_GOAL_CONCURRENCY_CAP,
     PENDING_BUDGET_SECS,
     SCHEMA_VERSION,
     STALE_ELIGIBLE_STATUSES,
     TERMINAL_ITEM_STATES,
+    UNSHARED_MAX_ITEMS_PER_CONDUCTOR,
     VERDICTS,
     WAITING_STATUSES,
     WORKER_STATUSES,
@@ -1081,7 +1096,10 @@ from kiro_crew.work_ledger_records import (  # noqa: E402, F401
     _settle_goal_base,
     _stored_concurrency_cap,
     coerce_guidance,
+    default_goal_concurrency_cap,
     logger,
+    max_goal_concurrency_cap,
+    max_items_per_conductor,
     parse_stamp,
 )
 from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
@@ -1262,8 +1280,10 @@ from kiro_crew.work_ledger_undelivered import (  # noqa: E402, F401
 from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     RELEASE_WORKER_DELETED,
     _admit_create_locked,
+    _admit_create_on,
     _create_item,
     _header_under_lock,
+    _new_item_id_on,
     _read_binding_text,
     _refuse_if_host_critical,
     _refuse_if_worker_holds_open_item,
@@ -1279,6 +1299,8 @@ from kiro_crew.work_ledger_writes import (  # noqa: E402, F401
     apply_guard_report,
     apply_local_release,
     apply_person_steer,
+    apply_recovery_report,
+    apply_setup_failure_report,
     apply_worker_report,
     create_bound_item,
     ensure_conductor,
@@ -1310,6 +1332,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
     from kiro_crew.atomic_write import read_bytes_with_retry  # noqa: F401
     from kiro_crew.conductor_patrol import PATROL_INTERVAL_SECS  # noqa: F401
     from kiro_crew.config.paths import data_home  # noqa: F401
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
     from kiro_crew.platform_compat import (  # noqa: F401
         file_lock,
         open_lock_file,

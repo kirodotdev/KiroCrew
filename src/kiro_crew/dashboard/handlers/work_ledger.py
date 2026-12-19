@@ -57,6 +57,8 @@ from kiro_crew import _facade_mirror
 #   ``work_ledger_recording`` -- the fit probe, entry, board lock and undo of a recorded write
 #   ``work_ledger_worker`` -- the worker's brief and report
 #   ``work_ledger_read`` -- the conductor's read of its board and the flags a row derives
+#   ``work_ledger_bind_checks`` -- the checks a conductor's bind or dispatch must pass
+#   ``work_ledger_store_route`` -- the ledger a write opens and the store call it routes to
 #   ``work_ledger_conductor`` -- the conductor's record and rebuild writes
 #   ``work_ledger_handback`` -- the hand-back a delivered ``session_send`` stamps
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
@@ -66,6 +68,8 @@ _OWNERS = (
     "kiro_crew.dashboard.handlers.work_ledger_recording",
     "kiro_crew.dashboard.handlers.work_ledger_worker",
     "kiro_crew.dashboard.handlers.work_ledger_read",
+    "kiro_crew.dashboard.handlers.work_ledger_bind_checks",
+    "kiro_crew.dashboard.handlers.work_ledger_store_route",
     "kiro_crew.dashboard.handlers.work_ledger_conductor",
     "kiro_crew.dashboard.handlers.work_ledger_handback",
 )  # the loop below imports them in this order
@@ -78,6 +82,15 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 #: What a star import binds: every public name of the unsplit module's namespace.
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.dashboard.handlers.work_ledger_bind_checks import (  # noqa: F401
+        _is_code_channel_worker,
+        _refuse_code_channel_worker,
+        _refuse_dispatch_without_ledger,
+        _refuse_dispatched_worker,
+        _refuse_granted_bind_too_deep,
+        _worker_slot,
+        nests_too_deep,
+    )
     from kiro_crew.dashboard.handlers.work_ledger_caller import (  # noqa: F401
         _CODE_CHANNEL_CALLER,
         _caller_key,
@@ -100,33 +113,24 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CODE_WORKER_RELEASE_UNRECORDED,
         DISPATCH_FIELD,
         RECORD_ACTIONS,
-        _bootstrap,
         _close_remote_item,
         _close_warning,
         _count_crew_mode_run,
         _count_recorded,
         _dispatch_guidance,
-        _ensure,
         _forward_remote_decide,
-        _is_code_channel_worker,
         _record_conductor_retire,
         _record_conductor_write,
-        _refuse_code_channel_worker,
-        _refuse_dispatch_without_ledger,
-        _refuse_dispatched_worker,
-        _refuse_granted_bind_too_deep,
         _refuse_release,
         _refuse_unowned_worker,
         _release_deleted_worker_locked,
         _set_pair_field,
         _widest_retired_bindings,
         _work_ledger_record,
-        _worker_slot,
-        _write,
+        api_work_dispatch_batch,
         api_work_ledger_rebuild,
         api_work_ledger_record,
         holds_ledger,
-        nests_too_deep,
         release_deleted_worker,
         release_on_handoff,
     )
@@ -213,6 +217,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sel,
         _validation_code,
     )
+    from kiro_crew.dashboard.handlers.work_ledger_store_route import (  # noqa: F401
+        _bootstrap,
+        _ensure,
+        _write,
+    )
     from kiro_crew.dashboard.handlers.work_ledger_worker import (  # noqa: F401
         _CODE_DONE_WITH_RUNNING_JOBS,
         _CODE_DONE_WITHOUT_EVIDENCE,
@@ -284,6 +293,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.state import (  # noqa: F401
         DashboardState,
     )
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
     from kiro_crew.history import (  # noqa: F401
         is_incognito_transcript,
     )

@@ -86,6 +86,7 @@ def test_conductor_actions_are_exactly_six():
 
 def test_caps_hold_their_rfc_values():
     assert wl.MAX_ITEMS_PER_CONDUCTOR == 32
+    assert wl.FABRIC_MAX_ITEMS_PER_CONDUCTOR == 256  # the runtime fabric's
     assert WORK_CLOSED_WINDOW == 32
     assert wl.MAX_EVENTS_PER_ITEM == 200
     assert wl.MAX_DEPTH == 2
@@ -1579,11 +1580,30 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         "dashboard/handlers/work_ledger.py",
         "dashboard/handlers/work_ledger_caller.py",
         "dashboard/handlers/work_ledger_conductor.py",
+        "dashboard/handlers/work_ledger_bind_checks.py",
+        "dashboard/handlers/work_ledger_store_route.py",
         # The host memory guard's ``question`` report (rfc-host-memory-guard.md
         # §4.4). The gateway is the writer and no request reaches it: the worker
         # is the session whose tree the guard stopped, and its item comes from that
         # worker's own binding, read here.
         "dashboard/memory_guard_report.py",
+        "dashboard/setup_failure_report.py",
+        # A dispatched worker's quiet mode (``quiet_workers``) reads ONE thing, whether
+        # the gateway's own slot has a binding, to skip background model work and
+        # frames for it. No request reaches it, the key is never a caller's value, and
+        # it writes nothing to the store.
+        "dashboard/quiet_workers.py",
+        # The fabric's create-rate exemption reads one item; identity is server-resolved.
+        "fabric_session_create.py",
+        # Worker recovery (``worker_recovery``) reads the binding and the bound item
+        # of the gateway's own interrupted slot, and files its resume trace as the
+        # gateway's report, the memory guard's recording path. No request reaches it.
+        "dashboard/worker_recovery.py",
+        # The turn queue's class (``turn_class``) reads whether the gateway's own
+        # session key owns a ledger or holds a binding. Read only; no request
+        # reaches it and the key is never a caller's value.
+        "turn_class.py",
+        "dashboard/handlers/fabric_work_ledger_grant.py",
         "dashboard/handlers/work_ledger_handback.py",
         "dashboard/handlers/work_ledger_read.py",
         "dashboard/handlers/work_ledger_recording.py",

@@ -76,12 +76,14 @@ def _install(
     }
     monkeypatch.setattr("kiro_crew.execution_context.read_session_execution", records.get)
     overlay = tmp_path / "overlay"
+    routed = frozenset(stub_servers or {WORK})
+    codex_session_mcp_helpers.write_stub_roster(routed)
     rewrite_agents(
         source_dir=agents_dir,
         overlay_dir=overlay,
         socket_path=tmp_path / "gateway.sock",
         work_dir=tmp_path,
-        stub_servers=frozenset(stub_servers or {WORK}),
+        stub_servers=routed,
         mate_source_dir=mates,
     )
     return overlay

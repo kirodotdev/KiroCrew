@@ -1028,3 +1028,45 @@ async def test_the_runtime_names_a_confined_runtime_before_its_session_starts(
 
     assert token and entries == []
     assert [(f["type"], f.get("confined")) for f in sent] == [("agent-binding", True)]
+
+
+@pytest.mark.asyncio
+async def test_an_http_front_session_of_a_confined_runtime_is_refused(daemon, monkeypatch) -> None:
+    """The HTTP front's virtual connection meets the same check a stub's Register does:
+    a confined runtime's session for a server outside the control plane is refused with
+    a fallback, so its server runs per chat inside the session's sandbox."""
+    import socket
+
+    from kiro_crew.mcp_caller import CallerContext
+    from kiro_crew.mcp_gateway.http_front import VirtualIdentity
+
+    assert (await daemon.send(_claim()))[2]["type"] == "claim-noop"
+    pool = MagicMock()
+    pool.get = AsyncMock(return_value=None)
+    caller = CallerContext(session_key="dashboard:strict", from_gateway=True)
+    identity = VirtualIdentity(caller, RUNTIME_PID, TOKEN, None, None)
+    mine, theirs = socket.socketpair()
+    d_reader, d_writer = await asyncio.open_connection(sock=theirs)
+    reader, writer = await asyncio.open_connection(sock=mine)
+    handler = asyncio.ensure_future(
+        gw._handle_connection(
+            d_reader,
+            d_writer,
+            pool,
+            lambda pk: ("true", [], {}, pk.work_dir),
+            daemon.sock,
+            virtual=identity,
+        )
+    )
+    try:
+        writer.write((json.dumps(_register()) + "\n").encode())
+        await writer.drain()
+        reply = json.loads(await finished(reader.readline(), "the daemon's reply"))
+    finally:
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
+        d_writer.close()
+        await asyncio.gather(handler, return_exceptions=True)
+
+    _assert_refused(reply, daemon)

@@ -56,6 +56,7 @@ from kiro_crew.dashboard.state_parts.notification_log import (
 )
 from kiro_crew.dashboard.state_parts.transcript_rows import _mark_permission_resolved
 from kiro_crew.dashboard.websocket_hub import WebSocketHub
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.preview_text import strip_markdown_preview
@@ -432,6 +433,10 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
             self._bg_turns_waiting -= 1
             slot._background_waits -= 1
     self._bg_turns_running += 1
+    if runtime_fabric_on():  # the turn-timing mark is Runtime Fabric telemetry
+        from kiro_crew import turn_timing  # noqa: PLC0415 -- on only
+
+        turn_timing.mark("background_admitted")
     try:
         if start_limit is not None:
             # Here, in the try whose finally releases the permit, so a push fault cannot keep it.

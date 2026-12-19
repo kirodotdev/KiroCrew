@@ -176,6 +176,7 @@ from kiro_crew.dashboard.watchdog_reasons import (
     WHY_WEDGE,
 )
 from kiro_crew.diag.threads import _parse_stat, _read_text, _task_dir
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform_compat import (
     MEMORY_PRESSURE_WARN,
     arm_process_alarm,
@@ -336,6 +337,51 @@ def read_loop_pageins_under_pressure(
     if level is None or level < warn_level:
         return None
     return pageins(os.getpid())
+
+
+#: Free physical memory or commit, as a share of its total, at or below which a
+#: Windows host is paging for :func:`read_process_pagefaults_under_pressure`.
+WINDOWS_PRESSURE_FREE_SHARE: float = 0.10
+
+
+def _windows_under_pressure() -> bool:
+    from kiro_crew import platform_compat
+
+    for reading in (platform_compat.system_memory(), platform_compat.system_commit()):
+        if reading is None:
+            continue
+        total, free = reading
+        if total > 0 and free <= total * WINDOWS_PRESSURE_FREE_SHARE:
+            return True
+    return False
+
+
+def _windows_process_page_faults() -> int | None:
+    from kiro_crew import platform_compat
+
+    counters = platform_compat._windows_memory_counters()
+    return None if counters is None else int(counters.PageFaultCount)
+
+
+def read_process_pagefaults_under_pressure(
+    _native_thread_id: int | None,
+    *,
+    under_pressure: "Callable[[], bool]" = _windows_under_pressure,
+    page_faults: "Callable[[], int | None]" = _windows_process_page_faults,
+) -> int | None:
+    """Windows analogue of :func:`read_thread_major_faults` for the paging deferral.
+
+    The process's page-fault count, only while free physical memory or commit is
+    at or below :data:`WINDOWS_PRESSURE_FREE_SHARE` of its total; ``None``
+    otherwise, for the reason :func:`read_loop_pageins_under_pressure` gives. A
+    32 GB Windows host at about 1349 chats paged until the loop went silent past
+    its budget and the gateway was ended. Process-wide and soft faults included; it
+    counts only while the host is that short, and new starts are paused meanwhile
+    (``start_pause``), so the full :data:`PAGING_GRACE_MAX_SECS` applies.
+    """
+    if not under_pressure():
+        return None
+    return page_faults()
 
 
 #: The mechanism the last :func:`_default_arm_later` armed the dump-then-exit
@@ -610,6 +656,7 @@ class LoopStallWatchdog:
         enrich: "Callable[[float], list[str]] | None" = None,
         loop_major_faults: Callable[[int | None], int | None] = read_thread_major_faults,
         paging_grace_max: float | None = None,
+        loop_progress: Callable[[int | None], int | None] | None = None,
         log: logging.Logger | None = None,
         exit_now: Callable[[], None] | None = None,
         wall: Callable[[], float] = time.time,
@@ -722,6 +769,12 @@ class LoopStallWatchdog:
         # generation whose silence has already logged its paging deferral.
         self._fault_baseline: tuple[int, int] | None = None
         self._paging_logged_generation: int | None = None
+        # The same pair for the runtime fabric's busy deferral
+        # (``loop_watchdog_fabric.defer_exit_while_busy``); its reader when None is
+        # ``loop_watchdog_fabric.read_thread_progress``.
+        self._loop_progress = loop_progress
+        self._progress_baseline: tuple[int, int] | None = None
+        self._busy_logged_generation: int | None = None
         # Serialises alarm changes and the final exit decision with beat/stop.
         self._alarm_lock = threading.Lock()
         # Where the dump file ended before the loop thread's stack was written
@@ -817,15 +870,27 @@ class LoopStallWatchdog:
         paging deferral, so the cancel-then-arm pair holds ``_alarm_lock``.
         ``unless_beat_since`` is the beat generation a deferral sampled at: a
         beat since then has armed the full budget, which a deferral's shorter
-        remainder must not replace.  A beat that lands after this check waits
-        on the lock and arms last.  Returns ``True`` only when a fresh alarm
-        was armed.
+        remainder must not replace.  Nor may a deferral arm earlier than the
+        alarm already pending: the busy cap is shorter than the paging grace,
+        and the later of the two holds.  A beat that lands after this check
+        waits on the lock and arms last.  Returns ``True`` when an alarm at
+        or past the asked deadline is armed, the pending later one included,
+        so the deferral still moves its own exit; ``False`` when none is:
+        the alarm is inactive, a beat came since the sample, the cancel
+        failed, or the arm failed.
         """
         with self._alarm_lock:
             if not self._later_active:
                 return False
             if unless_beat_since is not None and unless_beat_since != self._beat_generation:
                 return False
+            if (
+                unless_beat_since is not None
+                and runtime_fabric_on()
+                and self._alarm_due_at is not None
+                and self._now() + seconds < self._alarm_due_at
+            ):
+                return True
             try:
                 self._cancel_later()
             except Exception:  # pragma: no cover - never let petting crash the loop
@@ -929,6 +994,10 @@ class LoopStallWatchdog:
         self._note_sustained_lag()
         self._defer_exit_while_paging(silence)
         self._hold_while_host_stalls(silence, generation)
+        if runtime_fabric_on():
+            from kiro_crew.dashboard import loop_watchdog_fabric  # noqa: PLC0415 -- on only
+
+            loop_watchdog_fabric.defer_exit_while_busy(self, silence)
         self._decide_exit(silence, generation)
         if silence >= self._enrich_after and not self._enriched:
             self._enriched = True
@@ -937,7 +1006,12 @@ class LoopStallWatchdog:
             except Exception:  # pragma: no cover - collector already degrades; belt & braces
                 self._log.exception("loop watchdog stall enrichment failed")
                 lines = ["=== STALL ENRICHMENT FAILED (collector raised) ==="]
-            lines = [*lines, *describe_loop_thread(self._loop_thread_id)]
+            if runtime_fabric_on():
+                from kiro_crew.dashboard import loop_watchdog_fabric  # noqa: PLC0415 -- on only
+
+                lines = [*lines, *loop_watchdog_fabric.stall_lines(self._loop_thread_id)]
+            else:
+                lines = [*lines, *describe_loop_thread(self._loop_thread_id)]
             self._log.warning(
                 "event loop silent %.1fs — stall enrichment captured:\n%s",
                 silence,
@@ -1138,6 +1212,11 @@ class LoopStallWatchdog:
         # it just armed stays one budget behind, inside the grace cap.
         self._exit_due = silence - self._paused + deferral
         self._exit_started = False
+        if runtime_fabric_on():
+            from kiro_crew.dashboard import loop_watchdog_fabric  # noqa: PLC0415 -- on only
+
+            # Paging, not wedged: new sessions wait until it stops, so it can.
+            loop_watchdog_fabric.note_paging()
         if self._paging_logged_generation != generation:
             self._paging_logged_generation = generation
             self._log.warning(

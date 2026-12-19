@@ -727,7 +727,7 @@ def conductor_reread_part(
 
         if mode != DM_SLOT_MODE:
             return ""
-        cfg = ctx.KiroCrewConfig.load()
+        cfg = ctx.live.adopted()
         crewmate = crewmate_for_session(cfg, session_key)
         if not (
             ctx._member_dispatch_held(dispatch_mounted, cfg, crewmate)
@@ -923,13 +923,19 @@ def rail_parts(
     session_key: str | None,
     agent: str | None,
     request_prefix_context: str | None,
+    producer_is_user_facing: bool = False,
 ) -> list[str]:
     """The per-turn rail lines: project, board, resources, folder and request prefix.
 
     Each rides the trusted context rail every turn, so each admits only what it can
     vouch for: canonical board tag ids, a screened folder path, a scrubbed prefix.
+    *producer_is_user_facing* (a person sent this turn) leaves out the agent budget's
+    waiting line: it tells an agent not to add a wave, and a person's own ask is not
+    a wave to hold back.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew import turn_timing
+    from kiro_crew.edition_locks import runtime_fabric_on
 
     parts: list[str] = []
     # Project context — inject on every message so the LLM always knows
@@ -1005,11 +1011,22 @@ def rail_parts(
     # the gateway context rail, so it survives agent switches (a tool grant
     # cannot). Skipped for minimal contexts. Best-effort — never let a probe
     # failure break message assembly.
+    turn_timing.segment("rails.lines")
+    _fabric = None
+    if runtime_fabric_on():
+        from kiro_crew.context_turn_fabric import Rail  # noqa: PLC0415 -- on only
+
+        _fabric = Rail(producer_is_user_facing)
+        if _fabric.queued_line:
+            parts.append(_fabric.queued_line + "\n\n")
     if not minimal_context:
         try:
-            from kiro_crew.resource_status import probe as _probe_resources
+            if _fabric is not None:
+                _rstatus = _fabric.probe()
+            else:
+                from kiro_crew.resource_status import probe as _probe_resources
 
-            _rstatus = _probe_resources()
+                _rstatus = _probe_resources()
             _wsmem = None
             if remote is not None and _rstatus.pressure_gb > 0:
                 from kiro_crew.session_environment import (
@@ -1026,6 +1043,8 @@ def rail_parts(
                     _wsmem = (_cached[0], _cached[1])
                 refresh_remote_memory_soon(session_key)
             _rline = _rstatus.context_line(remote=remote is not None, workspace_memory=_wsmem)
+            if _fabric is not None:
+                _rline = _fabric.with_posture(_rline, _rstatus.posture)
             if _rline:
                 parts.append(_rline + "\n\n")
                 logger.info(
@@ -1035,6 +1054,7 @@ def rail_parts(
                 )
         except Exception:
             logger.debug("resource pressure probe failed", exc_info=True)
+    turn_timing.segment("rails.probe")
 
     # Folder breadcrumb — the session's sidebar folder ancestry (root→leaf).
     # Injected when the caller supplies folder_path (once per session, and

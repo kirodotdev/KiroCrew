@@ -7,6 +7,8 @@ import logging as _logging
 import time as _time
 from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 from .._component import ManagerComponent
 from .types import (
     FAIRNESS_SETTINGS_TTL_SECS,
@@ -221,6 +223,16 @@ class _FairnessMixin(ManagerComponent):
         """
         return bool(params.get("_resume_id")) and not params.get("_startup_release")
 
+    def resume_ready(self, row: Mapping[str, Any]) -> bool:
+        """A resident run's resume (:meth:`entry_is_resident_resume`) the pump may hand
+        its slot back now. With the runtime fabric on, one that waits for main's
+        sub-agent cap stays queued in its place (``fairness_fabric.resume_ready``)."""
+        if not runtime_fabric_on():
+            return self.entry_is_resident_resume(row)
+        from .fairness_fabric import resume_ready  # noqa: PLC0415 -- on only
+
+        return resume_ready(self, row)
+
     @staticmethod
     def entry_is_child(params: Mapping[str, Any]) -> bool:
         from kiro_crew.taskq import lanes as _lanes
@@ -340,6 +352,47 @@ class _FairnessMixin(ManagerComponent):
         """Whether a depth-0 spawn may take a slot right now (the reserve honoured)."""
         return self.capacity_view().root_slot
 
+    def root_start_ok(self, row: Any, child: bool = False) -> bool:
+        """:meth:`root_may_start` for a root (a *child* may take the reserve). With the
+        runtime fabric on, also room under main's sub-agent cap for the backend the spawn
+        *row* starts on (``fairness_fabric.waits_for_main_cap``)."""
+        if not runtime_fabric_on():
+            return child or self.root_may_start()
+        from .fairness_fabric import waits_for_main_cap  # noqa: PLC0415 -- on only
+
+        return (child or self.root_may_start()) and not waits_for_main_cap(self, row, child, None)
+
+    def floor_lifted_for(
+        self, execution: Any, backend: str | None, shared_parent: str | None = None
+    ) -> bool:
+        """Whether the spawn floor is lifted for this start: never with the runtime fabric
+        off (main has no lift); on, ``fairness_fabric.floor_lifted_for``."""
+        if not runtime_fabric_on():
+            return False
+        from .fairness_fabric import floor_lifted_for  # noqa: PLC0415 -- on only
+
+        return floor_lifted_for(self, execution, backend, shared_parent)
+
+    def pressure_for(
+        self,
+        memo: dict,
+        execution: Any,
+        backend: str | None,
+        floor_gb: float | None = None,
+        row: Any = None,
+        shared_parent: str | None = None,
+    ) -> int | None:
+        """The memory-pressure hold's level for a root start, read once per *memo* (a
+        pump pass keeps one), as main reads it once per pass. With the runtime fabric on,
+        judged for the start's own backend (``fairness_fabric.pressure_for``)."""
+        if not runtime_fabric_on():
+            if None not in memo:
+                memo[None] = self._manager._memory_pressure_hold(floor_gb=floor_gb)
+            return memo[None]
+        from .fairness_fabric import pressure_for  # noqa: PLC0415 -- on only
+
+        return pressure_for(self, memo, execution, backend, floor_gb, row, shared_parent)
+
     def pick_window_index(
         self,
         view: CapacityView | None = None,
@@ -370,10 +423,16 @@ class _FairnessMixin(ManagerComponent):
         if not view.any_slot:
             return None
         for idx, params in enumerate(queue):
-            if self.entry_is_resident_resume(params):
+            if self.resume_ready(params):
                 return idx
         roots_ok = view.root_slot
         now = _time.monotonic()
+        held: Callable[[Mapping[str, Any]], bool] | None = None
+        if runtime_fabric_on():
+            from .fairness_fabric import held_in_place  # noqa: PLC0415 -- on only
+
+            memo: dict = {}
+            held = lambda params: held_in_place(self, params, memo)  # noqa: E731
 
         def eligible(params: Mapping[str, Any]) -> bool:
             # A released start is never picked here: the pump's own phase
@@ -382,6 +441,7 @@ class _FairnessMixin(ManagerComponent):
             return (
                 not params.get("_startup_release")
                 and float(params.get(MEMORY_WAIT_UNTIL_KEY) or 0.0) <= now
+                and (held is None or not held(params))
                 and (
                     self.entry_is_child(params)
                     or (

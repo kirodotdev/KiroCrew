@@ -69,6 +69,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
 )
 from kiro_crew.agent_sdk.codex_transcripts import codex_home
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.chat_runtime_share import record_placed, record_refused
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, RUNTIME_OWNERSHIP, Acquisition
 
@@ -1115,6 +1116,21 @@ async def resolve_chat_share(
     placement reads (KAS engine readiness, spec generation, sandbox tier,
     forwarding consent), in one hop off the event loop.
     """
+    if runtime_fabric_on():
+        from kiro_crew.providers.chat_share_fabric import resolve_chat_share as on  # noqa: PLC0415
+
+        return await on(
+            provider,
+            work_dir=work_dir,
+            agent=agent,
+            sandbox_mode=sandbox_mode,
+            extra_env=extra_env,
+            mcp_gateway_overlay=mcp_gateway_overlay,
+            mcp_gateway_socket=mcp_gateway_socket,
+            configured_model=configured_model,
+            launch_agent=launch_agent,
+            remote_workspace=remote_workspace,
+        )
     try:
         from kiro_crew.config import live
         from kiro_crew.config.loader import KiroCrewConfig

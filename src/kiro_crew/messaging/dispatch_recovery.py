@@ -11,9 +11,10 @@ clears it on a delivered turn. Callers import these names from
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from kiro_crew import runtime_death
+from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls  # noqa: F401
 from kiro_crew.agent_sdk.drivers.acp_vocab import is_runtime_death
 from kiro_crew.executors import EmbedAdmissionTimeout
 from kiro_crew.messaging.link import canonical_key, split_dm_session_key
@@ -39,6 +40,63 @@ def session_stop_generation(sessions: Any, session_key: str) -> int:
     except Exception:
         return 0
     return value if isinstance(value, int) else 0
+
+
+def turn_still_due(
+    sessions: Any,
+    session_key: str,
+    stop_gen: int | None,
+    conv_gen: int | None,
+    gate: Callable[[], None] | None = None,
+) -> Callable[[], bool] | None:
+    """``TurnDriver``'s ``still_due``: *gate*, the first send's closing gate without the
+    turn ceiling (default ``sessions.begin_turn``, the shutdown and update-pause check),
+    raises as it would have there; then a Stop since *stop_gen* or a ``/new`` since
+    *conv_gen* (both read at the claim) ends it.
+
+    ``None`` with the runtime fabric off: the driver then re-sends nothing, as on main.
+    The one place that decides for every builder (ChannelTurns, the Slack transport,
+    Telegram)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return None
+    check = gate or (lambda: sessions.begin_turn(session_key))
+
+    def due() -> bool:
+        check()
+        return (
+            session_stop_generation(sessions, session_key) == stop_gen
+            and session_conversation_generation(sessions, session_key) == conv_gen
+        )
+
+    return due
+
+
+def resent(driver: Any, message: str) -> Any:
+    """*driver*'s pre-output re-send (``driver_fabric.resend_events``) while the fabric is
+    on and the driver opted in with ``still_due``; ``None`` off (loading nothing), so
+    ``TurnDriver._drive`` iterates main's ``continue_timed_out_calls``."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on() or getattr(driver, "still_due", None) is None:
+        return None
+    from kiro_crew.messaging.driver_fabric import resend_events
+
+    return resend_events(driver, message)
+
+
+def conv_gen_at_claim(sessions: Any, session_key: str, read: int | None = None) -> int | None:
+    """The conversation's generation read at the claim, for a re-send's due rule
+    (:func:`turn_still_due`); ``None`` with the runtime fabric off, where main reads it
+    on a compaction replay only. A generation *read* at an earlier claim is kept."""
+    if read is not None:
+        return read
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return None
+    return session_conversation_generation(sessions, session_key)
 
 
 def session_conversation_generation(sessions: Any, session_key: str) -> int:

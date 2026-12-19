@@ -22,9 +22,10 @@ floors, so local config cannot lower the sandbox.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Mapping
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any, Dict
 
 from kiro_crew import edition
@@ -226,6 +227,63 @@ def preview_gate(name: str, cfg: Any, log: logging.Logger) -> bool:
         if missing:
             log.info("feature preview %s is on but needs %s; not started", name, ", ".join(missing))
     return False
+
+
+#: The Feature Preview that turns on the runtime fabric: many automated sessions on a
+#: few shared engines, and every limit and default that goes with it. Off is main.
+RUNTIME_FABRIC = "runtime_fabric"
+#: How the gateway hands its frozen answer to the processes it starts with its own
+#: environment (the MCP gateway daemon and its backends, a stub, an engine, a cron or
+#: task-runner child): ``"1"`` on, anything else off. A harness that starts Crew's
+#: servers with a cleared environment (codex) gets it on the session element
+#: (``providers.mirrors.identity.control_plane_instance_env`` and the member mounts).
+#: An app backend's children get an allowlisted environment, so they read off.
+RUNTIME_FABRIC_ENV = "KIROCREW_RUNTIME_FABRIC"
+
+
+def freeze_runtime_fabric(cfg: Any) -> bool:
+    """Read :data:`RUNTIME_FABRIC` from *cfg* once, at gateway start, and freeze it.
+
+    The answer goes into this process's environment, so it holds for the life of the
+    process whatever a later config edit says, and every child inherits it at its
+    start instead of reading the config itself. With the fabric off, a stored
+    ``chat_runtime_sharing: true`` keeps main's meaning.
+    """
+    on = preview_on(RUNTIME_FABRIC, cfg)
+    os.environ[RUNTIME_FABRIC_ENV] = "1" if on else "0"
+    return on
+
+
+def runtime_fabric_on(document: Any = None) -> bool:
+    """Whether the runtime fabric is on in this process: the value frozen at gateway
+    start (:func:`freeze_runtime_fabric`), or the one a parent passed in the start
+    environment. A process neither started nor told reads off, unless a config-load
+    site that runs before any config object exists passes the raw *document* it is
+    building from: then that document's stored switch. An LTS build reads off."""
+    if local_enable_locked("feature_previews"):
+        return False
+    frozen = os.environ.get(RUNTIME_FABRIC_ENV)
+    if frozen is not None or not isinstance(document, Mapping):
+        return frozen == "1"
+    dashboard = document.get("dashboard")
+    previews = dashboard.get("feature_previews") if isinstance(dashboard, Mapping) else None
+    return isinstance(previews, Mapping) and previews.get(RUNTIME_FABRIC) is True
+
+
+def runtime_fabric_gate() -> ModuleType | None:
+    """The fabric's tool-gate module, ``kiro_crew.hooks_fabric``, imported on first use
+    while the switch is on; None off, so an off process loads none of our modules."""
+    if runtime_fabric_on():
+        from kiro_crew import hooks_fabric  # noqa: PLC0415 - off loads none of our modules
+
+        return hooks_fabric
+    return None
+
+
+def runtime_fabric_tier(main: Any, name: str, *args: Any) -> Any:
+    """A gate tier: *main* with the switch off; ``hooks_fabric.<name>`` with it on."""
+    gate = runtime_fabric_gate()
+    return main(*args) if gate is None else getattr(gate, name)(*args)
 
 
 def reset_logged() -> None:

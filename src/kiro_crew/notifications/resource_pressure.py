@@ -239,12 +239,12 @@ def note_watchdog_sizes(
     Never raises.
     """
     try:
-        from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+        from kiro_crew.runtime_ownership import table
 
         sizes = {
             key: float(rss_by_pid[pid])
             for key, pid, _session in sessions
-            if pid in rss_by_pid and RUNTIME_OWNERSHIP.leases_on_pid(pid) <= 1
+            if pid in rss_by_pid and table().leases_on_pid(pid) <= 1
         }
     except Exception:
         logger.debug("worker growth sizes could not be read", exc_info=True)

@@ -47,6 +47,7 @@ from kiro_crew.apps.protected_app_state import owner_disabled
 from kiro_crew.apps.selection_action_grants import selection_action_grant_row
 from kiro_crew.apps.user_session_reach import user_session_reach_grant_row
 from kiro_crew.apps.worker_auto_approve import worker_auto_approve_grant_row
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.platform_compat import is_link_or_junction
 
 logger = logging.getLogger("kiro_crew.apps.manager")
@@ -366,7 +367,7 @@ def owning_app_for_agent(
             # One session start asks this for each of its sub-agent targets.
             declared = reuse(
                 ("app-agents", str(entry)),
-                functools.partial(_declared_agents, entry),
+                functools.partial(_declared_reader(), entry),
                 weight=lambda kept: len(str(entry))
                 + (len(kept[0]) + sum(map(len, kept[2])) if kept else 0),
             )
@@ -379,6 +380,17 @@ def owning_app_for_agent(
         except Exception:  # noqa: BLE001 - one unreadable app must not hide the others
             logger.debug("agent owner lookup skipped app %s", entry.name, exc_info=True)
     return None
+
+
+def _declared_reader() -> Callable[[Path], tuple[str, bool, frozenset[str]] | None]:
+    """:func:`_declared_agents`, or with the Runtime Fabric on its memo over it."""
+    if runtime_fabric_on():
+        from kiro_crew.apps.declared_agents_fabric import (  # noqa: PLC0415 -- on only
+            remembered_declared_agents,
+        )
+
+        return remembered_declared_agents
+    return _declared_agents
 
 
 def _declared_agents(entry: Path) -> tuple[str, bool, frozenset[str]] | None:

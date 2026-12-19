@@ -581,6 +581,22 @@ class ResourceLimitsConfig:
             max=10000,
         ),
     )
+    background_cpu_weight: int | None = field(
+        default=None,
+        metadata=_meta(
+            "Background CPU weight",
+            "cgroup CPUWeight for an agent engine no person waits on (dispatched "
+            "workers, workflow steps, cron, memory cleanup) and the processes it "
+            "starts, so people's chats get the CPU first when it is contended; "
+            "an idle host still gives background work every core. 0 gives "
+            "background engines the CPU weight above (off). Accepted range "
+            "0-10000; unset uses the module default. Linux with a delegated cpu "
+            "controller and the runtime_fabric feature preview on only.",
+            nullable=True,
+            min=0,
+            max=10000,
+        ),
+    )
     max_cpu_percent: int | None = field(
         default=None,
         metadata=_meta(
@@ -624,11 +640,13 @@ class ResourceLimitsConfig:
         default=None,
         metadata=_meta(
             "Scope memory soft ceiling (%)",
-            "cgroup MemoryHigh for EACH agent runtime scope, as a percent of "
-            "that scope's own MemoryMax. A runtime that grows past it reclaims "
-            "its own page cache and is throttled alone, before the shared "
-            "slice ceiling slows every runtime. Unset or out of range (1-100) "
-            "uses the default (90); 0 emits no MemoryHigh at all. Linux only.",
+            (
+                "cgroup MemoryHigh for EACH agent runtime scope, as a percent of that "
+                "scope's own MemoryMax. A runtime that grows past it reclaims its own "
+                "page cache and is throttled alone, before the shared slice ceiling "
+                "slows every runtime. Unset or out of range (1-100) uses the default "
+                "(90); 0 emits no MemoryHigh at all. Linux only."
+            ),
             nullable=True,
             max=100,
         ),
@@ -654,10 +672,11 @@ class ResourceLimitsConfig:
         default=None,
         metadata=_meta(
             "pytest-xdist worker cap",
-            "Ceiling for auto-computed pytest-xdist worker counts. -1 (the "
-            "default) computes it from available memory, 0 disables the "
-            "injection entirely and defers to xdist, and N > 0 pins a fixed "
-            "cap.",
+            (
+                "Ceiling for auto-computed pytest-xdist worker counts. -1 (the default)"
+                " computes it from available memory, 0 disables the injection entirely "
+                "and defers to xdist, and N > 0 pins a fixed cap."
+            ),
             nullable=True,
         ),
     )
@@ -686,6 +705,9 @@ class ResourceLimitsConfig:
             ),
             max_cpu_seconds=_limit_int(section.get("max_cpu_seconds"), "max_cpu_seconds", lo=0),
             cpu_weight=_limit_int(section.get("cpu_weight"), "cpu_weight", lo=1, hi=10000),
+            background_cpu_weight=_limit_int(
+                section.get("background_cpu_weight"), "background_cpu_weight", lo=0, hi=10000
+            ),
             max_cpu_percent=_limit_int(section.get("max_cpu_percent"), "max_cpu_percent", lo=0),
             max_total_memory_mb=_limit_int(
                 section.get("max_total_memory_mb"), "max_total_memory_mb", lo=0

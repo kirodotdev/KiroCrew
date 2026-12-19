@@ -41,6 +41,7 @@ from kiro_crew.chat_attachments import (
     stage_attachments_removal,
 )
 from kiro_crew.context_assembly.replay import is_steered_wake
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_IDLE_TTL,
@@ -511,6 +512,10 @@ class SessionMetadataProjection:
         not wait on the flush; a write that landed in between is merged again under
         the lock.
         """
+        if runtime_fabric_on() and "tab_id" in fields:
+            from kiro_crew.history_projection_reads_fabric import update_metadata
+
+            return update_metadata(self, key, fields)
         rewrite_metadata_line(
             self._log,
             key,
@@ -594,7 +599,12 @@ class SessionMetadataProjection:
             if after_commit_under_lock is not None:
                 after_commit_under_lock()
         if "tab_id" in fields:
-            self._log.invalidate_tab_id_cache()
+            if runtime_fabric_on():
+                from kiro_crew.history_projection_reads_fabric import index_new_tab_id
+
+                index_new_tab_id(self._log, key, metadata.get("tab_id"), fields["tab_id"])
+            else:
+                self._log.invalidate_tab_id_cache()
         return True
 
     def _update_metadata_locked(self, key: str, fields: dict, *, durable: bool = False) -> bool:

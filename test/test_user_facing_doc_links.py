@@ -23,6 +23,7 @@ REPO_RELATIVE_DOC = re.compile(r"(?<![/\w])docs/[\w./-]+\.md")
 MODULES = (
     "sandbox_cgroup.py",
     "sandbox_slice.py",
+    "sandbox_slice_reclaim.py",
     "sandbox_wrap.py",
     "cli_setup.py",
     "dashboard/messaging_api/slack_workspace.py",

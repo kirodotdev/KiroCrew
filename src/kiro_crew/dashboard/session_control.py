@@ -79,6 +79,7 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.crew_filing",
     "kiro_crew.dashboard.session_control_parts.session_create_pins",
     "kiro_crew.dashboard.session_control_parts.worker_skills",
+    "kiro_crew.dashboard.session_control_parts.spawn_edge",
     "kiro_crew.dashboard.session_control_parts.session_create_folder",
     "kiro_crew.dashboard.session_control_parts.session_create_guards",
     "kiro_crew.dashboard.session_control_parts.session_create",
@@ -142,6 +143,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _outside_reach,
         _owner_tab_conductor,
         _ran_a_code_channel,
+        _refuse_if_crew_paused,
         _sel_off_loop,
         _slots_sharing_identity,
         _store_is_member_owned,
@@ -306,9 +308,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _dispatching_crewmate,
         _hands_off_to_own_worker,
         _inherited_project_dir,
-        _record_spawn,
-        _refuse_if_crew_paused,
-        _register_spawn_pending_edge,
         create_session,
     )
     from kiro_crew.dashboard.session_control_parts.session_create_folder import (  # noqa: F401
@@ -465,6 +464,10 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         is_slack_thread,
         slack_owner_dm_refusal,
     )
+    from kiro_crew.dashboard.session_control_parts.spawn_edge import (  # noqa: F401
+        _record_spawn,
+        _register_spawn_pending_edge,
+    )
     from kiro_crew.dashboard.session_control_parts.target_authorization import (  # noqa: F401
         _DENY_CODE_CHANNEL,
         _DENY_OPERATION,
@@ -597,6 +600,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.state import note_new_worker  # noqa: F401
     from kiro_crew.dashboard.state import read_worker_execution  # noqa: F401
     from kiro_crew.dashboard.stop_retry import allow_escalation  # noqa: F401
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: F401
     from kiro_crew.effort import EFFORT_LEVELS  # noqa: F401
     from kiro_crew.effort import is_valid_effort  # noqa: F401
     from kiro_crew.execution_context import ExecutionContext  # noqa: F401
@@ -645,3 +649,4 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.validation import MODEL_PICKER_HIDDEN_MODEL_ID_RE  # noqa: F401
     from kiro_crew.validation import SESSION_COLOR_CHOICES  # noqa: F401
     from kiro_crew.validation import SESSION_PALETTE_SIZE  # noqa: F401
+    from kiro_crew.validation_parts.input_bounds import max_broadcast_targets  # noqa: F401

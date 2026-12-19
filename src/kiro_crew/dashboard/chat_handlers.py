@@ -104,10 +104,12 @@ from kiro_crew.dashboard.chat_api import prompt_queue as _owner_prompt_queue
 from kiro_crew.dashboard.chat_api import resume as _owner_resume
 from kiro_crew.dashboard.chat_api import resume_identity as _owner_resume_identity
 from kiro_crew.dashboard.chat_api import resume_live as _owner_resume_live
+from kiro_crew.dashboard.chat_api import resume_redact as _owner_resume_redact
 from kiro_crew.dashboard.chat_api import resume_window as _owner_resume_window
 from kiro_crew.dashboard.chat_api import send_binding as _owner_send_binding
 from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
 from kiro_crew.dashboard.chat_api import send_gates as _owner_send_gates
+from kiro_crew.dashboard.chat_api import send_prep as _owner_send_prep
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
 from kiro_crew.dashboard.chat_api import (
@@ -123,6 +125,7 @@ from kiro_crew.dashboard.chat_api import slot_lifecycle as _owner_slot_lifecycle
 from kiro_crew.dashboard.chat_api import slot_model as _owner_slot_model
 from kiro_crew.dashboard.chat_api import slot_nest_parent as _owner_slot_nest_parent
 from kiro_crew.dashboard.chat_api import slot_note as _owner_slot_note
+from kiro_crew.dashboard.chat_api import slot_ownership as _owner_slot_ownership
 from kiro_crew.dashboard.chat_api import slot_repair as _owner_slot_repair
 from kiro_crew.dashboard.chat_api import slot_settings as _owner_slot_settings
 from kiro_crew.dashboard.chat_api import slot_summary as _owner_slot_summary
@@ -161,8 +164,6 @@ from kiro_crew.dashboard.chat_api.app_admission import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_api.chat_send import (  # noqa: F401
     _api_chat_send,
-    _send_harness_command,
-    _sweep_stale_permissions,
     api_chat,
 )
 from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
@@ -252,8 +253,6 @@ from kiro_crew.dashboard.chat_api.prompt_queue import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.resume import (  # noqa: F401
     _hydrate_slot_from_history,
     _materialise_slot_from_history,
-    _normalise_structured_content,
-    _redact_history_rows,
     _resume_refusal_response,
     _resume_slot_from_history_noted,
     api_chat_slot_resume,
@@ -266,6 +265,10 @@ from kiro_crew.dashboard.chat_api.resume_live import (  # noqa: F401
     _live_slot_for_resume,
     _live_slot_resume_payload,
     _resume_session_identity,
+)
+from kiro_crew.dashboard.chat_api.resume_redact import (  # noqa: F401
+    _normalise_structured_content,
+    _redact_history_rows,
 )
 from kiro_crew.dashboard.chat_api.resume_window import (  # noqa: F401
     _reconcile_slot_window,
@@ -280,6 +283,10 @@ from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
     _composer_locked_answer,
     _send_id_of,
     _settle_send_race,
+)
+from kiro_crew.dashboard.chat_api.send_prep import (  # noqa: F401
+    _send_harness_command,
+    _sweep_stale_permissions,
 )
 from kiro_crew.dashboard.chat_api.session_relaunch import (  # noqa: F401
     _report_reload_respawn,
@@ -410,8 +417,6 @@ from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _restore_slot_nudge_loop,
     _retire_resource_subscriptions,
     _retire_slot_nudge_loop,
-    _session_still_live,
-    _slot_still_ours,
     _timed_close_stage,
     api_chat_slot_delete,
     api_chat_slots_cleanup,
@@ -451,6 +456,10 @@ from kiro_crew.dashboard.chat_api.slot_note import (  # noqa: F401
     api_chat_slot_note,
     deliver_note,
     write_slot_note,
+)
+from kiro_crew.dashboard.chat_api.slot_ownership import (  # noqa: F401
+    _session_still_live,
+    _slot_still_ours,
 )
 from kiro_crew.dashboard.chat_api.slot_repair import (  # noqa: F401
     api_chat_slot_repair_images,
@@ -1610,6 +1619,7 @@ _facade_compose(
         _owner_chat_send,
         _owner_send_decision,
         _owner_send_gates,
+        _owner_send_prep,
         _owner_conductor_close,
         _owner_continue_turn,
         _owner_crew_steer,
@@ -1621,6 +1631,7 @@ _facade_compose(
         _owner_resume,
         _owner_resume_identity,
         _owner_resume_live,
+        _owner_resume_redact,
         _owner_resume_window,
         _owner_send_binding,
         _owner_session_relaunch,
@@ -1636,6 +1647,7 @@ _facade_compose(
         _owner_slot_model,
         _owner_slot_nest_parent,
         _owner_slot_note,
+        _owner_slot_ownership,
         _owner_slot_repair,
         _owner_slot_settings,
         _owner_slot_summary,

@@ -190,3 +190,21 @@ DEFAULT_SEARCH_SCAN_WINDOW = 2000
 # Bot's own chat) may hold. What an install that never sets the key runs with, and
 # what an unreadable value falls back to. Bounds: ``sections_limits``.
 DEFAULT_MAX_PER_CREATOR = 50
+#: The default where chats share nothing, one process a session (``limits_off.unless_unshared``).
+UNSHARED_MAX_PER_CREATOR = DEFAULT_MAX_PER_CREATOR
+#: What the runtime fabric reads when the owner stored no number: 256, so one conductor
+#: can dispatch 100 workers at once. A session on a shared process costs megabytes,
+#: and the 500-session ceiling still holds (``limits_off.unless_unshared``).
+FABRIC_MAX_PER_CREATOR = 256
+# agent.chat_runtime_sharing_max_sessions -- how many sessions one shared chat process
+# serves.
+DEFAULT_CHAT_RUNTIME_SHARING_MAX_SESSIONS = 10
+#: What the runtime fabric reads when the owner stored no number.
+FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS = 64
+# agent.subagent_auto_max -- the auto sub-agent cap. Clamp: ``sections_limits``.
+DEFAULT_SUBAGENT_AUTO_MAX = 32
+#: The default where chats share nothing, one process a session (``limits_off.unless_unshared``).
+UNSHARED_SUBAGENT_AUTO_MAX = DEFAULT_SUBAGENT_AUTO_MAX
+#: What the runtime fabric reads when the owner stored no number: a fixed bound on
+#: runaway fan-out, not a memory figure (the agent budget prices every start).
+FABRIC_SUBAGENT_AUTO_MAX = 64

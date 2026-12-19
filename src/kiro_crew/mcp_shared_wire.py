@@ -464,9 +464,12 @@ def _start_stdin_pump(stdin) -> "queue.Queue[Any]":
     frames: "queue.Queue[Any]" = queue.Queue(maxsize=STDIN_PUMP_MAX_FRAMES)
 
     def _pump() -> None:
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        fabric = runtime_fabric_on()  # on, the direct read is sized; off, main's read
         while True:
             try:
-                msg = _read_message(stdin)
+                msg = _frame_within(stdin, None, None) if fabric else _read_message(stdin)
             except BaseException as exc:  # noqa: BLE001 - re-raised by the loop
                 frames.put(exc)
                 return
@@ -491,14 +494,27 @@ def _frame_within(
     fires (a worker or a step finished).
     """
     if pump is None:
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
         if timeout is not None and not _stdin_holds_a_line(stdin):
             wake_fd = wake.read_fd if wake is not None else None
             waits: list[Any] = [stdin] if wake_fd is None else [stdin, wake_fd]
-            ready = select.select(waits, [], [], timeout)[0]
+            if runtime_fabric_on():
+                # Read where it is defined at each wait: the ``mcp_shared`` facade serves
+                # this module's globals, and the helper is not one of its names.
+                from kiro_crew.platform_compat_fdwait import wait_readable  # noqa: PLC0415
+
+                ready = wait_readable(waits, timeout)
+            else:
+                ready = select.select(waits, [], [], timeout)[0]
             if wake_fd is not None and wake_fd in ready:
                 wake.drain()
             if not any(r is stdin for r in ready):
                 return NO_FRAME
+        if runtime_fabric_on():  # sized as read: the early reads come before the loop
+            from kiro_crew.mcp_frame_bytes import read_frame  # noqa: PLC0415
+
+            return read_frame(stdin)
         return _read_message(stdin)
     while True:
         try:

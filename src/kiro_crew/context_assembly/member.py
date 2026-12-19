@@ -1015,8 +1015,13 @@ def ledger_rules_block(key: str) -> str:
     """
     from kiro_crew import agent as agent_mod
     from kiro_crew import crewmate_prompts
+    from kiro_crew.edition_locks import runtime_fabric_on
 
     rules = agent_mod._LEDGER_CONDUCTOR_RULES
+    if runtime_fabric_on():
+        from kiro_crew import fabric_texts  # noqa: PLC0415 -- on only
+
+        rules = fabric_texts.rules(rules)
     return _fill(key, **{name: rules[name].strip() for name in crewmate_prompts.placeholders(key)})
 
 

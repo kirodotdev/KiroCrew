@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         RECLAIMED,
         SECONDARY_LOOPBACK_FOR,
         DashboardState,
+        agent_ipc,
         chmod_socket_0600,
         dashboard_socket_path,
         logger,
@@ -282,7 +283,7 @@ def _bind_once(host: str, port: int) -> socket.socket:
         # serve anything: connections queue in the backlog until
         # SockSite.start() attaches the HTTP protocol, so the boot pass stays
         # race-free and an early child callback waits instead of being refused.
-        sock.listen(128)
+        sock.listen(agent_ipc.fabric_backlog().get("backlog", 128))
     except BaseException:
         sock.close()
         raise
@@ -534,7 +535,7 @@ async def _start_secondary_loopback_site(
         await asyncio.to_thread(run_marker.write_login_host, port, held)
         return None
     try:
-        site = web.SockSite(runner, sock)
+        site = web.SockSite(runner, sock, **agent_ipc.fabric_backlog())
         await site.start()
     except Exception as exc:
         with contextlib.suppress(OSError):
@@ -615,7 +616,7 @@ async def _start_dashboard_unix_site(runner: web.AppRunner, port: int) -> Path |
             subprocess_executor(), platform_compat.make_owner_only_dir, path.parent
         )
         await loop.run_in_executor(subprocess_executor(), _remove_stale_unix_socket, path)
-        unix_site = web.UnixSite(runner, str(path))
+        unix_site = web.UnixSite(runner, str(path), **agent_ipc.fabric_backlog())
         await unix_site.start()
         await loop.run_in_executor(subprocess_executor(), chmod_socket_0600, path)
         logger.info("dashboard internal API also listening on unix socket %s", path)

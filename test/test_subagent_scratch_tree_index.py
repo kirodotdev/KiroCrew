@@ -14,6 +14,8 @@ import pytest
 from conftest import requires_symlinks
 from kiro_crew import agent_scratch as sc
 from kiro_crew import agent_scratch_trees as trees
+from kiro_crew import agent_scratch_trees_fabric as trees_fabric
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.testing.wait import await_until, default_timeout
 
 _UNALLOCATABLE_PID = 99_999_999_999
@@ -27,6 +29,9 @@ def isolated_tree_bindings(_floor_monkeypatch) -> None:
     _floor_monkeypatch.setattr(trees, "_TREE_INDEX_UNPERSISTED", set(), raising=False)
     _floor_monkeypatch.setattr(trees, "_TREE_INDEX_RETIRED_TICKET", -1, raising=False)
     _floor_monkeypatch.setattr(trees, "_TREE_INDEX_DISK_SNAPSHOT", None, raising=False)
+    _floor_monkeypatch.setattr(trees_fabric, "_ROWS_AT_LAST_PRUNE", 0, raising=False)
+    _floor_monkeypatch.setattr(trees_fabric, "_LIVE_AT_LAST_SWEEP", 0, raising=False)
+    _floor_monkeypatch.setattr(trees_fabric, "_INDEX_PARSED", None, raising=False)
 
 
 @pytest.fixture(name="scratch_root")
@@ -1196,6 +1201,129 @@ class TestAResumedKeyRejoinsItsTree:
                 assert "dashboard:chat-1" not in trees._TREE_INDEX_LIVE
         finally:
             await mgr.close_all()
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+class TestABurstOfStartsStatsEachTreeBoundedTimes:
+    """A burst of N starts stats each tree a bounded number of times, not N^2.
+
+    The runtime fabric's; off every write prunes and every admit sweeps, as on main.
+    """
+
+    def test_a_hundred_records_stat_far_fewer_than_n_squared(
+        self, scratch_root: Path, monkeypatch
+    ) -> None:
+        scratch_root.mkdir(parents=True)
+        monkeypatch.setattr(trees_fabric, "_ROWS_AT_LAST_PRUNE", 0)
+        monkeypatch.setattr(trees_fabric, "_LIVE_AT_LAST_SWEEP", 0)
+        stats = {"n": 0}
+        real = sc._is_plain_dir
+
+        def counted(path):
+            stats["n"] += 1
+            return real(path)
+
+        monkeypatch.setattr(sc, "_is_plain_dir", counted)
+        made = []
+        for i in range(100):
+            tree = scratch_root / f"dashboard-chat-{i}-{i:08x}"
+            tree.mkdir()
+            made.append(tree)
+            assert trees.record_tree(f"dashboard:chat-{i}", tree)
+        assert stats["n"] < 100 * 100 // 10
+        assert all(trees.recorded_tree(f"dashboard:chat-{i}") == t for i, t in enumerate(made))
+
+    def test_a_reclaimed_tree_is_never_handed_back_before_the_prune(
+        self, scratch_root: Path, monkeypatch
+    ) -> None:
+        scratch_root.mkdir(parents=True)
+        monkeypatch.setattr(trees_fabric, "_ROWS_AT_LAST_PRUNE", 1000)
+        monkeypatch.setattr(trees_fabric, "_LIVE_AT_LAST_SWEEP", 1000)
+        gone = scratch_root / "dashboard-chat-1-abcdef01"
+        gone.mkdir()
+        trees.record_tree("dashboard:chat-1", gone)
+        gone.rmdir()
+        other = scratch_root / "dashboard-chat-2-12345678"
+        other.mkdir()
+        trees.record_tree("dashboard:chat-2", other)
+        assert trees.recorded_tree("dashboard:chat-1") is None
+
+
+class TestOffTheIndexIsMains:
+    """With the runtime fabric off: a prune on every write, a parse on every read."""
+
+    def test_a_gone_tree_leaves_the_disk_rows_at_the_next_write(
+        self, scratch_root: Path, monkeypatch
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+        scratch_root.mkdir(parents=True)
+        monkeypatch.setattr(trees_fabric, "_ROWS_AT_LAST_PRUNE", 1000)
+        monkeypatch.setattr(trees_fabric, "_LIVE_AT_LAST_SWEEP", 1000)
+        gone = scratch_root / "dashboard-chat-1-abcdef01"
+        gone.mkdir()
+        trees.record_tree("dashboard:chat-1", gone)
+        gone.rmdir()
+        other = scratch_root / "dashboard-chat-2-12345678"
+        other.mkdir()
+        trees.record_tree("dashboard:chat-2", other)
+        assert set(trees._read_tree_index(scratch_root)) == {"dashboard:chat-2"}
+        assert "dashboard:chat-1" not in trees._TREE_INDEX_LIVE
+
+    def test_every_read_parses_the_index(self, scratch_root: Path, monkeypatch) -> None:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+        scratch_root.mkdir(parents=True)
+        tree = scratch_root / "dashboard-chat-0-00000000"
+        tree.mkdir()
+        trees.record_tree("dashboard:chat-0", tree)
+        loads = {"n": 0}
+        real = json.loads
+
+        def counted(raw, *a, **k):
+            loads["n"] += 1
+            return real(raw, *a, **k)
+
+        monkeypatch.setattr(trees.json, "loads", counted)
+        trees._read_tree_index(scratch_root)
+        trees._read_tree_index(scratch_root)
+        assert loads["n"] == 2
+        assert trees_fabric._INDEX_PARSED is None
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+class TestTheIndexParseIsReusedOnlyForTheSameFile:
+    def test_an_unchanged_index_is_parsed_once_and_reads_the_same(self, scratch_root, monkeypatch):
+        scratch_root.mkdir(parents=True)
+        monkeypatch.setattr(trees_fabric, "_INDEX_PARSED", None)
+        for i in range(3):
+            tree = scratch_root / f"dashboard-chat-{i}-{i:08x}"
+            tree.mkdir()
+            trees.record_tree(f"dashboard:chat-{i}", tree)
+        loads = {"n": 0}
+        real = json.loads
+
+        def counted(raw, *a, **k):
+            loads["n"] += 1
+            return real(raw, *a, **k)
+
+        monkeypatch.setattr(trees.json, "loads", counted)
+        first = trees._read_tree_index(scratch_root)
+        second = trees._read_tree_index(scratch_root)
+        assert first == second and len(first) == 3
+        assert loads["n"] == 0  # the write above already parsed this file
+        first["dashboard:chat-0"] = "tampered"
+        assert trees._read_tree_index(scratch_root)["dashboard:chat-0"] != "tampered"
+
+    def test_a_rewritten_index_is_parsed_again(self, scratch_root, monkeypatch):
+        scratch_root.mkdir(parents=True)
+        tree = scratch_root / "dashboard-chat-1-abcdef01"
+        tree.mkdir()
+        trees.record_tree("dashboard:chat-1", tree)
+        index = scratch_root / trees.TREE_INDEX_FILENAME
+        # Replaced as this module writes it: a new file renamed over the old one.
+        fresh = scratch_root / "index.tmp"
+        fresh.write_text(json.dumps({"dashboard:chat-9": tree.name}), encoding="utf-8")
+        replace_with_retry(fresh, index)
+        assert trees._read_tree_index(scratch_root) == {"dashboard:chat-9": tree.name}
 
 
 @pytest.mark.asyncio

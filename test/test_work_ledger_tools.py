@@ -41,14 +41,14 @@ WORKER_B = "chat-b-worker"
 
 
 @pytest.fixture(autouse=True)
-def _isolated_home(tmp_path, monkeypatch):
+def _isolated_home(tmp_path, _floor_monkeypatch):
     """Every test writes into its own data home, never the live one."""
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     yield
 
 
 @pytest.fixture(autouse=True)
-def _open_route(monkeypatch):
+def _open_route(_floor_monkeypatch):
     """Bypass session recognition/restriction (their own suites cover them).
 
     Several tests below re-patch these to assert the refusals still fire, so the
@@ -65,16 +65,16 @@ def _open_route(monkeypatch):
     async def _recognized(*a: Any, **k: Any) -> None:
         return None
 
-    monkeypatch.setattr(routes, "_recognize_session", _recognized)
-    monkeypatch.setattr(routes, "_is_restricted_session", lambda *a: False)
-    monkeypatch.setattr(routes, "reaches_a_channel", lambda state, sk: False)
+    _floor_monkeypatch.setattr(routes, "_recognize_session", _recognized)
+    _floor_monkeypatch.setattr(routes, "_is_restricted_session", lambda *a: False)
+    _floor_monkeypatch.setattr(routes, "reaches_a_channel", lambda state, sk: False)
     # The routes record every write into the caller's crew log and refuse when
     # they cannot: a ``MagicMock`` state resolves no unit, so the gate is opened
     # here and the append is swallowed. ``test_work_ledger_projection.py`` drives
     # the gate and the recorded entries themselves.
-    monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
-    monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
-    monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
+    _floor_monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
+    _floor_monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
+    _floor_monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
 
 
 class _Slot:
@@ -484,7 +484,8 @@ async def test_item_closed_is_409_for_both_halves():
 
 
 @pytest.mark.asyncio
-async def test_item_cap_exceeded_is_409():
+async def test_item_cap_exceeded_is_409(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     await two_by_two()
     # Past the goal's default concurrency cap of 6, so the store's open cap bites.
     status, _ = await _record(
@@ -584,7 +585,8 @@ async def test_the_read_carries_the_goal_total_and_no_item_cap():
 
 
 @pytest.mark.asyncio
-async def test_a_cap_past_its_ceiling_is_refused_400():
+async def test_a_cap_past_its_ceiling_is_refused_400(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     await two_by_two()
     # The removed ``item_cap`` is refused as an unknown field.
     status, body = await _record(CONDUCTOR_A, {"action": "goal", "item_cap": 20})
@@ -595,9 +597,10 @@ async def test_a_cap_past_its_ceiling_is_refused_400():
     assert status == 400
 
 
-def test_the_tool_schemas_spell_the_stores_cap_ceilings():
+def test_the_tool_schemas_spell_the_stores_cap_ceilings(monkeypatch):
     """The MCP schema and the validator quote the store's own ceilings, so a value the
     schema admits is never one the store then refuses under a different code."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import mcp_work
 
     record = validation.WORK_LEDGER_RECORD_SCHEMA

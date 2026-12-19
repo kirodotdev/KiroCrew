@@ -3159,6 +3159,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.runtime-fabric",
+    "label": "Runtime Fabric",
+    "labelKey": "pages.developer.featurePreviewsTab.runtime_fabric",
+    "description": "Takes effect after a restart.",
+    "hint": "On: automated sessions (a conductor's workers, cron runs, sub-agents) and dashboard chats share a few agent engines, with limits and defaults sized for that. Off: chats run as they do without it. Takes effect after you restart Kiro Crew.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.send-pending-approvals-to-chat-apps",
     "label": "Send pending approvals to chat apps",
     "labelKey": "pages.developer.featurePreviewsTab.bridge_approvals",

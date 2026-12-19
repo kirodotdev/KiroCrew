@@ -219,8 +219,15 @@ class TestSessionSharingDecision:
         assert result is False
 
     @pytest.mark.asyncio
-    async def test_session_sharing_skipped_for_cc_overrides(self):
-        """Session sharing is NOT used when CC-specific kwargs are set."""
+    @pytest.mark.parametrize(
+        "spawn_kwargs",
+        [
+            pytest.param({"allowed_tools": ["read"]}, id="allowed_tools"),
+            pytest.param({"bare": True}, id="bare"),
+        ],
+    )
+    async def test_allowed_tools_and_bare_keep_the_dedicated_path(self, spawn_kwargs):
+        """Main's rule: a CC-specific spawn (``allowed_tools``/``bare``) does not share."""
         sessions = _mock_sessions(sharing_eligible=True)
         manager = SubagentManager(
             sessions=sessions,
@@ -234,7 +241,7 @@ class TestSessionSharingDecision:
             id="test4",
             task="hello",
             parent_session_key="dashboard:slot1",
-            allowed_tools=["read"],
+            **spawn_kwargs,
         )
         with _cfg_patch(session_sharing=True):
             result = manager._should_use_session_sharing(info)
@@ -253,6 +260,29 @@ class TestSessionSharingDecision:
         from kiro_crew.subagent import SubagentInfo
 
         info = SubagentInfo(id="test5", task="hello", parent_session_key="")
+        with _cfg_patch(session_sharing=True):
+            result = manager._should_use_session_sharing(info)
+        assert result is False
+
+    # main's own test, as main has it; it holds with the runtime fabric on too.
+    @pytest.mark.asyncio
+    async def test_session_sharing_skipped_for_cc_overrides(self):
+        """Session sharing is NOT used when CC-specific kwargs are set."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        manager = SubagentManager(
+            sessions=sessions,
+            ctx_builder=_mock_ctx_builder_auto(),
+            is_yolo=lambda: True,
+        )
+
+        from kiro_crew.subagent import SubagentInfo
+
+        info = SubagentInfo(
+            id="test4",
+            task="hello",
+            parent_session_key="dashboard:slot1",
+            allowed_tools=["read"],
+        )
         with _cfg_patch(session_sharing=True):
             result = manager._should_use_session_sharing(info)
         assert result is False
@@ -372,8 +402,8 @@ class TestPinnedModelSharing:
             pytest.param({"cfg": {"inherited_effort": "high"}}, id="config-default-effort"),
         ],
     )
-    def test_an_effort_with_the_model_pin_keeps_the_dedicated_start(self, effort):
-        """A level is applied when a process starts, never to a session that joins one."""
+    def test_an_effort_with_the_model_pin_keeps_the_dedicated_start_on_kiro(self, effort):
+        """kiro-cli reads its level from cli.json when its process starts."""
         sessions = _mock_sessions(sharing_eligible=True)
         _pinned_parent(sessions)
         with _pin_cfg_patch(**effort.get("cfg", {})) as load:
@@ -526,6 +556,25 @@ class TestPinnedModelSharing:
         assert info._session_sharing is True
         assert not info.error
         sessions.get_or_create.assert_not_awaited()
+
+    # main's own test, as main has it; it holds with the runtime fabric on too.
+    @pytest.mark.parametrize(
+        "effort",
+        [
+            pytest.param({"info": {"reasoning_effort": "high"}}, id="per-spawn-effort"),
+            pytest.param({"cfg": {"role_effort": "high"}}, id="role-effort"),
+            pytest.param({"cfg": {"inherited_effort": "high"}}, id="config-default-effort"),
+        ],
+    )
+    def test_an_effort_with_the_model_pin_keeps_the_dedicated_start(self, effort):
+        """A level is applied when a process starts, never to a session that joins one."""
+        sessions = _mock_sessions(sharing_eligible=True)
+        _pinned_parent(sessions)
+        with _pin_cfg_patch(**effort.get("cfg", {})) as load:
+            plan = self._manager(sessions)._sharing_plan(
+                self._info(model=_PIN, **effort.get("info", {})), cfg=load.return_value
+            )
+        assert plan.shared is False
 
 
 class TestSessionSharingSpawn:

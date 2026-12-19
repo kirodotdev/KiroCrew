@@ -174,6 +174,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         ProcStat _linux_proc_root read_proc_stat _LINUX_EXITED_STATES linux_pgroup_members
         linux_session_members _linux_stat_members linux_session_snapshot
         _PROC_READ_CHUNK _read_proc_file
+        linux_process_environ
         read_proc_status_int proc_child_map proc_cpu_jiffies_for_pids _proc_children
         _parse_cpu_jiffies _proc_cpu_jiffies
         """.split()),

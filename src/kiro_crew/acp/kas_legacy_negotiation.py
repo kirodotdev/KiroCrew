@@ -13,6 +13,7 @@ from typing import Any
 
 from kiro_crew.acp.kas_settings_mcp import KIRO_CLI_MCP_TIMEOUT_MS, _with_timeout
 from kiro_crew.acp.mcp_mount_check import stub_server
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 
 _MANAGED_MCP_SERVER_NAMES = frozenset(KIROCREW_BIN_MCP_SERVERS)
@@ -42,6 +43,9 @@ def _pin_legacy_negotiation(
     the top level of a session-level element, so without it there the engine
     does not wait for the server. Any other server keeps the host's defaults.
     Copies, never mutates: the caller's entries are shared.
+    With the Runtime Fabric on, an ``http`` element Crew's front put in a stub's
+    place gets that stub's ``timeout`` and ``waitForReady`` too
+    (``kas_legacy_negotiation_fabric``).
     """
     out: list[dict[str, Any]] = []
     for element in servers:
@@ -66,4 +70,8 @@ def _pin_legacy_negotiation(
             kiro = {**(kiro if isinstance(kiro, dict) else {}), **pin}
             element = {**element, "_meta": {**meta, "kiro": kiro}}
         out.append(element)
+    if runtime_fabric_on():
+        from kiro_crew.acp.kas_legacy_negotiation_fabric import pin_front_elements  # noqa: PLC0415
+
+        return pin_front_elements(out, stub_timeout_ms, unwaited)
     return out

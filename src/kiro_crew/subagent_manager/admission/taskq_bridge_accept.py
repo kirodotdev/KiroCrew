@@ -129,6 +129,7 @@ def taskq_build_record(
         # a grant too: a recovered row faces the hold again.
         "_guard_consent",
         WINDOW_ENTRY_RECOVERING,
+        "_start_backend",
     )
     durable_params = {k: v for k, v in params.items() if k not in _PROCESS_LOCAL_PARAMS}
     return _taskq.TaskRecord(

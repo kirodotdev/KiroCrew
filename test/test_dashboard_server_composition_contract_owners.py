@@ -500,6 +500,9 @@ async def test_the_watchdog_budget_falls_back_to_the_managed_service_grace(
     the watchdog is armed with the environment's budget and a fresh dump file, and
     on macOS also with the page-in reader and its shorter paging grace cap."""
     monkeypatch.setattr(server.platform_compat, "IS_MACOS", is_macos)
+    # Both cases are POSIX hosts: on a Windows runner the real flag would pick the
+    # Windows page-fault reader for the "linux" case.
+    monkeypatch.setattr(server.platform_compat, "IS_WINDOWS", False)
     steps: list[str] = []
     monkeypatch.setattr(server, "sweep_stale_dumps", lambda: steps.append("sweep"))
     monkeypatch.setattr(server, "rotate_dumps", lambda: steps.append("rotate"))
@@ -832,6 +835,7 @@ async def test_the_workflow_service_hooks_redact_announce_and_authorize(
     """The workflow service's callbacks: a run event is broadcast with its session, a
     finished run's result opens an agent turn whose prompt names the run and its
     status, and a workflow nudge goes through the shared authorization chokepoint."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     created: dict[str, Any] = {}
 
     async def _create(**kwargs: Any) -> Any:

@@ -39,6 +39,9 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
+from typing import Any
+
+from kiro_crew.edition_locks import runtime_fabric_on
 
 #: Window both budgets are measured over.
 WINDOW_SECS = 300.0
@@ -139,6 +142,12 @@ def has_create_budget(verb: str, caller_key: str, *, now: float | None = None) -
     budget = _BUDGETS.get(verb)
     if budget is None or not caller_key:
         return False
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import create_rate_limit_fabric  # noqa: PLC0415 -- on only
+
+        budget = create_rate_limit_fabric.budget(verb, budget)
+        if budget == 0:  # the owner turned the window off
+            return True
     if now is None:
         now = time.monotonic()
     cutoff = now - WINDOW_SECS
@@ -165,6 +174,12 @@ def allow_create(verb: str, caller_key: str, *, now: float | None = None) -> boo
     budget = _BUDGETS.get(verb)
     if budget is None or not caller_key:
         return False
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import create_rate_limit_fabric  # noqa: PLC0415 -- on only
+
+        budget = create_rate_limit_fabric.budget(verb, budget)
+        if budget == 0:  # the owner turned the window off
+            return True
     if now is None:
         now = time.monotonic()
     cutoff = now - WINDOW_SECS
@@ -181,6 +196,16 @@ def allow_create(verb: str, caller_key: str, *, now: float | None = None) -> boo
             return False
         bucket.append(now)
         return True
+
+
+async def wait_for_create(verb: str, caller_key: str, **kwargs: Any) -> bool:
+    """The runtime fabric's waiting create (``create_rate_limit_fabric.wait_for_create``);
+    reached only with the switch on (``caller_access._spend_create_rate``); off, False."""
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew.dashboard import create_rate_limit_fabric  # noqa: PLC0415 -- on only
+
+    return await create_rate_limit_fabric.wait_for_create(verb, caller_key, **kwargs)
 
 
 def reset_for_tests() -> None:

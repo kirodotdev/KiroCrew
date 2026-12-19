@@ -45,15 +45,14 @@ _ASK_MAX_ANSWER_LEN = (
 ) // _ASK_MAX_QUESTIONS
 
 #: One wait slice of a blocking ask, fixed server-side and shared by the
-#: gateway's wait route and the MCP tool's deferred ask step. A step holds one
-#: of DEFERRED_STEP_WORKERS threads for one slice, so with DEFERRED_PARKED_MAX
-#: cards parked the worst gap between two polls of one card is
-#: ceil(64 / 8) * 5 = 40s, well under the dashboard's 120s answer grace
-#: (_AGENT_ASK_STALE_SECS); at 20s the same queue would take 160s and an answer
-#: could go stale before its card was polled again. At 2s an idle card would cost a
-#: request every 2s, 32 requests a second at 64 cards; at 5s it is one request
-#: every 5s. The keepalive between slices still resets the ACP tool-stall
-#: watchdog long before its ``_TOOL_STALL_TIMEOUT`` (720s).
+#: gateway's wait and watch routes and the MCP tool's deferred ask step. A
+#: backend watches all its parked cards in requests of one slice each, all in
+#: flight at once (``mcp_ask_watch``), so a card is polled every slice or two
+#: at any depth, well under the dashboard's 120s answer grace
+#: (_AGENT_ASK_STALE_SECS), and an answer reaches its call within about one slice.
+#: At 2s an idle backend would send a watch request every 2s; at 5s, one every 5s.
+#: A watched call's own keepalive step still resets the ACP tool-stall watchdog
+#: long before its ``_TOOL_STALL_TIMEOUT`` (720s).
 ASK_WAIT_SLICE_SECS = 5
 
 

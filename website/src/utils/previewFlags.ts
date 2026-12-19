@@ -261,9 +261,19 @@ export const PREVIEW_DASHBOARD_STALE_WAKE = `${PREVIEW_FLAG_PREFIX}dashboard-sta
  * one process per chat. Server-only: the gateway reads
  * `dashboard.feature_previews.chat_runtime_sharing` at each session start, so
  * nothing in the dashboard reads this key. Default OFF, and OFF is one process
- * per chat as before; a change applies to chats started after it.
+ * per chat as before; a change applies to chats started after it. With
+ * {@link PREVIEW_RUNTIME_FABRIC} on, sharing follows that preview instead.
  */
 export const PREVIEW_CHAT_RUNTIME_SHARING = `${PREVIEW_FLAG_PREFIX}chat-runtime-sharing`
+
+/**
+ * Runtime Fabric: many automated sessions share a few agent engines, with the
+ * limits and defaults sized for that, and chats share processes. Server-only:
+ * the gateway reads `dashboard.feature_previews.runtime_fabric` once at start
+ * (`edition_locks.freeze_runtime_fabric`), so a change takes effect after a
+ * restart. Default OFF, and OFF keeps one process per chat as before.
+ */
+export const PREVIEW_RUNTIME_FABRIC = `${PREVIEW_FLAG_PREFIX}runtime-fabric`
 
 /**
  * KAS sub-agents: a KAS dashboard chat on the default agent runs the sub-agents
@@ -431,6 +441,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_MCP_EVENTS,
   PREVIEW_SLACK_V2,
   PREVIEW_CHAT_RUNTIME_SHARING,
+  PREVIEW_RUNTIME_FABRIC,
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_KAS_BACKGROUND_JOBS,
   PREVIEW_POD_HOST_SIGN_IN,

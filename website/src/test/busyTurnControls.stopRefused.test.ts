@@ -76,6 +76,15 @@ describe('a Stop the server refuses on the main chat', () => {
     expect(h.softStopAtMapRef.current.get(SLOT)).toBe(0)
   })
 
+  it('says a stop that is not saved yet stopped the worker, with no backend text', async () => {
+    const h = setup({ error: 'The worker is stopped, but the Stop is not saved yet.', code: 'stop_not_saved' })
+    act(() => h.result.current.stopTurn())
+    await vi.waitFor(() => expect(h.showActionError).toHaveBeenCalledWith(
+      i18nT('components.chatPane.stop_not_saved'),
+      undefined,
+    ))
+  })
+
   it('is not shown once another slot is on screen', async () => {
     const h = setup({ error: 'only the dashboard owner can stop a scheduled run', code: 'owner_only' })
     act(() => h.result.current.stopTurn())

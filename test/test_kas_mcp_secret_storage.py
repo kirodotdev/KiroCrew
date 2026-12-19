@@ -760,6 +760,27 @@ async def test_the_handshake_declares_only_when_asked_on_a_sign_in_host(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fabric_on", [False, True])
+async def test_the_handshake_serves_an_owner_prefixed_key_with_the_fabric_on_or_off(
+    tmp_path, monkeypatch, fabric_on
+):
+    """The spawn declares secret storage on either path, and the server it holds
+    stores an owner-prefixed key under the unprefixed name."""
+    _config_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric_on else "0")
+    runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
+    runtime._tool_search = None
+    caps = await runtime_spawn_launch._handshake_client_capabilities(runtime)
+    assert caps["_meta"]["kiro"]["secretStorage"] is True
+    server = runtime._mcp_secret_server
+    assert server is not None
+    owned = _OWNER + _TOKENS_KEY
+    await server.answer(kss.METHOD_SECRET_STORE, {"key": owned, "value": _TOKEN_VALUE})
+    again = await kss.SecretStorageServer().answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY})
+    assert again == {"value": _TOKEN_VALUE}
+
+
+@pytest.mark.asyncio
 async def test_a_handshake_with_the_key_off_drops_an_earlier_server(monkeypatch):
     runtime = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
     runtime._tool_search = None

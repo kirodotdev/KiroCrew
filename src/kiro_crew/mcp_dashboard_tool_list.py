@@ -18,6 +18,7 @@ import copy
 from typing import Any
 
 from kiro_crew.config.sections import AUTOCOMPACT_PCT_MAX, AUTOCOMPACT_PCT_MIN
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_instructions import SESSION_CONTROL
 from kiro_crew.mcp_shared_listing import StdioServer
 from kiro_crew.mcp_tool_titles import with_titles
@@ -1788,6 +1789,10 @@ def _list_tools() -> list[dict[str, Any]]:
     tools = with_crew_list(
         with_crew_schema(with_titles(SERVER_NAME, _tool_definitions()), crew), crew
     )
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import listed  # noqa: PLC0415 -- on only
+
+        tools = listed(tools, server=SERVER_NAME)
     tools = with_backend_schema(tools, session_harness_enabled())
     return worker_guidance.with_guidance_schema(tools, worker_guidance.enabled())
 
@@ -1813,5 +1818,8 @@ SERVER = StdioServer(
     list_tools=_list_tools,
     advertise_caller_identity=True,
     instructions=SESSION_CONTROL,
+    # One backend serves every session: each call runs off the tool thread.
+    reports_inflight=True,
+    offload_calls=True,
     before_first_request=_redeem_pickup,
 )

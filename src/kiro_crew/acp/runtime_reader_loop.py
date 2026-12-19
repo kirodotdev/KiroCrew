@@ -13,8 +13,8 @@ Instance fields written: ``_answer_tasks``, ``_last_activity``, ``_load_replay_f
 
 Instance fields read: ``_acp_backend``, ``_announced_children``, ``_announced_overflow``,
 ``_agent_capabilities``, ``_fold_mcp_frame``, ``_follow_shared_model_picker``, ``_kas_host_auth``, ``_launch_cwd_roots``,
-``_map_launch_cwd_paths``, ``_max_answer_tasks``,
-``_mcp_secret_server``, ``_native_skill_projection``, ``_process``, ``_repeated_payloads``,
+``_map_launch_cwd_paths``, ``_max_answer_tasks``, ``_note_workflow_step``,
+``_note_workflow_step_end``, ``_mcp_secret_server``, ``_native_skill_projection``, ``_process``, ``_repeated_payloads``,
 ``_session_harness_states``, ``_session_inits_in_flight``, ``_session_queues``, ``_start_collectors``,
 ``_subagent_owner``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
 ``_turn_active_sessions``, ``_workflow_sink``, ``mcp_connect_progress``,
@@ -67,6 +67,7 @@ from kiro_crew.acp.types import (
     METHOD_REQUEST_PERMISSION,
     JsonRpcMessage,
 )
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
 from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
@@ -352,7 +353,7 @@ async def _route_owned_child_frame(
     """
     opens_turn = getattr(self._session_queues.get(owner), "opens_turn", None)
     _owner_turn_active = owner in self._turn_active_sessions or (
-        opens_turn is not None and opens_turn()
+        opens_turn is not None and opens_turn(msg)
     )
     # The child is working for its owner whatever happens to the frame below --
     # answered, routed or dropped between turns -- so it counts as the owner's
@@ -456,6 +457,26 @@ async def _reader_loop(self: AcpRuntime) -> None:
         _announces_children = "subagents" in self._harness.client_capabilities
     except ValueError:
         _announces_children = False
+    # A host whose own workflow engine opens step sessions Crew never registered
+    # (``ACP_BACKENDS_NATIVE_WORKFLOWS``, today KAS): each step is learned from its
+    # ``node_start`` and routed to the run's parent (``_note_workflow_step``). Only with
+    # the runtime fabric on: off, no step is learned and its frames take main's path.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    _learns_workflow_steps = (
+        self._acp_backend in ACP_BACKENDS_NATIVE_WORKFLOWS and runtime_fabric_on()
+    )
+    # The step frames, loaded only for that runtime (main loads no workflow module
+    # here). The ends are a tuple: a peer's ``method`` may be a list or an object.
+    _step_start: str | None = None
+    _step_ends: tuple[str, ...] = ()
+    if _learns_workflow_steps:
+        from kiro_crew.kas_workflows import wire as _wf
+
+        _step_start, _step_ends = _wf.NOTIFY_NODE_START, (
+            _wf.NOTIFY_NODE_COMPLETE,
+            _wf.NOTIFY_RUN_COMPLETE,
+        )
     # The host's reader of its own session frames, resolved once with the
     # declaration above; a backend with no runtime harness reads none.
     try:
@@ -846,6 +867,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 self._answer_tasks.add(_picker_task)
                 _picker_task.add_done_callback(self._answer_tasks.discard)
                 continue
+            if _learns_workflow_steps and msg.id is None and msg.method == _step_start:
+                self._note_workflow_step(msg.params or {})
+            elif _learns_workflow_steps and msg.id is None and msg.method in _step_ends:
+                self._note_workflow_step_end(msg.method, msg.params or {})
             if not session_id and _subagent_list_update and msg.method == _subagent_list_update:
                 # Snapshot backend-internal subagent session ids before the
                 # broadcast below delivers the frame to the UI consumers.
@@ -1133,7 +1158,14 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 continue
 
             # No sessionId → genuinely global notification; broadcast to all.
-            if self._session_queues:
+            held_back = runtime_fabric_on() and is_unread_session_start_notice(msg)
+            if len(self._session_queues) > 1 and held_back:
+                # Read by no session, and KAS's session list names every session on
+                # the process (title, folder): fanned out, each co-tenant would get
+                # the others' and hold them in its queue until its next turn. With the
+                # runtime fabric off it is fanned out as on main.
+                pass
+            elif self._session_queues:
                 # Snapshot: `await queue.put` yields, and a concurrent
                 # unregister_session() could pop mid-iteration otherwise.
                 _queues = list(self._session_queues.values())

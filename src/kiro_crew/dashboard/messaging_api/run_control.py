@@ -991,6 +991,8 @@ async def _retry_failed_run(
                 _root_session_key=getattr(old, "root_session_key", None),
                 # And what a person approved for that backend (``subagent_backend_guards``).
                 _guard_consent=getattr(old, "guard_consent", None),
+                # And its line class: a retry of a person's own sub-agent is still theirs.
+                _person_child=bool(getattr(old, "person_child", False)),
                 **({"_preassigned_id": run_id} if run_id else {}),
             )
         import contextlib

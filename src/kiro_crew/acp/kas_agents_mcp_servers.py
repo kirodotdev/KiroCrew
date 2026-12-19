@@ -38,6 +38,7 @@ from kiro_crew.acp.mcp_session_report import (
     WITHHELD_SWITCHED_OFF,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_cleanup import (
     KIROCREW_BIN_MCP_SERVERS,
     MCP_REGISTRY_TYPE,
@@ -455,9 +456,21 @@ def _project_mcp_servers(
         if managed:
             # The spec's own marker copies are not a withheld credential to report.
             agent_facade.drop_policy_markers(projected)
+        # Only the fabric's lazy launcher reads the opt-out marker; off, the entry is main's.
+        lazy_env = ""
+        if runtime_fabric_on():
+            from kiro_crew.acp import kas_mcp_lazy_launch  # noqa: PLC0415
+
+            raw_env = entry.get("env")
+            if isinstance(raw_env, dict) and kas_mcp_lazy_launch.opted_out(raw_env):
+                lazy_env = kas_mcp_lazy_launch.LAZY_ENV
         withheld = _withhold_credential_fields(
             projected, managed=managed, relayed=relayed, dropped_env=dropped_env
         )
+        if lazy_env and not managed:
+            # Read before the withhold, which keeps only boolean literals: the
+            # scope's lazy wrap reads it back in the spelling the wire relays.
+            projected.setdefault("env", {})[lazy_env] = "false"
         if managed and projected.get("command"):
             # On the entry, so the child adopts this gateway's policy cache
             # whatever the engine's own environment holds.

@@ -566,8 +566,8 @@ slot_detail | _DurablePrefixMismatch | class
 slot_detail | _durable_prefix_counter | function
 slot_detail | _bounded_slot_page | function
 slot_detail | api_chat_slot_detail | async function
-resume | _normalise_structured_content | function
-resume | _redact_history_rows | function
+resume_redact | _normalise_structured_content | function
+resume_redact | _redact_history_rows | function
 resume | _materialise_slot_from_history | function
 resume | _hydrate_slot_from_history | function
 resume | api_chat_slot_resume | async function
@@ -578,7 +578,7 @@ resume_live | _live_slot_for_resume | async function
 resume_live | _live_slot_resume_payload | async function
 resume_window | _reconcile_slot_window | async function
 slot_repair | api_chat_slot_reset_conversation | async function
-slot_lifecycle | _slot_still_ours | function
+slot_ownership | _slot_still_ours | function
 slot_lifecycle | _NudgeRetireFailed | class
 slot_lifecycle | _retire_slot_nudge_loop | async function
 slot_lifecycle | _restore_slot_nudge_loop | async function
@@ -671,9 +671,9 @@ slot_settings | _turn_timeout_body_value | function
 slot_settings | _turn_timeout_payload | async function
 slot_settings | api_chat_slot_turn_timeout | async function
 slot_settings | api_chat_slot_color | async function
-chat_send | _sweep_stale_permissions | function
+send_prep | _sweep_stale_permissions | function
 send_binding | _send_binds_agent | function
-chat_send | _send_harness_command | async function
+send_prep | _send_harness_command | async function
 send_decision | steer_is_auto | function
 send_decision | decided_message_handling | async function
 chat_send | api_chat | async function
@@ -1544,7 +1544,9 @@ _SYNC_IO_PLANTS = {"time": "time.sleep(1)", "os": 'os.system("true")'}
 _SYNC_IO_REACH_PENDING = frozenset({"resume", "slot_lifecycle"})
 
 #: Owners that define no coroutine, so the gate has nothing in them to reach.
-_SYNC_ONLY_OWNERS: frozenset[str] = frozenset({"send_binding", "slot_nest_parent"})
+_SYNC_ONLY_OWNERS: frozenset[str] = frozenset(
+    {"resume_redact", "send_binding", "slot_nest_parent", "slot_ownership"}
+)
 
 
 def _sync_io_gate() -> types.ModuleType:

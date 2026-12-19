@@ -6,11 +6,47 @@ wiring, a task run's session placement, the scratch resume's tree check) reaches
 them here, so the boundary gate sees one surface and there is no second spelling of
 the preview id, the edition lock or the engine floor. The ACP module is imported on
 first call, so importing this one costs nothing.
+
+The names in ``_OWNED`` are read from their owner on every import (:pep:`562`), so
+a patch on the owner reaches them too. With the runtime fabric on, the owner of a
+name the fabric module defines is :mod:`kiro_crew.acp.chat_runtime_sharing_fabric`.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable
+import importlib
+from typing import TYPE_CHECKING, Any, Callable
+
+from kiro_crew.edition_locks import runtime_fabric_on
+
+if TYPE_CHECKING:
+    from kiro_crew.acp.chat_runtime_sharing import KAS_PER_SESSION_FIELDS as KAS_PER_SESSION_FIELDS
+    from kiro_crew.acp.chat_runtime_sharing import SHARING_ON_BY_DEFAULT as SHARING_ON_BY_DEFAULT
+    from kiro_crew.acp.chat_runtime_sharing import (
+        chat_runtime_sharing_harness_enabled as chat_runtime_sharing_harness_enabled,
+    )
+    from kiro_crew.acp.chat_runtime_sharing import (
+        chat_sharing_ineligible_reason as chat_sharing_ineligible_reason,
+    )
+    from kiro_crew.acp.chat_runtime_sharing import last_kas_ready as last_kas_ready
+    from kiro_crew.acp.chat_runtime_sharing import share_principal_of as share_principal_of
+    from kiro_crew.acp.chat_runtime_sharing_fabric import (
+        SHAREABLE_ORIGINS_POOLED as SHAREABLE_ORIGINS_POOLED,
+    )
+
+#: Each name read on each import, and the dotted name of the module it is read from.
+_OWNED = dict.fromkeys(
+    (
+        "SHARING_ON_BY_DEFAULT",
+        "chat_runtime_sharing_harness_enabled",
+        "last_kas_ready",
+        "chat_sharing_ineligible_reason",
+        "KAS_PER_SESSION_FIELDS",
+        "share_principal_of",
+        "SHAREABLE_ORIGINS_POOLED",
+    ),
+    "kiro_crew.acp.chat_runtime_sharing",
+)
 
 
 def chat_runtime_sharing_enabled(cfg: Any) -> bool:
@@ -27,6 +63,13 @@ def engine_shares_chats(version: str | None) -> bool:
     return shares(version)
 
 
+def set_share_principal_reader(reader: Callable[[str], Any] | None) -> None:
+    """Install the gateway's session-key -> creator-principal reader (``None`` removes it)."""
+    from kiro_crew.acp.chat_runtime_sharing import set_share_principal_reader as install
+
+    install(reader)
+
+
 def set_share_tree_placement_reader(reader: Callable[[str], tuple[str, bool]] | None) -> None:
     """Install the gateway's session-key -> (root, verified) reader (``None`` removes it)."""
     from kiro_crew.acp.chat_runtime_sharing import set_share_tree_placement_reader as install
@@ -41,9 +84,29 @@ def share_tree_placement_of(session_key: str) -> tuple[str, bool]:
     return placement_of(session_key)
 
 
+def __getattr__(name: str) -> Any:
+    """Read *name* from the ACP module that owns it (the fabric's own, with it on)."""
+    if name not in _OWNED:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    owner = importlib.import_module(_OWNED[name])
+    if runtime_fabric_on():
+        from kiro_crew.acp import chat_runtime_sharing_fabric as fabric  # noqa: PLC0415
+
+        owner = fabric if hasattr(fabric, name) else owner
+    return getattr(owner, name)
+
+
 __all__ = [
     "chat_runtime_sharing_enabled",
     "engine_shares_chats",
+    "set_share_principal_reader",
     "set_share_tree_placement_reader",
     "share_tree_placement_of",
+    "SHARING_ON_BY_DEFAULT",
+    "chat_runtime_sharing_harness_enabled",
+    "last_kas_ready",
+    "chat_sharing_ineligible_reason",
+    "KAS_PER_SESSION_FIELDS",
+    "share_principal_of",
+    "SHAREABLE_ORIGINS_POOLED",
 ]

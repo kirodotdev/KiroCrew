@@ -174,12 +174,13 @@ export function useSocketConnection(): SocketConnection {
       // work board as `slot_fold` deltas; a gateway without it sends whole values.
       // `slot_diff.1`: this bundle rebuilds the slot list from `slots_diff`
       // frames (see `slotList.ts`), so the gateway sends the rows that changed
-      // instead of the whole list on each coalesced push. `chunk_scope.1`:
+      // instead of the whole list on each coalesced push. `slot_diff.2`: it also
+      // applies `added`, so a new session is a delta rather than the whole list. `chunk_scope.1`:
       // stream frames only for the slots this tab names in `chunk_watch` (see
       // `chunkWatch.ts`); an older gateway sends them all.
       // `tab`: this page's id, so a guide link opens only in the tab that
       // pressed it (`guide_tab.py` on the gateway).
-      const ws = new WebSocket(`${proto}//${location.host}/api/ws?caps=slot_patch,slot_diff.1,${foldDeltaCapability},${foldApplyCapability},${chunkScopeCapability}&tab=${encodeURIComponent(TAB_ID)}`)
+      const ws = new WebSocket(`${proto}//${location.host}/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,${foldDeltaCapability},${foldApplyCapability},${chunkScopeCapability}&tab=${encodeURIComponent(TAB_ID)}`)
       wsRef.current = ws
       openedAtRef.current = 0
       startedAtRef.current = Date.now()

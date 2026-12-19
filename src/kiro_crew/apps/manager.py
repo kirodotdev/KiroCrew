@@ -135,6 +135,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_display_name,
         _app_registered_agent,
         _declared_agents,
+        _declared_reader,
         _owner_json,
         _screened_spec_path,
         app_agent_backend_refusal,
@@ -454,6 +455,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         read_config_text,
         read_endorsed_config_text,
         update_config_locked,
+    )
+    from kiro_crew.edition_locks import (  # noqa: F401
+        runtime_fabric_on,
     )
     from kiro_crew.jsonl_util import (  # noqa: F401
         open_regular_nofollow,

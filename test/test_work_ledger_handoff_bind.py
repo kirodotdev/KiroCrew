@@ -612,3 +612,42 @@ def test_a_channel_linked_receiver_is_refused_before_any_ledger_is_read(tmp_path
     assert session_ledger.ledger_key(effective_session_key(dm)) == dm_key != dm.key
     for slot in (a, b, w):
         assert session_ledger.ledger_key(effective_session_key(slot)) == slot.key
+
+
+# ── (15) a channel-linked tab never becomes a bound worker ───────────────────
+
+
+def _linked_tab(state):
+    key = "slack:1785370133.085469"
+    return _slot(state, "slack_1785370133.085469", linked_session_key=key, channel_origin=True)
+
+
+def test_a_channel_linked_tab_cannot_be_bound_by_a_conductor_that_did_not_create_it(tmp_path):
+    """No creation stamps a linked tab, so a bind to one is refused as not owned, and
+    a grant (which needs a bound worker) never writes under a link key."""
+    state = _make_state(tmp_path)
+    a, _b, _w = _team(state)
+    linked = _linked_tab(state)
+
+    async def run():
+        a1 = await _create(state, a, "A1")
+        status, body = await _bind(state, a, a1, linked)
+        assert (status, body["code"]) == (403, "worker_not_owned")
+        assert wl.read_binding(linked.key) is None
+
+    asyncio.run(run())
+
+
+def test_a_channel_linked_target_cannot_be_handed_off_with_the_right_to_bind(tmp_path):
+    state = _make_state(tmp_path)
+    a, b, _w = _team(state)
+    linked = _linked_tab(state)
+    linked._created_by = a.key  # even with a creator, the handoff refuses the target
+
+    async def run():
+        with pytest.raises(sc.SessionControlError) as refused:
+            await _hand(state, a, linked, b, bind=True)
+        assert refused.value.code == "linked_session_target"
+        assert session_managers.load() == {}
+
+    asyncio.run(run())

@@ -900,7 +900,25 @@ def _slice_dir_headroom_gb(slice_dir: Path) -> float:
 
 
 def _auto_ceiling(cfg: KiroCrewConfig) -> int:
-    """``agent.subagent_auto_max``, never below 3: the auto cap's count ceiling."""
+    """``agent.subagent_auto_max``, never below 3: the auto cap's count ceiling.
+
+    With the runtime fabric on, chats that share (or a structural refusal) and nothing
+    stored, it is ``FABRIC_SUBAGENT_AUTO_MAX`` (``limits_off.unless_unshared``). The
+    route to more is an ``agent.max_subagents`` pin."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+        from kiro_crew.config.sections_defaults import FABRIC_SUBAGENT_AUTO_MAX
+
+        try:
+            value = int(cfg.agent.subagent_auto_max)
+        except (AttributeError, TypeError, ValueError):
+            return _LEGACY_DEFAULT_MAX
+        key = "agent.subagent_auto_max"
+        return max(
+            _LEGACY_DEFAULT_MAX, limits_off.unless_unshared(key, FABRIC_SUBAGENT_AUTO_MAX, value)
+        )
     try:
         return max(_LEGACY_DEFAULT_MAX, int(cfg.agent.subagent_auto_max))
     except (AttributeError, TypeError, ValueError):
@@ -994,8 +1012,13 @@ def compute_memory_sized_parallel_cap(cfg: KiroCrewConfig, *, settled: bool = Fa
     TaskRunner never does: nothing re-checks memory when a step starts, so its
     figure keeps the whole-run reserve for what its steps build and test.
     """
-    agent = cfg.agent
-    hard_cap = max(_LEGACY_DEFAULT_MAX, agent.subagent_auto_max)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # the fabric's raised default, when it applies
+        hard_cap = _auto_ceiling(cfg)
+    else:
+        agent = cfg.agent
+        hard_cap = max(_LEGACY_DEFAULT_MAX, agent.subagent_auto_max)
     lo = _LEGACY_DEFAULT_MAX
     mem_term = _host_mem_term(cfg, settled=settled)
     if mem_term is None:

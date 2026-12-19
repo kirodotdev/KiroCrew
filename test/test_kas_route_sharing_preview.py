@@ -31,7 +31,9 @@ def preview(monkeypatch):
     import kiro_crew.acp.chat_runtime_sharing as crs
 
     state = {"on": True, "vault": True, "kas": True}
+    # ``on`` is the preview turned on by hand, the only state that moves a route.
     monkeypatch.setattr(crs, "chat_runtime_sharing_enabled", lambda cfg: state["on"])
+    monkeypatch.setattr(crs, "chat_runtime_sharing_preview_on", lambda cfg: state["on"])
     monkeypatch.setattr(
         crs, "chat_runtime_sharing_harness_enabled", lambda cfg, backend: state["kas"]
     )
@@ -74,14 +76,23 @@ def test_the_preview_off_leaves_the_relay_rules(preview):
     assert not kas_route.sharing_preview_selects_bundle(environ={})
 
 
+def test_sharing_on_by_default_moves_no_route(preview, monkeypatch):
+    """An unset preview shares on the route the spawn already takes."""
+    import kiro_crew.acp.chat_runtime_sharing as crs
+
+    monkeypatch.setattr(crs, "chat_runtime_sharing_enabled", lambda cfg: True)
+    monkeypatch.setattr(crs, "chat_runtime_sharing_preview_on", lambda cfg: False)
+    assert not kas_route.sharing_preview_selects_bundle(environ={})
+
+
 def test_the_kas_switch_off_leaves_the_relay_rules(preview):
     """KAS's own switch off: no KAS chat can share, so the spawn keeps its route."""
     preview["kas"] = False
     assert not kas_route.sharing_preview_selects_bundle(environ={})
     assert kas_route.resolve_kas_route(environ={}).reason != kas_route.REASON_SHARING_PREVIEW
-    assert not kas_harness._chat_sharing_preview_on()
+    assert not kas_harness._chat_sharing_on()
     preview["kas"] = True
-    assert kas_harness._chat_sharing_preview_on()
+    assert kas_harness._chat_sharing_on()
 
 
 def test_a_kiro_cli_pin_stays_on_kiro_cli(preview):
@@ -326,7 +337,7 @@ async def test_the_bundle_at_the_floor_is_marked_shareable(preview, monkeypatch,
     from kiro_crew.acp import kas_bundle
 
     bundle = SimpleNamespace(
-        version="0.66.104", node_version="22", node_bin=tmp_path / "n3", acp_server=tmp_path / "s"
+        version="0.66.117", node_version="22", node_bin=tmp_path / "n3", acp_server=tmp_path / "s"
     )
     monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: bundle)

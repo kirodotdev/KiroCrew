@@ -13,7 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config.loader_pipeline import ConfigDocument, build_config
-from kiro_crew.config.schema import SCHEMA_REGISTRY
+from kiro_crew.config.schema import SCHEMA_REGISTRY, served
 from kiro_crew.dashboard.handlers import config_all_settings as all_settings
 from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
 
@@ -293,6 +293,9 @@ _REVIEWED_EDITABLE = frozenset(
         # How many chat sessions one shared agent process serves before another
         # starts: a pooling size, not sharing with another person.
         "agent.chat_runtime_sharing_max_sessions",
+        # One process per person, off by default (one local user). Turning it on
+        # only splits processes; off is the shipped default either way.
+        "agent.chat_runtime_sharing_isolate_people",
         # Whether one harness's chats may pool into one agent process: the same
         # pooling, per harness, still under the preview. Not sharing with a person.
         "agent.chat_runtime_sharing_harnesses.kas",
@@ -546,6 +549,8 @@ async def test_each_declared_bound_is_the_last_value_its_loader_keeps(tmp_config
     declared = all_settings._declared_bounds()
     assert {path for path, _ in _REPLACED_SAVES} <= set(declared)
     for path, (low, high) in sorted(declared.items()):
+        if not served(path):  # a fabric key with the switch off: refused as unknown
+            continue
         step = 1 if _BY_PATH[path].type == "integer" else 0.5
         for bound, past in [(b, b + d) for b, d in ((low, -step), (high, step)) if b is not None]:
             assert _loaded(path, bound) == bound, path

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 from kiro_crew import agent_scratch, platform_compat
 from kiro_crew.acp import runtime_process_tree
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import authorize_runtime_kill
 from kiro_crew.sandbox import release_bound_agent_workspace
@@ -348,6 +349,12 @@ def _record_tree_in_background(self: AcpRuntime, *, retry_when_empty: bool = Fal
     The pass swallows its own failures, so the task never ends in an
     exception; a cancellation (loop shutdown) leaves the earlier record.
     """
+    if runtime_fabric_on():
+        # At most one pass runs and one waits per runtime (``fabric_runtime_tree_kill``).
+        from kiro_crew.acp.fabric_runtime_tree_kill import record_tree_queued  # noqa: PLC0415
+
+        record_tree_queued(self, retry_when_empty=retry_when_empty)
+        return
     scans = getattr(self, "_start_tree_scans", None)
     if scans is None:
         scans = self._start_tree_scans = set()

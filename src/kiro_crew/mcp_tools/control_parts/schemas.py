@@ -18,6 +18,7 @@ from typing import Any
 
 from kiro_crew.autonudge_judge_phrases import ending_phrase, screen_phrase
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_tools._limits import _MONITOR_DEFAULT_MAX_CYCLES
 from kiro_crew.monitoring.limits import DEFAULT_RUNTIME_CEILING_SECS, runtime_ceiling_secs
 from kiro_crew.monitoring.models import (
@@ -169,7 +170,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             runtime_ceiling = runtime_ceiling_secs()
         except Exception:
             logger.debug("monitor runtime descriptor unavailable; using default", exc_info=True)
-    return [
+    tools: list[dict[str, Any]] = [
         {
             "name": "task_run",
             "description": (
@@ -1357,3 +1358,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             },
         },
     ]
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import listed  # noqa: PLC0415 -- on only
+
+        return listed(tools)
+    return tools

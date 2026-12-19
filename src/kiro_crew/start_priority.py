@@ -62,6 +62,8 @@ _FOREGROUND_BYPASS_LIMIT = 4
 START_QUEUE_COLD_START = "cold-start"
 START_QUEUE_ADMISSION = "spawn admission"
 START_QUEUE_SESSION_NEW = "session/new"
+# Not a permit queue either: a shared process's start places (``runtime_ownership``).
+START_QUEUE_START_PLACE = "start place"
 # Not a permit queue: the per-parent lock a shared-path subagent waits on while a
 # sibling spawns the parent's companion runtime, which it pauses its start clock
 # across like one.

@@ -617,10 +617,13 @@ def generic_spec(path: str) -> dict[str, Any] | None:
 
     Only for a key with no curated rule in ``_EDITABLE_CONFIG``: the caller asks
     that table first. The rule carries ``"generic": True`` so the handler applies
-    the strict type check and allows ``unset``.
+    the strict type check and allows ``unset``. A key the schema does not serve
+    (``config.schema.served``) has none, as an unknown key.
     """
+    from kiro_crew.config.schema import served
+
     entry = _entries().get(path)
-    if entry is None or not _shown(entry) or _blocked(entry):
+    if entry is None or not served(path) or not _shown(entry) or _blocked(entry):
         return None
     control = _control_from_schema(entry)
     if control is None:
@@ -642,7 +645,9 @@ def descriptor(entry: Any) -> dict[str, Any] | None:
     ``off_value``.
     ``resettable`` is true when ``unset`` may remove the stored value.
     """
-    if not _shown(entry):
+    from kiro_crew.config.schema import served
+
+    if not _shown(entry) or not served(entry.path):
         return None
     from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
 

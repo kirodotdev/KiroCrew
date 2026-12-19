@@ -33,7 +33,6 @@ from kiro_crew.dashboard.project_mcp_cards import (
     offer_cards_for_refused_start,
     offer_project_mcp_cards,
 )
-from kiro_crew.dashboard.slot_queue_repository import UNREADABLE_SOURCE_CHANNEL
 from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
@@ -42,6 +41,7 @@ from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
 from kiro_crew.requested_start_agent import requested_start_agent
 from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
+from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -50,7 +50,10 @@ if TYPE_CHECKING:
         ResolvedBindings,
         SessionBusyError,
         _AppAgentNotLoaded,
+        _channels_judging_turn,
         _MemoryUnavailable,
+        _refuse_channel_turn,
+        _source_channel_mismatch,
         capabilities_of,
         crew_log_emit,
         effective_session_key,
@@ -224,71 +227,6 @@ def _check_owner(turn) -> tuple[str | None, str]:
     return app_agent_launch_plan(turn.owner_app, turn.owner_agent, turn._owner_backend)
 
 
-def _channels_judging_turn(turn, slot) -> tuple[str, ...]:
-    """The Slack channels whose configured agent a turn must run on.
-
-    The channels a producer stamped win, whatever the slot is linked to now.
-    A stamp is a restriction, so it is judged even on a turn that lost its
-    channel-origin flag (a queued reply restored after a restart). A
-    channel-origin turn nobody stamped falls back to the slot's linked channel.
-    """
-    stamped = getattr(turn, "_directive_source_channels", ()) or ()
-    if isinstance(stamped, tuple):
-        channels = tuple(ch for ch in stamped if isinstance(ch, str) and ch)
-        if channels:
-            return channels
-    if not getattr(turn, "_directive_channel_origin", False):
-        return ()
-    if getattr(slot, "_slack_linked", False):
-        linked = getattr(slot, "_slack_channel", "")
-        if isinstance(linked, str) and linked:
-            return (linked,)
-    return ()
-
-
-async def _source_channel_mismatch(channels: tuple[str, ...], slot, session_key: str) -> str | None:
-    """The agent one of *channels* requires that *slot* does not run, or None.
-
-    ``"<unknown>"`` when it cannot be named, including a restored source channel
-    that could not be read. Judged against the execution record the turn will
-    run on, read off the loop.
-    """
-    from kiro_crew.slack.handler import linked_slot_channel_mismatch
-
-    for channel in channels:
-        if channel == UNREADABLE_SOURCE_CHANNEL:
-            return "<unknown>"
-        required = await linked_slot_channel_mismatch(channel, slot, session_key)
-        if required is not None:
-            return required
-    return None
-
-
-def _refuse_channel_turn(slot, operation: str) -> None:
-    """Log, audit and tell the session that a channel's words were not run."""
-    from kiro_crew.dashboard import gateway_notice as gn
-
-    logger.warning(
-        "refusing a channel message on slot %s: its agent is not the channel's",
-        redact_log_via_context(slot.key),
-    )
-    sel().log_api_access(
-        caller=f"slot={slot.key}",
-        operation=operation,
-        outcome="denied",
-        source="channel_agent_pinned",
-        resources=f"slot={slot.key}",
-        error="channel message on a session off its Slack channel's agent",
-    )
-    slot.append(
-        "notice",
-        "⚠ A message from a Slack channel was not run: this session's agent is"
-        " not the agent that channel uses.",
-        "msg msg-info",
-        meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CHANNEL_MESSAGE_NOT_RUN),
-    )
-
-
 def _retire_discord_option_selects(session_key: str) -> None:
     """Retire the Discord option menus this session posted, as a new turn does.
 
@@ -341,6 +279,17 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _prompt_depth = turn._prompt_depth
     _synthetic_recovery_turn = turn._synthetic_recovery_turn
     _turn_priority = turn._turn_priority
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+        cpu_lane.set_priority(_turn_priority)  # this turn's builds wait at its priority
+        if _turn_priority is StartPriority.FOREGROUND:
+            # A person waits on this turn: no new background build starts until its prompt
+            # is built (released at ``prompt_built`` in _run_chat), so it is not starved.
+            cpu_lane.person_turn_begin(turn)
+            cpu_lane.person_frame_open(turn)  # closed at its stream's first event, or its end
     client = turn.client
     first_word = turn.first_word
     is_slash = turn.is_slash
@@ -526,7 +475,14 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             return _Flow.END
 
     try:
-        cfg = await asyncio.to_thread(KiroCrewConfig.load)
+        if runtime_fabric_on():
+            from kiro_crew.config import live as _live  # noqa: PLC0415 -- on only
+
+            cfg = _live.snapshot()
+            if not cfg:
+                cfg = await asyncio.to_thread(KiroCrewConfig.load)
+        else:
+            cfg = await asyncio.to_thread(KiroCrewConfig.load)
         loaded_cfg = cfg
         provider_name = cfg.agent.provider
         turn.provider_name = provider_name
@@ -634,6 +590,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         if slot.memory_store or isinstance(exc, UnknownMemoryStore):
             raise _MemoryUnavailable(f"memory_unavailable: {exc}") from exc
 
+    turn_timing.mark("pre_claim_bindings")
     _require_current_binding(turn)
     if (
         bindings is not None
@@ -750,6 +707,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             # A token would localize only an outer frame and drop that detail.
             slot.append("error", refusal, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
             return _Flow.END
+    turn_timing.mark("pre_claim_owner")
     if bindings is not None:
         from kiro_crew.execution_context import (  # noqa: F811
             ExecutionContext,
@@ -872,6 +830,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             execution_context = tightened_execution
             turn.execution_context = execution_context
             bindings.execution_context = tightened_execution
+        turn_timing.mark("pre_claim_execution")
         # The member id is settled: the Bot list reads this turn as that Bot's.
         from kiro_crew import running_bot_turns
 
@@ -907,6 +866,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             state, slot, loaded_cfg, execution_context, start_mounts=start_mounts
         )
 
+    turn_timing.mark("pre_claim_mounts")
     # FAIL-LOUD: an app-owned slot whose agent STILL did not resolve after the
     # self-heal must NOT run the default agent — that generic-substitution is
     # the bug this whole path guards against. End the turn with a clear card
@@ -1081,6 +1041,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # thread, so a second allocation inside that window finds no unit on disk and
     # only the record can name the store it must cite.
     _previous = await _slot_predecessor_store(state.sessions, slot, session_key)
+    turn_timing.mark("pre_claim_predecessor")
     slot.latch_crew_log_previous(
         _previous.sid,
         undecided=_previous.undecided,
@@ -1121,6 +1082,14 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             # claim consumed the one-shot resume, so every later exit owes it.
             turn._slim_resume_pending = bool(is_new and resumed)
             turn.client = client
+            if runtime_fabric_on():
+                from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+                if cpu_lane.PRIORITY.get() is StartPriority.FOREGROUND:
+                    # A conductor's own turn: its claim raised it to the person's lane
+                    # (``session_parts.claims``), so background work narrows for it too.
+                    # Counted once; ``_run_chat``'s finally uncounts it.
+                    cpu_lane.person_turn_begin(turn)
             settle_effort_overlay_clear(slot, _overlay_mark, is_new=is_new, provider=client)
             if is_new:
                 # A Bot chat that just started on a harness without its app tools
@@ -1198,6 +1167,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         state.sessions.release(session_key)
         raise
     turn_timing.mark("claim_end")
+    turn_timing.lap_start("prompt")
     turn_timing.note(is_new=bool(is_new), resumed=bool(resumed))
     _clear_eager_spawn_failures(slot)
     # Held but not yet marked acquired: release it if this await is cancelled, like
@@ -1207,12 +1177,14 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             # The eager spawn skips an app-bound slot, so this turn started the
             # app agent's MCP servers; its prompt waits (bounded) for them.
             await wait_for_declared_mcp(client, APP_CHAT_MCP_WAIT_SECS, run="App chat turn")
+            turn_timing.lap("prompt", "wait_for_declared_mcp")
         _fallback = await _fallback_turn_project(
             _turn_project,
             getattr(client, "cwd", None),
             session_key,
             _allocation_kwargs.get("backend_override"),
         )
+        turn_timing.lap("prompt", "_fallback_turn_project")
     except BaseException:
         state.sessions.release(session_key)
         raise
@@ -1285,8 +1257,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 "this chat's session did not start from the app's own agent spec. "
                 "Run the command again from the command palette.",
             )
+            turn_timing.lap("prompt", "to_thread_app_agent_launch_refusal")
         else:
             refusal = await asyncio.to_thread(app_manager.app_agent_backend_refusal, owner_app)
+            turn_timing.lap("prompt", "to_thread_app_agent_backend_refusal")
         logger.warning(
             "refusing an app-owned agent turn for slot %s: claimed session off the app spec",
             redact_log_via_context(slot.key),
@@ -1447,6 +1421,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # warm retry is not ``is_new``. Only a backend whose resume honours
         # the marker ever carries one, so other turns await nothing.
         await state.sessions.aflush()
+        turn_timing.lap("prompt", "aflush")
     # AcpProvider exposes an exact bool; ``is True`` prevents a truthy mock
     # or fallback from authorizing replay. KAS and every future backend fail
     # closed even if they populate a familiar ``tool_name``.
@@ -1463,18 +1438,26 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     turn._spec_hooks = _spec_hooks
     turn._spec_hooks_unreadable = _spec_hooks_unreadable
     turn._spec_hooks_cwd = _spec_hooks_cwd
+    turn_timing.lap("prompt", "_prepare_spec_hooks")
     if is_new:
         _notice_steer_upgrade(state, slot, client)
         await deliver_kas_telemetry_note(state, client)
+        turn_timing.lap("prompt", "deliver_kas_telemetry_note")
         await _notice_seed_declined(state, slot, client)
+        turn_timing.lap("prompt", "_notice_seed_declined")
         await surface_claude_project_settings(state, slot, client)
+        turn_timing.lap("prompt", "surface_claude_project_settings")
         await _notice_unresolved_control_plane(state, slot, client)
+        turn_timing.lap("prompt", "_notice_unresolved_control_plane")
         await surface_harness_project_config(state, slot, client)
+        turn_timing.lap("prompt", "surface_harness_project_config")
         _notice_crew_left_out_mcp(state, slot, client)
         await _notice_unread_prompt_file(state, slot, client, turn)
+        turn_timing.lap("prompt", "_notice_unread_prompt_file")
         await offer_project_mcp_cards(
             state, slot, client, session_key, kiro_agent or slot.agent or ""
         )
+        turn_timing.lap("prompt", "offer_project_mcp_cards")
     # A member DM's first turn carries the four-layer member section as
     # session-start context. Record that it is at stake HERE — the moment
     # the session client exists — not at the context build: every early
@@ -1512,6 +1495,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # own session reset produces does not re-emit the row it appended.
     if is_new:
         await _surface_agent_welcome(state, slot, kiro_agent or slot.agent)
+        turn_timing.lap("prompt", "_surface_agent_welcome")
     # Member activity pointer — once per SESSION, not per turn: the log
     # answers "which sessions did this member take part in", so a per-turn
     # append would inflate every count taken from it. `slot.agent` is the
@@ -1532,6 +1516,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             via="chat",
             dedupe_session=True,
         )
+        turn_timing.lap("prompt", "to_thread_record_activity")
     # First-claim bookkeeping above also belongs to an unsupported command:
     # no later claimant sees is_new. Refuse before spending Slack OPTIONS;
     # the replay lease and member re-injection preserve undelivered context.
@@ -1541,12 +1526,14 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _kas_flow = await _turn_kas_workflows(
         turn, loaded_cfg, reconnect=_kas_reconnect, observes_run_parent=_observes_run_parent
     )
+    turn_timing.lap("prompt", "_turn_kas_workflows")
     if _kas_flow is not None:
         return _kas_flow
     if _deferred_options_expiry:
         _deferred_options_expiry = False
         turn._deferred_options_expiry = _deferred_options_expiry
         await expire_slack_options(state, session_key)
+        turn_timing.lap("prompt", "expire_slack_options")
     # Retired only now that this turn holds the session: a Discord turn that was
     # still answering while this one waited for the lease can post menus as it
     # ends, and this turn supersedes them too. Every admitted turn, an expanded
@@ -1610,6 +1597,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         _is_refusal_retry_turn=_is_refusal_retry_turn,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
     )
+    turn_timing.lap("prompt", "_settle_session_model")
     # Append-only the session's log (flag-gated, fail-soft). Written HERE rather
     # than at session acquisition, because `model` has to name what the session
     # RUNS on and that is not settled until the verdict above: a withheld pin is
@@ -1640,6 +1628,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _creator_key, _creator_sid = _crew_log_lineage(slot)
     if not _creator_key:
         await _crew_log_seed_tree(slot)
+        turn_timing.lap("prompt", "_crew_log_seed_tree")
     # Read HERE rather than at mint, because these are facts about the session
     # this log is being opened for and they are recorded as of this moment. A class
     # the session acquires LATER reaches the log through its own record: every
@@ -1778,6 +1767,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # repeating a prompt that card already shows.
     try:
         await _drain_session_init_oauth_requests(state, slot, client)
+        turn_timing.lap("prompt", "_drain_session_init_oauth_requests")
     except Exception:  # pragma: no cover — never let UI surfacing kill chat init
         logger.warning("Failed to surface pending MCP OAuth requests", exc_info=True)
 
@@ -1795,6 +1785,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # Publish this turn's session identity so managed MCP tools resolve
     # X-Session-Key; one shared writer lives in messaging.identity.
     await publish_turn_identity(state.sessions, session_key)
+    turn_timing.lap("prompt", "publish_turn_identity")
 
     # ── @prompt expansion: resolve @name to SOP/prompt content ──
     # Captured BEFORE any expansion: `@prompt` replaces `message` and
@@ -1849,6 +1840,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         and await asyncio.to_thread(user_quick_prompt, first_word) is not None
     )
     turn._is_quick_prompt = _is_quick_prompt
+    turn_timing.lap("prompt", "to_thread_user_quick_prompt")
     prompt_expanded = _is_quick_prompt
     turn.prompt_expanded = prompt_expanded
     if message.startswith("@") and not is_slash and _prompt_depth < 1 and not turn._expansions_off:
@@ -1864,6 +1856,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         )
         turn._status = _status
         turn.message = message
+        turn_timing.lap("prompt", "_expand_prompt_mention_off_loop")
         if _status == "ok":
             prompt_expanded = True
             turn.prompt_expanded = prompt_expanded

@@ -193,7 +193,11 @@ async def _initialize_workflow_service(state: DashboardState) -> None:
         # would raise the worst-case resident kiro-cli workers from 9*4=36 to
         # 9*subagent_auto_max=288 and OOM the gateway on a large host. Revisit
         # only once the pool enforces ONE aggregate worker limit.
-        _wf_concurrency = 4
+        # With the runtime fabric on, no fixed cap: every step claims the gateway's
+        # agent budget before its session starts, and the warm pool is sized from it.
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        _wf_concurrency = None if runtime_fabric_on() else 4
         # The run ceiling is unaffected by that and IS config-driven.
         _wf_timeout_secs: int | None = None
         try:

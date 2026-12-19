@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway import backend_record, hazards, lifecycle_log
 from kiro_crew.mcp_gateway.daemon import logger
 from kiro_crew.mcp_gateway.pool import BackendPool
@@ -60,6 +61,12 @@ async def _idle_sweeper(
                 )
                 if evicted:
                     logger.debug("idle sweep evicted %d backends", evicted)
+                if runtime_fabric_on():
+                    # A per-chat copy started only for a handshake and lists ends
+                    # once idle, as the lazy launcher's server does.
+                    from kiro_crew.mcp_gateway import http_per_chat  # noqa: PLC0415
+
+                    http_per_chat.stop_idle_copies()
             except Exception:  # pragma: no cover — defensive
                 logger.exception("idle sweep failed; continuing")
     except asyncio.CancelledError:
@@ -286,6 +293,10 @@ async def _backend_record_writer(pool: BackendPool, path: Path, interval: float)
     event loop and replaces the file whole, so a failed one leaves the previous
     record in place; it is retried every ``interval``.
     """
+    if runtime_fabric_on():
+        # The fabric's record also names each per-chat copy's scope unit, and a copy's
+        # start waits for the write that names it (``backend_record.publish``).
+        return await backend_record.write_loop(pool, path, interval, atomic_write)
     written: Optional[str] = None
     try:
         while True:

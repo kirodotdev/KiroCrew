@@ -2295,10 +2295,11 @@ chats. `capabilities.memory_writes` at `POST` and `PATCH /api/lessons` and at
 degrading like the tool's own ask; a person's own write (the Memory page's or the CLI's
 `dashboard:ui` key) is not asked.
 
-**`identity_proven` is true for ANY non-empty session key**, so an unattended
+**Any non-empty session key outside the `unproven` set counts as proven** (`resolve_active_scope`:
+`""`, `_bg`, `_hb` and `consolidation_gate.CONSOLIDATE_KEYS`), so an unattended
 surface that *does* carry a key — `cron:<job>`, `subagent:<id>`, `taskrunner` —
-resolves to `None` (policy-ceiling-only), **not** `deny_all_profile`; only `_bg`
-and `_hb` fall to deny-all. That is correct for every scope that remains.
+resolves to `None` (policy-ceiling-only), **not** `deny_all_profile`; only the keys in that set fall to
+deny-all. That is correct for every scope that remains.
 
 **Unattended turns at the PreToolUse gate.** A cron turn hands
 `stream_and_collect` its own `cron:<job>` session key and the agent's alias or

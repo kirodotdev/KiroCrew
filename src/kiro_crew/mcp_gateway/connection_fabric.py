@@ -1,0 +1,90 @@
+"""The runtime fabric's half of the daemon's connection owner (``daemon/connection.py``).
+
+An HTTP MCP session's connection (``http_front``): its placement, its connection
+record and the sender of each request a per-chat copy carries. Loaded only with
+the runtime fabric on; ``connection`` reads the switch and keeps main's lines when
+it is off. Outside the daemon package: only ``gatewayd`` imports a daemon owner,
+so the caller hands in the daemon's running facade.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from kiro_crew.mcp_gateway import hazards
+from kiro_crew.mcp_gateway.pool import PoolKey
+
+
+def observed_retreat(pool_key: PoolKey) -> tuple[str, ...]:
+    """The hazard codes that keep *pool_key*'s server off its shared backend, if any.
+
+    Asked for the program this launch actually runs (``hazards.launch_identity``),
+    so an upgrade or a config edit re-earns pooling.
+    """
+    return hazards.retreat_codes(
+        pool_key.server_name,
+        hazards.launch_identity(
+            pool_key.command_args_hash,
+            pool_key.effective_env_hash,
+            pool_key.binary_version,
+        ),
+    )
+
+
+def placement(
+    virtual: Any, stub_uuid: str, poolable_requested: bool, exclusive_stub_uuid: str
+) -> tuple[Any, bool, str]:
+    """``(per_chat, poolable_requested, exclusive_stub_uuid)`` for a front session.
+
+    A front session of a per-chat server (``per_chat_copy``): its own backend,
+    started from the chat engine's launch record. Only the front sets it.
+    """
+    per_chat = getattr(virtual, "per_chat", None)
+    if per_chat is not None:
+        return per_chat, False, stub_uuid
+    return None, poolable_requested, exclusive_stub_uuid
+
+
+def virtual_conn(
+    register: dict[str, Any], stub_uuid: str, pool_key: PoolKey, virtual: Any, facade: Any
+) -> Any:
+    """The connection record of an HTTP MCP session: the grant names its caller.
+
+    Indexed under the runtime the grant was made for, so a claim for that
+    runtime and session token reaches it as it reaches the session's stubs. Its
+    agents are the ones the owning gateway bound to that token for that runtime
+    (``identity._token_agents``, and again on a late binding through
+    ``_refresh_bound_agents``), as a stub of the same session gets: a
+    connection-private backend is then served its agent's declared env. *facade* is
+    the daemon's running facade, as its owners read it.
+    """
+    register.pop("stub_session_token", None)
+    conn = facade._StubConn(
+        stub_uuid,
+        [virtual.pid],
+        pool_key.human_readable(),
+        virtual.caller,
+        pid_start_ids={virtual.pid: virtual.pid_start_id},
+        stub_session_token=virtual.stub_session_token,
+    )
+    conn.attested_pids = (virtual.pid,)
+    conn.per_chat = getattr(virtual, "per_chat", None)
+    conn.request_callers = getattr(virtual, "request_callers", None)
+    conn.bound_agents = facade._token_agents(
+        virtual.stub_session_token, conn.attested_pids, conn.pid_start_ids
+    )
+    conn.register = {k: v for k, v in register.items() if k != "stub_uuid"}
+    facade._conn_index_add(conn)
+    return conn
+
+
+def sender_of(conn: Any, msg: dict[str, Any]) -> Any:
+    """The session that sent *msg* on a per-chat copy's connection, else ``None``.
+
+    A per-chat copy carries several sessions' requests on one connection. Each is
+    forwarded as the copy's caller; its audit rows also name the session that sent
+    it (``_PendingRequest.sent_by``).
+    """
+    if conn.request_callers and "method" in msg and isinstance(msg.get("id"), str):
+        return conn.request_callers.get(msg["id"])
+    return None

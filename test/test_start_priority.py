@@ -468,12 +468,20 @@ async def test_a_second_concurrent_drain_is_refused():
     assert sem._value == 1
 
 
+def _narrow_outer_cfg() -> KiroCrewConfig:
+    """A config whose ``_start_sem`` has the old 4 background permits: ``auto``
+    leaves it a barrier only, and these tests drive a queue at that width."""
+    cfg = KiroCrewConfig()
+    cfg.agent.cold_start_concurrency = MAX_CONCURRENT_COLD_STARTS
+    return cfg
+
+
 @pytest.mark.asyncio
 async def test_the_identity_sweep_barrier_finishes_under_a_foreground_stream():
     """The sweep drains ``_start_sem`` ahead of both priorities: while background
     holds its full width and person-started cold starts keep queueing, it completes
     as soon as the holders it waits for let go."""
-    mgr = SessionManager(KiroCrewConfig(), provider_factory=_mock_provider_factory())
+    mgr = SessionManager(_narrow_outer_cfg(), provider_factory=_mock_provider_factory())
     sem = mgr._start_sem
     order = _Order(sem)
     sweep: asyncio.Task | None = None
@@ -753,7 +761,7 @@ async def test_a_chat_is_not_stuck_behind_background_holders_of_the_outer_semaph
         finally:
             permit.release()
 
-    mgr = SessionManager(KiroCrewConfig(), provider_factory=factory)
+    mgr = SessionManager(_narrow_outer_cfg(), provider_factory=factory)
     tasks: list[asyncio.Task] = []
     shared = [f"share{i}" for i in range(4)]
     crons = [f"cron:job-{i}" for i in range(MAX_CONCURRENT_COLD_STARTS)]

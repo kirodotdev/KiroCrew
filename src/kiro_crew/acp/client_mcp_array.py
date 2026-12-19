@@ -89,6 +89,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.claim import send_claim
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway.session_servers import (
@@ -387,6 +388,10 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     that gates natively ignores it. Read here, AFTER the writer has run on the
     spawn path, so the value describes this session's real state.
     """
+    if runtime_fabric_on():
+        from kiro_crew.acp.mcp_array_fabric import compose_scope  # noqa: PLC0415
+
+        compose_scope(self)
     try:
         stubbed: Collection[str] = injection_server_names(
             # The same checkout the projection below resolves the agent SPEC
@@ -412,6 +417,10 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
             exc_info=True,
         )
         stubbed = frozenset()
+    if runtime_fabric_on():
+        from kiro_crew.acp.mcp_array_fabric import without_spec_side  # noqa: PLC0415
+
+        stubbed = without_spec_side(self, stubbed)
     # What this array leaves out of the spec, for the report (:meth:`_begin_session_report`):
     # set by the mirror arm below and by pi's (:meth:`_mirrorless_member_mounts`).
     self._mcp_withheld = ()
@@ -987,16 +996,21 @@ def _pooled_broker_stubs(self: AcpClient) -> list[dict[str, Any]]:
     """
     from kiro_crew.mcp_gateway.session_confinement import is_per_chat_env
 
-    return attach_stub_session_token(
-        pooled_session_servers(
-            self._mcp_gateway_overlay,
-            self._agent,
-            self._channel_id,
-            **overlay_project_scope(self.backend, self._work_dir),
-            worker_session_key=(
-                self._session_key if self.backend in MIRRORS or _keyed_pi_worker(self) else None
-            ),
+    pooled = pooled_session_servers(
+        self._mcp_gateway_overlay,
+        self._agent,
+        self._channel_id,
+        **overlay_project_scope(self.backend, self._work_dir),
+        worker_session_key=(
+            self._session_key if self.backend in MIRRORS or _keyed_pi_worker(self) else None
         ),
+    )
+    if runtime_fabric_on():
+        from kiro_crew.acp.mcp_array_fabric import without_spec_side  # noqa: PLC0415
+
+        pooled = without_spec_side(self, pooled)
+    return attach_stub_session_token(
+        pooled,
         self._stub_session_token,
         # Absent on a client built without one (no extra env, so no mark).
         per_chat=is_per_chat_env(getattr(self, "_extra_env", None)),
@@ -1332,8 +1346,14 @@ def _guard_unresolved_mcp_refs(self: AcpClient, wire_servers: Any) -> None:
     if pruned and isinstance(wire_servers, (list, tuple)):
         wire_servers = [*wire_servers, *({"name": name} for name in pruned)]
     try:
+        ref_spec = spec
+        if runtime_fabric_on():
+            # A server the selection withheld is not missing: judge the narrowed refs.
+            from kiro_crew.acp.mcp_array_fabric import narrowed_ref_spec  # noqa: PLC0415
+
+            ref_spec = narrowed_ref_spec(self, spec)
         unresolved = warn_unresolved_server_refs(
-            spec,
+            ref_spec,
             wire_servers,
             backend=self.backend,
             agent=self._agent,
@@ -1701,8 +1721,13 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
     # the spec writer's drops: a load that falls back to new keeps the same array.
     from kiro_crew.acp.runtime_session_setup import registry_record_waits
 
+    withheld = (*getattr(self, "_mcp_withheld", ()), *getattr(self, "_pi_mcp_refused", ()))
+    if runtime_fabric_on():
+        from kiro_crew.acp.mcp_array_fabric import withheld_kept  # noqa: PLC0415
+
+        withheld = withheld_kept(self, withheld)
     self._mcp_report.record_withheld(
-        (*getattr(self, "_mcp_withheld", ()), *getattr(self, "_pi_mcp_refused", ())),
+        withheld,
         wait_for_host=registry_record_waits(self.backend, getattr(self, "_session_key", None)),
     )
 

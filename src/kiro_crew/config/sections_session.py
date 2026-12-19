@@ -374,12 +374,14 @@ class SessionConfig:
         default=DEFAULT_MAX_PER_CREATOR,
         metadata=_meta(
             "Sessions per Creator",
-            "How many live sessions one creator may hold: a Bot's own chat, a "
-            "conductor, or any session that opens other sessions (10-450). A "
-            "creator that holds this many cannot open another until it closes "
-            "one. The chats you open yourself do not count. All sessions together "
-            "still stop at 500. Read at each session create, so a change needs no "
-            "restart.",
+            (
+                "How many live sessions one creator may hold: a Bot's own chat, a "
+                "conductor, or any session that opens other sessions (10-450). A "
+                "creator that holds this many cannot open another until it closes one. "
+                "The chats you open yourself do not count. All sessions together still "
+                "stop at 500. Read at each session create, so a change needs no "
+                "restart."
+            ),
         ),
     )
 

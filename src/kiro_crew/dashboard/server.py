@@ -58,6 +58,7 @@ from kiro_crew.config.loader import (  # noqa: F401
 )
 from kiro_crew.crewmate_prune_migration import prune_synced_crewmates  # noqa: F401
 from kiro_crew.dashboard import (  # noqa: F401
+    agent_ipc,
     cautious_boot,
     channel_slots,
     chat,
@@ -170,6 +171,7 @@ from kiro_crew.dashboard.loop_watchdog import (  # noqa: F401
     PAGING_GRACE_MAX_SECS_MACOS,
     host_memory_stalled,
     read_loop_pageins_under_pressure,
+    read_process_pagefaults_under_pressure,
 )
 from kiro_crew.dashboard.origin import (  # noqa: F401
     AUDIT_CLAIMED_KEY,
@@ -342,6 +344,7 @@ from kiro_crew.dashboard.server_runtime.maintenance import (  # noqa: F401
     _kick_owner_only_sweep,
     _kick_pinned_order_load,
     _kick_session_search_index,
+    _kick_tab_index_warm,
     _own_host_warm_done,
     _prebuild_memory_after_preparation,
     _prebuild_memory_in_thread,
@@ -1382,7 +1385,7 @@ async def start_dashboard(
         # and starting to ACCEPT here drains any callbacks that queued during the
         # pass. The origin evidence the backends were spawned with is this
         # socket's own kernel-assigned name.
-        site = web.SockSite(runner, _dashboard_sock)
+        site = web.SockSite(runner, _dashboard_sock, **agent_ipc.fabric_backlog())
         await site.start()
         # The entry port, when the owner set one. Inside this guard: a port that
         # cannot be bound stops the start, and the cleanup below closes what was
@@ -1555,6 +1558,7 @@ async def start_dashboard(
     # (no-new-work-on-gateway-boot-path).
     _kick_workflow_initialization(state)
     _kick_connections_warm_scavenge(state)
+    _kick_tab_index_warm(state)
     _kick_session_search_index(state)
     _kick_config_watch(app, state)
     _kick_local_decision_model(state)
@@ -1791,6 +1795,15 @@ async def start_dashboard(
     _crew_task = asyncio.create_task(crew_mode_migration.run(state))
     state._background_tasks.add(_crew_task)
     _crew_task.add_done_callback(state._background_tasks.discard)
+    # Dispatched workers the stop cut short go on by themselves (worker_recovery).
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.worker_recovery import resume_after_start  # noqa: PLC0415
+
+        _recover_task = asyncio.create_task(resume_after_start(state))
+        state._background_tasks.add(_recover_task)
+        _recover_task.add_done_callback(state._background_tasks.discard)
 
     # A crewmate the migration above moved tells its user once, in its own
     # thread; a thread not open yet is offered it at its next turn end.

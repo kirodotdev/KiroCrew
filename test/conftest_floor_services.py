@@ -403,9 +403,9 @@ def _no_real_cgroup_reclaim_write():
     it is replaced with one that refuses a real cgroupfs path and still writes a
     fabricated tree under a test's temp directory.
     """
-    from kiro_crew import sandbox_slice
+    from kiro_crew import sandbox_slice_reclaim
 
-    real_writer = sandbox_slice._write_memory_reclaim
+    real_writer = sandbox_slice_reclaim._write_memory_reclaim
 
     def guarded_writer(path: pathlib.Path, nbytes: int) -> None:
         resolved = pathlib.Path(os.path.realpath(path))
@@ -416,11 +416,11 @@ def _no_real_cgroup_reclaim_write():
             raise AssertionError(f"test tried to write the real cgroupfs: {path}")
         real_writer(path, nbytes)
 
-    sandbox_slice._write_memory_reclaim = guarded_writer
+    sandbox_slice_reclaim._write_memory_reclaim = guarded_writer
     try:
         yield
     finally:
-        sandbox_slice._write_memory_reclaim = real_writer
+        sandbox_slice_reclaim._write_memory_reclaim = real_writer
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -458,15 +458,15 @@ def _fail_on_refused_real_reclaim_write(_no_real_cgroup_reclaim_write):
     test ended (a reclaim thread nobody joined) is reported by the next test
     that runs on this worker.
     """
-    from kiro_crew import sandbox_slice
+    from kiro_crew import sandbox_slice_reclaim
 
-    was_disarmed = sandbox_slice._SLICE_RECLAIM_DISARMED
-    sandbox_slice._SLICE_RECLAIM_DISARMED = True
+    was_disarmed = sandbox_slice_reclaim._SLICE_RECLAIM_DISARMED
+    sandbox_slice_reclaim._SLICE_RECLAIM_DISARMED = True
     _REFUSED_REAL_RECLAIM_WRITES.clear()
     try:
         yield
     finally:
-        sandbox_slice._SLICE_RECLAIM_DISARMED = was_disarmed
+        sandbox_slice_reclaim._SLICE_RECLAIM_DISARMED = was_disarmed
     refused = list(_REFUSED_REAL_RECLAIM_WRITES)
     _REFUSED_REAL_RECLAIM_WRITES.clear()
     if refused:

@@ -38,7 +38,7 @@ from hook_root_helpers import (  # noqa: F401
 )
 
 import kiro_crew.config.paths as paths_mod
-from kiro_crew import agent, agent_state, crewmate_prompts
+from kiro_crew import agent, agent_state, crewmate_prompts, edition_locks
 from kiro_crew.agent_spec_format import parse_markdown_spec
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
 
@@ -718,6 +718,60 @@ GOLDEN: dict[str, dict[str, Any]] = {
     },
 }
 
+#: With the runtime fabric on: the specs whose bytes the fabric changes (its texts and the
+#: ``work_grant_mcp`` grant). Every other byte, and every spec off, is main's ``GOLDEN``.
+#: The ``kirocrew-worker.json`` ones carry main d4fa08b4e84's ``reply_ends_turn``.
+GOLDEN_ON: dict[str, dict[str, str]] = {
+    "clean_over_customized": {
+        "kirocrew-conductor.json": "94a2e40157981d3f0a2b141c29b5e7bd590b0ba43ade12b9ba20794574d9031e",
+        "kirocrew-ledger-conductor.json": "2d93821b57cf2990e185dabf22c40728b1a7706010a0b3383385f2d5090f635c",
+        "kirocrew-team-lead.json": "45382c463e3d6f668ce7f415399520ad4cbfb144e4c2370a4bfe120a94e4f5af",
+        "kirocrew-worker.json": "8822d7c8196a3d8384a5e5bcbe46a384efa411c58dfe7e67cf41e5d417b6b53d",
+    },
+    "customized": {
+        "kirocrew-conductor.json": "94a2e40157981d3f0a2b141c29b5e7bd590b0ba43ade12b9ba20794574d9031e",
+        "kirocrew-ledger-conductor.json": "2d93821b57cf2990e185dabf22c40728b1a7706010a0b3383385f2d5090f635c",
+        "kirocrew-team-lead.json": "45382c463e3d6f668ce7f415399520ad4cbfb144e4c2370a4bfe120a94e4f5af",
+        "kirocrew-worker.json": "b4a2fa4a5aa7c549908ad015b64bc8927f268776111dc0e48ad9c7b8e9dd2c7f",
+    },
+    "forks": {
+        "kirocrew-conductor.json": "926f78896c99314e0fca668222e2a26c1fa70e350e2e7a70f0e88d8e7b682345",
+        "kirocrew-ledger-conductor.json": "007b228cd885d584bcc7b099c987edd5146333798b4d9d1ea99868b10e023dc5",
+        "kirocrew-team-lead.json": "d5605c9ff94411478831153bce5dd11348889db45efcdfad7bc9d0523fba21c3",
+        "kirocrew-worker.json": "ddf00b1209c1eef2654e545ce1651eb604caa644c5c227570d301df2fae7180b",
+    },
+    "fresh": {
+        "kirocrew-conductor.json": "926f78896c99314e0fca668222e2a26c1fa70e350e2e7a70f0e88d8e7b682345",
+        "kirocrew-ledger-conductor.json": "007b228cd885d584bcc7b099c987edd5146333798b4d9d1ea99868b10e023dc5",
+        "kirocrew-team-lead.json": "20bd7190eae0a89ccd980f7f4728b59705dd4ab60fc9ed837c3cecb9f3cdd60c",
+        "kirocrew-worker.json": "5ae472061d8af159c25ecfd266ce06a9ab1e2ca7927709d3da2cc3731d48415e",
+    },
+    "governed": {
+        "kirocrew-conductor.json": "0555f6df1773adf0be0f6f736b899dfd5d1691a991bc379e737a22cfc7dfa5e8",
+        "kirocrew-ledger-conductor.json": "6041f89751a165cff11872de057835ac9d9bcf187e0457fe831e0ff76483d80f",
+        "kirocrew-team-lead.json": "d60041fad55cb8c96f884cca68fcd9d52c7020fdfb1eeb9ec0a6a76445292897",
+        "kirocrew-worker.json": "945432e8b4d5d2d47a08d8acf9902f779991a89542d33cd5d6be94047da8f155",
+    },
+    "object_hooks": {
+        "kirocrew-conductor.json": "4023e80d17a91a3fa7a9832c534d6e564b6503c37602016b1600b5c31ad41be0",
+        "kirocrew-ledger-conductor.json": "123f5afbd05d3ae96a92d2b9b5ea39d8f48ce3bb47c78c843505b8e45eb5214c",
+        "kirocrew-team-lead.json": "8ac31402c5065b8b1866c3b6d1afe77db14a4e0262afc09b87bdf56b43f7ae97",
+        "kirocrew-worker.json": "b23cb8bb47d6e9f13f087b3993425adaa55e90738784bfc7da85048fe3d80247",
+    },
+    "registry_mode": {
+        "kirocrew-conductor.json": "d471167f4744767e205d20b994e95f936322993bb4da22943d874d0fb3c60395",
+        "kirocrew-ledger-conductor.json": "8dd84b601be260d049a108dd11510993455769a41aaea2e32916131d40663db9",
+        "kirocrew-team-lead.json": "f69ed5c15575d372e6533c4d27c3caeffa598b308b5c539034f833d6cd570037",
+        "kirocrew-worker.json": "87c0cfd14cbac30a48460dc5ae56c5e3869511e22dbf55a272fc621eb3532a47",
+    },
+    "user_hooks": {
+        "kirocrew-conductor.json": "bf837cf6629699b959d0aadbbc86844073776bb4ab8765d8390f794be056893e",
+        "kirocrew-ledger-conductor.json": "d9453e44a5685a92688eb0ad7ce064f97b0228604f6cffd90dc2490f0e9b7d5b",
+        "kirocrew-team-lead.json": "de02c2f880377803fd5ea80c461c44876635d421d47ba9551030a682fd0f67a4",
+        "kirocrew-worker.json": "f7f04c46ae9d976336376198b35aa5c2c985013fdcfa450cd9be1ae78a00b281",
+    },
+}
+
 
 @pytest.mark.parametrize("scenario", sorted(SCENARIOS))
 def test_every_written_spec_matches_the_pre_split_bytes(
@@ -725,6 +779,8 @@ def test_every_written_spec_matches_the_pre_split_bytes(
 ) -> None:
     got = materialize(tmp_path, monkeypatch, scenario)
     expected = GOLDEN[scenario]
+    if edition_locks.runtime_fabric_on():
+        expected = {**expected, "files": {**expected["files"], **GOLDEN_ON[scenario]}}
     digests = got.digests()
     assert sorted(digests["files"]) == sorted(expected["files"]), "a spec file appeared or vanished"
     # The goldens are CI's bytes: a developer host resolves different binaries and

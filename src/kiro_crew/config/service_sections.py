@@ -23,6 +23,8 @@ from kiro_crew.work_vocab import (
     WORK_MAX_DEPTH_MIN,
 )
 
+AUTO_RESUME_TRIES_DEFAULT, AUTO_RESUME_TRIES_MIN, AUTO_RESUME_TRIES_MAX = 6, 1, 20
+
 DEFAULT_MAX_PARALLEL_STEPS = (
     0  # 0 = auto: host memory over the per-agent cost (compute_memory_sized_parallel_cap)
 )
@@ -44,7 +46,13 @@ class TaskRunnerConfig:
         default=DEFAULT_MAX_PARALLEL_STEPS,
         metadata=_meta(
             "Max Parallel Steps",
-            "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit.",
+            (
+                "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized"
+                " from available memory and agent.subagent_cost_gb, between 3 and "
+                "agent.subagent_auto_max (3 when memory cannot be read). A positive "
+                "value only *lowers* concurrency — it is capped at the auto maximum and"
+                " can never exceed the host-safe limit."
+            ),
         ),
     )
     workspace_dir: str = field(
@@ -479,8 +487,9 @@ class WatchdogConfig:
 
 @dataclass
 class WorkLedgerConfig:
-    """Work-ledger nesting (``work_ledger_records.MAX_DEPTH``, read through ``may_conduct``)
-    and the remote-dispatch preview (``dashboard.remote_dispatch_headroom``)."""
+    """Work-ledger nesting (``work_ledger_records.MAX_DEPTH``, read through ``may_conduct``),
+    the workers' unattended resume (``dashboard.worker_recovery``) and the remote-dispatch
+    preview (``dashboard.remote_dispatch_headroom``)."""
 
     max_depth: int = field(
         default=WORK_MAX_DEPTH_DEFAULT,
@@ -497,6 +506,36 @@ class WorkLedgerConfig:
             "at the levels it removes are refused.",
             min=WORK_MAX_DEPTH_MIN,
             max=WORK_MAX_DEPTH_MAX,
+        ),
+    )
+    auto_resume: bool = field(
+        default=True,
+        metadata=_meta(
+            "Resume interrupted turns by themselves",
+            "When a dispatched worker's turn dies after it began (its agent process "
+            "died, the gateway restarted, the sign-in expired, a session failed to "
+            "start), resume it without a person, up to the tries below, and report on its "
+            "work item; a chat with no work item is resumed the same way after a provider "
+            "rate limit or server error. Off: the turn stops as a person's chat does, the dead-turn "
+            "notification rings (a failed start is reported blocked on the item), and "
+            "it waits for a person's Resume. A turn that had not begun (a throttled "
+            "request) is retried either way. Read at each death, so no restart is "
+            "needed; a resume already scheduled when it goes off is announced, not sent. "
+            "Turning it back on resumes nothing that already stopped; a later gateway "
+            "restart does for a worker. Only with the runtime_fabric feature preview "
+            "on; with it off a dead turn waits for a person's Resume, as before.",
+        ),
+    )
+    auto_resume_tries: int = field(
+        default=AUTO_RESUME_TRIES_DEFAULT,
+        metadata=_meta(
+            "Automatic resume tries",
+            "Automatic resumes one interrupted turn gets in a row, 30 s apart doubling to "
+            "10 min. A worker's own report starts its count again; for a chat, a completed "
+            "turn or the person's message does. A restart does not. Clamped to 1-20. "
+            "Read at each try. Used only with the runtime_fabric feature preview on.",
+            min=AUTO_RESUME_TRIES_MIN,
+            max=AUTO_RESUME_TRIES_MAX,
         ),
     )
     remote_dispatch: bool = field(

@@ -753,8 +753,8 @@ def _builtin_adoption_nav(raw: object) -> dict[str, dict[str, str]]:
     }
 
 
-def _build_agent_config(agent_data: dict) -> AgentConfig:
-    agent = _agent_section_fields(agent_data)
+def _build_agent_config(agent_data: dict, document: object = None) -> AgentConfig:
+    agent = _agent_section_fields(agent_data, document)
     mark_member_backend_inherited(agent, member_backend_inherited(agent_data))
     setattr(agent, KIRO_CLI_PICK_STORED_ATTR, agent_data.get("acp_backend") == STORED_BACKEND_KIRO)
     return agent
@@ -791,11 +791,14 @@ def mark_member_backend_inherited(agent: AgentConfig, inherited: bool) -> None:
 KIRO_CLI_PICK_STORED_ATTR = "_kiro_cli_pick_stored"
 
 
-def _agent_section_fields(agent_data: dict) -> AgentConfig:
+def _agent_section_fields(agent_data: dict, document: object = None) -> AgentConfig:
     # Local: a module-level name here would join the loader's frozen mirror list.
     from kiro_crew.config.strands_providers import coerce_strands_providers
+    from kiro_crew.edition_locks import runtime_fabric_on
 
     section = _sections.SectionReader(AgentConfig, agent_data)
+    # The raw *document* stands in for the freeze in a load that runs before it.
+    fabric = runtime_fabric_on(document)
     return AgentConfig(
         approval_mode=section.get("approval_mode"),
         streaming=section.get("streaming"),
@@ -922,7 +925,12 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         tool_search_min_tokens=section.read("tool_search_min_tokens", _safe_int),
         session_sharing=bool(section.get("session_sharing")),
         chat_runtime_sharing_max_sessions=section.read(
-            "chat_runtime_sharing_max_sessions", _safe_int, 1, 64
+            "chat_runtime_sharing_max_sessions", _safe_int, *((0, 512) if fabric else (1, 64))
+        ),
+        chat_runtime_sharing_isolate_people=(
+            isolate
+            if isinstance(isolate := section.get("chat_runtime_sharing_isolate_people"), bool)
+            else None
         ),
         chat_runtime_sharing_harnesses=_chat_runtime_sharing_harnesses(
             section.get("chat_runtime_sharing_harnesses")
@@ -1081,6 +1089,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         subagent_result_ttl_secs=section.read("subagent_result_ttl_secs", _safe_int),
         # Same band workflows/service.py clamp_run_timeout enforces, so a
         # hand-edited file and the live-bound setter agree.
+        workflow_default_width=section.read("workflow_default_width", _safe_int, 1, 256),
         workflow_run_timeout_secs=section.read("workflow_run_timeout_secs", _safe_int, 60, 21600),
         kas_workflows=section.read("kas_workflows", _safe_bool),
         subagent_cwd_allowed_roots=(
@@ -1498,6 +1507,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         mcp_probe_timeout_secs=section.read(
             "mcp_probe_timeout_secs", _safe_int, MCP_PROBE_TIMEOUT_MIN, MCP_PROBE_TIMEOUT_MAX
         ),
+        session_create_rate=section.read("session_create_rate", _safe_int, 0, 10_000),
         loop_stall_exit_after_secs=(
             None
             if (loop_stall := section.get("loop_stall_exit_after_secs")) is None

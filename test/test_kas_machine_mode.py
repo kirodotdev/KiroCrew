@@ -79,7 +79,7 @@ def bundle_installed(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "kiro_crew.acp.harness.kas.ensure_engine_bundle_cache", lambda argv, **_kw: None
     )
-    monkeypatch.setattr("kiro_crew.acp.harness.kas._chat_sharing_preview_on", lambda: False)
+    monkeypatch.setattr("kiro_crew.acp.harness.kas._chat_sharing_on", lambda: False)
 
 
 def _ctx(tmp_path):
@@ -178,7 +178,7 @@ def test_the_env_scrub_matches_names_as_the_platform_does(monkeypatch, windows):
 @pytest.mark.asyncio
 async def test_the_relay_route_refuses(configured, monkeypatch, token_file, tmp_path, sharing):
     configured(_cfg(_agent(kas_token_path=token_file, kas_bundle=False)))
-    monkeypatch.setattr("kiro_crew.acp.harness.kas._chat_sharing_preview_on", lambda: sharing)
+    monkeypatch.setattr("kiro_crew.acp.harness.kas._chat_sharing_on", lambda: sharing)
     monkeypatch.setattr(
         "kiro_crew.acp.kas_route.sharing_preview_selects_bundle", lambda **_: sharing
     )

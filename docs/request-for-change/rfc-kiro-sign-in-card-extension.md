@@ -48,7 +48,7 @@ leaves that row out on purpose, as recorded under [Non-goals](#non-goals).
 
 | #15346 asked for | On main | Where |
 |---|---|---|
-| Tell a sign-out apart from a model error | yes | `src/kiro_crew/acp/session_provider.py` `_connection_failure_is_signed_out` raises `AcpAuthRequired`, confirmed by `kiro-cli whoami` through `src/kiro_crew/kiro_prerequisite_probe.py` `signed_out_confirmed` |
+| Tell a sign-out apart from a model error | yes | `src/kiro_crew/acp/session_provider_lifecycle.py` `_connection_failure_is_signed_out` raises `AcpAuthRequired`, confirmed by `kiro-cli whoami` through `src/kiro_crew/kiro_prerequisite_probe.py` `signed_out_confirmed` |
 | A sign-in error instead of "switch models" | yes | `src/kiro_crew/dashboard/chat_turn/turn_failures.py` `_on_auth_required` posts the error card, never a Continue button |
 | Sign-in help on that card | yes | `AcpAuthRequired.__init__` in `src/kiro_crew/acp/transport_errors.py` tags `auth_required` for `ACP_BACKENDS_HOST_AUTH_CALLBACK` (KAS), whose card links to the Kiro sign-in card, and `kiro_cli_sign_in` for the native Kiro CLI backend. `src/kiro_crew/dashboard/chat_turn/recovery.py` maps the second to `KIRO_CLI_SIGN_IN_KIND`, and `website/src/pages/chat/ErrorCard.tsx` renders `website/src/pages/chat/KiroCliSignInRow.tsx`: the first-run card's `SignInCommands` and `KiroCliCheckAgain`, plus Kiro Crew's own Sign in dialog when the turn ran through the relay |
 | Keep the waiting work after a sign-out | yes | `slot._last_turn_auth_required` holds the queue (checked by every drain in `src/kiro_crew/dashboard/chat_turn/queue_cycle.py`); `recovery._requeue_auth_retry` puts a failed synthetic or subagent input back |

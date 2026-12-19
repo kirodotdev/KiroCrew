@@ -22,6 +22,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kas_record_retirement import shutdown_retiring_unused
 from kiro_crew.messaging import turn_ceiling
 from kiro_crew.messaging.link import canonical_key
@@ -79,7 +80,8 @@ def _pid_is_still_held(
     process, a TENANCY is a subagent mid-turn on it; both are parties the gate
     refuses a kill for. The session being reset needs no excluding: its own
     shutdown already released what it held. A dead runtime's holdings are not
-    counted, so a crashed process is still reaped and its children swept.
+    counted, so a crashed process is still reaped and its children swept. With the
+    runtime fabric on, a live warm SPARE is the table's to end and counts too.
 
     A session on a SHARED chat runtime counts both. Every other reset passes
     ``RUNTIME_TENANCY.claims_on_pid`` as *holders*, so only a tenancy spares its
@@ -87,7 +89,21 @@ def _pid_is_still_held(
     """
     from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 
-    if holders is None:
+    if holders is None and runtime_fabric_on():
+        from typing import cast
+
+        from kiro_crew.runtime_ownership import table
+        from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
+        from kiro_crew.runtime_spare import spares_on_pid
+
+        def holders(p: int) -> int:
+            return (
+                table().leases_on_pid(p)
+                + RUNTIME_TENANCY.claims_on_pid(p)
+                + spares_on_pid(cast(FabricRuntimeOwnership, table()), p)
+            )
+
+    elif holders is None:
 
         def holders(p: int) -> int:
             return RUNTIME_OWNERSHIP.leases_on_pid(p) + RUNTIME_TENANCY.claims_on_pid(p)
@@ -430,6 +446,12 @@ async def reset(
                         new_pids,
                     )
                 )
+        if pid and runtime_fabric_on() and is_shared_chat_runtime(session.provider):
+            from kiro_crew.runtime_ownership import table
+
+            # The last holder's reset ends its engine: closed, its release keeps no spare.
+            if table().lease_keys_on_pid(pid) == {key}:
+                table().close_to_joins(pid)
         try:
             await shutdown_retiring_unused(owner._session_map, key, session.provider)
         except BaseException as exc:  # noqa: BLE001 - re-raised below, after the cancel

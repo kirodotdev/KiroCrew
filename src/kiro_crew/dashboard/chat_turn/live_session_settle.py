@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Callable, NamedTuple
 
+from kiro_crew import turn_timing
 from kiro_crew.dashboard.chat_utils import _normalize_model, slot_history_key
 from kiro_crew.requested_start_agent import requested_start_agent
 
@@ -125,6 +126,7 @@ async def _settle_live_session(
             state, slot, force=True, expected_history_key=_pick_history_key
         ):
             slot._dirty = True
+    turn_timing.mark("pre_claim_slot_saved")
     # A slot with no pick of its own follows a change to what it inherits: the
     # Bot's model when its Bot pins one, else the default (``default_model``,
     # non-empty only then). A settings write rebuilds the factory but leaves
@@ -178,6 +180,7 @@ async def _settle_live_session(
     await _cap_conductor_context(
         state, slot, session_key, cfg, is_slash=is_slash, kiro_agent=kiro_agent
     )
+    turn_timing.mark("pre_claim_session")
     # A live KAS session whose registered agent batch auto-approves a capability a
     # PreToolUse hook now covers is reset: that batch withheld auto-approval only
     # for the hooks of its day, so a hook added since would never see such a call.

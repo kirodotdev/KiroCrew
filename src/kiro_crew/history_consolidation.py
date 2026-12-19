@@ -59,6 +59,7 @@ from kiro_crew import history_consolidation_skills as _skills
 from kiro_crew import platform_compat
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config import live
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.frontmatter import SKILL_UPDATE, frontmatter_value
 from kiro_crew.history_consolidation_memory import _semantic_snapshot
@@ -800,6 +801,11 @@ class HistoryConsolidator:
                 if mtime < _time.time() - _SEED_MAX_AGE_SECS:
                     continue
                 mode = self._log.get_metadata(key).get("memory_mode") or "persistent"
+                if mode == "persistent" and runtime_fabric_on():
+                    from kiro_crew.quiet_consolidation_fabric import quiet_worker
+
+                    if quiet_worker(self, key):
+                        continue
                 if mode == "persistent" and self._log.unconsolidated_count(key) > 0:
                     found[key] = mtime
             except Exception:
@@ -1074,6 +1080,11 @@ class HistoryConsolidator:
         # rather than pairing its offset with another generation's rows.
         if self._log.rotation_generation(key) != generation:
             return None
+        if runtime_fabric_on():
+            from kiro_crew.quiet_consolidation_fabric import quiet_worker
+
+            if quiet_worker(self, key):
+                return total, 0, generation
         return total, max(0, total - floor), generation
 
     async def _idle_pass(
@@ -1315,6 +1326,11 @@ class HistoryConsolidator:
             return total, unconsolidated, False
         if not self.retry_eligible(key, message_count=total):
             return None
+        if runtime_fabric_on():
+            from kiro_crew.quiet_consolidation_fabric import quiet_worker
+
+            if quiet_worker(self, key):
+                return total, 0, False
         sensitive = self._log.read_newest_first(key, _session_touched_sensitive)
         return total, unconsolidated, sensitive
 

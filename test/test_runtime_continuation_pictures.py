@@ -775,6 +775,8 @@ SITES = {
         "_drive -> continue_timed_out_calls",
         "_steer_host_deny -> steer_refusal_notice",
     ],
+    # The fabric's pre-output re-send: the same call with the same open_prompt.
+    "messaging/driver_fabric.py": ["resend_events -> continue_timed_out_calls"],
     "slack/handler_runtime/turn.py": ["_run_turn -> continue_timed_out_calls"],
     "task_executor.py": ["execute_task -> continue_timed_out_calls"],
     # A sub-agent run sends every prompt but its assembled task as injected
@@ -834,6 +836,12 @@ SITES = {
         "<module> -> marker POSTTOKEN_RECOVERY_PREFIX",
         "<module> -> marker PROMISE_ONLY_RECOVERY_PREFIX",
     ],
+    # A dispatched worker's automatic resume: fixed wording, a reason from a fixed
+    # table and the stop's short error detail, queued as a recovery entry like the
+    # ones above.
+    "dashboard/worker_recovery.py": ["resume_body -> marker POSTTOKEN_RECOVERY_PREFIX"],
+    # Fixed text with no quoted call or refusal: the automatic resume's own body.
+    "dashboard/transient_resume.py": ["resume_body -> marker POSTTOKEN_RECOVERY_PREFIX"],
     "dashboard/chat_utils_turn_recovery.py": [
         "<module> -> marker MANUAL_RESUME_RECOVERY_PREFIX",
         "<module> -> marker MANUAL_RESUME_RECOVERY_PREFIX",

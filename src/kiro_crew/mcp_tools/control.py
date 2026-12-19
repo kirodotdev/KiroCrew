@@ -33,6 +33,7 @@ from urllib.parse import urlparse
 from kiro_crew import _facade_mirror, mcp_core, platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.control_parts.directive import (
@@ -85,6 +86,8 @@ def task_run(name: str, args: dict[str, Any]) -> str:
     task_name = args.get("name", "")
     _src = "cron" if mcp_core._resolve_session_key().startswith("cron:") else "mcp"
     body: dict[str, Any] = {"spec": spec, "name": task_name, "source": _src}
+    if runtime_fabric_on() and args.get("mcp_servers") is not None:
+        body["mcp_servers"] = args["mcp_servers"]
     if isinstance(args.get("include_memory"), bool):
         body["include_memory"] = args["include_memory"]
     else:
@@ -103,6 +106,11 @@ def task_run(name: str, args: dict[str, Any]) -> str:
         safe_label, _ = redact_credentials(safe_label)
     else:
         safe_label = redact_and_truncate(spec, 80)
+    if runtime_fabric_on():
+        from kiro_crew.worker_mcp_selection import step_receipt_line  # noqa: PLC0415
+
+        told = step_receipt_line(d, "the task's mcp_servers")
+        return f"Task runner started: {safe_label}" + (f".{told}" if told else "")
     return f"Task runner started: {safe_label}"
 
 
@@ -584,6 +592,10 @@ def _withdraw_ask(sk: str, ask_id: str) -> None:
 
 def _await_ask_outcome(sk: str, ask_id: str, *, confirmed: bool) -> DeferredTool:
     """Poll *ask_id* until it ends; *confirmed* is False when the open's reply was lost."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_tools._ask_watch_fabric import ask_step_class  # noqa: PLC0415
+
+        return ask_step_class()(sk, ask_id, confirmed=confirmed)
     return _AskStep(sk, ask_id, confirmed=confirmed)
 
 
@@ -592,7 +604,9 @@ class _AskStep(DeferredTool):
 
     The server's fixed ``ASK_WAIT_SLICE_SECS`` long-poll is short enough that
     every admitted card is polled again within its retention grace even when
-    the step pool is full; the request carries no slice of its own.
+    the step pool is full; the request carries no slice of its own. With the
+    Runtime Fabric on, the watched subclass (``_ask_watch_fabric``) replaces
+    :meth:`wait_body` and :meth:`next_poll_at`.
     """
 
     #: The word its heartbeat carries: the call waits on a person.
@@ -607,6 +621,14 @@ class _AskStep(DeferredTool):
 
     def due_at(self) -> float:
         return self.next_due
+
+    def wait_body(self) -> dict[str, Any]:
+        """The ``/wait`` body: none of its own."""
+        return {}
+
+    def next_poll_at(self) -> float:
+        """When to poll again after a pending reply: at once."""
+        return mcp_core.time.monotonic()
 
     def cancel(self) -> None:
         # The call ends with no response: a card the gateway still holds must
@@ -625,7 +647,7 @@ class _AskStep(DeferredTool):
             pass
         reply = mcp_core._post(
             f"/api/agent-ask/{self.ask_id}/wait",
-            {},
+            self.wait_body(),
             timeout=ASK_WAIT_SLICE_SECS + 15,
             session_key=self.sk,
         )
@@ -633,7 +655,7 @@ class _AskStep(DeferredTool):
         if status == "pending":
             self.errors = 0
             self.confirmed = True
-            self.next_due = mcp_core.time.monotonic()
+            self.next_due = self.next_poll_at()
             return None
         if status:
             return _format_ask_outcome(reply)

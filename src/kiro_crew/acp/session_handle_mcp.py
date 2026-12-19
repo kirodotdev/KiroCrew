@@ -30,7 +30,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, turn_timing
 from kiro_crew.acp import mcp_spawn_gate_read as gate_read
 from kiro_crew.acp._dispatch import classify_notification, classify_tool_call
 from kiro_crew.acp.client import _is_safe_oauth_url
@@ -43,6 +43,7 @@ from kiro_crew.acp.mcp_reattempt import (
     is_refused_sign_in,
     is_sse_fallback_failure,
     is_start_timeout_failure,
+    start_reattempt_reason,
 )
 from kiro_crew.acp.mcp_session_report import (
     BUCKET_CAP,
@@ -543,6 +544,7 @@ async def wait_mcp_ready(
         if dropped_compaction:
             continue
         readiness.record(msg)
+        turn_timing.own_first_ready(readiness, start)
         _hold_reattempted(readiness, reattempted)
         while readiness.failure:
             if not _reattempt_timed_out_start(self, readiness, reattempted):
@@ -606,14 +608,12 @@ def _governance_off_message() -> str:
 def _reattempt_timed_out_start(
     handle: AcpSessionHandle, readiness: KasMcpReadiness, reattempted: dict[str, bool]
 ) -> bool:
-    """Re-attempt the failing required server once if its start only ran out of time.
+    """Re-attempt the failing required server once if its start ran out of time or lost the front.
 
-    A cold start behind a restart can miss the gateway's first-``initialize``
-    deadline or the host's own connect timeout, and either leaves a ``failed``
-    status entry whose ``errorMessage`` reads as a timeout
-    (:func:`~kiro_crew.acp.mcp_reattempt.is_start_timeout_failure`). The
-    runtime's ``_kiro/mcp/resetServer`` re-attempt (``begin_mcp_reattempt``)
-    connects it again while this barrier keeps waiting on the same deadline.
+    A cold start behind a restart can miss the gateway's first-``initialize`` deadline or
+    the host's connect timeout, and a stopping gatewayd can close a front connection under
+    its connect (:func:`~kiro_crew.acp.mcp_reattempt.start_reattempt_reason`). The runtime's
+    ``_kiro/mcp/resetServer`` (``begin_mcp_reattempt``) connects it again on the same deadline.
 
     False, sending nothing, for any other failure state or reason, for a server
     this barrier already re-attempted, and on a host without the reset request;
@@ -625,7 +625,7 @@ def _reattempt_timed_out_start(
         not name
         or name in reattempted
         or readiness.states.get(name) != "failed"
-        or not is_start_timeout_failure(readiness.errors.get(name))
+        or not (why := start_reattempt_reason(readiness.errors.get(name), handle, name))
         or not handle._session_id
     ):
         return False
@@ -639,9 +639,10 @@ def _reattempt_timed_out_start(
     reattempted[name] = False
     readiness.states[name] = STATE_REATTEMPTING
     logger.info(
-        "KAS managed MCP server %s on %s timed out starting; re-attempting it once",
+        "KAS managed MCP server %s on %s %s; re-attempting it once",
         sanitize_sink_text(name, NAME_CAP),
         handle._session_id,
+        why,
     )
     return True
 

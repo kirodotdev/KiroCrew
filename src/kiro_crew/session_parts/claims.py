@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import shutdown_event
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.link import canonical_key
 from kiro_crew.session_allocation import SessionAllocationService, _collect_parent_runtime_kwargs
 from kiro_crew.session_allocation import parent_work_scratch_dir as _parent_work_scratch_dir
@@ -110,6 +111,11 @@ def mark_lifecycle_lease(self: SessionManager, key: str) -> bool:
     if session is None:
         return False
     session.lifecycle_lease = True
+    if runtime_fabric_on():
+        # An idle listening life is not active work: its own agent-budget claim goes back.
+        from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
+
+        AGENT_BUDGET.give_back(key)
     return True
 
 
@@ -196,6 +202,10 @@ async def try_acquire(self: SessionManager, key: str) -> bool:
     after it, because a sweep only flags a session someone holds.
     """
     self.cancel_idle_compaction(key)
+    if runtime_fabric_on():
+        from kiro_crew import claims_fabric  # noqa: PLC0415 -- on only
+
+        return await claims_fabric.try_acquire(self, key)
     async with self._acquire_after_identity_check(identity_checked=False):
         return await self._allocation_boundary().try_acquire(key)
 
@@ -439,6 +449,27 @@ async def get_or_create(
     A claim is activity, so it ends the key's idle-compaction stretch first.
     """
     self.cancel_idle_compaction(key)
+    if runtime_fabric_on():
+        from kiro_crew import claims_fabric  # noqa: PLC0415 -- on only
+
+        return await claims_fabric.get_or_create(
+            self,
+            key,
+            agent=agent,
+            channel_id=channel_id,
+            approval_policy=approval_policy,
+            model=model,
+            cwd=cwd,
+            extra_env=extra_env,
+            speculative=speculative,
+            speculative_resume=speculative_resume,
+            wait_if_busy=wait_if_busy,
+            _won_race_retries=_won_race_retries,
+            start_priority=start_priority,
+            identity_checked=identity_checked,
+            focus_resume=focus_resume,
+            **extra_factory_kwargs,
+        )
     async with self._acquire_after_identity_check(identity_checked=identity_checked):
         if key == BACKGROUND_KEY:
             # ``_bg`` is one persistent session shared by every background job,
@@ -755,6 +786,11 @@ def release(
     see ``SessionAllocationService.release``.
     """
     settle_turn(self, key)
+    if runtime_fabric_on():
+        from kiro_crew import claims_fabric  # noqa: PLC0415 -- on only
+
+        claims_fabric.release(self, key, cleanup=cleanup, wake_queue=wake_queue)
+        return
     self._allocation_boundary().release(key, cleanup=cleanup, wake_queue=wake_queue)
 
 

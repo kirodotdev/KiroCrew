@@ -942,6 +942,8 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # one-shot flag so this turn re-injects that context exactly once;
             # the finally re-arms it if this turn never lands.
             _needs_reinjection = consume_reinjection(sessions, session_key)
+            from kiro_crew.edition_locks import runtime_fabric_on
+
             # Passed only when set, so a person's turn builds with the arguments it always did.
             _bot_kwargs: dict[str, Any] = {"from_trusted_bot": True} if from_trusted_bot else {}
             # Off-loop: build_message embeds the episodic query (blocking urllib).
@@ -965,6 +967,17 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 blocks_reads=_slack_blocks_reads,
                 model_window=_model_window,
                 runtime_source="slack",
+                **cast(  # with the runtime fabric on, a person's message builds as their turn
+                    "dict[str, Any]",
+                    (
+                        {
+                            "person_turn": start_priority is StartPriority.FOREGROUND
+                            and _compaction_replay is None
+                        }
+                        if runtime_fabric_on()
+                        else {}
+                    ),
+                ),
                 user_text_range=_user_text_range,
                 context_provider=client,
                 tab_notices=_tab_notices,

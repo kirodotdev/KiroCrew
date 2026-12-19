@@ -28,6 +28,7 @@ from kiro_crew.agent_sdk.tool_search import (
     kas_never_defer_ids,
     spec_grants_tool_search,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
 from kiro_crew.mcp_discovery_managed import _MANAGED_SERVER_TOOL_MODULES
 
@@ -94,6 +95,29 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     "kirocrew-team-lead": 9_250,
 }
 
+#: What the runtime fabric line adds to a row with its switch on, in the same count:
+#: ``mcp_servers`` on spawn_run and spawn_sub_agents with its default and bound, and on
+#: the conductor rows the ``items`` batch and ``settle`` fields
+#: (``fabric_fields.narrowed``). Measured truly on, on the merged tree: ``kirocrew``
+#: 5,290, the pipeline and security conductors 9,177, the three goal-conductor rows
+#: 9,337, a custom agent 3,522; each extra covers that on size above main's budget.
+#: The custom agent's bound is keyed ``""``. Off every extra is 0, so off each row is
+#: main's budget exactly.
+_FABRIC_ON_EXTRA: dict[str, int] = {
+    "kirocrew": 153,
+    "kirocrew-pipeline-conductor": 150,
+    "kirocrew-security-conductor": 150,
+    "kirocrew-conductor": 150,
+    "kirocrew-ledger-conductor": 150,
+    "kirocrew-team-lead": 150,
+    "": 120,
+}
+
+
+def _fabric_on_extra(row: str) -> int:
+    """The tokens the fabric adds to *row* with the switch on; 0 off."""
+    return _FABRIC_ON_EXTRA.get(row, 0) if runtime_fabric_on() else 0
+
 
 def _served_tools(server: str) -> dict[str, dict[str, Any]]:
     """Name -> descriptor for every tool *server* answers ``tools/list`` with."""
@@ -152,9 +176,11 @@ def test_each_row_fits_its_budget(agent_name):
     """A row's tools ride in every request of that agent, so a tool may join one
     (or a description may grow) only while the row still fits its budget."""
     cost = sum(_engine_tokens(tool_id) for tool_id in JOB_TOOLS[agent_name])
-    assert cost <= JOB_TOOL_BUDGETS[agent_name], (
+    extra = _fabric_on_extra(agent_name)
+    assert cost <= JOB_TOOL_BUDGETS[agent_name] + extra, (
         f"{agent_name}: its job tools cost {cost} schema tokens per request, "
         f"over its budget of {JOB_TOOL_BUDGETS[agent_name]}"
+        f" (+{extra} with the runtime fabric on)"
     )
 
 
@@ -173,9 +199,11 @@ def test_the_custom_agent_row_fits_its_budget():
         server, _, name = tool_id.partition("::")
         assert name in _served_tools(server), f"{tool_id} is not a tool {server} serves"
     cost = sum(_engine_tokens(tool_id) for tool_id in CUSTOM_AGENT_JOB_TOOLS)
-    assert cost <= CUSTOM_AGENT_JOB_TOOL_BUDGET, (
+    extra = _fabric_on_extra("")
+    assert cost <= CUSTOM_AGENT_JOB_TOOL_BUDGET + extra, (
         f"a custom agent's job tools cost {cost} schema tokens per request, "
         f"over its budget of {CUSTOM_AGENT_JOB_TOOL_BUDGET}"
+        f" (+{extra} with the runtime fabric on)"
     )
 
 

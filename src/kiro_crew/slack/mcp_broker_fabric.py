@@ -1,0 +1,39 @@
+"""The runtime fabric's half of the sharing switch's broker restart
+(:func:`kiro_crew.slack.gateway_runtime.mcp_broker._apply_mcp_gateway_enabled`): loaded
+only with the switch on.
+
+With the fabric on the sharing switch itself stubs Kiro Crew's own control plane, so
+those servers join or leave the served set with the restart; and when nothing is served
+any more, every open KAS chat is marked to re-send its MCP projection.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+logger = logging.getLogger("kiro_crew.slack.gateway_runtime.mcp_broker")
+
+
+def serving_after_switch(started: frozenset[str], configured: frozenset[str]) -> frozenset[str]:
+    """The stub set the restart serves: what was served, with Kiro Crew's own servers
+    following the switch now; every other server keeps waiting for the next start."""
+    from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
+
+    control_plane = frozenset({MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS})
+    return (started - control_plane) | (configured & control_plane)
+
+
+def mark_open_chats(sessions: Any) -> None:
+    """gatewayd is gone for good. An open KAS chat may hold http elements on the port
+    its front served, which nothing answers now; re-sent at its next turn, its
+    projection gets no grant and keeps stubs."""
+    if sessions is None:
+        return
+    from kiro_crew.mcp_hot_reload import mark_reinjecting_providers, provider_reinjects_mcp
+
+    try:
+        providers = sessions.active_providers()
+        mark_reinjecting_providers(p for p in providers if provider_reinjects_mcp(p))
+    except Exception:  # noqa: BLE001 -- the stop already happened
+        logger.warning("mcp-gateway: could not mark open chats", exc_info=True)

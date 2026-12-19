@@ -448,7 +448,7 @@ class _TeardownProvider:
 
     async def release_runtime_lease(self) -> None:
         if self._runtime_lease is not None:
-            await ro.RUNTIME_OWNERSHIP.release(self._runtime_lease)
+            await ro.table().release(self._runtime_lease)
             self._runtime_lease = None
 
 

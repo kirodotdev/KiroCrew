@@ -13,7 +13,7 @@ Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster`
 ``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``, ``_input_wait_emitted``,
 ``_kas_compact_turn``, ``_kas_prompt_row``, ``_kas_subagent_roster``, ``_last_stop_reason``,
 ``_legacy_subagent_tool_ids``, ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``,
-``_native_child_finished``, ``_native_child_overflow``, ``_native_child_sids``,
+``_native_child_call_subtask``, ``_native_child_finished``, ``_native_child_overflow``, ``_native_child_sids``,
 ``_native_child_subjects``, ``_native_child_titles``, ``_native_child_tool_call_ids``, ``_parked_since``, ``_parked_total``, ``_pending_reject_notices``,
 ``_permission_gate_events``, ``_permission_options``, ``_prompt_starts``,
 ``_prompt_written``, ``_skill_reads``, ``_stale_eligible``, ``_stale_probe``,
@@ -127,6 +127,7 @@ from kiro_crew.acp.types import (
     claude_steer_runs,
 )
 from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.chat_runtime_share import (
     chat_leases_on,
     on_shared_process,
@@ -647,6 +648,13 @@ async def _run_turn(
     self._tool_dispatched = False
     self._report_evicted_attributions()
     self._tool_tracker.clear()
+    if runtime_fabric_on():
+        from kiro_crew.acp.turn_park import note_park_state  # noqa: PLC0415 -- on only
+
+        note_park_state(self, parkable=False)
+        from kiro_crew.acp.fabric_session_handle_reshow import install_reshow  # noqa: PLC0415
+
+        install_reshow(self)
     self._reset_tool_silence()
     # A new turn starts a new batch window (``acp.batch_guard``).
     batch_window = getattr(self, "_batch_window", None)
@@ -692,6 +700,7 @@ async def _run_turn(
     self._tool_call_harness_tool_name.clear()
     self._tool_call_identity_unreadable.clear()
     self._native_child_tool_call_ids.clear()
+    self._native_child_call_subtask.clear()
     self._native_child_finished.clear()
     self._native_child_titles.clear()
     self._native_child_subjects.clear()

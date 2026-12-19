@@ -8,7 +8,7 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_counted_tool_call_ids``, ``_input_wait_emitted``,
-``_native_child_tool_call_ids``, ``_prompt_or_tool_seen``, ``_stale_eligible``,
+``_native_child_call_subtask``, ``_native_child_tool_call_ids``, ``_prompt_or_tool_seen``, ``_stale_eligible``,
 ``_status_rejected``, ``_tool_dispatched``, ``_tool_output_seen``, ``last_infra_error``.
 
 Instance fields read: ``_kas_subagent_roster``, ``_parked_total``, ``_runtime``, ``_session_id``,
@@ -69,6 +69,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     StructuredStatus,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.recovery.ladder import classify_infra_error
 from kiro_crew.sel import sel
 
@@ -132,9 +133,37 @@ def _no_tool_in_flight(self: AcpSessionHandle) -> bool:
     own) has no row, so its turn stays on the stale clock as before this
     rule; latch it like ``evicted`` if a real turn ever reaches that cap.
     """
+    if runtime_fabric_on():
+        # A held KAS hook list counts too (``fabric_session_handle_updates``).
+        from kiro_crew.acp.fabric_session_handle_updates import (  # noqa: PLC0415
+            no_tool_in_flight_on,
+        )
+
+        return no_tool_in_flight_on(self)
     if self._tool_tracker.any_active or self._tool_tracker.evicted:
         return False
     return all(closed_child_sid(row) for row in self._kas_subagent_roster.values())
+
+
+def _note_park(
+    handle: AcpSessionHandle,
+    *,
+    update: str = "",
+    restart: bool = False,
+    parkable: bool | None = None,
+) -> None:
+    """Report the turn's park state to the agent budget: Runtime Fabric only.
+
+    *update*, when given, reports only kiro-cli's preview of a call's input
+    (``turn_park.MODEL_WRITING_UPDATE``) after a parkable state was reported.
+    """
+    if not runtime_fabric_on():
+        return
+    from kiro_crew.acp.turn_park import MODEL_WRITING_UPDATE, note_park_state  # noqa: PLC0415
+
+    if update and (update != MODEL_WRITING_UPDATE or not handle._park_state):
+        return
+    note_park_state(handle, restart=restart, parkable=parkable)
 
 
 def _release_settled_tool_call(self: AcpSessionHandle, update: object, scope: str) -> None:
@@ -395,6 +424,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         return out
 
     session_update = update.get("sessionUpdate", "")
+    # The model writing a call's input is running (``turn_park``).
+    _note_park(self, update=session_update, parkable=False)
     # A frame naming one of this turn's calls is that call's own activity, the
     # one thing that restarts its silence timer (``acp.tool_silence``), and one
     # of a kind the timer does not read retires it. A KAS sub-agent's nested
@@ -475,6 +506,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         if session_update in ("tool_call", "tool_call_update"):
             kas_sub_events = self._handle_kas_subagent(update)
             if kas_sub_events is not None:
+                # A native sub-agent runs in this turn: it never parks.
+                _note_park(self, parkable=False)
                 # A pipeline frame names no subtask of its own, so it is
                 # stamped here as well as by note_kas_subtask_frame above.
                 self.note_subagent_frame()
@@ -486,10 +519,11 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 return kas_sub_events
             _child_prefix = self._build_child_tool_activity_prefix(update)
             if _child_prefix:
+                _note_park(self, parkable=False)
                 child_tool_call_id = _child_prefix[0].tool_call_id
-                self._native_child_tool_call_ids.add(
-                    scoped_tool_cache_key(self._session_id, child_tool_call_id)
-                )
+                child_key = scoped_tool_cache_key(self._session_id, child_tool_call_id)
+                self._native_child_tool_call_ids.add(child_key)
+                self._native_child_call_subtask[child_key] = _child_prefix[0].sub_session_id
                 # Child nested tool: run the shared parser for its cache
                 # SIDE EFFECTS ONLY — the trusted _tool_call_is_shell signal
                 # + redacted input that a later permission/result reads — but
@@ -560,6 +594,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
         # the hard cap keep them. A call its harness never terminates gets no
         # timer at all (``tool_silence.HARNESS_UNTERMINATED_TOOLS``).
         self._retire_silence_timers(update)
+        # The model is running: whatever the tracker still holds, the turn counts.
+        _note_park(self, parkable=False)
     if (
         session_update == "agent_message_chunk"
         and not update.get("messageId")
@@ -683,6 +719,8 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
             self._retire_liveness_state()
             if not child_frame:
                 batch_guard.note_dispatched(getattr(self, "_batch_window", None), ev)
+            # The model just ran: its wait in this call starts now.
+            _note_park(self, restart=True)
         elif ev.kind == EVENT_TOOL_CALL_UPDATE and ev.is_shell:
             # A refinement may be the first frame to carry the shell command
             # (an empty first ``rawInput``), so the batch window classifies the
@@ -734,11 +772,25 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 batch_guard.note_settled(
                     getattr(self, "_batch_window", None), ev.tool_call_id or "", _guard_output
                 )
-                self._tool_dispatched = not self._no_tool_in_flight()
+                if runtime_fabric_on():
+                    # A held postToolUse list is the engine waiting on Kiro Crew, not
+                    # a tool running (_stale_eligible counts it).
+                    from kiro_crew.acp.fabric_session_handle_updates import (  # noqa: PLC0415
+                        tool_or_child_running,
+                    )
+
+                    self._tool_dispatched = tool_or_child_running(
+                        self._tool_tracker, self._kas_subagent_roster
+                    )
+                else:
+                    self._tool_dispatched = not self._no_tool_in_flight()
                 self._stale_eligible = self._no_tool_in_flight()
                 if judged_changed:
                     self._input_wait_emitted = False
                     self._retire_liveness_state()
+                # A model step may follow this call's end, even with calls left
+                # open: the wait starts again (none left: not parkable).
+                _note_park(self, restart=True)
             # L1 of the recovery ladder: classify the result text ONCE, at
             # the layer that owns the protocol. A ``-32001 capacity``
             # refusal from the MCP stub or a gateway ``recoverable_infra``

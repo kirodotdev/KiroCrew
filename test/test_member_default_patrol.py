@@ -604,6 +604,33 @@ async def test_a_rewritten_patrol_row_is_refused_at_fire_time(tmp_path, audits, 
 
 
 @pytest.mark.asyncio
+async def test_a_patrol_armed_on_is_admitted_and_fires_mains_text_once_off(
+    tmp_path, audits, runtime_fabric_on, monkeypatch
+):
+    """Runtime fabric: the on arm stores main's ``PATROL_MESSAGE`` (``ensure_patrol``), so
+    after a restart with the switch off the crewmate thread admits it and it fires main's
+    text, as a row main armed; on, the same row fires the fabric's text."""
+    from kiro_crew import fabric_texts
+
+    svc = AutoNudgeService(base_dir=tmp_path / "an")
+    state = _real_state()
+    try:
+        patrol, error, status = await authorize_and_add_nudge(
+            svc=svc, state=state, **_patrol_kwargs()
+        )
+        assert (error, status) == (None, 200)
+        on_text = fabric_texts.text("patrol_message", conductor_patrol.PATROL_MESSAGE)
+        assert conductor_patrol.fire_text(patrol) == on_text != patrol.message
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+        assert await GatewayOrchestrator._dashboard_mode_admits(patrol, state._slots[MATE])
+        assert (
+            conductor_patrol.fire_text(patrol) == patrol.message == conductor_patrol.PATROL_MESSAGE
+        )
+    finally:
+        svc.stop()
+
+
+@pytest.mark.asyncio
 async def test_a_patrol_armed_with_an_earlier_shipped_text_still_wakes(tmp_path, audits):
     """A loop persisted before an upgrade keeps the text it was armed with; every text
     the gateway shipped is still the fixed patrol at fire time, so the upgrade does

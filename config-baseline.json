@@ -85,6 +85,7 @@
         "tool_search_min_tokens": 50000,
         "session_sharing": true,
         "chat_runtime_sharing_max_sessions": 10,
+        "chat_runtime_sharing_isolate_people": null,
         "chat_runtime_sharing_harnesses": {
           "kas": true,
           "codex": false,
@@ -125,6 +126,7 @@
         "dependency_wake_per_tick": 0,
         "dependency_wake_spacing_secs": 1.0,
         "interactive_command_policy": "cancel",
+        "workflow_default_width": 16,
         "workflow_run_timeout_secs": 3600,
         "kas_workflows": false,
         "subagent_mem_buffer_pct": 20,
@@ -1450,6 +1452,21 @@
       "defaultValue": 10
     },
     {
+      "path": "agent.chat_runtime_sharing_isolate_people",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Chat Runtime Sharing: one process per person",
+      "help": "With the runtime_fabric feature preview on; no effect while it is off. Unset (the default): on while Shared Crew is on, off otherwise. Off: every shared dashboard chat, cron run and workflow step joins one pool of shared agent processes, whoever started it, so sessions on one process see each other's sandbox mounts and process credentials. On: only one confirmed person's sessions share a process, and an app, a system caller, an unknown caller or a workflow step gets a process of its own. Either way an app's sessions pool per app, apart from a person's.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null,
+      "nullable": true
+    },
+    {
       "path": "agent.chat_runtime_sharing_harnesses",
       "kind": "core",
       "type": "object",
@@ -2061,6 +2078,20 @@
         "wait"
       ],
       "defaultValue": "cancel"
+    },
+    {
+      "path": "agent.workflow_default_width",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Workflow default width",
+      "help": "With the runtime_fabric feature preview on: how many agents a workflow run with no concurrency of its own runs at once; the rest wait in line. Bounded by the gateway's agent budget. Clamped to 1..256. With it off, this setting is not read.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 16
     },
     {
       "path": "agent.workflow_run_timeout_secs",
@@ -8583,6 +8614,8 @@
       "enumValues": null,
       "defaultValue": {
         "max_depth": 2,
+        "auto_resume": true,
+        "auto_resume_tries": 6,
         "remote_dispatch": false,
         "remote_dispatch_memory_gb": 5.0,
         "remote_dispatch_disk_gb": 5.0,
@@ -8603,6 +8636,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 2
+    },
+    {
+      "path": "work_ledger.auto_resume",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Resume interrupted turns by themselves",
+      "help": "When a dispatched worker's turn dies after it began (its agent process died, the gateway restarted, the sign-in expired, a session failed to start), resume it without a person, up to the tries below, and report on its work item; a chat with no work item is resumed the same way after a provider rate limit or server error. Off: the turn stops as a person's chat does, the dead-turn notification rings (a failed start is reported blocked on the item), and it waits for a person's Resume. A turn that had not begun (a throttled request) is retried either way. Read at each death, so no restart is needed; a resume already scheduled when it goes off is announced, not sent. Turning it back on resumes nothing that already stopped; a later gateway restart does for a worker. Only with the runtime_fabric feature preview on; with it off a dead turn waits for a person's Resume, as before.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
+      "path": "work_ledger.auto_resume_tries",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Automatic resume tries",
+      "help": "Automatic resumes one interrupted turn gets in a row, 30 s apart doubling to 10 min. A worker's own report starts its count again; for a chat, a completed turn or the person's message does. A restart does not. Clamped to 1-20. Read at each try. Used only with the runtime_fabric feature preview on.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 6
     },
     {
       "path": "work_ledger.remote_dispatch",
@@ -8742,6 +8803,7 @@
         "max_address_space_mb": null,
         "max_cpu_seconds": null,
         "cpu_weight": null,
+        "background_cpu_weight": null,
         "max_cpu_percent": null,
         "max_total_memory_mb": null,
         "max_total_processes": null,
@@ -8850,6 +8912,21 @@
       "tags": [],
       "label": "CPU weight",
       "help": "cgroup CPUWeight for the agent scope: relative CPU share under contention, not a cap. Accepted range 1-10000; unset or out of range uses the module default. Emitted only when the cpu controller is delegated to the user manager.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null,
+      "nullable": true
+    },
+    {
+      "path": "resource_limits.background_cpu_weight",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Background CPU weight",
+      "help": "cgroup CPUWeight for an agent engine no person waits on (dispatched workers, workflow steps, cron, memory cleanup) and the processes it starts, so people's chats get the CPU first when it is contended; an idle host still gives background work every core. 0 gives background engines the CPU weight above (off). Accepted range 0-10000; unset uses the module default. Linux with a delegated cpu controller and the runtime_fabric feature preview on only.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -11900,6 +11977,7 @@
         "title_instructions": "",
         "upload_max_mb": 100,
         "attachment_sheet_digest": false,
+        "session_create_rate": 20,
         "import_agent_files": false,
         "mcp_probe_timeout_secs": 15,
         "loop_stall_exit_after_secs": null,
@@ -12747,6 +12825,21 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.runtime_fabric",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: Runtime Fabric",
+      "help": "Many automated sessions share a few Kiro Agent engines, with the limits and defaults sized for that. Off keeps one process per chat. Takes effect after a gateway restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
       "path": "dashboard.feature_previews.session_environments",
       "kind": "core",
       "type": "boolean",
@@ -13070,6 +13163,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.session_create_rate",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Session Create Rate",
+      "help": "Sessions one caller may create per 5 minutes (0-10000). A create past it waits for room instead of failing, and a work_dispatch create for an item on the caller's own work ledger is not counted. 0 turns the window off. Takes effect on the next create; no restart. Read only with the runtime_fabric feature preview on; with it off the window is a fixed 20, every create counts, and a create past it is refused.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 20
     },
     {
       "path": "dashboard.import_agent_files",

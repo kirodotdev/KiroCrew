@@ -1272,6 +1272,10 @@ def test_a_harness_reaches_its_helpers_through_their_defining_module(module):
     from kiro_crew.acp import harness as pkg
 
     source = (Path(pkg.__file__).parent / f"{module}.py").read_text(encoding="utf-8")
+    if module == "kas":
+        # The KAS projection body (kas_projection.project) calls them; it reads
+        # ``agent_mod`` off the harness module at call time.
+        source += (Path(pkg.__file__).parent / "kas_projection.py").read_text(encoding="utf-8")
     for helper in ("ensure_agent_materialized", "require_fork_governance"):
         assert f"agent_mod.{helper}" in source, f"{module}: {helper}"
         assert f"\n    {helper}," not in source, f"{module}: {helper} bound locally"

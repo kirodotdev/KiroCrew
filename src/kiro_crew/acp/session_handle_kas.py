@@ -14,10 +14,10 @@ Instance fields written: ``_compaction_failed_at``, ``_compaction_terminal_seen`
 ``kas_crew_answered``, ``kas_crew_answered_commands``, ``kas_hook_held``, ``kas_spec_denies``,
 ``kas_spec_shell_allowlist``, ``kas_spec_write_allowlist``, ``kas_spec_shell_readonly``,
 ``kas_crew_answered_paths``, ``kas_crew_answered_read_paths``, ``kas_projected_agent``,
-``kas_spec_unjudged_denies``, ``holds_engine_state``, ``last_compaction_transient``.
+``kas_spec_unjudged_denies``, ``holds_engine_state``, ``last_compaction_transient``, ``_stale_eligible``.
 
-Instance fields read: ``_bound_cwd``, ``_crew_agent``, ``_engine_fallback``, ``_listed_hooks``,
-``_prompt_starts``, ``_runtime``, ``_session_id``, ``_session_key``, ``_turn_done``,
+Instance fields read: ``_bound_cwd``, ``_cancelled``, ``_crew_agent``, ``_engine_fallback``,
+``_listed_hooks``, ``_prompt_starts``, ``_runtime``, ``_session_id``, ``_session_key``, ``_turn_done``,
 ``kas_registered_agents``, ``last_prompt_stats``.
 """
 
@@ -58,6 +58,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_ADVERTISED_PROMPT_COMMANDS
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.chat_runtime_share import chat_leases_on, record_kas_queued
 
 if TYPE_CHECKING:
@@ -230,10 +231,12 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
     The answers are built in :mod:`kiro_crew.acp.kas_wire`, which owns the
     shapes; this is the route that carries them.
 
-    ``list`` and ``sessionStart`` stay on this loop: each reads an in-memory
-    dict and nothing else, so a thread hop would buy nothing. ``list`` records
-    what it answered under this handle's OWNING session, which is the record
-    ``executeHook`` checks.
+    With the runtime fabric off (:func:`edition_locks.runtime_fabric_on`), no
+    hooks are announced and ``list`` gets main's answer from the hook store,
+    built off the loop. With it on, every ``list`` is answered empty on this
+    loop, and a ``postToolUse`` list of an agent turn back from a park may be
+    held instead (the return gate, :meth:`AgentBudget.takes_return`), as a task
+    in ``_hook_tasks``. ``sessionStart`` stays on this loop either way.
 
     ``executeHook`` runs as a task of its own. It waits on a subprocess for up
     to the hook's timeout, and this loop demuxes every frame of the turn --
@@ -264,7 +267,35 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
         self._sync_silence_hold()
         task.add_done_callback(lambda _task: self._sync_silence_hold())
         return
-    if msg.method == kas_wire.METHOD_HOOKS_LIST:
+    if msg.method == kas_wire.METHOD_HOOKS_LIST and runtime_fabric_on():
+        # Always empty: the turn loop fires Crew's hooks itself, so a listed one
+        # would run twice. The answer is the return gate's hold point.
+        result: dict[str, Any] = {"hooks": []}
+        if params.get("trigger") == kas_wire.ACP_TRIGGER_POST_TOOL_USE:
+            from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
+            from kiro_crew.turn_class import holds_binding  # noqa: PLC0415 -- on only
+
+            key = self._session_key or ""
+            # Only a held kind reaches the budget; the kind is asked only if it could take it,
+            # the binding's stat last and off the loop (takes_return asks could_take again).
+            held = AGENT_BUDGET.could_take(key) and _held_kind(self, key)
+            if not held and AGENT_BUDGET.could_take(key):
+                # A hook task, so a Stop, close or shutdown in its hop cancels it: no hold.
+                stat: asyncio.Task[Any] = asyncio.create_task(asyncio.to_thread(holds_binding, key))
+                self._hook_tasks.add(stat)
+                stat.add_done_callback(self._hook_tasks.discard)
+                await asyncio.wait({stat})
+                held = not stat.cancelled() and stat.result()
+            held = held and not self._cancelled  # a Stop since: in the step after the stat too
+            future = AGENT_BUDGET.takes_return(key) if held else None
+            if future is not None:
+                task = asyncio.create_task(AGENT_BUDGET.await_return(key, future))
+                self._hook_tasks.add(task)  # Stop, close and shutdown cancel it
+                task.add_done_callback(self._hook_tasks.discard)
+                task.add_done_callback(lambda _t: self._release_held_list(msg.id, future))
+                self._stale_eligible = False  # the engine waits on us, not wedged
+                return
+    elif msg.method == kas_wire.METHOD_HOOKS_LIST:
         # Off the loop: a scoped hook names the session's bot from the config.
         result = await asyncio.to_thread(
             kas_wire.hooks_list_response,
@@ -275,6 +306,33 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
     else:
         result = kas_wire.hooks_session_start_response(params)
     await self._runtime.send_response(msg.id, result)
+
+
+def _held_kind(handle: AcpSessionHandle, key: str) -> bool:
+    """Whether *key*'s turn is one the return gate holds by memory: a sub-agent's or a
+    workflow step's, or a Bot's worker. A work-item-bound worker is the caller's stat."""
+    if not runtime_fabric_on():
+        return False  # the return gate is the runtime fabric's
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+    from kiro_crew.runtime_spread import is_busy_key
+
+    return is_busy_key(key) or handle.kas_projected_agent == MATE_WORKER_AGENT  # what it runs now
+
+
+def _release_held_list(self: AcpSessionHandle, request_id: Any, future: Any) -> None:
+    """A held ``postToolUse`` list's hold ended, however (room, the bound, a cancel
+    even before it started): end it in the budget and answer the list empty."""
+    if not runtime_fabric_on():
+        return  # only the runtime fabric holds a list
+    from kiro_crew.agent_budget import AGENT_BUDGET
+
+    AGENT_BUDGET.drop_return(self._session_key or "", future)
+    # Armed as main arms them at a call's last frame, idle from now, not from the list.
+    self.note_keepalive()
+    self._stale_eligible = self._no_tool_in_flight()
+    sent = asyncio.ensure_future(self._runtime.send_response(request_id, {"hooks": []}))
+    # An engine that is gone needs no answer.
+    sent.add_done_callback(lambda done: done.cancelled() or done.exception())
 
 
 async def _answer_kas_hook_execute(self: AcpSessionHandle, request_id: Any, params: dict) -> None:

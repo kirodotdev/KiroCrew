@@ -141,6 +141,7 @@ def build_message(
     trigger_skills: tuple[str, ...] | None = None,
     template_dir: str | None = None,
     directive_user_origin: bool = False,
+    person_turn: bool = False,
     conversation_reset: bool = False,
     tab_notices: list[Callable[[bool], None]] | None = None,
     include_channel_history: bool = True,
@@ -252,6 +253,8 @@ def build_message(
     ``True``, or a *slack_sender* that is not a trusted bot's post, also keeps the
     turn's request as the one the lessons re-sent after a compaction rank by
     (``store_admission.lesson_query``). A trusted bot's post is not one a person sent.
+    *person_turn* says a person sent it on any surface (a channel's own person test);
+    it only leaves the agent budget's waiting line out, and grants nothing.
 
     Pass *tab_notices*, a list the turn owns, from a channel turn's engine that
     settles it through ``turn_bracket.rollback_skill_bodies``: the sub-agent notices
@@ -288,6 +291,7 @@ def build_message(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
+    from kiro_crew import turn_timing
 
     # A caller that consumed the session's re-injection mark passes its value, so
     # False there means "no compaction since the last full send". ``None`` is a
@@ -313,6 +317,7 @@ def build_message(
     execution_context, desk_member, member, memory_store, blocks_reads = _member.resolve_turn_owner(
         execution_context, session_key, member, memory_store, blocks_reads
     )
+    turn_timing.segment("owner")
 
     def _soul_voice() -> bool:
         # Read only where the reply-style frame is built: a Bot whose own Soul sets
@@ -353,6 +358,7 @@ def build_message(
         from kiro_crew.steering_off import steering_off_for
 
         steering_off = steering_off_for(session_key)
+    turn_timing.segment("hooks.steering")
     native_documents: dict[str, str] = {}
     provider_native_documents: dict[str, str] | None = None
     native_launch_sources: Collection[str] = ()
@@ -398,6 +404,7 @@ def build_message(
         else ""
     )
     is_custom = bool(agent) and not is_kirocrew_default_agent(agent)
+    turn_timing.segment("hooks.provider")
     # ``includeCrossSessionContext: false`` on the agent's spec drops the memory and
     # lessons groups for every store-backed block this turn builds: the essentials,
     # the session-start context, the post-compaction parts and the per-message
@@ -409,7 +416,9 @@ def build_message(
         agent, project or template_dir, session_key
     )
     store_groups = _inclusion._spec_scoped_groups(keeps_stored, context_groups)
+    turn_timing.segment("hooks.spec")
     hook_result = self.hooks.on_message(text)
+    turn_timing.segment("hooks.run")
 
     parts: list[str] = []
     # Set together with the user's text part when user_text_range is given.
@@ -876,6 +885,7 @@ def build_message(
                 + _markers._neutralize_context_payload(compressed_history)
                 + "\n[END CONVERSATION HISTORY]\n\n"
             )
+    turn_timing.segment("new_session")
 
     # The stable session key describes conversation identity, not
     # necessarily the interface carrying this turn: refresh the runtime on
@@ -1049,6 +1059,7 @@ def build_message(
             )
             if _member_section:
                 parts.append(ctx._neutralize_structural_markers(_member_section))
+    turn_timing.segment("reinjection")
 
     # Channel history — inject on every message for group channel context
     ch_ctx: str | None = None
@@ -1142,6 +1153,7 @@ def build_message(
         bool(channel_id and self.channel_history),
         len(parts),
     )
+    turn_timing.segment("history")
 
     # V1 episodic recall is injected once by build_session_context on fresh
     # sessions; V2 fragments use explicit recall. ACP native history supplies
@@ -1158,8 +1170,10 @@ def build_message(
             session_key=session_key,
             agent=agent,
             request_prefix_context=request_prefix_context,
+            producer_is_user_facing=directive_user_origin or person_turn,
         )
     )
+    turn_timing.segment("rails.parts")
     # The MCP servers this session cannot use yet, so the model waits for a server
     # that is still starting instead of saying it does not exist.
     if not minimal_context and (
@@ -1168,6 +1182,7 @@ def build_message(
         )
     ):
         parts.append(_mcp_block)
+    turn_timing.segment("rails.mcp")
     # What works for AWS in this chat, once per context window, so the model does
     # not reach for a profile flag after a failed lookup.
     if not minimal_context and (
@@ -1176,14 +1191,21 @@ def build_message(
         )
     ):
         parts.append(_aws_block)
+    turn_timing.segment("rails.aws")
     # A conductor's worker's MCP servers, so it dispatches instead of saying it
     # lacks one. Once per window and again when the names change.
     if not minimal_context and (
         _worker_block := _worker_mcp.turn_block(
-            self, session_key, agent, member, rebuilt=is_new_session or needs_reinjection
+            self,
+            session_key,
+            agent,
+            member,
+            rebuilt=is_new_session or needs_reinjection,
+            project=project,
         )
     ):
         parts.append(_worker_block)
+    turn_timing.segment("rails.worker_mcp")
 
     # Reset the per-session skill-body record on any turn that owns the one-shot
     # window-rebuild flag (fresh session or first turn after a compaction), match
@@ -1403,6 +1425,7 @@ def build_message(
                         "demoted_omitted": str(demoted_omitted),
                     },
                 )
+    turn_timing.segment("skills")
 
     # Per-message lessons (``memory.inject_lessons_per_turn``, off by
     # default): stored lessons that match this message and were not shown
@@ -1439,6 +1462,7 @@ def build_message(
         )
         if turn_lessons:
             parts.append(turn_lessons)
+    turn_timing.segment("recall")
 
     # Hook-injected context — apply to all agents. Declarative context can
     # echo user text, so scrub it before placing it beside trusted markers.
@@ -1553,6 +1577,7 @@ def build_message(
             parts.extend(_interactive_guidance)
             _rules_block = ctx._REPLY_FORMAT_RULES_MARKER + "\n" + "".join(_interactive_guidance)
         parts.append("[CURRENT USER REQUEST — respond to this]\n")
+    turn_timing.segment("guidance")
     # The current turn: a transform hook's output or the user's text, with quick
     # prompts expanded and forged boundaries scrubbed. Where the user's own text
     # lands is resolved there too, because only that step sees every transform.
@@ -1736,6 +1761,7 @@ def build_message(
         # A line this build did not bind goes out as built, never stripped by an
         # earlier build's candidate (a turn that is not interactive, say).
         delivery.withdraw(*({RUNTIME_SLOT, PROJECT_SLOT} - _bound_slots))
+    turn_timing.segment("delivery")
     # Lessons served with no receipt to name them (no collection, or an incognito
     # one) stamp the store, so Dreaming does not read their use as non-use.
     from kiro_crew import injection_receipts

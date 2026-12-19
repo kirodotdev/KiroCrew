@@ -785,10 +785,12 @@ def test_pending_grant_outlives_a_full_queue_of_slow_calls(monkeypatch):
     60 s calls; the pending lifetime has to cover the whole queue instead.
     """
     from kiro_crew import mcp_secrets
-    from kiro_crew.mcp_shared_calls import PENDING_CALLS_MAX
+    from kiro_crew.mcp_shared_calls import PENDING_CALL_WAIT_MAX_SECONDS
 
     cap = mediated_request_capability
-    assert cap._QUEUE_DEPTH == PENDING_CALLS_MAX + 1
+    assert cap._PENDING_TTL_SECONDS >= PENDING_CALL_WAIT_MAX_SECONDS + (
+        mcp_secrets.CLAIM_TIMEOUT_S + mcp_secrets.REQUEST_TIMEOUT_S
+    )
     assert cap._QUEUED_CALL_BUDGET_SECONDS >= (
         mcp_secrets.CLAIM_TIMEOUT_S + mcp_secrets.REQUEST_TIMEOUT_S
     )

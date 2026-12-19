@@ -89,6 +89,12 @@ logger = logging.getLogger(__name__)
 
 #: Namespaced key placed inside ``params._meta`` on forwarded tools/call.
 CALLER_META_KEY = "kirocrew.caller"
+#: A caller block's ``origin`` for a session a person waited on (``CallerContext.origin``).
+ORIGIN_PERSON = "person"
+#: A caller block's ``origin`` for a session that runs one of Crew's conductors.
+ORIGIN_CONDUCTOR = "conductor"
+#: The origins a caller block may carry, in queue order.
+ORIGINS: tuple[str, ...] = (ORIGIN_PERSON, ORIGIN_CONDUCTOR)
 
 #: Capability key backends advertise in ``initialize`` response under
 #: ``capabilities.experimental``. Presence indicates the backend
@@ -627,6 +633,11 @@ class CallerContext:
     #: True only when ``api_cron_tools`` found this caller to be a live person's
     #: tab. ``from_meta`` never reads it, so a caller cannot claim it.
     person_tab: bool = False
+    #: :data:`ORIGIN_PERSON` when the gateway saw a person waiting on this session's
+    #: start, :data:`ORIGIN_CONDUCTOR` for a session running one of Crew's
+    #: conductors, else empty (``kiro_crew.call_origin``). Queue order only, never an
+    #: authority: a shared backend answers such a caller's queued call first.
+    origin: str = ""
     #: The Bot thread whose helper this caller is, set only by ``api_cron_tools``
     #: (``session_control.helper_bot_thread_key``); ``cron_add`` records it as the
     #: owner. ``from_meta`` never reads it, so a caller cannot claim it.
@@ -654,6 +665,14 @@ class CallerContext:
             # sessionKey is the only required field — without it the
             # extension is useless and we treat as absent.
             return None
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        # The origin is the runtime fabric's queue order: off, main's context, with none.
+        fabric: dict[str, Any] = (
+            {"origin": str(block.get("origin")) if block.get("origin") in ORIGINS else ""}
+            if runtime_fabric_on()
+            else {}
+        )
         return cls(
             session_key=session_key,
             session_type=str(block.get("sessionType") or "unknown"),
@@ -664,6 +683,7 @@ class CallerContext:
             session_token=str(block.get("sessionToken") or ""),
             identity_denial=str(block.get("identityDenial") or ""),
             tool_call_id=str(block.get("toolCallId") or ""),
+            **fabric,
         )
 
     @classmethod
@@ -774,6 +794,12 @@ def build_caller_meta(ctx: CallerContext) -> dict[str, Any]:
         meta[CALLER_META_KEY]["identityDenial"] = ctx.identity_denial
     if ctx.tool_call_id:
         meta[CALLER_META_KEY]["toolCallId"] = ctx.tool_call_id
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    # The queue order is the runtime fabric's: off, a forwarded call carries main's
+    # block, with no origin, whatever the context holds.
+    if runtime_fabric_on() and ctx.origin in ORIGINS:
+        meta[CALLER_META_KEY]["origin"] = ctx.origin
     return meta
 
 

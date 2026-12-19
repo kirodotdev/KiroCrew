@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 #: Argument names that hold a filesystem path (compared lower-cased). A schema
@@ -175,14 +177,32 @@ def _valid_folder(folder: Any) -> str:
     return folder if os.path.isabs(folder) else ""
 
 
-def record_session_folder(session_key: str, folder: Any) -> bool:
-    """Remember *session_key*'s folder. Only an absolute path is kept; returns whether it was."""
+def record_session_folder(
+    session_key: str,
+    folder: Any,
+    *,
+    if_unknown: bool = False,
+    pid: int = 0,
+    pid_start_id: Optional[str] = None,
+) -> bool:
+    """Remember *session_key*'s folder. Only an absolute path is kept; returns whether it was.
+
+    *if_unknown* keeps a folder already recorded: a replayed HTTP re-grant never
+    replaces the one a newer claim set. *pid* and *pid_start_id* name the session's
+    runtime. Past the bound the oldest entry is dropped; with the runtime fabric on,
+    only an entry whose runtime is gone is (``folder_scope_fabric``), so a live session
+    in a long turn keeps its folder. Off, both are ignored, as on main.
+    """
     clean = _valid_folder(folder)
     if not isinstance(session_key, str) or not session_key or not clean:
         return False
     if len(session_key) > _MAX_SESSION_KEY_LEN:
         return False
     with _LOCK:
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway import folder_scope_fabric  # noqa: PLC0415 -- on only
+
+            return folder_scope_fabric.record(session_key, clean, if_unknown, pid, pid_start_id)
         _FOLDERS.pop(session_key, None)
         _FOLDERS[session_key] = os.path.normpath(clean)
         while len(_FOLDERS) > _MAX_SESSIONS:
@@ -207,6 +227,10 @@ def forget_session_folders() -> None:
     with _LOCK:
         _FOLDERS.clear()
         _EVICTED[0] = 0
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway import folder_scope_fabric  # noqa: PLC0415 -- on only
+
+            folder_scope_fabric.forget()
 
 
 def shared_crew_off() -> bool:

@@ -59,6 +59,10 @@ from kiro_crew.slack import transport_dispatch as slack_transport
 from kiro_crew.telegram.dispatch import turn_engine
 from kiro_crew.testing.wait import await_until, finished, until_parked
 
+# These hold _EMBED_ADMISSION_WIDTH slots, the Runtime Fabric's width;
+# main's 8 is the fabric-off case (main's own copy of this file).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 _BUSY = "Memory is busy"
 
 
@@ -75,13 +79,13 @@ async def _every_slot_held(
         # fail on its hang rather than on this patch.
         monkeypatch.setattr(module, "TURN_BUILD_ADMISSION_TIMEOUT_SECS", bound, raising=False)
     admission = executors._memory_admission(asyncio.get_running_loop())
-    for _ in range(executors._MAX_EMBED_WORKERS):
+    for _ in range(executors._EMBED_ADMISSION_WIDTH):
         await admission.acquire()
     try:
         yield admission
         assert admission._value == 0  # noqa: SLF001
     finally:
-        for _ in range(executors._MAX_EMBED_WORKERS):
+        for _ in range(executors._EMBED_ADMISSION_WIDTH):
             admission.release()
 
 

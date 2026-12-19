@@ -105,6 +105,7 @@ _EXPORTED_NAMES = frozenset(
         "kiro_crew.messaging.dispatch.build_tool_gate",
         "kiro_crew.messaging.dispatch.charge_turn_failure",
         "kiro_crew.messaging.dispatch.consume_reinjection",
+        "kiro_crew.messaging.dispatch.conv_gen_at_claim",
         "kiro_crew.messaging.dispatch.delivery_is_muted",
         "kiro_crew.messaging.dispatch.drive_turn",
         "kiro_crew.messaging.dispatch.driver_reinjection_landed",
@@ -120,6 +121,7 @@ _EXPORTED_NAMES = frozenset(
         "kiro_crew.messaging.dispatch.slot_workspace",
         "kiro_crew.messaging.dispatch.stop_reason_landed",
         "kiro_crew.messaging.dispatch.store_predecessor",
+        "kiro_crew.messaging.dispatch.turn_still_due",
         "kiro_crew.messaging.dispatch.warn_if_toolless_turns_unservable",
     }
 )

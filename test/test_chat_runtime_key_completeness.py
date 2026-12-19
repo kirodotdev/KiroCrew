@@ -27,7 +27,7 @@ import ast
 import inspect
 import pathlib
 
-from kiro_crew.acp.chat_runtime_sharing import ChatRuntimeKey
+from kiro_crew.acp.chat_runtime_sharing_fabric import ChatRuntimeKey
 from kiro_crew.acp.runtime import AcpRuntime
 
 #: Runtime constructor parameter -> the key field that carries it.
@@ -53,9 +53,10 @@ _SPAWN_INPUT_KEYED = {
     # The telemetry opt-out, judged once by the placement and sent in the founding
     # KAS initialize, which otherwise judges it at spawn.
     "kas_telemetry": "kas_telemetry",
-    # Whether the session is a Bot's: a Bot session carries its member id (and its
-    # store, beside it), a plain chat none, so the two never share and two Bots never do.
-    "member_context": "member_id",
+    # Whether the session is a Bot's: off KAS a Bot session carries its member id and
+    # store in its trust scope, so a Bot and a plain chat never share and two Bots never
+    # do. On KAS each session sends its own projection, so the scope leaves them empty.
+    "member_context": "trust_scope",
 }
 
 #: Runtime constructor parameter -> why it is NOT a compatibility property.
@@ -63,10 +64,10 @@ _SPAWN_INPUT_KEYED = {
 #: re-deriving it, and a boolean invites flipping.
 _SPAWN_INPUT_NOT_KEYED = {
     "shared_scratch": (
-        "The scratch tree a resumed chat was recorded in. Sessions of one tree share "
-        "by tree_root, which IS keyed; a joiner runs in the directory the process it "
+        "The scratch tree a resumed chat was recorded in. Sessions of one scope share "
+        "by trust_scope, which IS keyed; a joiner runs in the directory the process it "
         "joins mounts and records that one, so keying the directory only split one "
-        "tree into one process per directory it had ever recorded."
+        "scope into one process per directory it had ever recorded."
     ),
     "max_age_secs": (
         "A recycle threshold, not an input the child behaves differently under. "
@@ -131,6 +132,12 @@ _SETTINGS_KEYED = {
 #: it. Neither population above can carry these, and a field with no producer at
 #: all is dead weight in a compatibility key -- so each names its source here.
 _OBSERVED_KEYED = {
+    "project_seal": (
+        "The project MCP files that exist in the session's folder, which the spawn "
+        "seals read-only once (project_mcp_targets via the project_folder wrap "
+        "option). Keyed in place of work_dir where the folder is per session, so a "
+        "session never runs on a process that left its own files unsealed."
+    ),
     "sandbox_mode": (
         "The effective tier: the raw sandbox_mode parameter clamped by the governed "
         "sandbox.min_level floor, which wrap_argv reads at spawn rather than taking "
@@ -149,15 +156,11 @@ _OBSERVED_KEYED = {
         "layer writes; a grant revoked in it cannot be undone inside a running "
         "process, so two generations must be two keys."
     ),
-    "tree_root": (
-        "The root of the session's tree, read from the gateway's slot lineage at the "
-        "start. It is no spawn input: it is the sharing scope, so sessions share only "
-        "inside one tree and a process dying takes at most one tree with it."
-    ),
-    "memory_store": (
-        "The Bot session's memory store, read from its execution record beside its "
-        "member id. A store is per member, so a session of another store must never "
-        "land on this Bot's process even when a lineage names one root."
+    "trust_scope": (
+        "The person the session's work runs for (admission's binding, else the slot's "
+        "creator), then, off KAS, its Bot and memory store from its execution record. "
+        "It is no spawn input: co-tenants of one process can read each other's tokens, "
+        "so two people must never share one."
     ),
     "tool_surface_pinned": (
         "Whether the session's own spec grants no tool_search loader while Tool Search "
@@ -173,17 +176,12 @@ _OBSERVED_KEYED = {
 #: joiner cannot shed the founder's value. The key field it produces, or why none.
 _HANDSHAKE_READS = {
     "kiro_cli_telemetry_enabled": "kas_telemetry",
+    "kiro_cli_code_intelligence_enabled": "kas_code_intelligence",
 }
 _HANDSHAKE_NOT_KEYED = {
     "with_telemetry_opt_out": (
         "A pure transform of the capabilities dict by the boolean the read above "
         "produced; it reads nothing of its own, so it adds no input."
-    ),
-    "kiro_cli_code_intelligence_enabled": (
-        "A feature setting, not a privacy opt-out: read when the KAS process "
-        "starts, so a changed value applies to the next process. Its workspace "
-        "file follows work_dir, which is keyed, and Crew's gate still answers "
-        "every code call a joiner's session makes."
     ),
 }
 _HANDSHAKE_MODULE = "src/kiro_crew/acp/runtime_spawn_launch.py"
@@ -235,7 +233,7 @@ _SCANNED_MODULES = (
 _LOCK_CALL = "workspace_cli_settings_lock"
 
 #: The module holding the one ``ChatRuntimeKey.build`` call site in the tree.
-_BUILD_CALL_SITE = "src/kiro_crew/providers/chat_share.py"
+_BUILD_CALL_SITE = "src/kiro_crew/providers/chat_share_fabric.py"
 
 
 def _repo_root() -> pathlib.Path:

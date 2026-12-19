@@ -283,7 +283,7 @@ class _RecordingScope:
     def worker_key(self, label: str) -> str:
         return f"wk:{label}"
 
-    async def prepare(self, context, key):
+    async def prepare(self, context, key, **_kwargs):
         return "global"
 
     async def validate(self) -> None:

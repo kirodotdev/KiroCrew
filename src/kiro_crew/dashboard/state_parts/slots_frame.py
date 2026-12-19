@@ -1335,6 +1335,13 @@ def _attach_crew_work(self: DashboardState, rows: list[dict]) -> None:
 def serialize_slot_views(
     self: DashboardState, *, owner: bool, user: bool = True
 ) -> tuple[list[dict], list[dict], list[dict] | None]:
+    """One serialization pass, three audience views of the slot list (:func:`slot_views`)."""
+    return slot_views(self, owner=owner, user=user)
+
+
+def slot_views(
+    self: DashboardState, *, owner: bool, user: bool = True, bare: list[dict] | None = None
+) -> tuple[list[dict], list[dict], list[dict] | None]:
     """One serialization pass, three audience views of the slot list.
 
     Returns ``(bare, dashboard_user, owner)``; ``owner`` is ``None`` when
@@ -1360,7 +1367,8 @@ def serialize_slot_views(
     A payload whose key has no live slot (a patched ``serialize_slots`` in
     tests, or a slot closed between the two loops) is carried over unchanged.
     """
-    bare = self.serialize_slots()
+    # *bare* is this list already built in slices (``fabric_slots_push._sliced_rows``).
+    bare = self.serialize_slots() if bare is None else bare
     from kiro_crew.slack.code_channels.dashboard_view import (
         code_channel_views,
         with_code_channels,

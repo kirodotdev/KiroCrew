@@ -18,6 +18,7 @@ from windows_sim import read_sharing_violation, read_text_sharing_violation
 
 from kiro_crew import atomic_write
 from kiro_crew import ledger_wake as lw
+from kiro_crew import ledger_wake_fabric
 from kiro_crew import session_ledger as sl
 from kiro_crew import work_ledger
 
@@ -360,8 +361,17 @@ class TestRateLimit:
         assert lw.note_wake(CONDUCTOR, OTHER_ITEM, now=1001.0) is False
         assert sorted(p.name for p in path.parent.iterdir()) == before
 
+    @pytest.mark.usefixtures("_runtime_fabric_off")
     def test_the_tracked_set_is_bounded(self, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         monkeypatch.setattr(lw, "_MAX_TRACKED_ITEMS", 2)
+        for index, item in enumerate(("a", "b", "c")):
+            lw.note_wake(CONDUCTOR, item, now=1000.0 + index)
+        assert len(lw._read_rate(CONDUCTOR)) == 2
+
+    @pytest.mark.usefixtures("runtime_fabric_on")
+    def test_the_tracked_set_is_bounded_by_the_fabrics_bound_on(self, monkeypatch):
+        monkeypatch.setattr(ledger_wake_fabric, "MAX_TRACKED_ITEMS", 2)
         for index, item in enumerate(("a", "b", "c")):
             lw.note_wake(CONDUCTOR, item, now=1000.0 + index)
         assert len(lw._read_rate(CONDUCTOR)) == 2

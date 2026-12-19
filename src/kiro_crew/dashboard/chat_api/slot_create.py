@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew import turn_timing
+
 if TYPE_CHECKING:
     from types import TracebackType
 
@@ -203,6 +205,8 @@ async def _resolved_birth_bindings(
 async def api_chat_slot_create(request: web.Request) -> web.Response:
     """POST /api/chat/slots — create a new chat slot."""
     state: DashboardState = request.app["state"]
+    # Bench aid: None unless KIROCREW_TURN_TIMING=1 (turn_timing.stage_open).
+    timing = turn_timing.stage_open()
     body, body_err = await read_bounded_json(request, allow_absent=True)
     if body_err is not None:
         return body_err
@@ -494,12 +498,14 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     # Binding resolution checks memory readiness. A fresh conversation gets
     # the same bounded recovery grace as its first turn, before any slot or
     # protected assignment is published.
+    turn_timing.stage_mark(timing, "checks")
     if existing_slot is None and is_owner_dashboard_request(request):
         try:
             await wait_for_memory_preparation(lambda: getattr(state, "memory_startup_task", None))
         except MemoryStartupUnavailable as exc:
             return web.json_response({"error": str(exc), "code": "store_unavailable"}, status=503)
 
+    turn_timing.stage_mark(timing, "memory_ready")
     # An agent-less create means "the default TEMPLATE": stamp it into the slot
     # in the template namespace instead of storing "", so the slot's metadata
     # records what will actually answer — otherwise the dashboard footer chip
@@ -622,6 +628,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     # same question here, before the mint, the session folder or the folder
     # un-hide, so the common refusal builds nothing. The assignment still runs
     # after the mint, and a refusal there is retracted as before.
+    turn_timing.stage_mark(timing, "bindings")
     preflight_key = _normalize_slot_key(str(name)) if name else ""
     if (
         cfg is not None
@@ -643,6 +650,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             return _store_unavailable_response("", exc)
     # Resolved before the mint decision below: nothing may await between that
     # read and `get_or_create_slot`, and these are the two awaits this path adds.
+    turn_timing.stage_mark(timing, "preflight")
     cron_creator = await cron_slot_creator(request)
     persisted_cron_slot = False
     persisted_cron_meta: dict[str, Any] = {}
@@ -765,23 +773,31 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.transcript_binding import agent_holders, joined_agent_holder
 
         held = agent_holders(state)
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+        if runtime_fabric_on():
+            from kiro_crew.fabric_slot_directory import fresh_scope  # noqa: PLC0415 -- on only
+
+            scope = fresh_scope()
         try:
-            slot = state.get_or_create_slot(
-                name,
-                agent=agent,
-                workspace=workspace,
-                model=model,
-                mode=_mode,
-                memory_mode=memory_mode,
-                ephemeral=body.get("ephemeral"),
-                app=request.get("app", ""),
-                origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
-                # Human request-layer path: the dashboard new-chat tab. The
-                # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
-                # A slot an attested cron opens is not a person's and is not
-                # counted.
-                count_user_session=not cron_creator,
-            )
+            with scope:
+                slot = state.get_or_create_slot(
+                    name,
+                    agent=agent,
+                    workspace=workspace,
+                    model=model,
+                    mode=_mode,
+                    memory_mode=memory_mode,
+                    ephemeral=body.get("ephemeral"),
+                    app=request.get("app", ""),
+                    origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
+                    # Human request-layer path: the dashboard new-chat tab. The
+                    # origin conjunct in state_parts/slot_directory.py still excludes app-token callers.
+                    # A slot an attested cron opens is not a person's and is not
+                    # counted.
+                    count_user_session=not cron_creator,
+                )
         except ValueError as exc:
             if request_app:
                 return _app_acquisition_conflict(
@@ -792,6 +808,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     exc,
                 )
             return web.json_response({"error": str(exc)}, status=409)
+        turn_timing.stage_mark(timing, "minted")
         joined = is_new_slot and joined_agent_holder(slot, held)
         if joined:
             # Minted onto a live conversation, so it holds that conversation's agent:
@@ -1090,6 +1107,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         # Default project to workspace directory so file search works out of the box
         if not slot.project:
             slot.project = await _birth_default_project(cfg, workspace)
+        turn_timing.stage_mark(timing, "project")
         # A person's create on an app's page names that app (the app SDK's client adds
         # it) on the first line this create writes, ahead of the owner's selection record
         # below (``app_chat_launch_resume.record_launched_slot`` says why).
@@ -1413,6 +1431,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         # placement. Inside the suspension this only marks a push owed, so the
         # new-slot path still emits exactly ONE coalesced frame.
         state.push_slots_update()
+        turn_timing.stage_mark(timing, "pushed")
         if defer_plain_create_broadcast:
             request_deferred_flush(f"create slot {slot.key!r}")
     # The create is committed here: every refusal and retraction above returns
@@ -1510,6 +1529,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             await grant_remote_trust(state, slot, work_item)
     if model_warning:
         created["warning"] = model_warning
+    turn_timing.stage_emit(timing, "slot_create", slot.key)
     return web.json_response(created)
 
 

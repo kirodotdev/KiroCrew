@@ -1,0 +1,93 @@
+"""Two calls with one JSON-RPC id on one virtual session (a client retry while the first
+is held): the second is refused at once, the first keeps its own answer, which arrives
+through the session's real reader (``_pump``), and ``close()`` fails every waiter."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from kiro_crew.mcp_gateway import http_front
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import await_until
+
+
+def _session() -> tuple[http_front._VirtualSession, asyncio.StreamReader, list]:
+    grant = SimpleNamespace(
+        caller=None, pid=UNALLOCATABLE_PID, stub_session_token="t", pid_start_id=None, sessions={}
+    )
+    session = http_front._VirtualSession(grant, "srv")  # type: ignore[arg-type]
+    written: list = []
+
+    async def _write(frame):
+        written.append(frame)
+
+    session._write = _write  # type: ignore[method-assign]
+    reader = asyncio.StreamReader()
+    session.tasks.append(asyncio.ensure_future(session._pump(reader)))
+    return session, reader, written
+
+
+def _call(req_id) -> dict:
+    return {"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {}}
+
+
+def _answer(reader: asyncio.StreamReader, req_id, tag: str) -> None:
+    reader.feed_data(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"tag": tag}}).encode())
+    reader.feed_data(b"\n")
+
+
+@pytest.mark.asyncio
+async def test_a_reused_live_id_is_refused_and_the_first_call_keeps_its_answer():
+    session, reader, written = _session()
+    first = asyncio.ensure_future(session.request(_call(7)))
+    await asyncio.sleep(0)  # one loop pass: the first call's waiter is stored
+    refused = await await_until(
+        asyncio.ensure_future(session.request(_call(7))), what="the refusal"
+    )
+    assert refused["id"] == 7 and refused["error"]["code"] == -32600
+    assert len(written) == 1  # the refused call never reached the server
+    _answer(reader, 7, "first")
+    assert (await await_until(first, what="the first answer"))["result"] == {"tag": "first"}
+    assert session.waiters == {} and session.events.empty()
+    again = asyncio.ensure_future(session.request(_call(7)))  # free again once answered
+    await asyncio.sleep(0)
+    _answer(reader, 7, "again")
+    assert (await await_until(again, what="the second answer"))["result"] == {"tag": "again"}
+    session.close()
+
+
+@pytest.mark.asyncio
+async def test_close_fails_every_waiter():
+    session, _reader, _written = _session()
+    calls = [asyncio.ensure_future(session.request(_call(i))) for i in (1, 2)]
+    await asyncio.sleep(0)
+    refused = await await_until(
+        asyncio.ensure_future(session.request(_call(1))), what="the refusal"
+    )
+    assert "error" in refused
+    session.close()
+    for call in calls:
+        with pytest.raises(ConnectionError):
+            await await_until(call, what="a waiter close() fails")
+
+
+@pytest.mark.asyncio
+async def test_a_same_id_call_in_the_answer_step_keeps_its_own_waiter():
+    """The window: ``_pump`` hands A its answer and frees the id; B (same id) runs before A
+    resumes and registers its own waiter. A's ``finally`` must leave B's waiter alone."""
+    session, reader, written = _session()
+    first = asyncio.ensure_future(session.request(_call(7)))
+    await asyncio.sleep(0)  # A's waiter is stored
+    _answer(reader, 7, "A")  # the pump's next step answers A
+    second = asyncio.ensure_future(session.request(_call(7)))  # B's first step runs after it
+    assert (await await_until(first, what="A's answer"))["result"] == {"tag": "A"}
+    assert len(written) == 2  # B was let in once A's waiter left
+    assert http_front._id_key(7) in session.waiters  # B still waits for its own answer
+    _answer(reader, 7, "B")
+    assert (await await_until(second, what="B's answer"))["result"] == {"tag": "B"}
+    assert session.waiters == {} and session.events.empty()
+    session.close()

@@ -631,7 +631,7 @@ class TestQueuedReplyKeptWhenTheDefaultChanges:
     @pytest.mark.asyncio
     async def test_admission_runs_a_reply_whose_record_is_the_channels(self, monkeypatch):
         from kiro_crew.dashboard import chat_runner  # noqa: F401
-        from kiro_crew.dashboard.chat_turn.turn_admission import _source_channel_mismatch
+        from kiro_crew.dashboard.chat_turn.turn_channel_pin import _source_channel_mismatch
 
         monkeypatch.setattr(
             "kiro_crew.execution_context.read_session_execution",
@@ -1282,7 +1282,7 @@ class TestAdmissionJudgesTheSourceChannel:
 
     def test_stamped_channel_wins_over_the_current_link(self):
         from kiro_crew.dashboard import chat_runner  # noqa: F401
-        from kiro_crew.dashboard.chat_turn.turn_admission import _channels_judging_turn
+        from kiro_crew.dashboard.chat_turn.turn_channel_pin import _channels_judging_turn
 
         relinked = SimpleNamespace(_slack_linked=True, _slack_channel=OPEN)
         unlinked = SimpleNamespace(_slack_linked=False, _slack_channel="")
@@ -1298,7 +1298,7 @@ class TestAdmissionJudgesTheSourceChannel:
 
     def test_dashboard_and_dm_turns_are_not_judged_by_a_channel(self):
         from kiro_crew.dashboard import chat_runner  # noqa: F401
-        from kiro_crew.dashboard.chat_turn.turn_admission import _channels_judging_turn
+        from kiro_crew.dashboard.chat_turn.turn_channel_pin import _channels_judging_turn
 
         linked = SimpleNamespace(_slack_linked=True, _slack_channel=PINNED)
         typed_here = SimpleNamespace(_directive_channel_origin=False, _directive_source_channels=())
@@ -1365,7 +1365,7 @@ class TestQueuedReplySurvivesARestartAsARestriction:
 
     def test_a_restored_turn_without_the_origin_flag_is_still_judged(self):
         from kiro_crew.dashboard import chat_runner  # noqa: F401
-        from kiro_crew.dashboard.chat_turn.turn_admission import _channels_judging_turn
+        from kiro_crew.dashboard.chat_turn.turn_channel_pin import _channels_judging_turn
 
         unlinked = SimpleNamespace(_slack_linked=False, _slack_channel="")
         restored = SimpleNamespace(
@@ -1514,10 +1514,10 @@ class TestSourceChannelHoldsPastAdmission:
 
     @pytest.mark.asyncio
     async def test_switching_onto_the_channel_agent_is_not_refused_here(self, monkeypatch):
-        from kiro_crew.dashboard.chat_turn import slash_commands, turn_admission
+        from kiro_crew.dashboard.chat_turn import slash_commands, turn_channel_pin
 
         refused = MagicMock()
-        monkeypatch.setattr(turn_admission, "_refuse_channel_turn", refused)
+        monkeypatch.setattr(turn_channel_pin, "_refuse_channel_turn", refused)
         slot, _notices = _pinned_linked_namespace(agent="other")
         slot._slack_linked = False
         turn = self._slash_turn(slot, "/agent restricted-agent", (PINNED,))

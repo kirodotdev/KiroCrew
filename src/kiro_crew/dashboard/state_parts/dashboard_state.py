@@ -33,6 +33,7 @@ from kiro_crew.dashboard.state_parts import sidebar_stores as _sidebar_stores
 from kiro_crew.dashboard.state_parts import slot_directory as _slot_directory
 from kiro_crew.dashboard.state_parts import slot_list_hold as _slot_list_hold
 from kiro_crew.dashboard.state_parts import slots_frame as _slots_frame
+from kiro_crew.dashboard.state_parts import slots_patch as _slots_patch
 from kiro_crew.dashboard.state_parts import slots_push as _slots_push
 from kiro_crew.dashboard.state_parts import source_links as _source_links
 from kiro_crew.dashboard.state_parts import status_payload as _status_payload
@@ -43,7 +44,9 @@ from kiro_crew.dashboard.state_parts.dashboard_services import (
 )
 from kiro_crew.dashboard.state_parts.notification_log import _load_notifications
 from kiro_crew.dashboard.state_parts.session_events import _record_crew_log_class
+from kiro_crew.dashboard.state_parts.slot_directory import _share_tree_placement
 from kiro_crew.dashboard.state_parts.slots_frame import _SLOTS_BROADCAST_INTERVAL_S
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.keepalive_route import serve_keepalive_route
 from kiro_crew.knowledge.store import KnowledgeStore
 from kiro_crew.loop_lock import LoopBoundLock
@@ -78,7 +81,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
     from kiro_crew.dashboard.state_parts.refresh_coalesce import RefreshCoalescer
     from kiro_crew.dashboard.state_parts.slot_turns import _ConsumedMergeCard
-    from kiro_crew.dashboard.state_parts.slots_push import _LineageSent
+    from kiro_crew.dashboard.state_parts.slots_patch import _LineageSent
     from kiro_crew.messaging.transport import MessagingTransport
     from kiro_crew.power import SleepInhibitor
     from kiro_crew.slack.outbound import PostedOptions
@@ -106,34 +109,6 @@ def set_build_info(info: tuple[str, str]) -> None:
     """
     global _build_info
     _build_info = info
-
-
-def _share_tree_placement(state: Any, session_key: str) -> tuple[str, bool]:
-    """The session key of *session_key*'s tree root, over this gateway's live slots.
-
-    The provider hands a session key (``dashboard:chat-...``) while the slots, the
-    creator edges and the persisted lineage are all keyed by slot name, so the key
-    is folded to its slot name before the walk and the root slot is mapped back to
-    the session key its turns run on (the member record is read by that key). The
-    flag is :func:`crew_mode.share_tree_placement`'s verdict on the walk. No I/O.
-    """
-    from kiro_crew import crew_mode
-    from kiro_crew.dashboard.chat_utils_slots import _history_key_for, effective_session_key
-    from kiro_crew.dashboard.session_control_parts.crew_filing import _frame_parents
-
-    slot_key = _slot_directory._normalize_slot_key(session_key)
-    root, verified = crew_mode.share_tree_placement(
-        state._slots,
-        slot_key,
-        _frame_parents(state),
-        settled=crew_mode.lineage_is_settled(),
-    )
-    if root == slot_key:
-        return session_key, verified
-    root_slot = state._slots.get(root)
-    if root_slot is not None:
-        return effective_session_key(root_slot), verified
-    return _history_key_for(root), verified
 
 
 # ── Constants ──
@@ -266,6 +241,14 @@ class DashboardState:
     # Current coalescing window, sized from the last broadcast's frame (see
     # ``_slots_broadcast_interval_for``). Written and read under the lock.
     _slots_broadcast_interval: float = _SLOTS_BROADCAST_INTERVAL_S
+
+    # The sliced slot-list pass, event-loop only (``fabric_slots_push``; fabric on).
+    _slots_last_pass_secs: float = 0.0
+    _slots_pass_task: "asyncio.Task[None] | None" = None
+    _slots_pass_owed: bool = False
+    _slots_pass_superseded: bool = False
+    _slots_pass_subagents: "dict[str, dict] | None" = None
+    _slots_pass_patched: "set[str] | None" = None
 
     # Who the next coalesced slots broadcast is owed to, written under
     # ``_slots_broadcast_lock``. A ``push_slots_update(legacy_only=True)`` owes
@@ -1134,6 +1117,14 @@ class DashboardState:
         # Chat runtime sharing places a chat only inside its own session tree.
         from kiro_crew.agent_sdk.chat_runtime_sharing import set_share_tree_placement_reader
 
+        if runtime_fabric_on():  # and only with the same person's sessions
+            from kiro_crew.agent_sdk.chat_runtime_sharing import set_share_principal_reader
+            from kiro_crew.dashboard.chat_share_readers import _share_principal
+
+            set_share_principal_reader(_while_alive(self, _share_principal, lambda _key: None))
+            # Focused slots, and slots bound to a work item (``quiet_workers``).
+            self._person_opened_slots: set[str] = set()
+            self._work_bound_slots: set[str] = set()
         set_share_tree_placement_reader(
             _while_alive(self, _share_tree_placement, lambda _key: ("", False))
         )
@@ -1511,10 +1502,10 @@ class DashboardState:
     _broadcast_slots_note = _slots_push._broadcast_slots_note
     _do_slots_broadcast = _slots_push._do_slots_broadcast
     push_slot_title = _slots_push.push_slot_title
-    push_slot_patch = _slots_push.push_slot_patch
-    push_lineage_patch = _slots_push.push_lineage_patch
-    push_subagent_patch = _slots_push.push_subagent_patch
-    push_slot_removed = _slots_push.push_slot_removed
+    push_slot_patch = _slots_patch.push_slot_patch
+    push_lineage_patch = _slots_patch.push_lineage_patch
+    push_subagent_patch = _slots_patch.push_subagent_patch
+    push_slot_removed = _slots_patch.push_slot_removed
     _has_slot_patch_clients = _slots_push._has_slot_patch_clients
     _send_slot_patch = _slots_push._send_slot_patch
     ensure_dynamic_card_store = _slots_push.ensure_dynamic_card_store
@@ -1590,6 +1581,7 @@ _MEMBER_OWNERS = frozenset(
         "kiro_crew.dashboard.state_parts.slot_directory",
         "kiro_crew.dashboard.state_parts.slot_list_hold",
         "kiro_crew.dashboard.state_parts.slots_frame",
+        "kiro_crew.dashboard.state_parts.slots_patch",
         "kiro_crew.dashboard.state_parts.slots_push",
         "kiro_crew.dashboard.state_parts.source_links",
         "kiro_crew.dashboard.state_parts.status_payload",

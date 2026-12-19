@@ -75,6 +75,10 @@ else is 400 `invalid_body`. Each PUT is written to the SEL
 Connected computers are off while Shared Crew is on, because ownership checks do
 not yet prevent a teammate's chat from reaching another person's computer.
 
+Chat runtime sharing keeps one person per agent process while Shared Crew is on,
+unless the operator wrote `agent.chat_runtime_sharing_isolate_people`
+([runtime-ownership](runtime-ownership.md), "Who shares").
+
 `GET /api/shared-crew/capabilities` reports the gate as `shared_crew_preview` (true or false).
 Each field's help in the Settings schema says it needs Shared Crew turned on in Feature Previews.
 
@@ -127,7 +131,7 @@ Evidence, strongest first (`identity.derive_principal`):
 | Tailnet peer on the direct tailnet listener, admitted by daemon `whois` of its own TCP `ip:port` (`tailnet_direct.DirectGate`) | `human` keyed by tailnet login (the stable user id is an alias); `machine` keyed by node for a tagged node | `tailscale_listener` |
 | Tailnet peer reaching a widened bind on its tailnet address, no forwarding header, resolved by daemon `whois` of the socket address (`tailnet.resolve_direct_peer`) | `human` keyed by tailnet login; `machine` keyed by node | `tailscale_direct` |
 | A request on the SSM listener's loopback port, admitted by a Crew invite (`dashboard.ssm_gate`) | `human` keyed by the invite id | `ssm_invite` |
-| Loopback socket with no forwarding header at all | `human`, the local operator, keyed by the token subject; labelled `owner.owner_name` when the subject is one of the owner's (see Owner label) | `local_operator` |
+| Loopback socket with no forwarding header at all, or the gateway's `AF_UNIX` socket from a peer the kernel confirms runs as this user (`kirocrew chat`; `identity._unix_peer_is_self`) | `human`, the local operator, keyed by the token subject; labelled `owner.owner_name` when the subject is one of the owner's (see Owner label) | `local_operator` |
 | Anything else auth admitted | `Principal.unknown()` | `none` |
 
 A relayed principal's email and name are display only. Its display `login` is always

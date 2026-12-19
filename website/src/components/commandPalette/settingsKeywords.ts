@@ -320,6 +320,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.remote-dispatch': ['run tasks on other machines', 'remote workers', 'dispatch to connected machines'],
   'developer.reply-threads-on-bot-chat-messages': ['threads in bot chat', 'reply in a thread', 'bot message threads'],
   'developer.run-a-local-gateway': ['local gateway', 'start the gateway', 'gateway on this computer', 'app cannot connect'],
+  'developer.runtime-fabric': ['shared engines', 'many automated sessions'],
   'developer.send-pending-approvals-to-chat-apps': ['approvals in slack', 'approve from slack', 'approval notifications in chat apps'],
   'developer.session-environments': ['remote workspace', 'cloud workspace', 'coder', 'sprites', 'run a chat in a container'],
   'developer.shared-crew': ['share my crew', 'invite people', 'people tab', 'team crew', 'multi user'],

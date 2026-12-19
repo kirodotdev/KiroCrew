@@ -618,6 +618,7 @@ async def _start_next_queued_turn(
     predecessor_actor: str = "",
     predecessor_turn_id: str = "",
     end_batch: bool = False,
+    before_dispatch: Callable[[], bool] | None = None,
 ) -> bool:
     """Dequeue and start one ready Kiro turn, preserving queue semantics.
 
@@ -657,6 +658,15 @@ async def _start_next_queued_turn(
 
     if slot._queue and crew_pause.holds_slot(slot):
         return False
+    # A dispatched worker's throttle retry waits out its backoff off the turn; the
+    # worker recovery starts the drain when the hold ends.
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
+
+        if slot._queue and worker_recovery.holding(state, slot):
+            return False
 
     # A drain that follows a turn's end marks that end before it writes anything:
     # the drop notices, the held-note flush and the cancellation notices below
@@ -889,6 +899,10 @@ async def _start_next_queued_turn(
         ):
             return False
     if required_queue_id and not slot.queue_promote_by_id(required_queue_id):
+        return False
+    # The caller's last word (a worker's sign-in resume claims its pick here), after the
+    # one suspending await and every sweep, with no await before the dequeue below.
+    if before_dispatch is not None and not before_dispatch():
         return False
     if hold_users:
         # Sub-agent completions / recovery still flow while user messages wait.

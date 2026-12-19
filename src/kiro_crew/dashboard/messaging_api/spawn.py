@@ -880,6 +880,31 @@ async def api_spawn(request: web.Request) -> web.Response:
         receipt_backend = start_backend
     max_turns = cleaned.get("max_turns") or 0
     cwd = cleaned.get("cwd") or ""
+    # With the runtime fabric on, the MCP servers the run carries: its kind's kept set
+    # plus what the call names. Body-scope, like the sibling imports here: this module
+    # is composed into the handler facade's namespace.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    fabric = runtime_fabric_on()
+    mcp_receipt: dict[str, Any] = {}
+    if fabric:
+        from kiro_crew.agent_sdk.kas_subagent_runs import own_agents_keep_their_servers as own
+        from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+        from kiro_crew.dashboard.spawn_mcp_scope import spawn_mcp_scope
+
+        # The owner's own turn in their own unnarrowed chat: every server, as on main.
+        held = arrived_under is not None and parent_session == caller_session
+        held = held and state.sessions.turn_token(caller_session) == arrived_under
+        slot = state.get_slot(dashboard_slot_key(caller_session)) if held else None
+        wide = slot is not None and deny_override.turn_is_owners(slot)
+        wide = wide and body.get("mcp_servers") is None and admitted_execution.mcp_selection is None
+        wide = wide and await asyncio.to_thread(own, admitted_execution.template_id, caller_session)
+        if not wide:
+            admitted_execution, mcp_receipt, mcp_refusal = await spawn_mcp_scope(
+                body.get("mcp_servers"), admitted_execution, agent=agent, backend=backend, cwd=cwd
+            )
+            if mcp_refusal is not None:
+                return mcp_refusal
     model = cleaned.get("model") or ""
     reasoning_effort = cleaned.get("reasoning_effort") or ""
     model, reasoning_effort, light_note, light_warning, light_lean = await _light_tier_pins(
@@ -1251,9 +1276,20 @@ async def api_spawn(request: web.Request) -> web.Response:
         # The receipt's one key for a dropped argument: a writer appends to it.
         prior = str(resp.get("warning") or "")
         resp["warning"] = "; ".join(w for w in (prior, _redact(light_warning)) if w)
+    if fabric:
+        from kiro_crew.dashboard.spawn_mcp_scope import receipt_note
+
+        resp.update(mcp_receipt)
+        if mcp_note := receipt_note(mcp_receipt):
+            resp["mcp_note"] = mcp_note
     if keep:
         # The conversation id is the FIRST run's id: spawn_continue targets it.
         resp["conversation"] = info.id
+    if fabric:
+        # A wave's first request asks (``forecast_n``); every other reply carries none.
+        from kiro_crew import budget_report
+
+        resp.update(budget_report.forecast_reply(body))
     return web.json_response(resp)
 
 
@@ -1363,22 +1399,79 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
     # kept conversation's first run resolved (the prelude's own inheritance
     # still ORs in the run's recorded flag for every other caller).
     silent = await _parent_run_is_silent(state, parent_session)
-    with admitted_scope(child_admission):
-        info = await _continue_on_loop(
-            state,
-            conv_id,
-            task,
-            silent=silent,
-            parent_session_key=parent_session,
-            agent=agent,
-            model=model or None,
-            max_turns=max_turns,
-            cwd=resumed_cwd,
-            _memory_mode=admitted_mode,
-            **({"_preassigned_id": run_id} if run_id else {}),
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    fabric = runtime_fabric_on()
+    mcp_done: Any = None
+    mcp_keys: dict[str, Any] = {}
+    if fabric:
+        # ``mcp_servers``: servers the run reported missing, fenced by this parent's
+        # own set, written after the busy and gone checks and undone if the dispatch
+        # fails.
+        from kiro_crew.dashboard import continue_mcp_grant
+
+        mcp_done, mcp_keys, mcp_refusal = await continue_mcp_grant.grant_for_continue(
+            state, body.get("mcp_servers"), conv_id, parent_session
         )
+        if mcp_refusal is not None:
+            await child_admission.abandon()
+            return mcp_refusal
+        try:
+            with admitted_scope(child_admission):
+                info = await _continue_on_loop(
+                    state,
+                    conv_id,
+                    task,
+                    silent=silent,
+                    parent_session_key=parent_session,
+                    agent=agent,
+                    model=model or None,
+                    max_turns=max_turns,
+                    cwd=resumed_cwd,
+                    _memory_mode=admitted_mode,
+                    **({"_preassigned_id": run_id} if run_id else {}),
+                )
+        except asyncio.CancelledError:  # a gateway stop: taken back as a raise is
+            await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
+            raise
+        except Exception:
+            # The run may have started: spawn_async awaits more after a start. The
+            # grant is taken back (least scope, never silently wider). The admitted
+            # child is left as the new-run route leaves it on a raise: abandoning it
+            # here would end a live child's admission.
+            continue_mcp_grant.logger.warning(
+                "continue of %s raised in its dispatch", conv_id, exc_info=True
+            )
+            unknown = await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
+            if unknown is not None:
+                return unknown
+            return continue_mcp_grant.dispatch_raised(mcp_done is not None)
+    else:
+        with admitted_scope(child_admission):
+            info = await _continue_on_loop(
+                state,
+                conv_id,
+                task,
+                silent=silent,
+                parent_session_key=parent_session,
+                agent=agent,
+                model=model or None,
+                max_turns=max_turns,
+                cwd=resumed_cwd,
+                _memory_mode=admitted_mode,
+                **({"_preassigned_id": run_id} if run_id else {}),
+            )
     if not info or (info.done and info.error):
-        await child_admission.abandon()
+        if not fabric:
+            await child_admission.abandon()
+        else:
+            from kiro_crew.dashboard import continue_mcp_grant
+
+            unknown = await continue_mcp_grant.abandon_and_undo(
+                child_admission, f"subagent:{conv_id}", mcp_done
+            )
+            if unknown is not None:
+                return unknown
     else:
         # A continuation runs on its conversation's session key
         # (``subagent:<original-id>``), so that is the key its nested spawns name.
@@ -1409,5 +1502,12 @@ async def api_spawn_continue(request: web.Request) -> web.Response:
         return web.json_response({"error": info.error, "code": _SPAWN_REJECTED_CODE}, status=400)
     stopped = _stopped_before_start(info)
     if stopped is not None:
-        return stopped
-    return web.json_response({"id": info.id, "conversation": conv_id, "status": "spawned"})
+        if not fabric:
+            return stopped
+        from kiro_crew.dashboard import continue_mcp_grant
+
+        unknown = await continue_mcp_grant.undo(f"subagent:{conv_id}", mcp_done)
+        return unknown if unknown is not None else stopped
+    return web.json_response(
+        {"id": info.id, "conversation": conv_id, "status": "spawned", **mcp_keys}
+    )

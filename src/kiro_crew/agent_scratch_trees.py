@@ -22,6 +22,7 @@ from typing import Any, Mapping
 from kiro_crew import agent_scratch, platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read_fd
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,10 @@ def _read_index_document(root: Path, *, strict: bool = False) -> dict[str, objec
     over the size cap, not a JSON object) raises :class:`OSError` instead: the
     quarantine marks it may have held cannot be shown to be absent.
     """
+    if runtime_fabric_on():
+        from kiro_crew.agent_scratch_trees_fabric import read_index_document  # noqa: PLC0415
+
+        return read_index_document(root, strict=strict)
     index = root / TREE_INDEX_FILENAME
     agent_scratch._refuse_linked(index, TREE_INDEX_FILENAME)
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -325,9 +330,14 @@ def _retire_tree_binding(key: str) -> None:
 
 def _admit_tree_binding(key: str, tree: Path, ticket: int | None) -> bool:
     global _TREE_INDEX_RETIRED_TICKET
-    for old_key, old_tree in list(_TREE_INDEX_LIVE.items()):
-        if not agent_scratch._is_plain_dir(old_tree):
-            _retire_tree_binding(old_key)
+    if runtime_fabric_on():
+        from kiro_crew.agent_scratch_trees_fabric import sweep_when_due  # noqa: PLC0415
+
+        sweep_when_due(key)
+    else:
+        for old_key, old_tree in list(_TREE_INDEX_LIVE.items()):
+            if not agent_scratch._is_plain_dir(old_tree):
+                _retire_tree_binding(old_key)
     if ticket is not None:
         if ticket <= _TREE_INDEX_TICKETS.get(key, -1):
             return False
@@ -409,7 +419,12 @@ def record_tree(key: str, tree: Path, *, ticket: int | None = None, parent: str 
                     return False
                 rows = _read_tree_index(root)
                 rows[key] = tree.name
-                rows = {k: v for k, v in rows.items() if agent_scratch._is_plain_dir(root / v)}
+                if runtime_fabric_on():
+                    from kiro_crew.agent_scratch_trees_fabric import prune_when_due  # noqa: PLC0415
+
+                    rows = prune_when_due(root, rows)
+                else:
+                    rows = {k: v for k, v in rows.items() if agent_scratch._is_plain_dir(root / v)}
                 payload = _index_payload(root, rows, parent=(key, parent) if parent else None)
                 if len(payload.encode("utf-8")) > _TREE_INDEX_MAX_BYTES:
                     logger.warning(

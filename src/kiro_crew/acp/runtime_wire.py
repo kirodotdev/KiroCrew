@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew import kiro_sandbox_conflict
 from kiro_crew.acp._frame_record import record_sent_frame
@@ -49,6 +49,7 @@ from kiro_crew.acp.types import (
     METHOD_SET_MODE,
     JsonRpcRequest,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -341,6 +342,7 @@ async def _write_response_bounded(
         data,
         bound_secs=_RESPONSE_WRITE_BOUND_SECS,
         before_write=checks,
+        busy=_busy_probe(self),
     ):
         return
     safe_id = _loggable_request_id(request_id)
@@ -356,6 +358,15 @@ async def _write_response_bounded(
         f"stdin stalled: no write progress for {window:g}s while "
         f"delivering response to req={safe_id}"
     )
+
+
+def _busy_probe(runtime: AcpRuntime) -> Callable[[], Awaitable[bool]] | None:
+    """The stalled write's busy probe: Runtime Fabric only, ``None`` (main's bound) off."""
+    if runtime_fabric_on():
+        from kiro_crew.acp.fabric_runtime_wire import _reader_busy_probe  # noqa: PLC0415
+
+        return _reader_busy_probe(runtime)
+    return None
 
 
 async def _write_request_bounded(
@@ -415,6 +426,7 @@ async def _write_request_bounded(
         bound_secs=_RESPONSE_WRITE_BOUND_SECS,
         before_write=checks,
         on_written=self._record_sent,
+        busy=_busy_probe(self),
     )
     if result is RequestWriteResult.OK:
         return

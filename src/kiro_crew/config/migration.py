@@ -531,6 +531,17 @@ def _adopt_in_memory(cfg: KiroCrewConfig, dotted_key: str, old_default: object) 
     if live_default is MISSING:
         return
     setattr(target, field, live_default)
+    if dotted_key == "mcp_gateway.enabled":
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        # The previews this load read stand in for its raw document (before the freeze).
+        previews = getattr(cfg.dashboard, "feature_previews", None)
+        if runtime_fabric_on({"dashboard": {"feature_previews": previews}}):
+            from kiro_crew.config.integration_sections_fabric import (  # noqa: PLC0415
+                reresolve_stub_servers,
+            )
+
+            reresolve_stub_servers(cfg, live_default)
 
 
 #: LogRecord attribute that keeps a record off a short-lived command's terminal

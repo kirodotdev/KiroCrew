@@ -29,9 +29,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Optional
 
+import kiro_crew.mcp_gateway.manager_http_regrant as _regrant
 from kiro_crew import opt2_pycache, platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint, warm_code_fingerprint
 from kiro_crew.config.paths import config_dir
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.env import (
     hand_registered_path_dirs,
     mcp_runtime_path,
@@ -43,7 +45,7 @@ from kiro_crew.mcp_gateway import agent_socket, backend_record, transport
 from kiro_crew.mcp_gateway.folder_scope import shared_crew_off
 from kiro_crew.mcp_gateway.hashing import GATEWAY_PATH_ENV, gateway_path
 from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
-from kiro_crew.mcp_gateway.shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS
+from kiro_crew.mcp_gateway.shutdown_budget import TOTAL_SHUTDOWN_BUDGET_SECS, copy_scope_stops_secs
 from kiro_crew.mcp_gateway.tab_tenancy import ceiling_bundled
 from kiro_crew.metrics.events import (
     LIVENESS_ESCALATED_LATENCY_MS,
@@ -422,6 +424,9 @@ class GatewayManager:
             # no tab calls of its own.
             await self._send_owner_port()
 
+    _reconcile_http_grants = _regrant.reconcile_http_grants
+    _replay_bindings_when_ready = _regrant.replay_bindings_when_ready
+
     @staticmethod
     def _unowned(pong: Optional[dict]) -> bool:
         """True for a pong from a daemon started without ``--owner-pid``.
@@ -634,11 +639,11 @@ class GatewayManager:
     def _code_drift(self, pong: dict) -> bool:
         """True when the incumbent runs different code than this process.
 
-        The pong carries the daemon's ``code_fingerprint``. A daemon that omits it
-        (a pre-fingerprint build) is stale by construction: it predates this
-        code, so it is treated as drifted rather than as unverifiable. A daemon
-        resolving every stem can still be running a checkout two days old, and
-        the target check cannot see that -- this is the check that can.
+        The pong carries the daemon's ``code_fingerprint``. A daemon that omits it (a
+        pre-fingerprint build) is stale by construction: it predates this code, so it is treated as
+        drifted rather than as unverifiable. A daemon resolving every stem can still be running a
+        checkout two days old, and the target check cannot see that -- this is the check that can.
+        So is a daemon started with the other Runtime Fabric value (a pong without it reads off).
         """
         theirs = pong.get("fingerprint")
         if not isinstance(theirs, str) or theirs != code_fingerprint():
@@ -647,7 +652,8 @@ class GatewayManager:
         # part (a package installer moved PATH across an in-place restart): its
         # checks would refuse every launch this gateway approves.
         ours, launch = pinned_gateway_spec_path(), opt2_pycache.launch_drifted(pong)
-        return launch or (ours is not None and pong.get("gateway_path") != ours)
+        other_part = ours is not None and pong.get("gateway_path") != ours
+        return launch or other_part or (pong.get("runtime_fabric") is True) != runtime_fabric_on()
 
     async def _repair_or_adopt(
         self, missing: list[str], stale_code: bool = False, orphaned: bool = False
@@ -727,7 +733,7 @@ class GatewayManager:
                 "accept would make every server unreachable instead of only the "
                 "drifted ones. Starting without a shared broker; sessions fall "
                 "back to per-session MCP and the next start finds it free.",
-                self._spec.socket_path, _SHUTDOWN_GRACE_SECS,
+                self._spec.socket_path, _SHUTDOWN_GRACE_SECS + copy_scope_stops_secs(),
             )
             return _ABORT
         if stale_code:
@@ -800,7 +806,7 @@ class GatewayManager:
         # daemon to avoid orphaning it.
         if self._stopping:
             logger.info("mcp-gateway: stopping flag set after spawn — aborting start")
-            await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS)
+            await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS + copy_scope_stops_secs())
             return None
 
         waited = _SOCKET_READY_TIMEOUT_SECS
@@ -820,7 +826,7 @@ class GatewayManager:
                 "mcp-gateway socket did not appear within %.1fs; gateway unreachable",
                 waited,
             )
-            await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS)
+            await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS + copy_scope_stops_secs())
             return None
 
         # One ping/pong round-trip confirms the daemon's accept loop is
@@ -837,7 +843,7 @@ class GatewayManager:
         pong = await self._ping_with_escalation()
         if pong is None:
             logger.warning("mcp-gateway ping failed — treating start as failure")
-            await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS)
+            await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS + copy_scope_stops_secs())
             return None
         return pong
 
@@ -874,7 +880,7 @@ class GatewayManager:
         # guard eliminates. Only the owning (spawning) manager tears down.
         if self._adopted:
             return
-        await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS)
+        await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS + copy_scope_stops_secs())
         await self._clear_stale_socket()
 
     async def _spawn_once(self) -> None:
@@ -982,6 +988,8 @@ class GatewayManager:
         # other adapter failure degrades to no watcher.
         for cred_path in self._credential_watch_paths():
             argv += ["--credential-watch-path", str(cred_path)]
+        http_argv, http_fds = _regrant.spawn_args(str(self._spec.socket_path))
+        argv += http_argv  # the loopback MCP front's socket, held for this gateway's life
         # Capture gatewayd stdout/stderr to the canonical KiroCrew log path.
         # This file persists across restarts so operators can diagnose
         # startup failures and stub rejections without attaching a debugger.
@@ -1024,7 +1032,9 @@ class GatewayManager:
                 start_new_session=True,
                 # Windows ignores start_new_session: a new group keeps console Ctrl+C off gatewayd.
                 creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+                pass_fds=http_fds,
             )
+            _regrant.note_spawned(str(self._spec.socket_path), self._process)
         finally:
             # Subprocess inherits its own copy of the fd, so closing our
             # parent handle is correct on both success and failure paths.
@@ -1050,20 +1060,6 @@ class GatewayManager:
         task = asyncio.ensure_future(self._replay_bindings_when_ready())
         self._telemetry_tasks.add(task)
         task.add_done_callback(self._telemetry_tasks.discard)
-
-    async def _replay_bindings_when_ready(self) -> None:
-        from kiro_crew.mcp_gateway import claim as _claim
-
-        try:
-            # The startup path's own window: a daemon slower than the 5s fast
-            # poll is still starting, and its live stubs need these bindings.
-            if await self._wait_for_socket(self._spec.socket_path, _SOCKET_READY_SLOW_START_SECS):
-                # Claims first, as a turn's own re-push sends them: a stub that
-                # reconnects is refused until a claim names its token.
-                await _claim.replay_claims(str(self._spec.socket_path))
-                await _claim.replay_agent_bindings(str(self._spec.socket_path))
-        except Exception:
-            logger.debug("mcp-gateway: claim and agent-binding replay failed", exc_info=True)
 
     @staticmethod
     def _host_memory_mb() -> float:
@@ -1262,6 +1258,8 @@ class GatewayManager:
             pinned = pinned_gateway_spec_path()
             if pinned is not None:
                 frame["caller_gateway_path"] = pinned
+        if runtime_fabric_on():  # on every frame; absent reads off, so off it is main's frame
+            frame["caller_runtime_fabric"] = True
         if orphaned:
             # A claim, not an instruction: the daemon re-checks its own owner
             # before honouring it, so a caller cannot end a daemon whose
@@ -1276,7 +1274,7 @@ class GatewayManager:
             )
             return _REFUSED
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + _SHUTDOWN_GRACE_SECS
+        deadline = loop.time() + _SHUTDOWN_GRACE_SECS + copy_scope_stops_secs()
         while loop.time() < deadline:
             if self._stopping:
                 logger.info(
@@ -1620,6 +1618,7 @@ class GatewayManager:
                     pong = await self._ping_with_escalation(observe=True)
                     if pong is not None:
                         await self._reconcile_owner_port(pong)
+                        await self._reconcile_http_grants(pong)
                         if await self._reconcile_adopted(pong):
                             continue
                         await asyncio.sleep(_LIVENESS_PING_INTERVAL_SECS)
@@ -1699,7 +1698,7 @@ class GatewayManager:
                         "mcp-gateway: %s — killing zombie pid=%s",
                         exit_reason, proc.pid,
                     )
-                    await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS)
+                    await self._terminate_process(grace_secs=_SHUTDOWN_GRACE_SECS + copy_scope_stops_secs())
                     rc = proc.returncode
             except asyncio.CancelledError:
                 for t in (wait_task, ping_task):
@@ -1849,6 +1848,7 @@ class GatewayManager:
                 # A daemon this watchdog respawned took the port on argv; one
                 # that missed an announce gets it again here.
                 await self._reconcile_owner_port(pong)
+                await self._reconcile_http_grants(pong)
                 continue
             consecutive_failures += 1
             logger.warning(

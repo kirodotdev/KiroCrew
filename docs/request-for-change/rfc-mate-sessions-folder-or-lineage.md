@@ -58,7 +58,7 @@ Two changes about the same thing landed one day apart, in different directions:
 
 ### What path B has so far
 
-#26952 at head `4bf644a704` adds `MATE_ROOT_FIELD` and `MATE_DISPATCHER_FIELD` to `stamp_rows` in `src/kiro_crew/crew_mode.py`. A slot whose `mode` is `"member"` and that has no creator is a mate root. The walk stamps every session below it, at any depth, and stops at the nearest root of either kind. `slots_push.py` sends the two stamps on patch frames. Nothing reads them yet. #26643 steps 3 to 6 add the reader (grouped route, Sessions tab, approvals in the mate chat, hiding behind a flag); steps 7 and 8 drop mate-tree filing and dispatcher folder grants.
+#26952 at head `4bf644a704` adds `MATE_ROOT_FIELD` and `MATE_DISPATCHER_FIELD` to `stamp_rows` in `src/kiro_crew/crew_mode.py`. A slot whose `mode` is `"member"` and that has no creator is a mate root. The walk stamps every session below it, at any depth, and stops at the nearest root of either kind. `slots_patch.py` sends the two stamps on patch frames. Nothing reads them yet. #26643 steps 3 to 6 add the reader (grouped route, Sessions tab, approvals in the mate chat, hiding behind a flag); steps 7 and 8 drop mate-tree filing and dispatcher folder grants.
 
 ## Cases
 

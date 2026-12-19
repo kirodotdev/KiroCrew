@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
-from kiro_crew import kas_registry_loopback, session_head
+from kiro_crew import kas_registry_loopback, platform_compat, session_head, turn_timing
 from kiro_crew.acp import (
     batch_guard,
     kas_approve_for_me,
@@ -86,7 +86,7 @@ from kiro_crew.acp.session_handle import (
     AcpSessionHandle,
     _load_watchdog_settings,
 )
-from kiro_crew.acp.session_handle_agent_turns import frame_queue_for
+from kiro_crew.acp.session_handle_agent_turns import frame_queue_for, new_session_queue
 from kiro_crew.acp.session_handle_mcp import (
     MOUNTED_MCP_WAIT_SECS,
     KasGovernanceOffError,
@@ -105,6 +105,7 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_PRUNE_UNSTARTABLE_MCP,
     ACP_BACKENDS_RESUME_WITHOUT_LOAD,
     ACP_BACKENDS_SEED_LOCAL_SETTINGS,
+    ACP_BACKENDS_SESSION_EVICTION,
     METHOD_SESSION_LOAD,
     METHOD_SESSION_RESUME,
     METHOD_SET_MODE,
@@ -122,6 +123,8 @@ from kiro_crew.bot_chat_ending_fence import (
     runtime_session_start,
 )
 from kiro_crew.dashboard.side_readonly_spec import unavailable_mode_explanation
+from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.mcp_gateway.manager_http_regrant import revoked_on_failed_start
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import StartPriority
 
@@ -134,6 +137,7 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 
 @runtime_session_start
 @retried_over_loopback
+@revoked_on_failed_start
 async def load_session(
     self: AcpRuntime,
     session_file: str,
@@ -335,6 +339,7 @@ async def load_session(
     mirrored = None
     # A KAS session's stub names, set beside its one overlay lookup.
     worker_stubs: frozenset[str] | None = None
+    spec_side: frozenset[str] = frozenset()
     member_withheld = False
     if member_session_key:
         # circular import: members' module graph is heavy; resolved at call
@@ -392,9 +397,20 @@ async def load_session(
             launch_spec,
             session_key or "",
         )
+        # As create: one answer for both halves of the array, and the start's
+        # priority and origin (``call_origin``). With the runtime fabric off a load
+        # stamps nothing, as on main.
+        if runtime_fabric_on():
+            from kiro_crew.acp.fabric_runtime_session_create import (  # noqa: PLC0415
+                placed_pooled_servers,
+            )
+
+            spec_side, pooled = await placed_pooled_servers(
+                self, pooled, active_agent, start_priority, session_key or ""
+            )
         mcp_servers = await self._unpooled_control_planes(pooled, active_agent, session_work_dir)
         worker_stubs = _kas_worker_stub_names(
-            self.acp_backend, pool_agent, session_key or "", pooled
+            self.acp_backend, pool_agent, session_key or "", pooled, spec_side
         )
         mcp_servers, stub_token = await self._own_stub_session(
             mcp_servers, session_key, session_work_dir
@@ -582,6 +598,12 @@ async def load_session(
             user_servers=kas_extras.hoist_user_servers,
             registry_pointers=kas_extras.hoist_registry_pointers,
         )
+        if self.acp_backend == ACP_BACKEND_KAS and runtime_fabric_on():
+            # The scope create_session gave this session (``kas_mcp_session_scope``), with
+            # each server's lists now (``kas_mcp_list_ask``).
+            from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415
+
+            kas_agents, mcp_servers = await scoped_current(kas_agents, mcp_servers, session_key)
         # REBIND, not just re-assign the param: the hoist changes the array, and
         # wire_servers is what the stall diagnostic and the session report read.
         # Setting only load_params would leave both describing the pre-hoist roster
@@ -855,6 +877,7 @@ async def load_session(
         self._harness.per_session_state,
         kas_jobs,
     )
+    queue = new_session_queue(self, kas_jobs, queue)
     self._session_queues[resume_sid] = queue
     self._session_cwds[resume_sid] = str(session_work_dir)
     for msg in buffered_init:
@@ -894,6 +917,10 @@ async def load_session(
     )
     # Mirrors create_session: the resumed session's own stub token.
     handle.stub_session_token = stub_token
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.http_session import note_http_session  # noqa: PLC0415
+
+        note_http_session(self, getattr(handle, "session_id", ""), stub_token)
     handle.mcp_projection_fingerprint = mcp_fingerprint
     handle.kas_memory_mode = sent_kas_memory_mode
     # A load that replayed turns restored a conversation the engine holds.
@@ -954,7 +981,8 @@ async def load_session(
     except Exception:
         await self.terminate_session(resume_sid)
         raise
-    self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json)
+    scope = getattr(mirrored, "ref_scope", (None, False))
+    self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json, scope)
     # Mirrors create_session: load re-declares the servers, so re-record them.
     handle.record_mcp_launches(ref_spec, wire_servers)
     self._start_mount_check(handle, wire_servers, resume_sid, session_key, request_sent_at)
@@ -1265,6 +1293,7 @@ async def _wait_managed_mcp(
     # *params* carries the batch as sent, so its entry is keyed by the wire id.
     wire_agent = kas_wire_agent_id(agent)
     required = required_managed_servers(params, wire_agent)
+    t_own = platform_compat.awake_now() if turn_timing.ENABLED else 0.0
     try:
         # Read off the loop: the declaration is config I/O.
         governed = bool(required) and await asyncio.to_thread(_declared_governed)
@@ -1291,6 +1320,7 @@ async def _wait_managed_mcp(
                     governed=governed,
                     policy_hidden=policy_hidden,
                 )
+                turn_timing.phase("mcp_own_ready", (platform_compat.awake_now() - t_own) * 1000.0)
             except KasGovernanceOffError as exc:
                 # A governance read Kiro refused because Crew's sign-in is dead
                 # is a sign-in problem, not a transient one: say so now rather
@@ -1371,12 +1401,19 @@ async def _wait_managed_mcp(
         await handle.settle_kas_model_select()
     except BaseException as failure:
         # No handle escapes on failure. A fresh session/new has no history
-        # to preserve, so evict it from the host and reap its MCP children.
-        # KAS has no evict-only verb: session/load is therefore unregistered
-        # locally so its existing native history survives for a later resume.
-        if "sessionId" in params and isinstance(failure, SandboxRuleRefusal):
-            # The load is sent again for the same id, and the engine takes a new
-            # array only for a session it does not hold: close it, keep its record.
+        # to preserve, so it is deleted from the host and its MCP children reaped.
+        # A session/load is closed with ``session/close``, which keeps the stored
+        # record for a later resume. Left resident, the engine keeps owning the
+        # session and refuses a prompt from any other engine ("loaded in another
+        # program"); a shared engine outlives this start, so that lasts until its
+        # last tenant leaves. On a host whose close is not proved to free the
+        # session the load is only unregistered locally. The id is the sandbox
+        # rule's retry too: the engine takes a new array only for a session it
+        # does not hold.
+        if "sessionId" in params and (
+            isinstance(failure, SandboxRuleRefusal)
+            or (self.acp_backend in ACP_BACKENDS_SESSION_EVICTION and runtime_fabric_on())
+        ):
             await asyncio.shield(self.evict_session(handle.session_id))
         elif "sessionId" in params:
             self.unregister_session(handle.session_id)

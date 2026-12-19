@@ -855,6 +855,7 @@ def notify_cycle_landed(self: AutoNudgeService, slot_key: str) -> None:
     # Drop the paid-deferral marker with the streak it belonged to: a streak
     # that climbs back to the same value must pay its own deferral again.
     self._start_failure_deferred.pop(loop.id, None)
+    self._ledger_backoff_paid.pop(loop.id, None)
     self._persist_soon()
 
 

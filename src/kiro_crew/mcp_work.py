@@ -70,13 +70,14 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 # The authenticated loopback client to the gateway lives in ``mcp_core_parts``.
 # Import it from there, not from the ``mcp_core`` facade: the facade loads the
 # whole core server, about 460 more modules and 23 MB in every chat.
 from kiro_crew import mcp_work_once, work_preview, work_verify
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_core_parts.gateway import _get, _post
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
@@ -149,6 +150,30 @@ _ACCEPT_EVAL_PATH = "/api/work-ledger/accept-eval"
 #: (``_post``'s default), so a read is never given less than a ``work_ledger_record``
 #: on the same board.
 _LEDGER_READ_TIMEOUT_S = 30.0
+
+if TYPE_CHECKING:
+    from kiro_crew.mcp_shared_calls import DeferredTool
+
+
+def _route_timeout() -> float:
+    """What a ledger read, ``work_brief`` and the rebuild wait: main's
+    :data:`_LEDGER_READ_TIMEOUT_S`; with the runtime fabric on, its route bound."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_work_eval import ROUTE_TIMEOUT_SECS  # noqa: PLC0415 -- on only
+
+        return ROUTE_TIMEOUT_SECS
+    return _LEDGER_READ_TIMEOUT_S
+
+
+def _write_deadline() -> float:
+    """When every post of one write must be done: main's
+    ``mcp_work_once.call_deadline``; with the runtime fabric on, the route bound."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_work_eval import write_deadline  # noqa: PLC0415 -- on only
+
+        return write_deadline()
+    return mcp_work_once.call_deadline()
+
 
 #: The ledger read's refusals of the CALLER: this session owns no ledger, or is not
 #: a session that can reach one. Only these mean a check tool was called from the
@@ -227,8 +252,17 @@ def _read_query(args: dict[str, Any]) -> dict[str, Any]:
     return {
         k: (str(v).lower() if isinstance(v, bool) else v)
         for k, v in args.items()
-        if k in _READ_FIELDS and v is not None
+        if k in _read_fields() and v is not None
     }
+
+
+def _read_fields() -> tuple[str, ...]:
+    """:data:`_READ_FIELDS`; with the runtime fabric on, also its three read filters."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_work_eval import READ_FIELDS_ON  # noqa: PLC0415 -- on only
+
+        return _READ_FIELDS + READ_FIELDS_ON
+    return _READ_FIELDS
 
 
 def _render(doc: Any) -> str:
@@ -460,6 +494,13 @@ def _screen_file_item(item: Any) -> tuple[Any, dict[str, str] | None]:
     # The evaluator's own test, so every repo it would run on is screened here.
     if field == "repo" and not os.path.isabs(path):
         return item, None
+    if runtime_fabric_on():
+        # A shared backend's folder may hold another session's file of that name.
+        from kiro_crew.mcp_work_eval import refuse_relative_path  # noqa: PLC0415
+
+        refused = refuse_relative_path(item, field, path)
+        if refused is not None:
+            return None, refused
     from kiro_crew import hooks
 
     canonical = hooks.validate_file_path(path)
@@ -536,6 +577,10 @@ def _fit_answers(document: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> 
             kept = middle
         else:
             upper = middle - 1
+    if runtime_fabric_on():
+        from kiro_crew.mcp_work_eval import trim_skipped  # noqa: PLC0415 -- on only
+
+        return trim_skipped(document, _keep(kept), _render, budget)
     return _keep(kept)
 
 
@@ -612,7 +657,7 @@ def _strict_caller() -> tuple[str, str]:
     )
 
 
-def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
+def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     """Dispatch one validated tool call."""
     if name not in WORK_TOOLS:
         return f"Error: unknown tool '{name}'"
@@ -630,13 +675,17 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # With no document the same read is taken whole: it is also where the bars
         # come from, so the caller's own ledger gate admits the call and feeds it.
         from_ledger = name == "accept_eval" and args.get("items") is None
-        if from_ledger:
-            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
+        if runtime_fabric_on():
+            from kiro_crew.mcp_work_eval import read_for_eval  # noqa: PLC0415 -- on only
+
+            resp = read_for_eval(args, caller_key, from_ledger)
+        elif from_ledger:
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_route_timeout())
         else:
             resp = _get(
                 f"{_READ_PATH}?compact=true",
                 session_key=caller_key,
-                timeout=_LEDGER_READ_TIMEOUT_S,
+                timeout=_route_timeout(),
             )
         if resp.get("error"):
             if resp.get("code") not in _LEDGER_GATE_CODES:
@@ -674,12 +723,16 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 return _refusal("could not evaluate your work ledger", resp)
             return _render(resp)
         budget = resp.pop("read_budget", _READ_BUDGET_CHARS)
+        if runtime_fabric_on():
+            from kiro_crew.mcp_work_eval import accept_eval_on  # noqa: PLC0415 -- on only
+
+            return accept_eval_on(args, resp, from_ledger, caller_key, budget)
         return _accept_eval(args, resp if from_ledger else None, budget)
 
     if name == "work_brief":
         # The brief route reads under the board lock the writes and the ledger read
         # take, so it waits as long as they do.
-        resp = _get(_BRIEF_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
+        resp = _get(_BRIEF_PATH, session_key=caller_key, timeout=_route_timeout())
         if resp.get("error"):
             return _refusal("could not read your work brief", resp)
         brief = resp.get("brief") or {}
@@ -707,7 +760,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         sent = mcp_work_once.post_once(
             lambda body, wait: _post(_REPORT_PATH, body, session_key=caller_key, timeout=wait),
             payload,
-            mcp_work_once.call_deadline(),
+            _write_deadline(),
         )
         resp = sent.resp
         if resp.get("error"):
@@ -749,12 +802,16 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             resp = _get(
                 f"{_READ_PATH}?{urlencode(query)}",
                 session_key=caller_key,
-                timeout=_LEDGER_READ_TIMEOUT_S,
+                timeout=_route_timeout(),
             )
         else:
-            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_route_timeout())
         if resp.get("error"):
             return _refusal("could not read your work ledger", resp)
+        if runtime_fabric_on() and resp.get("summary") is True:
+            from kiro_crew.work_board_summary import fit_summary  # noqa: PLC0415 -- on only
+
+            return fit_summary(resp)
         # The ledger holds worker-authored prose written from untrusted work, and a
         # patrol cycle re-reads it into context every round: redacted, and fitted
         # under the runtime's tool-result cut so a cut never tears the JSON.
@@ -762,7 +819,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         return fit_ledger(resp, budget)
 
     if name == "work_ledger_rebuild":
-        resp = _post(_REBUILD_PATH, {}, session_key=caller_key)
+        if runtime_fabric_on():
+            from kiro_crew.mcp_work_eval import ROUTE_TIMEOUT_SECS  # noqa: PLC0415 -- on only
+
+            resp = _post(_REBUILD_PATH, {}, session_key=caller_key, timeout=ROUTE_TIMEOUT_SECS)
+        else:
+            resp = _post(_REBUILD_PATH, {}, session_key=caller_key)
         if resp.get("error"):
             return _write_refusal(
                 "could not rebuild the work ledger",
@@ -782,7 +844,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         sent = mcp_work_once.post_once(
             lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
             payload,
-            mcp_work_once.call_deadline(),
+            _write_deadline(),
         )
         resp = sent.resp
         if resp.get("error"):
@@ -811,7 +873,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             verdict = {k: payload.pop(k) for k in ("verdict", "fails") if k in payload}
             # One deadline for both writes, each under its own request id, so the
             # pair stays inside one tool call's budget.
-            deadline = mcp_work_once.call_deadline()
+            deadline = _write_deadline()
             first = mcp_work_once.post_once(
                 lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
                 {"action": "verdict", "item_id": payload.get("item_id"), **verdict},
@@ -849,7 +911,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             sent = mcp_work_once.post_once(
                 lambda body, wait: _post(_RECORD_PATH, body, session_key=caller_key, timeout=wait),
                 payload,
-                mcp_work_once.call_deadline(),
+                _write_deadline(),
             )
             resp = sent.resp
             doubled = _double_note(sent)
@@ -956,7 +1018,7 @@ def _item_read(item_id: Any) -> str:
     return f"work_ledger_read item_id={item_id}" if item_id else "work_ledger_read"
 
 
-def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
+def _call_tool(name: str, raw_args: dict[str, Any]) -> "str | DeferredTool":
     """Guarded entry point — schema validation and SEL audit live in the wrapper."""
     return call_tool_with_logging(
         name,

@@ -88,6 +88,18 @@ def test_a_proof_does_not_survive_an_edited_frame() -> None:
     assert not control_proof.verify(frame)
 
 
+def test_an_abort_frames_session_token_is_inside_its_proof() -> None:
+    # The token narrows the abort to one session of a shared process, so the proof must
+    # cover it: swapping it or removing it from a signed frame breaks the proof.
+    frame = abort_mod.build_abort_frame([RUNTIME_PID], "stop", "tok-a")
+    assert frame["stub_session_token"] == "tok-a"
+    assert control_proof.verify(frame)
+    assert not control_proof.verify({**frame, "stub_session_token": "tok-b"})
+    removed = dict(frame)
+    del removed["stub_session_token"]
+    assert not control_proof.verify(removed)
+
+
 def test_no_readable_key_means_no_proof(monkeypatch) -> None:
     monkeypatch.setattr(control_proof, "_root_key", lambda: None)
     frame = _claim()

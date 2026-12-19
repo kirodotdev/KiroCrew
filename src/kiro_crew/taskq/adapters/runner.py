@@ -44,9 +44,11 @@ table below); this module binds every name they define and stays their import pa
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Awaitable, Callable, Iterable
@@ -176,6 +178,8 @@ class RunnerAdmission:
         self._sleep = sleep
         self._ladder = ladder
         self._coordinator = coordinator
+        #: The lane views (:meth:`with_lane`), shared with them, so an attach reaches each.
+        self._views: weakref.WeakSet[RunnerAdmission] = weakref.WeakSet()
         self._name = name
         self._wakes: dict[str, asyncio.Event] = {}
         #: The loop each wake event belongs to, captured where the event is
@@ -221,6 +225,23 @@ class RunnerAdmission:
             name=self._name,
         )
 
+    def with_lane(self, lane: RunnerLane) -> RunnerAdmission:
+        """This admission with *lane* as its execution gate: one workflow run's width.
+
+        Everything else is this admission's own objects (the store, the pressure
+        check, the wake and answer tables, the kept terminal writes), so an operator
+        wake or answer delivered to this admission reaches a row the view parked. Only
+        the slot a row waits for differs: each run admits its steps through its own
+        lane, so four runs of 256 do not queue behind one shared cap (Claude Code
+        counts width per workflow too). Memory still bounds them, through the
+        pressure check here and ``AGENT_BUDGET`` per step. A coordinator attached
+        afterwards (a store that opened late) reaches the view too.
+        """
+        view = copy.copy(self)
+        view.lane = lane
+        self._views.add(view)
+        return view
+
     @property
     def store(self) -> TaskStore | None:
         try:
@@ -241,7 +262,8 @@ class RunnerAdmission:
         must also make the coordinator re-read the rows (``rebuild``) or a wait
         parked in between has no wake path.
         """
-        self._coordinator = coordinator
+        for admission in (self, *self._views):
+            admission._coordinator = coordinator
 
     @property
     def ladder(self) -> RecoveryLadder | None:

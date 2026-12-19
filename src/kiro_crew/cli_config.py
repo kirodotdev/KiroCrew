@@ -35,6 +35,7 @@ from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
     _deep_merge,
     drop_extra_section_keys,
+    drop_unserved_fabric_keys,
 )
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
@@ -1400,12 +1401,14 @@ def _refuse_unknown_key(key: str, parsed: object) -> None:
         sys.exit(1)
     cfg = KiroCrewConfig.load()
     d = cfg.to_dict()
+    drop_unserved_fabric_keys(d, main_kept=False)
     # ``to_dict()`` re-emits keys a modelled section does not declare, so a
     # save keeps them. They exist in the document but no code reads them, so
     # existence is judged without them (the dashboard's config view does the
     # same); ``preserved`` says the refusal is about such a key.
     preserved = _dict_get(d, key) is not _MISSING
     drop_extra_section_keys(d, getattr(cfg, "_extra_keys", {}))
+    drop_unserved_fabric_keys(d, main_kept=True)
     preserved = preserved and _dict_get(d, key) is _MISSING
     stored = _dict_set(d, key, parsed)
     declared = _declared_entry(key)
@@ -1555,11 +1558,12 @@ def _declared_entry(key: str) -> ConfigEntry | None:
     Imported lazily to mirror ``config.validation``: the registry is built at
     import time, and the CLI's other verbs should not pay for it.
     """
-    from kiro_crew.config.schema import SCHEMA_REGISTRY
+    from kiro_crew.config.schema import SCHEMA_REGISTRY, served
 
     for entry in SCHEMA_REGISTRY:
         if entry.path == key:
-            return entry
+            # Off, the runtime fabric's own settings are not declared, as on main.
+            return entry if served(key) else None
     return None
 
 

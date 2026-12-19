@@ -30,6 +30,7 @@ from kiro_crew.agent_files import (
 )
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, skill_resources
 from kiro_crew.context_assembly.output_contract import ASK_CORE, CONDUCTOR_ASK_TAIL
+from kiro_crew.edition_locks import runtime_fabric_on
 
 
 def _conductor_prompt(charter: str) -> str:
@@ -559,6 +560,10 @@ def _governed_grants(
     # retired grant is Crew's and goes, and only an entry no release ever shipped
     # is the user's.
     crews = _SHIPPED_GRANT_HISTORY[name]
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import SHIPPED_GRANTS  # noqa: PLC0415 -- on only
+
+        crews = crews | SHIPPED_GRANTS.get(name, frozenset())
     users_own = [ref for ref in on_disk if ref not in crews]
     # A wildcard among the user's entries is a pattern, not an approval of anything
     # the gate can name: ``may_skip_gate`` judges by exact name and would pass it,
@@ -649,9 +654,14 @@ def _audit_revoked(source: str, resources: str) -> None:
 def _conductor_shipped_grants() -> tuple[str, ...]:
     """The grants ``_conductor_spec`` ships, read once per install so the goal conductor
     and its ledger alias merge against the same tuple."""
+    dashboard = agent_mod._CONDUCTOR_DASHBOARD_GRANTS
+    if runtime_fabric_on():
+        from kiro_crew import fabric_fields  # noqa: PLC0415 -- on only
+
+        dashboard = fabric_fields.granted(dashboard)
     return _conductor_shipped(
         agent_mod._CONDUCTOR_CORE_GRANTS,
-        agent_mod._CONDUCTOR_DASHBOARD_GRANTS,
+        dashboard,
         agent_mod._LEDGER_CONDUCTOR_WORK_GRANTS,
     )
 
@@ -728,6 +738,12 @@ def _conductor_spec(
     # The charter already states the work-ledger flow in detail, so the shared
     # protocol block (``_conductor_prompt``) is not appended here.
     config["prompt"] = with_conductor_ask(agent_mod._CONDUCTOR_SYSTEM_PROMPT)
+    if runtime_fabric_on():
+        from kiro_crew import fabric_texts  # noqa: PLC0415 -- on only
+
+        config["prompt"] = with_conductor_ask(
+            fabric_texts.joined(agent_mod._CONDUCTOR_PROMPT_SECTIONS)
+        )
     # The skills this prompt names: ``goal-conductor`` carries the operating
     # procedure it says to read first, ``dashboard`` is how it changes the page
     # it reports on, and ``WIDGET_POINTER_SKILLS`` are how it draws the

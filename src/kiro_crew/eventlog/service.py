@@ -29,7 +29,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import fsync_dir
@@ -39,6 +39,9 @@ from kiro_crew.eventlog import members_projections, types
 from kiro_crew.eventlog.log import APPEND_CONTENTION_SECONDS, MemberLog
 from kiro_crew.eventlog.members_projections import all_units
 from kiro_crew.eventlog.types import Event
+
+if TYPE_CHECKING:
+    from kiro_crew.eventlog.activity_index import ActivityIndex
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
 from kiro_crew.projection import EMPTY_WATERMARK, DirectoryCheckpointStore, ProjectionRegistry
 
@@ -609,6 +612,9 @@ class MemberEventLogService:
         # Slugs whose legacy fold has completed under this process. See
         # :meth:`_migrate_legacy` for why the memo is per process and not a file.
         self._legacy_folded: set[str] = set()
+        # Per slug, built on the first ``activity_index.recorded_in`` call for it
+        # (runtime fabric only; empty with it off).
+        self._activity: dict[str, ActivityIndex] = {}
 
     # Wiring
     def attach_broadcast(self, broadcast: Broadcast) -> None:
@@ -1401,6 +1407,7 @@ class MemberEventLogService:
                 with self._map_lock:
                     self._logs.pop(slug, None)
                     self._names.pop(slug, None)
+                    self._activity.pop(slug, None)
                     self._owners.pop(slug, None)
         return status
 
@@ -1487,6 +1494,7 @@ class MemberEventLogService:
             logs = list(self._logs.values())
             self._logs.clear()
             self._names.clear()
+            self._activity.clear()
             self._owners.clear()
         for log in logs:
             try:

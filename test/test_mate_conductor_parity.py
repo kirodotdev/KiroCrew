@@ -70,6 +70,7 @@ ALLOWLIST: dict[str, str] = {
     "prompt:shell_scope": "states why the root conductor's shell exists; a crewmate's conductor has the default shell for any work",
     "prompt:dispatch_in_one_call": "work_dispatch requires `agent`, which a crewmate's session_create overrides to kirocrew-mate-worker; the crewmate runs the four calls",
     "prompt:dispatch_session_create": "names an explicit `agent`; a crewmate's session_create forces kirocrew-mate-worker, so its step 2 is worded in conductor.patrol",
+    "prompt:dispatch_mcp_servers": "a crewmate's worker runs its own kit and takes no conductor default (worker_mcp_servers), so it has no servers to name",
     "prompt:which_agent": "a crewmate's session_create always opens kirocrew-mate-worker (session_create.py), so there is no agent to choose",
     "prompt:patrol_refused": "a crewmate whose arm is refused keeps its [Worker report] turns as the patrol instead of a blocking `wait`, worded in conductor.patrol",
     "prompt:rounds_back_to_back": "a crewmate's thread is driven by the user and its Heartbeat, not by a round loop",
@@ -139,7 +140,8 @@ def test_every_root_charter_section_is_shared_or_allowlisted() -> None:
     )
 
 
-def test_every_shared_rule_reaches_the_crewmate_conductor() -> None:
+def test_every_shared_rule_reaches_the_crewmate_conductor(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     text = _mate_ledger_text()
     missing = sorted(
         name for name, rule in agent._LEDGER_CONDUCTOR_RULES.items() if rule.strip() not in text
@@ -446,6 +448,12 @@ def test_a_mapped_crewmate_conductor_loads_only_its_mapped_skills(
 
 
 @pytest.fixture
+def _fabric_off_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The switch off before a spec is written: requested ahead of the spec fixture."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+
+@pytest.fixture
 def specs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, dict]:
     return _install(tmp_path, monkeypatch)
 
@@ -481,6 +489,7 @@ def test_conductor_mode_runs_the_charter_this_file_compares() -> None:
     )
 
 
+@pytest.mark.usefixtures("_fabric_off_first")
 def test_every_shared_rule_renders_on_both_installed_conductors(specs) -> None:
     """Each shared rule is in the prompt the root's spec file carries AND in the text
     the crewmate's chat is given, so neither side can lose one alone."""
@@ -676,12 +685,18 @@ def test_a_new_root_charter_section_is_caught(monkeypatch: pytest.MonkeyPatch) -
         test_every_root_charter_section_is_shared_or_allowlisted()
 
 
-def test_every_allowlist_entry_is_still_a_difference(specs) -> None:
+def test_every_allowlist_entry_is_still_a_difference(runtime_fabric_on, specs) -> None:
     """A reason for a difference that does not exist is a stale exemption that
     would let the next real one through unremarked."""
     root, mate = specs
     rules = agent._LEDGER_CONDUCTOR_RULES
-    live = {f"prompt:{n}" for n, _t in agent._CONDUCTOR_PROMPT_SECTIONS if n not in rules}
+    from kiro_crew import fabric_texts
+
+    live = {
+        f"prompt:{n}"
+        for n, _t in fabric_texts.sections(agent._CONDUCTOR_PROMPT_SECTIONS)
+        if n not in rules
+    }
     for kind, names in _differences(root, mate).items():
         live |= {f"{kind}:{n}" for n in names}
     stale = sorted(set(ALLOWLIST) - live)
@@ -713,6 +728,7 @@ def test_a_team_lead_carries_every_shared_rule_in_its_prompt(
     restating them, so every agent that conducts from it carries them in its prompt:
     the root charter and a Bot's ``conductor.patrol`` (above), and a team lead set as
     ``agent.crew_mode_agent``, through ``_SHARED_CONDUCTOR_RULES_BLOCK``."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     prompt = _team_lead_prompt(tmp_path, monkeypatch)
     missing = sorted(
         name for name, rule in agent._LEDGER_CONDUCTOR_RULES.items() if rule.strip() not in prompt
@@ -853,6 +869,7 @@ def test_a_conducting_worker_carries_every_shared_rule(
     """The piece renders every shared rule the team lead carries, so the three agents
     that conduct from ``goal-conductor`` (the root conductor, a Bot's thread and a
     Bot's conducting worker) are held to one copy of each rule."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     text = _worker_conducts_text()
     missing = sorted(
         name for name, rule in agent._LEDGER_CONDUCTOR_RULES.items() if rule.strip() not in text

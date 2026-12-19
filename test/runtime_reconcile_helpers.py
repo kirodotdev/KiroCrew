@@ -292,7 +292,7 @@ class _LeaseHolder:
         self._lease: str | None = None
 
     async def take(self) -> None:
-        acquisition = await ro.RUNTIME_OWNERSHIP.acquire(
+        acquisition = await ro.table().acquire(
             ("test", self._runtime.pid),
             f"session:{self._runtime.pid}",
             self._spawn,
@@ -307,7 +307,7 @@ class _LeaseHolder:
 
     async def give_back(self) -> None:
         if self._lease is not None:
-            await ro.RUNTIME_OWNERSHIP.release(self._lease)
+            await ro.table().release(self._lease)
             self._lease = None
 
     async def _spawn(self) -> Any:

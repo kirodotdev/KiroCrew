@@ -164,6 +164,7 @@ def test_a_host_that_stays_critical_still_releases_each_loop_after_the_longest_h
 )
 def test_the_host_posture_is_the_memory_probe_alone(monkeypatch, reported, probed, expected):
     """The gateway's disk sample is not read, so a full temp disk holds nothing back."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from types import SimpleNamespace
 
     from kiro_crew import resource_status

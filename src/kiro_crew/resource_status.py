@@ -975,8 +975,17 @@ def adaptive_state() -> dict | None:
     """
     try:
         from kiro_crew.adaptive.controller import current_state
+        from kiro_crew.edition_locks import runtime_fabric_on
 
-        return current_state()
+        state = current_state()
+        if state is not None and runtime_fabric_on():
+            # The agent budget's cap learned from rate throttles, beside the controller's
+            # (Runtime Fabric; with it off the block is main's). Imported only with a
+            # controller: an MCP server reads this before it lists.
+            from kiro_crew.agent_budget import AGENT_BUDGET
+
+            state["learned_throttle_cap"] = AGENT_BUDGET.learned_cap_state()
+        return state
     except Exception:  # pragma: no cover - defensive; the probe must never raise
         logger.debug("adaptive controller state unavailable", exc_info=True)
         return None
@@ -1038,6 +1047,22 @@ def adaptive_summary_lines(state: dict | None = None) -> list[str]:
         f"  Mode: {mode}   Execution cap: {exec_cap}/{ceiling}   "
         f"MCP spawn gate: {gate_cap}/{gate_ceiling} ({status})"
     )
+    learned = state.get("learned_throttle_cap")
+    if isinstance(learned, dict):
+        cap = learned.get("cap")
+        lines.append(
+            "  Learned throttle cap: "
+            + ("none (no rate throttle seen)" if cap is None else f"{cap} agent turns")
+            + f"   agent turns in flight: {learned.get('agent_in_flight', 0)}"
+            # Off the count, beside it: turns waiting in a tool call, and park
+            # reports whose session held no slot (a key the budget does not hold).
+            + (f"   parked in a tool call: {learned['parked']}" if learned.get("parked") else "")
+            + (
+                f"   park reports for unknown sessions: {learned['park_unknown_keys']}"
+                if learned.get("park_unknown_keys")
+                else ""
+            )
+        )
     # The growth regime: without it "4/64" reads as an unexplained throttle.
     # The cap climbs toward the user's ceiling on clean samples; a low one is
     # earned headroom not yet spent, never a static host prediction.
@@ -1540,6 +1565,13 @@ def inject_xdist_auto_cap(env: MutableMapping[str, str]) -> None:
     if cap > 0:
         env[XDIST_AUTO_ENV] = str(cap)
         return
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+
+        if limits_off.lifted(limits_off.HOST_MEMORY):  # this child's own backend decides
+            return  # a stored cap is kept above; no memory reading sizes the automatic one
     available_gb = _read_available_gb()
     if available_gb < 0:
         return  # probe unavailable — fail open to xdist's default
@@ -1566,6 +1598,19 @@ def _gate_enabled(cfg: object | None) -> bool:
     agent = getattr(cfg, "agent", None)
     enabled = getattr(agent, "admission_gate", True)
     return enabled if isinstance(enabled, bool) else True
+
+
+def _host_memory_lifted() -> bool:
+    """Whether memory readings refuse nothing (``limits_off.HOST_MEMORY``, off by default),
+    for the whole gateway: the admission verdict is cached for every caller. Never with
+    the runtime fabric off."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+
+    return limits_off.gateway_lifted(limits_off.HOST_MEMORY)
 
 
 def admission_check(cfg: object | None = None) -> AdmissionDecision:
@@ -1601,7 +1646,7 @@ def admission_check(cfg: object | None = None) -> AdmissionDecision:
                 return AdmissionDecision(admitted=True, posture=POSTURE_UNKNOWN, available_gb=-1.0)
         status = probe(cfg)
         decision_posture = status.decision_posture
-        if not _gate_enabled(cfg):
+        if not _gate_enabled(cfg) or _host_memory_lifted():
             return AdmissionDecision(
                 admitted=True, posture=decision_posture, available_gb=status.available_gb
             )
@@ -1690,6 +1735,12 @@ def prewarm_allowance(
     *start_cost_gb* is taken off a real reading first: the allowance the host
     would have once a session that size has started. Never raises.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on() and _host_memory_lifted():
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+
+        return limits_off.UNLIMITED
     try:
         if available_gb is None:
             available_gb = _read_available_gb()

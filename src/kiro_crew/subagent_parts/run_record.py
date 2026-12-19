@@ -107,6 +107,18 @@ class _DoneFlag:
                 wake()
 
 
+def _admitting_latch() -> bool:
+    """The latch of the spawn being admitted (``agent_budget.ADMITTING``); always False
+    with the runtime fabric off, whose agent budget is the only reader."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew.agent_budget import ADMITTING  # noqa: PLC0415 -- on only
+
+    return bool(ADMITTING.value)
+
+
 @dataclass
 class SubagentInfo:
     """Metadata for a running subagent."""
@@ -161,6 +173,13 @@ class SubagentInfo:
     # registered (``cron_turn_agents``); the report turn into that cron session
     # is judged as it. "" when no cron turn was noted then.
     parent_agent: str = field(default="", kw_only=True)
+    # A person's own sub-agent (``agent_budget.person_child``), latched at the spawn's
+    # first entry and carried by every re-entry: the agent budget's line class it
+    # waits in. The one writer is this default: every record built while a spawn is
+    # admitted (``agent_budget.admitting``, around each ``spawn_impl`` call) takes
+    # that spawn's latch, so no entry path can start a run without it. A row without the
+    # key reads False.
+    person_child: bool = field(default_factory=lambda: _admitting_latch(), kw_only=True)
     memory_mode: str = field(default="persistent", kw_only=True)
     _memory_mode_ready: bool = field(default=True, init=False, repr=False)
     agent: str = ""
@@ -306,6 +325,14 @@ class SubagentInfo:
             from kiro_crew.spawn_label import normalize_spawn_label
 
             self.label = normalize_spawn_label(self.label)
+
+    def start_backend(self, resolve: Callable[[Any, str | None], str | None]) -> str | None:
+        """The backend this run starts on, *resolve* (``spawn_backend``) read once and kept
+        in memory only: no record, journal or wire form carries it. ``None`` is an answer
+        (unreadable, main's limits), so an unread one is the key's absence."""
+        if "_start_backend" not in self.__dict__:
+            self.__dict__["_start_backend"] = resolve(self.execution_context, self.backend)
+        return self.__dict__["_start_backend"]
 
     @property
     def stop_is_neutral(self) -> bool:

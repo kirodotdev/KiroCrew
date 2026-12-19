@@ -25,7 +25,7 @@ Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``,
 ``_claude_keeps_commands_in_own_sandbox``, ``_claude_project_settings_hold``,
 ``_claude_project_settings_seed``, ``_claude_stdin_settings_refused``,
-``_claude_write_asks``, ``_governance_app``, ``_include_memory``, ``_model``,
+``_claude_write_asks``, ``_governance_app``, ``_include_memory``, ``_mcp_strict``, ``_model``,
 ``_permission_mode``, ``_session_agent_spec``, ``_session_key``, ``_session_mcp_cache``,
 ``_session_mcp_excludes_local``, ``_session_mcp_inline_settings``, ``_side_read_only``,
 ``_spec_shell_allowlist``, ``_spec_write_allowlist``, ``_spec_zero_tools``,
@@ -1296,6 +1296,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # the harness also adds the user's, the project's and plugins' servers,
         # including ones the spec leaves out.
         options["strictMcpConfig"] = True
+    options.update({"strictMcpConfig": True} if getattr(self, "_mcp_strict", bool)() else {})
     from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 
     if getattr(self, "_agent", None) in (MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES):

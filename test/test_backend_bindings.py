@@ -146,7 +146,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "detach_stub": ("function", True, "b2d36fe0080b", "backend_stubs"),
     "evict_stub_subscriptions": ("function", True, "b2d36fe0080b", "backend_leases"),
     "exclusive_token": ("data", False, "", ""),
-    "forward_from_stub": ("function", True, "e2972ae48d4d", "backend_stubs"),
+    "forward_from_stub": ("function", True, "debab6bf3ab6", "backend_stubs"),
     "initialize_timeout_secs": ("data", False, "", ""),
     "is_alive": ("property", False, "a6632a57e602", "backend"),
     "last_used_at": ("annotation", False, "", ""),

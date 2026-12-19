@@ -21,6 +21,7 @@ from kiro_crew.acp.kas_hook_mcp import (
     _names_mcp_tools,
     auto_approved_mcp_servers,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 
 # The projection's permission trail is read under this name.
 logger = logging.getLogger("kiro_crew.acp.kas_permissions")
@@ -335,6 +336,10 @@ def hook_held_grants(
     names = mcp_tool_names if mcp_tool_names is not None else _cached_tool_names
     for server in auto_approved_mcp_servers(policy) or ():
         candidates.update(f"{server}/{tool}" for tool in names(server) or ())
+    if runtime_fabric_on():
+        from kiro_crew.acp.fabric_kas_hook_coverage import held_grants  # noqa: PLC0415
+
+        return held_grants(before, after, candidates)
     return sorted(
         f"{_MCP_PREFIX}{resource}"
         for resource in candidates

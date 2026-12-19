@@ -776,7 +776,7 @@ class TurnDriver:
         # Bound here, not at module scope: ``kiro_crew.acp`` imports this package
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
         from kiro_crew.agent_sdk.capabilities import capabilities_of
-        from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
+        from kiro_crew.messaging.dispatch import continue_timed_out_calls, resent
 
         accumulated = ""
         self.empty_turn_notice = ""
@@ -1159,7 +1159,7 @@ class TurnDriver:
             stream = self.provider.stream(prompt, **gated)
             return stream if opened == 1 else drop_echo(stream)
 
-        async for event in continue_timed_out_calls(open_prompt, message):
+        async for event in resent(self, message) or continue_timed_out_calls(open_prompt, message):
             if self.event_tap is not None:
                 try:
                     self.event_tap(event)

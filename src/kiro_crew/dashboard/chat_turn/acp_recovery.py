@@ -890,7 +890,20 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     # Local curve, floored by the dependency coordinator's shared
     # cooldown for this provider scope (one schedule per scope, RFC
     # §4.4); a typed throttle is reported to the adaptive controller.
-    _delay = _shared_dependency_delay(exc, _base_delay, slot_key=slot.key)
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        # The agent budget's key and the turn's sign-in (``chat_recovery_fabric``).
+        from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
+
+        _delay = chat_recovery_fabric.shared_dependency_delay(
+            exc,
+            _base_delay,
+            slot_key=turn.session_key,
+            account=chat_recovery_fabric.turn_account(turn),
+        )
+    else:
+        _delay = _shared_dependency_delay(exc, _base_delay, slot_key=slot.key)
     logger.info(
         "Transient backend error in slot %s (attempt %d/%d%s) — re-prompting "
         "live session in %.1fs: %s",
@@ -960,7 +973,14 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                     TRANSIENT_NOTICE_META_KEY: _notice,
                 },
             )
-        await _recovery_delay(_delay)
+        if runtime_fabric_on():
+            # A dispatched worker waits OUTSIDE the turn (``chat_recovery_fabric``).
+            from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
+
+            if not await chat_recovery_fabric.hold_retry(turn, _delay, _throttled):
+                await _recovery_delay(_delay)
+        else:
+            await _recovery_delay(_delay)
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
         if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
@@ -1346,6 +1366,16 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # and the drop-after-backoff arm inside the helper — neither can carry
     # this attempt's credits, so the seam is the only place that bills them.
     await _persist_partial_reply(turn, "error: transient attempt")
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        # A throttle after output teaches the agent budget too: most agent turns that
+        # meet one have already streamed something.
+        from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
+
+        chat_recovery_fabric.report_throttle_after_output(
+            exc, slot_key=turn.session_key, account=chat_recovery_fabric.turn_account(turn)
+        )
     if _fb_candidate:
         # The partial is already on screen, so the notice reads below the text it
         # interrupts. The allowance re-arms for the candidate and is spent again only

@@ -142,6 +142,7 @@ def test_a_load_the_host_refused_leaves_no_record_beside_its_replacement():
         _routed_requests={},
         _turn_active_sessions=set(),
         _announced_children={},
+        _workflow_step_nodes={},
         _announced_overflow=0,
         _subagent_owner=None,
     )

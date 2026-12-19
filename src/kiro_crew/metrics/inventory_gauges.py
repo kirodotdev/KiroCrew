@@ -295,7 +295,8 @@ CONFIG_TOGGLES: tuple[tuple[str, str, str], ...] = (
 
 #: The ``key`` the ``chat_runtime_sharing`` feature preview reports under. Read
 #: through ``agent_sdk.chat_runtime_sharing.chat_runtime_sharing_enabled``, the one
-#: reader of that preview, so an LTS build reports 0 and an absent preview is a real 0.
+#: reader of that preview (with the runtime fabric on, the fabric's answer), so an
+#: LTS build reports 0 and an absent preview is a real 0.
 PREVIEW_CHAT_RUNTIME_SHARING_KEY = "preview_chat_runtime_sharing"
 
 #: TTL for the two probes that cannot be made cheap (a recursive skills walk and

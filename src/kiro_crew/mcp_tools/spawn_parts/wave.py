@@ -24,6 +24,7 @@ from typing import Any
 from kiro_crew import mcp_core
 from kiro_crew.constants import LEAKED_TOOL_CALL_NOTE, NO_TOOL_CALLS_NOTE, UNVERIFIED_MODEL_NOTE
 from kiro_crew.context_management import COMPLETION_KEEP_DEFAULT_CHARS
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DEFERRED_STEP_WORKERS, DeferredTool
 from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why, stopped_run_note
@@ -332,6 +333,9 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     except (TypeError, ValueError):
         max_wait = 7200.0
     max_wait = max(60.0, min(7200.0, max_wait))  # clamp: 1 min .. 2 hours
+    mcp_servers = None  # call-wide MCP servers: the runtime fabric's field only
+    if runtime_fabric_on():
+        mcp_servers = args.get("mcp_servers")
     return _SubAgentsStep(
         sa_ids=[],
         # The refused members did not start; the reply lists them with the others.
@@ -344,6 +348,7 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         cwd=cwd,
         call_id=uuid.uuid4().hex[:12],
         silent=silent,
+        mcp_servers=mcp_servers,
     )
 
 
@@ -385,8 +390,15 @@ class _SubAgentsStep(DeferredTool):
         cwd: str = "",
         call_id: str = "",
         silent: bool = False,
+        mcp_servers: list[str] | None = None,
     ) -> None:
         self.agents_input = agents_input or []
+        # Call-wide, forwarded with every member; the gateway's note on what each
+        # child was not given is printed once in the reply.
+        self.mcp_servers = mcp_servers
+        self.mcp_notes: list[str] = []
+        # The agent budget's forecast line, asked on the wave's first request only.
+        self.forecast = ""
         self.sa_groups = sa_groups or {}
         self.cwd = cwd
         self.silent = silent
@@ -478,6 +490,8 @@ class _SubAgentsStep(DeferredTool):
                 )
             )
         self._append_unsettled(sa_results)
+        if self.mcp_notes:
+            sa_results.append(json.dumps({"status": "mcp_servers", "notes": self.mcp_notes}))
         return "\n\n".join(sa_results)
 
     def _append_unsettled(self, sa_results: list[str]) -> None:
@@ -516,7 +530,18 @@ class _SubAgentsStep(DeferredTool):
                 body["call_id"] = self.call_id
             if self.silent:
                 body["silent"] = True
-            data = mcp_core._post("/api/spawn", body)
+            if self.mcp_servers is not None:
+                body["mcp_servers"] = self.mcp_servers
+            # The agent budget's forecast: the runtime fabric's only, asked once a wave.
+            first = self._submit_index == 0 and len(self.agents_input) > 1
+            if first and runtime_fabric_on():
+                body["forecast_n"] = len(self.agents_input)
+                data = mcp_core._post("/api/spawn", body)
+                from kiro_crew import budget_report  # noqa: PLC0415 -- on only
+
+                self.forecast = budget_report.forecast_line(data.get("forecast"))
+            else:
+                data = mcp_core._post("/api/spawn", body)
             self._submit_index += 1
             if data.get("transport_error"):
                 line = f"{redact(prompt)[:60]}: {redact(str(data.get('error', '')))}"
@@ -528,6 +553,9 @@ class _SubAgentsStep(DeferredTool):
                 )
             elif data.get("id"):
                 self.sa_ids.append(data["id"])
+                note = data.get("mcp_note")
+                if isinstance(note, str) and note and note not in self.mcp_notes:
+                    self.mcp_notes.append(note[:400])
             else:
                 self.sa_errors.append(
                     f"{redact(prompt)[:60]}: spawn returned no agent id"[:_SA_ERROR_MAX_CHARS]
@@ -804,6 +832,8 @@ class _SubAgentsStep(DeferredTool):
                     }
                 )
             )
+        if self.forecast:
+            sa_results.append(json.dumps({"status": "budget_forecast", "note": self.forecast}))
         if self.resume_note:
             sa_results.append(json.dumps(self.resume_note))
         self._append_unsettled(sa_results)
