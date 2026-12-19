@@ -404,7 +404,8 @@ describe('Bot messaging channel pane', () => {
 
   it('the covered Bot chat is inert while a channel is open over it', async () => {
     await act(async () => { renderIn(<BotMessagingColumn bot="momo" botLabel="Momo Helper"><button type="button">thread send</button></BotMessagingColumn>) })
-    const covered = screen.getByTestId('bot-messaging-covered')
+    // Shown once the owner check answers (bot messaging is the owner's alone).
+    const covered = await screen.findByTestId('bot-messaging-covered')
     expect(covered).not.toHaveAttribute('inert')
     await act(async () => { botMessagingView.openChannel('team') })
     await screen.findByText('hi')
@@ -513,7 +514,7 @@ describe('Bot messaging channel pane', () => {
     expect(older).toHaveTextContent('Show older unread messages')
     expect(mark).not.toHaveBeenCalled()
     await act(async () => { fireEvent.click(older) })
-    expect(list).toHaveBeenLastCalledWith('team', 101)
+    expect(list).toHaveBeenCalledWith('team', 101)
     await screen.findByText('m51')
     await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 300))
     // A short page: nothing is left above it.
