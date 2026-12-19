@@ -472,6 +472,7 @@ class TaskRunner:
             workspace_lost = bool(run.branch_name)
             try:
                 run.status = "running"
+                run.finished_at = 0.0
                 run.started_at = run.last_task_time = time.time()
                 # The global timeout counts from here; the watchdog and the executor
                 # both read this one age of it, so they cannot disagree after a step.
