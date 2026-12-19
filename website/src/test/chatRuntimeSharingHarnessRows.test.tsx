@@ -70,6 +70,30 @@ describe('ACP runtime sharing row (main)', () => {
     expect(screen.getByRole('switch', { name: /Runtime Fabric/i })).toBeTruthy()
   })
 
+  it('shows on and cannot be toggled while Runtime Fabric is on, and a click writes nothing', async () => {
+    mockConfig()
+    const patch = vi.spyOn(api, 'patchConfig').mockResolvedValue({} as never)
+    act(() => { setPreviewFlag(PREVIEW_RUNTIME_FABRIC, true) })
+    renderSection()
+    const row = await waitFor(() => screen.getByRole('switch', { name: /ACP runtime sharing/i }))
+    expect(row.getAttribute('aria-checked')).toBe('true')
+    expect(row.getAttribute('aria-disabled')).toBe('true')
+    await act(async () => { row.click() })
+    expect(localStorage.getItem(PREVIEW_CHAT_RUNTIME_SHARING)).toBeNull()
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('with Runtime Fabric off, shows the saved value and toggles it as on main', async () => {
+    mockConfig()
+    renderSection()
+    const row = await waitFor(() => screen.getByRole('switch', { name: /ACP runtime sharing/i }))
+    expect(row.getAttribute('aria-checked')).toBe('false')
+    expect(row.hasAttribute('aria-disabled')).toBe(false)
+    await act(async () => { row.click() })
+    await waitFor(() => expect(screen.getByRole('switch', { name: /ACP runtime sharing/i }).getAttribute('aria-checked')).toBe('true'))
+    expect(localStorage.getItem(PREVIEW_CHAT_RUNTIME_SHARING)).toBe('1')
+  })
+
   it('shows the per-harness switches while it is on', async () => {
     mockConfig()
     act(() => { setPreviewFlag(PREVIEW_CHAT_RUNTIME_SHARING, true) })
