@@ -177,6 +177,7 @@ DECLARED_SITES = frozenset(
         ("dashboard/crewmate_worktree_scope.py", "remove_for_deleted_bot"),
         ("dashboard/file_api/grep.py", "_grep_docs"),
         ("dashboard/file_api/grep.py", "_grep_python"),
+        ("dashboard/file_api/jj_repo.py", "_tree_has_link"),
         ("dashboard/file_api/uploads.py", "api_directory_upload._write"),
         ("dashboard/handlers/__init__.py", "_prompt_dir_entry"),
         ("dashboard/handlers/_shared_skill_catalog.py", "_collect_skills_under"),

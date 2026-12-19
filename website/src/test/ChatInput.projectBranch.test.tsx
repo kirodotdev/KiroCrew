@@ -63,6 +63,15 @@ describe('ChatInput project chip branch label', () => {
     expect(screen.getByTestId('composer-branch-icon')).toHaveClass('lucide-git-commit-horizontal')
   })
 
+  it('shows a jj label without calling it a git branch or a detached HEAD', () => {
+    // A colocated jj workspace is a detached HEAD to git, so both flags arrive together.
+    renderWithProviders(<ChatInput {...defaultProps} projectBranch="kmxnxoxp main" projectDetached projectJj />)
+    const title = chip().getAttribute('title')
+    expect(title).toBe('Project: /home/u/work/KiroCrew\nkmxnxoxp main')
+    expect(title).not.toContain('Branch:')
+    expect(title).not.toContain('Detached HEAD')
+  })
+
   it('names the same project and branch while a response is running, plus when a pick lands', () => {
     renderWithProviders(<ChatInput {...defaultProps} projectBranch="main" isRunning onStop={vi.fn()} />)
     const btn = chip()

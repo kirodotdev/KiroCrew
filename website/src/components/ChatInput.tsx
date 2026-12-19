@@ -233,6 +233,7 @@ function ChatInput({
   sessionOnPeer = false,
   projectBranch,
   projectDetached,
+  projectJj,
   memoryMode,
   sentMessages: sentMessagesProp,
   onEditLastRequest,
@@ -470,10 +471,11 @@ function ChatInput({
     if (!projectProp) return i18nT('components.chatInput.select_project')
     const base = i18nT('components.chatInput.project_2', { path: projectProp })
     if (!projectBranch) return base
+    if (projectJj) return `${base}\n${projectBranch}`
     return projectDetached
       ? `${base}\n${i18nT('components.chatInput.detached_head_at', { branch: projectBranch })}`
       : `${base}\n${i18nT('components.chatInput.branch', { branch: projectBranch })}`
-  }, [projectProp, projectBranch, projectDetached])
+  }, [projectProp, projectBranch, projectDetached, projectJj])
   // A pick made while the composer is busy is staged: the chip names it at
   // once, marks it pending, and the tooltip names the running reply's project
   // (the server's own reading once the turn has claimed its session).
