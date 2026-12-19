@@ -241,7 +241,11 @@ class SkillsShProvider:
             result.setdefault(PurePath(path).as_posix(), contents)
 
         if result and platform_compat.IS_WINDOWS:
-            problem = _windows_name_problem(list(result))
+            names = list(result)
+            if "SKILL.md" not in result and "AGENTS.md" in result:
+                # The install writes AGENTS.md's text to SKILL.md, over any case variant.
+                names.append("SKILL.md")
+            problem = _windows_name_problem(names)
             if problem:
                 raise SkillProviderError(
                     "refused", f"Can't install this skill on Windows: {problem}."

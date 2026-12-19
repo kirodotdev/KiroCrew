@@ -138,6 +138,18 @@ class TestOnWindows:
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         assert on_windows == await _fetch(monkeypatch, _bundle(*names))
 
+    async def test_a_case_variant_of_the_skill_md_agents_md_becomes_is_refused(self, monkeypatch):
+        # With no SKILL.md, the install writes AGENTS.md's text to SKILL.md, over skill.md.
+        files = [("AGENTS.md", "# Agents\n"), ("skill.md", "# other\n")]
+        message = await _refusal(monkeypatch, files)
+        assert "'SKILL.md' and 'skill.md' are one name when case is ignored" in message
+
+    async def test_agents_md_alone_or_beside_skill_md_comes_back(self, monkeypatch):
+        alone = [("AGENTS.md", "# Agents\n"), ("rules/a.md", "a\n")]
+        assert await _fetch(monkeypatch, alone) == alone
+        beside = [_SKILL, ("AGENTS.md", "# Agents\n")]
+        assert await _fetch(monkeypatch, beside) == beside
+
     async def test_a_name_the_provider_drops_is_not_judged(self, monkeypatch):
         # skills.sh drops a ".." name before the check, as it does elsewhere.
         assert await _fetch(monkeypatch, _bundle("../x:y.md")) == [_SKILL]
