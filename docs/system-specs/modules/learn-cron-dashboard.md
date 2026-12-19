@@ -2519,7 +2519,8 @@ done, so its delivered result opens with a line naming the call:
 `N of M tool call(s) did not run, refused or not approved: ` and the calls,
 named as the no-approved arm names them (the first three, each with its
 refusal text or "not approved", through the same `display_safe` sink), then
-` — that work did not happen.` Every named title and rule, in this line and
+`.`, with no claim that the work itself did not happen: a later approved retry
+may have done it. Every named title and rule, in this line and
 in each `Blocked:` one, has a zero-width space after each `!` that opens `![`
 (`_GateTally._keep`), so the Slack leg's upload extraction never takes a
 call's title for an image to attach. The line has no `Blocked:` head,

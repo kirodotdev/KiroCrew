@@ -412,7 +412,9 @@ def _annotate_partial_block(result_text: str, tally: _GateTally) -> str:
     if tally.partially_blocked or tally.none_approved or tally.hook_refused_some:
         return f"Blocked: {tally.refusal_summary()} — that work did not happen.\n\n{result_text}"
     if tally.clean and tally.lost:
-        return f"{tally.refusal_summary()} — that work did not happen.\n\n{result_text}"
+        # Only the named calls are known not to have run: a later approved retry
+        # may have done the same work, so this line claims nothing about it.
+        return f"{tally.refusal_summary()}.\n\n{result_text}"
     return result_text
 
 

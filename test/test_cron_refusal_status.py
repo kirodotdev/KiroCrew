@@ -645,7 +645,7 @@ class TestLostCallBesideAnApprovedCall:
 
         line = (
             "1 of 2 tool call(s) did not run, refused or not approved: "
-            f"{named} — that work did not happen."
+            f"{named}."
         )
         body = ds.notify.call_args.args[2]
         assert body.startswith(line + "\n\n"), body
