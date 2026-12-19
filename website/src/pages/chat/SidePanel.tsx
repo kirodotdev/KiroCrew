@@ -57,6 +57,7 @@ import { lazyRetry } from '../../components/lazyRetry'
 import { fetchFileRead } from '../../utils/fileReadQuery'
 import { useAppSelector } from '../../store'
 import { selectSlotSubagents, selectSlotToolLog } from '../../store/chatSlice'
+import { subagentBrowserLiveKey } from './SubagentBrowserLiveCards'
 import type { ExtractedLink } from '../../utils/extractChatLinks'
 import type { PullRequestLink } from '../../utils/pullRequestLinks'
 import type { ChatPin } from '../../api/pins'
@@ -461,6 +462,13 @@ export default function SidePanel({
     queryKey: ['command-center', 'workflows'], queryFn: api.workflowRuns, enabled: !!slot,
   })
   const linkedSessionKey = useAppSelector(st => slotRowByKey(st.dashboard.slots, slot)?.linked_session_key || '')
+  // A sub-agent's live card opens its big view under the run's own key, so the
+  // Preview tab follows this chat's sub-agents as well as the chat itself.
+  const subagentKeyList = useAppSelector(st => Object.keys(selectSlotSubagents(st, slot)).map(subagentBrowserLiveKey).join('\n'))
+  const followKeys = useMemo(
+    () => (subagentKeyList ? [...(browserFollowKeys ?? []), ...subagentKeyList.split('\n')] : browserFollowKeys),
+    [browserFollowKeys, subagentKeyList],
+  )
   const hasLiveWorkflowRun = useAppSelector(st => slotHasWorkflowRun(
     Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot, linkedSessionKey))
   const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun
@@ -1405,7 +1413,7 @@ export default function SidePanel({
                 // editor answer Escape and Cmd+S.
                 tab={t} active={isActive && !panelHidden}
                 slot={slot}
-                browserFollowKeys={browserFollowKeys}
+                browserFollowKeys={followKeys}
                 browserFollowTitles={browserFollowTitles}
                 onClose={() => handleCloseTab(t.id)}
                 onPanelHandle={registerPanelHandle}

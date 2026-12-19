@@ -313,6 +313,16 @@ describe('the hand-back bar', () => {
     expect(thread.result.current.announcement).toBe('You: Done: Signed in as me')
   })
 
+  it('a sub-agent\'s note goes to the chat that started it, not a chat of its own key', async () => {
+    const child = 'subagent_a1'
+    browserLiveStore.routeNotes(child, S)
+    writes.release.mockResolvedValueOnce({ ok: true, delivered: 'chat' })
+    act(() => { browserLiveStore.applyEvent(ev({ session_key: child, state: 'in_control', turn_over: true })) })
+    await act(async () => { await browserLiveStore.release(child, { note: 'Signed in' }) })
+    expect(writes.release).toHaveBeenCalledWith(child, { note: 'Signed in' })
+    expect(writes.chat).toHaveBeenCalledWith(S, 'Signed in')
+  })
+
   it('an agent op that takes the note sends no chat message', async () => {
     live({ state: 'in_control' })
     await act(async () => { await browserLiveStore.release(S, { note: 'done' }) })
