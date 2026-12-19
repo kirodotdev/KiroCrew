@@ -139,9 +139,11 @@ class IngestConfig:
 class IngestReport:
     """What actually landed, including what did not.
 
-    ``dropped_fragments`` is the count the store refused — dedup collisions or the
-    capacity cap. ``dropped_gold`` is the subset that some query needed, which is
-    the number that actually bounds achievable recall. Reporting only the first
+    ``dropped_fragments`` is the count the store refused or later removed — dedup
+    collisions, a longer near-duplicate merged over it, or the capacity cap.
+    ``dropped_gold`` is the subset that some scored query
+    (``BenchQuery.scorable_retrieval``) needed, which is the number that actually
+    bounds achievable recall. Reporting only the first
     would understate the damage; reporting neither would make an unreachable
     ceiling look like a ranking failure.
     """
@@ -349,6 +351,21 @@ def _ingest_units(session: BenchSession, cfg: IngestConfig) -> list[tuple[str, s
     ]
 
 
+def _gold_in_unit(
+    unit_id: str, session: BenchSession, gold_turns: set[str], cfg: IngestConfig
+) -> list[str]:
+    """The gold turn ids a dropped ``(unit_id, text)`` pair takes with it.
+
+    `gold_turns` holds TURN ids. In session mode `unit_id` is a session id, so
+    testing it directly would never match and the report would claim no gold
+    evidence was dropped no matter what actually happened. Dropping a session
+    fragment loses every gold turn inside that session, so those are what count.
+    """
+    if cfg.granularity == "session":
+        return [t.turn_id for t in session.turns if t.turn_id in gold_turns]
+    return [unit_id] if unit_id in gold_turns else []
+
+
 # ── Ingest ───────────────────────────────────────────────────────────────────
 
 
@@ -436,9 +453,14 @@ def ingest_instance(
         # reports a zero span for it.
         report.decay_span_days = span
 
-        gold_turns = {tid for q in inst.queries for tid in q.gold_turn_ids}
+        # Only the gold of queries retrieval scores: an unanswerable query carries
+        # evidence (LoCoMo's adversarial items) but is never scored, so a refused turn
+        # only it names bounds no recall the report publishes. `corpus_has_distractors`
+        # applies the same predicate.
+        gold_turns = {tid for q in inst.queries if q.scorable_retrieval for tid in q.gold_turn_ids}
         text_to_turn: dict[str, str] = {}
         dropped_gold: list[str] = []
+        written_units: list[tuple[str, str, BenchSession]] = []
 
         for session in inst.sessions:
             for unit_id, text in _ingest_units(session, cfg):
@@ -512,6 +534,7 @@ def ingest_instance(
                 if ok and not first_seen:
                     report.written += 1
                     text_to_turn[stored_text] = unit_id
+                    written_units.append((stored_text, unit_id, session))
                 else:
                     report.dropped_fragments += 1
                     # Classify the cause while the text is still to hand. `write_episodic` returns
@@ -520,17 +543,20 @@ def ingest_instance(
                     # or the capacity cap, and the one refusal LoCoMo produces is neither.
                     if _contains_injection(text):
                         report.injection_rejected += 1
-                    # `gold_turns` holds TURN ids. In session mode `unit_id` is a
-                    # session id, so testing it directly would never match and the
-                    # report would claim no gold evidence was dropped no matter what
-                    # actually happened. Dropping a session fragment loses every gold
-                    # turn inside that session, so those are what must be recorded.
-                    if cfg.granularity == "session":
-                        dropped_gold.extend(
-                            t.turn_id for t in session.turns if t.turn_id in gold_turns
-                        )
-                    elif unit_id in gold_turns:
-                        dropped_gold.append(unit_id)
+                    dropped_gold.extend(_gold_in_unit(unit_id, session, gold_turns, cfg))
+
+        # A True write can still remove an EARLIER row: a longer near-duplicate merges
+        # by tombstoning the row it matched, and the capacity cap tombstones the
+        # lowest-importance, oldest row before it inserts. Neither shows in the bool,
+        # so a written fragment missing from the store after the loop is counted as
+        # dropped. One exact-text lookup per written fragment, once per ingest.
+        for stored_text, unit_id, session in written_units:
+            if store.has_episodic_text(stored_text):
+                continue
+            report.written -= 1
+            report.dropped_fragments += 1
+            del text_to_turn[stored_text]
+            dropped_gold.extend(_gold_in_unit(unit_id, session, gold_turns, cfg))
 
         report.dropped_gold = tuple(dropped_gold)
 
