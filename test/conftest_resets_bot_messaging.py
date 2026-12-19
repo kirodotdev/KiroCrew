@@ -17,13 +17,15 @@ def _forget_running_bot_messaging():
     """Start and end each test with no running bot messaging.
 
     ``bot_messaging._RUNNING`` is the gateway's live bot messaging, which the Crew API's
-    ``/v1/crew/bot-messaging`` routes read; one test's must not answer the next one's routes.
+    ``/v1/crew/bot-messaging`` routes read, and ``_NOT_STARTED`` why a start left it
+    off; one test's must not answer the next one's routes.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.channel_host.bot_messaging")
         if module is not None:
             module._RUNNING = None
+            module._NOT_STARTED = None
 
     clear()
     try:

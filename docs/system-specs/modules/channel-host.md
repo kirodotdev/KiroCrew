@@ -980,7 +980,9 @@ supervisor); `test/channel_slack/` for the Slack server, and the crate's own
 (the store and feed, and the server over real HTTP: two bots and a person, a
 removed bot refused, `set_posting`, a second process on one store),
 `test/test_channel_host_bot_messaging.py` (the previews, routing and queues, the channel
-session's tools and prompt, a never-opened Bot, the routes) and
+session's tools and prompt, a never-opened Bot, the routes),
+`test/test_channel_host_bot_messaging_delivery.py` (the line a Bot reads, the owner
+lead, a membership change) and
 `test/test_channel_host_bot_messaging_gateway.py`, which starts the real server from
 boot with no config entry. The `scripts/channel_slack/e2e_*.py`
 runs start real processes and are not pytest tests.
