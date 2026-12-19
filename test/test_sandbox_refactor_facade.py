@@ -288,6 +288,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _SANDBOX_BACKEND_PROBE_TIMEOUT_SECS REMEDY_APPARMOR_USERNS
         REMEDY_MAX_USER_NAMESPACES REMEDY_NO_USER_NS REMEDY_USERNS_DENIED
         REMEDY_MOUNT_DENIED _remedy_for_step _LINUX_REMEDY_GUIDANCE _linux_remedy_guidance
+        _MOUNT_DENIED_OPTOUT
         _close_probe_fds _PROBE_CHILD_FD_SWEEP_CAP _fd_sweep_ranges _close_fd_ranges
         _probe_failure _probe_harness_failure _probe_child_unshare _probe_child_make_private
         _probe_bind_libc _probe_child_thread_count _probe_write_identity_maps
@@ -302,7 +303,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.sandbox_unavailable": tuple("""
         _allow_no_isolation UNSANDBOXED_BY_OPERATOR UNSANDBOXED_BY_PLATFORM
-        _allow_unsandboxed_exec _unsandboxed_grant_source _unsandboxed_exec_key_declared
+        _allow_unsandboxed_exec _unsandboxed_grant_source _unsandboxed_exec_key_declared _unsandboxed_optout
         _SSH_VISIBLE_TIERS _ssh_dir_masked _tier_lists_ssh _forward_ssh_auth_sock
         _forward_for_effective_tier _forwards_without_consent ssh_auth_sock_consent_notice
         unsandboxed_exec_permitted_by _bundled_cli_invocation

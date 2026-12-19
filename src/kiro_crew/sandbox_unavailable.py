@@ -414,6 +414,23 @@ def _apparmor_userns_restricted() -> bool:
         return False
 
 
+def _unsandboxed_optout() -> str:
+    """The last-resort opt-out sentence a host-specific remedy ends with.
+
+    Shared by ``_no_backend_guidance`` and the probe-token branch of
+    ``wrap_argv``'s refusal so the two can never word the escape hatch
+    differently. It names the active data home's config file.
+    """
+    from kiro_crew.config.paths import data_home_display
+
+    config_file = data_home_display("config.json")
+    return (
+        "As a last resort, agent.sandbox_allow_unsandboxed_exec=true in "
+        f"{config_file} allows unsandboxed execution, but that removes "
+        "the isolation this check exists to protect. "
+    )
+
+
 def _no_backend_guidance(include_optout: bool = True) -> str:
     """Remedy text for a genuine no-backend host, specific to WHY it has none.
 
@@ -453,11 +470,7 @@ def _no_backend_guidance(include_optout: bool = True) -> str:
     from kiro_crew.config.paths import data_home_display
 
     config_file = data_home_display("config.json")
-    optout = (
-        "As a last resort, agent.sandbox_allow_unsandboxed_exec=true in "
-        f"{config_file} allows unsandboxed execution, but that removes "
-        "the isolation this check exists to protect. "
-    )
+    optout = _unsandboxed_optout()
     if sys.platform == "win32":
         # Nothing can be installed on Windows to give Kiro Crew a backend, so
         # "install one" is no step there. The opt-in is this platform's default,
