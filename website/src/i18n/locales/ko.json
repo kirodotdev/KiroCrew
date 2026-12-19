@@ -17874,6 +17874,7 @@
         "gov_scope_social_share": "이미지로 공유",
         "gov_scope_telemetry": "익명 텔레메트리",
         "gov_scope_theme_install": "테마 설치",
+        "gov_scope_bot_self_apply": "Bot이 자신의 목표 변경을 적용",
         "gov_scope_theme_persona": "테마 페르소나",
         "gov_scope_tools": "도구",
         "governance_policy": "거버넌스 정책",

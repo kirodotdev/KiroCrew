@@ -10263,6 +10263,7 @@
         "gov_scope_social_share": "Share as image",
         "gov_scope_telemetry": "Anonymous telemetry",
         "gov_scope_theme_install": "Theme install",
+        "gov_scope_bot_self_apply": "Bots apply their own goal changes",
         "gov_scope_theme_persona": "Theme persona",
         "gov_scope_tools": "Tools",
         "layer_auth": "Auth",

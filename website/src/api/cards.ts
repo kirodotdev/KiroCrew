@@ -11,6 +11,7 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { apiTransport } from './apiTransport'
 import { MEMORY_QUERY_PREFIXES } from './memoryQueryKeys'
+import { MEMBER_GOALS_QUERY_PREFIX } from './membersQuery'
 
 export type CardStatus = 'pending' | 'applying' | 'applied' | 'partial' | 'failed' | 'cancelled' | 'expired' | 'undone'
 export type CardRisk = 'normal' | 'tighten' | 'widen' | 'code_exec'
@@ -309,6 +310,14 @@ export function changedHooks(card: Pick<Card, 'kind' | 'status'>): boolean {
   return card.kind === 'hook.create' && (card.status === 'applied' || card.status === 'partial')
 }
 
+/** The cards that rewrite a Bot's goal record (goals, milestones, check-ins). */
+const GOALS_CARD_KINDS = new Set(['crewmate.goal', 'crewmate.key_results', 'crewmate.check_ins'])
+
+/** Whether *card* changed a Bot's goal record: applied, partly applied or undone. */
+export function changedGoals(card: Pick<Card, 'kind' | 'status'>): boolean {
+  return GOALS_CARD_KINDS.has(card.kind) && (card.status === 'applied' || card.status === 'partial' || card.status === 'undone')
+}
+
 export function applyCardUpdate(queryClient: QueryClient, card: unknown): void {
   if (!isCard(card)) return
   queryClient.setQueryData<Card[]>(cardsQueryKey(card.slot_key), prev => mergeCard(prev, card))
@@ -317,6 +326,9 @@ export function applyCardUpdate(queryClient: QueryClient, card: unknown): void {
   if (wroteWorkflowLibrary(card)) void queryClient.invalidateQueries({ queryKey: WORKFLOW_DEFINITIONS_QUERY_KEY })
   // The Hooks list is cached without expiry too: a hook another tab created or undid must show there.
   if (changedHooks(card)) void queryClient.invalidateQueries({ queryKey: HOOKS_QUERY_KEY })
+  // A goal card the gateway applied for its Bot, or another tab pressed, rewrote the
+  // record an open Goals tab is showing: that tab re-reads it.
+  if (changedGoals(card)) void queryClient.invalidateQueries({ queryKey: MEMBER_GOALS_QUERY_PREFIX })
   if (card.kind === 'crewmate.memory' && (card.status === 'applied' || card.status === 'partial') && typeof card.params?.store === 'string') {
     void queryClient.invalidateQueries({ queryKey: ['memory-records', card.params.store] })
     void queryClient.invalidateQueries({ queryKey: ['member-memory', card.params.store] })

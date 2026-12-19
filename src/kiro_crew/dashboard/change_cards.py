@@ -872,6 +872,38 @@ class CardStore:
         rec.update(copy.deepcopy(snapshot))
         self._dirty()
 
+    async def save_restored(self, rec: dict[str, Any], snapshot: dict[str, Any]) -> None:
+        """Put *rec* back to *snapshot*, on disk first and only then in memory.
+
+        While the write runs, memory still holds *rec* as it is (an admitted card is
+        busy, so no owner press acts on it). A failed write raises :class:`CardError`
+        (``503 checkpoint_failed``) and leaves *rec* as it was, on disk and in memory.
+        """
+        if self._path is None:
+            self.restore(rec, snapshot)
+            return
+        async with self._write_lock:
+            try:
+                key = await asyncio.to_thread(self._store_key)
+                live = copy.deepcopy(rec)
+                # No await while *rec* reads as the snapshot: only the payload sees it.
+                rec.clear()
+                rec.update(copy.deepcopy(snapshot))
+                try:
+                    seq = self._seq
+                    payload = self.serialize(key)
+                finally:
+                    rec.clear()
+                    rec.update(live)
+                await asyncio.to_thread(_write_locked, self._path, payload)
+            except Exception:
+                logger.warning("could not persist change cards", exc_info=True)
+                raise CardError(
+                    503, CODE_CHECKPOINT_FAILED, "the change card could not be saved"
+                ) from None
+            self._written_seq = max(self._written_seq, seq)
+        self.restore(rec, snapshot)
+
     def discard(self, card_id: str) -> None:
         """Forget a card that was never saved (its proposal's checkpoint failed)."""
         if self._cards.pop(card_id, None) is not None:

@@ -20499,6 +20499,7 @@
         "gov_scope_spawn": "Alt ajan başlatma",
         "gov_scope_telemetry": "Anonim telemetri",
         "gov_scope_theme_install": "Tema yükleme",
+        "gov_scope_bot_self_apply": "Botlar kendi hedef değişikliklerini uygular",
         "gov_scope_theme_persona": "Tema kişiliği",
         "gov_scope_tools": "Araçlar",
         "governance_policy": "Yönetişim ilkesi",
