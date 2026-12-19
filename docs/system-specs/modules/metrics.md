@@ -3048,7 +3048,7 @@ cannot disagree and the choice survives restarts and upgrades.
   writes — so an entry there would let the switch snap back to the overlay's
   value after a successful save. The endpoint reports it and the panel disables
   the toggle and names the file (the same case `kirocrew telemetry disable`
-  detects and reports; see `cli_commands._telemetry`). The probe is best-effort:
+  detects and reports; see `cli_commands_telemetry._telemetry`). The probe is best-effort:
   a missing, unreadable, or malformed overlay reports "not pinned", since
   `enabled` already carries the authoritative effective value.
 - The handler routes `KiroCrewConfig.load()` and the overlay probe through
