@@ -612,7 +612,10 @@ def _assert_retired_cpu_cost_and_layout_switch_dropped(cfgp) -> dict:
     assert "subagent_cpu_cost_cores" not in written["agent"]
     assert "subagent_max_turns" not in written["agent"]
     assert written["agent"]["subagent_stall_idle_secs"] == 300
-    assert written["dashboard"]["feature_previews"] == {"explore": True}
+    # A full save also writes the default-on preview; a settings patch does not.
+    previews = dict(written["dashboard"]["feature_previews"])
+    previews.pop("installed_app_crew_api", None)
+    assert previews == {"explore": True}
     return written
 
 
@@ -627,7 +630,7 @@ def test_the_retired_cpu_cost_and_layout_switch_load_and_drop_on_save(cfg_home, 
     assert "agent" not in cfg._extra_keys
     assert not hasattr(cfg.agent, "subagent_cpu_cost_cores")
     assert not hasattr(cfg.agent, "subagent_max_turns")
-    assert cfg.dashboard.feature_previews == {"explore": True}
+    assert cfg.dashboard.feature_previews == {"explore": True, "installed_app_crew_api": True}
     assert not [r for r in caplog.records if "subagent_cpu_cost_cores" in r.getMessage()]
 
     cfg.save()

@@ -302,8 +302,10 @@ export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
  * grant, with the `permissions.crewApi` scopes the owner approved. Server-only: the
  * gateway reads `dashboard.feature_previews.installed_app_crew_api` on each enable,
  * token exchange and request (`kiro_crew/apps/crew_api_grant.py`), so nothing in the
- * dashboard reads this key. Default OFF, and OFF is every App as before: no grant is
- * made, and an existing one's token is refused.
+ * dashboard reads this key except to show the switch. Default ON on the gateway
+ * (`FEATURE_PREVIEW_DEFAULT_ON` in `config/sections_dashboard.py`): the config body the
+ * dashboard reads carries `true` until the owner saves `false`. OFF is every App as
+ * before: no grant is made, and an existing one's token is refused.
  */
 export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-app-crew-api`
 

@@ -350,6 +350,12 @@ def _actual_type_name(value: object) -> str:
 #:   never repaired to ``""``: the section builder passes it through and
 #:   ``RelaySettings.validate`` refuses it, naming the setting.
 #:
+#: * ``dashboard.feature_previews``: absent turns ``installed_app_crew_api`` on
+#:   (``FEATURE_PREVIEW_DEFAULT_ON``), so repairing a ``false`` written in place of the
+#:   map to absent would turn it ON. Preserved, the loader
+#:   (``loader_builders._feature_previews``) reads a value that is not an object as
+#:   every default-on preview off.
+#:
 #: Exact-match only: this is a per-path judgment, not a subtree rule. The
 #: registry is only half of a fix — a preserved value changes nothing unless a
 #: gate reads it: for most paths the loader RECORDS the degradation and a gate
@@ -363,6 +369,7 @@ _FAIL_CLOSED_PATHS = frozenset(
         "publish.allowed_destinations",
         "dashboard",
         "dashboard.tailscale",
+        "dashboard.feature_previews",
         "memory",
         "workspaces",
         "hooks",

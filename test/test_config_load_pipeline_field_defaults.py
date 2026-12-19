@@ -58,6 +58,9 @@ _READ_STAGE_DEPARTURES = {
     # an absent key: it takes the Kiro CLI floor, never the KAS product default.
     ("agent", "acp_backend"): "",
     ("skills", "project_skills_enabled"): False,
+    # Fail closed: a feature-preview map that is not an object reads every
+    # default-on preview as off, never as the on default.
+    ("dashboard", "feature_previews"): {"installed_app_crew_api": False},
     # Fail closed: a present non-bool must not ride the on default back into
     # local recording.
     ("telemetry", "enabled"): False,

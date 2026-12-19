@@ -1308,10 +1308,10 @@ async def api_app_token(request: web.Request) -> web.Response:
     middleware can extract the verified app identity, and ``expires_in``,
     the seconds a caller can present it before it must exchange again.
 
-    With the ``installed_app_crew_api`` preview on, a body ``{"audience": "crew-api"}``
-    asks instead for a Crew API access token of the App's installed grant
-    (``dashboard.app_crew_api_token``); any other body but an empty one, or one without
-    ``audience``, is 400 and gets no token. With it off the body is not read.
+    With the ``installed_app_crew_api`` preview on (the default), a body
+    ``{"audience": "crew-api"}`` asks instead for a Crew API access token of the App's
+    installed grant (``dashboard.app_crew_api_token``); every other body gets the App
+    Kit token as before. With it off, or with no body, the body is not read.
     """
     from kiro_crew import edition_locks
     from kiro_crew.apps.crew_api_grant import PREVIEW_NAME, install_digest
@@ -1359,10 +1359,11 @@ async def api_app_token(request: web.Request) -> web.Response:
         # Bind the exchange to the credential proved before the client-paced body read.
         presented_install = install_digest(provided_secret)
         del provided_secret
-        try:
-            audience = await app_crew_api_token.requested_audience(request)
-        except app_crew_api_token.BadBody as exc:
-            return app_crew_api_token.bad_body(exc)
+        # A request with no body (what every App Kit client sends) asks for the App Kit
+        # token: nothing is read, and the install check below still runs.
+        audience = (
+            await app_crew_api_token.requested_audience(request) if request.body_exists else ""
+        )
         if audience:
             return await app_crew_api_token.crew_api_token_response(
                 request, app_name, presented_install=presented_install

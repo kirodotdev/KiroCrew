@@ -1420,22 +1420,31 @@ def _chat_runtime_sharing_harnesses(value: object) -> dict:
 def _feature_previews(value: object, default: dict) -> dict:
     """``dashboard.feature_previews`` as ``{name: bool}`` over the known preview names.
 
-    A non-object reads as *default* (nothing on). Inside it, a name this build does
-    not know and a value that is not a literal ``true``/``false`` are dropped, so a
-    hand-edited ``"yes"`` or ``1`` reads as absent (off) rather than as on.
+    A non-object reads as every preview off. Inside it, a
+    name this build does not know and a value that is not a literal ``true``/``false``
+    are dropped, so a hand-edited ``"yes"`` or ``1`` reads as absent rather than as on.
+    A name absent then reads as off, except one of
+    ``FEATURE_PREVIEW_DEFAULT_ON``, which reads as on until the person saves ``false``;
+    such a name saved with a value that is not a boolean reads as off, since it may be
+    the person's own attempt to turn it off.
     """
     if not isinstance(value, dict):
-        return default
+        # A stored value that is not an object may be the person's attempt to turn the
+        # previews off, so the default-on ones read as off too.
+        return {name: False for name in _sections.FEATURE_PREVIEW_DEFAULT_ON}
     value = dict(value)
     for old, new in _sections.LEGACY_FEATURE_PREVIEW_ALIASES.items():
         # A renamed preview keeps the person's saved switch under its new name.
         if new not in value and isinstance(value.get(old), bool):
             value[new] = value[old]
-    return {
+    previews = {
         name: flag
         for name, flag in value.items()
         if name in _sections.FEATURE_PREVIEW_FLAGS and isinstance(flag, bool)
     }
+    for name in _sections.FEATURE_PREVIEW_DEFAULT_ON:
+        previews.setdefault(name, name not in value)
+    return previews
 
 
 def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> DashboardConfig:

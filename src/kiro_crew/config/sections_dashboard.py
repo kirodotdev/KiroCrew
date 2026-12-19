@@ -53,6 +53,14 @@ FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
     "slack_v2": ("mcp_events",),
 }
 
+#: Feature previews that read as on while the config does not name them. A person's
+#: own ``false`` still turns one off, and an LTS build still reads every preview as
+#: off (``edition_locks.feature_previews``). The dashboard reads the loaded value
+#: from the config, so it has no copy of this list. ``installed_app_crew_api`` is
+#: on by the owner's decision in docs/decisions (an App that declares no
+#: ``permissions.crewApi`` gets no grant, so it changes nothing for one).
+FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
+
 # The local editors the Markdown panel's "Open in <editor>" row can target
 # (``dashboard.remote_editor.editor``). Each id is the URL scheme of an editor
 # that keeps the ``vscode-remote`` authority, so the row's link is
@@ -425,18 +433,19 @@ class DashboardConfig:
         ),
     )
     feature_previews: dict = field(
-        default_factory=dict,
+        default_factory=lambda: dict.fromkeys(FEATURE_PREVIEW_DEFAULT_ON, True),
         metadata=_meta(
             "Feature previews",
             "Which unreleased dashboard features are turned on under Settings > "
             "Developer > Feature previews, by name, each true or false. Kept here "
             "so a switch stays as set on every browser, device and dashboard "
-            "address of this gateway. A name that is absent reads as off. Takes "
+            "address of this gateway. A name that is absent reads as off, except "
+            "installed_app_crew_api, which reads as on until it is set false. Takes "
             "effect on the next dashboard read; no restart.",
             properties={
                 name: {
                     "type": "boolean",
-                    "default": False,
+                    "default": name in FEATURE_PREVIEW_DEFAULT_ON,
                     "x-meta": {
                         "label": f"Feature preview: {name}",
                         "help": f"Turn on the '{name}' feature preview.",
