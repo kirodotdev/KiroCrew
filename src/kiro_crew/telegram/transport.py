@@ -40,9 +40,9 @@ from kiro_crew.telegram.renderer import (
     _split_markdown_bounded,
     _utf16_chunks,
     _utf16_len,
+    _wants_rich,
     md_to_telegram_html_safe,
 )
-from kiro_crew.telegram.renderer_tables import _wants_rich
 
 logger = logging.getLogger(__name__)
 
