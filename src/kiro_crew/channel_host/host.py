@@ -560,12 +560,13 @@ class ChannelHost:
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
         stop: Callable[[str, str, str, str], Awaitable[None]] | None = None,
         routed: dict[str, Routes] | None = None,
-        pre_route: Callable[[dict[str, Any]], Awaitable[bool | str]] | None = None,
+        pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
-        *pre_route* asks the policy before a routed event is given a session: True
-        routes it, ``DROPPED`` takes it with no session, anything else holds it.
+        *pre_route(bot, event)* asks before a routed event is given a session (the
+        policy, and whether *bot* may have it now): True routes it, ``DROPPED``
+        takes it with no session, anything else holds it.
         """
         self.state_root = state_root
         self.deliver = deliver
@@ -632,7 +633,7 @@ class ChannelHost:
                         # Asked before routing: a conversation the policy refuses
                         # opens no session and takes no seat of the Bot's cap. The
                         # delivery asks again, for a policy changed while queued.
-                        allowed = await self.pre_route(event)
+                        allowed = await self.pre_route(bot, event)
                         if allowed is DROPPED:
                             return True
                         if allowed is not True:

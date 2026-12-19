@@ -110,22 +110,28 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
     )
     await chat.routes.load()
 
+    async def admitted(bot: str, event: dict[str, Any]) -> bool | str:
+        """The policy's answer, then membership now, not when the event was written:
+        asked before routing (so an event for a Bot removed since opens no session
+        and takes no seat) and again at delivery (a Bot removed while its queue
+        waited never gets what came after, a private channel's text). Unknown (the
+        server cannot say) holds the event for the next try."""
+        allowed = await admit(permitted, bot_messaging.SERVER, event)
+        if allowed is not True:
+            return allowed
+        channel = str((event.get("data") or {}).get("conversation_id") or "")
+        try:
+            return True if await chat.is_member(bot, channel) else DROPPED
+        except (OSError, ChannelServerError):
+            return False
+
     async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
         if (event.get("data") or {}).get("kind") == "member":
             # Who joined or left is not a request: it starts no turn (and costs none).
             return True
-        admitted = await admit(permitted, bot_messaging.SERVER, event)
-        if admitted is not True:
-            return admitted
-        # Membership now, not when the event was written: a Bot removed while its
-        # queue waited never gets what came after (a private channel's text).
-        # Unknown (the server cannot say) holds the event for the next try.
-        channel = str((event.get("data") or {}).get("conversation_id") or "")
-        try:
-            if not await chat.is_member(bot, channel):
-                return DROPPED
-        except (OSError, ChannelServerError):
-            return False
+        allowed = await admitted(bot, event)
+        if allowed is not True:
+            return allowed
         state = orch.dashboard_state
         pending = session_key.startswith(PENDING_PREFIX)
         if pending or (
@@ -166,7 +172,7 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
         permitted_now,
         bot_permitted,
         routed={bot_messaging.SERVER: chat.routes},
-        pre_route=lambda event: admit(permitted, bot_messaging.SERVER, event),
+        pre_route=admitted,
     )
     chat.host = host
 

@@ -201,9 +201,11 @@ longer its parent.
   routing too (`ChannelHost(pre_route=...)`, `boot.admit`): a conversation it refuses
   is taken and opens no session, so it takes no seat of the Bot's cap, and a held
   one stays unacked; the delivery asks again, for a policy changed while queued.
-  Each delivery also asks the server whether the Bot is in the channel now
-  (`BotMessaging.is_member`): a Bot removed while its queue waited gets nothing
-  more of it (taken, `DROPPED`), and an answer the server cannot give holds it.
+  Routing (`pre_route(bot, event)`) and each delivery also ask the server whether
+  the Bot is in the channel now (`BotMessaging.is_member`): an event for a Bot
+  removed since opens no session, a Bot removed while its queue waited gets
+  nothing more of it (taken, `DROPPED`), and an answer the server cannot give
+  holds it.
   A delivered event leaves the queue only once its removal is on disk: a failed
   write is tried again with back-off (`last_error` says so, and nothing after it is
   delivered meanwhile), never delivered again, and so is the note of skipped events.
