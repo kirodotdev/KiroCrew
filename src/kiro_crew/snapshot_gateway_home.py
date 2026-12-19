@@ -44,6 +44,10 @@ def home_may_serve_port(port: int) -> bool:
     if port in run_marker.marker_ports() or run_marker.read_pid(port) is not None:
         return True
     try:
-        return run_marker.secret_path(port).exists()
+        # Composed here, not via run_marker.secret_path: that creates run/ and
+        # re-tightens its mode, and a restore preview must not change the home.
+        return (
+            config_dir() / run_marker.RUN_DIR_NAME / run_marker.secret_file_name(port)
+        ).exists()
     except OSError:
         return True

@@ -209,6 +209,8 @@ class TestAnotherHomesGatewayOnTheDefaultPort:
         assert snap._gateway_probe_ports() == []
         assert snap._is_gateway_running() is False
         assert probed == []
+        # Looking for the home's records must not create run/ (a dry run changes nothing).
+        assert not (home / "run").exists()
 
     def test_the_floor_is_skipped_when_the_home_names_another_port(
         self, home: Path, default_port_listener: int, monkeypatch: pytest.MonkeyPatch
