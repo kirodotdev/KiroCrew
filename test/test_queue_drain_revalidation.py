@@ -22,11 +22,13 @@ import asyncio
 import inspect
 import json
 import textwrap
-from unittest.mock import MagicMock
+import threading
+from unittest.mock import MagicMock, patch
 
 import pytest
 from chat_test_helpers import _make_state
 
+from kiro_crew import session_map_store
 from kiro_crew.dashboard import chat_runner as cr
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import (
@@ -35,6 +37,7 @@ from kiro_crew.dashboard.chat_utils import (
     SYNTHETIC_RECOVERY_KIND,
     slot_history_key,
 )
+from kiro_crew.session_map import SessionMap
 
 
 @pytest.fixture(autouse=True)
@@ -255,6 +258,52 @@ def test_mirror_unlinked_while_queued_is_a_narrowing_and_drains(tmp_path, _inlin
         "mirror_retarget"
         in _inline_audit.log_tool_invocation.call_args.kwargs["metadata"]["newly_held"]
     )
+
+
+def test_admission_and_drain_do_not_wait_for_a_held_session_map_lock(tmp_path):
+    """The mirror probe reads the session map without its lock.
+
+    Another thread holding the map's lock (a worker-thread save writing the file, a
+    batch) must not stall the stamps and the drain's rechecks of a chat it is not
+    touching: on the gateway that wait is the event loop's. The probe still reads the
+    real binding: the entry stamps it, and the unchanged mirror keeps the queued
+    entry and the waiting note.
+    """
+    state = _make_state(tmp_path)
+    slot = _busy(state.get_or_create_slot("chat-2"))
+    with patch("kiro_crew.session_map.config_dir", return_value=tmp_path):
+        state.sessions = SessionMap()
+    state.sessions.set_slack_link(slot_history_key(slot), "1700000000.000900", "C0MIRROR")
+    held, release = threading.Event(), threading.Event()
+    let_go: list[bool] = []
+
+    def hold_the_lock() -> None:
+        with session_map_store._MAP_LOCK:
+            held.set()
+            # False when the ceiling ran out: the holder let go before the test did.
+            let_go.append(release.wait(timeout=60))
+
+    holder = threading.Thread(target=hold_the_lock)
+    holder.start()
+    try:
+        assert held.wait(timeout=60)
+        slot.enqueue_or_run_prompt("queued while the map is busy", _never_runs, state)
+        note = {"source": "note", "content": "the build is green"}
+        note["admission"] = sc.containment_meta(state, slot)
+        slot._pending_context.append(note)
+        cr._drop_stale_admissions(state, slot)
+        cr.drop_session_notes_out_of_reach(state, slot)
+        # Still held: nothing above waited for the holder to let go.
+        still_held = holder.is_alive()
+    finally:
+        release.set()
+        holder.join(timeout=60)
+
+    assert still_held, "a stamp or a drain recheck waited for the session map lock"
+    assert let_go == [True], "the holder's ceiling ran out before the test released it"
+    assert [q["content"] for q in slot._queue] == ["queued while the map is busy"]
+    assert _snapshot_of(slot._queue[0])["mirror_identity"] == "slack:C0MIRROR:1700000000.000900"
+    assert slot._pending_context == [note]
 
 
 def test_unchanged_containment_drains(tmp_path):
