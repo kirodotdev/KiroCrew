@@ -4342,7 +4342,10 @@ which version committed. No timeout grants a write.
   (`set_semantic_if_absent(..., after_commit=)`, `write_episodic(...,
   after_commit=)`, which needs `preserve_existing` and `defer_embedding`) takes
   a SAVEPOINT inside the caller's transaction, writes its audit event there,
-  and never commits; every other caller keeps the old behaviour.
+  and never commits; every other caller keeps the old behaviour. When SQLite
+  ends the transaction on that event's write (a full disk, an I/O error), the
+  write raises that error (`_log_event`), so the job ends `disk_full` on a
+  full disk.
 - **Undo** (`.../undo {store, job_id, run, epoch}`) is the only command on
   a job. It names the run the page showed, not the version every step moves,
   so an Undo pressed while the copy runs is not refused for the steps that
