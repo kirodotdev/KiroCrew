@@ -267,6 +267,86 @@ def _python_text_is_inert(body: str) -> bool:
     return True
 
 
+#: Builtins that run code or reach a module without an import statement.
+_PYTHON_REACHING_BUILTINS = frozenset(
+    {"exec", "eval", "compile", "getattr", "globals", "locals", "vars", "breakpoint", "help"}
+)
+
+
+#: Frame, code and traceback attributes that lead to a frame's builtins or globals.
+#: It holds the frame, code and traceback names of ``FORBIDDEN_ATTRS`` in
+#: ``workflows/validate.py`` and is kept here so the security package imports no
+#: workflow module; a name added there belongs here too. Any word holding ``__`` is
+#: refused on its own, so the dunder names of that list need no entry.
+_PYTHON_FRAME_ATTRS = frozenset(
+    {"f_builtins", "f_globals", "f_locals", "f_back", "f_code", "f_trace"}
+    | {"tb_frame", "tb_next", "func_globals", "func_code", "func_builtins"}
+    | {"gi_frame", "cr_frame", "ag_frame", "gi_code", "cr_code", "ag_code"}
+    | {"gi_yieldfrom", "cr_await", "ag_await"}
+)
+
+
+#: The mark of a PEP 263 source-encoding line, searched after a ``#``.
+_PYTHON_CODING_RE = re.compile(r"coding[:=]")
+
+
+def _python_declares_coding(body: str) -> bool:
+    """True if any line of *body* has ``coding:`` or ``coding=`` after a ``#``.
+
+    PEP 263 reads only the first two lines, but Python also ends a line at a ``\\r``,
+    which a ``\\n`` split does not, so every line is read: wider is safe here.
+    """
+    for line in body.split("\n"):
+        hash_at = line.find("#")
+        if hash_at >= 0 and _PYTHON_CODING_RE.search(line, hash_at):
+            return True
+    return False
+
+
+def _python_escape_word(word: str) -> bool:
+    """True if *word* names or spells a route to a module without an import."""
+    return (
+        "__" in word
+        or word in _PYTHON_REACHING_BUILTINS
+        or any(attr in word for attr in _PYTHON_FRAME_ATTRS)
+    )
+
+
+def _python_body_reaches_no_process(body: str) -> bool:
+    """True if *body* passes a name and string filter for Python that reaches no module.
+
+    It is a heuristic, not a proof that no process can start. The body is ASCII with
+    no source-encoding line, parses, imports nothing, and has no ``match`` statement (a
+    class pattern binds attributes by keyword: ``case E(__traceback__=t)``). No name,
+    attribute, keyword, string or bytes anywhere in it holds a dunder
+    (``().__class__``, ``f_builtins['__import__']``), a frame attribute of
+    :data:`_PYTHON_FRAME_ATTRS` or a builtin of :data:`_PYTHON_REACHING_BUILTINS`. The
+    filter rests on the premise that a program without those reaches no module that
+    runs a command. Every string field of every node is read, so a node kind not named
+    here still fails closed.
+    """
+    # Python decodes a program it reads by its source encoding, which ``ast.parse`` of
+    # a string ignores: so a coding line, or any byte a decoding could read otherwise,
+    # leaves the parsed text unproven.
+    if not body.isascii() or _python_declares_coding(body):
+        return False
+    try:
+        tree = ast.parse(body)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Match)):
+            return False
+        for _field, value in ast.iter_fields(node):
+            words = value if isinstance(value, list) else [value]
+            for word in words:
+                if isinstance(word, bytes):
+                    word = word.decode("latin-1")
+                if isinstance(word, str) and _python_escape_word(word):
+                    return False
+    return True
+
+
 #: An ``ast.walk`` node count above which a ``python -`` body is not classified but
 #: kept under the old read: a deep tree is unusual for a data script and bounds the
 #: recursive inert walk well under the recursion limit.

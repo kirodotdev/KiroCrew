@@ -46,6 +46,7 @@ from .argv_floor_self_python import (  # noqa: F401  (served under these names f
     _ast_expr_is_inert,
     _import_rebinds_accepted_name,
     _python_body_is_data,
+    _python_body_reaches_no_process,
     _submitted_body,
 )
 from .inline_payload import (
@@ -629,6 +630,11 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
         "<<" in line and line.endswith("\\") for line in text_lower.split("\n")
     )
     view = text_lower if cased is None or guarded else _heredoc_data_view(cased).lower()
+    # A ``python -`` body is Python, where ``'a\'b'`` is one string; a shell reader
+    # leaves that quote open and splits the whole text on whitespace, so a lone ``*``
+    # in a string becomes a word that may glob to the CLI. Then such a word, which
+    # names nothing, is no program; one that names the CLI still is. Asked once, lazily.
+    python_misquoted: "bool | None" = None if cased is not None and not guarded else False
     frames = _self_frames(view)
     # The bash reading of the line as typed keeps its source for the written-word check
     # below; a nested payload can run under names its outer line set up. PowerShell's
@@ -664,6 +670,11 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
             # so the regex tier could not see it.
             if not _is_self_program(token) and not _is_self_module_invocation(tokens, i):
                 continue
+            if _GLOB_ONLY_WORD_RE.match(_shell_normalizer._program_basename(token)):
+                if python_misquoted is None:
+                    python_misquoted = _python_body_misquoted(cased or "")
+                if python_misquoted:
+                    continue
             # The name is an ARGUMENT of a command that treats arguments as data
             # (``echo <name> <verb>`` prints two words) -- a mention, not a mint.
             if disqualified is None:
@@ -1673,6 +1684,50 @@ def _heredoc_data_view(text_lower: str, *, python_programs: bool = False) -> str
             blank = "".join(ch if ch == "\n" else " " for ch in doc.body)
             view = view[: doc.start] + blank + view[doc.end :]
     return view
+
+
+#: A word of glob characters only: it names no program, it can only expand to one.
+_GLOB_ONLY_WORD_RE = re.compile(r"[*?]+\Z")
+
+
+def _python_body_misquoted(cased: str) -> bool:
+    """True if only Python here-document bodies leave the shell quotes of *cased* unpaired.
+
+    Each body the ssh floor's Python reading blanks (``python_programs``) and the data
+    view keeps must be Python that starts no process
+    (:func:`_python_body_reaches_no_process`), so no string of it reaches a shell. A
+    body that both views keep gives False. The
+    text must fail to split as shell words, and split once those bodies are blanked:
+    then every unpaired quote is in Python text.
+    """
+    python_view = _heredoc_data_view(cased, python_programs=True)
+    data_view = _heredoc_data_view(cased)
+    if python_view == data_view:
+        return False
+    from .shell_commands import read_commands
+
+    for cmd in read_commands(cased, heredocs=True):
+        argv = [word.raw for word in cmd.argv]
+        for doc in cmd.heredocs:
+            if data_view[doc.start : doc.end] != doc.body:
+                continue
+            # A body both views keep is never proven process-free, so the skip is off.
+            if python_view[doc.start : doc.end].strip():
+                return False
+            # A path may name a planted shell, which runs the body as shell words.
+            if "/" in "".join(argv[:3]) or not _python_body_reaches_no_process(doc.body):
+                return False
+    decode = _shell_normalizer._decode_shell_quoted_literals
+    try:
+        shlex.split(decode(cased), posix=True)
+        return False
+    except ValueError:
+        pass
+    try:
+        shlex.split(decode(python_view), posix=True)
+    except ValueError:
+        return False
+    return True
 
 
 def _is_plain_cd(cmd: "ShellCommand", text_lower: str) -> bool:
