@@ -369,7 +369,9 @@ export function PublishHub({
       api.unpublishArtifact(artifact.slug, { artifact_id, published_at }),
     // Options-level, so they run even when the panel closed meanwhile. A refusal can
     // mean the publication changed; either way, show the one that exists now.
-    onSettled: () => invalidatePublicationViews(artifact.slug),
+    // Not returned: a returned promise would hold the withdrawal pending until every
+    // refetch (and its retries) finished, long after the DELETE answered.
+    onSettled: () => { void invalidatePublicationViews(artifact.slug) },
   })
   // Filtered by slug here, not in `filters`: useMutationState re-reads on a cache
   // change only, so a filter naming the previous artifact would stick after the

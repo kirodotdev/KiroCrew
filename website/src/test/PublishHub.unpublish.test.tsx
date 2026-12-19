@@ -522,6 +522,23 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     expect(await screen.findByText(/destination is not reachable/)).toBeTruthy()
   })
 
+  it('settles the withdrawal when the DELETE answers, not when the refetches finish', async () => {
+    mockFetch(fetchSpy, () => new Response(JSON.stringify({ error: 'destination is not reachable' }), { status: 503 }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    // A refetch that never finishes, as a rate-limited read being retried does.
+    vi.spyOn(qc, 'invalidateQueries').mockImplementation(() => new Promise<void>(() => {}))
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter><PublishHub artifact={artifact(publication())} /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: /unpublish/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    expect(await screen.findByText(/destination is not reachable/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /unpublishing/i })).toBeNull()
+    expect(qc.getMutationCache().findAll({ mutationKey: ['artifact-unpublish', 'test-doc'] }).at(-1)?.state.status).toBe('error')
+  })
+
   it('shows an expired publication\'s date once', async () => {
     mockFetch(fetchSpy, () => new Response('{}', { status: 200 }))
     render(<PublishHub artifact={artifact(publication({ expired: true, expires_at: '2026-01-01T00:00:00Z' }))} />, { wrapper })
