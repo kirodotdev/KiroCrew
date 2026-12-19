@@ -1549,6 +1549,39 @@ caches `False` and takes its trusted identity from the adapter-resolved
 resolves nothing (the shell cache stays unwritten), so the permission event
 stays low-fidelity rather than earning a minted non-shell verdict.
 
+A codex sub-agent's parsed read, search or list-files approval is judged as the
+same child's `unknown` command with the same text and cwd
+(`acp/codex_child_reads.py`, issue #54524). codex-acp (2.13.0) builds the
+`tool_call` frame of a command Codex parsed as ONE `read`, `search` or
+`listFiles` action with a kind and a title but no `input`, so no `rawInput`
+reaches the params cache and a child's request for it was low-fidelity. The
+approval request for the same item carries `rawInput: {command, cwd}`, built
+from Codex's own approval params (the command Codex runs once approved); to a
+client that is not an AIR client, codex-acp renders every command approval with
+`kind: "execute"` (`applyStandardFields`), so the request's own `kind` is not
+read. `build_permission_event` records that copy as `AcpEvent.codex_read_command`
+only when every guard holds: the codex backend, no gate envelope, no reused-id
+refusal, a cached NON-shell verdict from a frame `codex_tool_name` named
+`exec_command` (a `read`/`search` frame with no `rawInput`), no cached params and
+no MCP server, a request titled as codex-acp titles the approval of an item that
+already started as one read, search or listing (an item that did not start is
+titled with its command, and a network ask of any protocol with
+`<protocol> network access to <host>`), no request `content`, and a `rawInput`
+holding only a non-empty string `command` and an absolute `cwd`. The guards
+decide only when the request is rebuilt, never whether a command is allowed. In
+`AcpSessionHandle._build_permission_event`, for a request under a child's
+`sessionId`, `rebuild_as_unknown_command` reads the frame codex-acp sends for an
+`unknown` command (`kind: "execute"`, title and `rawInput` the request's
+command) with Crew's own `parse_session_update` into FRESH caches (a cache the
+handle passes as `None` stays `None`; the handle's own caches and the wire
+message are not touched), and builds the request again, titled with the command,
+from them with every other keyword unchanged. The stores and stamps that follow
+(`_permission_gate_events`, `sub_session_id`, `child_calls_marked`, the
+fidelity-unaware-consumer check) apply to the rebuilt event. It is then the same
+shell event the child's unknown command gets: the deny and shell-class rules
+read its command, and the mode decides. Crew parses no shell text of its own for
+it. A main-thread request is never changed.
+
 One exception fills a shell-cache MISS from the permission request itself, and
 only on KAS (`build_permission_event(kas_consent_meta=True)`, set by both
 transports when the backend is KAS). A KAS sub-agent spawn's `tool_call` frame

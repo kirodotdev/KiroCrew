@@ -60,6 +60,7 @@ from kiro_crew.acp.client_permissions import (
     answered_once,
     once_for_always,
 )
+from kiro_crew.acp.codex_child_reads import rebuild_as_unknown_command
 from kiro_crew.acp.kas_engine_features import engine_shell_loads_no_profile
 from kiro_crew.acp.kas_spec_denies import with_kas_verdict
 from kiro_crew.acp.session_handle_native_children import kas_requesting_subagent
@@ -1115,8 +1116,7 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     _perm_params = msg.params if isinstance(msg.params, dict) else {}
     _remote = getattr(self._runtime, "_remote_workspace", None)
     _placed, _bridged = _claude_mcp_identity_servers(self)
-    event, recorded = build_permission_event(
-        msg,
+    _build_kwargs: dict[str, Any] = dict(
         tool_input_cache=self._tool_call_inputs,
         tool_input_redacted_cache=self._tool_call_input_redacted,
         shell_cache=self._tool_call_is_shell,
@@ -1144,6 +1144,15 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
         harness_mcp_servers=_placed,
         bridged_mcp_servers=_bridged,
     )
+    event, recorded = build_permission_event(msg, **_build_kwargs)
+    _sid = str(_perm_params.get("sessionId") or "")
+    if event is not None and event.codex_read_command and _sid and _sid != self._session_id:
+        # A codex child's parsed read: built again exactly as the same child's
+        # unknown command with this text and cwd (``acp.codex_child_reads``), so the
+        # stores and stamps below apply to the event the rules will judge.
+        _rebuilt = rebuild_as_unknown_command(msg, event, _build_kwargs)
+        if _rebuilt is not None:
+            event, recorded = _rebuilt
     if event is None:
         return None
     if recorded is not None and event.request_id != "":

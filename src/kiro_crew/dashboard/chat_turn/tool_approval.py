@@ -996,7 +996,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             # downgraded.
             _identity_grant_kept = identity_grant_covers_child(tool_result, event)
             if tool_result.action == TOOL_AUTO_APPROVE and not _identity_grant_kept:
-                logger.info(
+                logger.warning(
                     "downgrading auto-approve to interactive card for "
                     "low-fidelity subagent permission request (child=%s)",
                     event.sub_session_id,
