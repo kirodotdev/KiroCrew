@@ -1440,8 +1440,11 @@ to the conversation the next workflow reuse ends.
   a persistent cron job's session once the reset after its run ended it, due now; and a
   session that never ran, due now: every session-manager teardown verb ends its provider
   through `kas_record_retirement.shutdown_retiring_unused` (and `close_all` marks before
-  its flush, retires after its shutdowns). When the handle's `holds_engine_state` is
-  still False (set before a `session/prompt` or a KAS command is written, before the
+  its flush, retires after its shutdowns), as does the claim path's
+  `_evict_stale_session` for a session the account check flagged (its session id is
+  already cleared); a sandbox-tightened or dead session keeps its id and ends with a
+  plain shutdown. When the handle's `holds_engine_state` is still False (set before a
+  `session/prompt` or a KAS command is written, before the
   Kiro Workflows launch route starts a run under the session, and by a load
   that replayed turns), the map's unlanded marker is written and flushed first, so the
   next start is fresh instead of a `session/load` that KAS would answer with a new empty

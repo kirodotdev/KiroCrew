@@ -22,6 +22,7 @@ import asyncio
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.kas_record_retirement import shutdown_retiring_unused
 from kiro_crew.metrics.sessions import (
     END_REASON_EVICTED,
     END_REASON_RETIRED,
@@ -63,7 +64,11 @@ async def _evict_stale_session(
     sharing its process are stopped, its whole process tree is killed before the
     shutdown, unless an incognito or temporary shutdown must first delete its record
     or the process is a shared chat runtime, and its companion runtime is released
-    after. A turn that took its permit since the claim refused it (``try_acquire``
+    after. A session the account check flagged (``flag_identity_stamp_mismatches``, which
+    already cleared its session id, so no successor can resume the record) ends through
+    ``shutdown_retiring_unused``: an eagerly spawned KAS session that never ran a turn does
+    not leave its record behind. Any other cause ends with a plain ``shutdown()``, whose
+    kept record the successor can still load. A turn that took its permit since the claim refused it (``try_acquire``
     needs no claim) keeps it: the next claim recycles it. That turn is named in
     ``turn_owner``; a permit the refusing claim's release handed on to a parked
     claimant names no one and does not keep it. ``held_by_caller`` says the permit
@@ -71,6 +76,7 @@ async def _evict_stale_session(
     """
     dead: LLMProvider | None = None
     tightened = False
+    flagged = False
     shared: tuple[Any, ...] = ()
     async with self._lock:
         if self._sessions.get(key) is session:
@@ -89,6 +95,7 @@ async def _evict_stale_session(
                 and session.semaphore.locked()
             ):
                 return
+            flagged = session.retire_on_identity_change
             del self._sessions[key]
             self.advance_ownership_generation(key)
             dead = session.provider
@@ -133,7 +140,10 @@ async def _evict_stale_session(
             except Exception:
                 deps.logger.warning("Tree kill failed for %s", key, exc_info=True)
         try:
-            await provider.shutdown()
+            if flagged:
+                await shutdown_retiring_unused(self._owner._session_map, key, provider)
+            else:
+                await provider.shutdown()
         except Exception:
             deps.logger.warning("Failed to shut down stale provider for %s", key, exc_info=True)
         if tightened and key in self._subagent_runtimes:
