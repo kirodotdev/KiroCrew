@@ -56,11 +56,12 @@ def _kas_selectable() -> bool:
     return ACP_BACKEND_KAS in selectable_backends()
 
 
-def _status(settling: bool) -> dict[str, Any] | str:
+def _status(settling: bool, snapshot: dict[str, Any] | None = None) -> dict[str, Any] | str:
     """The row's body, or the code of why it cannot be known. Blocking.
 
-    *settling* is :func:`mint_kas_idp.writes_settling`, read by the caller on the
-    event loop, which is where that set changes.
+    *settling* is :func:`mint_kas_idp.writes_settling` and *snapshot* is
+    :func:`mint_kas_idp.row_snapshot`, both read by the caller on the event
+    loop, which is where they change.
     """
     from kiro_crew.connections import mint_kas_idp
     from kiro_crew.mcp_grant_kas import persistence_enabled
@@ -86,7 +87,7 @@ def _status(settling: bool) -> dict[str, Any] | str:
     if not persistence_enabled():
         body["state"] = "unavailable"
         return body
-    row = mint_kas_idp.row_view(config)
+    row = mint_kas_idp.row_view(config, snapshot)
     if row["state"] in ("starting", "waiting"):
         body["state"] = "signing_in"
         if "oauthUrl" in row:
@@ -120,7 +121,9 @@ async def _status_response() -> web.Response:
     """The row as a response: 503 while whether it is signed in cannot be known."""
     from kiro_crew.connections import mint_kas_idp
 
-    body = await asyncio.to_thread(_status, mint_kas_idp.writes_settling())
+    body = await asyncio.to_thread(
+        _status, mint_kas_idp.writes_settling(), mint_kas_idp.row_snapshot()
+    )
     if isinstance(body, str):
         return web.json_response({"error": _UNKNOWN[body], "code": body}, status=503)
     return web.json_response(body)

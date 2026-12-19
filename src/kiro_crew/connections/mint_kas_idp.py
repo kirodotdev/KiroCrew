@@ -230,20 +230,34 @@ def approval_scope(config: dict[str, str]) -> str:
     return f"{SPEC_LABEL}:{digest.removeprefix('kiro.mcp.idp.').removesuffix('.session')[:16]}"
 
 
-def row_view(config: dict[str, str] | None = None) -> dict[str, str]:
+def row_snapshot() -> dict[str, Any]:
+    """A copy of the row, taken on the event loop, which is where it changes.
+
+    A caller that reads the row from a worker thread takes this first and passes
+    it to :func:`row_view`, so a sign-in ending meanwhile cannot clear the row
+    between two of that read's lookups.
+    """
+    return dict(_row)
+
+
+def row_view(
+    config: dict[str, str] | None = None, row: dict[str, Any] | None = None
+) -> dict[str, str]:
     """The row the dashboard reads: state, and the link while waiting or a reason.
 
     With *config*, a row started for another issuer or client ID (the block was
     edited by hand meanwhile) reads as no row, so its link and reason are never
-    shown under the current organization's name.
+    shown under the current organization's name. With *row*, that snapshot (see
+    :func:`row_snapshot`) is read instead of the live row.
     """
-    if config is not None and _row.get("for") not in (None, _for(config)):
+    row = dict(_row) if row is None else row
+    if config is not None and row.get("for") not in (None, _for(config)):
         return {"state": ""}
-    view = {"state": str(_row.get("state") or "")}
-    if view["state"] == "waiting" and _row.get("oauth_url"):
-        view["oauthUrl"] = str(_row["oauth_url"])
-    if _row.get("reason"):
-        view["reason"] = str(_row["reason"])
+    view = {"state": str(row.get("state") or "")}
+    if view["state"] == "waiting" and row.get("oauth_url"):
+        view["oauthUrl"] = str(row["oauth_url"])
+    if row.get("reason"):
+        view["reason"] = str(row["reason"])
     return view
 
 

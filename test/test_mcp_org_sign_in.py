@@ -449,6 +449,29 @@ async def test_an_unreadable_vault_is_not_reported_signed_out(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_status_reads_the_row_as_the_loop_saw_it(engine, monkeypatch):
+    """A sign-in ending while the status runs on a worker thread: the status reads
+    the snapshot the event loop took, never a row cleared halfway through."""
+    engine.runtime.link = _URL
+    await handler.api_mcp_org_sign_in_start(_request(dict(_ORG)))
+    await _until(lambda: idp.row_view().get("oauthUrl") == _URL)
+    saved = dict(idp._row)
+    real_status = handler._status
+
+    def _row_cleared_first(*args: Any) -> Any:
+        idp._row.clear()  # what _end does on the loop while the thread runs
+        try:
+            return real_status(*args)
+        finally:
+            idp._row.update(saved)
+
+    monkeypatch.setattr(handler, "_status", _row_cleared_first)
+    body = _payload(await handler.api_mcp_org_sign_in_status(_request()))
+    assert body["state"] == "signing_in"
+    assert body["oauthUrl"] == _URL
+
+
+@pytest.mark.asyncio
 async def test_a_sign_in_for_an_edited_block_is_not_shown_under_the_new_one(engine):
     """The block edited by hand while issuer A's sign-in waits: the row shows no
     link for B, and starting B ends A's sign-in rather than returning it."""
