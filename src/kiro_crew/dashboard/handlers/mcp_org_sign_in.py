@@ -129,8 +129,10 @@ async def _status_response() -> web.Response:
     return web.json_response(body)
 
 
-async def _confirmed(request: web.Request) -> tuple[Any, web.Response | None]:
-    """The current setup, and a refusal when the request names another one.
+async def _confirmed(
+    request: web.Request,
+) -> tuple[Any, web.Response | None, dict[str, Any]]:
+    """The current setup, a refusal when the request names another one, and the body.
 
     The row sends the issuer and client ID it showed, so an action confirmed for
     one organization never runs against another set up since (from another tab
@@ -139,16 +141,20 @@ async def _confirmed(request: web.Request) -> tuple[Any, web.Response | None]:
     """
     body, err = await read_bounded_json(request)
     if err is not None:
-        return None, err
+        return None, err, {}
     assert body is not None
     config = await asyncio.to_thread(_read_config)
     if not isinstance(config, dict) or "invalid" in config:
-        return config, None
+        return config, None, body
     if (body.get("issuer"), body.get("clientId")) != (config["issuer"], config["clientId"]):
-        return config, web.json_response(
-            {"error": "the organization set up has changed", "code": "org_changed"}, status=409
+        return (
+            config,
+            web.json_response(
+                {"error": "the organization set up has changed", "code": "org_changed"}, status=409
+            ),
+            body,
         )
-    return config, None
+    return config, None, body
 
 
 async def _owner(request: web.Request, op: str) -> web.Response | None:
@@ -177,7 +183,7 @@ async def api_mcp_org_sign_in_start(request: web.Request) -> web.Response:
     # Under the mcp.json lock, as setup writes: a setup between the check and the
     # start would hand the engine another organization than the row is bound to.
     async with _mcp._get_mcp_lock():
-        config, refused = await _confirmed(request)
+        config, refused, _body = await _confirmed(request)
         if refused is not None:
             return refused
         if not isinstance(config, dict) or "invalid" in config:
@@ -218,9 +224,15 @@ async def api_mcp_org_sign_in_sign_out(request: web.Request) -> web.Response:
     # Under the mcp.json lock, as a start: a setup and start for another
     # organization cannot slip between this check and the cancel.
     async with _mcp._get_mcp_lock():
-        config, refused = await _confirmed(request)
+        config, refused, body = await _confirmed(request)
         if refused is not None:
             return refused
+        # Cancel ends a running sign-in only. The row may still show Cancel
+        # after its sign-in finished (between polls); that one is kept, not
+        # signed out without the sign-out confirm.
+        cancel_only = body.get("cancel") is True
+        if cancel_only and mint_kas_idp.row_snapshot().get("state") not in ("starting", "waiting"):
+            return await _status_response()
         if not await mint_kas_idp.cancel():
             # A secret write the engine sent is still running and may yet save the
             # sign-in again; removing it now would report a sign-out that does not hold.
@@ -304,9 +316,14 @@ async def api_mcp_org_sign_in_setup(request: web.Request) -> web.Response:
             await asyncio.to_thread(_mcp._refuse_commented_config, _mcp._global_mcp_json())
         except UnicodeDecodeError:
             return _mcp._mcp_config_corrupt()
-        # The answer after the write reads the vault: one that cannot be read
-        # refuses here, before anything changes, rather than after the save.
-        if await asyncio.to_thread(mcp_grant_kas.stored_entries) is None:
+        # The answer after the write reads the vault, and the new organization's
+        # entry in it: one that cannot be read (or decrypted, after a key
+        # replacement) refuses here, before anything changes, not after the save.
+        target = {"issuer": issuer.strip(), "clientId": client_id.strip()}
+        if (
+            await asyncio.to_thread(mcp_grant_kas.stored_entries) is None
+            or await asyncio.to_thread(mint_kas_idp.session_state, target) is None
+        ):
             return web.json_response(
                 {"error": _UNKNOWN["org_vault_unreadable"], "code": "org_vault_unreadable"},
                 status=503,

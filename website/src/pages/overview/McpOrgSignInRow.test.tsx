@@ -10,8 +10,8 @@ import { MemoryRouter } from 'react-router-dom'
 import type { McpOrgSignIn } from '../../api/client/mcp'
 import { ApiError } from '../../api/apiError'
 
-const { status, start, signOut, setup } = vi.hoisted(() => ({
-  status: vi.fn(), start: vi.fn(), signOut: vi.fn(), setup: vi.fn(),
+const { status, start, signOut, cancel, setup } = vi.hoisted(() => ({
+  status: vi.fn(), start: vi.fn(), signOut: vi.fn(), cancel: vi.fn(), setup: vi.fn(),
 }))
 
 vi.mock('../../api/client', () => ({
@@ -19,6 +19,7 @@ vi.mock('../../api/client', () => ({
     mcpOrgSignInStatus: () => status(),
     mcpOrgSignInStart: (issuer: string, clientId: string) => start(issuer, clientId),
     mcpOrgSignInSignOut: (issuer: string, clientId: string) => signOut(issuer, clientId),
+    mcpOrgSignInCancel: (issuer: string, clientId: string) => cancel(issuer, clientId),
     mcpOrgSignInSetup: (...a: unknown[]) => setup(...a),
   },
 }))
@@ -187,6 +188,16 @@ describe('McpOrgSignInRow', () => {
     expect(await screen.findByTestId('mcp-org-sign-in-state')).toHaveTextContent(/only while chats run on Kiro Agent/i)
     expect(screen.getByTestId('mcp-org-sign-in-needs-kas-link')).toHaveAttribute('href', '/settings/chat')
     expect(screen.queryByRole('button', { name: /sign in to/i })).toBeNull()
+  })
+
+  it('cancels a running sign-in without signing out, and asks nothing', async () => {
+    status.mockResolvedValue({ ...ORG, state: 'signing_in', oauthUrl: 'https://idp.example.com/oauth2/authorize' })
+    cancel.mockResolvedValue({ ...ORG, state: 'signed_in' })
+    draw()
+    fireEvent.click(await screen.findByRole('button', { name: /^cancel$/i }))
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith(ORG.issuer, ORG.clientId))
+    expect(signOut).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('keeps Cancel off while a setup is being saved', async () => {

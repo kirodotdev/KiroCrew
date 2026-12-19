@@ -155,7 +155,7 @@ export default function McpOrgSignInRow() {
               busy={busy}
               onClick={() => {
                 if (state === 'signing_in') {
-                  void run(() => api.mcpOrgSignInSignOut(shown.issuer, shown.clientId))
+                  void run(() => api.mcpOrgSignInCancel(shown.issuer, shown.clientId))
                   return
                 }
                 void confirm({

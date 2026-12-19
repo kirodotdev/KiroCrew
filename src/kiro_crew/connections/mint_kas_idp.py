@@ -88,6 +88,10 @@ def read_config(document: Any) -> dict[str, str] | None:
     # the row's actions, so it is a setup to fix.
     if len(issuer) > _ISSUER_CAP or len(client_id) > _TEXT_CAP:
         return {"invalid": "true"}
+    # The vault key hashes the UTF-8 bytes, which an unpaired surrogate (a JSON
+    # "\ud800" escape) has none of.
+    if not (_encodable(issuer) and _encodable(client_id)):
+        return {"invalid": "true"}
     try:
         _check_issuer(issuer)
     except ValueError:
@@ -96,8 +100,17 @@ def read_config(document: Any) -> dict[str, str] | None:
     return {
         "issuer": issuer,
         "clientId": client_id,
-        "name": name[:_TEXT_CAP] if isinstance(name, str) else "",
+        "name": name[:_TEXT_CAP] if isinstance(name, str) and _encodable(name) else "",
     }
+
+
+def _encodable(text: str) -> bool:
+    """Whether *text* has a UTF-8 encoding (no unpaired surrogate)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def validate_setup(issuer: Any, client_id: Any, name: Any) -> str:
@@ -106,15 +119,27 @@ def validate_setup(issuer: Any, client_id: Any, name: Any) -> str:
     The issuer is checked by the rule the sign-in's endpoint approval applies
     (:func:`_check_issuer`), so setup never saves one every sign-in refuses.
     """
-    if not isinstance(issuer, str) or not issuer.strip() or len(issuer) > _ISSUER_CAP:
+    if (
+        not isinstance(issuer, str)
+        or not issuer.strip()
+        or len(issuer) > _ISSUER_CAP
+        or not _encodable(issuer)
+    ):
         return "issuer_invalid"
     try:
         _check_issuer(issuer.strip())
     except ValueError:
         return "issuer_invalid"
-    if not isinstance(client_id, str) or not client_id.strip() or len(client_id) > _TEXT_CAP:
+    if (
+        not isinstance(client_id, str)
+        or not client_id.strip()
+        or len(client_id) > _TEXT_CAP
+        or not _encodable(client_id)
+    ):
         return "client_id_invalid"
-    if name is not None and (not isinstance(name, str) or len(name) > _TEXT_CAP):
+    if name is not None and (
+        not isinstance(name, str) or len(name) > _TEXT_CAP or not _encodable(name)
+    ):
         return "name_invalid"
     return ""
 

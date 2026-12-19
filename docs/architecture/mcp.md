@@ -1350,13 +1350,17 @@ one (`test/test_mcp_probe_stale_error.py`).
   not `invalid_config`, since setup cannot write it either. A
   running sign-in is bound to the issuer and client ID it started for, so after
   the block is edited by hand the row shows none of its link or reason, and a
-  start for the new block ends it. `POST .../setup` writes the block under the
+  start for the new block ends it. A block whose `issuer` or `clientId` has no
+  UTF-8 form (an unpaired surrogate, which the vault key cannot hash) reads
+  `invalid_config`, and setup refuses such a value. `POST .../setup` writes the block under the
   mcp.json lock after checking the issuer is an `https` URL on port 443 (the
   only port the endpoint approval reads metadata on) with a host and no
   credentials, query or fragment, keeps the block's other fields (such as
   `authorizationEndpoint`) while the issuer is unchanged, refuses (409
   `org_changed`) a form opened on another working setup than the one saved now
-  (it sends that setup as `was`), and first ends a
+  (it sends that setup as `was`), refuses with 503 `org_vault_unreadable`
+  before writing when the new organization's vault entry cannot be read or
+  decrypted, and first ends a
   sign-in running for the old block (writing nothing, with 503
   `org_sign_in_settling`, while a secret write it sent may still land).
   `POST .../start` runs the sign-in on a KAS engine of its own
@@ -1380,7 +1384,10 @@ one (`test/test_mcp_probe_stale_error.py`).
   `success` only after it stored the sign-in, so that answer turns the row
   signed in; any other answer, the process ending, or the mint TTL ends it, and
   the engine is released like any mint. A second
-  start while one runs returns the running one. `POST .../sign-out` ends a running
+  start while one runs returns the running one. `POST .../sign-out` with `cancel: true` (the row's
+  Cancel) only ends a running sign-in: when none is running (it finished
+  between the row's polls) it removes nothing and answers the status. Without
+  it, `POST .../sign-out` ends a running
   sign-in, first waiting for any `_kiro/secret/*` write its engine already sent
   (`AcpRuntime.drain_secret_requests`, which waits on those answers only, not on
   the sign-in request itself), and deletes the vault entry, after writing a sign-out marker

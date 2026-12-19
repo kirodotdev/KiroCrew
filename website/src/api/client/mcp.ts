@@ -236,6 +236,9 @@ export function createMcpEndpoints({ get, post, put, patch, del, j, jfetch: fetc
       post('/api/mcp/org-sign-in/start', { issuer, clientId }).then(j) as Promise<McpOrgSignIn>,
     mcpOrgSignInSignOut: (issuer: string, clientId: string) =>
       post('/api/mcp/org-sign-in/sign-out', { issuer, clientId }).then(j) as Promise<McpOrgSignIn>,
+    // Ends a running sign-in only: one that finished meanwhile is kept, not signed out.
+    mcpOrgSignInCancel: (issuer: string, clientId: string) =>
+      post('/api/mcp/org-sign-in/sign-out', { issuer, clientId, cancel: true }).then(j) as Promise<McpOrgSignIn>,
     // `was`: the setup the form was opened on; another saved since answers 409 org_changed.
     mcpOrgSignInSetup: (issuer: string, clientId: string, name: string, was: { issuer: string; clientId: string }) =>
       post('/api/mcp/org-sign-in/setup', { issuer, clientId, name, was }).then(j) as Promise<McpOrgSignIn>,

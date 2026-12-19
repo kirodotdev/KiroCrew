@@ -472,6 +472,37 @@ async def test_the_status_reads_the_row_as_the_loop_saw_it(engine, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_cancel_after_the_sign_in_finished_keeps_it(engine):
+    """The row still shows Cancel from a poll taken before the sign-in finished:
+    the Cancel click must not remove the sign-in it just saved."""
+    engine.runtime.link = _URL
+    await handler.api_mcp_org_sign_in_start(_request(dict(_ORG)))
+    await _until(lambda: idp.row_view().get("oauthUrl") == _URL)
+    engine.runtime.answer(True)
+    await _until(lambda: idp.row_view()["state"] == "signed_in")
+    key = mcp_grant_kas.kas_idp_session_entry_name(_ISSUER, _CLIENT_ID)
+    _vault().set_sync(key, _SESSION)  # what the engine saved before it answered
+
+    resp = await handler.api_mcp_org_sign_in_sign_out(_request({**_ORG, "cancel": True}))
+
+    assert resp.status == 200 and _payload(resp)["state"] == "signed_in"
+    names = _vault().list_names()
+    assert key in names and mcp_grant_kas.kas_idp_signed_out_marker_name(key) not in names
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_ends_a_running_sign_in(engine):
+    engine.runtime.link = _URL
+    await handler.api_mcp_org_sign_in_start(_request(dict(_ORG)))
+    await _until(lambda: idp.row_view().get("oauthUrl") == _URL)
+
+    resp = await handler.api_mcp_org_sign_in_sign_out(_request({**_ORG, "cancel": True}))
+
+    assert resp.status == 200 and _payload(resp)["state"] == "signed_out"
+    assert idp.row_view()["state"] not in ("starting", "waiting")
+
+
+@pytest.mark.asyncio
 async def test_a_sign_in_for_an_edited_block_is_not_shown_under_the_new_one(engine):
     """The block edited by hand while issuer A's sign-in waits: the row shows no
     link for B, and starting B ends A's sign-in rather than returning it."""
@@ -1068,6 +1099,64 @@ async def test_setup_writes_nothing_when_the_vault_cannot_be_read(monkeypatch):
 
     assert resp.status == 503 and _payload(resp)["code"] == "org_vault_unreadable"
     assert _read() == {"mcpServers": {}}
+
+
+@pytest.mark.asyncio
+async def test_setup_writes_nothing_when_the_new_organizations_entry_cannot_be_opened(monkeypatch):
+    """The new organization's entry exists but its key was replaced (InvalidTag):
+    setup refuses before the write, not after it saved."""
+    from cryptography.exceptions import InvalidTag
+
+    from kiro_crew.secrets import SecretVault
+
+    _write({"mcpServers": {}, "identityProvider": {"issuer": _ISSUER, "clientId": _CLIENT_ID}})
+    other = "https://other-idp.example.com"
+    other_key = mcp_grant_kas.kas_idp_session_entry_name(other, _CLIENT_ID)
+    _vault().set_sync(other_key, _SESSION)
+    real_get = SecretVault.get
+
+    def get(self, name):
+        if name == other_key:
+            raise InvalidTag()
+        return real_get(self, name)
+
+    monkeypatch.setattr(SecretVault, "get", get)
+    resp = await handler.api_mcp_org_sign_in_setup(
+        _request({"issuer": other, "clientId": _CLIENT_ID, "was": dict(_ORG)})
+    )
+
+    assert resp.status == 503 and _payload(resp)["code"] == "org_vault_unreadable"
+    assert _read()["identityProvider"]["issuer"] == _ISSUER
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "code"),
+    [("issuer", "issuer_invalid"), ("clientId", "client_id_invalid"), ("name", "name_invalid")],
+)
+async def test_setup_refuses_a_value_with_no_utf8_form(field, code):
+    """An unpaired surrogate (a JSON "\\ud800" escape) cannot be hashed into the
+    vault key, so setup refuses it rather than saving a block every read 500s on."""
+    body = {"issuer": _ISSUER, "clientId": _CLIENT_ID, "name": "Example"}
+    body[field] = body[field] + "\ud800"
+    _write({"mcpServers": {}})
+
+    resp = await handler.api_mcp_org_sign_in_setup(_request(body))
+
+    assert resp.status == 400 and _payload(resp)["code"] == code
+    assert _read() == {"mcpServers": {}}
+
+
+@pytest.mark.asyncio
+async def test_a_block_whose_client_id_has_no_utf8_form_reads_as_needing_a_fix():
+    raw = '{"mcpServers": {}, "identityProvider": {"issuer": "%s", "clientId": "a\\ud800b"}}'
+    path = _mcp._global_mcp_json()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(raw % _ISSUER, encoding="utf-8")
+
+    resp = await handler.api_mcp_org_sign_in_status(_request(method="GET"))
+
+    assert resp.status == 200 and _payload(resp)["state"] == "invalid_config"
 
 
 @pytest.mark.asyncio
