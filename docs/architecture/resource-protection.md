@@ -750,7 +750,10 @@ itself and the injection works as described above.
    the turn limit and the concurrency caps, so setting a subagent deadline needs the
    CLI or a `config.json` edit. With the default `0` a run has no clock bound; the
    bounds on it are its parent, the person (the stalled badge and Stop) and
-   `agent.subagent_max_credits`.
+   `agent.subagent_max_credits`. A dashboard parent is told when the run stalls or
+   runs long (health notices, see the subagent spec); a cron, channel or sub-agent
+   parent gets no notice, so a wedged run that spends nothing under one of those is
+   ended only by a person.
 
 2. **`cleanup_orphaned_sessions` only runs at startup and shutdown.** Between those, the
    cleanup tick's `_sweep_periodic_pids` (`_periodic_pid_sweep` in `session_pid.py`) covers a

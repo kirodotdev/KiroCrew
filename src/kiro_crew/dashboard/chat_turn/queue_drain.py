@@ -104,6 +104,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.steer_queue import (
         _actor_for_queue_items,
         _drop_stale_admissions,
+        _drop_stale_health_notices,
         _drop_stale_resource_wakes,
     )
     from kiro_crew.dashboard.chat_turn.superseded_steer import (
@@ -807,8 +808,10 @@ async def _start_next_queued_turn(
         return False
 
     # A subscription removal or pause can commit during any await since the first
-    # sweep, so this last synchronous point before the dequeue checks the wakes again.
+    # sweep, so this last synchronous point before the dequeue checks the wakes again,
+    # and with them a health notice whose child ended or resumed while it waited.
     _drop_stale_resource_wakes(state, slot)
+    _drop_stale_health_notices(state, slot)
     if not slot._queue:
         return False
 

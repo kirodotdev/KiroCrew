@@ -967,6 +967,7 @@ async def _touch_activity_impl(self: RunEventCoordinator, info: SubagentInfo) ->
     if info._stall_oracle is not None:
         info._stall_oracle = info._stall_oracle.fresh()
     info._stall_gen += 1
+    info._stall_notice_owed = None
     if info.stalled:
         info.stalled = False
         await self._manager._fire_event("subagent_stalled", info, {"stalled": False})
@@ -987,6 +988,7 @@ async def _fire_event_impl(
     # restarts, so the reaper needs two fresh sweeps to flag it again.
     if etype in ("subagent_retrying", "subagent_recovering"):
         info.stalled = False
+        info._stall_notice_owed = None
         info._stall_suspect_at = 0.0
     if self._manager._on_event:
         try:
