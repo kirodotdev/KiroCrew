@@ -410,8 +410,13 @@ def _excluded_phrase(m: RetrievalAggregate) -> str:
     return f", excluded {m.skipped_unscorable} ({' and '.join(parts)})"
 
 
-def format_report(outcome: RunResult, *, k_values: Sequence[int] = (1, 5, 8, 10)) -> str:
-    """Markdown, with the caveats above the numbers rather than in a footnote."""
+def format_report(outcome: RunResult, *, k_values: Sequence[int] | None = None) -> str:
+    """Markdown, with the caveats above the numbers rather than in a footnote.
+
+    ``k_values`` picks the rows. Left out, each level walks every cut-off the run
+    computed (the keys of its measurable counts), so a cut-off the JSON report
+    carries is never missing here: it gets a row, or the "omitted" line below.
+    """
     m = outcome.metrics
     out: list[str] = [
         f"# {outcome.corpus_name} / {outcome.corpus_variant} — retrieval",
@@ -438,7 +443,20 @@ def format_report(outcome: RunResult, *, k_values: Sequence[int] = (1, 5, 8, 10)
         ("turn", m.turn, m.turn_measurable),
     ):
         if not block:
+            if k_values is None and counts:
+                # Scored queries, and no cut-off at this level measurable for any of
+                # them. The window reason below does not hold here on its own: a query
+                # with no gold at this level is measurable at no cut-off.
+                out += [
+                    f"## {level}-level",
+                    "",
+                    f"k = {', '.join(str(k) for k in sorted(counts))} omitted: every "
+                    f"scored query has no gold {level} or fewer than {min(counts)} "
+                    f"distinct {level}s in its retrieval window.",
+                    "",
+                ]
             continue
+        level_ks = sorted(counts) if k_values is None else k_values
         rows: list[tuple[str, ...]] = [
             (
                 str(k),
@@ -448,13 +466,14 @@ def format_report(outcome: RunResult, *, k_values: Sequence[int] = (1, 5, 8, 10)
                 f"{block.get(f'recall_micro@{k}', 0.0):.3f}",
                 f"{block.get(f'ndcg@{k}', 0.0):.3f}",
             )
-            for k in k_values
+            for k in level_ks
             if f"recall_all@{k}" in block
         ]
-        # A cut-off the fragment window never exposed is absent from `block`. Name
-        # it rather than let it vanish -- a silently missing row reads as "not
-        # requested", when in fact it was requested and found unmeasurable.
-        omitted = [str(k) for k in k_values if k in counts and f"recall_all@{k}" not in block]
+        # A cut-off measurable for no query is absent from `block`. Name it rather
+        # than let it vanish -- a silently missing row reads as "not requested". A
+        # query with no gold at this level is measurable at no cut-off, however wide
+        # its window, so the reason names gold and window together.
+        omitted = [str(k) for k in level_ks if k in counts and f"recall_all@{k}" not in block]
         if rows:
             out += [
                 f"## {level}-level",
@@ -466,8 +485,8 @@ def format_report(outcome: RunResult, *, k_values: Sequence[int] = (1, 5, 8, 10)
             ]
             if omitted:
                 out += [
-                    f"k = {', '.join(omitted)} omitted: the retrieval window never "
-                    f"exposed that many distinct {level}s for any query, so the "
+                    f"k = {', '.join(omitted)} omitted: no query with a gold {level} "
+                    f"had that many distinct {level}s in its retrieval window, so the "
                     "cut-off is bounded by the window rather than by the ranker. "
                     "Enlarging the window would change what MMR reranks and "
                     "measure a different configuration.",
