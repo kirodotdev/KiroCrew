@@ -67,6 +67,9 @@ function renderWithQuery(ui: React.ReactElement) {
 function renderOpen(ui: React.ReactElement) {
   const result = renderWithQuery(ui)
   for (const pill of screen.queryAllByRole('button', { expanded: false })) fireEvent.click(pill)
+  // Opening counts one 'expanded' reaction; the tests that use this helper are
+  // about what the opened card's own controls send.
+  vi.mocked(api.tipsFeedback).mockClear()
   return result
 }
 
@@ -653,7 +656,7 @@ describe('useTipTrigger', () => {
 
     // Switch to slot B (still running): tip must disappear immediately …
     localStorage.clear() // expose an erroneous early B display instead of cadence suppressing it
-    vi.mocked(mockApi.tipsFeedback).mockClear()
+    vi.mocked(api.tipsFeedback).mockClear()
     rerender(
       <QueryClientProvider client={qc}>
         <SlotHarness slotKey="slot-b" />
@@ -782,6 +785,43 @@ describe('useTipTrigger', () => {
   })
 })
 
+describe('TipCard expanded reaction', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    vi.mocked(api.tipsFeedback).mockResolvedValue({ ok: true })
+  })
+
+  it('counts one expanded when the pill opens, and not again on collapse and reopen', () => {
+    renderWithQuery(<TipCard tip={mockTip} onDismiss={vi.fn()} />)
+    expect(api.tipsFeedback).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+    expect(api.tipsFeedback).toHaveBeenCalledTimes(1)
+    expect(api.tipsFeedback).toHaveBeenCalledWith('test-tip', 'expanded')
+    fireEvent.click(screen.getByRole('button', { name: /collapse/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+    expect(api.tipsFeedback).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts the next expand when the first request failed', async () => {
+    vi.mocked(api.tipsFeedback).mockRejectedValueOnce(new Error('offline'))
+    renderWithQuery(<TipCard tip={mockTip} onDismiss={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+    await new Promise((r) => setTimeout(r, 0))
+    fireEvent.click(screen.getByRole('button', { name: /collapse/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+    expect(api.tipsFeedback).toHaveBeenCalledTimes(2)
+    expect(api.tipsFeedback).toHaveBeenLastCalledWith('test-tip', 'expanded')
+  })
+
+  it('opens the card even when the request fails', async () => {
+    vi.mocked(api.tipsFeedback).mockRejectedValue(new Error('network'))
+    renderWithQuery(<TipCard tip={mockTip} onDismiss={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: /Schedule recurring tasks/i }))
+    expect(screen.getByTestId('tip-body')).toBeInTheDocument()
+    await new Promise((r) => setTimeout(r, 0))
+  })
+})
+
 describe('TipCard action button', () => {
   const onDismiss = vi.fn()
 
@@ -842,10 +882,9 @@ describe('TipCard action button', () => {
   })
 
   it('retries the ack on the next click when the first request failed', async () => {
-    ;(api.tipsFeedback as ReturnType<typeof vi.fn>)
-      .mockResolvedValue({ ok: true })
-      .mockRejectedValueOnce(new Error('network'))
+    ;(api.tipsFeedback as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true })
     renderOpen(<TipCard tip={{ ...mockTip, doc: '', doc_link: 'skills.md' }} onDismiss={onDismiss} />)
+    ;(api.tipsFeedback as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('network'))
     const link = screen.getByRole('link', { name: /learn more/i })
     fireEvent.click(link)
     await waitFor(() => expect(api.tipsFeedback).toHaveBeenCalledTimes(1))

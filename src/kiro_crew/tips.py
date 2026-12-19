@@ -1310,6 +1310,32 @@ def _is_eligible(
     return True
 
 
+def _offer_to_replay(
+    cache: TipsCache,
+    offered: dict,  # type: ignore[type-arg]
+    generated_on: bool,
+) -> dict | None:  # type: ignore[type-arg]
+    """The tip to serve again for a saved offer, or None to drop the offer.
+
+    A hand-written offer is replayed from the current hand-written entry, so a saved
+    copy never shows older text or lacks a button the entry now has. A saved catalog
+    fallback tip is replayed when it equals what the catalog builds for its id. Any
+    other saved offer is replayed only with ``dashboard.tips_generated`` on; with it
+    off it is dropped and a new tip is picked, since it may be model-written (its id
+    can be one a catalog fallback tip also uses).
+    """
+    offered_id = offered.get("id", "")
+    for t in cache.curated:
+        if isinstance(t, dict) and t.get("id") == offered_id:
+            return t
+    if generated_on:
+        return offered
+    for fallback in _redact_tips(_fallback_tips(cache.catalog, cache.state)):
+        if fallback == offered:
+            return fallback
+    return None
+
+
 def _active_pool_dismissals(st: TipsState) -> list[str]:
     """The active pool's dismissed tip ids, with the pool scope stripped.
 
@@ -1440,8 +1466,11 @@ async def api_tips_next(request: web.Request) -> web.Response:
         # until a read succeeds.
         return web.Response(status=204)
 
-    # Trigger background refresh if stale
-    await maybe_refresh(state, cache)
+    # Trigger background refresh if stale. Only with model-written tips on: the
+    # refresh reads recent activity and spends a model call on tips the card
+    # would not pick.
+    if cfg.dashboard.tips_generated is True:
+        await maybe_refresh(state, cache)
 
     now = time.time()
     cadence_hours = cfg.dashboard.tips_cadence_hours
@@ -1476,8 +1505,9 @@ async def api_tips_next(request: web.Request) -> web.Response:
         # If there is an outstanding offered tip, re-serve it (unless it became ineligible)
         if st.offered and isinstance(st.offered, dict):
             offered_id = st.offered.get("id", "")
-            if offered_id and _is_eligible(st.offered, st, now, snooze_hours):
-                offered_tip = _redact_tips([st.offered])[0]
+            replay = _offer_to_replay(cache, st.offered, cfg.dashboard.tips_generated is True)
+            if replay is not None and offered_id and _is_eligible(replay, st, now, snooze_hours):
+                offered_tip = _redact_tips([replay])[0]
                 return web.json_response({"tip": offered_tip, "glow": True})
             # Offered tip became ineligible (dismissed/snoozed externally) — clear it
             st.offered = None
@@ -1494,11 +1524,18 @@ async def api_tips_next(request: web.Request) -> web.Response:
         # them. Dedupe by id — curated wins.
         curated_candidates = [t for t in cache.curated if _is_eligible(t, st, now, snooze_hours)]
         curated_ids = {t.get("id", "") for t in curated_candidates}
-        generated_candidates = [
-            t
-            for t in st.tips
-            if _is_eligible(t, st, now, snooze_hours) and t.get("id", "") not in curated_ids
-        ]
+        # Model-written tips join the pool only with dashboard.tips_generated on
+        # (off by default), and then the background generator runs too; with it
+        # off, st.tips keeps whatever it last held and nothing here reads it.
+        generated_candidates = (
+            [
+                t
+                for t in st.tips
+                if _is_eligible(t, st, now, snooze_hours) and t.get("id", "") not in curated_ids
+            ]
+            if cfg.dashboard.tips_generated is True
+            else []
+        )
         candidates = curated_candidates + generated_candidates
         if not candidates:
             # Last resort: doc-scan catalog fallback (descriptive, not action-first)
@@ -1666,7 +1703,7 @@ _TIP_ID_MAX_CHARS = 100
 async def api_tips_feedback(request: web.Request) -> web.Response:
     """POST /api/tips/feedback — record user feedback on a tip.
 
-    Body: {"id": "tip-id", "action": "shown|ack|dismiss|snooze|helpful|optout|optin"}
+    Body: {"id": "tip-id", "action": "shown|ack|dismiss|snooze|helpful|expanded|optout|optin"}
     - shown: tip was actually displayed — start the cadence gate and clear the
       outstanding offered tip WITHOUT dismissing it (stays eligible for future
       weighted-random re-selection). Prevents the same offered tip from being
@@ -1674,6 +1711,7 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
     - ack / dismiss: permanent dismiss (add to acknowledged list)
     - snooze: temporarily hide (eligible again after snooze_hours)
     - helpful: engagement signal (no state change beyond logging)
+    - expanded: the user opened the tip card from its pill (counter only, no state change)
     - optout: disable tips entirely
     - optin: re-enable tips
 
@@ -1720,7 +1758,16 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
             status=400,
         )
 
-    valid_actions = ("shown", "ack", "dismiss", "snooze", "helpful", "optout", "optin")
+    valid_actions = (
+        "shown",
+        "ack",
+        "dismiss",
+        "snooze",
+        "helpful",
+        "expanded",
+        "optout",
+        "optin",
+    )
     if action not in valid_actions:
         return web.json_response({"error": "invalid action", "code": "invalid_action"}, status=400)
 
@@ -1824,7 +1871,7 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
                     st.snoozed_docs[_scoped(st, doc)] = now
             st.last_shown_ts = now
             st.offered = None
-        elif action == "helpful":
+        elif action in ("helpful", "expanded"):
             pass
         elif action == "optout":
             st.opted_out = True

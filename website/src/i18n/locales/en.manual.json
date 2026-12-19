@@ -4880,7 +4880,16 @@
         "approval_modes_body": "When the approval-mode picker is available, open it in the message box and choose an offered mode. **Normal**, **Reads**, and **Trust** set this chat's posture and can end an active app-wide override. **YOLO**, when offered, applies to every chat.",
         "shortcuts_help_title": "See every keyboard shortcut",
         "shortcuts_help_body": "Press **⌘/** (**Ctrl+/**) for the full shortcut list, searchable by name or by chord. **⌥K** (**Alt+K**) opens it too, and keeps working when shortcuts are switched off — so there is always a keyboard route back. Rebind anything in **Settings › Shortcuts**.",
-        "shortcuts_help_action": "Open Shortcuts settings"
+        "shortcuts_help_action": "Open Shortcuts settings",
+        "steer_or_queue_action": "Open Composer settings",
+        "delegate_independent_work_action": "Open Subagent settings",
+        "local_telemetry_action": "Open Telemetry panel",
+        "monitor_change_action": "Open Session settings",
+        "remember_preference_action": "Open Memory settings",
+        "reusable_skill_action": "Open Skills",
+        "interactive_widget_action": "Open Artifacts",
+        "interfaces_action": "Open Messaging Channels",
+        "approval_modes_action": "Open Approval settings"
       }
     },
     "guideLinkNotice": {

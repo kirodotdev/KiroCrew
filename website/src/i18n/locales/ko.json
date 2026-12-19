@@ -6196,7 +6196,16 @@
         "approval_modes_body": "승인 모드 선택기를 사용할 수 있으면 메시지 입력란에서 열고 제공되는 모드를 선택하세요. **표준**·**읽기**·**신뢰**는 이 채팅의 승인 방식을 설정하며, 활성 상태인 앱 전체 재정의를 끝낼 수 있습니다. **YOLO**는 제공되는 경우 모든 채팅에 적용됩니다.",
         "shortcuts_help_title": "모든 키보드 단축키 보기",
         "shortcuts_help_body": "**⌘/**(**Ctrl+/**)를 누르면 전체 단축키 목록이 열리며, 이름이나 키 조합으로 검색할 수 있습니다. **⌥K**(**Alt+K**)로도 열 수 있고 단축키가 꺼져 있어도 작동합니다 — 언제든 키보드로 돌아올 수 있습니다. **설정 › 단축키**에서 무엇이든 다시 지정하세요.",
-        "shortcuts_help_action": "단축키 설정 열기"
+        "shortcuts_help_action": "단축키 설정 열기",
+        "steer_or_queue_action": "입력창 설정 열기",
+        "delegate_independent_work_action": "서브에이전트 설정 열기",
+        "local_telemetry_action": "텔레메트리 패널 열기",
+        "monitor_change_action": "세션 설정 열기",
+        "remember_preference_action": "메모리 설정 열기",
+        "reusable_skill_action": "스킬 열기",
+        "interactive_widget_action": "아티팩트 열기",
+        "interfaces_action": "채팅 플랫폼 설정 열기",
+        "approval_modes_action": "승인 설정 열기"
       }
     },
     "toolInputPreview": {

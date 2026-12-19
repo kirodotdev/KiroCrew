@@ -12030,6 +12030,7 @@
         "tips_model": "auto",
         "tips_explore_ratio": 0.2,
         "tips_contextual": false,
+        "tips_generated": false,
         "github_hosts": [],
         "gitlab_hosts": [],
         "jira_hosts": [],
@@ -14505,6 +14506,20 @@
       "tags": [],
       "label": "Contextual Tips",
       "help": "Pick the feature tip from what you just did instead of at random. Never reads your messages. No effect while tips are off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.tips_generated",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Model-written Tips",
+      "help": "Adds tips the model writes from your recent activity. Each one costs a model call. No effect while tips are off.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
