@@ -186,34 +186,39 @@ A pre-dispatch refusal from `_remote_command_target` (§5.2, condition 5) and a 
 
 ### 5.8 Protecting the evidence
 
-`logs/crash-dumps` becomes write-protected in both of the layers that protect `config.json` today:
+The dumps move to a top-level leaf of the data home, `crash-dumps/`, and that leaf becomes write-protected in both of the layers that protect `config.json` today. They can't stay at `logs/crash-dumps`: a read-only mount of a nested leaf under a writable parent is bypassed by renaming the parent (`mv logs logs.x && mkdir -p logs/crash-dumps`), because the Linux bind mount follows the moved directory and leaves the original path free for a planted dump. `test_the_browser_engine_is_a_top_level_readonly_leaf` in `test/test_sandbox_governance_mask.py` pins that rule for `browser-harness`. `run/voice-runtime` is not a counterexample: `run` itself is sealed read-only through `_voice_runtime_parent_paths()` (`sandbox_leaves.py`), with ancestor rename guards (`sandbox_workspace.py`). Sealing `logs/` the same way would make all of `logs/` read-only to sandboxed processes, a wider change than this RFC needs, so it moves the dumps instead.
 
-- For agent file tools, add `logs/crash-dumps` under both `_CREW_HOME_PREFIXES` to `_WRITE_PROTECTED_HOME_PATHS` in `security/paths_lists.py`, which `is_sensitive_write_path` refuses at the file-edit gate. A directory entry covers the dumps, the `.clean` markers, the healthy-boot marker and any temp file inside it.
-- For sandboxed processes, add `logs/crash-dumps` to `_CREW_READONLY_LEAVES` in `sandbox_leaves.py`, so a shell command or a spawned script can read but not create, rename or delete anything there.
+- `get_dumps_dir` resolves to `config_dir() / "crash-dumps"`, which is `~/.kiro/crew/crash-dumps` or the same path under `$KIROCREW_HOME`. Its other readers (`unexplained_exits`, the heartbeat note, `collect_bundle` in `diagnostics.py`, the test harness) follow it.
+- For agent file tools, add `crash-dumps` under both `_CREW_HOME_PREFIXES` to `_WRITE_PROTECTED_HOME_PATHS` in `security/paths_lists.py`, which `is_sensitive_write_path` refuses at the file-edit gate. A directory entry covers the dumps, the `.clean` markers, the healthy-boot marker and any temp file inside it.
+- For sandboxed processes, add `crash-dumps` to `_CREW_READONLY_LEAVES` in `sandbox_leaves.py`, and to `_CREW_PRECREATE_READONLY_DIR_LEAVES` and `_CREW_NOFOLLOW_READONLY_DIR_LEAVES` in `sandbox_precreate.py`, so the directory exists before the first sandboxed spawn, a link at its name refuses the spawn, and a shell command or a spawned script can read but not create, rename or delete anything there. A top-level leaf has no agent-writable ancestor inside the data home.
 
 The gateway writes and sweeps the directory directly, outside both gates, as it does for `cron-running`, so nothing it does changes.
 
-Both lists already hold multi-segment leaves (`apps/ops-mission-control/data/rotation.yaml` on the tool gate, `run/voice-runtime` on the sandbox's hidden list). `get_dumps_dir` resolves to `config_dir() / "logs" / "crash-dumps"`, which is `~/.kiro/crew/logs/crash-dumps` or the same path under `$KIROCREW_HOME`. The tool gate re-anchors crew leaves at a relocated `KIROCREW_HOME` (`security/paths.py`), and the sandbox plan anchors crew leaves at both default prefixes and at the live `config_dir()` (`sandbox_tiers.py`), so both layers cover the directory the dumps are actually in.
+The tool gate re-anchors crew leaves at a relocated `KIROCREW_HOME` (`security/paths.py`), and the sandbox plan anchors crew leaves at both default prefixes and at the live `config_dir()` (`sandbox_tiers.py`), so both layers cover the directory the dumps are actually in.
 
-This is write protection, not the read+write floor `cron-running` sits on. The forgery the maintainer raised is planting or deleting a marker. A read can't change the verdict, while a plant, a delete, a rename or a changed mtime can. `cron-running` sits on the read+write floor because nothing legitimate reads a marker through a file tool. Agent file tools read the dumps today, though, and hiding them is a separate privacy question that this RFC leaves where it is. `kirocrew doctor` and `collect_bundle` in `diagnostics.py` open the directory directly, so they are unaffected either way. `security/paths_lists.py` states the rule this follows: "The evidence an automatic state change rests on has to be at least as protected as the state it changes."
+This is write protection, not the read+write floor `cron-running` sits on. The forgery the maintainer raised is planting or deleting a marker. A read can't change the verdict, while a plant, a delete, a rename or a changed mtime can. `cron-running` sits on the read+write floor because nothing legitimate reads a marker through a file tool. Agent file tools read the dumps today, though, and hiding them is a separate privacy question that this RFC leaves where it is. `kirocrew doctor` and `collect_bundle` open the directory directly, so they are unaffected either way. `security/paths_lists.py` states the rule this follows: "The evidence an automatic state change rests on has to be at least as protected as the state it changes."
 
-The read-only mount covers only `logs/crash-dumps`, nested under a `logs/` that stays writable, like `run/voice-runtime` under `run/`. Inside it a sandboxed process can't create, overwrite, append, unlink, rename in or out, symlink, chmod or change an mtime, so it can't make an old crash dump the newest by touching it.
+Inside the read-only leaf a sandboxed process can't create, overwrite, append, unlink, rename in or out, symlink, chmod or change an mtime, so it can't make an old crash dump the newest by touching it.
+
+Dumps left in the old `logs/crash-dumps` after an upgrade were written where agents could reach them, so `last_exit_verdict` never reads them. The first boot of the new build pre-creates its dump in `crash-dumps/`, so a crash after that boot reads as `crashed`. A crash before it leaves an empty new directory, which reads as `no_record` and starts nothing. `unexplained_exits` and `collect_bundle` also read the old directory until its dumps age out, so `kirocrew doctor` and support bundles lose no crash history.
 
 ## 6. Migration plan
 
-**Phase 1: remote side.** `last_exit_verdict`, `kept_grants.user_stop_marked`, `kirocrew start --if-crashed` with its answer contract and SEL event, and the two protected-path entries. Nothing calls the command yet.
+**Phase 1: remote side.** `last_exit_verdict`, `kept_grants.user_stop_marked`, `kirocrew start --if-crashed` with its answer contract and SEL event, the move of the dumps to `crash-dumps/`, and its protected-path entries. Nothing calls the command yet.
 
 Exit criteria:
 - Each row of the §5.4 table has a test that builds the dump state and asserts the verdict.
 - Each "New" row of the §5.6 matrix has a test of the command that asserts its answer, its exit status, that only the two "Yes" rows reach `_spawn_detached_gateway`, and that no row signals a process.
 - `kirocrew start` without `--if-crashed` exits 2 and starts nothing.
 - With the user-stop mark present and a crash- or stall-shaped newest dump, the command answers `user_stop`, starts nothing and leaves the mark in place.
-- `is_sensitive_write_path` refuses a write and a delete under both prefixes' `logs/crash-dumps`, and still allows a read.
-- The sandbox plan mounts `logs/crash-dumps` read-only, and a sandboxed `rm` of a `.clean` marker fails, at the default data home and at a `KIROCREW_HOME` override, on each platform the OS sandbox supports.
+- `is_sensitive_write_path` refuses a write and a delete under both prefixes' `crash-dumps`, and still allows a read.
+- The sandbox plan mounts `crash-dumps` read-only, and a sandboxed `rm` of a `.clean` marker fails, at the default data home and at a `KIROCREW_HOME` override, on each platform the OS sandbox supports.
 - On macOS, a host with the launchd plist installed answers `managed` (`installed_unit_path` returns `PLIST_PATH` there).
 - An `OSError` from listing the dump directory, and each refusing helper's `SystemExit`, come back as a marker answer, never as a bare exit.
 - A link named `loopstall-*.txt` pointing at a crash-shaped file reads `unreadable`, a FIFO there doesn't block, and an oversized dump is not read whole.
-- A sandboxed write elsewhere under `logs/` still works, and a sandboxed `touch` of an old dump inside `logs/crash-dumps` fails.
+- A sandboxed write under `logs/` still works, and a sandboxed `touch` of an old dump inside `crash-dumps` fails.
+- A sandboxed rename of the data home's entries cannot replace `crash-dumps`: `mv crash-dumps x` fails, and a link planted at the name refuses the spawn.
+- With only old dumps in `logs/crash-dumps` and none in `crash-dumps`, the verdict is `no_record`, and `kirocrew doctor` still lists the old dumps.
 
 **Phase 2: hub side.** The `start_after_crash` field and its owner-only PATCH, `_diagnose_then_start`, the runners' stdout tail on exit 0 (§5.2), the once-per-outage set, `TunnelStatus.gateway_start`, the Settings switch and notices with their i18n keys, and the `docs/system-specs/modules/instances.md` §4 update.
 
@@ -232,7 +237,7 @@ The phases can ship in either order. Phase 2 against a remote without Phase 1 is
 ## 7. Backward compatibility
 
 - An old remote with a new hub answers `unsupported`. Nothing starts, and the status says to update the remote (§5.6).
-- With a new remote and an old hub, nothing sends the command. The protected path is the only change a person can notice: agent file tools and sandboxed commands can no longer write under `logs/crash-dumps`.
+- With a new remote and an old hub, nothing sends the command. The protected path is the only change a person can notice: new dumps land in `crash-dumps/` instead of `logs/crash-dumps/`, and agent file tools and sandboxed commands can no longer write there.
 - `Instance.from_dict` tolerates missing and extra keys, so an older registry loads with the flag off. A hub downgraded after the flag was set drops the key on its next write, so the opt-in turns off rather than staying on.
 - `gateway_start` is a new key in the status API. Readers that do not know it ignore it.
 - The 2026-11-10 ruling forbids restarting a running gateway. This command checks that nothing is running and never stops anything. A gateway it starts is an ordinary start, so an armed update applies at that boot, as it would after a `kirocrew restart` following a crash.
