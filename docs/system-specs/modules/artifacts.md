@@ -983,6 +983,32 @@ reads it from where it lives:
   passes `safeHttpUrl`, not only when the artifact is a fork or the remote copy
   is ahead.
 
+When the artifact carries a `publication`, expired or not, `PublishHub` shows it
+above the destination list with an **Unpublish** button (#54400). The button asks
+first through `useConfirm`, and the question names the link that stops working, or
+the destination when the copy has expired. On an expired copy the button and the
+confirm read "Remove expired copy" (title "Remove the expired copy?"). Confirming calls
+`DELETE /api/artifacts/{slug}/publish?publication_id=…&published_at=…` with the
+publication the user confirmed; when the slug now carries a different one (withdrawn
+and published again from another tab), the route answers 409 and removes nothing.
+A refusal keeps the publication on screen with the reason and the next step, as the
+withdrawal rule below requires; the destination-reachability step shows only on a 502 or
+503, since a 409 or a failure that never reached the gateway contacted no destination.
+A successful withdrawal drops an open publish preview, and a failed publish (such as a
+switch refused with "unpublish first") keeps the card on screen. The card and the refusal render outside destination discovery and above
+the switch between the destination list and a destination's step, so a failed or empty
+provider listing or a preselected destination does not hide them, and while the withdrawal is pending
+the destinations and the publish buttons are disabled. The withdrawal is a react-query
+mutation keyed `['artifact-unpublish', slug]` and read back with `useMutationState`, so
+it lives in the app's query client rather than the panel: closing and reopening the
+panel mid-DELETE still shows it pending, and then its refusal. A successful publish drops
+those cached withdrawal outcomes. A withdrawal and a core publish both invalidate every
+cached view of the publication: `['artifact', slug]`, `['artifacts']`,
+`['upstream-status', slug]`, `['artifact-comments', slug]`, `['artifact-by-source-path']`
+and `['remote-artifacts']`. This is also how a user
+moves an artifact to another destination, since a publish to a different provider
+is refused while the publication exists.
+
 The detail page does not call `/api/deploy/list`: that listing reads every
 registered profile's account, which is a cost paid when the Publish panel
 opens rather than on every detail view.
@@ -1229,8 +1255,8 @@ table and gallery badges say "Expired" (label, tooltip and a muted tone, over an
 or notice), and the row or card shows no stored sync error. The Publish panel treats an expired publication as not yet published:
 it opens on that publication's own destination, says the previous link expired, and offers a
 first publish's visibility and expiry choices, so its request carries `expires_in_days`.
-The dashboard has no Unpublish control; `DELETE /api/artifacts/{slug}/publish` still
-withdraws an expired record.
+The panel's Unpublish control (`DELETE /api/artifacts/{slug}/publish`) also withdraws an
+expired record, which is how the artifact moves to another destination.
 
 ## Widget auto-registration
 

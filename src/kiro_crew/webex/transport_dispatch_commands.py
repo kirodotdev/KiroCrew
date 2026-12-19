@@ -29,7 +29,11 @@ from kiro_crew.history import transcript_stem
 from kiro_crew.llm_helpers import provider_model_pin_refused
 from kiro_crew.messaging.commands import YOLO_OWNER_ONLY
 from kiro_crew.messaging.link import build_dm_session_key
-from kiro_crew.safety_override import describe_grant_lifetime, safety_override
+from kiro_crew.safety_override import (
+    ARM_REFUSED_TEXT,
+    describe_grant_lifetime,
+    safety_override,
+)
 from kiro_crew.sel import sel
 from kiro_crew.webex.client import WebexInbound
 from kiro_crew.webex.commands import parse_command_argument
@@ -333,7 +337,7 @@ async def _handle_yolo(self: WebexDispatcher, inbound: "WebexInbound") -> None:
                     f"auto-approves. Denied-by-policy tools are still blocked."
                 )
             else:
-                reply = "❌ Couldn't turn YOLO on (audit system unavailable)."
+                reply = ARM_REFUSED_TEXT
                 outcome = "denied"
         elif action == "off":
             from kiro_crew import kept_grants

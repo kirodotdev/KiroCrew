@@ -905,6 +905,15 @@ to a closed session (`shell/nav/openInAppPath.ts`) switches first and, on the
 server's 404, checks and resumes the session the same way: `noLaterPick` counts from
 its own switch, and a session the person asks for by a link or from another window
 (`pick`) supersedes a check, the chip's included.
+A Bot's thread on the Bots page offers the same chip
+(`pages/members/MembersPageSidePanel.tsx`). Its click checks the session the same
+way; once the check finds it, the click goes through the page's whole leave guard
+(it asks about an unsaved draft or the bot-edit modal's edits, and refuses during a
+write in flight), then resumes the session and opens the Chat page. A kept draft
+resumes nothing, and a session gone or a failed check asks nothing. A later chip
+click, another Bot, a session opened in the side panel or picked anywhere
+(`noLaterPick`), another question asked on the page, or leaving the Bots page
+supersedes a click that has not resumed yet.
 The collapsed sidebar's session flyout (`pages/chat/SessionFlyout.tsx`), a row's
 scroll stub (`chat-sidebar/rows.ts`) and the two cleanup lists
 (`chat-sidebar/sessionCleanup.tsx`, `chat-sidebar/FolderCleanupPanel.tsx`) read
@@ -1275,7 +1284,13 @@ side is the irreversible false positive, which nothing undoes.
   `guard` refuses is kept (False). For a create withdrawing the record line it wrote
   (`dashboard/app_chat_launch_resume._roll_back`, app-kit-platform §44), which a
   plain delete could not tell from a conversation another writer started on the file
-  meanwhile; that rollback holds the key's `delete_in_flight_window` around it.
+  meanwhile; that rollback holds the key's `delete_in_flight_window` around it. Its
+  False is also what a delete the platform refused answers (a Windows sharing
+  violation), so a writer removing its own line calls
+  `session_line_delete.delete_own_metadata_line(log, key, guard)`, which tries again,
+  up to three times 0.25 s apart, only while the file is still the one line `guard`
+  accepts. Its callers are that rollback and a reclaimed sub-agent run's inherited
+  record (`memory_provider.resolver.forget_inherited_snapshot`, subagent.md).
 - `delete_in_flight_window(key)` / `delete_in_flight(key)` — process-local
   marker for a permanent delete in progress, keyed by store directory and
   transcript lock stem (every spelling of one session shares it). Non-blocking,

@@ -62,6 +62,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.cron_turn_agents import end_report_note
 
 if TYPE_CHECKING:
     from kiro_crew.slack.people import Person
@@ -90,10 +91,17 @@ def note_turn_requester(task: "asyncio.Task[Any]", user_id: str, *, typed: bool 
 
 
 def forget_turn_requester(slot: Any) -> None:
-    """Drop the record for *slot*'s running turn: other text reached it."""
+    """Drop the record for *slot*'s running turn: other text reached it.
+
+    The turn also stops reporting as a sub-agent run's agent
+    (``cron_turn_agents.end_report_note``).
+    """
     task = getattr(slot, "task", None)
     if task is not None:
         _requesters.pop(task, None)
+    slot_key = getattr(slot, "key", None)
+    if isinstance(slot_key, str):
+        end_report_note(slot_key)
 
 
 def live_card_requester(entry: Any) -> str:

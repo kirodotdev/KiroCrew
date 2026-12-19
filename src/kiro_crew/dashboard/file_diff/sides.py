@@ -229,23 +229,25 @@ def resolve_ref(rev: str, repo: Repo, *, env: Mapping[str, str], deadline: float
 class _Sink:
     """Copy bytes into *dst* (or nowhere, past the cap) while hashing them.
 
-    A source that grows past :data:`HARD_CAP_BYTES` while it is copied (a log
-    still being written) stops being kept the moment the next chunk would pass
-    the cap: the partial copy is removed and only the hash goes on, so a
-    growing file never fills the data home before the size check after it.
+    A source that grows past *cap* (:data:`HARD_CAP_BYTES` unless the caller's
+    budget is smaller) while it is copied (a log still being written) stops
+    being kept the moment the next chunk would pass the cap: the partial copy is
+    removed and only the hash goes on, so a growing file never fills the data
+    home before the size check after it.
     """
 
-    def __init__(self, dst: Path | None) -> None:
+    def __init__(self, dst: Path | None, cap: int) -> None:
         self.hash = hashlib.sha256()
         self.size = 0
         self.over = False
+        self._cap = cap
         self._dst = dst
         self._fh = safe_open.open_write(dst) if dst is not None else None
 
     def write(self, data: bytes) -> None:
         self.hash.update(data)
         self.size += len(data)
-        if self.size > HARD_CAP_BYTES:
+        if self.size > self._cap:
             self.over = True
             self._drop()
         if self._fh is not None:
@@ -279,7 +281,14 @@ def _widen(deadline: float, deadline_for: DeadlineFor | None, size: int) -> floa
     return deadline if deadline_for is None else max(deadline, deadline_for(size))
 
 
-def _copy_fd(src: Any, dst: Path | None, *, deadline: float) -> tuple[int, str, bool]:
+def _cap(limit: int | None) -> int:
+    """The most a side may hold: :data:`HARD_CAP_BYTES`, or less when *limit* is."""
+    return HARD_CAP_BYTES if limit is None else min(HARD_CAP_BYTES, max(0, limit))
+
+
+def _copy_fd(
+    src: Any, dst: Path | None, *, deadline: float, limit: int | None = None
+) -> tuple[int, str, bool]:
     """``(size, sha256, over)``: *over* when the copy passed the cap and *dst* was removed.
 
     The read stops at the first chunk that passes the cap: an over-cap side is
@@ -287,7 +296,7 @@ def _copy_fd(src: Any, dst: Path | None, *, deadline: float) -> tuple[int, str, 
     or endless file would spend the whole deadline for a digest nobody uses.
     Its size is the bytes read so far and its digest is empty.
     """
-    sink = _Sink(dst)
+    sink = _Sink(dst, _cap(limit))
     try:
         while not sink.over:
             remaining(deadline)
@@ -301,13 +310,19 @@ def _copy_fd(src: Any, dst: Path | None, *, deadline: float) -> tuple[int, str, 
 
 
 def stage_working(
-    path: str, dst: Path, *, deadline: float, deadline_for: DeadlineFor | None = None
+    path: str,
+    dst: Path,
+    *,
+    deadline: float,
+    deadline_for: DeadlineFor | None = None,
+    limit: int | None = None,
 ) -> Side:
     """The file on disk, copied to *dst* through the checked no-follow open.
 
     A missing file is a side that does not exist. A sensitive path refuses with
     HTTP 403; a symlink swapped in after the path was checked, a held or an
-    unreadable file refuse with ``unreadable``.
+    unreadable file refuse with ``unreadable``. A file over *limit* (the disk the
+    cache budget leaves this side, see :func:`_cap`) is over the cap, unread.
     """
     files = _files()
     try:
@@ -324,12 +339,12 @@ def stage_working(
         raise DiffRefusal("unreadable", checked.code)
     with checked.file as fh:
         mode = _working_mode(os.fstat(fh.fileno()).st_mode)
-        if checked.size > HARD_CAP_BYTES:
+        if checked.size > _cap(limit):
             return Side(
                 exists=True, raw=None, size=checked.size, sha256="", over_cap=True, mode=mode
             )
         deadline = _widen(deadline, deadline_for, checked.size)
-        size, sha, over = _copy_fd(fh, dst, deadline=deadline)
+        size, sha, over = _copy_fd(fh, dst, deadline=deadline, limit=limit)
         if over:
             # The copy stopped early, so its count is a prefix: the size shown is the file's.
             size = max(size, os.fstat(fh.fileno()).st_size)
@@ -376,6 +391,11 @@ def path_is_ignored(repo: Repo, *, env: Mapping[str, str], deadline: float) -> b
     A tracked path is never reported ignored, and the read starts no program. An answer
     that is not a plain yes (an error, a timeout of the call) is "no", so a file stays
     listed as an addition rather than vanishing.
+
+    Whether the path is in the index is asked first with a literal ``ls-files``, and
+    ``check-ignore`` then runs with ``--no-index``: without it git also matches the
+    argument against the index as a pathspec, so an untracked file named ``*.md`` beside
+    a tracked ``README.md`` would be answered "not ignored".
     """
     # Read as a path below the folder git runs in. ``./`` keeps a name that starts with
     # ``:`` from being read as pathspec magic: ``check-ignore`` refuses
@@ -389,8 +409,19 @@ def path_is_ignored(repo: Repo, *, env: Mapping[str, str], deadline: float) -> b
         return False
     probe_deadline = now + min(_IGNORE_PROBE_SECS, left / 4)
     try:
+        rc, listed = _git_text(
+            ["ls-files", "-z", "--", f":(top,literal){repo.rel}"],
+            cwd=repo.cwd,
+            env=env,
+            deadline=probe_deadline,
+        )
+        if rc != 0 or listed:
+            return False  # in the index (or unreadable): git never ignores a tracked path
         rc, _ = _git_text(
-            ["check-ignore", "-q", "--", name], cwd=repo.cwd, env=env, deadline=probe_deadline
+            ["check-ignore", "-q", "--no-index", "--", name],
+            cwd=repo.cwd,
+            env=env,
+            deadline=probe_deadline,
         )
     except DiffRefusal:
         return False  # an optional probe: a stall must not fail a diff that has its own deadline
@@ -457,17 +488,26 @@ def _clean_rule(
     return None, enc
 
 
-#: The ``working-tree-encoding`` names read as a Python codec. Only the Unicode encodings with
-#: an explicit byte order, whose decoding git's iconv and Python agree on and whose decoder
-#: holds at most a few bytes between reads; a legacy table (Shift JIS maps ``0x5c`` apart),
-#: a stateful one (UTF-7) or a name with no counterpart (``UTF-16LE-BOM``) leaves the file
-#: `modified`.
+#: The ``working-tree-encoding`` names read as a Python codec: only those whose decoding git's
+#: iconv and Python agree on, byte for byte (checked against git for every byte value), and
+#: whose decoder holds at most a few bytes between reads. The Unicode encodings with an
+#: explicit byte order, ISO-8859-1 and ISO-8859-15 (every byte is one character), and ASCII
+#: (both refuse a byte over 0x7f). A legacy multi-byte table (Shift JIS maps ``0x5c``
+#: apart), a code page with unassigned bytes, not checked on every iconv (CP1252), a stateful one
+#: (UTF-7) or a name with no counterpart (``UTF-16LE-BOM``) leaves the file `modified`.
 _WORKING_TREE_CODECS = {
     "UTF-8": "utf-8",
     "UTF-16LE": "utf-16-le",
     "UTF-16BE": "utf-16-be",
     "UTF-32LE": "utf-32-le",
     "UTF-32BE": "utf-32-be",
+    "ISO-8859-1": "latin-1",
+    "ISO8859-1": "latin-1",
+    "ISO_8859-1": "latin-1",
+    "LATIN1": "latin-1",
+    "ISO-8859-15": "iso8859-15",
+    "US-ASCII": "ascii",
+    "ASCII": "ascii",
 }
 
 
@@ -655,11 +695,13 @@ def stage_git(
     env: Mapping[str, str],
     deadline: float,
     deadline_for: DeadlineFor | None = None,
+    limit: int | None = None,
 ) -> Side:
     """The blob *spec* (``HEAD:<rel>``, ``:0:<rel>``, ``<oid>:<rel>``) names, copied to *dst*.
 
     A spec that names no blob (the file is not in that commit or the index, or a
-    repository with no commit yet) is a side that does not exist.
+    repository with no commit yet) is a side that does not exist. A blob over
+    *limit* (see :func:`_cap`) is over the cap, unread.
     """
     # ``<rev>:<path>^{blob}`` would read ``^{blob}`` as part of the path, so the
     # object's type is asked for separately.
@@ -689,7 +731,7 @@ def stage_git(
     if rc != 0 or not size_text.isdigit():
         # No size, so nothing is staged: the blob could be past the cap.
         raise DiffRefusal("unreadable", "git_object_unreadable")
-    if int(size_text) > HARD_CAP_BYTES:
+    if int(size_text) > _cap(limit):
         # Not read at all: the git object id is no SHA-256 of the bytes.
         return Side(exists=True, raw=None, size=int(size_text), sha256="", over_cap=True)
     deadline = _widen(deadline, deadline_for, int(size_text))
@@ -705,10 +747,10 @@ def stage_git(
     if r.returncode != 0:
         raise DiffRefusal("unreadable", "git_show_failed")
     with safe_open.open_read(dst) as fh:
-        size, sha, cut = _copy_fd(fh, None, deadline=deadline)
+        size, sha, cut = _copy_fd(fh, None, deadline=deadline, limit=limit)
         if cut:
             size = max(size, os.fstat(fh.fileno()).st_size)
-    if cut or size > HARD_CAP_BYTES:
+    if cut or size > _cap(limit):
         return Side(exists=True, raw=None, size=size, sha256=sha, over_cap=True)
     mode = _git_mode(spec, oid, repo, env=env, deadline=deadline)
     return Side(exists=True, raw=dst, size=size, sha256=sha, mode=mode)

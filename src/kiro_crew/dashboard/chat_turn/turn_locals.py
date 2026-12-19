@@ -316,6 +316,11 @@ class _ChatTurn:
     _recovering_promise: "bool"
     _queued_own_recovery: "bool"
     _recovering_provider_artifact: "bool"
+    # Another sender's words were put in front of this turn's prompt (a history
+    # replay, a stopped turn's request, an interrupted request, queued notes or merge
+    # cards) or reached it while it ran, so the turn does not report as a sub-agent
+    # run's agent (``queue_drain.turn_reported_agent``).
+    _carries_others_words: "bool"
     _recovery_turn_id: "str"
     _refusal_notices: "list[str]"
     _refusal_notices_settled: "int"
@@ -607,6 +612,7 @@ class _ChatTurn:
         self._echo_held = []
         self._refused_segment = None
         self._queued_entries = _queued_entries
+        self._carries_others_words = False
         self._router_marker = _router_marker
         self._message_is_typed = _message_is_typed
         self._tool_risk_badges = set()

@@ -262,10 +262,11 @@ def _settle_inline(
     if state is None or not confirmed:
         return
     from kiro_crew.dashboard.handlers.messaging import _settle_collected_on_slot
+    from kiro_crew.dashboard.state import _displaying_slot
 
     for parent_key, ids in confirmed.items():
-        slot_name = dashboard_slot_key(parent_key)
-        slot = state.get_slot(slot_name) if slot_name else None
+        slot = _displaying_slot(state, parent_key)
+        slot_name = slot.key if slot is not None else dashboard_slot_key(parent_key)
         if slot is None:
             continue
         try:
@@ -409,23 +410,29 @@ async def _route_parked_in_tab(
 async def _parent_tab(self: GatewayOrchestrator, parent_key: str) -> tuple[str, Any, str]:
     """The tab showing *parent_key*: ``(slot name, slot, the slot its events carry)``.
 
-    The slot name is empty when no tab shows the parent. A tab restored as a
-    sidebar row loads its window first, off the loop, so a completion delivered
+    The slot name is empty when no tab shows the parent. The tab is asked for by
+    the parent key it runs on (``_slot_for_parent``, so a Task Runner result chat
+    and a workflow result tab are found), else the key folded. A tab restored as
+    a sidebar row loads its window first, off the loop, so a completion delivered
     into it lands in its transcript.
     """
     slot_name = dashboard_slot_key(parent_key)
     slot = None
-    if self.dashboard_state and slot_name:
+    if self.dashboard_state:
         from kiro_crew.dashboard.handlers.messaging import _slot_for_parent
 
         slot = _slot_for_parent(self.dashboard_state, parent_key)
-        if slot is None:
+        if slot is None and slot_name:
             slot = self.dashboard_state.get_slot(slot_name)
+        if slot is not None:
+            slot_name = getattr(slot, "key", "") or slot_name
         if getattr(slot, "window_pending", False) is True:
             await load_window_off_loop(slot)
             slot = _slot_for_parent(self.dashboard_state, parent_key) or (
-                self.dashboard_state.get_slot(slot_name)
+                self.dashboard_state.get_slot(slot_name) if slot_name else None
             )
+            if slot is not None:
+                slot_name = getattr(slot, "key", "") or slot_name
     key = getattr(slot, "key", "")
     return slot_name, slot, key if isinstance(key, str) and key else subagent_event_slot(parent_key)
 
@@ -645,6 +652,7 @@ async def _route_subagent_to_tab(
     own turn too: one the user stops before it lands still gets the result.
     """
     # Imported here: this body runs on the gateway's globals.
+    from kiro_crew.dashboard.chat_runner import stamp_reported_agent
     from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
     from kiro_crew.tracing import subagents as trace_subagents
 
@@ -812,17 +820,19 @@ async def _route_subagent_to_tab(
                     # The completion is not the person's words, so the text
                     # mark sends its turn as injected context: a picture the
                     # result names stays a path.
-                    trace_subagents.note_delivery(
-                        _injection_slot.queue_append(
-                            announce,
-                            kind=SUBAGENT_COMPLETION_KIND,
-                            meta={
-                                SUBAGENT_COMPLETION_META_KEY: sub_meta,
-                                TEXT_INJECTED_META_KEY: True,
-                            },
-                        ),
-                        carried,
+                    _queue_id = _injection_slot.queue_append(
+                        announce,
+                        kind=SUBAGENT_COMPLETION_KIND,
+                        meta={
+                            SUBAGENT_COMPLETION_META_KEY: sub_meta,
+                            TEXT_INJECTED_META_KEY: True,
+                        },
                     )
+                    # Its turn is judged as the cron turn's agent the run recorded.
+                    stamp_reported_agent(
+                        _injection_slot, _queue_id, getattr(info, "parent_agent", "")
+                    )
+                    trace_subagents.note_delivery(_queue_id, carried)
                     # Queuing is not delivery. The announce promises
                     # result paths the parent can read on demand, but
                     # it will not be in the parent's context until a
@@ -889,6 +899,9 @@ async def _route_subagent_to_tab(
                             SUBAGENT_COMPLETION_META_KEY: sub_meta,
                             TEXT_INJECTED_META_KEY: True,
                         },
+                    )
+                    stamp_reported_agent(
+                        _injection_slot, _queue_id, getattr(info, "parent_agent", "")
                     )
                     trace_subagents.note_delivery(_queue_id, carried)
                     self._defer_queued_delivery(

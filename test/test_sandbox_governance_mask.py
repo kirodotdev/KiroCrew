@@ -754,8 +754,9 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
     ) -> None:
         """The unlink deny names the tier's credential trees and nothing else.
 
-        Those are the tier list's entries less the exempt ones and the crew-home leaves,
-        each named once under ``$HOME`` and once under a pod's remapped home.
+        Those are the tier list's entries less the exempt ones, the crew-home leaves and
+        the desktop app's cookie jars (write-sealed like the vault), each named once under
+        ``$HOME`` and once under a pod's remapped home.
         """
         pod_home = "/pods/x/os-home"
         monkeypatch.setenv("KIROCREW_POD", "1")
@@ -778,6 +779,7 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
             for d in tier
             if d not in sandbox._UNLINK_EXEMPT_DIRS
             and not any(d == p or d.startswith(p + "/") for p in sandbox._CREW_HOME_PREFIXES)
+            and d not in sandbox._DESKTOP_COOKIE_DIRS
         ]
         assert held
         expected = [os.path.join(_home(), rel) for rel in held]

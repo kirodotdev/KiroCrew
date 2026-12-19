@@ -141,15 +141,18 @@ prompt is `_meta.systemPrompt`, in place of
 Claude Code's coding preset when the spec declares `"tools": []` and as
 `{"append": ...}` to the preset otherwise. Left out for the default agent, a
 prompt-less spec, the managed contract pointer, a Bot's session, whose
-essentials carry the prompt, and a prompt the block's render would change (one
-carrying Crew's placeholders, such as `{bot_name}`): only the block fills those, so
-it stays the one copy. The text is recorded as the session's native
+essentials carry the prompt, and a pinned-memory prompt, whose render records its
+intro as told. A prompt carrying Crew's placeholders, such as `{bot_name}` or the
+sub-agent cap, travels as the block's render on live readings
+(`render_live_contract`, the text KAS's wire prompt carries), so a caller with no
+block gets it filled; a render that fails or comes out empty sends none, and text
+the render only appends to travels as written. The text is recorded as the session's native
 `template://<agent>#prompt` document (the direct client's
 `_harness_native_documents`, the shared runtime's handle in `bind_session_handle`).
 A chat's first message still carries the block, so a chat on a named agent holds
 the prompt twice at its start. That copy is kept on purpose: a resumed claude
 session replays its messages and builds its envelope from the spec as it is then,
-which can leave the prompt out (one that gained a placeholder), so the
+which can leave the prompt out (one that gained a pinned-memory token), so the
 replayed first message is what keeps it. Resume, respawn and the session record
 work as on every other harness. A caller that streams the provider directly has
 no block and gets the prompt once. After a compaction, which keeps the system
@@ -305,10 +308,23 @@ than that budget, so there, in the flag, only a seed Crew governs carries them. 
 session's seed that the exclusion leaves out, recorded in this data home, carries the
 same rules; those equal to the session's own count as Crew's copy, not the project's
 (`_project_settings_restrictions_for`), both for the budget and for the pre-prompt
-re-read. A session whose own build failed, or a seed another data home wrote, has its
-copy read as the project's: carried inline, so on Windows such a session can fail to
-start. A Side Chat's seed carries them, so its seed matches a sibling's, while its
-envelope and its inline settings carry its own deny rules for the same paths instead.
+re-read. So does a seed Claude Code saved again: it adds a choice it saves there, such
+as a project MCP server turned off or a tool allowed for good, and its copy carried as
+the project's took the settings past 128 KiB, so the spawn failed with `E2BIG`. The
+file's content is the proof: with those choices dropped and Crew's key order back, it
+must be the bytes this data home recorded, so an owner's edit keeps every rule the
+project's. Only its asks
+equal to the session's own count as Crew's; its deny rules stay the project's, a
+crewmate worker's included. Even those asks stay while the settings carrying them fit
+one spawn's argument limit (`_CLAUDE_SETTINGS_ARG_LIMIT`: 32 pages on Linux,
+Windows' 32,767-character command line counted in UTF-16 code units, macOS's
+`ARG_MAX`), since a start there takes
+them and they keep the file's credential reads at the sensitive-path check; only past
+that limit does the budget leave them out. A session whose own
+build failed, or a seed another data home wrote, has its copy read as the project's:
+carried inline, so on Windows such a session can fail to start. A Side Chat's seed
+carries them, so its seed matches a sibling's, while its envelope and its inline
+settings carry its own deny rules for the same paths instead.
 Pinned by `test/test_claude_credential_ask_rules.py`.
 
 Claude's file-edit tools also ask before they write one of Crew's static write-protected

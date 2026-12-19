@@ -903,6 +903,21 @@ def jobs_held(provider: Any) -> bool:
     return held or agent_turn_pending(provider)
 
 
+def wake_has_no_asker(slot: Any) -> bool:
+    """Whether a job's wake turn in *slot* is answered by nobody: a Bot's chat, or a
+    native Slack thread's session read here (its wake's asks are refused in Slack too,
+    ``slack.wake_turns``). Unreadable reads as nobody. Never raises."""
+    if is_bot_slot(slot):
+        return True
+    try:
+        from kiro_crew.constants import SLACK_NAMESPACE
+        from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+        return effective_session_key(slot).startswith(f"{SLACK_NAMESPACE}:")
+    except Exception:  # noqa: BLE001 -- unknown: nobody answers
+        return True
+
+
 def note_typed_turn(turn: Any, slot: Any, client: Any) -> None:
     """Before a typed turn's prompt in a Bot's chat, mark the wakes already taken.
 
@@ -913,7 +928,7 @@ def note_typed_turn(turn: Any, slot: Any, client: Any) -> None:
     """
     # On the slot, so it goes with the slot; each typed turn replaces it.
     slot._kas_typed_mark = None
-    if not is_bot_slot(slot):
+    if not wake_has_no_asker(slot):
         return
     try:
         session_id, backend = bt.provider_session(client)
@@ -938,12 +953,13 @@ def note_typed_turn(turn: Any, slot: Any, client: Any) -> None:
 
 
 def bot_wake_session(state: Any, slot: Any) -> str:
-    """The KAS session id of *slot*'s live session when *slot* is a Bot's, else ``""``.
+    """The KAS session id of *slot*'s live session when its wake asks nobody
+    (:func:`wake_has_no_asker`), else ``""``.
 
     Read when a job's wake turn opens (``turn_entry``). Never raises.
     """
     try:
-        if not is_bot_slot(slot):
+        if not wake_has_no_asker(slot):
             return ""
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
@@ -975,7 +991,7 @@ def slot_asks_nobody(slot: Any) -> bool:
     (``_turn_kas_wake_sid``) or a typed turn that read one. Never raises.
     """
     try:
-        if not is_bot_slot(slot):
+        if not wake_has_no_asker(slot):
             return False
         wake_sid = getattr(slot, "_turn_kas_wake_sid", "")
         if isinstance(wake_sid, str) and wake_sid:
@@ -987,7 +1003,8 @@ def slot_asks_nobody(slot: Any) -> bool:
 
 
 def wake_waits(state: Any, slot: Any) -> bool:
-    """Whether a job's wake waits, unread, on *slot*'s live session in a Bot's chat.
+    """Whether a job's wake waits, unread, on *slot*'s live session in a chat whose wake
+    asks nobody (:func:`wake_has_no_asker`).
 
     The turn that reads it asks nobody (:func:`note_typed_turn`), so an ask that
     reaches the gateway before that turn marks it is treated the same. Only a KAS
@@ -995,7 +1012,7 @@ def wake_waits(state: Any, slot: Any) -> bool:
     agent turn is not one. Never raises.
     """
     try:
-        if not is_bot_slot(slot):
+        if not wake_has_no_asker(slot):
             return False
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
@@ -1011,11 +1028,12 @@ def wake_waits(state: Any, slot: Any) -> bool:
 
 
 def may_wake(state: Any, slot: Any) -> bool:
-    """Whether *slot*'s turn is, or may become, a Bot's job wake: a Bot slot in a job
+    """Whether *slot*'s turn is, or may become, a job wake that asks nobody (a Bot's, or a
+    native Slack session's, :func:`wake_has_no_asker`): such a slot in a job
     turn, or on a KAS session that started with jobs on. Unknown reads as yes. Never raises.
     """
     try:
-        if not is_bot_slot(slot):
+        if not wake_has_no_asker(slot):
             return False
         if slot_asks_nobody(slot):
             return True
@@ -1037,7 +1055,8 @@ def running_asks_nobody(slot: Any) -> bool:
 
 
 def wake_asks_nobody(turn: Any, slot: Any) -> bool:
-    """Whether a card *turn* raises is declined unasked: a job's wake turn in a Bot's chat.
+    """Whether a card *turn* raises is declined unasked: a job's wake turn in a Bot's chat,
+    or in a native Slack thread's session read here (:func:`wake_has_no_asker`).
 
     Other people write in a Bot's chat, and a typed message names who may answer its
     turn's cards (``slack.turn_requester``). A turn a job's end starts was typed by
@@ -1046,7 +1065,7 @@ def wake_asks_nobody(turn: Any, slot: Any) -> bool:
     Each card it would raise is declined instead and the chat is told
     (:data:`WAKE_DECLINE_NOTICE`); a call the Bot runs without a card runs as before.
     """
-    if not is_bot_slot(slot):
+    if not wake_has_no_asker(slot):
         return False
     if getattr(turn, "_kas_wake", False) is True:
         return True

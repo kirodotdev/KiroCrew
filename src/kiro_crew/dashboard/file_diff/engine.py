@@ -40,6 +40,7 @@ from typing import Any
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.dashboard.file_diff import (
     cache,
+    fingerprint,
     formats,
     formats_stream,
     index,
@@ -70,8 +71,12 @@ from kiro_crew.security.text_redaction import _CRED_CLASS
 
 logger = logging.getLogger(__name__)
 
-#: Bumped when anything the engine writes changes shape, so old entries miss.
-ENGINE_VERSION = "3"
+#: Bumped when anything the engine writes changes shape, so old entries miss. "4":
+#: pages follow the diff's one drawing policy (``meta.json`` ``escapes``), so an id
+#: of the earlier page format is never rebuilt into this one. "5": a workbook's
+#: ``cells`` view dates serial 60 as 1900-02-29, so a Cells diff cached before is
+#: computed again.
+ENGINE_VERSION = "5"
 DEADLINE_BASE_SECS = 10.0
 DEADLINE_PER_MB_SECS = 1.0
 #: The same, for a request whose sides go through a credential pass. The pass and
@@ -373,10 +378,18 @@ def _stage(
     else:
         oid = resolve_ref(req.base[len(BASE_REF_PREFIX) :], repo, env=env, deadline=deadline)
         spec = f"{oid}:{repo.rel}"
-    old = stage_git(spec, repo, old_raw, env=env, deadline=deadline, deadline_for=deadline_for)
+    # Staging lives in the cache's disk budget: a side larger than what the budget leaves
+    # it is over the cap (``too_large``) and is never copied, so a pair cannot fill the
+    # disk before the entry's own budget check in ``compute``.
+    budget = cache.budget_bytes()
+    old = stage_git(
+        spec, repo, old_raw, env=env, deadline=deadline, deadline_for=deadline_for, limit=budget
+    )
     if deadline_for is not None:
         deadline = max(deadline, deadline_for(old.size))  # the base's budget holds for the rest
-    new = stage_working(req.path, new_raw, deadline=deadline, deadline_for=deadline_for)
+    new = stage_working(
+        req.path, new_raw, deadline=deadline, deadline_for=deadline_for, limit=budget - old.size
+    )
     if (old.mode or new.mode) and not honours_file_mode(repo, env=env, deadline=deadline):
         # git ignores the executable bit here, so a mode change is no change.
         old, new = dataclasses.replace(old, mode=""), dataclasses.replace(new, mode="")
@@ -415,9 +428,16 @@ def _core_flagged(window: bytes, redactor: Callable[[str], str]) -> bool:
     """The binary and wide-text detectors, for an audience that needs the core pass."""
     if redaction_mode(redactor) == REDACTION_OWNER_VIEW:
         return False
-    from kiro_crew.platform.context import binary_content_is_flagged, wide_content_is_flagged
+    from kiro_crew.platform.context import (
+        binary_content_is_flagged,
+        scan_verdicts_not_kept,
+        wide_content_is_flagged,
+    )
 
-    return binary_content_is_flagged(window) or wide_content_is_flagged(window)
+    # A window is bytes no gate scans again: its verdict would only evict the
+    # verdicts the shared cache keeps for other uploads.
+    with scan_verdicts_not_kept():
+        return binary_content_is_flagged(window) or wide_content_is_flagged(window)
 
 
 def _wide_flagged(
@@ -434,10 +454,11 @@ def _wide_flagged(
     same check a text side gets, where the pass reads past such a character.
     """
     if redaction_mode(redactor) != REDACTION_OWNER_VIEW:
-        from kiro_crew.platform.context import wide_content_is_flagged
+        from kiro_crew.platform.context import scan_verdicts_not_kept, wide_content_is_flagged
 
-        if wide_content_is_flagged(window):
-            return True
+        with scan_verdicts_not_kept():  # as in ``_core_flagged``
+            if wide_content_is_flagged(window):
+                return True
     return any(_refused(text, redactor) for text in scan.step(block))
 
 
@@ -630,6 +651,7 @@ def _text_of(
     view: str,
     deadline: float,
     redactor: Callable[[str], str] | None = None,
+    checksum_key: bytes | None = None,
 ) -> Path:
     """*side* normalized to the view's text, at ``<name>.norm``.
 
@@ -644,7 +666,13 @@ def _text_of(
         return dst
     src = side.raw
     result = formats.normalize_to_file(
-        kind, view, src, dst, deadline=deadline, cell_redactor=redactor  # type: ignore[arg-type]
+        kind,  # type: ignore[arg-type]
+        view,  # type: ignore[arg-type]
+        src,
+        dst,
+        deadline=deadline,
+        cell_redactor=redactor,
+        checksum_key=checksum_key,
     )
     if not result.ok:
         # A partial text is never diffed, cached or served.
@@ -652,6 +680,11 @@ def _text_of(
         raise DiffRefusal(result.reason or "unsupported")
     remaining(deadline)
     return dst
+
+
+#: The largest text ``git diff`` compares (xdiff's ``MAX_XDIFF_SIZE``, 1023 MiB): past it
+#: git fails the diff, so a side whose text is larger is ``too_large`` before it is run.
+GIT_DIFF_MAX_BYTES = 1023 * 1024 * 1024
 
 
 def _git_diff(staging: Path, deadline: float) -> Path:
@@ -768,6 +801,7 @@ def _compute_into(
     small = None
     redacted = False
     redacted_count = 0
+    escapes = False
     if view == "media":
         for name, side in zip(_SIDES, (old, new)):
             if side.raw is None:
@@ -797,7 +831,7 @@ def _compute_into(
     else:
         try:
             redacted, redacted_count, line_counts = _texts(
-                req, staging, (old, new), kind, view, deadline
+                req, staging, (old, new), kind, view, deadline, fingerprint.diff_key(diff_id)
             )
         except DiffRefusal as exc:
             if status == "clean":
@@ -814,8 +848,15 @@ def _compute_into(
                 ),
                 None,
             )
+        # One drawing policy for every page of this diff: a byte that is not UTF-8
+        # on either side escapes the text of every piece alike (``index._shown``).
+        escapes = any(
+            index.holds_non_utf8(txt)
+            for txt in (staging / f"{name}.txt" for name in _SIDES)
+            if txt.is_file()
+        )
         patch = _git_diff(staging, deadline)
-        counts = index.index_patch(patch, staging / "hunks.bin")
+        counts = index.index_patch(patch, staging / "hunks.bin", lambda: remaining(deadline))
         stats = {
             "additions": counts.additions,
             "deletions": counts.deletions,
@@ -839,7 +880,12 @@ def _compute_into(
     }
     if small is not None:
         summary["small"] = small
-    meta = {"mode": req.mode, "rules": req.rules, "name": os.path.basename(req.path)}
+    meta = {
+        "mode": req.mode,
+        "rules": req.rules,
+        "name": os.path.basename(req.path),
+        "escapes": escapes,
+    }
     safe_open.write_text(staging / _META_FILE, json.dumps(meta))
     safe_open.write_text(staging / cache.SUMMARY_FILE, json.dumps(summary))
     return summary, diff_id
@@ -909,13 +955,24 @@ def _texts(
     kind: str,
     view: str,
     deadline: float,
+    checksum_key: bytes | None = None,
 ) -> tuple[bool, int, dict[str, int | None]]:
-    """Both sides as indexed ``<name>.txt``; whether a credential pass ran, how many values it hid, and line counts."""
+    """Both sides as indexed ``<name>.txt``; whether a credential pass ran, how many values it hid, and line counts.
+
+    *checksum_key* keys the checksums a redacted audience sees, one key for both sides.
+    """
     counting = _CountingRedactor(req.redactor) if req.redactor is not None else None
+    # The vets run the pass over scan windows whose text is never shown: they get the
+    # plain redactor, so only the passes that write a side count what they hid.
+    vet_req = req
     if counting is not None:
         req = dataclasses.replace(req, redactor=counting)
     redacted = False
     line_counts: dict[str, int | None] = {"old": None, "new": None}
+
+    def check() -> None:
+        remaining(deadline)
+
     for name, side in zip(_SIDES, sides):
         if view in _BYTE_VIEWS and side.size > formats_stream.HEX_MAX_BYTES:
             # Past the dump's cap the answer is the same whatever the bytes hold,
@@ -924,12 +981,12 @@ def _texts(
     if _copies_source_text(kind, view):
         # Both sides before either is written: a refusal serves neither.
         for side in sides:
-            _vet_wide_text_side(side, req, deadline)
+            _vet_wide_text_side(side, vet_req, deadline)
     for name, side in zip(_SIDES, sides):
         if req.redactor is not None and view in _BYTE_VIEWS and side.raw is not None:
             # A dump of the bytes hides a credential from the text pass that
             # follows, so the bytes are redacted first.
-            _vet_byte_side(side, req, deadline)
+            _vet_byte_side(side, vet_req, deadline)
             masked = staging / f"{name}.masked"
             try:
                 redact_stream.redact_bytes_file(side.raw, masked, req.redactor, deadline=deadline)
@@ -948,7 +1005,7 @@ def _texts(
                 raise DiffRefusal("timeout") from exc
             side = dataclasses.replace(side, raw=pre, size=pre.stat().st_size)
             redacted = True
-        norm = _text_of(side, staging, name, kind, view, deadline, req.redactor)
+        norm = _text_of(side, staging, name, kind, view, deadline, req.redactor, checksum_key)
         txt = staging / f"{name}.txt"
         (staging / f"{name}.masked").unlink(missing_ok=True)
         (staging / f"{name}.pre").unlink(missing_ok=True)
@@ -962,9 +1019,11 @@ def _texts(
             norm.unlink(missing_ok=True)
             redacted = True
         (staging / f"{name}.raw").unlink(missing_ok=True)
-        line_counts[name] = index.index_lines(txt, staging / f"{name}.lines.bin")
+        if txt.stat().st_size > GIT_DIFF_MAX_BYTES:
+            raise DiffRefusal("too_large")  # git's diff refuses it: never a failed diff
+        line_counts[name] = index.index_lines(txt, staging / f"{name}.lines.bin", check)
         if kind == "sheet" and view == "cells":
-            index.index_sheets(txt, staging / f"{name}.sheets.json")
+            index.index_sheets(txt, staging / f"{name}.sheets.json", check)
     return redacted, (counting.replaced if counting is not None else 0), line_counts
 
 
@@ -1271,6 +1330,15 @@ def current_rules(entry_mode: str, entry_rules: str) -> bool:
     return entry_mode == REDACTION_NONE or entry_rules == rules_token(entry_mode)
 
 
+def _entry_escapes(path: Path) -> bool | None:
+    """The entry's drawing policy (``meta.json`` ``escapes``); None when it names none."""
+    try:
+        escapes = json.loads(safe_open.read_text(path / _META_FILE)).get("escapes")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return escapes if isinstance(escapes, bool) else None
+
+
 def read_summary(diff_id: str) -> dict[str, Any] | None:
     path = cache.entry(diff_id)
     if path is None:
@@ -1321,7 +1389,12 @@ def hunks_page(diff_id: str, start: int, count: int) -> dict[str, Any] | None:
         sheets = {side: index.load_sheets(path / f"{side}.sheets.json") for side in _SIDES}
     try:
         hunks = index.read_hunks(
-            path / "patch", path / "hunks.bin", start, count, max_bytes=PAGE_MAX_BYTES
+            path / "patch",
+            path / "hunks.bin",
+            start,
+            count,
+            max_bytes=PAGE_MAX_BYTES,
+            escape=_entry_escapes(path),
         )
         # Inside the guard too: another computation can evict the entry between
         # the read above and this stat.
@@ -1354,6 +1427,7 @@ def lines_page(diff_id: str, side: str, start: int, count: int) -> dict[str, Any
             count,
             max_bytes=PAGE_MAX_BYTES,
             cuts=cuts,
+            escape=_entry_escapes(path),
         )
     except OSError:
         return None  # a file of the entry that is gone or not a regular file: expired

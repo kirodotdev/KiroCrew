@@ -64,11 +64,16 @@ _DEFAULT_CODES = {
 #: Owner routes whose middleware refusals (the LTS gate, the Bot prune gate) answer
 #: in the contract shape too. Other routes keep the shape those gates give them today.
 CONTRACT_REFUSAL_PREFIXES = ("/v1/crew/owner/cards",)
+#: The same for the one-Bot routes ``/v1/crew/owner/bots/{slug}`` and its ``/avatar``,
+#: matched whole: the Bot's other routes, such as ``/goals``, keep their shape.
+_CONTRACT_REFUSAL_PATHS = re.compile(r"/v1/crew/owner/bots/[^/]+(?:/avatar)?")
 
 
 def answers_refusals_in_contract_shape(path: str) -> bool:
     """Whether a gate's refusal of *path* is written as a contract error."""
-    return any(path == p or path.startswith(p + "/") for p in CONTRACT_REFUSAL_PREFIXES)
+    return _CONTRACT_REFUSAL_PATHS.fullmatch(path) is not None or any(
+        path == p or path.startswith(p + "/") for p in CONTRACT_REFUSAL_PREFIXES
+    )
 
 
 def is_crew_api_path(path: str) -> bool:

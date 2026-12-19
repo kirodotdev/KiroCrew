@@ -344,11 +344,13 @@ def normalize_to_file(
     *,
     deadline: float,
     cell_redactor: Callable[[str], str] | None = None,
+    checksum_key: bytes | None = None,
 ) -> NormalizeResult:
     """Write *src* as *view* text to *dst*. ``media`` writes nothing and succeeds.
 
     *cell_redactor* masks a workbook cell's text or an archive member's name
-    before it is escaped (see :class:`formats_stream.Sink`).
+    before it is escaped (see :class:`formats_stream.Sink`); *checksum_key*
+    keys the checksums that audience sees (``fingerprint.diff_key``).
 
     ``text`` and ``hex`` work for every kind, so the engine can always fall back
     to one of them. On a failure *dst* may hold a partial result; the caller
@@ -361,7 +363,8 @@ def normalize_to_file(
         # view writes text of its own.
         keep_bytes = view == "text" or (view == "cells" and kind == "csv")
         with open_sink_file(dst, keep_bytes=keep_bytes) as out:
-            _run(kind, view, src, Sink(out, deadline, redact=cell_redactor), deadline)
+            sink = Sink(out, deadline, redact=cell_redactor, checksum_key=checksum_key)
+            _run(kind, view, src, sink, deadline)
     except NormalizeStop as stop:
         return NormalizeResult(ok=False, reason=stop.reason)
     except MemoryError:

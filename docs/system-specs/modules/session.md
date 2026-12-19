@@ -96,6 +96,15 @@ allocation discard work superseded while configuration or resolution awaits.
 Configuration migrations retain their fresh-document delta persistence and
 writer-lock ordering, including when this speculative load is the first load.
 
+A resume prefetch that takes 10 s or more (`_SLOW_RESUME_MS`) ends its
+`Eager spawn: session ready ... (new=True resumed=True)` INFO line with
+` steps=<step>:<ms>,...`: the provider's last start's phase map
+(`LLMProvider.start_phases`, set by the kiro path's `_start_kiro_runtime`), the
+same steps the `kirocrew.session.startup.duration` histogram files
+([metrics](metrics.md)). A faster resume, a fresh start (it can be a warm-pool
+claim, whose map is the pool fill's) and a provider that keeps no map log the
+line without it.
+
 The dashboard reads a live `slots` row's `running`, which `slot_projection.py`
 projects from `turn_running`, and treats the first row reporting false as the
 end of that slot's turn. `settleEndedActiveTurn` in
@@ -3070,7 +3079,9 @@ against sweep completeness, and are torn down at `close_all`.
   turn ended, so the check consults `CleanupDeps.has_attached_subagents`
   (installed by `chat_utils.wire_session_subagent_probe()` from both
   `server.py` start paths via `SessionManager.set_subagent_probe`, built over
-  the shared attached-children predicate) right before `reset`, and a probe
+  the shared attached-children predicate; the slot is the open tab showing the
+  session through `_displaying_slot`, so a Task Runner result chat and a workflow
+  result tab are found) right before `reset`, and a probe
   that raises counts as attached. The same wrapper asks one further question
   before that coroutine probe: whether a completion injection is in flight
   (`CleanupDeps.has_pending_injection`), so the ceiling cannot recycle a runtime

@@ -78,7 +78,10 @@ like `GET /api/file-diff`), and is labelled in `dashboard/route_access.py`:
 - A `lines` page carries at most `engine.PAGE_MAX_BYTES` (16 MiB) of line text, counted
   as drawn like a hunks page, and always its first line, so it may hold fewer than `count`; `start` and `lines`
   say what it holds, and the client steps by `lines.length`, never by the count it
-  asked for.
+  asked for. A gap's press ("Show all hidden lines", "Show N more") asks again after
+  the last line shown until the lines it names are in, at most
+  `ContextGap.PAGES_PER_PRESS` (8) pages per press; past that the bar stays with the
+  lines still hidden.
 - In a `cells` diff every segment carries `sheet`: the worksheet its first line
   belongs to (the last `### Sheet: <name>` line at or before it on the new side,
   or on the old side when the segment adds nothing), or null when none precedes
@@ -88,7 +91,13 @@ like `GET /api/file-diff`), and is labelled in `dashboard/route_access.py`:
 - Every other outcome of the summary is HTTP 200 with a `status` and, on failure, a
   `reason` from the table below.
 
-The old `GET /api/file-diff` keeps its response shape. It has no 32 MB cap: when the
+The old `GET /api/file-diff` keeps its response shape. A modified pair whose HEAD body or
+working bytes are not UTF-8 carries `lossy: true` beside its bodies: two different bytes
+decode to one replacement character, so the panel pages that pair (`PagedFileDiff`),
+which draws each byte as its escape, and a dirty editor keeps the bodies as its
+baseline. The paged view opens such a pair on its `text` view (`initialView`), since a
+parsing view (a notebook's `cells`) decodes both bytes alike; the picker still offers
+the others. It has no 32 MB cap: when the
 pair is over the panel's own pair budget it reads no body and answers
 `{diff: "", original: "", status, reason: "too_large"}`, where `status` is
 git's own verdict (`modified`, `clean` or `untracked`; `error` when git cannot say):
@@ -142,7 +151,10 @@ is not resolved, so a link there is still the open's to refuse. A
 blob spec is resolved with `rev-parse --verify --end-of-options`
 and its type checked with `cat-file -t`; a file that is not in that commit or the
 index is a side that does not exist (an untracked file against `head` is
-`status: "untracked"`, unless git ignores it: `git check-ignore -q` says so, the summary is
+`status: "untracked"`, unless git ignores it: a literal `ls-files` finds no index entry for
+the path and `git check-ignore -q --no-index` says so (without `--no-index` git also matches
+the argument against the index as a pathspec, so an untracked `*.md` beside a tracked
+`README.md` would read as not ignored); the summary is
 `clean` with no diff, as `git status` lists no change, and nothing is published for it). Absence is only git's own answer: `rev-parse --verify
 --quiet HEAD` exiting 1 (no commit yet) or a `--literal-pathspecs ls-tree` of the path
 that succeeds and lists nothing (literal, since as a pathspec a name starting with `:`
@@ -183,12 +195,14 @@ a lone carriage return, or control bytes that outnumber printable ones 128 to 1,
 end-of-file mark not counted) stays `modified`. A forced rule (`text`, `crlf`, `eol`) converts
 only CRLF to LF and keeps a NUL or a lone carriage return as data, as git does. A file with a
 `working-tree-encoding` attribute is decoded to UTF-8 first, as git does when it reads the file
-in, then follows the same line-ending rule (none when no rule applies). Only the Unicode
-encodings with an explicit byte order are read (`UTF-8`, `UTF-16LE`, `UTF-16BE`, `UTF-32LE`,
-`UTF-32BE`), where Python and git's iconv agree and the decoder holds a few bytes between
-reads; a legacy or stateful encoding (Shift JIS, UTF-7), a name with no counterpart
-(`UTF-16LE-BOM`), bytes the codec cannot decode and a CRLF the index already holds leave the
-pair `modified`. Only attributes and configuration are
+in, then follows the same line-ending rule (none when no rule applies). Only encodings where
+Python and git's iconv agree byte for byte (checked against git for every byte value) and the
+decoder holds a few bytes between reads are read: the Unicode ones with an explicit byte order
+(`UTF-8`, `UTF-16LE`, `UTF-16BE`, `UTF-32LE`, `UTF-32BE`), `ISO-8859-1` (also spelled
+`ISO8859-1`, `ISO_8859-1`, `LATIN1`), `ISO-8859-15` and `US-ASCII` (`ASCII`); a legacy multi-byte
+or stateful encoding (Shift JIS, UTF-7), a code page not checked on every iconv (CP1252), a
+name with no counterpart (`UTF-16LE-BOM`), bytes the codec cannot decode and a CRLF the index
+already holds leave the pair `modified`. Only attributes and configuration are
 read, and the one read of `core.autocrlf` (`config --type=bool-or-str --get`, so `yes` and `on`
 count as true) also sees the user's own global and system config, which every other git call of
 the engine hides; no filter driver starts, and the comparison is on the bytes already staged
@@ -210,6 +224,16 @@ answers it with `computing` and starts no job (`handlers._recorded_change`), so 
 panel polls until the side is written, and a job that meets it anyway answers
 `timeout`, which offers a retry. `session-file-diff` serves the change's ids for
 such a side at once, so **Show changes** still opens the snapshot base.
+A stored side holds the file's bytes: a side whose file holds a byte that is not
+UTF-8 is captured as text that keeps that byte (`surrogateescape`, the read's
+`exact` text in `chat_turn/file_changes.py`) and written back as the byte, so an
+edit that swaps one such byte for another stores two sides that differ there, while
+the turn record shows a replacement character. A copy's last budget read, rename and
+prune, and every prune a lowered budget starts, run under one lock
+(`blob_store._publish_lock`), and a capture that meets a budget of `0` (one queued
+before the owner set it) clears the store before it returns, so a budget set to `0`
+while a capture is in flight leaves no copy on disk. A whole after read once with
+its exact text is stored from that read, not read again.
 An inline pair is staged straight into the diff's own staging directory and never
 written to the snapshot store, so `files.snapshot_store_max_bytes = 0` still serves an
 ordinary small edit. A change that names both stored whole sides
@@ -219,7 +243,10 @@ diffing them would drop the context and put the edit at the window's line number
 When those stored sides are gone the answer carries `reason: "snapshot_expired"`,
 beside the record's own pair when it has one, and **Show changes** opens that answer
 in the snapshot view, which says the sides
-expired, rather than a working-tree diff of another change. A tab reused for another
+expired, rather than a working-tree diff of another change. That answer can carry the
+same change id a tab is already open on, so **Show changes** also marks that file's
+`snapshot` summaries of the chat stale (`invalidateSnapshotSummaries`), and the open tab
+asks again and shows the expiry instead of the summary it cached. A tab reused for another
 recorded change starts from its own base again (`PagedFileDiff` resets on a new
 `change`), so a base picked for the earlier one does not stand in for it.
 A change with no stored sides whose inline pair is such windows answers `no_snapshot`
@@ -246,6 +273,13 @@ loop:
    give the two halves of one diff different contents. A side over
    `HARD_CAP_BYTES` (2 GiB, memory protection only) is not copied: the summary
    carries its size, with `reason: "too_large"`, and the viewer offers the download.
+   Staging lives in the cache's disk budget (`files.diff_cache_max_bytes`): a git or
+   working side larger than what the budget leaves it (the base first, then the working
+   file gets the budget less the base's size) is over the cap the same way, before it
+   is copied, so a pair cannot fill the disk before the entry's own budget check. A
+   side whose normalized text passes git's diff limit (`engine.GIT_DIFF_MAX_BYTES`,
+   1023 MiB, xdiff's `MAX_XDIFF_SIZE`, past which `git diff` fails) is `too_large` too,
+   never `unreadable`.
    A working file whose size at open is over the cap is not read at all, and a file
    that grows past it while copied stops being read at the first chunk that passes
    it (its digest is empty), so neither spends the deadline hashing bytes no one uses.
@@ -305,6 +339,12 @@ copy, normalize and redaction loops check it per chunk; past it the answer is
 `tarfile`'s own `r|*`, which expands each 10 KiB of input in one unbounded call:
 a few hundred bytes of bzip2 would otherwise hold a worker for minutes and take
 gigabytes. An xz stream whose decoder needs more than 128 MiB is `unreadable`.
+The index writers (`index.index_patch`, `index_lines`, `index_sheets`) take the
+deadline as a check they call every 1,024 reads of at most 64 KiB, so indexing a
+large patch or text stops with the rest. A workbook's rows check it per sheet, row
+and segment, and a slide deck has the parser's own strict deadline; a `.docx`
+read (`doc_parser.parse_admitted_ooxml`) takes no deadline and is bounded by its
+member count and per-entry size cap only.
 
 **Jobs.** Requests with the same path, base, view, audience mode and file state (the
 working file's `lstat`, or the recorded change's hash) share one running job
@@ -463,7 +503,10 @@ searched and read joined to the step before it. Wide text across an edge, a
 discovery run the edge splits included, is found and read whole up to one step in
 length, the same bound as the byte carry; a wide credential spread over more than
 one step (1 MiB) is not read whole. Each step's bytes are searched twice, so the
-search costs about twice the figures above. The PDF text
+search costs about twice the figures above. A step's verdicts are not kept in the
+delivery gates' shared verdict cache (`platform.context.scan_verdicts_not_kept`):
+each step is bytes no gate scans again, and keeping them would evict the 256
+verdicts other uploads reuse. The scans themselves run in full. The PDF text
 check below steps the same way. Either failure answers `reason: "unsupported"` (`reason_detail`
 `media_kind_mismatch` or `media_credential_detected`), and the viewer offers the
 download. A PDF's text sits in compressed streams no byte scan reads, so a PDF side
@@ -503,9 +546,12 @@ restart, and the entries the old process wrote age out under the size budget. A
 budget, `website/src/pierre/renderBudget.ts` `isPierreFilePairWithinBudget`: at most
 400 lines per side and 128 Ki UTF-16 code units for both sides together
 (`pair_budget.within_pair_budget`). Past it the panel pages `hunks`. `redacted` says
-whether the credential pass ran, and `redacted_count` how many values it replaced; the
+whether the credential pass ran, and `redacted_count` how many values it replaced (the
+passes that write a side count; the scans that vet a side run the uncounted pass, so
+one value is not counted once per scan; a value masked at capture time, before the
+diff, is not counted, and one value on both sides counts twice); the
 viewer's **Credentials hidden** badge shows only when that count is above zero. `old` / `new` carry `exists`, `size` and,
-for a text view, `lines`; never a digest of the raw bytes, which would fingerprint text the credential pass may have masked. The same holds for every checksum the normalizers write (an archive member's CRC, a notebook payload's CRC) and for a capture id: for an audience with a credential pass they are keyed with a secret of the gateway process (`file_diff/fingerprint.py`), so equal bytes still read equal and no value can be recomputed from a guess; the owner without a pass sees the plain CRC. `same_bytes`
+for a text view, `lines`; never a digest of the raw bytes, which would fingerprint text the credential pass may have masked. The same holds for every checksum the normalizers write (an archive member's CRC, a notebook payload's CRC) and for a capture id: for an audience with a credential pass they are keyed with a secret of the gateway process (`file_diff/fingerprint.py`), so equal bytes still read equal and no value can be recomputed from a guess; the owner without a pass sees the plain CRC. A diff's checksums are keyed with a key of that diff alone (`fingerprint.diff_key` of its diff id, the same for both sides), so the listing of another archive, one the user controls and whose checksums they choose, shows values that cannot be compared with a masked member's. A capture id is still keyed with the process secret, so inside one capture mode two captures of the same text share an id. `same_bytes`
 says whether the two sides hold the same bytes (the mode-only banner needs only that).
 In the `text` view, the header's "Open in editor" link and each hunk's link open the
 current file at the first line the change touches (an added line, or the line now
@@ -518,7 +564,7 @@ context git adds above a change is not the target. Every other view opens at lin
 |---|---|---|
 | `timeout` | The deadline passed | Retry |
 | `unsafe_repo_driver` | The repository's config names a program a read could run | Compare with something else, or download |
-| `too_large` | A side over 2 GiB, a `hex` side over `HEX_MAX_BYTES`, or another normalizer ceiling (or, on the old route, a pair over the panel's budget) | Download |
+| `too_large` | A side over 2 GiB or over what the cache budget leaves it, a text over git's 1023 MiB diff limit, a `hex` side over `HEX_MAX_BYTES`, or another normalizer ceiling (or, on the old route, a pair over the panel's budget) | Download |
 | `not_git` | No repository holds the file (`status: "not_git"`) | Compare with something else |
 | `unreadable` | A side could not be read (`reason_detail`: the open's code, such as `symlink_refused`; `sensitive_path` is HTTP 403) | Retry or download |
 | `base_missing` | The base names nothing. `reason_detail` says which, and the viewer picks its sentence by it: `invalid_ref` or `unknown_ref` (no commit, branch or tag has that name; the sentence quotes the name typed), `unmerged` (an `index` base for a file mid-merge: conflict stages, no stage 0), `still_changing`, or a snapshot with no whole before (`no_snapshot`, `not_edited`, `no_recorded_change`) | Compare with something else |
@@ -542,7 +588,9 @@ rewritten, not the side on screen. A hunk draws no
 above it already says the lines are hidden and expands them. A summary REQUEST the
 gateway answers with a 4xx code (not a summary with `status: "error"`) gets the notice of
 the nearest reason: `not_found`, `not_edited` and `invalid_base` read as `base_missing` (compare
-with something else; a refused ref is named in the sentence). A path the policy refuses
+with something else). `invalid_base` has its own sentence: the route refuses a revision
+name over 255 characters before git reads it, so the name may exist, and the sentence says
+it was not accepted and names the limit. A path the policy refuses
 (`access_denied`, `unc_path_refused`), a transcript that cannot be read (503), any other code, a
 network failure or a 5xx has no sentence that would be true, so it keeps the plain retry
 (`requestFailureReason`).
@@ -583,9 +631,9 @@ stream) ends the walk, so such a package under no telling name is an `archive`.
 
 | View | Text written |
 |---|---|
-| `text` | The source's text with universal newlines. A byte that is not UTF-8 is kept as itself (`safe_open.KEEP_BYTES`): it passes the normalizer and the credential pass as a lone surrogate and is written back as that byte, so git compares the source's own bytes and two sides that differ only there (a Latin-1 file) show the change. The hunk and line responses show such a byte as its own escape (`\xe9`) and double a run of literal backslashes of the same piece that leads into what would read as such an escape (`\xHH`, or a byte that is drawn as one), so two different bytes, and a byte and the text of its escape, read as different texts (any other backslash is left as it is), and the summary carries no inline pair for a side that holds one. `cells` of a CSV does the same. The views that parse the source (`pretty`, a notebook's `cells`) decode with replacement |
+| `text` | The source's text with universal newlines. A byte that is not UTF-8 is kept as itself (`safe_open.KEEP_BYTES`): it passes the normalizer and the credential pass as a lone surrogate and is written back as that byte, so git compares the source's own bytes and two sides that differ only there (a Latin-1 file) show the change. The hunk and line responses show such a byte as its own escape (`\xe9`) and double a run of literal backslashes that leads into what would read as such an escape (`\xHH`, or a byte that is drawn as one), so two different bytes, and a byte and the text of its escape, read as different texts (any other backslash is left as it is). The policy is one per diff: when either side's text holds such a byte (`index.holds_non_utf8`, recorded as `escapes` in `meta.json`), every hunk segment and every lines page doubles such runs, so a byte in one hunk and the text of its escape in another still read apart. This page format is `engine.ENGINE_VERSION` "4" and later, part of the content key, so an id of the earlier format is never rebuilt into it; an entry whose meta names no `escapes` decides per piece, and the summary carries no inline pair for a side that holds one. `cells` of a CSV does the same. The views that parse the source (`pretty`, a notebook's `cells`) decode with replacement |
 | `pretty` | Structured text re-indented (JSON, JSONL, minified one-liners) |
-| `cells` | A notebook as one block per cell; a CSV, or a sheet as CSV per worksheet, with one record per line. Both workbooks are read as cells with their types (`_write_sheets`), and a text cell that could be read as something else is written with a leading `'` (Excel's own text mark): text that prints like a number, `True`/`False`, a date, a time of day, a duration or an error value, text that starts with `=` or `'` or holds ` =`, and empty text. So the number `42` becoming the text `"42"`, a formula (cached or never cached) becoming its own text, and an error (`#N/A`, `#SPILL!`) becoming its name are changed cells; a real error cell, typed `e`, stays plain. A formula follows its cached value (`42 =SUM(A2)`), an array formula carries its range (`{A1:A3}`) and a data-table formula its attributes (`=TABLE(...)`), a duration is written `[48:00:00]` so it differs from a time of day, and the pattern is linear in a cell's length (a 32,767-digit cell is matched in milliseconds). An explicit empty text (a null-valued inline string) is written `'`, and an absent cell is written empty. The reader (openpyxl) gives a date or time as its converted Python value, so two serials that convert alike read as one cell: serial 59 and serial 60 (Excel's fictitious 1900-02-29, which Python cannot hold) and two time serials less than a millisecond apart. Recovering the serial needs a raw-XML read beside the reader and is tracked in #55099 |
+| `cells` | A notebook as one block per cell; a CSV, or a sheet as CSV per worksheet, with one record per line. Both workbooks are read as cells with their types (`_write_sheets`), and a text cell that could be read as something else is written with a leading `'` (Excel's own text mark): text that prints like a number, `True`/`False`, a date, a time of day, a duration or an error value, text that starts with `=` or `'` or holds ` =`, and empty text. So the number `42` becoming the text `"42"`, a formula (cached or never cached) becoming its own text, and an error (`#N/A`, `#SPILL!`) becoming its name are changed cells; a real error cell, typed `e`, stays plain. A formula follows its cached value (`42 =SUM(A2)`), an array formula carries its range (`{A1:A3}`) and a data-table formula its attributes (`=TABLE(...)`), a duration is written `[48:00:00]` so it differs from a time of day, and the pattern is linear in a cell's length (a 32,767-digit cell is matched in milliseconds). An explicit empty text (a null-valued inline string) is written `'`, and an absent cell is written empty. A date cell of the values workbook is read as its serial and dated with the reader's (openpyxl's) own conversion (`_serial_dates`), because the reader dates serial 60, Excel's fictitious 1900-02-29, as the 1900-02-28 of serial 59 (Python has no such day): serial 60 is written `1900-02-29`, every other date, time and duration as the reader dates it. Two time serials less than a millisecond apart still read as one cell, since the conversion rounds to the millisecond |
 | `cells_outputs` | `cells` plus each notebook cell's outputs; a payload that is not plain text is one `[mime, N bytes, crc XXXXXXXX]` line, so an edit that keeps the size still shows; an error output shows its traceback, and an nbformat 3 output lists every payload key it holds |
 | `extracted` | The text a PDF or an Office document carries |
 | `listing` | An archive's entries, one per line, sorted: name, size, the CRC-32 of a regular member's bytes (a tar member is hashed as the walk reads past it, so a same-size edit shows; a sparse tar member has `-` and its extents are not compared, its holes being far larger than the archive), the type and Unix mode, and a symbolic or hard link's target (`-> target`, masked and escaped as a name, charged to the names budget). The owner and group of a tar member are not listed |

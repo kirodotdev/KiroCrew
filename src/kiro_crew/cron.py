@@ -617,6 +617,12 @@ class CronService:
         # _save consults it so a degraded-to-empty job list is never persisted
         # over a store that still holds records — see _save's refusal.
         self._load_failed: bool = False
+        # Set while a loop-stall breaker pass is pending: each pass sets it, and a
+        # marker sweep that runs to its end clears it, unless it kept a marker while
+        # the store could not be read or whose job lacks the park that run's cut
+        # calls for (_cut_unsettled). The first timer tick that reads the store runs
+        # the breaker again (_tick_scan_locked).
+        self._breaker_deferred: bool = False
         # Every job's run claim (its trigger and start stamp, the tracked task,
         # the in-flight marker token, the generation, the monotonic start the
         # reaper measures on and the jitter it allows for), the reaper's and

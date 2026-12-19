@@ -255,6 +255,40 @@ def test_a_copy_built_while_the_budget_drops_to_zero_is_not_kept(
     assert [p for p in store.iterdir()] == []
 
 
+def test_a_copy_that_reads_a_zero_budget_clears_the_older_copies_too(
+    store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A capture queued before the owner set ``0`` leaves nothing on disk when it runs."""
+    older = blob_store.put_text(_text(_MB, "older"))
+    assert older is not None and (store / older).exists()
+
+    def lowering(text: str) -> str:
+        monkeypatch.setattr(blob_store, "budget_bytes", lambda: 0)
+        return text
+
+    # The budget it was queued under still allows it; the one it is published under is 0.
+    assert blob_store.put_captured_text(_text(10, "queued"), lowering, budget=64 * _MB) is None
+
+    assert [p for p in store.iterdir()] == []
+
+
+@pytest.mark.parametrize("stored", [False, True])  # a new copy, or one already on disk
+def test_a_queued_capture_that_meets_a_zero_budget_clears_the_store(
+    store: Path, monkeypatch: pytest.MonkeyPatch, stored: bool
+) -> None:
+    """The worker passes the live budget; at ``0`` neither return path may skip the purge."""
+    older = blob_store.put_text(_text(_MB, "older"))
+    text = _text(10, "queued")
+    if stored:
+        assert blob_store.put_captured_text(text, str) is not None
+    assert older is not None and len(list(store.iterdir())) == 1 + stored
+    monkeypatch.setattr(blob_store, "budget_bytes", lambda: 0)
+
+    assert blob_store.put_captured_text(text, str, budget=0) is None
+
+    assert [p for p in store.iterdir()] == []
+
+
 def test_a_capture_id_is_keyed_so_it_fingerprints_no_text(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fingerprint, "_KEY", b"k" * 32)  # a fixed key: the id is known
     text = "password = hunter2\n"

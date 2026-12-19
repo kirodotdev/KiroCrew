@@ -1612,6 +1612,17 @@ since the overlay would keep its own value in force. The decision switch does no
 refuse for `timeout_ms`, or for `model` on the `"none"` pick, since neither stops the
 pick taking effect ([decisions](decisions.md)).
 
+`PUT /api/teams/config` (`teams.enabled`, both threshold percentages,
+`teams.session_folder`) and `PUT /api/whatsapp/config` (`whatsapp.enabled`,
+`whatsapp.groups`, `whatsapp.session_folder`) give the same 409 when the overlay
+sets the key and the body sends a value other than both the overlay's own and the
+one the load gives (`dashboard/channel_overlay.py`): both panels send fields the
+person did not change. An overlay the load cannot read sets nothing. Their
+credential and access fields are not checked. A WhatsApp save makes or adopts the
+sidebar folder the overlay's `whatsapp.session_folder` names, the one new
+conversations file into, and renames to it a folder still under the base name; a
+sidebar rename is kept.
+
 ### `config_local_path() -> Path`
 Returns `~/.kiro/crew/config.local.json` (or `$KIROCREW_HOME/config.local.json`).
 

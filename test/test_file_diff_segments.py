@@ -201,6 +201,49 @@ def test_a_non_utf8_byte_and_the_text_of_its_escape_are_shown_apart(repo: Path) 
     assert "-caf\\xe9\n" in patch and "+caf\\\\xe9" in patch
 
 
+def test_a_non_utf8_byte_and_the_text_of_its_escape_in_two_hunks_are_shown_apart(
+    repo: Path,
+) -> None:
+    # Two hunks far apart are two pieces: one holds the byte, the other only the
+    # text of its escape. The diff draws both with one policy, pages and lines alike.
+    body = [f"line {n}\n".encode() for n in range(1, 101)]
+    f = _commit(repo, "latin.txt", b"".join(body))
+    body[0] = b"caf\xe9\n"
+    body[89] = b"caf\\xe9\n"  # the four characters of the escape
+    f.write_bytes(b"".join(body))
+
+    s = engine.compute(_req(f))
+    hunks = _all_hunks(s["diff_id"])
+    assert len(hunks) == 2
+    added = [line[1:] for h in hunks for line in h["patch"].split("\n") if line.startswith("+")]
+    assert added[0] != added[1]
+    lines = engine.lines_page(s["diff_id"], "new", 90, 1)
+    assert lines is not None and lines["lines"] == [added[1]]
+
+
+def test_the_one_drawing_policy_is_a_new_page_format_and_old_entries_keep_theirs(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f = _commit(repo, "latin.txt", b"caf\xe9\n")
+    f.write_bytes(b"caf\\xe9\n")  # the four characters of the escape, valid UTF-8
+    s = engine.compute(_req(f))
+    entry = cache.entry(s["diff_id"])
+    assert entry is not None
+    assert json.loads((entry / "meta.json").read_text())["escapes"] is True
+    # The entry's id is not the one the earlier page format gave the same pair, so an
+    # evicted entry of that format is never rebuilt under its old id.
+    with monkeypatch.context() as earlier:
+        earlier.setattr(engine, "ENGINE_VERSION", "3")
+        assert engine.compute(_req(f))["diff_id"] != s["diff_id"]
+    # One policy: the new side's line alone is valid UTF-8, yet it is drawn escaped.
+    assert engine.lines_page(s["diff_id"], "new", 1, 1)["lines"] == ["caf\\\\xe9"]
+    # An entry whose meta names no policy (the earlier format) draws each piece by itself.
+    meta = json.loads((entry / "meta.json").read_text())
+    del meta["escapes"]
+    (entry / "meta.json").write_text(json.dumps(meta))
+    assert engine.lines_page(s["diff_id"], "new", 1, 1)["lines"] == ["caf\\xe9"]
+
+
 def test_a_backslash_before_a_non_utf8_byte_and_the_text_of_its_escape_are_shown_apart(
     repo: Path,
 ) -> None:

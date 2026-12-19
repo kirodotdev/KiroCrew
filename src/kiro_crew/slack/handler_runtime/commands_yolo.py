@@ -124,10 +124,11 @@ async def _bang_yolo(
                 # reasons and they send the operator to two different places, so a
                 # single message is wrong for one of them:
                 #
-                # | verdict   | why the arm failed          | where to look     |
-                # |-----------|-----------------------------|-------------------|
-                # | denied    | an admin's policy forbids   | the org's policy  |
-                # | permitted | the fail-closed SEL audit   | the audit system  |
+                # | verdict   | why the arm failed                  | the reply          |
+                # |-----------|-------------------------------------|--------------------|
+                # | denied    | an admin's policy forbids           | the org's policy   |
+                # | permitted | the audit, the kept record's save,  | no cause: it       |
+                # |           | or a newer change while it saved    | cannot tell which  |
                 #
                 # Posting the policy line unconditionally would tell a solo
                 # operator with no policy at all that a phantom organization had
@@ -138,8 +139,10 @@ async def _bang_yolo(
                     _outcome, _error = "approval_mode_denied_by_policy", ("mode_disabled_by_policy")
                     _msg = "🔒 YOLO mode is disabled by your organization's policy."
                 else:
-                    _outcome, _error = "activation_failed", "audit_unavailable"
-                    _msg = "❌ Failed to activate YOLO mode (audit system unavailable)."
+                    from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+                    _outcome, _error = "activation_failed", "activation_refused"
+                    _msg = ARM_REFUSED_TEXT
                 sel().log_api_access(
                     caller=user_id,
                     operation="slack.yolo_mode",

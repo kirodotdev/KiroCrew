@@ -4345,7 +4345,10 @@ which version committed. No timeout grants a write.
   (`set_semantic_if_absent(..., after_commit=)`, `write_episodic(...,
   after_commit=)`, which needs `preserve_existing` and `defer_embedding`) takes
   a SAVEPOINT inside the caller's transaction, writes its audit event there,
-  and never commits; every other caller keeps the old behaviour.
+  and never commits; every other caller keeps the old behaviour. When SQLite
+  ends the transaction on that event's write (a full disk, an I/O error), the
+  write raises that error (`_log_event`), so the job ends `disk_full` on a
+  full disk.
 - **Undo** (`.../undo {store, job_id, run, epoch}`) is the only command on
   a job. It names the run the page showed, not the version every step moves,
   so an Undo pressed while the copy runs is not refused for the steps that
@@ -8071,7 +8074,10 @@ is used only once it is saved: if the metadata write fails, nothing is cached, t
 is unavailable for that call (`SnapshotNotRecorded`) and the next call tries again. A session record that exists but cannot be read (`get_metadata_status` answers unreadable) is never frozen from config, since it may hold another provider's pin: the route is unavailable for that call, neither Crew's memory nor a provider answers, and the next call reads it again (`SnapshotUnreadable`). A session created before `memory.provider.switched_at`
 freezes to `builtin`. Child work inherits its parent's choice before its first context
 build (`resolver.inherit_snapshot`, called from the subagent run; best effort, so an
-unreadable parent record leaves the child to freeze from config).
+unreadable parent record leaves the child to freeze from config). A record the
+inheritance created goes when the run's folder is removed
+(`resolver.forget_inherited_snapshot`), unless it has since gained a message or any
+other field.
 `memory.provider.id` is kept when the owner switches back to `builtin`, so frozen chats
 stay on their provider.
 

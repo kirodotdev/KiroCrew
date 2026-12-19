@@ -42,6 +42,11 @@ class _Snapshot(NamedTuple):
     #: ``_read_stamp`` of the file this read saw, None when it changed during the read.
     #: Two reads that name one record's sides must carry the same stamp.
     stamp: tuple[int, ...] | None = None
+    #: A whole read whose ``content`` holds a replacement character: its text decoded
+    #: with ``surrogateescape`` (newlines folded like ``content``), which keeps any
+    #: byte that is not UTF-8 for the snapshot store and confirms the read lost
+    #: nothing otherwise. None for a read with no replacement character in it.
+    exact: str | None = None
 
 
 def _truncate_snapshot(content: str) -> _Snapshot:
@@ -119,9 +124,14 @@ def _safe_read_file_text(path: str, *, whole: bool, limit: int = 0) -> _Snapshot
         # a text-mode read, so a CRLF "after" that kept its ``\r`` would show
         # every unchanged line as modified in the diff chip.
         text = raw.decode("utf-8", errors="replace")
+        exact = None
+        if whole and "\ufffd" in text:
+            # The replacement makes two different bytes read alike; the stored
+            # whole side keeps them (``file_change_blobs``).
+            exact = _lf_newlines(raw.decode("utf-8", errors="surrogateescape"))
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         return (
-            _Snapshot(text, False, stamp)
+            _Snapshot(text, False, stamp, exact)
             if whole
             else _truncate_snapshot(text)._replace(stamp=stamp)
         )
@@ -525,6 +535,8 @@ def _disk_before_snapshot(path: str, canonical: str, pending: dict | None = None
     }
     if whole is not None:
         snapshot["full_content"] = whole.content
+        if whole.exact is not None:
+            snapshot["full_content_exact"] = whole.exact
     if pending is not None:
         snapshot["pending_str_replace"] = pending
     return snapshot
@@ -716,6 +728,7 @@ def _record_turn_snapshot(
     for held in reversed(slot._file_changes):
         holders: tuple[tuple[Any, str], ...] = (
             (held, "full_content"),
+            (held, "full_content_exact"),
             (held.get("pending_str_replace"), "whole_candidate"),
         )
         for holder, name in holders:
@@ -850,6 +863,8 @@ def _read_turn_afters(
             if whole.content != disk and whole.content == disk.replace(old, new, 1):
                 before = disk
         after = _truncate_snapshot(whole.content)._replace(stamp=whole.stamp)
+        if not after.truncated:
+            after = after._replace(exact=whole.exact)  # the stored side needs no second read
         cut = after.truncated or (before is not None and len(before) > _MAX_SNAPSHOT)
         reads[key] = (after, (before, whole.content) if cut and before else None)
     return reads

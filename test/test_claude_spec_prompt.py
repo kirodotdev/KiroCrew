@@ -339,13 +339,83 @@ def test_the_shared_runtime_handle_records_the_prompt_its_envelope_sent():
     }
 
 
-def test_a_prompt_with_unfilled_placeholders_is_left_to_the_block(tmp_path):
-    from kiro_crew.acp.client_claude_session import _CLAUDE_TOOL_LESS_PROMPT
+def _live_bot_name(monkeypatch, name: str) -> None:
+    monkeypatch.setattr(
+        "kiro_crew.config.live.snapshot",
+        lambda: SimpleNamespace(agent=SimpleNamespace(bot_name=name)),
+    )
 
+
+def test_a_placeholder_prompt_travels_filled(tmp_path, monkeypatch):
+    # A direct caller has no context block to fill it, so the envelope carries the fill.
+    _live_bot_name(monkeypatch, "Nova")
     spec = {"name": "writer", "prompt": "You are {bot_name}'s release-notes writer.", "tools": []}
+    meta, client = _meta(tmp_path, "writer", spec, zero_tools=True)
+    assert meta["systemPrompt"] == "You are Nova's release-notes writer."
+    assert client._harness_native_documents == {
+        "template://writer#prompt": "You are Nova's release-notes writer."
+    }
+
+
+def test_a_capacity_token_travels_filled(tmp_path, monkeypatch):
+    from kiro_crew.context_assembly import agent_spec
+
+    monkeypatch.setattr(agent_spec, "_live_cap_figure", lambda: "7")
+    spec = {"name": "writer", "prompt": "Run up to {{MAX_SUBAGENTS}} helpers.", "tools": ["x"]}
+    meta, _ = _meta(tmp_path, "writer", spec, zero_tools=False)
+    assert meta["systemPrompt"] == {"append": "Run up to 7 helpers."}
+
+
+def test_an_empty_live_bot_name_falls_back_to_the_configured_one(tmp_path, monkeypatch):
+    from kiro_crew.config import KiroCrewConfig
+
+    _live_bot_name(monkeypatch, "")
+    expected = KiroCrewConfig.load().agent.bot_name or "Kiro"  # brand-ok
+    spec = {"name": "writer", "prompt": "You are {bot_name}.", "tools": []}
+    meta, _ = _meta(tmp_path, "writer", spec, zero_tools=True)
+    assert meta["systemPrompt"] == f"You are {expected}."
+
+
+def test_unknown_placeholders_and_doubled_braces_travel_as_written(tmp_path, monkeypatch):
+    # Only Crew's own tokens are replaced, as in the block; other braces are prompt text.
+    _live_bot_name(monkeypatch, "Nova")
+    prompt = 'Reply as {bot_name}. Keep {ticket_id} and {{literal}} and {"k": 1} as they are.'
+    spec = {"name": "writer", "prompt": prompt, "tools": []}
+    meta, _ = _meta(tmp_path, "writer", spec, zero_tools=True)
+    assert meta["systemPrompt"] == (
+        'Reply as Nova. Keep {ticket_id} and {{literal}} and {"k": 1} as they are.'
+    )
+
+
+def test_a_prompt_whose_render_is_empty_is_not_sent(tmp_path, monkeypatch):
+    from kiro_crew.acp.client_claude_session import _CLAUDE_TOOL_LESS_PROMPT
+    from kiro_crew.context_assembly import agent_spec
+
+    monkeypatch.setattr(agent_spec, "render_live_contract", lambda *a: "")
+    spec = {"name": "writer", "prompt": "You are {bot_name}.", "tools": []}
     meta, client = _meta(tmp_path, "writer", spec, zero_tools=True)
     assert meta["systemPrompt"] == _CLAUDE_TOOL_LESS_PROMPT
     assert client._harness_native_documents == {}
+
+
+def test_a_compaction_leaves_out_the_block_the_filled_record_holds(tmp_path, monkeypatch):
+    from kiro_crew.acp.types import PROVIDER_LABEL_CLAUDE
+    from kiro_crew.context_assembly import agent_spec
+
+    _live_bot_name(monkeypatch, "Nova")
+    spec = {"name": "writer", "prompt": "You are {bot_name}'s writer.", "tools": ["x"]}
+    _, client = _meta(tmp_path, "writer", spec, zero_tools=False)
+    block = agent_spec.render_live_contract("writer", spec["prompt"], "", PROVIDER_LABEL_CLAUDE)
+    held = _provider_for(client).native_context_documents["template://writer#prompt"]
+    assert agent_spec.agent_prompt_not_held(block, held) == ""
+
+
+def test_an_untrusted_checkout_placeholder_spec_still_sends_no_prompt(tmp_path, kiro_home):
+    _write_spec(_user_agents_dir(), "You are {bot_name}'s user-level reader.")
+    project = tmp_path / "checkout"
+    checkout_spec = _write_spec(project / ".kiro" / "agents", "You are {bot_name}'s reader.")
+
+    assert "systemPrompt" not in _file_prompt_meta(tmp_path, checkout_spec, project)
 
 
 def test_a_pinned_memory_prompt_is_left_to_the_block_without_consuming_the_intro(

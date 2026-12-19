@@ -893,6 +893,144 @@ class OwnerArtifactVersions(BaseModel):
     versions: list[int]
 
 
+class OwnerBotAvatarStaged(BaseModel):
+    ok: bool
+    staged: bool
+    token: str | None = None
+
+
+class OwnerBotAvatarUpload(BaseModel):
+    file: bytes
+
+
+class OwnerBotConfig(BaseModel):
+    """
+    One Bot's row of the roster (GET /api/members). A value that reads like a credential is shown masked.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    acp_backend: str | None = None
+    """
+    The harness the Bot's chats start on; empty follows the default. Not in the roster row.
+    """
+    approval_mode: str | None = None
+    autocompact_pct: float | None = None
+    description: str | None = None
+    display_name: str | None = None
+    kiro_agent: str | None = None
+    max_workers: int | None = None
+    memory_store: str | None = None
+    model: str | None = None
+    name: str
+    reasoning_effort: str | None = None
+    session_color: str | None = None
+    """
+    Not in the roster row.
+    """
+    slug: str
+    source: str | None = None
+    """
+    The Bot's stored source, the value PATCH writes, not the roster row's display category.
+    """
+    starters: list[str] | None = None
+    """
+    The prompts the Bot's empty chat offers. Left out when starters_masked is true.
+    """
+    starters_masked: bool | None = None
+    """
+    Present and true when a stored starter is masked, so starters is left out and PATCH refuses a starters list (409 starters_masked).
+    """
+    worker_conducts: bool | None = None
+    worker_model: str | None = None
+    worker_reasoning_effort: str | None = None
+    workspace: str | None = None
+
+
+class StartersLeftOutItem(BaseModel):
+    characters: list[str] | None = None
+    """
+    Present when reason is dropped_characters; each character taken out, once, as U+XXXX.
+    """
+    place: int
+    """
+    The value's 1-based place in the list sent.
+    """
+    reason: str
+    """
+    Known values: not_text, empty, too_long, credential, repeated, over_limit, dropped_characters. Open set: a later server may send others.
+    """
+
+
+class OwnerBotConfigSaved(BaseModel):
+    """
+    The answer of PUT /api/agents/{name}.
+    """
+
+    memory_store: str | None = None
+    name: str
+    ok: bool
+    starters: list[str] | None = None
+    """
+    The starters saved, when the body carried a starters list.
+    """
+    starters_left_out: list[StartersLeftOutItem] | None = None
+    """
+    Each starter value left out or cut, when the body carried a starters list.
+    """
+    warnings: list[str] | None = None
+
+
+class OwnerBotConfigUpdate(BaseModel):
+    """
+    The fields to change (PUT /api/agents/{name}); a field left out keeps its value. Any other field is 400 invalid_request.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    acp_backend: str | None = None
+    approval_mode: Literal["normal", "trust_reads", "trust"] | None = None
+    autocompact_pct: float | None = None
+    avatar: dict[str, Any] | None = None
+    """
+    The face; {} resets it to the one made from the name, and null is 400 invalid_request. To put a picture staged by POST .../avatar in place: {"kind": "image", "promote": true, "token": <the upload's token>}.
+    """
+    dashboard_card_send: bool | None = None
+    description: str | None = None
+    display_name: str | None = None
+    expected_approval_mode: str | None = None
+    """
+    The mode the caller last read; 409 approval_mode_conflict when it changed since. Only beside approval_mode.
+    """
+    expected_kiro_agent: str | None = None
+    """
+    The template the caller last read; 409 stale_binding when it changed since. Only with kiro_agent as the one other field.
+    """
+    kiro_agent: str | None = None
+    max_workers: int | None = None
+    model: str | None = None
+    """
+    A model id; an empty string follows the default, and null is 400 invalid_request.
+    """
+    reasoning_effort: str | None = None
+    session_color: str | None = None
+    show_sessions_in_list: bool | None = None
+    source: str | None = None
+    star_order: int | None = None
+    starred: bool | None = None
+    starters: list[str] | None = None
+    triggers: str | None = None
+    worker_conducts: bool | None = None
+    worker_model: str | None = None
+    worker_reasoning_effort: str | None = None
+    workspace: str | None = None
+    """
+    A workspace name; a blank one is 400 invalid_request.
+    """
+
+
 class OwnerBotGoals(BaseModel):
     """
     A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
@@ -911,6 +1049,10 @@ class OwnerBotGoals(BaseModel):
     schedules: dict[str, Any]
     slug: str
     spend: dict[str, Any] | None = None
+
+
+class OwnerBotRemoved(BaseModel):
+    ok: bool
 
 
 class Plan(BaseModel):

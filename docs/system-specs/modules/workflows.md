@@ -2043,7 +2043,12 @@ A rerun keeps the fallback `title` and `folder` its run was launched with, so a
 rerun whose chat slot is gone lands in the same titled, filed slot as the run it
 repeats.
 
-When the originating chat slot is gone at delivery (the common case for a
+The originating chat slot is the open tab showing the run's session: the key's
+fold (`dashboard_slot_key`), or the published tab name when that is an open Task
+Runner result chat (`task-review-<token>`). A `workflow-<run>` result tab is not
+an originating chat and never receives a second run's result; the lookup keeps
+the fold for its key, so a second run mints its own `workflow-<run_id>` tab. When
+the originating chat slot is gone at delivery (the common case for a
 webhook-driven run, whose ephemeral session is destroyed when its turn ends),
 `inject_workflow_result` falls back to a dedicated `workflow-<run_id>` slot
 instead, titled `Workflow: <name or run_id>` and unfiled. `workflow_run` takes

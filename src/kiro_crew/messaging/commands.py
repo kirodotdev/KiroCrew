@@ -80,7 +80,11 @@ from kiro_crew.messaging.empty_turn_copy import (
 from kiro_crew.messaging.queue_drain import entries_queued_by
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, ReceiptSurface, short
 from kiro_crew.messaging.turn_bracket import arm_cancelled_turn
-from kiro_crew.safety_override import describe_grant_lifetime, safety_override
+from kiro_crew.safety_override import (
+    ARM_REFUSED_TEXT,
+    describe_grant_lifetime,
+    safety_override,
+)
 from kiro_crew.security import redact
 from kiro_crew.sel import sel
 from kiro_crew.session_lifecycle import (
@@ -418,7 +422,7 @@ async def run_yolo_command(
                 f"{YOLO_SCOPE_NOTE} Denied-by-policy tools are still blocked."
             )
         else:
-            reply = "❌ Couldn't turn YOLO on (audit system unavailable)."
+            reply = ARM_REFUSED_TEXT
             outcome = "denied"
     elif action == YOLO_OFF:
         from kiro_crew import kept_grants

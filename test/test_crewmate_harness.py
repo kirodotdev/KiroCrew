@@ -991,6 +991,44 @@ class TestAHarnessChangeReloadsTheLiveChat:
         assert KiroCrewConfig.load().agents["atlas"].approval_mode == "normal"
         self._untouched(chat, before)
 
+    @pytest.mark.asyncio
+    async def test_a_masked_starter_refuses_before_the_chat_is_torn_down(self, chat, monkeypatch):
+        """Another process saves a starter the API would mask after the handler
+        read; the Owner route's starters list is refused before the live chat is
+        reloaded."""
+        from kiro_crew.dashboard import chat_handlers
+        from kiro_crew.dashboard.handlers.update_request_keys import REQ_REFUSE_MASKED_STARTERS
+
+        masked = "Use " + github_classic(seed=21)
+        real_key = chat_handlers.effective_session_key
+        wrote: list[bool] = []
+
+        def cli_write_then_key(slot):
+            if not wrote:
+                wrote.append(True)
+                other = KiroCrewConfig.load()
+                other.agents["atlas"].starters = ["Plan my day", masked]
+                other.save()
+            return real_key(slot)
+
+        @web.middleware
+        async def arm(request, handler):
+            request[REQ_REFUSE_MASKED_STARTERS] = True
+            return await handler(request)
+
+        chat.app.middlewares.append(arm)
+        monkeypatch.setattr(chat_handlers, "effective_session_key", cli_write_then_key)
+        before = [dict(m) for m in chat.slot.messages]
+        status, data = await self._put(chat.app, {"acp_backend": "claude", "starters": ["Next"]})
+
+        assert status == 409, data
+        assert data["code"] == "starters_masked"
+        assert wrote == [True]
+        chat.state.sessions.reset.assert_not_awaited()
+        assert chat.order == []
+        assert KiroCrewConfig.load().agents["atlas"].starters == ["Plan my day", masked]
+        self._untouched(chat, before)
+
     @pytest.mark.parametrize("bound", [False, True])
     @pytest.mark.asyncio
     async def test_with_no_live_chat_it_is_a_plain_save(self, chat, bound):
