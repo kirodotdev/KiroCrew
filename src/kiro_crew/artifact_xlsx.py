@@ -9,6 +9,7 @@ formula, ``007`` keeps its zeros, and inline marks stay characters.
 from __future__ import annotations
 
 import io
+import re
 from typing import Any
 
 from kiro_crew.artifact_docx import MAX_CHARS, _xml_safe
@@ -21,6 +22,10 @@ MAX_CELLS = 0x10000
 MAX_CELL_CHARS = 32_767  # the longest text one cell holds in the common spreadsheet format
 _TITLE_CHARS = 31  # the longest sheet title, in UTF-16 units: an emoji counts two
 _TITLE_FORBIDDEN = "[]:*?/\\"  # the characters a sheet title cannot hold
+#: The underscore that opens a typed ``_xHHHH_``. Cell text in the format is an escaped string
+#: (ECMA-376 ``ST_Xstring``): an app reads ``_x0020_`` as a space, so that underscore is written
+#: as its own escape, ``_x005F_``, and the cell reads back as typed. openpyxl writes none.
+_ESCAPE_LIKE = re.compile(r"_(?=x[0-9A-Fa-f]{4}_)")
 
 
 def _cut(text: str, units: int) -> str:
@@ -141,6 +146,13 @@ def build(text: str) -> bytes:
     tables = _tables(_xml_safe(text).replace("\r\n", "\n").replace("\r", "\n"))
     if not tables:
         raise NoTables("no table")
+    # Every cell is escaped and checked before the workbook opens its temporary files, as the
+    # escapes can take a cell past the limit that openpyxl would cut it short at.
+    for _, rows in tables:
+        for row in rows:
+            row[:] = [_ESCAPE_LIKE.sub("_x005F_", value) for value in row]
+            if any(len(value) > MAX_CELL_CHARS for value in row):
+                raise XlsxTooLarge("cell")
     # openpyxl is imported here, not at module scope: only a spreadsheet export needs it.
     from openpyxl import Workbook  # type: ignore[import-untyped]
     from openpyxl.cell import WriteOnlyCell  # type: ignore[import-untyped]
