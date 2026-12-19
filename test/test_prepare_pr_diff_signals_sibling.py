@@ -10,6 +10,7 @@ The unit-level rules of the check live in test_sibling_list_check.py.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -166,6 +167,29 @@ def test_a_lower_code_wins_over_the_sibling_code(tmp_path: Path) -> None:
     rc, out = _run(repo, "## What changed\n\nnothing named here.\n")
     assert rc == 20, out
     assert "SIBLING SWEEP (error):" in out  # still printed: all checks run before any exit
+
+
+def test_sibling_check_does_not_run_git_from_the_checkout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = _make_repo(tmp_path, enforce_from="2000-01-01", subject="fix: send once")
+    marker = repo / "checkout-git-ran"
+    fake = "#!/bin/sh\n: > {}\nexit 99\n".format(shlex.quote(os.fspath(marker)))
+    for name in ("git", "git.exe"):
+        path = repo / name
+        path.write_text(fake, encoding="utf-8")
+        path.chmod(0o755)
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", "." + os.pathsep + os.environ.get("PATH", ""))
+    rc = ds.sibling_check(BODY_HEAD + GOOD_SWEEP, "main")
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert "Sibling sweep section present." in out
+    assert not marker.exists()
 
 
 def test_the_exit_code_is_documented_where_agents_read_it() -> None:
