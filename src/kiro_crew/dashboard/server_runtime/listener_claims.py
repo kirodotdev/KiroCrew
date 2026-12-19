@@ -215,12 +215,15 @@ def _register_listener_guard_shutdown(app: web.Application, state: DashboardStat
     nothing and leaves the secondary's handler installed on the loop for good.
     The entry-port guards are armed between the two
     (:func:`_arm_entry_listener_guards`), so they are detached between them,
-    newest first.
+    newest first. The tailnet-direct and SSM guards are armed after the entry
+    guards and before the secondary one (:func:`_arm_feature_listener_guards`),
+    so they are detached after the secondary, newest first.
     """
 
     async def _listener_guard_shutdown(app_: web.Application) -> None:
         guards = [
             getattr(state, "_secondary_listener_guard", None),
+            *reversed(getattr(state, "_feature_listener_guards", ())),
             *reversed(getattr(state, "_entry_listener_guards", ())),
             getattr(state, "_listener_guard", None),
         ]
@@ -521,6 +524,68 @@ def _reclose_entry_listeners(state: DashboardState, ref: Any) -> None:
         return
     for guard in getattr(state, "_entry_listener_guards", ()):
         release_site(guard.site)
+
+
+def _arm_feature_listener_guards(
+    state: DashboardState,
+    runner: web.AppRunner,
+    sites: Sequence[web.BaseSite],
+    name: str,
+) -> None:
+    """Watch the tailnet-direct or SSM listeners and rebind one if it dies. Windows only.
+
+    The same Windows defect as :func:`_arm_listener_guard`: one failed ``accept()``
+    closes a LISTEN socket for good while the process lives on. These sites are
+    plain ``TCPSite``s, so a rebind is a fresh ``TCPSite`` on the host, port and
+    ``reuse_address`` the dead one was given, and the gate that decides every
+    request on them (``SsmGate.owns`` by port, ``DirectGate.owns`` by address)
+    claims the rebound listener the same way. A site that closed before this ran
+    has no name to read, and the guard falls back to the host and port the site
+    was created with, which for these sites is the same name.
+
+    Two choices match the entry guards rather than the primary:
+
+    * The probe sends nothing (:func:`_entry_listener_probe`): ``/api/live`` on
+      these ports is a request their gate judges, so each probe would be one more
+      refused or whois-checked request. The open-socket check and the loop's
+      ``Accept failed`` report are the two signs of the defect.
+    * Giving up logs and leaves the listener closed. These listeners are features
+      the owner turned on beside the gateway's own, and ending a gateway that still
+      serves its own listener would turn one lost feature into an outage.
+
+    Call it right after the sites start and before the secondary guard is armed:
+    the shutdown hook stops the guards in the reverse of that order
+    (:func:`_register_listener_guard_shutdown`).
+    """
+    if not platform_compat.IS_WINDOWS:
+        return
+
+    def _given_up(reason: str) -> None:
+        logger.error(
+            "The %s listener was closed after a failed connection and could not be "
+            "bound again (%s); it stays closed until the gateway restarts",
+            name,
+            reason,
+        )
+
+    guards = getattr(state, "_feature_listener_guards", None)
+    if guards is None:
+        guards = []
+        state._feature_listener_guards = guards
+    for site in sites:
+        if not isinstance(site, web.TCPSite):
+            continue
+        if not getattr(getattr(site, "_server", None), "sockets", None):
+            continue
+        guard = ListenerGuard(
+            runner,
+            site,
+            shutdown_event,
+            probe=_entry_listener_probe,
+            on_give_up=_given_up,
+        )
+        guard.arm()
+        guards.append(guard)
 
 
 def _listener_closed_before_arming(state: DashboardState) -> str:

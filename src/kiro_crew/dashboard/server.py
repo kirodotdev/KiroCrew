@@ -316,6 +316,7 @@ from kiro_crew.dashboard.server_runtime.listener import (  # noqa: F401
 )
 from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
     _arm_entry_listener_guards,
+    _arm_feature_listener_guards,
     _arm_listener_guard,
     _arm_secondary_listener_guard,
     _close_entry_port,
@@ -1485,9 +1486,10 @@ async def start_dashboard(
     if _direct is not None:
         from kiro_crew.dashboard import tailnet_direct_listener
 
-        await tailnet_direct_listener.start_after_bind(
+        _direct_sites = await tailnet_direct_listener.start_after_bind(
             app, runner, _bound_port, _cfg, _direct, local_only=local_only
         )
+        _arm_feature_listener_guards(state, runner, _direct_sites, "tailnet direct")
     elif _shared_crew_preview:
         # Headless: finish the access set the placeholder stands in for.
         from kiro_crew.dashboard import tailnet_direct_listener
@@ -1497,9 +1499,10 @@ async def start_dashboard(
     if _ssm_ref is not None:
         from kiro_crew.dashboard import ssm_gate
 
-        await ssm_gate.start_after_bind(
+        _ssm_sites = await ssm_gate.start_after_bind(
             app, runner, _cfg.dashboard.shared_crew, _bound_port, _ssm_ref
         )
+        _arm_feature_listener_guards(state, runner, _ssm_sites, "SSM")
     # The loopback site an MCP-registry account's catalog points Crew's servers
     # at, imported and bound only where registry mode is declared; a held port
     # is logged and only costs governed KAS sessions those servers.

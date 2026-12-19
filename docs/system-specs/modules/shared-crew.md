@@ -204,6 +204,17 @@ owner login. Loopback is unchanged. Off keeps the loopback-only listener; a chan
 applies at the next gateway start. The bind is fixed at start; a Tailscale that starts later, or
 an address change, needs a gateway restart.
 
+On Windows one failed accept closes a listening socket for good, so each direct site
+gets a listener guard, as the SSM site does (`_arm_feature_listener_guards` in
+`server_runtime/listener_claims.py`; none is armed on Linux and macOS). A guard
+rebinds the same address, port and `reuse_address` on a fresh `TCPSite`, so the
+rebound listener is claimed by `DirectGate.owns` as before. Its probe sends no
+request; it checks that the listening socket is open and hears a failed accept from
+the event loop. A guard that cannot rebind logs an error and leaves that listener
+closed until the next gateway start; the gateway keeps running. The guards are armed
+after the entry guards and before the second loopback family's, and the shutdown hook
+stops them in the reverse order.
+
 A request is on the direct listener when the local end of its TCP connection is one
 of those addresses (`DirectGate.owns`). `token_auth_middleware` decides it before
 any token is read:
@@ -1015,6 +1026,11 @@ configuration, credentials or profiles, and no process is started. The result is
 `no_target`, `port_in_use` or `bind_failed`). An enterprise `dashboard_origins` policy that
 does not name the two SSM origins is a ceiling (`ssm_gate._origins_permitted`, audited as
 `ssm_listener`): the listener stays off with reason `governed`, nothing is bound, and the three `/api/shared-crew/ssm` routes answer 404.
+
+On Windows the SSM site has a listener guard (`_arm_feature_listener_guards`), the
+same as a direct site's: it rebinds `127.0.0.1:<ssm_port>` after a failed accept
+closes the listener, sends no probe request, and on giving up logs an error and leaves
+the listener closed while the gateway keeps running.
 
 The SSM origins are never added to the `allowed_origins` set every listener shares: the origin check adds them per request, and only for a request that arrived on the SSM port (`origin._ssm_origins_for`), so a local process squatting that port on the other loopback family gains no cross-port CSRF reach into the dashboard.
 

@@ -839,7 +839,8 @@ _DASHBOARD_BOOT = tuple("""
     _kick_crewmate_prune _kick_pinned_order_load _kick_default_app_installs
     _kick_builtin_adoption_staging _kick_interrupted_update_sweep _kick_app_backend_backstop
     _start_unix_site
-    _start_secondary_loopback_site subprocess_executor _note_listener_sidecar
+    _start_secondary_loopback_site _arm_feature_listener_guards
+    subprocess_executor _note_listener_sidecar
     _reconcile_listener_publication _kick_workflow_initialization
     _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
     _kick_local_decision_model _kick_knowledge_orphan_reclaim _kick_owner_only_sweep
