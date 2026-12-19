@@ -278,7 +278,12 @@ def _hold_pass(
         path = key.split(".")
         if key in _SKIP_PERMISSION_SPELLINGS:
             # One setting under three spellings: judged once, as the loader reads it.
-            incoming_on = _skips(effective(installed), non_bool_is_on=True)
+            same = all(
+                _canon(_get(effective(installed), k.split(".")))
+                == _canon(_get(ours_doc, k.split(".")))
+                for k in _SKIP_PERMISSION_SPELLINGS
+            )
+            incoming_on = not same and _skips(effective(installed), non_bool_is_on=True)
             if not skip_held and incoming_on and not _skips(ours_doc, non_bool_is_on=False):
                 skip_held = True
                 for spelling in _SKIP_PERMISSION_SPELLINGS:

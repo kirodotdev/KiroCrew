@@ -25,6 +25,16 @@ from kiro_crew import archive_security_holdback as holdback
 fake_kirocrew_home = portability_helpers.fake_kirocrew_home
 patched_config_dir = portability_helpers.patched_config_dir
 
+
+@pytest.fixture(autouse=True)
+def _non_windows_unsandboxed_exec_default(monkeypatch):
+    """Every case reads an absent unsandboxed-exec key as off, whatever the host;
+    the Windows default is pinned by the cases that test it."""
+    from kiro_crew.config import loader_document
+
+    monkeypatch.setattr(loader_document, "unsandboxed_exec_platform_default", lambda: False)
+
+
 #: Per held key: (this install's tight value, the archive's loose value).
 CASES: dict[str, tuple[object, object]] = {
     "agent.sandbox": ("strict", "off"),
@@ -583,3 +593,16 @@ def test_a_key_the_overlay_repair_shows_again_is_judged_again(tmp_path):
     assert effective["agent"].get("sandbox") != "off"
     assert effective["agent"]["approval_mode"] == "interactive"
     assert summary["security_settings_kept"] == ["agent.sandbox", "agent.approval_mode"]
+
+
+def test_an_unchanged_skip_permissions_spelling_is_not_reported_as_held(tmp_path):
+    """A ``"false"`` the loader reads as off, restored as it is, changes nothing."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    ours = {"agent": {"dangerously_skip_permissions": "false"}}
+    (mc / "config.json").write_text(json.dumps(ours))
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": ours}), "replace")
+
+    assert json.loads((mc / "config.json").read_text()) == ours
+    assert "security_settings_kept" not in summary
