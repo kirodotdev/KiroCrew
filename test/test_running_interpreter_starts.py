@@ -48,8 +48,9 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 pytestmark = pytest.mark.xdist_group(name="running_interpreter_starts")
 
 names_the_running_program = pytest.mark.skipif(
-    sys.platform != "linux" or not os.path.exists("/proc/self/exe"),
-    reason="only Linux names the program a process runs, at /proc/self/exe",
+    supervised_tree.supervisor_interpreter() != "/proc/self/exe",
+    reason="only Linux names the program a process runs, at /proc/self/exe, and only "
+    "where that program is the interpreter rather than the dynamic loader",
 )
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX spawns only")
 
@@ -445,6 +446,104 @@ def test_without_proc_every_start_keeps_the_path_this_process_started_from(
         assert argv[0] == sys.executable
     finally:
         os.unlink(sandbox._launcher_script_of(argv))
+
+
+@posix_only
+@pytest.mark.parametrize(
+    "loader",
+    [
+        "ld-linux-x86-64.so.2",
+        "ld-linux-aarch64.so.1",
+        "ld-musl-x86_64.so.1",
+        "ld-2.26.so",
+        "ld.so",
+        "ld-linux-x86-64.so.2 (deleted)",
+    ],
+)
+def test_under_a_dynamic_loader_every_start_keeps_the_path_this_process_started_from(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, loader: str
+) -> None:
+    """A runtime started as ``ld-linux... --library-path ... python`` runs the loader, so
+    ``/proc/self/exe`` names it; the loader would read ``-I`` as the program to load,
+    and the starts keep ``sys.executable`` instead. A loader an update replaced while
+    the gateway runs is named with `` (deleted)`` after its path, and counts too. The
+    path is resolved, so it names the interpreter file itself."""
+    (tmp_path / loader).write_bytes(b"")
+    running = tmp_path / "exe"
+    running.symlink_to(tmp_path / loader)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(supervised_tree, "_RUNNING_PROGRAM", str(running))
+    monkeypatch.setattr(sandbox, "_SHIM_ARGV_CACHE", {})
+    resolved = os.path.realpath(sys.executable)
+    assert supervised_tree.supervisor_interpreter() == resolved
+    assert supervised_tree.running_interpreter_path() == resolved
+    assert sandbox.spawn_shim_argv(sandbox.RLIMIT_PROFILE_TOOL)[0] == resolved
+
+
+@posix_only
+def test_under_a_dynamic_loader_a_start_never_runs_the_environments_interpreter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Under a loader the starts resolve ``sys.executable``, so a virtual environment's
+    ``bin/python`` symlink, which the sandbox can rewrite, is never what runs."""
+    (tmp_path / "ld-linux-x86-64.so.2").write_bytes(b"")
+    running = tmp_path / "exe"
+    running.symlink_to(tmp_path / "ld-linux-x86-64.so.2")
+    runtime = tmp_path / "runtime" / "python3.12"
+    runtime.parent.mkdir()
+    runtime.write_bytes(b"")
+    venv_python = tmp_path / "venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.symlink_to(runtime)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "executable", str(venv_python))
+    monkeypatch.setattr(supervised_tree, "_RUNNING_PROGRAM", str(running))
+    monkeypatch.setattr(sandbox, "_SHIM_ARGV_CACHE", {})
+    assert supervised_tree.supervisor_interpreter() == os.path.realpath(runtime)
+    assert supervised_tree.running_interpreter_path() == os.path.realpath(runtime)
+    assert sandbox.spawn_shim_argv(sandbox.RLIMIT_PROFILE_TOOL)[0] == os.path.realpath(runtime)
+
+
+@posix_only
+def test_under_a_dynamic_loader_a_repointed_symlink_is_not_followed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The resolved path is the one read at import: a sandboxed agent that repoints the
+    environment's ``bin/python`` afterwards does not choose what the next start runs."""
+    (tmp_path / "ld.so").write_bytes(b"")
+    running = tmp_path / "exe"
+    running.symlink_to(tmp_path / "ld.so")
+    runtime = tmp_path / "runtime" / "python3.12"
+    runtime.parent.mkdir()
+    runtime.write_bytes(b"")
+    venv_python = tmp_path / "venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.symlink_to(runtime)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "executable", str(venv_python))
+    monkeypatch.setattr(supervised_tree, "_RUNNING_PROGRAM", str(running))
+    monkeypatch.setattr(
+        supervised_tree, "_EXECUTABLE_AT_IMPORT", (str(venv_python), os.path.realpath(runtime))
+    )
+    planted = tmp_path / "planted"
+    planted.write_bytes(b"")
+    venv_python.unlink()
+    venv_python.symlink_to(planted)
+    assert supervised_tree.supervisor_interpreter() == os.path.realpath(runtime)
+    assert supervised_tree.running_interpreter_path() == os.path.realpath(runtime)
+
+
+@posix_only
+@pytest.mark.parametrize("program", ["python3.12", "ldconfig", "ld", "lld.so"])
+def test_a_program_that_is_not_a_loader_is_not_taken_for_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, program: str
+) -> None:
+    (tmp_path / program).write_bytes(b"")
+    running = tmp_path / "exe"
+    running.symlink_to(tmp_path / program)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(supervised_tree, "_RUNNING_PROGRAM", str(running))
+    assert supervised_tree.supervisor_interpreter() == str(running)
 
 
 @names_the_running_program
