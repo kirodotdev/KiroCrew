@@ -60,6 +60,7 @@ from kiro_crew.sandbox_seals import (
     _materialize_kiro_mcp_registry,
     _materialize_mate_ledger,
     _materialize_sealable_ceilings,
+    _refuse_if_symlink_leaf,
     _refuse_linked_models_leaf,
     _resolved_kiro_hooks_targets,
     _resolved_kiro_mcp_registry_targets,
@@ -1688,6 +1689,9 @@ def sandbox_exec_argv(
 
     # A Seatbelt deny on a linked models name covers the link, not the tree it points at.
     _refuse_linked_models_leaf()
+    # Likewise for ``channel-host``: a sandboxed process could plant a link there before
+    # the folder was sealed, and the rule would leave the state it points at writable.
+    _refuse_if_symlink_leaf(os.path.join(str(config_dir()), "channel-host"))
     # A pre-upgrade md-notebook staging temp holding the PAT sits at a name this profile
     # never denies (it names the state leaves and the staging directory, not an arbitrary
     # ``*.tmp`` sibling), so removing it is NOT Linux-only work. File materialisation
