@@ -163,6 +163,7 @@ SEAM_SITES: Mapping[str, tuple[str, ...]] = MappingProxyType(
             "slack/format.py",
             "slack/handler.py",
             "slack/transport_dispatch.py",
+            "slack/wake_turns.py",
         ),
     }
 )
