@@ -385,7 +385,10 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
         winner_line = ""
         if winner:
             winner_where = f" (applies only in {selector})" if selector else ""
-            winner_line = f"\nThe stored lesson that covers it{winner_where}: {winner}"
+            # A keyword match can say the opposite of the submission: name that
+            # winner as the lesson kept, never as one that covers it.
+            kept = "was kept" if reason == "higher_authority_overlap" else "covers it"
+            winner_line = f"\nThe stored lesson that {kept}{winner_where}: {winner}"
         # ``rule`` is the SUBMITTED text, not the stored lesson that claimed the
         # write. The old wording put it directly after "an existing stored lesson
         # already covers it", which reads as a quote OF that stored lesson -- so a
@@ -393,18 +396,23 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
         # not name what it lost to, leaving a blind ``learn_remove`` on a guessed
         # substring as the only recovery. Say which text this is, and name the
         # replace path for a submission that was meant to CORRECT a stale lesson.
-        if reason == "semantic_similarity":
-            # This reason means the stored near-duplicate OUTRANKS the write
+        if reason in ("semantic_similarity", "higher_authority_overlap"):
+            # These reasons mean the stored match OUTRANKS the write
             # (the user's own lesson, or a higher-confidence imported one).
             # Do NOT coach the remove-and-re-add path here: an automated
             # caller following it would delete the row the store just
             # protected and replace it with lower-authority guidance.
+            if reason == "semantic_similarity":
+                match = "a near-identical lesson with higher authority"
+                claim = "already covers it"
+            else:
+                match = "an overlapping lesson with higher authority"
+                claim = "was kept"
             return (
-                f"Lesson was NOT saved{detail}: a near-identical lesson with "
-                f"higher authority (set by the user, or imported at higher "
-                f"confidence) already covers it, and that stored lesson stays "
-                f"in effect. The text below is what was DROPPED -- it is NOT the "
-                f"stored lesson: {rule}{winner_line}\n"
+                f"Lesson was NOT saved{detail}: {match} (set by the user, or "
+                f"imported at higher confidence) {claim}, and that stored lesson "
+                f"stays in effect. The text below is what was DROPPED -- it is NOT "
+                f"the stored lesson: {rule}{winner_line}\n"
                 "Only the user can replace their own lesson; do not remove it on "
                 "their behalf."
                 f"{lost}"

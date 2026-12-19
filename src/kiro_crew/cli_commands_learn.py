@@ -387,7 +387,15 @@ def _learn(args: argparse.Namespace) -> None:
                     "changing one means `learn remove` then `learn add`."
                 )
             elif result.outcome is LessonWriteOutcome.DEDUPED:
-                covered = f"Not saved: an existing lesson already covers this ({result.reason})"
+                if result.reason == "higher_authority_overlap":
+                    # A keyword match can say the opposite of the submission: the
+                    # stored lesson was kept, it does not cover it.
+                    covered = (
+                        "Not saved: a stored lesson with higher authority overlaps this "
+                        f"one and was kept ({result.reason}); `learn list` shows it"
+                    )
+                else:
+                    covered = f"Not saved: an existing lesson already covers this ({result.reason})"
                 print(f"{covered}{lost}")
             else:
                 # REFUSED -- and any outcome a later change adds, which is deliberate:

@@ -33,7 +33,7 @@ class TestCliLearnAddReportsTheOutcome:
     whenever the vector store holds no lessons.
     """
 
-    def _run(self, tmp_path, negative=None, rule="prefer ruff over flake8", pre=None):
+    def _run(self, tmp_path, negative=None, rule="prefer ruff over flake8", pre=None, result=None):
         import argparse
 
         from kiro_crew import cli_commands
@@ -41,6 +41,8 @@ class TestCliLearnAddReportsTheOutcome:
         store = _store(tmp_path)
         if pre is not None:
             store.write_lesson(*pre)
+        if result is not None:
+            store.write_lesson = MagicMock(return_value=result)
         jsonl = MagicMock()
         args = argparse.Namespace(learn_action="add", rule=rule, category="tool", negative=negative)
         with (
@@ -82,6 +84,20 @@ class TestCliLearnAddReportsTheOutcome:
         jsonl.save_or_enrich.assert_not_called()
         assert exited is None
         assert "already covers this" in capsys.readouterr().out
+
+    def test_a_higher_authority_overlap_is_not_reported_as_covering_it(self, tmp_path, capsys):
+        """The keyword match kept the person's opposite rule; it does not cover this one."""
+        kept = LessonWriteResult(
+            LessonWriteOutcome.DEDUPED,
+            "higher_authority_overlap",
+            winner="Use dark mode in the dashboard.",
+        )
+        jsonl, exited = self._run(tmp_path, rule="Use light mode in the dashboard.", result=kept)
+        assert exited is None
+        out = capsys.readouterr().out
+        assert "Not saved" in out and "was kept" in out
+        assert "higher_authority_overlap" in out
+        assert "already covers" not in out
 
     def test_a_real_write_still_reports_saved(self, tmp_path, capsys):
         jsonl, exited = self._run(tmp_path)
@@ -811,13 +827,27 @@ class TestLearnAddToolReportsTheOutcome:
         assert "NOT the stored lesson" in text
         assert "learn_remove" in text
 
-    def test_semantic_dedup_reply_never_coaches_removing_the_protected_lesson(self):
-        """``semantic_similarity`` is only reachable when the stored row OUTRANKS
-        the write. Coaching the remove-and-re-add path there would walk an
-        automated caller through deleting the row the store just protected."""
-        text = self._call({"ok": False, "outcome": "deduped", "reason": "semantic_similarity"})
+    @pytest.mark.parametrize(
+        "reason, match, kept",
+        [
+            ("semantic_similarity", "near-identical", "covers it"),
+            # A keyword match can say the opposite of the submission.
+            ("higher_authority_overlap", "overlapping", "was kept"),
+        ],
+        ids=["semantic", "overlap"],
+    )
+    def test_authority_dedup_reply_never_coaches_removing_the_protected_lesson(
+        self, reason, match, kept
+    ):
+        """Both reasons are only reachable when the stored row OUTRANKS the write.
+        Coaching the remove-and-re-add path there would walk an automated caller
+        through deleting the row the store just protected."""
+        text = self._call(
+            {"ok": False, "outcome": "deduped", "reason": reason, "winner": "the user's rule"}
+        )
         assert "NOT saved" in text
-        assert "higher authority" in text
+        assert f"{match} lesson with higher authority" in text
+        assert f"The stored lesson that {kept}: the user's rule" in text
         assert "DROPPED" in text
         assert "NOT the stored lesson" in text
         assert "learn_remove" not in text
