@@ -480,6 +480,27 @@ describe('workspace tab close menu', () => {
     expect(screen.getByRole('tab', { name: /gone.md/ })).toBeTruthy()
   })
 
+  it('names an edited file whose disk copy is gone as a last copy, not only as unsaved edits', async () => {
+    // The buffer holds the whole file once its disk copy is gone, so the batch
+    // warns that the file itself is lost, as the single × does.
+    fileReadMock.mockResolvedValue({ ok: false, status: 404, text: '', binary: false, truncated: false, redacted: false, lossy: false })
+    renderPanel()
+    act(() => {
+      panelController.openFile('/tmp/gone-draft.md', 'saved')
+      panelController.patchTab('file:/tmp/gone-draft.md', { content: 'unsaved' })
+      panelController.openView('browser')
+    })
+    fireEvent.contextMenu(screen.getByRole('tab', { name: /Preview/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close all tabs' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('These files are not on disk; closing them discards their only remaining copy.')).toBeTruthy()
+    expect(within(dialog).queryByText('These files have unsaved edits that will be lost.')).toBeNull()
+    expect(within(dialog).getByText('gone-draft.md')).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: 'Discard and close' })).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('tab', { name: /gone-draft.md/ })).toBeTruthy()
+  })
+
   it('closes a tab holding only the seeded "file not found" placeholder without asking', async () => {
     // The placeholder is no copy of the file, so its gone disk copy leaves nothing to keep.
     fileReadMock.mockResolvedValue({ ok: false, status: 404, text: '', binary: false, truncated: false, redacted: false, lossy: false })
@@ -648,5 +669,51 @@ describe('workspace tab close menu', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('side panel all-tabs menu close', () => {
+  beforeEach(() => { localStorage.clear(); __resetPanelTabs(); fileReadMock.mockResolvedValue({ ok: true, status: 200, text: '', binary: false, truncated: false, redacted: false, lossy: false }) })
+  const openAllTabs = () => {
+    act(() => { fireEvent.pointerDown(screen.getByTestId('all-tabs-trigger'), { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
+  }
+
+  it('offers Close all tabs only once two tabs are open', () => {
+    renderPanel()
+    act(() => { panelController.openView('issues') })
+    openAllTabs()
+    expect(screen.queryByTestId('side-panel-tabs-close-all')).toBeNull()
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+    act(() => { panelController.openView('browser') })
+    openAllTabs()
+    expect(screen.getByRole('menuitem', { name: 'Close all tabs' })).toBeTruthy()
+  })
+
+  it('closes every tab but the fixed views', async () => {
+    renderPanel()
+    act(() => {
+      panelController.openView('issues')
+      panelController.openView('browser')
+    })
+    openAllTabs()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close all tabs' }))
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /Preview/ })).toBeNull())
+    expect(screen.queryByRole('tab', { name: /Issues/ })).toBeNull()
+    expect(screen.getByRole('tab', { name: 'Files' })).toBeTruthy()
+  })
+
+  it('asks before it discards file edits, as the chip menu does', async () => {
+    renderPanel()
+    act(() => {
+      panelController.openFile('/tmp/draft.md', 'saved')
+      panelController.patchTab('file:/tmp/draft.md', { content: 'unsaved' })
+      panelController.openView('browser')
+    })
+    openAllTabs()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close all tabs' }))
+    expect(await screen.findByText('Discard unsaved changes?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('tab', { name: /draft.md/ })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /Preview/ })).toBeTruthy()
   })
 })

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
-import { Pin, X } from 'lucide-react'
+import { Pin, X, XSquare } from 'lucide-react'
 import { Reorder, useReducedMotion } from 'framer-motion'
 import { shallowEqual } from 'react-redux'
 import { AllTabsMenu, type AllTabsRow } from './AllTabsMenu'
@@ -156,7 +156,7 @@ function ReorderableSessionTab({ value, tabRef, style, className, instant, child
  * strips call them, so the shared behaviour has one owner and the two shells
  * stay separate.
  */
-const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, activeKey, cue, connected = true, onSelect, onClose, onReorder, onTogglePin }: {
+const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, activeKey, cue, connected = true, onSelect, onClose, onCloseOthers, onReorder, onTogglePin }: {
   tabs: readonly string[]
   /**
    * Pinned tabs (#22775). A pinned tab keeps its pin shown; its close button
@@ -175,6 +175,12 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
   connected?: boolean
   onSelect: (key: string) => void
   onClose: (key: string) => void
+  /**
+   * Close every tab but the active and pinned ones, from the all-tabs menu.
+   * Offered while at least one such tab is open. Works offline, like a
+   * single close.
+   */
+  onCloseOthers?: () => void
   /**
    * The whole new tab order: each step of a drag (a mouse or pen press, or a
    * touch hold) as the held tab crosses a neighbour, or Ctrl/Cmd+Shift+Arrow
@@ -380,6 +386,7 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
   if (tabs.length < 2) return null
 
   const instant = reduceMotion || freeze !== null
+  const closeOthers = tabs.some(k => k !== activeKey && !pinned.includes(k)) ? onCloseOthers : undefined
   const menuRows: AllTabsRow[] = []
   const items = tabs.map((key, i) => {
     // An untitled tab reads "Untitled session", never its key; the key
@@ -603,6 +610,14 @@ const SessionTabStrip = memo(function SessionTabStrip({ tabs, pinned = NO_PINS, 
         label={i18nT('pages.chat.sidePanel.all_tabs')}
         offlineVerb={connected ? undefined : i18nT('utils.offline.switch_sessions')}
         connecting={gatewayConnecting}
+        // "Other", not "all": the session on screen is always a tab, so a
+        // close-all keeps it. Pinned tabs stay as well, as they do for ×.
+        footer={closeOthers ? {
+          label: i18nT('components.bottomTerminalPanel.close_other_tabs'),
+          icon: <XSquare size={13} />,
+          onSelect: () => { setFreeze(null); closeOthers() },
+          testId: 'session-tabs-close-others',
+        } : undefined}
       />
     </div>
   )

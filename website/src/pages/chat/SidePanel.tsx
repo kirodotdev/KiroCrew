@@ -6,7 +6,7 @@ import { AllTabsMenu } from '../../components/AllTabsMenu'
 import { useSidePanelTabNav } from './SidePanelTabNav'
 import { iconForKind } from './SidePanelTabIcons'
 import { Reorder } from 'framer-motion'
-import { Plus, MoreHorizontal, Globe, Layers, PanelRight, PanelBottom } from 'lucide-react'
+import { Plus, MoreHorizontal, Globe, Layers, PanelRight, PanelBottom, XSquare } from 'lucide-react'
 import { SidePanelDockHost, SidePanelGlyph } from '../../components/SidePanelGlyph'
 import ActivityViewer from './ActivityViewer'
 // Loaded with its tab, not the shell: the panel (attention cards, tile lists,
@@ -736,14 +736,15 @@ export default function SidePanel({
     // buffers, which are an envelope rather than the file, and the seeded
     // "file not found" placeholder, which is no copy at all, are excluded. A
     // working-tree diff tab carries the file's full text too, and its single ×
-    // runs the same guard, so it is preflighted alongside file tabs. Dirty
-    // tabs are named separately below.
-    const cleanFiles = targets.filter(tab =>
-      (tab.kind === 'file' || tab.kind === 'wtdiff') && tab.content === tab.savedContent
+    // runs the same guard, so it is preflighted alongside file tabs. A dirty
+    // tab is read too: once its disk copy is gone, closing it loses the whole
+    // file, not only the edits, so it is named as a last copy below.
+    const preflight = targets.filter(tab =>
+      (tab.kind === 'file' || tab.kind === 'wtdiff')
       && !tab.binary && !tab.placeholder && (tab.content ?? '') !== '' && !!tab.path)
     const lastCopy: PanelTab[] = []
     const unread: PanelTab[] = []
-    await Promise.all(cleanFiles.map(async tab => {
+    await Promise.all(preflight.map(async tab => {
       try {
         const r = await fetchFileRead(tab.path!)
         // 404 = gone from disk; any other non-ok (or a transport throw) is a
@@ -760,13 +761,16 @@ export default function SidePanel({
     const live = new Map(tabsRef.current.map(t => [t.id, t]))
     const liveTargets = targets.map(t => live.get(t.id)).filter((t): t is PanelTab => !!t)
     const dirty = liveTargets.filter(tab => tab.kind === 'file' && tab.content !== tab.savedContent)
-    // A file that turned dirty during the read is no longer a silent last-copy
-    // close — it is named under the unsaved-edits list instead.
     const dirtyIds = new Set(dirty.map(t => t.id))
-    const lastCopyLive = lastCopy.filter(t => !dirtyIds.has(t.id))
+    // A file gone from disk is named as a last copy whether or not it holds
+    // edits (including one edited during the read): closing it loses the whole
+    // file. Every other dirty file is named under the unsaved-edits list.
+    const goneIds = new Set(lastCopy.map(t => t.id))
+    const lastCopyLive = liveTargets.filter(t => goneIds.has(t.id))
+    const unsavedOnly = dirty.filter(t => !goneIds.has(t.id))
     const unreadLive = unread.filter(t => !dirtyIds.has(t.id))
     const ask = batchCloseConfirm(
-      dirty.map(tab => ({ name: tab.title, path: tab.path })),
+      unsavedOnly.map(tab => ({ name: tab.title, path: tab.path })),
       shells,
       lastCopyLive.map(tab => ({ name: tab.title, path: tab.path })),
       unreadLive.map(tab => ({ name: tab.title, path: tab.path })),
@@ -1066,7 +1070,21 @@ export default function SidePanel({
         <div aria-hidden="true" className="flex-1 min-w-0" />
         {/* Every open tab, for the ones the scrollers clip. Fixed at the trailing
             edge, outside both scrollers, so it never scrolls away or reads as part of +. */}
-        <AllTabsMenu groups={tabNav.groups} currentId={activeId} onSelect={tabNav.onSelect} label={i18nT('pages.chat.sidePanel.all_tabs')} />
+        {/* Close all runs the chip menu's batch close: the pinned views stay,
+            and unsaved edits, last copies and live shells are asked about
+            first. From two tabs, because one tab's own × closes it. */}
+        <AllTabsMenu
+          groups={tabNav.groups}
+          currentId={activeId}
+          onSelect={tabNav.onSelect}
+          label={i18nT('pages.chat.sidePanel.all_tabs')}
+          footer={dynamicTabs.length >= 2 ? {
+            label: i18nT('components.bottomTerminalPanel.close_all_tabs'),
+            icon: <XSquare size={13} />,
+            onSelect: () => handleCloseTabs(dynamicTabs),
+            testId: 'side-panel-tabs-close-all',
+          } : undefined}
+        />
         {/* Panel chrome, trailing edge. Collapse (frequent) stays a one-tap
             button; the rarely-used dock toggle moves into a ⋯ menu so the two
             panel-square glyphs are never adjacent look-alikes. A permanent
