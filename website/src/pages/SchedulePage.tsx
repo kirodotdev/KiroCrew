@@ -147,6 +147,19 @@ export const BULK_DELETE_TOKEN = 'delete'
  */
 const queryErrorMessage = (e: unknown) =>
   e instanceof Error && e.message ? e.message : i18nT('pages.schedulePage.failed')
+
+/** The catalog key for each reason code a row's `mcp_missing` carries (cron_service/mcp_check). */
+const MCP_REASON_KEY: Readonly<Record<string, string>> = {
+  not_set_up: 'pages.schedulePage.mcp_reason_not_set_up',
+  switched_off: 'pages.schedulePage.mcp_reason_switched_off',
+  not_signed_in: 'pages.schedulePage.mcp_reason_not_signed_in',
+  program_not_found: 'pages.schedulePage.mcp_reason_program_not_found',
+}
+
+/** A missing server's reason in the page's language, or the backend's English
+ *  `reason` when its code is absent (an older gateway) or unknown. */
+const mcpReason = (m: { reason: string; code?: string }) =>
+  m.code && Object.hasOwn(MCP_REASON_KEY, m.code) ? i18nT(MCP_REASON_KEY[m.code]) : m.reason
 /**
  * Collapsed-by-default message cell. Shows a 1-line preview with a chevron;
  * click to toggle a <pre> block that preserves whitespace/indentation.
@@ -1148,6 +1161,7 @@ export default function SchedulePage() {
                       </Badge>
                     )}
                   </span>
+                  {j.mcp_missing?.length ? <Badge variant="warn" className="max-w-full text-[11px]" data-testid="cron-mcp-missing"><span className="truncate min-w-0">{i18nT('pages.schedulePage.mcp_missing', { names: j.mcp_missing.map(m => m.server).join(', ') })}</span><InfoTip text={j.mcp_missing.map(m => `${m.server}: ${mcpReason(m)}`).join('; ')} /></Badge> : null}
                 </TableCell>
                 {/* The compact label in the cell, the verbose one in the
                     tooltip. `schedule` is cron_descriptor prose -- 53 chars for

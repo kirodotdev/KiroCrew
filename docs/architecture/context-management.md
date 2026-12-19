@@ -84,7 +84,7 @@ begin on its own line; the assembly newline-terminates the caller's
 | 17 | `[Learned corrections …]`, then `[Learned experience …]` | vector `get_lessons_context`, else `lessons.jsonl` | `lessons` group; standing rules in the first block, `on_topic` past findings in the second, which a request overlapping none of them leaves as a notice only |
 | 18 | `## Recent Session Context` | `conversation_log.recent_with_provenance` | `memory` group; left out on the first turn after a conversation reset (`/clear`, Reset conversation), when the dashboard turn passes `conversation_reset=True`, because its snippets would be the forgotten turns |
 | 19 | `[FOLDER STEERING …]` | `context_assembly/inclusion.py` → `_render_folder_steering_section`, bounded by `_STEERING_CAP` (a fixed allowance, not a share of the base) | every provider; non-member chat, `project` group, not a minimal run; a slim resume re-sends it under the post-compaction gate, unless the provider reports compaction (a member's envelope carries it instead) |
-| 20 | `[RESPONSE PREFERENCES]` | `_build_response_preferences_section` | reply-style level set; a Bot whose own Soul has its voice switch on (`member.member_soul`) gets the reply language only |
+| 20 | `[RESPONSE PREFERENCES]` | `_build_response_preferences_section` | reply-style level set; a Bot whose own Focus has its reply-style switch on (`member.member_soul`) gets the reply language only |
 | 21 | `[CONVERSATION HISTORY …]` | outer replay, `build_session_replay`; its header names what a text replay omits (tool calls, their results, unwritten reasoning) | compressed history passed |
 
 **The session head moves rows 1, 2 and 4a out of the message on KAS.** For a
@@ -759,7 +759,7 @@ spawn tools cannot drift:
 
 | Flag | Drops | Advertised rule |
 |---|---|---|
-| `include_memory` | preferences, activity index, semantic, provenance — and, for a V2 member, its briefing layer and manual anchors (§5) | false when the task is fully specified by the text you wrote |
+| `include_memory` | preferences, activity index, semantic, provenance — and, for a V2 member, its manual anchors (§5); no child gets the member's briefing, with or without this flag | false when the task is fully specified by the text you wrote |
 | `include_lessons` | learned corrections, user profile | false only when the child purely reads and reports |
 | `include_project` | `[PROJECT]`, `[DOCUMENTATION]`, steering | false when the work is outside the active project tree |
 
@@ -1005,7 +1005,7 @@ order — earlier outranks later, with one stated exception:
 | 1 `[MEMBER IDENTITY]` | product, derived | the crew's key (its short name), `display_name`, `description` + `triggers` in `config.json`. The head names both names: the display name is what the user sees and what a rename changes, the short name is a system identifier that stays | dashboard |
 | 2 `[HOW YOU WORK]` | product | `_MEMBER_HOW_YOU_WORK`, identical for every member except item 6 (below) | nobody |
 | 3 `[PERMANENT RULES]` | the user | `<data home>/member-records/member-rules/<slug>.json` | dashboard only |
-| 3c `[YOUR SOUL]` | the user | `<data home>/member-records/member-soul/<slug>.json`; below the rules and goals, read as a description, not a rule. While it is set, the project `SOUL.md` is left out of the member's essentials | dashboard only (the Bot editor's Soul section) |
+| 3c `[YOUR FOCUS]` (was `[YOUR SOUL]`) | the user | `<data home>/member-records/member-soul/<slug>.json`; below the rules and goals, read as a description, not a rule. While it is set, the project `SOUL.md` is left out of the member's essentials | dashboard only (the Bot editor's Focus section) |
 | 4 `[CURRENT ASSIGNMENT]` | the member, or the user when the member's spec mounts no file tool | `<data home>/members/<slug>/briefing.md` | the member's own file tools, when its spec mounts one; otherwise the user, by hand |
 
 The exception: layer 3's own header claims precedence over the whole section,

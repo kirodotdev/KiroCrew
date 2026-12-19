@@ -577,7 +577,7 @@ def _either_store(native: bool | None, saved: bool | None) -> bool | None:
     return None
 
 
-def _grant_presence_map(providers: list[Provider]) -> dict[str, bool | None]:
+def grant_presence_map(providers: list[Provider]) -> dict[str, bool | None]:
     """Each provider's grant verdict for the chat backend; see :func:`_grant_presence_maps`.
 
     Reads the chat backend itself (:func:`chat_backend_is_kas`). Blocking.
