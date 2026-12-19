@@ -1274,6 +1274,13 @@ def _windows_bash_prefix() -> str | None:
     return None
 
 
+#: The second line of every Windows spec hook command. PowerShell ``-Command``
+#: (kiro-cli v2) exits 1 for any failing program, so a deny hook's 2 would read
+#: as a warning; this line exits with the hook's own code. cmd.exe runs only the
+#: first line of a ``/c`` command, so the other two readers never run it.
+_WINDOWS_EXIT_CODE_LINE = "\nexit $LASTEXITCODE"
+
+
 def _spec_hook_command(path: str) -> str:
     """The command a validated hook *path* is written into a kiro-cli spec as.
 
@@ -1284,10 +1291,16 @@ def _spec_hook_command(path: str) -> str:
     the file association, which gives the script neither the event on stdin nor its exit
     code. Without that bash it is written like any other path, with a warning. A path with
     a space is handed to System32's ``cmd.exe /d /c`` double-quoted, the one form all three
-    run as the one program it names; any other Windows path is written as it is.
+    run as the one program it names; any other Windows path is written as it is. Each
+    Windows form ends with :data:`_WINDOWS_EXIT_CODE_LINE`.
     """
     if not platform_compat.IS_WINDOWS:
         return shlex.quote(path)
+    return _windows_spec_hook_form(path) + _WINDOWS_EXIT_CODE_LINE
+
+
+def _windows_spec_hook_form(path: str) -> str:
+    """The line cmd.exe runs for *path*: :func:`_spec_hook_command` on Windows."""
     if path.lower().endswith(".sh"):
         prefix = _windows_bash_prefix()
         if prefix is not None:
@@ -1303,14 +1316,26 @@ def _spec_hook_command(path: str) -> str:
     return f'{_windows_cmd_prefix()}{path}"'
 
 
+def _spec_hook_line(command: str) -> str:
+    """A spec hook's *command* as cmd.exe runs it: without the PowerShell exit line.
+
+    Kiro Crew runs a spec hook through ``cmd.exe``, so it reads, vets and matches the
+    command it runs. Only on Windows, where the writer adds the line.
+    """
+    if platform_compat.IS_WINDOWS and command.endswith(_WINDOWS_EXIT_CODE_LINE):
+        return command[: -len(_WINDOWS_EXIT_CODE_LINE)]
+    return command
+
+
 def _spec_hook_script(command: str) -> str:
     """A spec hook's *command* with each Windows form :func:`_spec_hook_command` writes read back.
 
     Applied to an agent spec's own hooks only, so a ``~/.kiro/hooks/*.json`` file or a
     Hooks-page hook that names an autoimported script by exactly its path still matches
     the spec's copy when that absolute path, an existing file, has a space or is a ``.sh``
-    script. Every other command comes back as it is.
+    script. Every other command comes back as :func:`_spec_hook_line` reads it.
     """
+    command = _spec_hook_line(command)
     if platform_compat.IS_WINDOWS and command.endswith('"'):
         bash_prefix = _windows_bash_prefix()
         for prefix in (_windows_cmd_prefix(), bash_prefix):
@@ -1383,8 +1408,15 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
             )
             continue
         existing = list(merged.get(event, []))
+        # Keyed by the line cmd.exe runs, so a bundled entry written without the
+        # PowerShell exit line still dedups the same hook.
         existing_keys = {
-            (e.get("command"), e.get("matcher")) for e in existing if isinstance(e, dict)
+            (
+                _spec_hook_line(e["command"]) if isinstance(e.get("command"), str) else None,
+                e.get("matcher"),
+            )
+            for e in existing
+            if isinstance(e, dict)
         }
         added = 0
         for entry in entries:
@@ -1460,7 +1492,7 @@ def _merge_kiro_hooks(hooks: dict, user_hooks: dict) -> dict:
                 agent_mod._sel_hook_rejected(event, entry["command"], "invalid matcher")
                 continue
             command = _spec_hook_command(resolved)
-            key = (command, matcher)
+            key = (_spec_hook_line(command), matcher)
             if key not in existing_keys:
                 sanitized = {"command": command}
                 if isinstance(matcher, str):

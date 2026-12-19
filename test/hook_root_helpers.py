@@ -97,3 +97,28 @@ def no_git_bash_fixture(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     It changes nothing on macOS or Linux.
     """
     _floor_monkeypatch.setattr(kiro_hooks, "_windows_bash_prefix", lambda: None)
+
+
+def spec_hook_lines(hooks: dict) -> dict:
+    """A spec's object-form *hooks* with each command as cmd.exe runs it.
+
+    On Windows the merge ends each user hook's command with PowerShell's exit line
+    (``kiro_hooks._WINDOWS_EXIT_CODE_LINE``); a module that pins which hooks the merge
+    keeps reads them without it. ``test_kiro_hooks_shell_command.py`` pins the line itself.
+    It changes nothing on macOS or Linux.
+    """
+    return {
+        event: (
+            [
+                (
+                    {**entry, "command": kiro_hooks._spec_hook_line(entry["command"])}
+                    if isinstance(entry, dict) and isinstance(entry.get("command"), str)
+                    else entry
+                )
+                for entry in entries
+            ]
+            if isinstance(entries, list)
+            else entries
+        )
+        for event, entries in hooks.items()
+    }

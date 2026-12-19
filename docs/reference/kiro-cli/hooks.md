@@ -83,6 +83,14 @@ An MCP tool arrives under its namespaced name, such as `@postgres/query`.
 
 There is no per-hook advisory/fail-open opt-out for PreToolUse.
 
+On Windows, kiro-cli's v2 engine runs a spec hook through PowerShell
+`-Command`, which reports 1 for any program that fails, so an exit 2 there
+would be a warning, not a deny. Kiro Crew writes each hook it puts in a spec
+(from `agent.kiro_hooks` and `~/.kiro/hooks`) with a second line,
+`exit $LASTEXITCODE`, which hands PowerShell the hook's own code. cmd.exe, which
+kiro-cli v3 and Kiro Crew's own runner use, runs only the first line. A hook you
+write into a spec by hand needs the same second line to deny under v2.
+
 ## Tool matching
 
 Use `matcher` field. Supports canonical names and aliases:

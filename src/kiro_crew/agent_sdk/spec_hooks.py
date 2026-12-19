@@ -620,6 +620,10 @@ def _hook(
     hook_file: bool = False,
 ) -> ScriptHook | None:
     command = entry.get("command")
+    if isinstance(command, str):
+        from kiro_crew.agent import _spec_hook_line  # circular import: agent imports hooks
+
+        command = _spec_hook_line(command)
     if isinstance(command, str) and len(command) > _MAX_COMMAND_LEN:
         _reject(
             agent_id,

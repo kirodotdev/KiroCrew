@@ -16,6 +16,7 @@ from hook_root_helpers import (  # noqa: F401
     admitted_tmp_path_fixture,
     hook_plant_root_fixture,
     no_git_bash_fixture,
+    spec_hook_lines,
 )
 from webhooks_api_helpers import _payload, _req
 
@@ -47,7 +48,8 @@ def _add_script() -> str:
 
 def _spec_commands(agents: Path) -> list[str]:
     spec = json.loads((agents / agent.AGENT_FILENAME).read_text(encoding="utf-8"))
-    return [entry["command"] for entry in spec["hooks"].get("preToolUse", [])]
+    hooks = spec_hook_lines(spec["hooks"])
+    return [entry["command"] for entry in hooks.get("preToolUse", [])]
 
 
 async def test_an_owner_rescan_puts_a_new_script_in_the_spec(agents_dir):

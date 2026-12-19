@@ -18,6 +18,7 @@ from hook_root_helpers import (  # noqa: F401
     admitted_tmp_path_fixture,
     hook_plant_root_fixture,
     no_git_bash_fixture,
+    spec_hook_lines,
 )
 
 # Shared with ``test_mcp_rebuild_reconsumption`` via a dedicated helpers module --
@@ -110,7 +111,9 @@ class TestKiroHooksMerge:
             for p in patches:
                 stack.enter_context(p)
             path = install_agent(clean=existing is None)
-        return json.loads(path.read_text(encoding="utf-8"))
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["hooks"] = spec_hook_lines(config["hooks"])
+        return config
 
     def test_user_hooks_appended_to_bundled(self, tmp_path: Path):
         """User kiro_hooks are appended after bundled hooks per event."""
@@ -162,7 +165,7 @@ class TestKiroHooksMerge:
         hook = self._make_hook(tmp_path, "audit.sh")
         bundled = {"postToolUse": [{"matcher": "execute_bash", "command": hook}]}
         user = {"postToolUse": [{"matcher": "execute_bash", "command": hook}]}
-        result = _merge_kiro_hooks(bundled, user)
+        result = spec_hook_lines(_merge_kiro_hooks(bundled, user))
         assert len(result["postToolUse"]) == 1
         assert result["postToolUse"][0] == {"matcher": "execute_bash", "command": hook}
 
@@ -271,7 +274,7 @@ class TestKiroHooksMerge:
 
         hook = self._make_hook(tmp_path)
         user = {"preToolUse": [{"command": hook, "matcher": "*", "shell": True, "env": {"X": "1"}}]}
-        result = _merge_kiro_hooks({}, user)
+        result = spec_hook_lines(_merge_kiro_hooks({}, user))
         assert result["preToolUse"] == [{"command": hook, "matcher": "*"}]
 
     @requires_symlinks
@@ -301,7 +304,7 @@ class TestKiroHooksMerge:
                 {"command": hook, "matcher": "*"},
             ]
         }
-        result = _merge_kiro_hooks({}, user)
+        result = spec_hook_lines(_merge_kiro_hooks({}, user))
         assert len(result["preToolUse"]) == 1
         assert result["preToolUse"][0] == {"command": hook, "matcher": "*"}
 
@@ -337,7 +340,7 @@ class TestKiroHooksMerge:
                 {"command": hook, "matcher": "*"},  # valid
             ]
         }
-        result = _merge_kiro_hooks({}, user)
+        result = spec_hook_lines(_merge_kiro_hooks({}, user))
         assert len(result["preToolUse"]) == 1
         assert result["preToolUse"][0]["matcher"] == "*"
 
@@ -352,7 +355,7 @@ class TestKiroHooksMerge:
                 {"command": hook, "matcher": "valid"},
             ]
         }
-        result = _merge_kiro_hooks({}, user)
+        result = spec_hook_lines(_merge_kiro_hooks({}, user))
         assert len(result["preToolUse"]) == 1
         assert result["preToolUse"][0]["matcher"] == "valid"
 
@@ -366,7 +369,7 @@ class TestKiroHooksMerge:
                 {"command": self._make_hook(tmp_path, f"{event}_{i}.sh")}
                 for i in range(_MAX_TOTAL_USER_HOOKS)
             ]
-        result = _merge_kiro_hooks({}, user)
+        result = spec_hook_lines(_merge_kiro_hooks({}, user))
         total = sum(len(v) for v in result.values() if isinstance(v, list))
         assert total == _MAX_TOTAL_USER_HOOKS
 
