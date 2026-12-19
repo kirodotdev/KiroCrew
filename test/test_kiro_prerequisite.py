@@ -155,6 +155,36 @@ class TestHostSandboxReadiness:
         repaired = await service.repair_agent_specs()
         assert repaired["sandbox_backend_available"] is available
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "kind,expected",
+        [("no_backend", "apparmor_userns"), ("transient", "")],
+    )
+    async def test_no_kiro_candidate_carries_the_detectors_remedy(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, expected: str
+    ) -> None:
+        """With no Kiro CLI the probe names no remedy, so the setup page's
+        sandbox card reads the host detector's; a transient failure names none."""
+        from kiro_crew import sandbox
+
+        monkeypatch.setattr(sandbox, "detect_backend", lambda **kwargs: "none")
+        monkeypatch.setattr(sandbox, "unavailable_kind", lambda: kind)
+        monkeypatch.setattr(sandbox, "unavailable_remedy", lambda: "apparmor_userns")
+        monkeypatch.setattr(
+            prerequisite_module, "find_kiro_cli_candidates", lambda *args, **kwargs: []
+        )
+        service = KiroPrerequisiteService(
+            platform_name="linux",
+            environ={"HOME": str(tmp_path), "PATH": ""},
+            home=tmp_path,
+            audit_writer=_no_audit,
+        )
+        status = await service.snapshot(force=True)
+        assert status["installed"] is False
+        assert status["sandbox_unavailable"] is False
+        assert status["sandbox_backend_available"] is False
+        assert status["sandbox_remedy"] == expected
+
 
 class TestKiroPrerequisiteHelpers:
     def test_identity_file_lockdown_precedes_content(
