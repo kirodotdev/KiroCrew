@@ -520,6 +520,14 @@ no-answer reply (`router_gate._run_refusal`).
    (`_turn_kas_wake_sid`) counts too. Each run's record is kept in memory until
    Kiro Crew restarts; past `MAX_ROUTED_RUNS` records, only those of runs the mirror
    no longer holds are dropped, oldest first, so a run the mirror holds keeps its own.
+   A Slack message from a sender the Bot lists, proven live, starts a plain turn
+   ([channel-host](channel-host.md), Whose message), with no channel mark, so a run
+   its model starts is recorded as a dashboard turn's: its steps follow the chat's
+   Trust and the gateway's YOLO as that turn's own calls do. Once that turn has
+   ended, its steps also get the chat's own YOLO, which the turn's own calls did
+   not, because the record keeps no word of whether the starting turn followed the
+   chat's mode. The same holds for a run a cron delivery's or a teammate's turn
+   starts. Both are listed for the hardening PR on approvals and refusals.
    A step of a run with no record (reattached after a restart, or an ended run the
    mirror let go that runs again) follows the chat's mode again. The turn that reads a
    run's end inherits the run's channel origin ("Observe", above), so a run its model

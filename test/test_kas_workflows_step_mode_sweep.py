@@ -256,10 +256,16 @@ def cloud_asks():
         yield
 
 
+@pytest.fixture
+def gateway_yolo(monkeypatch):
+    """YOLO is on the whole gateway in Settings, so the picker's YOLO is not refused."""
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
+
+
 @pytest.mark.parametrize("base", ["normal", "trust"])
 @pytest.mark.asyncio
 async def test_the_picker_set_to_yolo_runs_a_step_only_its_cloud_question_holds(
-    state, held, cloud_asks, base
+    state, held, cloud_asks, gateway_yolo, base
 ):
     # Given: under Normal or Trust, a step's irreversible cloud command waits on its question
     router, rt = await _hold_cloud(state, held, base)
@@ -295,7 +301,7 @@ def _second_hold(monkeypatch, kind: str) -> list[bool]:
 @pytest.mark.parametrize("kind", ["held-phrase", "bot-limit"])
 @pytest.mark.asyncio
 async def test_the_picker_set_to_yolo_leaves_a_cloud_step_another_hold_covers_waiting(
-    state, held, cloud_asks, monkeypatch, kind
+    state, held, cloud_asks, gateway_yolo, monkeypatch, kind
 ):
     # Given: a step's irreversible cloud command that an organization's ask or a
     # moved Bot's held limit also covers
@@ -309,7 +315,7 @@ async def test_the_picker_set_to_yolo_leaves_a_cloud_step_another_hold_covers_wa
 
 @pytest.mark.asyncio
 async def test_the_picker_set_to_yolo_leaves_a_cloud_step_waiting_whose_other_hold_lifted(
-    state, held, cloud_asks, monkeypatch
+    state, held, cloud_asks, gateway_yolo, monkeypatch
 ):
     # Given: a step's cloud command an organization's ask also held when it asked,
     # an ask that is lifted before the picker is set
@@ -324,7 +330,7 @@ async def test_the_picker_set_to_yolo_leaves_a_cloud_step_waiting_whose_other_ho
 
 @pytest.mark.asyncio
 async def test_the_picker_set_to_yolo_leaves_a_cloud_step_waiting_whose_event_was_not_kept(
-    state, held, cloud_asks, monkeypatch
+    state, held, cloud_asks, gateway_yolo, monkeypatch
 ):
     from kiro_crew.kas_workflows import router_gate
 
