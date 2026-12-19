@@ -126,10 +126,11 @@ bullets. A security-class rebuttal argues *not a defect*. Read
 ### Overriding a false positive or over-engineering
 
 A **writer** of the repository may record `/ai-review override <lane> <head-sha>
-<class>: <reason>`, which turns one lane green for one head. Never for a
-security, data-loss or corruption finding, a crash or a removed guard: a real
-one gets fixed. Read `references/overrides.md` before you post or propose one,
-and report every override (lane, span, SHA, reason) in the Phase 4 report.
+<class>: <reason>`, which turns one lane green for one head. A real security,
+data-loss or corruption defect, a crash or a removed guard gets fixed, never
+overridden. Read `references/overrides.md` before you post or propose one, or
+sign a `Sensitive Change Review` record: both can need a labelled agent
+sign-off. Report each (lane, span, SHA, reason) in the Phase 4 report.
 
 ## Scripts — decisions come from exit codes
 
