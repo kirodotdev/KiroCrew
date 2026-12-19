@@ -1360,6 +1360,13 @@ async def run(self: GatewayOrchestrator) -> None:
         self._background_tasks.add(_syntax_task)
         _syntax_task.add_done_callback(self._background_tasks.discard)
 
+    # A scheduled job whose MCP servers or sign-ins are missing, as after an
+    # update, is named in one bell note before its next run. It reads and writes
+    # only this data home, so it runs in test mode too.
+    from kiro_crew.notifications import cron_mcp_check_note
+
+    cron_mcp_check_note.schedule_at_start(self)
+
     # Disable and mark pending any app whose sessionApproval grant was never
     # consented to. Past KIROCREW_READY (no-new-work-on-gateway-boot-path):
     # the grant is refused on read already, so readiness need not wait.
