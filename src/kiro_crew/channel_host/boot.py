@@ -169,7 +169,7 @@ async def start_channel_host(
         owner_message,
         stop_session,
     )
-    from kiro_crew.channel_host.host import ChannelHost
+    from kiro_crew.channel_host.host import DROPPED, ChannelHost
     from kiro_crew.channel_host.settings import entry_fingerprint, parse_servers
     from kiro_crew.config.paths import data_home
     from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
