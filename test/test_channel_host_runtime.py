@@ -699,15 +699,16 @@ class TestBootWiring:
         assert await deliver_cb("chat", "momo", "dashboard:s", _event(2, "Cbad")) == host.DROPPED
         # An empty conversation id is asked too, and a pinned allowlist refuses it.
         assert await deliver_cb("chat", "momo", "dashboard:s", _event(4, "")) == host.DROPPED
-        await stop_cb("chat", "dashboard:s", "")
-        await stop_cb("chat", "dashboard:s", "C1")
-        await stop_cb("chat", "dashboard:s", "Cbad")
+        await stop_cb("chat", "momo", "dashboard:chat-1-a", "")
+        await stop_cb("chat", "momo", "dashboard:chat-1-a", "C1")
+        await stop_cb("chat", "momo", "dashboard:chat-1-a", "Cbad")
         assert await permitted_now("chat")
         assert not await bot_permitted("dashboard:s", "chat")
         allow["chat"] = False
         assert await deliver_cb("chat", "momo", "dashboard:s", _event(3)) is False
-        await stop_cb("chat", "dashboard:s", "C1")
-        assert [k for k, _ in delivered] == ["dashboard:s"] and stopped == ["dashboard:s"]
+        await stop_cb("chat", "momo", "dashboard:chat-1-a", "C1")
+        assert [k for k, _ in delivered] == ["dashboard:s"]
+        assert stopped == ["dashboard:chat-1-a"]
         # A message no server vouched for: its turn is untrusted.
         assert trusted_turns == [False]
         release.set()

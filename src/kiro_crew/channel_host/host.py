@@ -26,12 +26,9 @@ from typing import Any, BinaryIO
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.settings import ServerSpec
-from kiro_crew.channel_host.shim import SECRET_BYTES, CursorStore, EventsShim
+from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
 
 logger = logging.getLogger(__name__)
-
-#: What a ``Deliver`` returns for an event it took off the queue without delivering.
-DROPPED = "dropped"
 
 #: Environment a channel server inherits from the gateway; everything else is the entry's own.
 _INHERITED_ENV = (
@@ -489,7 +486,7 @@ class ChannelHost:
         resolve_env: Callable[[dict[str, str]], dict[str, str]],
         permitted: Callable[[str], Awaitable[bool]] | None = None,
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
-        stop: Callable[[str, str, str], Awaitable[None]] | None = None,
+        stop: Callable[[str, str, str, str], Awaitable[None]] | None = None,
     ):
         self.state_root = state_root
         self.deliver = deliver
@@ -501,7 +498,7 @@ class ChannelHost:
         ]
 
     def _shim(self, server: ServerProcess, bot: str, session_key: str) -> EventsShim:
-        async def take(event: dict[str, Any]) -> bool:
+        async def take(event: dict[str, Any]) -> bool | str:
             if not server.ready.is_set():
                 return False
             if event["data"].get("kind") == "stop" and self.stop is not None:
@@ -510,6 +507,7 @@ class ChannelHost:
                 try:
                     await self.stop(
                         server.spec.name,
+                        bot,
                         session_key,
                         str(event["data"].get("conversation_id") or ""),
                     )
@@ -523,8 +521,9 @@ class ChannelHost:
                 logger.exception("channel host: delivery to %r failed", session_key)
                 return False
             # DROPPED: taken off the queue but never delivered (a conversation the
-            # policy refuses).
-            return taken is DROPPED or bool(taken)
+            # policy or the bot's own list refuses). Passed on, so the shim knows
+            # it started no turn.
+            return DROPPED if taken is DROPPED else bool(taken)
 
         return EventsShim(
             server.spec.name,

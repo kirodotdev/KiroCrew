@@ -166,6 +166,8 @@ async def start_channel_host(
 
         return kas_workflows_enabled(live.snapshot() or orch._cfg)
 
+    bots = {(s.name, b.name): b for s in allowed for b in s.bots}
+
     async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
         # Asked per message, as the built-in channels do: a deny added after the
         # start holds new messages without a restart (the cursor stays put).
@@ -173,6 +175,10 @@ async def start_channel_host(
             logger.info("channel host: %s is denied by the channels policy; held", server)
             return False
         conversation = str(event.get("data", {}).get("conversation_id") or "")
+        # The bot's own conversation list: an event from a conversation it does
+        # not listen in is taken and never delivered, so it starts no turn.
+        if not bots[(server, bot)].listens_in(conversation, members[server]):
+            return DROPPED
         # Asked for an empty id too: a pinned allowlist refuses it, an unpinned
         # leaf lets it through.
         if not await asyncio.to_thread(conversation_permitted, members[server], conversation):
@@ -204,8 +210,11 @@ async def start_channel_host(
     async def conversation_ok(member: str, conversation: str) -> bool:
         return await asyncio.to_thread(conversation_permitted, member, conversation)
 
-    async def stop(server: str, session_key: str, conversation: str) -> None:
+    async def stop(server: str, bot: str, session_key: str, conversation: str) -> None:
         if not await asyncio.to_thread(permitted, members[server]):
+            return
+        # A Stop checks the receiving bot's own conversation list.
+        if not bots[(server, bot)].listens_in(conversation, members[server]):
             return
         # A Stop from a conversation the posture does not list is dropped, as a
         # message from it is.
