@@ -63,8 +63,9 @@ from kiro_crew.permission_floor import (
     OUTCOME_REJECTED_TRANSPORT_FLOOR,
 )
 from kiro_crew.platform.context import redact_via_context
-from kiro_crew.platform_compat import SIGKILL, kill_process_tree
+from kiro_crew.platform_compat import IS_WINDOWS, SIGKILL, kill_process_tree  # noqa: F401
 from kiro_crew.sandbox import popen_limited, sandboxed_spawn_argv
+from kiro_crew.security.shell_normalizer import _strip_win_program_suffix  # noqa: F401
 from kiro_crew.subprocess_utf8 import UTF8_TEXT  # noqa: F401
 
 from .agent_runner_authoring import _UNFINISHED_TURN_ERROR
@@ -1431,6 +1432,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SHELL_BINARIES,
         _VALUE_TAKING_OPTIONS,
         _WRAPPER_VALUE_TAKING_LONG_OPTIONS,
+        _cmd_args,
+        _cmd_pieces,
+        _program,
         _refusal,
         _segments,
         _shell_words,
