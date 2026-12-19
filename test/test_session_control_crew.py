@@ -785,6 +785,28 @@ def test_a_worker_opened_for_another_session_is_refused(env):
     assert env.peer.calls == []
 
 
+def test_a_released_conductor_is_a_root_and_is_still_refused(env, monkeypatch):
+    """A conductor chat its creator released is a conductor mode root, but it was
+    opened for another session, so the ``owner_only`` arm still refuses it first."""
+    released = _conductor_mode(_busy(_slot(env.state, "chat-b")))
+    released._created_by = _key(env.caller)
+    monkeypatch.setattr(crew_mode, "lineage_is_settled", lambda: True)
+    monkeypatch.setattr(crew_mode, "persisted_tree_slots", lambda: frozenset({released.key}))
+    monkeypatch.setattr(crew_mode, "persisted_parents", lambda: {})
+    from kiro_crew.crew_log import session_tree_projection
+    from kiro_crew.crew_log.session_tree import TreeNode
+
+    tree = SimpleNamespace(
+        nodes=lambda: {released.key: TreeNode(slot=released.key, parent_slot=None, cycle=False)},
+        created=lambda: {released.key: (released._created_by, 0)},
+    )
+    monkeypatch.setattr(session_tree_projection, "projection", lambda: tree)
+    assert crew_mode.slot_is_crew_mode_root(released)
+    status, body = _call(env, "create", key=_key(released), crew="lab")
+    assert (status, body["code"]) == (403, "owner_only")
+    assert env.peer.calls == []
+
+
 def test_a_channel_turn_is_refused(env):
     env.caller._turn_channel_origin = True
     status, body = _call(env, "create", crew="lab")
