@@ -27,12 +27,14 @@ data and changes no byte of the replay.
 
 Where it runs, and where it deliberately does not
 -------------------------------------------------
-``session_compaction.CompactionCoordinator._compact_session``, at the top, as a
-background task, with the transcript boundary captured synchronously before the task
-exists -- the scoring runs beside the compaction, so a read taken inside the task can
-already include rows the compaction appended, and scoring those would describe a
-transcript the compaction was not about. That method is the ONE funnel both automatic
-entry points reach
+``session_compaction.CompactionCoordinator._compact_session``, where the background
+task starts before the first arm when no rotation can run, at the Claude arm or in
+``_run_method_ladder`` after ``try_rotation`` hands off a configured rotation, and
+not at all when that rotation runs, with the transcript boundary captured
+synchronously before the task exists -- the scoring runs beside the compaction, so a
+read taken inside the task can already include rows the compaction appended, and
+scoring those would describe a transcript the compaction was not about. That method
+is the ONE funnel both automatic entry points reach
 -- the per-turn threshold trigger (``check_context_usage`` ->
 ``_trigger_compaction``) and the awaited between-turn one (``compact_if_needed``)
 -- and it is reached BEFORE the Claude arm, before ``_recycle_unmanaged`` and

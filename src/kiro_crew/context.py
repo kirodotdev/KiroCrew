@@ -1303,7 +1303,11 @@ def _replay_rows(
     """Tail of the chain under per-role quotas, in chronological order.
 
     Conversation rows get the full quota whatever the inject volume, which a
-    single bounded query cannot guarantee.
+    single bounded query cannot guarantee. Compaction notices tied to a rotation
+    method are left out (``_quota_tail``'s *skip_rotation_notices*): they exist
+    only where a turn or a rotation read a rotation method, so a transcript
+    without one is unchanged, and they stay out after the method is set back to
+    ``native``.
 
     Only rows after the newest ``/clear`` row are replayed: the clear kept the
     transcript but not the agent's memory of it, so a later replay must not
@@ -1321,6 +1325,7 @@ def _replay_rows(
                 _rows_since_clear(rows),
                 conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
                 inject_max=_REPLAY_INJECT_MAX_ROWS,
+                skip_rotation_notices=True,
             )
 
         return conversation_log.read_newest_first(session_key, _newest, chained=True)
@@ -1351,7 +1356,10 @@ def _replay_rows(
             messages = messages[i + 1 :]
             break
     return _replay._quota_tail(
-        messages, conv_max=_REPLAY_CONVERSATION_MAX_ROWS, inject_max=_REPLAY_INJECT_MAX_ROWS
+        messages,
+        conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
+        inject_max=_REPLAY_INJECT_MAX_ROWS,
+        skip_rotation_notices=True,
     )
 
 
@@ -1404,6 +1412,7 @@ def build_session_replay(
     current_message: dict | None = None,
     budget_chars: int = _REPLAY_BUDGET_CHARS,
     exclude_messages: list[dict] | None = None,
+    clip_newest: bool = False,
 ) -> str | None:
     """Build session replay from KiroCrew's conversation_log.
 
@@ -1426,6 +1435,13 @@ def build_session_replay(
     smaller model just like the capped sections do, or it would dominate a 200K
     window). ``None`` ⇒ the 1M reference (unchanged default). The budget is
     scaled by the same factor as the section caps and floored to one message.
+
+    *clip_newest* applies to the first replay after a rotation. The rotation
+    projection charges exactly this budget for the tail, so that replay clips an
+    oversized newest row to the budget with the truncation mark. The newest row
+    is redacted whole under the prompt-redaction policy before the clip. Every
+    other replay carries the newest row whole. Rotation notices are left out
+    either way (``_replay_rows``).
     """
     messages = _replay_rows(
         conversation_log,
@@ -1438,7 +1454,18 @@ def build_session_replay(
     if not messages:
         return None
 
-    replay = _replay.replay_text(messages, model_window, budget_chars=budget_chars)
+    if clip_newest:
+        # Redact before clipping: a cut inside a credential hides it from the later pass.
+        with redaction_seams.output_seam(redaction_seams.ACP_PROMPT):
+            content, _ = redact_credentials(messages[-1].get("content", ""))
+        messages[-1] = {**messages[-1], "content": content}
+
+    replay = _replay.replay_text(
+        messages,
+        model_window,
+        budget_chars=budget_chars,
+        clip_newest=clip_newest,
+    )
     # An output seam: the owner's redaction setting may stand the credential pass down here.
     # The credential pass masks a credential inside a URL as well; no URL is replaced whole.
     with redaction_seams.output_seam(redaction_seams.ACP_PROMPT):

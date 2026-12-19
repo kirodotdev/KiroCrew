@@ -664,6 +664,7 @@ _SESSION_ANSWERS: dict[str, Any] = {
     "reset": True,
     "resumable_hint": False,
     "resumable_sid": None,
+    "rotation_replay_owed": 0,
     "set_active_dashboard_slots": None,
     "set_approval_policy": None,
     "set_compacting_callback": None,
