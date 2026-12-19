@@ -936,7 +936,25 @@ export default function ChatPane({
   // The slot whose playback the browser blocked, as the crewmate's
   // VoicePlaybackNotice reports it; its replies reveal their action rows.
   const [voiceRecoverySlot, setVoiceRecoverySlot] = useState<string | null>(null)
-  const { listMessages, renderers, unfold } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true })
+  // A project-changed row's fixes go through this pane's own project picker, under
+  // the main chat's guards: an unlocked project on a chat confirmed to run here.
+  const paneProjectSwitchOff = !paneSlot || pickerModels.projectLocked || paneRunsHere !== true
+  const { switchProject } = pickerActions
+  const { anchorProjectBtn, setProjectPickerOpen } = pickerModels
+  const onSwitchProject = useMemo(
+    () => (paneProjectSwitchOff ? undefined : (path: string) => { void switchProject(path) }),
+    [paneProjectSwitchOff, switchProject],
+  )
+  const onOpenProjectPicker = useMemo(
+    () => (paneProjectSwitchOff ? undefined : () => {
+      const chip = paneRootRef.current?.querySelector<HTMLElement>('[data-testid="composer-project-chip"]') ?? null
+      const rect = chip?.getBoundingClientRect() ?? new DOMRect(16, Math.max(0, window.innerHeight - 96), 160, 28)
+      anchorProjectBtn(rect, chip)
+      setProjectPickerOpen(true)
+    }),
+    [paneProjectSwitchOff, anchorProjectBtn, setProjectPickerOpen],
+  )
+  const { listMessages, renderers, unfold } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true, onSwitchProject, onOpenProjectPicker })
   // ⌘F / Ctrl+F opens the chat's history search while this pane offers it.
   const search = useMessageSearch(slotKey, findInChat)
   const { open: openSearch, close: closeSearch } = search
