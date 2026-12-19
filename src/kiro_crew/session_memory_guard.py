@@ -429,6 +429,37 @@ def can_stop_trees() -> bool:
 #: The Node test runners tier 1 knows, by the name of their bin.
 NODE_TEST_RUNNERS = (b"jest", b"vitest")
 
+#: Node options whose value can be the next argument (``--require x``, not only
+#: ``--require=x``), so that argument is not the entry script.
+# shortcut: the options a test-runner launch uses; add one if a runner is missed.
+_NODE_VALUE_OPTIONS = frozenset(
+    {
+        b"-r",
+        b"--require",
+        b"--import",
+        b"--loader",
+        b"--experimental-loader",
+        b"-C",
+        b"--conditions",
+        b"--env-file",
+        b"--input-type",
+        b"--title",
+    }
+)
+
+
+def _node_entry_script(args: list[bytes]) -> bytes:
+    """The first argument of a ``node`` argv that is neither an option nor an option's value."""
+    skip = False
+    for token in args:
+        if skip:
+            skip = False
+        elif token.startswith(b"-"):
+            skip = token in _NODE_VALUE_OPTIONS
+        else:
+            return token
+    return b""
+
 
 def node_test_runner(cmdline: bytes) -> str | None:
     """``jest`` or ``vitest`` when *cmdline* runs that runner, else None.
@@ -443,7 +474,7 @@ def node_test_runner(cmdline: bytes) -> str | None:
         return None
     script = tokens[0]
     if _basename_of(script) == b"node":
-        script = next((token for token in tokens[1:] if not token.startswith(b"-")), b"")
+        script = _node_entry_script(tokens[1:])
     name = _basename_of(script)
     for runner in NODE_TEST_RUNNERS:
         if name in (runner, runner + b".js", runner + b".mjs"):

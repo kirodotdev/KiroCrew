@@ -135,6 +135,10 @@ class TestVictimChoice:
             (b"/venv/bin/python\x00-m\x00pytest", True),
             (b"/usr/bin/node\x00/w/node_modules/.bin/jest\x00-w\x0015", True),
             (b"node\x00--max-old-space-size=8192\x00/w/node_modules/jest/bin/jest.js", True),
+            (b"node\x00--require\x00ts-node/register\x00./node_modules/jest/bin/jest.js", True),
+            (b"node\x00-r\x00esm\x00--import\x00tsx\x00/w/vitest/vitest.mjs", True),
+            (b"node\x00--require=source-map-support/register\x00/w/jest/bin/jest.js", True),
+            (b"node\x00--require\x00/w/jest.js\x00/w/server.js", False),
             (b"/usr/local/bin/node\x00/w/node_modules/.bin/vitest\x00run", True),
             (b"/w/node_modules/vitest/vitest.mjs\x00run", True),
             (b"/usr/bin/node\x00/w/node_modules/jest-worker/build/workers/processChild.js", False),
@@ -355,20 +359,22 @@ class TestScope:
     """The Linux view's reads of a runtime's own cgroup scope, on a fabricated tree."""
 
     SCOPE = "user.slice/user-1000.slice/user@1000.service/kirocrew.slice/kirocrew-rt-ab12.scope"
+    #: Above the kernel's largest pid_max (2**22), so never this test process's own pid.
+    RUNTIME = 4_194_404
 
     @pytest.fixture
     def scope(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-        """Runtime 100 in a fabricated scope, every other pid in none; the Linux view."""
+        """Runtime ``RUNTIME`` in a fabricated scope, every other pid in none; the Linux view."""
         # ``raising=False``: prove.py runs these tests against the base's module too.
         monkeypatch.setattr(session_memory_guard, "_CGROUP_ROOT", str(tmp_path), raising=False)
         monkeypatch.setattr(
             session_memory_guard,
             "_proc_cgroup",
-            lambda pid: f"0::/{self.SCOPE}\n" if pid == 100 else "0::/user.slice\n",
+            lambda pid: f"0::/{self.SCOPE}\n" if pid == self.RUNTIME else "0::/user.slice\n",
             raising=False,
         )
         monkeypatch.setattr(platform_compat, "IS_LINUX", True)
-        monkeypatch.setattr(platform_compat, "proc_child_map", lambda: {100: [101]})
+        monkeypatch.setattr(platform_compat, "proc_child_map", lambda: {self.RUNTIME: [101]})
         directory = tmp_path.joinpath(*self.SCOPE.split("/"))
         directory.mkdir(parents=True)
         return directory
@@ -381,21 +387,23 @@ class TestScope:
         # 101 is the runtime's child, 300 a job its shell left running in a session of
         # its own, 310 one in a cgroup below the scope, and 320 one that exits while
         # the identities are read; 500 is what the session listing finds.
-        (scope / "cgroup.procs").write_text("100\n101\n300\n320\n")
+        (scope / "cgroup.procs").write_text(f"{self.RUNTIME}\n101\n300\n320\n")
         (scope / "sub").mkdir()
         (scope / "sub" / "cgroup.procs").write_text("310\n")
 
         def start_id(pid: int) -> str:
             if pid == 320:
-                (scope / "cgroup.procs").write_text("100\n101\n300\n")
+                (scope / "cgroup.procs").write_text(f"{self.RUNTIME}\n101\n300\n")
             return f"s{pid}"
 
         monkeypatch.setattr(platform_compat, "get_process_start_id", start_id)
-        monkeypatch.setattr(session_pid_rss, "_live_tree", lambda root, child_map=None: {100, 101})
+        monkeypatch.setattr(
+            session_pid_rss, "_live_tree", lambda root, child_map=None: {self.RUNTIME, 101}
+        )
         monkeypatch.setattr(session_memory_guard, "_leftover_pids", lambda root: [(500, "s500")])
         view = session_memory_guard.host_view()
         assert view is not None
-        assert view.leftovers(100) == [(500, "s500"), (300, "s300"), (310, "s310")]
+        assert view.leftovers(self.RUNTIME) == [(500, "s500"), (300, "s300"), (310, "s310")]
         # A runtime with no scope keeps the session listing alone.
         assert view.leftovers(200) == [(500, "s500")]
 
@@ -411,15 +419,15 @@ class TestScope:
             lambda pid: f"0::/{self.SCOPE}" + ("/gateway\n" if pid == os.getpid() else "\n"),
             raising=False,
         )
-        (scope / "cgroup.procs").write_text("100\n300\n")
+        (scope / "cgroup.procs").write_text(f"{self.RUNTIME}\n300\n")
         (scope / "memory.current").write_text("2147483648\n")
         (scope / "memory.high").write_text("1073741824\n")
         monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: f"s{pid}")
         monkeypatch.setattr(session_memory_guard, "_leftover_pids", lambda root: [(500, "s500")])
         view = session_memory_guard.host_view()
         assert view is not None
-        assert view.leftovers(100) == [(500, "s500")]
-        assert getattr(view, "over_high", lambda _pid: False)(100) is False
+        assert view.leftovers(self.RUNTIME) == [(500, "s500")]
+        assert getattr(view, "over_high", lambda _pid: False)(self.RUNTIME) is False
 
     def test_over_high_reads_the_scope_memory_files(self, scope: Path) -> None:
         view = session_memory_guard.host_view()
@@ -427,9 +435,9 @@ class TestScope:
         assert over_high is not None, "the view reads no scope's memory.high"
         (scope / "memory.current").write_text("2147483648\n")
         (scope / "memory.high").write_text("1073741824\n")
-        assert over_high(100) is True
+        assert over_high(self.RUNTIME) is True
         (scope / "memory.high").write_text("max\n")
-        assert over_high(100) is False
+        assert over_high(self.RUNTIME) is False
         assert over_high(200) is False
 
 
