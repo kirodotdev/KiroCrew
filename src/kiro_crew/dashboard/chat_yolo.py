@@ -637,6 +637,28 @@ def ended_unsynced(session: str) -> bool:
         return session in _store.unsynced
 
 
+def refuses_auto(session: str) -> bool:
+    """Whether a stored ``"auto"`` on *session* is one its own YOLO wrote and is not live now.
+
+    True while the chat holds a grant that does not read live (a ceiling install
+    masks it while it resolves, or the policy denies ``yolo``) and after its grant
+    ended until the stored policy is re-derived. Read by every honour of a stored
+    ``"auto"`` (``approval_mode_policy.stored_auto_permitted``), so a spawn inside
+    an install's resolve is not auto-approved on it even when the incoming ceiling
+    still permits ``trust``; a resolved deny ends the grant, which keeps it refused.
+    A memory read; safe on the loop.
+    """
+    if not session:
+        return False
+    with _store.lock:
+        # Read before ``live``: a lapse it finds runs the change callback, whose
+        # re-derive may clear ``unsynced`` before the check below.
+        held = session in _store.grants or session in _store.unsynced
+        if live(session):
+            return False
+        return held or session in _store.grants or session in _store.unsynced
+
+
 def take_unsynced() -> set[str]:
     """The sessions :func:`ended_unsynced` names now (``sync_session_policies`` reads it)."""
     with _store.lock:
