@@ -347,6 +347,37 @@ def test_a_bot_whose_binding_does_not_resolve_now_keeps_its_jobs(monkeypatch, tm
     assert [j.id for j in store.jobs] == ["kept"] and store.removed == []
 
 
+def test_a_bindings_folder_that_cannot_be_listed_removes_no_job(monkeypatch, tmp_path) -> None:
+    from kiro_crew import member_records
+
+    store = _Store()
+    store.jobs.append(
+        _StoredJob(
+            "kept",
+            page_refresh.managed_key("bea-bot", "ci"),
+            "x:refresh",
+            "id-bea",
+            _Schedule(every_secs=600),
+        )
+    )
+    monkeypatch.setattr(member_records, "records_dir", lambda _name: tmp_path)
+
+    def unlistable(_path: Any) -> Any:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(page_refresh.os, "scandir", unlistable)
+    with pytest.raises(PermissionError):
+        asyncio.run(page_refresh.sync_all(store))
+    assert [j.id for j in store.jobs] == ["kept"] and store.removed == []
+
+
+def test_a_missing_bindings_folder_reads_as_no_bots(monkeypatch, tmp_path) -> None:
+    from kiro_crew import member_records
+
+    monkeypatch.setattr(member_records, "records_dir", lambda _name: tmp_path / "absent")
+    assert page_refresh._bot_slugs() == ({}, set())
+
+
 def test_an_unreadable_pinned_page_changes_no_job(monkeypatch, tmp_path) -> None:
     store = _Store()
     _applied(monkeypatch, tmp_path, 3, [{"type": "ci", "every_min": 10, "script": _SRC}])

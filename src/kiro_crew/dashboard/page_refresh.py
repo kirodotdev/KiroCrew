@@ -541,6 +541,9 @@ def _bot_slugs() -> tuple[dict[str, str], set[str]]:
 
     A slug in *present* but not in the map has a binding that did not resolve now (an
     unreadable file, a config in a degraded state): it is neither synced nor pruned.
+    Only a missing folder reads as no Bots. A folder that cannot be listed raises
+    ``OSError``, so nothing is pruned on a listing that saw nothing (``Path.glob`` and
+    ``is_dir`` would read it as empty).
     """
     from kiro_crew import member_records
     from kiro_crew import members as members_mod
@@ -548,17 +551,20 @@ def _bot_slugs() -> tuple[dict[str, str], set[str]]:
     out: dict[str, str] = {}
     present: set[str] = set()
     root = member_records.records_dir(members_mod.DM_BINDINGS_DIR_NAME)
-    if not root.is_dir():
+    try:
+        with os.scandir(root) as listing:
+            names = sorted(e.name for e in listing if e.name.endswith(".json"))
+    except FileNotFoundError:
         return out, present
-    for entry in sorted(root.glob("*.json")):
-        present.add(entry.stem)
+    for slug in (name[: -len(".json")] for name in names):
+        present.add(slug)
         try:
-            binding = members_mod.read_dm_binding(entry.stem)
+            binding = members_mod.read_dm_binding(slug)
         except Exception:
             continue
         member = binding.get("member") if isinstance(binding, dict) else None
         if isinstance(member, str) and member:
-            out[entry.stem] = member
+            out[slug] = member
     return out, present
 
 
