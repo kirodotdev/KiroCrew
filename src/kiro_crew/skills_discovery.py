@@ -61,7 +61,11 @@ _CATALOG_READ_BATCH = 64
 # (skill_live_loaders). The fence is otherwise per loader: another loader, in
 # this process or another one, that already HOLDS a list keeps serving it until
 # this deadline, and only a loader that reads the stored snapshot afterwards sees
-# the drop.
+# the drop. Loaders of the same roots in one process share the re-walk: one that
+# reaches this deadline, owing no failed drop, reuses a walk of those roots that is
+# still running, or that published its rows and started less than this long ago,
+# with no invalidation or index epoch change since, and serves it until this long
+# after that walk started (skill_runtime.shared_walk).
 #
 # The value is sized against the walk it amortizes, not picked for tidiness: a walk
 # of a real skills tree (645 files across 21 roots on a dev desktop, incl.

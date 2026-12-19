@@ -771,6 +771,7 @@
    "kiro_crew.skill_runtime.listing",
    "kiro_crew.skill_runtime.read_credit",
    "kiro_crew.skill_runtime.search",
+   "kiro_crew.skill_runtime.shared_walk",
    "kiro_crew.skill_runtime.versions",
    "kiro_crew.skill_search_index",
    "kiro_crew.skill_trust",
