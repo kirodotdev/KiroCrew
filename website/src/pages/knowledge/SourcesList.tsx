@@ -383,11 +383,17 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
   )
 }
 
-export default function SourcesList({ audience = '', audienceBots = [], addFor: pageFor, setAddFor: setPageFor, onIngest, uploadNamespace, setUploadNamespace, namespaces, ingestionJobs, uploadAccept, supportedFormatsDisplay, acceptsNoExtension }: {
+export interface AddAudienceDraft {
+  form: 'closed' | 'untouched' | 'chosen'
+  handledFailure?: IngestionJob
+}
+
+export default function SourcesList({ audience = '', audienceBots = [], addFor: pageFor, setAddFor: setPageFor, audienceDraft: pageDraft, onIngest, uploadNamespace, setUploadNamespace, namespaces, ingestionJobs, uploadAccept, supportedFormatsDisplay, acceptsNoExtension }: {
   /** The page's audience picker: which sources show, and where the form's For starts. */
   audience?: string; audienceBots?: AudienceBot[]
   /** The form's For value, when the page holds it (see `addFor` below). */
   addFor?: string; setAddFor?: (v: string) => void
+  audienceDraft?: React.MutableRefObject<AddAudienceDraft>
   onIngest: (files: File[], bot: string | undefined) => void; uploadNamespace: string; setUploadNamespace: (v: string) => void
   namespaces: NamespaceInfo[]; ingestionJobs: IngestionJob[]
   // Derived once in index.tsx next to `uploadAccept` (same source list, so the
@@ -416,6 +422,8 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
   // that refusal. Without the page's pair (a list rendered on its own) the
   // list holds it itself.
   const [ownFor, setOwnFor] = useState('')
+  const ownDraft = useRef<AddAudienceDraft>({ form: 'closed' })
+  const draft = pageDraft ?? ownDraft
   const addFor = pageFor ?? ownFor
   const setAddFor = setPageFor ?? setOwnFor
   // The bot list only fills the choices. A value it does not hold (the list is
@@ -424,8 +432,15 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
   const addForOptions = ['', ...audienceBots.map(b => b.name), ...(addForUnlisted ? [addFor] : [])]
   const addForLabels = [i18nT('pages.knowledge.audience.global'), ...audienceBots.map(b => b.label), ...(addForUnlisted ? [addFor] : [])]
   const openAdd = () => {
-    if (!showAdd) setAddFor(addAudienceBot(audience) ?? '')
+    if (!showAdd) {
+      draft.current.form = 'untouched'
+      setAddFor(addAudienceBot(audience) ?? '')
+    }
     setShowAdd(true)
+  }
+  const closeAdd = () => {
+    draft.current.form = 'closed'
+    setShowAdd(false)
   }
   // A file over the ceiling is refused here, before any request; the rest of
   // the drop still uploads (each file is its own request). The panel stays open
@@ -438,17 +453,23 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
     const ok = files.filter(f => !big.includes(f))
     setUploadRefusal(big.length ? i18nT('pages.knowledge.sourcesList.file_too_large', { name: fmtList(big.map(f => f.name)), max: maxUploadMb }) : '')
     if (ok.length) onIngest(ok, addFor || undefined)
-    if (!big.length) setShowAdd(false)
+    if (!big.length) closeAdd()
   }
   // A file the server refused (an unsupported format, say) is known only once
   // the drop has closed the panel, so a failed upload row opens it again.
   const failedUpload = ingestionJobs.find(j => j.status === 'error')
   useEffect(() => {
-    if (failedUpload) {
-      setAddFor(failedUpload.bot ?? '')
-      setShowAdd(true)
+    if (!failedUpload) return
+    if (draft.current.handledFailure !== failedUpload) {
+      draft.current.handledFailure = failedUpload
+      if (draft.current.form !== 'chosen') {
+        setAddFor(failedUpload.bot ?? '')
+        draft.current.form = 'untouched'
+      }
     }
-  }, [failedUpload, setAddFor])
+    // On a tab remount, show the existing retry form unless the person closed it.
+    if (draft.current.form !== 'closed') setShowAdd(true)
+  }, [draft, failedUpload, setAddFor])
   // Files and folders share one view (#26892): files upload at once, and a
   // folder opens the watched-folder form below the drop zone.
   const [addType, setAddType] = useState<'local' | 'url' | 'bedrock_kb'>('local')
@@ -637,12 +658,12 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
       // nudge by the typed-vs-committed check.
       if (res.status === 'pending_confirmation') {
         setPendingConfirm({ id: res.id, uri: addUri, fileCount: res.file_count ?? 0 })
-        setShowAdd(false); setAddUri(''); setAddName(''); setAddIgnorePatterns('')
+        closeAdd(); setAddUri(''); setAddName(''); setAddIgnorePatterns('')
         setAddKbIds(''); setAddKbRegion(''); setAddKbProfile('')
         setAddKbProfileCommitted(''); setConsentNudge(false)
         queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
       } else {
-        setShowAdd(false); setAddUri(''); setAddName(''); setAddIgnorePatterns('')
+        closeAdd(); setAddUri(''); setAddName(''); setAddIgnorePatterns('')
         setAddKbIds(''); setAddKbRegion(''); setAddKbProfile('')
         setAddKbProfileCommitted(''); setConsentNudge(false)
         queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
@@ -879,7 +900,7 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
         {i18nT('pages.knowledge.sourcesList.include_subdirectories_recursive')}
       </label>
       <div className="flex gap-2 justify-end">
-        <button onClick={() => setShowAdd(false)} className="px-3 py-1.5 text-xs border border-border rounded-md text-text">{i18nT('pages.knowledge.sourcesList.cancel')}</button>
+        <button onClick={closeAdd} className="px-3 py-1.5 text-xs border border-border rounded-md text-text">{i18nT('pages.knowledge.sourcesList.cancel')}</button>
         {/* Busy uses `aria-disabled` plus the guard in handleAdd, NOT `disabled`,
             which leaves the tab order and drops a keyboard user's focus while
             the add runs. The empty-path validation stays native disabled: it is
@@ -958,7 +979,10 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
                 optionLabels={addForLabels}
                 truncateLabels
                 value={addFor}
-                onChange={setAddFor}
+                onChange={value => {
+                  draft.current.form = 'chosen'
+                  setAddFor(value)
+                }}
                 aria-label={i18nT('pages.knowledge.audience.add_for')}
               />
             </div>
@@ -1041,7 +1065,7 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
                 <div role="status" className={`text-[11px] text-right ${consentNudge ? 'text-warn' : 'text-muted'}`}>{i18nT('pages.knowledge.sourcesList.confirm_account_to_enable')}</div>
               )}
               <div className="flex gap-2 justify-end">
-                <Btn type="button" onClick={() => setShowAdd(false)}>{i18nT('pages.knowledge.sourcesList.cancel')}</Btn>
+                <Btn type="button" onClick={closeAdd}>{i18nT('pages.knowledge.sourcesList.cancel')}</Btn>
                 {/* `busy` keeps the button focusable with `aria-disabled`+
                     `aria-busy` and swallows the press while the add runs, NOT
                     `disabled`, which drops a keyboard user's focus. The field and
@@ -1115,7 +1139,7 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
                 </>}
               </div>
               <div className="flex gap-2 justify-end">
-                <Btn type="button" onClick={() => setShowAdd(false)}>{i18nT('pages.knowledge.sourcesList.cancel')}</Btn>
+                <Btn type="button" onClick={closeAdd}>{i18nT('pages.knowledge.sourcesList.cancel')}</Btn>
                 {/* Nothing can be fetched from a site that is not listed, so the
                     button waits for it. `busy` keeps it focusable with
                     `aria-disabled`+`aria-busy` and swallows the press while the

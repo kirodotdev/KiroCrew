@@ -137,6 +137,27 @@ describe('KnowledgePage — the Add Source For value belongs to the person', () 
     expect(ingestUrls()[1]).toContain('audience_bot=ada')
   })
 
+  it('keeps the bot chosen in the reopened form when an earlier Global upload fails', async () => {
+    await renderPage('')
+    fireEvent.click(screen.getByText('+ Add Source'))
+    let failUpload!: (error: Error) => void
+    const pending = new Promise<void>((_, reject) => { failUpload = reject })
+    mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/ingest') ? pending : api(path))
+    dropFile('first.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(1))
+    expect(ingestUrls()[0]).not.toContain('audience_bot=')
+    fireEvent.click(screen.getByText('+ Add Source'))
+    await pick('Available to', 'Ada')
+
+    mockKnowledgeApi.mockImplementation(api)
+    failUpload(new Error('Upload interrupted'))
+    await screen.findByText('Upload interrupted')
+    await waitFor(() => expect(forTrigger()).toHaveTextContent('Ada'))
+    dropFile('next.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(2))
+    expect(ingestUrls()[1]).toContain('audience_bot=ada')
+  })
+
   it('keeps For when a tab switch remounts the list and the failed upload reopens the form', async () => {
     ingestFails = 1
     await renderPage('ada')
@@ -153,6 +174,22 @@ describe('KnowledgePage — the Add Source For value belongs to the person', () 
     dropFile('d.md')
     await waitFor(() => expect(ingestUrls()).toHaveLength(2))
     expect(ingestUrls()[1]).toContain('audience_bot=bram')
+  })
+
+  it('keeps the bot chosen after an upload failure across a tab switch', async () => {
+    ingestFails = 1
+    await renderPage('')
+    fireEvent.click(screen.getByText('+ Add Source'))
+    dropFile('first.md')
+    await screen.findByText('temporary failure')
+    await pick('Available to', 'Ada')
+    await userEvent.click(screen.getByRole('tab', { name: /List View/ }))
+    await userEvent.click(screen.getByRole('tab', { name: /Sources/ }))
+    await screen.findByText('temporary failure')
+    await waitFor(() => expect(forTrigger()).toHaveTextContent('Ada'))
+    dropFile('next.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(2))
+    expect(ingestUrls()[1]).toContain('audience_bot=ada')
   })
 
   it('keeps For when the page picker changes while the form is open', async () => {
