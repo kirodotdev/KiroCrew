@@ -306,12 +306,20 @@ def _kill_pinned(descendants: list[tuple[int, str]]) -> None:
         platform_compat._signal_pinned_pid(pid, start_id, platform_compat.SIGKILL)
 
 
-async def kill_tree_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | None) -> None:
+async def kill_tree_and_reap(
+    proc: asyncio.subprocess.Process, *, timeout: float | None, grace: float | None = None
+) -> None:
     """``kill_and_reap(proc, tree=True)``: refuse a handle no start of this module recorded.
 
     Only a ``Process`` :func:`spawn_limited` or ``spawn_python`` returned is taken. The
     refusal comes before anything is signalled. The kills and the reap run shielded, so
     a cancelled caller still leaves no child behind.
+
+    With *grace* (seconds), on POSIX, for a child that leads its own group: the group is
+    read before the descendants, while the child is unreaped, and
+    ``platform_compat.terminate_and_reap`` stops the group and the descendants with
+    SIGTERM, waits up to *grace* for all of them, then sends SIGKILL to what is left.
+    Otherwise *grace* changes nothing.
     """
     if not _spawned_here(proc):
         raise TypeError(
@@ -329,9 +337,23 @@ async def kill_tree_and_reap(proc: asyncio.subprocess.Process, *, timeout: float
             with contextlib.suppress(Exception):
                 await platform_compat.terminate_windows_asyncio_tree(proc)
         elif proc.returncode is None:
+            # Read before the walk yields, while the child is unreaped, so the group is
+            # still this child's when the leader ends inside the grace.
+            group = None
+            if grace is not None:
+                group = platform_compat._isolated_group_of_live_child(proc.pid, reaped=False)
             descendants: list[tuple[int, str]] | None = None
             with contextlib.suppress(Exception):
                 descendants = await asyncio.to_thread(_descendants_of, proc.pid, start_id)
+            if grace is not None and group is not None:
+                await platform_compat.terminate_and_reap(
+                    proc,
+                    grace=grace,
+                    reap_timeout=timeout,
+                    pgid=group,
+                    pinned=list(reversed(descendants or ())),
+                )
+                return
             if descendants:
                 with contextlib.suppress(Exception):
                     await asyncio.to_thread(_kill_pinned, descendants)

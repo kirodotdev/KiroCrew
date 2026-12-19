@@ -69,10 +69,10 @@ the app the gateway named.
 (``ctx.sdk_level`` for an in-process app); the package exists from level 7. A name
 added after the package carries its own level in ``_EXPORT_LEVELS``, and a keyword
 added to a name after the name in ``_KEYWORD_LEVELS``, but for ``git`` (level 70) on the
-git hook names, ``refresh`` (level 72) on ``node_bin_dirs`` and ``tree`` (level 75) on
-``kill_and_reap``: the adoption pin tool counts a whole word, and every tree that runs git
-names the first and nearly every app tree the others, so an app that passes one checks
-``SDK_LEVEL`` itself. An app reads the package
+git hook names, ``refresh`` (level 72) on ``node_bin_dirs``, and ``tree`` (level 75) and
+``grace`` (level 101) on ``kill_and_reap``: the adoption pin tool counts a whole word, and
+every tree that runs git names the first and nearly every app tree the others, so an app
+that passes one checks ``SDK_LEVEL`` itself. An app reads the package
 through a feature-detected import, and a later name with ``getattr(sdk, name, None)``,
 and keeps its own refusal on an older gateway.
 
@@ -552,7 +552,10 @@ _EXPORT_LEVELS: dict[str, int] = {
 #: is not listed either: a file tree, a process tree or a worktree puts the word in nearly
 #: every app tree. An app passes ``tree=True`` only for a ``Process`` from
 #: ``spawn_limited`` or ``spawn_python``, a level-75 or level-87 name the tool does count,
-#: so the pin is at least 75 either way.
+#: so the pin is at least 75 either way. ``grace`` on ``kill_and_reap`` (level 101) is not
+#: listed for the same reason as ``tree`` (a grace period is named in many app trees). An
+#: app that passes ``grace=`` checks ``SDK_LEVEL >= 101`` itself; an older gateway refuses
+#: the keyword with ``TypeError``.
 _KEYWORD_LEVELS: dict[str, int] = {
     "max_output_bytes": 17,
     "extra_hidden_dirs": 18,

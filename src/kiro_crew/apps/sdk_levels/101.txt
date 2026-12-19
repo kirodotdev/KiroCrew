@@ -1,0 +1,2 @@
+#53897
+The backend SDK's grace on kill_and_reap(tree=True): SIGTERM to the child's group and its descendants, a wait up to the grace for all of them, then SIGKILL to what is left.
