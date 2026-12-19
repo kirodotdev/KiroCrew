@@ -197,8 +197,8 @@ function bindRefused(port, host) {
 
 const UNLISTED_SHAPES = {
   "no row for the port": () => "",
-  "a LISTENING row with a non-wildcard foreign endpoint": (port) =>
-    `  TCP    127.0.0.1:${port}         127.0.0.1:0            LISTENING       4242\r\n`,
+  "only a connected row with a non-zero foreign port": (port) =>
+    `  TCP    127.0.0.1:${port}         127.0.0.1:61000        ESTABLISHED     4242\r\n`,
   "a LISTENING row with pid 0": (port) =>
     `  TCP    0.0.0.0:${port}           0.0.0.0:0              LISTENING       0\r\n`,
 };

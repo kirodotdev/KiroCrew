@@ -534,10 +534,12 @@ def probe_port_listeners(
         # netstat localizes state names ("ABHÖREN" on German Windows,
         # Cyrillic on Russian), so matching the English "LISTENING" literal
         # returns [] on any non-English locale and stop/restart silently
-        # no-op. A TCP row whose foreign endpoint is the wildcard 0.0.0.0:0 /
-        # [::]:0 is in LISTEN state by definition, locale-independently.
-        # Accept the English literal too as a defensive second signal.
-        if parts[2] not in ("0.0.0.0:0", "[::]:0") and parts[3].upper() != "LISTENING":
+        # no-op. A TCP row whose foreign endpoint is on port 0 is in LISTEN
+        # state by definition, locale-independently, whatever host netstat
+        # prints there (0.0.0.0, [::], or the bound address, as Windows 11
+        # build 28000 prints 127.0.0.1:0). Accept the English literal too as
+        # a defensive second signal.
+        if parts[2].rpartition(":")[2] != "0" and parts[3].upper() != "LISTENING":
             continue
         local = parts[1]
         # Suffix-match the local-address port. Formats: A.B.C.D:port for
