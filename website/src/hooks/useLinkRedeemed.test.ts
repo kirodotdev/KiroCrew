@@ -100,6 +100,16 @@ describe('useLinkRedeemed', () => {
     expect(result.current.redeemed).toBe(false)
   })
 
+  it('stops asking, and says why, when a proxy wants an interactive sign-in', async () => {
+    const challenge = Object.assign(refusal(403), { authRequired: true, edgeChallenge: true })
+    mocks.mobileLinkStatus.mockRejectedValue(challenge)
+    const { result } = mountHook(URL_A)
+    await firstRead()
+    for (let i = 0; i < 4; i++) await poll()
+    expect(mocks.mobileLinkStatus).toHaveBeenCalledTimes(1)
+    expect(result.current).toEqual({ redeemed: false, error: challenge })
+  })
+
   it('stops asking when a later read is refused, not only the first', async () => {
     const { result } = mountHook(URL_A)
     await firstRead()

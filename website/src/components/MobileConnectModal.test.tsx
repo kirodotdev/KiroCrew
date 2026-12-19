@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { Provider } from 'react-redux'
@@ -31,8 +31,13 @@ const mocks = vi.hoisted(() => ({
   sharedCrewCapabilities: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mocks }))
+vi.mock('../utils/errorReport', async importOriginal => {
+  const mod = await importOriginal<typeof import('../utils/errorReport')>()
+  return { ...mod, sendErrorToChat: vi.fn(() => true) }
+})
 
 import MobileConnectModal from './MobileConnectModal'
+import { attachReport, sendErrorToChat } from '../utils/errorReport'
 import {
   registerMobileConnectRenderer,
   BUILTIN_MOBILE_CONNECT_KINDS,
@@ -391,6 +396,26 @@ describe('MobileConnectModal — closes once the phone has signed in', () => {
       'Could not check whether your phone has signed in.',
     )
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('hands the failed read\'s own report to the agent, a transport rejection included', async () => {
+    mocks.mobileLoginLink.mockResolvedValue({ url: 'https://h/?token=once', expires_in: 900 })
+    // A dropped connection: the journal's message match skips transport
+    // rejections, so only the report the transport pinned carries the endpoint.
+    mocks.mobileLinkStatus.mockRejectedValue(
+      attachReport(new TypeError('Failed to fetch'), {
+        id: 'link-status-report', at: 1, source: 'api', message: 'Failed to fetch',
+        endpoint: '/api/mobile/link-status', method: 'POST',
+      }),
+    )
+    vi.mocked(sendErrorToChat).mockClear()
+    mount(['login_link'])
+    fireEvent.click(await screen.findByText('Create sign-in link'))
+
+    const notice = await screen.findByTestId('mobile-connect-link-status-error')
+    fireEvent.click(within(notice).getByRole('button', { name: 'Ask the agent' }))
+    expect(sendErrorToChat).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(sendErrorToChat).mock.calls[0][0]).toContain('/api/mobile/link-status')
   })
 
   it('says nothing when the gateway answers that the link is not this session\'s', async () => {

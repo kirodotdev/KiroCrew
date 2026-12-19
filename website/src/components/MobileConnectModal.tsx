@@ -8,7 +8,7 @@ import { Btn } from './ui'
 import { settingsPath } from './settingsPath'
 import { useAppSelector } from '../store'
 import { copyToClipboard } from '../utils/clipboard'
-import { findReport, parseErrorCode } from '../utils/errorReport'
+import { findReport, parseErrorCode, reportForError } from '../utils/errorReport'
 import ErrorBoundary from './ErrorBoundary'
 import ErrorNotice from './ErrorNotice'
 import { MobileConnectFrame } from './mobileConnect'
@@ -201,7 +201,7 @@ function LinkStatusError({ error, onClose, testId }: { error: Error | null; onCl
       className="text-[11.5px] mt-2"
       message={t('components.tailnetMobile.sign_in_check_failed')}
       askAgent
-      report={findReport(error.message)}
+      report={reportForError(error)}
       onHandoff={onClose}
       testId={testId}
     />

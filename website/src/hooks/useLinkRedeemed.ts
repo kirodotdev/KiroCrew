@@ -36,29 +36,46 @@ interface LinkStatus {
 }
 
 /**
- * True when a failed read is the gateway's final word, so asking again cannot
- * change it: 404 for a link this session did not lend, 401 or a plain 403 for
- * a caller it will not answer. Anything else (a dropped connection, a 5xx from
- * a restarting gateway or tunnel, a 429, the 403 that starts a session
- * renewal) can pass, and the wait goes on. Read off the rejection's `status`
+ * True for the gateway's 403 that starts a session renewal, which the
+ * transport handles and which passes once the session is renewed. An
+ * interposed proxy's sign-in challenge also sets `authRequired`, but it sets
+ * `edgeChallenge` too: the gateway never saw that request, its renewal cannot
+ * clear it, and so it is not one of these. Read off the rejection's fields
  * rather than `instanceof ApiError`, as `isNotFound` does, so it holds under a
  * mocked `api/client`.
  */
+function isSessionRenewal(error: unknown): boolean {
+  const { status, authRequired, edgeChallenge } = (error ?? {}) as {
+    status?: unknown
+    authRequired?: unknown
+    edgeChallenge?: unknown
+  }
+  return status === 403 && authRequired === true && edgeChallenge !== true
+}
+
+/**
+ * True when a failed read is the final word, so asking again cannot change
+ * it: 404 for a link this session did not lend, 401 or a 403 other than a
+ * session renewal (a plain refusal, or a proxy that wants an interactive
+ * sign-in) for a caller that will not be answered. Anything else (a dropped
+ * connection, a 5xx from a restarting gateway or tunnel, a 429, a session
+ * renewal) can pass, and the wait goes on.
+ */
 function isFinalRefusal(error: unknown): boolean {
-  const { status, authRequired } = (error ?? {}) as { status?: unknown; authRequired?: unknown }
+  const { status } = (error ?? {}) as { status?: unknown }
   if (status === 404 || status === 401) return true
-  return status === 403 && authRequired !== true
+  return status === 403 && !isSessionRenewal(error)
 }
 
 /**
  * True when a failed read is one the surface should show. Two are not: the
  * 404 for a link this session did not lend, which is the gateway's ordinary
- * "not yours" and is not journaled either, and the 403 that starts a session
- * renewal, which the transport already handles.
+ * "not yours" and is not journaled either, and a session renewal, which the
+ * transport already handles.
  */
 function isWorthShowing(error: unknown): boolean {
-  const { status, authRequired } = (error ?? {}) as { status?: unknown; authRequired?: unknown }
-  return status !== 404 && !(status === 403 && authRequired === true)
+  const { status } = (error ?? {}) as { status?: unknown }
+  return status !== 404 && !isSessionRenewal(error)
 }
 
 /** True while another read could still turn up a sign-in. */
