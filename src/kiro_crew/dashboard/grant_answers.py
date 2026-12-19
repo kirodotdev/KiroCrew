@@ -184,6 +184,11 @@ YOLO_ANSWERS_META_KEY = "yolo_answers"
 #: The card field that sweep writes on a card it answered: no person clicked, so
 #: the card's own path pins no program identity and audits the call as YOLO's.
 YOLO_SWEPT_META_KEY = "answered_by_yolo"
+#: The card field marking a waiting card drawn on a turn that takes no auto-approval
+#: (``_ChatTurn._card_origin``: a Dashboard card's turn, an app's turn, a channel
+#: server message's untrusted turn). A later switch of the chat to Trust or YOLO
+#: does not answer it either: ``slot_approval``'s sweep leaves the card open.
+CARD_TURN_META_KEY = "card_turn"
 
 
 def note_yolo_swept(messages: list[Any], request_id: str) -> None:

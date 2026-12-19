@@ -454,6 +454,10 @@ async def _on_permission_prompt(
                 perm_meta["soft_confirm_exact"] = _exact
     from kiro_crew.dashboard import grant_answers
 
+    if turn._card_origin:
+        # The turn takes no auto-approval, and a later switch of the chat to Trust
+        # or YOLO does not answer its waiting card either (``slot_approval``'s sweep).
+        perm_meta[grant_answers.CARD_TURN_META_KEY] = "1"
     if ("soft_confirm" in perm_meta or _override_offer is not None) and (
         grant_answers.yolo_would_answer(
             slot,
