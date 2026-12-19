@@ -3488,7 +3488,7 @@ not in `BEHAVIORAL_METRICS`, so it keeps the four attribute names below and the
 attributes only, plus what a destination adds to every point (the Kiro
 destination's `ClientType` and `machineId`).
 
-**What it counts.** The 20 values of `COUNTED_FEATURES`, each recorded by a
+**What it counts.** The 20 values of `PUBLIC_FEATURES`, each recorded by a
 hook in an existing record helper, counter or milestone operation: `chat`,
 `bot_chat` and `crew_mode` (`milestones.record_user_turn`); `artifact_create`,
 `schedule_create`, `parallel_chats` and `monitor_loop` (the `widgets`,
@@ -3501,8 +3501,19 @@ recall that returned memory); `lesson` (a turn composed with a lesson);
 `app_open`; `workflow_run`; `channel_message` (an admitted message that is not
 automation); `followup_card` (a click on a known agent-rendered control);
 `voice_dictation` (a dictation session); `webhook` (a recorded run that reached
-the agent). `install` is sent once, when a new home is first counted. A value
-joins the list only in the change that sends it.
+the agent). `EDITION_FEATURES` adds nine more values that only an edition build
+records, through its own call to `feature_days.record_feature`; the public build has
+no hook for them and they read as unused there: `midway_signin` (a sign-in started
+from the dashboard finishes), `crux_review_link` (a code-review link in a chat
+message becomes a chip in the Changes panel), `markbin_publish` (a file or artifact
+is published to the edition's publish target), `browse_auth` (the browser tool's
+sign-in state is built or refreshed), `mcp_server_add` (an MCP server is added from
+the catalog), `builder_mcp_use` (a call to the edition's builder tool server runs),
+`tunnel_phone_link` (a phone sign-in link is minted on the Tunnel page),
+`doctor_run` (`kirocrew doctor` runs) and `kiro_files_save` (a file is saved to Kiro
+Files from the file menu). `COUNTED_FEATURES` is the 29 together. `install` is sent
+once, when a new home is first counted. A value joins the list only in the change
+that sends it, or with the edition hook that does for an `EDITION_FEATURES` value.
 
 **State.** `first_start`, `tracking_since` and `feature_days` in the owner-only
 `milestones.json`, written in the milestones transaction, so two processes on one
