@@ -814,6 +814,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "executor": ("value", "'local'"),
     "folder_id": ("value", "''"),
     "fork_direction": ("value", "None"),
+    "fork_copy_end_mid": ("value", "None"),
     "fork_point_mid": ("value", "None"),
     "fork_point_ts": ("value", "None"),
     "forked_from": ("value", "None"),

@@ -545,6 +545,9 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 "context could not be prepared in time; nothing was sent -- "
                 "try again in a moment"
             ) from exc
+        # The marks below split this build for the turn's timing record
+        # (``turn_timing._SPANS``); a mark with no open record does nothing.
+        turn_timing.mark("build_admitted")
 
         # Record that a non-slash context-bearing turn ASSEMBLED its history
         # replay — this is the ``elif state.context_builder:`` arm, so a slash
@@ -570,6 +573,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             reset_out=_conversation_reset,
         )
         turn_timing.lap("prompt", "_session_replay_history")
+        turn_timing.mark("replay_built")
         # Whether text this message's sender did not write reaches the prompt (see
         # its use below). A cold start's replay is built from the log and the slot's
         # live tail, so it can hold rows from anyone, a queued or cancelled reply
@@ -968,6 +972,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     raise
                 # The builder keeps essentials and reports unavailable learned memory.
                 logger.info("Member learned memory unavailable for context preparation")
+        turn_timing.mark("store_ready")
         # Every session-start build starts its recall query's embedding here, just
         # ahead of itself, so the build joins it and waits within its deadline. A
         # pre-warmed session gets its only early embed here; after the cold-start embed in
@@ -997,6 +1002,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 execution_context=execution_context,
             )
             turn_timing.lap("prompt", "_prewarm_startup_query")
+        turn_timing.mark("prewarmed")
         # Skill triggers read only what the person asked: none of the context
         # prepended above, and nothing at all on a turn whose text the person
         # did not write (a recovery or Continue continuation, the synthesis
@@ -1136,6 +1142,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             )
             turn.full_message = full_message
             turn_timing.lap("prompt", "run_in_embed_pool")
+        turn_timing.mark("context_built")
         slot_ctx_omitted = dict(_ctx_omitted)
         turn.slot_ctx_omitted = slot_ctx_omitted
         slot_ctx_receipts = dict(_ctx_receipts)
