@@ -1,4 +1,5 @@
 import { getCurrentSearchRange } from './domHighlight'
+import { coveredTopInset } from '../hooks/virtualizer/anchorGeometry'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Threshold (ms) below which consecutive search-nav steps are treated as
@@ -522,6 +523,33 @@ export function scrollCurrentMatchIntoView(
   })
   detachUser = attachUserScrollIntent(target, onUser)
   return () => { cancelledByCaller = true; stop(); cleanup() }
+}
+
+// The band the top-down dock covers. It lives with the virtualizer's reader-row
+// geometry, which picks the reader's row below the same band; the centred jumps
+// here read it from there.
+export { coveredTopInset }
+
+/**
+ * `el.scrollIntoView({ block: 'center' })`, except that in a top-down
+ * transcript the element centres in the band below the dock. Outside that
+ * layout this IS the native call, unchanged.
+ */
+export function scrollElementToCenter(el: HTMLElement, behavior: ScrollBehavior = 'smooth'): void {
+  const scroller = el.closest('.chat-container')
+  const inset = scroller ? coveredTopInset(scroller) : 0
+  if (!scroller || inset <= 0) {
+    el.scrollIntoView({ behavior, block: 'center' })
+    return
+  }
+  const box = scroller.getBoundingClientRect()
+  const rect = el.getBoundingClientRect()
+  const band = Math.min(inset, box.height)
+  const top = scroller.scrollTop + (rect.top + rect.height / 2) - (box.top + (band + box.height) / 2)
+  const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+  const clamped = Math.max(0, Math.min(max, top))
+  if (typeof scroller.scrollTo === 'function') scroller.scrollTo({ top: clamped, behavior })
+  else scroller.scrollTop = clamped
 }
 
 /**

@@ -125,6 +125,22 @@ describe('anchorGeometry', () => {
     expect(captureTopAnchorFrom(scroller(), entries, (i) => (i === 1 ? null : `k${i}`))).toEqual({ key: 'k2', top: 30, bottom: 90, index: 2 })
   })
 
+  it('in the top-down layout skips a row that ends under the composer dock, and measures from the scroller top', () => {
+    // The shell pays the dock's band as top padding and marks the layout with a
+    // `[data-vc-leading]` child. Attached: a detached element has no computed style.
+    const el = scroller()
+    el.style.paddingTop = '60px'
+    el.appendChild(document.createElement('div')).setAttribute('data-vc-leading', '')
+    document.body.appendChild(el)
+    try {
+      // Row 1 ends at 30, under the 60px band; row 2 is the first one the reader can read.
+      const entries: [Element, number][] = [[node(-80, 50), 0], [node(-30, 60), 1], [node(30, 60), 2]]
+      expect(captureTopAnchorFrom(el, entries, (i) => `k${i}`)).toEqual({ key: 'k2', top: 30, bottom: 90, index: 2 })
+    } finally {
+      el.remove()
+    }
+  })
+
   it('locates a mounted row by key, or reports it unmounted', () => {
     const entries: [Element, number][] = [[node(10, 50), 4], [node(60, 50), 5]]
     expect(rowTopFrom(scroller(), entries, (i) => `k${i}`, 'k5')).toBe(60)

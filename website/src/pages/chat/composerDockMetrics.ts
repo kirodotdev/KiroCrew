@@ -28,6 +28,78 @@ import { flushSync } from 'react-dom'
  */
 export const DOCK_CLEARANCE_PX = 16
 
+/** Top-down layout: the pane height, in px, the dock leaves uncovered under
+ *  itself. The scroller's `DOCK_CLEARANCE_PX`, 40px for the jump pill that
+ *  hangs under the dock (`top-full mt-2`, the same 40px the bottom layout's
+ *  `-top-10` gives it), and 4rem of conversation, the room `DOCK_CARD_MAX_H`
+ *  also keeps. */
+export const TOP_DOWN_TRANSCRIPT_RESERVE_PX = DOCK_CLEARANCE_PX + 40 + 64
+
+/** Top-down layout: the dock hangs from `top` and grows downward, so its
+ *  `max-height` is the pane height left under that offset, less
+ *  `TOP_DOWN_TRANSCRIPT_RESERVE_PX`, so an expanded queue scrolls inside the
+ *  dock and the pane keeps a strip of transcript and the jump pill. The cap
+ *  never goes under the composer: `TOP_DOWN_DOCK_MIN_H` is the dock's
+ *  `min-height`, which wins over `max-height`. A percentage on an absolutely
+ *  positioned box resolves against the pane (its containing block), not
+ *  against the dock's own content. */
+export const topDownDockMaxHeight = (top: number) => `calc(100% - ${top + TOP_DOWN_TRANSCRIPT_RESERVE_PX}px)`
+
+/** Top-down layout: the input area's children that do not shrink at the cap
+ *  (the composer row, and a pane's crew chip row), summed by
+ *  `useComposerDockMetrics` and published on the dock root. The box that does
+ *  shrink, the cards above the composer, carries `DOCK_PRECARDS_ATTR` and is
+ *  left out. As the dock's `min-height`, the sum keeps the composer inside the
+ *  measured box, so `dockH`, the scroller's padding and the jump pill under
+ *  the dock all clear it, however short the pane. Unset (before the first
+ *  measurement, and in the bottom layout) the `var()` is invalid and the
+ *  property falls back to its initial value, no floor. */
+export const CHAT_DOCK_FLOOR_VAR = '--chat-dock-floor'
+export const DOCK_PRECARDS_ATTR = 'data-dock-precards'
+export const TOP_DOWN_DOCK_MIN_H = `var(${CHAT_DOCK_FLOOR_VAR})`
+
+/**
+ * A callback ref that marks a `dock-inert` scroll box while it overflows
+ * (`data-overflowing`, read by the `.dock-inert` rule in liquid-glass.css). The
+ * box passes input through, which also drops its own scrollbar as a hit
+ * target, so the mark gives the scrollbar back for exactly that stretch.
+ * Observes the box AND its children: a box held at the dock's cap keeps its
+ * height while its content grows, so only a child resizing, or a child
+ * mounting or unmounting, says that it crossed into overflow. `on` false (the
+ * bottom layout, where the box is not a scroll box) attaches nothing and
+ * leaves no mark.
+ */
+export function useDockOverflowMark(on: boolean) {
+  const stopRef = useRef<(() => void) | null>(null)
+  return useCallback((el: HTMLElement | null) => {
+    stopRef.current?.()
+    stopRef.current = null
+    if (!el) return
+    if (!on || typeof ResizeObserver === 'undefined') { delete el.dataset.overflowing; return }
+    stopRef.current = attachDockOverflowMark(el)
+  }, [on])
+}
+
+/** The observers behind `useDockOverflowMark`, for a host that owns its own
+ *  callback ref (the chat page's status band). Needs `ResizeObserver`; returns
+ *  the function that stops both observers. */
+export function attachDockOverflowMark(el: HTMLElement): () => void {
+  const mark = () => { el.dataset.overflowing = el.scrollHeight > el.clientHeight ? 'true' : 'false' }
+  const ro = new ResizeObserver(mark)
+  ro.observe(el)
+  for (const child of Array.from(el.children)) ro.observe(child)
+  const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(records => {
+    for (const r of records) {
+      for (const n of Array.from(r.addedNodes)) if (n instanceof Element) ro.observe(n)
+      for (const n of Array.from(r.removedNodes)) if (n instanceof Element) ro.unobserve(n)
+    }
+    // A removed child resizes nothing that is still observed.
+    mark()
+  })
+  mo?.observe(el, { childList: true })
+  return () => { ro.disconnect(); mo?.disconnect() }
+}
+
 /**
  * A card in the dock that has to leave the conversation in view, and stay
  * inside a short pane (one half of a stacked split), marks itself with
@@ -54,9 +126,12 @@ export const DOCK_CARD_MAX_H = 'max-h-[max(6rem,min(50svh,calc(var(--chat-pane-h
 /**
  * The dock's measured height and scrollbar gutter, plus the composer box ref
  * (the quote flight's target). It sets `CHAT_PANE_HEIGHT_VAR` and
- * `CHAT_DOCK_REST_VAR` on the dock root from the same measurement.
+ * `CHAT_DOCK_REST_VAR` on the dock root from the same measurement, and in the
+ * top-down layout (`topDown`) also `CHAT_DOCK_FLOOR_VAR`, read from the input
+ * area (`inputAreaRef`). The bottom layout sets no floor and watches nothing
+ * more.
  */
-export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | null>) {
+export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | null>, topDown = false) {
   const inputAreaRef = useRef<HTMLDivElement>(null)
   // The composer dock floats over the bottom of the transcript scroller, so the
   // scroller has to be told how much of its bottom edge is covered. Measured
@@ -78,16 +153,26 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
   // reserves its own width.
   const [dockGutter, setDockGutter] = useState(0)
   const dockObserverRef = useRef<ResizeObserver | null>(null)
+  const floorMutationRef = useRef<MutationObserver | null>(null)
   const dockFrameRef = useRef(0)
   const dockRef = useCallback((el: HTMLDivElement | null) => {
     dockObserverRef.current?.disconnect()
     dockObserverRef.current = null
+    floorMutationRef.current?.disconnect()
+    floorMutationRef.current = null
     cancelAnimationFrame(dockFrameRef.current)
     if (!el) { setDockH(0); setDockGutter(0); return }
+    // A switch back to the bottom layout leaves no top-down floor behind.
+    if (!topDown) el.style.removeProperty(CHAT_DOCK_FLOOR_VAR)
     // The card the observer watches, found at measure time: a card that swaps
     // height with a sibling in one frame leaves the dock's own box unchanged.
     let watchedCard: Element | null = null
-    // The two variables as last handed to a frame, so an unchanged measurement writes nothing.
+    // Top-down: the input area's children the observer watches. At the cap a
+    // growing composer leaves the dock's box unchanged, so only the child
+    // itself says that the floor moved.
+    let watchedRows = new Set<Element>()
+    let watchedArea: Element | null = null
+    // The variables as last handed to a frame, so an unchanged measurement writes nothing.
     let published = ''
     const measure = () => {
       setDockH(el.offsetHeight)
@@ -101,8 +186,13 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
       const pane = heights.length ? `${Math.min(...heights)}px` : ''
       const card = el.querySelector<HTMLElement>(`[${DOCK_CARD_ATTR}]`)
       const rest = `${Math.max(0, el.offsetHeight - (card?.offsetHeight ?? 0))}px`
-      if (`${pane} ${rest}` !== published) {
-        published = `${pane} ${rest}`
+      // Top-down: what the input area cannot give up at the cap.
+      const area = topDown ? inputAreaRef.current : null
+      const rows = area ? Array.from(area.children).filter(c => !c.hasAttribute(DOCK_PRECARDS_ATTR)) : []
+      const floor = area ? `${rows.reduce((h, c) => h + (c instanceof HTMLElement ? c.offsetHeight : 0), 0)}px` : ''
+      const key = topDown ? `${pane} ${rest} ${floor}` : `${pane} ${rest}`
+      if (key !== published) {
+        published = key
         // Written on the next frame, never inside the observer's callback: the
         // write resizes the card and the dock this observer watches, and the
         // browser reports the second delivery it then owes in one frame as a
@@ -112,12 +202,30 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
           if (pane) el.style.setProperty(CHAT_PANE_HEIGHT_VAR, pane)
           else el.style.removeProperty(CHAT_PANE_HEIGHT_VAR)
           el.style.setProperty(CHAT_DOCK_REST_VAR, rest)
+          if (floor) el.style.setProperty(CHAT_DOCK_FLOOR_VAR, floor)
+          else if (topDown) el.style.removeProperty(CHAT_DOCK_FLOOR_VAR)
         })
       }
       if (card !== watchedCard) {
         if (watchedCard) dockObserverRef.current?.unobserve(watchedCard)
         if (card) dockObserverRef.current?.observe(card)
         watchedCard = card
+      }
+      if (topDown) {
+        const next = new Set<Element>(rows)
+        for (const c of watchedRows) if (!next.has(c)) dockObserverRef.current?.unobserve(c)
+        for (const c of next) if (!watchedRows.has(c)) dockObserverRef.current?.observe(c)
+        watchedRows = next
+        // A row that mounts or unmounts at the cap resizes nothing watched.
+        if (area !== watchedArea) {
+          floorMutationRef.current?.disconnect()
+          floorMutationRef.current = null
+          if (area && typeof MutationObserver !== 'undefined') {
+            floorMutationRef.current = new MutationObserver(measure)
+            floorMutationRef.current.observe(area, { childList: true })
+          }
+          watchedArea = area
+        }
       }
     }
     if (typeof ResizeObserver === 'undefined') { measure(); return }
@@ -139,6 +247,6 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
     // too: an engine with overlay scrollbars changes that width without the
     // dock resizing.
     if (scrollerRef.current) ro.observe(scrollerRef.current)
-  }, [scrollerRef])
+  }, [scrollerRef, topDown])
   return { inputAreaRef, dockH, dockGutter, dockRef }
 }

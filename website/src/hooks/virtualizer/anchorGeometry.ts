@@ -7,9 +7,37 @@
 // resolver -- so the shift compensation (see shiftCompensation.ts) and the
 // persisted reading position (see readingPosition.ts) resolve a row the same
 // way. None of them writes anything.
+//
+// THE FOLD is the line the reader reads from: the scroller's top edge, or in
+// the top-down layout the bottom of the band the composer dock covers there
+// (`coveredTopInset`). A row that ends above the fold is under the glass, so it
+// is never the reader's row. Every read of "the reader's row" in the hook
+// (this capture, `noteRowTops` and the resize anchor in measurement.ts) uses
+// this same fold. Positions are still measured from the scroller's top edge.
+
+/**
+ * Pixels at the top of `scroller` that the top-down composer dock covers.
+ *
+ * Top-down transcripts (`TranscriptScrollShell` with `liveEdgeAtTop`) float the
+ * dock over the scroller's top edge and pay for the strip with the scroller's
+ * top padding (dock top + dock height + clearance). The shell marks that layout
+ * with a `[data-vc-leading]` direct child. The answer is that padding, read
+ * live, the same source as `usePinnedPrompt`'s `pinnedJumpChrome`; it is 0 for
+ * every other scroller, so the bottom layout centres exactly as before.
+ */
+export function coveredTopInset(scroller: Element): number {
+  if (typeof getComputedStyle !== 'function') return 0
+  let topDown = false
+  for (const child of Array.from(scroller.children)) {
+    if (child.hasAttribute('data-vc-leading')) { topDown = true; break }
+  }
+  if (!topDown) return 0
+  return Math.max(0, parseFloat(getComputedStyle(scroller).paddingTop) || 0)
+}
+
 
 // Capture the topmost visible mounted row (smallest index whose bottom edge
-// is still below the viewport top) and its offset from the scroller's top.
+// is still below the fold) and its offset from the scroller's top.
 // Pure over its inputs so it can run both from the hook's callbacks (live
 // items) and from the slot-switch flush, which must resolve keys against the
 // OUTGOING session's items snapshot. Returns null when no mounted row
@@ -23,6 +51,7 @@ export function captureTopAnchorFrom(
 ): { key: string; top: number; bottom: number; index: number } | null {
   if (typeof el.getBoundingClientRect !== 'function') return null
   const srTop = el.getBoundingClientRect().top
+  const fold = coveredTopInset(el)
   let bestIdx = Infinity
   let bestTop = 0
   let bestBottom = 0
@@ -30,9 +59,9 @@ export function captureTopAnchorFrom(
   for (const [node, idx] of entries) {
     const rect = (node as HTMLElement).getBoundingClientRect()
     const top = rect.top - srTop
-    // Skip rows fully above the viewport top — they aren't the anchor the
-    // user is looking at (their screen position is off-screen).
-    if (rect.bottom - srTop <= 0) continue
+    // Skip rows fully above the fold — they aren't the anchor the user is
+    // looking at (off screen, or under the top-down dock's glass).
+    if (rect.bottom - srTop <= fold) continue
     if (idx < bestIdx) {
       const key = keyAt(idx)
       if (key === null) continue

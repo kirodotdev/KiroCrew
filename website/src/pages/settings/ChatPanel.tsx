@@ -73,6 +73,10 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
   // so the row says on one visible line that the choice applies in the desktop
   // layout (the form useIsMobile reports, not a screen width).
   const phoneLayout = useIsMobile()
+  // The chat ignores top-down in that same phone layout and keeps the pinned
+  // banner there (ChatPage's `topDown` is `topDownLayout && !isMobile`), so the
+  // pin switch follows the same rule.
+  const topDownInEffect = chatCfg.topDownLayout && !phoneLayout
   const [saveError, rawSetSaveError] = useState('')
   // The failure banner is one shared slot written by every save on this panel,
   // so a pick may only auto-clear a failure that came from the SAME picker —
@@ -1127,7 +1131,15 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
           <SettingsToggle label={i18nT('pages.settings.chatPanel.show_thinking_inline')} hint={i18nT('pages.settings.chatPanel.show_intermediate_reasoning_text_between_tool_ca')} checked={!chatCfg.collapseAllSteps} onChange={v => setChat('collapseAllSteps', !v)} />
           {/* no-config-key: browser-local, like the toggles around it */}
           <SettingsToggle label={i18nT('pages.settings.chatPanel.show_section_markers')} hint={i18nT('pages.settings.chatPanel.show_section_markers_desc')} checked={chatCfg.showSectionMarkers} onChange={v => setChat('showSectionMarkers', v)} />
-          <SettingsToggle label={i18nT('pages.settings.chatPanel.pin_last_prompt')} hint={i18nT('pages.settings.chatPanel.pin_last_prompt_desc')} checked={chatCfg.pinLastPrompt} onChange={v => setChat('pinLastPrompt', v)} />
+          {/* The pinned-turn banner rides the top fold, which the top-down
+              layout gives to the composer, so that toggle is disabled while
+              top-down is in effect (on, and not a phone-width viewport, where
+              the chat ignores it). It also reads off then, which is what the
+              chat does; the stored pin choice is kept and returns when
+              top-down is not in effect. */}
+          {/* no-config-key: browser-local, like the toggles around it */}
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.top_down_layout')} hint={i18nT('pages.settings.chatPanel.top_down_layout_desc')} checked={chatCfg.topDownLayout} onChange={v => setChat('topDownLayout', v)} />
+          <SettingsToggle label={i18nT('pages.settings.chatPanel.pin_last_prompt')} hint={i18nT('pages.settings.chatPanel.pin_last_prompt_desc')} checked={chatCfg.pinLastPrompt && !topDownInEffect} onChange={v => setChat('pinLastPrompt', v)} disabled={topDownInEffect} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.simplified_tool_call_names')} hint={i18nT('pages.settings.chatPanel.when_enabled_inline_tool_pills_show_simplified_t')} checked={chatCfg.simplifiedToolNames} onChange={v => setChat('simplifiedToolNames', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.tool_calls_start_expanded')} hint={i18nT('pages.settings.chatPanel.tool_calls_start_expanded_desc')} checked={chatCfg.toolCallsStartExpanded} onChange={v => setChat('toolCallsStartExpanded', v)} />
           <SettingsToggle label={i18nT('pages.settings.chatPanel.reasoning_starts_expanded')} hint={i18nT('pages.settings.chatPanel.reasoning_starts_expanded_desc')} checked={chatCfg.reasoningStartsExpanded} onChange={v => setChat('reasoningStartsExpanded', v)} />

@@ -3,7 +3,10 @@
  *
  * The chat transcript scrolls UNDER an absolute overlay: the title row and the
  * pinned-prompt banner (`ChatTitleOverlay`, marked `data-transcript-top-overlay`,
- * and the banner's own `data-testid="pinned-prompt"`). When the person takes
+ * and the banner's own `data-testid="pinned-prompt"`). In the top-down layout
+ * the composer dock floats over the transcript's top edge too, below the title
+ * row, so its root (`ComposerDockView`) carries the same marker there; the
+ * bottom dock covers the bottom edge and carries none. When the person takes
  * over, the card grows and takes focus, and its header (who is in control,
  * the address, Hand back) can end up under that overlay. This measures how far
  * the header's top edge sits under the overlay's lowest edge and scrolls the
@@ -11,7 +14,8 @@
  *
  * Measured from layout, never from the banner's internals, so the banner stays
  * untouched apart from two marker attributes: one on the overlay root, one on the
- * banner's band.
+ * banner's band. The lowest marked edge wins, so in top-down the dock's bottom
+ * is the edge the header clears.
  *
  * While the person holds the browser the pinned-prompt banner also steps aside
  * (`holdPinnedPromptAside`): it pins the prompt that scrolled away, which during
@@ -26,16 +30,29 @@ export const TOP_OVERLAY_ATTR = 'data-transcript-top-overlay'
 /** The overlay's elements, by their markers: the title row's root and the pinned-prompt card. */
 const TOP_OVERLAY_SELECTOR = '[data-transcript-top-overlay],[data-testid="pinned-prompt"]'
 
+/** The marker's value on an overlay whose height changes while it is mounted
+ *  (the top-down composer dock, as its status stack and input grow). A card in
+ *  control clears it again on each change. The title row's value is ''. */
+export const TOP_OVERLAY_GROWS = 'grows'
+
 /** Space kept between the overlay's lower edge and the card's top, in px. */
 export const CLEARANCE_GAP_PX = 8
 
-/** The overlay's elements (the title row's root and the pinned-prompt card),
- *  in `scope` (one split-view pane, say) or the whole document. Never one inside
+/** The overlay's elements (the title row's root, the pinned-prompt card,
+ *  and in the top-down layout the composer dock's root), in `scope` (one
+ *  split-view pane, say) or the whole document. Never one inside
  *  content an agent or a file wrote (rendered markdown, an SVG): its sanitizer
  *  keeps these attributes, so a message could otherwise pose as the overlay
  *  and push cards out of its way. */
 export function topOverlays(scope: ParentNode = document): HTMLElement[] {
   return chromeQueryAll(scope, TOP_OVERLAY_SELECTOR)
+}
+
+/** The marked overlays whose height changes while mounted (`TOP_OVERLAY_GROWS`),
+ *  in `scope` or the whole document, by the same app-chrome rule as
+ *  `topOverlays`. */
+export function growingTopOverlays(scope: ParentNode = document): HTMLElement[] {
+  return chromeQueryAll(scope, `[${TOP_OVERLAY_ATTR}="${TOP_OVERLAY_GROWS}"]`)
 }
 
 /** The overlay's lowest edge on screen, or null when there is none. An overlay

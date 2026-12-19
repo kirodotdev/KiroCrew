@@ -31,6 +31,8 @@ interface PageSelectionActionsOptions {
   setInput: (next: string | ((prev: string) => string)) => void
   messageQuote: UseMessageQuote
   scrollerRef: RefObject<HTMLDivElement>
+  /** The top-down layout: the dock also publishes its composer floor. */
+  topDown?: boolean
 }
 
 /**
@@ -40,10 +42,10 @@ interface PageSelectionActionsOptions {
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
 export function usePageSelectionActions({
-  dispatch, activeSlot, setInput, messageQuote, scrollerRef,
+  dispatch, activeSlot, setInput, messageQuote, scrollerRef, topDown = false,
 }: PageSelectionActionsOptions) {
   // The floating composer dock's measured clearance (see composerDock).
-  const { inputAreaRef, dockH, dockGutter, dockRef } = useComposerDockMetrics(scrollerRef)
+  const { inputAreaRef, dockH, dockGutter, dockRef } = useComposerDockMetrics(scrollerRef, topDown)
   useSelectionInertOverlays(scrollerRef)
 
   // Quote / Ask on selected assistant text — the shared chat-core seam
