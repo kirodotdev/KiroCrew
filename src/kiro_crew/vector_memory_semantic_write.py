@@ -75,6 +75,7 @@ def _write_semantic(
     expected_revision: int | None = None,
     correction: record_meta.CorrectionEvidence | None = None,
     _consolidation: bool = False,
+    _reaffirmed: list[str] | None = None,
     defer_embedding: bool = False,
     embedding: list[float] | None = None,
     embedding_resolved: bool = False,
@@ -246,6 +247,8 @@ def _write_semantic(
                     )
                 if not _consolidation:
                     self.db.commit()
+                if _reaffirmed is not None:
+                    _reaffirmed.append(key)
                 return None
             now = _now_iso()
             self.db.execute(

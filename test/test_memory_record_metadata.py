@@ -458,6 +458,54 @@ def test_reaffirmed_fact_with_new_provenance_does_not_create_conflict_proposal(s
     )
 
 
+@pytest.mark.parametrize("store", ["v2"], indirect=True)
+def test_consolidation_reaffirm_preserves_original_session_and_position(store):
+    first = store.apply_consolidation(
+        source_id="span-1",
+        session_key="chat:alice",
+        source_total=1,
+        snapshot={},
+        messages=[{"role": "user", "content": "codename is aurora"}],
+        result={
+            "semantic": [{"key": "project.codename", "value": "aurora", "confidence": 0.9}],
+        },
+    )
+    assert first["semantic"] == 1
+    meta_before = store.db.execute(
+        "SELECT source_ref, revision FROM memory_record_meta WHERE record_id='key:project.codename'"
+    ).fetchone()
+    pos_before = store.db.execute(
+        "SELECT session_key FROM memory_record_positions WHERE record_id='key:project.codename'"
+    ).fetchone()
+    assert pos_before is not None and pos_before[0] == "chat:alice"
+
+    second = store.apply_consolidation(
+        source_id="span-2",
+        session_key="chat:bob",
+        source_total=1,
+        snapshot={},
+        messages=[{"role": "user", "content": "codename is still aurora"}],
+        result={
+            "semantic": [{"key": "project.codename", "value": "aurora", "confidence": 0.9}],
+        },
+    )
+    assert second["semantic"] == 0
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM memory_revisions WHERE status='conflict'"
+        ).fetchone()[0]
+        == 0
+    )
+    meta_after = store.db.execute(
+        "SELECT source_ref, revision FROM memory_record_meta WHERE record_id='key:project.codename'"
+    ).fetchone()
+    pos_after = store.db.execute(
+        "SELECT session_key FROM memory_record_positions WHERE record_id='key:project.codename'"
+    ).fetchone()
+    assert tuple(meta_after) == tuple(meta_before)
+    assert pos_after is not None and pos_after[0] == "chat:alice"
+
+
 def test_fabricated_assistant_ambiguous_or_stale_corrections_cannot_replace(store):
     before = fact(store)
     assert correction(before, role="assistant") is None
