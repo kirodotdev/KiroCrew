@@ -942,6 +942,21 @@ def _worker_scope_key(session_key: str) -> str:
     return f"dashboard:{session_key}"
 
 
+def _side_turn_parent_key(session_key: str) -> str | None:
+    """The parent chat's session key for a side or thread turn on a worker chat.
+
+    A side chat runs under ``side:<slot>[:<gen>]`` and a reply thread under
+    ``thread:<slot>:<mid>``; neither binds an execution record of its own, so the
+    parent's ``dashboard:<slot>`` record names the Bot. ``None`` for any other key,
+    or a parent that is not a dashboard chat slot.
+    """
+    for prefix in ("side:", "thread:"):
+        if session_key.startswith(prefix):
+            slot = session_key[len(prefix) :].split(":", 1)[0]
+            return f"dashboard:{slot}" if _is_bare_dashboard_slot(slot) else None
+    return None
+
+
 def mate_service_scope_spec(
     agent: str, session_key: str, *, member_id: str | None = None
 ) -> tuple[dict | None, Path] | None:
@@ -1103,8 +1118,11 @@ def worker_session_spec(
     # Every reader of the worker's spec (skill scope, spec hooks, KAS, the MCP
     # projection) comes through here, so one mapping keeps them on one record.
     session_key = _worker_scope_key(session_key)
+    # A side or thread turn reads its parent chat's record for the Bot; the turn's
+    # own key still decides below whether it conducts, so it never does.
+    record_key = (session_key and _side_turn_parent_key(session_key)) or session_key
     try:
-        execution = read_session_execution(session_key) if session_key else None
+        execution = read_session_execution(record_key) if record_key else None
     except Exception as exc:  # noqa: BLE001 - any unreadable record refuses
         logger.warning(
             "worker session %s: execution record unreadable; refusing the worker",
