@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 from kiro_crew import macos_acl, platform_compat, windows_acl
+from kiro_crew.atomic_unlink import unlink_with_retry  # noqa: F401 - the import path callers use
 from kiro_crew.owner_only_files import (
     OWNER_ONLY_FILE_MODE,
     is_owner_only_target,
@@ -566,6 +567,20 @@ def rename_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | Non
         _replace_with_budget(src, dst, budget_s, rename=os.rename)
         return
     _retry_sharing_window(os.rename, src, dst)
+
+
+def _full_file_id(path: Path | str) -> tuple[int, bytes] | None:
+    """The native 128-bit id (``FileIdInfo``) of the entry at *path*; None where the volume
+    has none (FAT's legacy index is positional, so a file published there next can repeat it)."""
+    fd = platform_compat.open_path_no_reparse(path)
+    try:
+        identity = platform_compat.opened_file_identity(fd)
+    finally:
+        os.close(fd)
+    if identity is None:
+        return None
+    volume, file_id = identity
+    return (volume, file_id) if isinstance(file_id, bytes) and file_id[:4] == b"F128" else None
 
 
 def _clear_read_only_destination(dst: Path | str) -> bool:
