@@ -216,6 +216,7 @@ def build(
         or {"python": sys.version.split()[0], "platform": platform.system().lower()},
         "providers": sections,
         "paired": paired,
+        "notes": [str(n) for n in run.plan.get("notes") or []],
         "warnings": list(run.warnings),
     }
 
@@ -315,6 +316,8 @@ def markdown(report: dict[str, Any]) -> str:
             f"- {p['name']}: query ms {eff.get('query_ms')}, context tokens per query "
             f"{eff.get('context_tokens_per_query')}, provider usage {eff.get('provider_usage')}"
         )
+    for n in report.get("notes") or []:
+        lines.append(f"- Note: {n}")
     for w in report.get("warnings") or []:
         lines.append(f"- Warning: {w}")
     return "\n".join(lines) + "\n"
