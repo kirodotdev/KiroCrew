@@ -5772,7 +5772,9 @@
         "artifact_deploy": "Artifact Deploy",
         "artifact_deploy_desc": "Publish an artifact to a public HTTPS URL in your own AWS account. Off by default: every deploy spends money in your account and serves the content on the open internet.",
         "artifact_deploy_desc_summary": "Each deploy costs money in your AWS account and is public.",
-        "open_artifact_deploy": "Open Artifact Deploy"
+        "open_artifact_deploy": "Open Artifact Deploy",
+        "decision_cards": "Decision cards",
+        "decision_cards_desc": "A Bot can ask you to choose between up to four answers. The card waits in a tray at the bottom of the dashboard until you answer."
       },
       "strandsSetup": {
         "cancel": "Cancel",
@@ -10403,5 +10405,38 @@
       "turn_on_or_drag_screen_recording": "Turn on its switch above. Not listed? Drag this in.",
       "tile_failed": "Could not load the icon to drag"
     }
+  },
+  "decisionCards": {
+    "all_answered": "All answered",
+    "answered_elsewhere": "This card was already answered. Find its answer in the Bot's chat.",
+    "ask_in_chat": "Ask in chat",
+    "count_label": "Decisions needed",
+    "expand": "Show decisions ({{n}} waiting)",
+    "expired_said": "“{{title}}” from {{name}} expired.",
+    "from_bot": "From {{name}}",
+    "gone": "The Bot withdrew this card, or it expired. Ask the Bot in its chat if you still need it.",
+    "gone_said": "{{name}} withdrew “{{title}}”, or it was answered elsewhere.",
+    "hide_page": "Hide details",
+    "in_front": "In front",
+    "later": "Later",
+    "list_stale": "This list may be out of date. Reload the page to see the latest cards.",
+    "list_unavailable": "Your decision cards could not be loaded. Reload the page to try again.",
+    "minimize": "Minimize decisions",
+    "not_sent": "Your answer did not reach the Bot. Check the connection, then press Send again.",
+    "page_unavailable": "This card's details could not be loaded. Ask the Bot in its chat if you need them.",
+    "rate_limited": "Too many answers went out in a short time. Wait a moment, then press Send again.",
+    "recommended": "Recommended",
+    "region_label": "Decisions waiting for you",
+    "said_all_answered": "All answered.",
+    "said_left": "Sent to {{name}}. {{n}} still waiting.",
+    "said_sent": "Sent to {{name}}.",
+    "send": "Send",
+    "sending_answer": "Your answer is on its way.",
+    "sent_to": "Sent to {{name}}",
+    "show_page": "Show details",
+    "thread_busy": "The Bot is still working in its chat. Wait for its reply, then press Send again.",
+    "thread_waiting": "The Bot is waiting on an approval or a question in its chat. Answer that first, then press Send again.",
+    "tray_failed": "The decision cards could not be shown. Reload the page to try again.",
+    "wait_for_bot": "You can answer when the Bot finishes its reply."
   }
 }

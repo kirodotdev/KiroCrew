@@ -2884,6 +2884,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.decision-cards",
+    "label": "Decision cards",
+    "labelKey": "pages.developer.featurePreviewsTab.decision_cards",
+    "hint": "A Bot can ask you to choose between up to four answers. The card waits in a tray at the bottom of the dashboard until you answer.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.decisions",
     "label": "Decisions",
     "labelKey": "pages.developer.featurePreviewsTab.decisions",

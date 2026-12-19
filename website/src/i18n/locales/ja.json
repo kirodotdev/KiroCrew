@@ -12970,7 +12970,9 @@
         "chat_runtime_sharing_harness_desc": "オンのときは、このハーネスの新しいチャットが 1 つのバックグラウンドプログラムを共有します。オフのときは、チャットごとに別のプログラムを動かします。",
         "conductor_worker_guidance": "conductor チャットのワーカーガイダンス",
         "conductor_worker_guidance_desc": "conductor チャットは {{rulesGlobal}}（既定）またはワークスペースの {{rulesProject}} にある conductor.md に従い、{{global}}（既定）またはワークスペースの {{project}} のメモを、説明を見てタスクごとに選んでワーカーに渡せます。ファイルはメモを足すだけで、ツールやアクセスは与えません。",
-        "conductor_worker_guidance_doc": "conductor.md と workers/ フォルダーのしくみ"
+        "conductor_worker_guidance_doc": "conductor.md と workers/ フォルダーのしくみ",
+        "decision_cards": "決定カード",
+        "decision_cards_desc": "Bot は最大 4 つの答えから選ぶよう頼めます。答えるまで、カードはダッシュボード下部のトレイに残ります。"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",
@@ -22698,5 +22700,38 @@
       "turn_on_or_drag_screen_recording": "上のスイッチをオン。一覧にない場合はこれをドラッグ。",
       "tile_failed": "ドラッグするアイコンを読み込めませんでした"
     }
+  },
+  "decisionCards": {
+    "all_answered": "すべて回答済み",
+    "answered_elsewhere": "このカードにはもう回答済みです。回答は Bot のチャットにあります。",
+    "ask_in_chat": "チャットで聞く",
+    "count_label": "決定待ち",
+    "expand": "決定を表示（{{n}} 件待ち）",
+    "expired_said": "{{name}} の「{{title}}」は期限が切れました。",
+    "from_bot": "{{name}} から",
+    "gone": "Bot がこのカードを取り下げたか、期限が切れました。まだ必要なら、Bot のチャットで聞いてください。",
+    "gone_said": "{{name}} が「{{title}}」を取り下げたか、別の場所で回答されました。",
+    "hide_page": "詳細を隠す",
+    "in_front": "手前",
+    "later": "あとで",
+    "list_stale": "このリストは最新ではない可能性があります。ページを再読み込みして最新のカードを表示してください。",
+    "list_unavailable": "判断カードを読み込めませんでした。ページを再読み込みして、もう一度試してください。",
+    "minimize": "決定を最小化",
+    "not_sent": "答えは Bot に届きませんでした。接続を確認してから、もう一度「送信」を押してください。",
+    "page_unavailable": "このカードの詳細を読み込めませんでした。必要なら、Bot のチャットで聞いてください。",
+    "rate_limited": "短い時間に答えが多すぎました。少し待ってから、もう一度「送信」を押してください。",
+    "recommended": "おすすめ",
+    "region_label": "あなたの決定を待っているもの",
+    "said_all_answered": "すべて回答済みです。",
+    "said_left": "{{name}} に送信しました。残り {{n}} 件です。",
+    "said_sent": "{{name}} に送信しました。",
+    "send": "送信",
+    "sending_answer": "回答を送信しています。",
+    "sent_to": "{{name}} に送信しました",
+    "show_page": "詳細を表示",
+    "thread_busy": "Bot はまだ自分のチャットで作業中です。返信を待ってから、もう一度「送信」を押してください。",
+    "thread_waiting": "Bot は自分のチャットで承認か質問への回答を待っています。先にそれに答えてから、もう一度「送信」を押してください。",
+    "tray_failed": "判断カードを表示できませんでした。ページを再読み込みして、もう一度試してください。",
+    "wait_for_bot": "Bot の返信が終わったら回答できます。"
   }
 }

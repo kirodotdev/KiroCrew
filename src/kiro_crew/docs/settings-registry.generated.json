@@ -1938,6 +1938,14 @@
       "guidable": true
     },
     {
+      "id": "developer.decision-cards",
+      "label": "Decision cards",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.decision-cards",
+      "hint": "A Bot can ask you to choose between up to four answers. The card waits in a tray at the bottom of the dashboard until you answer.",
+      "guidable": true
+    },
+    {
       "id": "developer.decisions",
       "label": "Decisions",
       "tab": "developer",

@@ -209,6 +209,8 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/crons/{job_id}/script"),
         ("GET", "/api/dashboard/branding"),
         ("GET", "/api/dashboard/config"),
+        ("GET", "/api/decision-cards"),
+        ("GET", "/api/decision-cards/{card_id}/frame"),
         ("GET", "/api/decisions/consent"),
         ("GET", "/api/decisions/local-models/status"),
         ("GET", "/api/decisions/provider"),

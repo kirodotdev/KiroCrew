@@ -316,7 +316,7 @@ def valid_card_text(text: str) -> bool:
     return bool(text) and len(text) <= CARD_MAX_CHARS and not _has_control(text)
 
 
-def card_turn_text(text: str) -> str:
+def card_turn_text(text: str, prefix: str = CARD_TURN_PREFIX) -> str:
     """The text a card-sent turn carries: the tag, then the page's words.
 
     The words come from a page, not from the person's keyboard, so they get the
@@ -337,7 +337,7 @@ def card_turn_text(text: str) -> str:
     from kiro_crew.dashboard.chat_handlers import queued_text_for_display
     from kiro_crew.validation import strip_hidden_unicode
 
-    return CARD_TURN_PREFIX + queued_text_for_display(strip_hidden_unicode(text), user_origin=False)
+    return prefix + queued_text_for_display(strip_hidden_unicode(text), user_origin=False)
 
 
 def _refuse(
@@ -465,27 +465,41 @@ def card_caller_refusal(request: web.Request) -> web.Response | None:
 
 
 async def card_send_refusal(
-    request: web.Request, state: Any, slot: "_ChatSlot | None", message: str
+    request: web.Request,
+    state: Any,
+    slot: "_ChatSlot | None",
+    message: str,
+    *,
+    require_opt_in: bool = True,
 ) -> web.Response | None:
     """The refusal for a card-origin send, or ``None`` when it may go through.
 
     *slot* is the thread the body names, already looked up WITHOUT creating it.
     Runs before ``get_or_create_slot``, so a refused card send leaves no trace.
     Every decision, admitted or refused, is written to the SEL.
+
+    *require_opt_in* False skips only the crewmate's ``dashboard_card_send`` switch:
+    a decision card's buttons are drawn by the host from the card's own answers,
+    not by a Bot's page (``decision_cards``). Every other check still runs.
     """
-    refusal = await _decide(request, state, slot, message)
+    refusal = await _decide(request, state, slot, message, require_opt_in=require_opt_in)
     _audit(request, slot, refusal)
     return refusal
 
 
 async def _decide(
-    request: web.Request, state: Any, slot: "_ChatSlot | None", message: str
+    request: web.Request,
+    state: Any,
+    slot: "_ChatSlot | None",
+    message: str,
+    *,
+    require_opt_in: bool = True,
 ) -> web.Response | None:
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.members import DM_SLOT_KEY_PREFIX, DM_SLOT_MODE, read_dm_binding_for_slot
 
-    if (refusal := caller_refusal(request)) is not None:
-        return refusal
+    if (refused := caller_refusal(request)) is not None:
+        return refused
     if slot is None or slot.mode != DM_SLOT_MODE or not slot.key.startswith(DM_SLOT_KEY_PREFIX):
         return _refuse(
             403, "card_target_invalid", "a card can only send into a crewmate's own thread"
@@ -497,9 +511,15 @@ async def _decide(
         )
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     agent = cfg.agents.get(slot.agent)
+    if agent is None and not require_opt_in:
+        return _refuse(
+            403, "card_target_invalid", "a card can only send into a crewmate's own thread"
+        )
     # Off by default: absent or non-bool reads as off, so a crewmate that never
     # opted in refuses every card send and the host falls back to the composer.
-    if agent is None or getattr(agent, "dashboard_card_send", False) is not True:
+    if require_opt_in and (
+        agent is None or getattr(agent, "dashboard_card_send", False) is not True
+    ):
         return _refuse(403, "card_send_off", "card sending is off for this crewmate")
     if not valid_card_text(message):
         return _refuse(

@@ -69,15 +69,15 @@ def test_warm_raises_when_the_worker_read_fails(tmp_path, monkeypatch):
     """Branch (a): the off-thread read raises -> warm raises 503, stays unloaded."""
     path = tmp_path / "change_cards.json"
     rec, _key = _seed(path)
-    real_read = Path.read_text
+    real_read = Path.open
     denied = True
 
-    def read_text(self: Path, *a: Any, **k: Any) -> str:
+    def open_(self: Path, *a: Any, **k: Any) -> Any:
         if denied and self == path:
             raise PermissionError("denied")
         return real_read(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "open", open_)
     again = CardStore(path, clock=Clock())
     with pytest.raises(CardError) as exc:
         asyncio.run(again.warm())
@@ -174,20 +174,20 @@ def test_warm_recovers_on_a_later_call_after_the_key_returns(tmp_path):
 
 def test_warm_reads_off_the_event_loop_thread_and_never_syncly(tmp_path, monkeypatch):
     """The disk read happens in a worker thread, so the loop never blocks on it;
-    and when it fails, warm refuses rather than retrying ``read_text`` on the
+    and when it fails, warm refuses rather than retrying the read on the
     loop thread via ``_ensure_loaded``."""
     path = tmp_path / "change_cards.json"
     _seed(path)
     loop_thread = threading.get_ident()
     read_threads: list[int] = []
-    real_read = Path.read_text
+    real_read = Path.open
 
-    def read_text(self: Path, *a: Any, **k: Any) -> str:
+    def open_(self: Path, *a: Any, **k: Any) -> Any:
         if self == path:
             read_threads.append(threading.get_ident())
         return real_read(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "open", open_)
 
     async def main() -> None:
         store = CardStore(path, clock=Clock())
@@ -206,16 +206,16 @@ def test_a_failing_warm_does_no_synchronous_disk_read(tmp_path, monkeypatch):
     _seed(path)
     loop_thread = threading.get_ident()
     loop_reads: list[int] = []
-    real_read = Path.read_text
+    real_read = Path.open
 
-    def read_text(self: Path, *a: Any, **k: Any) -> str:
+    def open_(self: Path, *a: Any, **k: Any) -> Any:
         if self == path:
             if threading.get_ident() == loop_thread:
                 loop_reads.append(threading.get_ident())
             raise PermissionError("denied")
         return real_read(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "open", open_)
 
     async def main() -> None:
         store = CardStore(path, clock=Clock())
@@ -340,14 +340,14 @@ def test_pending_answers_503_on_real_invalid_utf8_without_loop_read_or_overwrite
     loop_thread = threading.get_ident()
     loop_reads: list[int] = []
     real_read_bytes = Path.read_bytes
-    real_read_text = Path.read_text
+    real_open = Path.open
 
-    def tracking_read_text(self: Path, *a: Any, **k: Any) -> str:
+    def tracking_open(self: Path, *a: Any, **k: Any) -> Any:
         if self == path and threading.get_ident() == loop_thread:
             loop_reads.append(threading.get_ident())
-        return real_read_text(self, *a, **k)
+        return real_open(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", tracking_read_text)
+    monkeypatch.setattr(Path, "open", tracking_open)
 
     store = CardStore(path, clock=Clock())
 

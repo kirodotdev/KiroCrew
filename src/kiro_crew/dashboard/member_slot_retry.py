@@ -98,6 +98,14 @@ async def retry_deferred_member_slots(
         logger.info("member slot retry: restored %s", key)
     if built:
         await resume_parked_sends(state)
+        # A decision card waiting on one of these threads is read again now. Only a
+        # store the gateway already attached can hold one (startup settles first, and
+        # only with the preview on), so nothing is read or loaded otherwise.
+        store = getattr(state, "_decision_card_store", None)
+        if store is not None and store.sending():
+            from kiro_crew.dashboard import decision_cards
+
+            decision_cards.schedule_settle(state, 0.0)
     return built
 
 

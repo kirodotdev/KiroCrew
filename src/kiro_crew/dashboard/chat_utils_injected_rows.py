@@ -678,6 +678,12 @@ TEXT_INJECTED_META_KEY = "textInjected"
 #: trailing words as the person's. An edit drops it: the edited text is the
 #: editor's own.
 MENTION_TYPED_WORDS_META_KEY = "mentionTypedWords"
+#: The decision card a user row answered (``decision_cards.CARD_ID_META_KEY``). Kept
+#: here so the reserved-key list does not import the decision-card module at boot.
+DECISION_CARD_ID_META_KEY = "decisionCardId"
+#: Which open of that card the row answered (its ``open_id``): a card a Bot opened again
+#: under the same id is a new one, and an older answer must not settle it.
+DECISION_CARD_OPEN_META_KEY = "decisionCardOpen"
 
 #: Queue-entry and row meta key: the one user segment of a message its producer
 #: marked as partly context (an API request's last user message), as a string. A

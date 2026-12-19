@@ -17,7 +17,7 @@ import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
 import { guidanceDirs, rulesDirs, WORKER_GUIDANCE_DOC } from '../../lib/workerGuidance'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_PAUSE, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, readPreviewFlag, setPreviewFlag, setRemoteCrewChat, PREVIEW_KAS_BACKGROUND_JOBS } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_DECISION_CARDS, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_PAUSE, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, readPreviewFlag, setPreviewFlag, setRemoteCrewChat, PREVIEW_KAS_BACKGROUND_JOBS } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -151,6 +151,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_CONDUCTOR_WORKER_GUIDANCE: return i18nT('pages.developer.featurePreviewsTab.conductor_worker_guidance')
     case PREVIEW_CREW_REPLY_STATUS: return i18nT('pages.developer.featurePreviewsTab.crew_reply_status')
     case PREVIEW_CREW_API_DATA: return i18nT('pages.developer.featurePreviewsTab.crew_api_data')
+    case PREVIEW_DECISION_CARDS: return i18nT('pages.developer.featurePreviewsTab.decision_cards')
     case PREVIEW_CREW_CLIENT: return i18nT('pages.developer.featurePreviewsTab.crew_client')
     case PREVIEW_APP_BROWSER_SDK: return i18nT('pages.developer.featurePreviewsTab.app_browser_sdk')
     case PREVIEW_INSTALLED_APP_CREW_API: return i18nT('pages.developer.featurePreviewsTab.installed_app_crew_api')
@@ -302,6 +303,7 @@ export function FeaturePreviewsSection() {
   const workerGuidance = usePreviewFlag(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
   const crewReplyStatus = usePreviewFlag(PREVIEW_CREW_REPLY_STATUS)
   const crewApiData = usePreviewFlag(PREVIEW_CREW_API_DATA)
+  const decisionCards = usePreviewFlag(PREVIEW_DECISION_CARDS)
   const crewClient = usePreviewFlag(PREVIEW_CREW_CLIENT)
   // Kiro Managed Environments needs sign-in values a plain install does not hold, so
   // its row shows where the gateway says they are set (`managed_env_available`) OR
@@ -593,6 +595,18 @@ export function FeaturePreviewsSection() {
             hint={i18nT('pages.developer.featurePreviewsTab.crew_api_data_desc')}
             checked={crewApiData}
             onChange={v => setPreviewFlag(PREVIEW_CREW_API_DATA, v)}
+          />
+        )}
+        {/* Decision cards (`decision_cards`): a gateway switch read by the decision-card
+            routes and the Bot's tools (`dashboard/decision_cards_gate.py`). NO ingress
+            button: the cards appear in a tray at the bottom of every page. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
+            label={i18nT('pages.developer.featurePreviewsTab.decision_cards')}
+            hint={i18nT('pages.developer.featurePreviewsTab.decision_cards_desc')}
+            checked={decisionCards}
+            onChange={v => setPreviewFlag(PREVIEW_DECISION_CARDS, v)}
           />
         )}
         {/* Kiro Managed Environments (`crew_client`): a gateway switch read by the

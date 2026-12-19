@@ -5583,6 +5583,512 @@ Stopping, interrupting, or deleting a slot unblocks its pending blocking questio
 
 Bounds (`validation_parts/ask_question_card.py`, single source of truth): ≤ `_ASK_MAX_QUESTIONS` (4) questions, ≤ `_ASK_MAX_OPTIONS` (6) options each, question 500 / header 50 / label 200 / description 500 chars; answers are bounded by `_ASK_MAX_ANSWER_LEN`, which is derived (not hand-set) so that the header plus four max-length question/answer lines fits `MAX_TOOL_RESULT_CHARS` — any input within the per-field limits is accepted, and the rendered-result cap above is only the backstop for JSON escaping or redaction growing the text. The frontend's custom-answer `maxLength` (`ASK_MAX_ANSWER_LEN`, `utils/askQuestionTool.ts`) mirrors it and `askQuestionTool.test.ts` recomputes the derivation from the Python source.
 
+### Decision cards (`dashboard/decision_cards.py`, `handlers/decision_cards.py`)
+
+A decision card is a Bot's question for the person, with one to four answers, kept by the
+gateway until it is answered. Unlike an `ask_question` card it blocks nothing: the Bot
+opens it and stops, and the answer arrives later as one turn in the Bot's own thread.
+The Bot's tools and the `decision-cards` skill ship with the gateway side, and the dashboard
+shows the cards in one tray (below).
+
+**The Bot's tools.** `kirocrew-mate` carries `decision_card` (open), `decision_card_withdraw`
+and `decision_card_list` (`mcp_mate_decision_cards.py`), listed in its `tools/list` only
+while the preview is on; a call made after the switch went off gets the gateway's
+`decision_cards_preview_off` with the step to ask in chat instead. They are in
+`_MATE_AUTO_GRANTS`: a card asks the person nothing by itself and spends nothing. The engine
+reads a server's tool list when a chat's runtime starts, so turning the switch on reaches a
+Bot whose runtime is already running only after that runtime starts again (a gateway
+restart). The open tool makes the `card_id`, so its one retry after a transport error is the
+same card. `POST /api/agent-decision/list` (strict, the caller's attested Bot thread) answers
+the caller's own cards, open or being answered, with `card_id`, `title`, `kind`, `status`,
+`age_secs`, `created_at` and `expires_at`, so a Bot finds them again after a compaction or a
+restart. Each refusal a Bot can act on carries its step (`decision_card_limit`: withdraw one
+or shrink `body_html`; `invalid_card`: fix the named field; `checkpoint_failed`: open again).
+
+**Behind a Feature Preview.** The whole feature is the `decision_cards` Feature Preview
+(Settings > Developer > Feature previews, `dashboard.feature_previews.decision_cards`),
+off by default and off in an LTS build (`decision_cards.enabled`, through
+`edition_locks.preview_on`). Off, every route below answers
+`404 decision_cards_preview_off` before the store is loaded, a `POST /api/chat` with
+`origin: "decision_card"` is refused with the same code before the store is touched (any
+other send passes as before), `schedule_settle` arms nothing (so startup and the
+deferred-thread retry schedule no task), and a settle or publish timer armed before the
+switch went off reads and writes nothing. So `decision_cards.json` (in the `decision-cards` directory) is neither created nor
+read while it is off. Cards stored before it went off stay in the file untouched and are
+listed again once it is back on. Tests: `test_decision_cards_preview.py`.
+
+**Opening and withdrawing.** `POST /api/agent-decision/open` and
+`POST /api/agent-decision/{card_id}/withdraw` are strict internal paths
+(`server_internal_paths`). The caller is the session the transport attests, and it
+must be a Bot's own DM thread (`member_identity_for_session`, the slot's agent equal to
+the binding's member); anything else gets `403 not_a_bot_thread`. A card names no
+target: it goes to the caller's own thread. Body: `kind` (`choose`, `go`, `value`,
+`confirm`), `look` (`paper`, `ledger`, `letter`), `title` (≤ 120), `subtitle` (≤ 240),
+`answers` (1 to 4 of `{id, label ≤ 24, send ≤ 600, recommended?}`, at most one
+recommended, `later` reserved), `later_send`, and `body_html` (≤ 128 KiB, checked by
+`dashboard_frame.validate_page`). The text limits count characters (code points, after
+the redaction below), so a Chinese line has the same room as an English one, and a field
+one past its limit gets `400 invalid_card` with `<field> is <n> characters; the limit is
+<limit>. Shorten it and put the detail in this chat.`, never a cut. A label alone counts
+display units (`decision_cards.display_width`): a wide or full-width character or an emoji
+2 (a pictographic symbol, category So, in U+2190-U+2BFF counts as an emoji), a
+combining mark, variation selector or joiner 0, any other character 1, so its 24 are 24 Latin letters or 12 Chinese
+characters, the widest that fits the open card's answer button beside its Recommended
+badge; one past it gets `<field> is <n> units wide; the limit is 24 (...)`. A label that writes
+"recommended" (or 推荐) into itself is refused too: the flag draws the badge. Every string, the page included, is redacted
+(credential shapes and exfiltration URLs) before it is stored, so no tab is shown a
+secret a Bot quoted. The page is also read as the dashboard decodes it
+(`_decoded_page_parts`: every text node run together, each attribute value alone, with
+character references decoded); a page whose decoded form still holds a credential or a
+private link is refused with `400 invalid_card`, since a secret that appears only once
+decoded cannot be cut out of the source. There is no limit on how many cards a chat or the gateway holds
+(expected real use is up to about 100 open cards); the file limit under Persistence bounds
+their total size. An optional 32-hex `card_id` makes a retried open idempotent. The card is written to disk
+before the Bot is told it is open, and no list, page or answer sees it until that write
+succeeds: a write that fails takes the card back and answers `503 checkpoint_failed`.
+A withdrawal that cannot be saved is undone the same way, and the open cards are sent
+to the owner's tabs again, so a tab that listed them meanwhile shows the card again.
+
+Every change carries a number, and one rule (`DecisionCardStore.in_file`) says whether it
+is in the file: its number is not above that of the last successful write. A write takes
+that number right before it serialises, with no await between. Each failure path (open,
+answer, withdraw) asks the rule before it rolls memory back: a change a successful write
+already carried, this one or one that ran while it waited, is kept and the call answers
+success; only a change no write carried is undone, and not when a later change to the same
+card replaced it. Every change to a card (open, answer, withdraw, a refused answer's
+release, settling, expiry) runs under one lock (`DecisionCardStore.changing`) together with
+the write that carries it, so none undoes over another's failed write; the one function that
+records a change (`_change`) refuses to run outside that lock. The startup read fills the
+store once, before anything else reads or changes it. A list, a page and a publish show a card only once its latest change is
+in the file (or the file never held it). Settling and expiry write without `strict` and
+roll nothing back: their change stays pending for the next write.
+
+**Who opened it.** Each card records its chat (`slot`) and its owner as `owner_kind`
+and `owner_name`. The only kind today is `bot` with the Bot's member name; the open
+route admits nothing else. The tray draws the owner from the roster row whose
+`slot_key` is the card's `slot`, so a rename shows without touching the card.
+
+**Reading.** `GET /api/decision-cards` lists every open card, oldest first, each with its
+`open_id` (which open of the card it is: a Bot can withdraw a card and open another under
+the same id), and `GET /api/decision-cards/{card_id}/frame?open=<open_id>` returns that
+open's page as stored (another open of the id answers `404`, and the tab keys its cache of
+the page by both); an answer names the open too (`decision.open_id`), and one naming an
+open the card no longer has is refused `404 decision_card_not_found`. The page is
+returned as stored (`html`, redacted at open), which the dashboard draws from a short allow-list
+(`decisionCards/CardPageText.tsx`): paragraphs and line breaks, bold and italic, lists,
+headings as bold lines, `code` as inline code, `pre` as a code block, and a link as
+its text and address, not clickable. The page is parsed by `DOMParser`, whose document has no
+browsing context, and every node of it is drawn by type with one default: any node that
+is not a text node or an allow-listed element (another element, a comment, a processing
+instruction, a doctype, CDATA), wherever it sits, shows as its serialized source, so nothing in
+it mounts, runs or loads and the card makes no request. The chat's own renderer is not
+used. An open whose `body_html` holds an `<mcwidget>` tag is also `400 invalid_card`, and so is one that holds any element off that allow-list (`PAGE_ELEMENTS`), a comment, a declaration, a processing instruction, a control character or a character reference the parser cannot decode (a number past the interpreter's digit limit): off the list is where a browser and the stdlib parser the credential check uses read a page apart (foreign content, where a comment ends, a table moving text out of place, a NUL dropped), so text split for the check could be joined on screen. The default above still draws such a node of a card stored before the rule. Both are the owner's
+dashboard only (`is_owner_dashboard_request`, so a Shared Crew teammate passes);
+app tokens get `403 app_token_forbidden`. The list never carries the page or the session
+key. It holds every open card, also one whose Bot's tab is not open in the gateway (after
+a restart a tab comes back only when someone opens it); the answer opens the tab first
+with `POST /api/members/{slug}/thread`, since an answer for a thread the gateway does not
+hold gets `403 card_target_invalid`. Every change is pushed to the owner sockets as `decision_cards_changed`
+(`broadcast_ws_owners`), with the whole list. The read and the frame have one body,
+`decision_cards.listing`: `{epoch, seq, cards}`, read in one step with no await between.
+`seq` is the store's `view`, which rises at every step that can change what a read
+shows: a change or its undo, a write that lands, an open leaving its pending state, the
+startup read. The change number cannot be it: an open takes its number before its write
+lands, while reads still leave the card out. A card that passes its expiry leaves reads
+before the sweep raises `view`. `epoch` names this run of the gateway (`time.time_ns()`
+when the store starts), so a gateway that starts again counts from a higher epoch.
+Tests: `test_the_read_and_the_frame_name_their_list_with_one_rising_version`, and the
+interleaving test checks after every step that two reads at one `view` show one list.
+
+**Answering.** The answer is `POST /api/chat` with `origin: "decision_card"` and
+`decision: {card_id, answer_id}`. The caller is checked first, at the top of the send
+(`decision_cards_gate.caller_refusal`), before the send names, loads or reads the body's
+thread and before the preview or the store is read: `card_send.caller_refusal`, the Dashboard card send's own
+check (the owner's dashboard, a Shared Crew teammate included, never an app token), so a
+caller it refuses gets `403 card_origin_not_allowed` whether or not the card exists. The
+list and page routes check the same caller first (`owner_only`). The text is the card's
+own `send` (or `later_send` for `answer_id: "later"`); the body's `message` is ignored.
+The card's thread must be the
+slot the body names (`403 card_target_invalid` otherwise). Then the Dashboard card
+checks run (`card_send.card_send_refusal`): the owner's dashboard, an existing crewmate
+thread, the text rules, an idle thread, NO open approval, permission prompt or question
+(`409 card_send_pending_decision`), the rate limit. The one check skipped is the
+crewmate's `dashboard_card_send` switch (`require_opt_in=False`), which governs buttons
+a Bot draws in its own page; a decision card's buttons are drawn by the host from the
+card's answers. The turn opens with `[Decision card: <title>] ` (square brackets in the
+title become round) and carries the card-origin row mark, so it is never a person's turn,
+never an approval and gets no person's directive authority: the title and the text are the
+Bot's own words coming back, never the person's wording. The list and the
+`decision_cards_changed` socket event carry every answer's `send` with its `label`, so the
+owner can see exactly what a press will send before pressing. Before the answer is
+reserved, the card's thread is read for a row carrying its id (the read `settle_sending`
+uses): a card an old copy of the store brought back open after it was answered is finished
+there and the answer gets `409 decision_card_answered`, so an answer reaches the chat once.
+The card itself still shows again until then, which is accepted, as for `change_cards.json`.
+The card is reserved while the send runs, so a second tab's answer gets
+`409 decision_card_answering` or, once it is gone, `404 decision_card_not_found`. The
+reservation is written to disk as `sending` before the send runs; a write that fails
+opens the card again, sends the open cards to the owner's tabs, and answers
+`503 checkpoint_failed`. The user row the answer writes
+carries the card id under the reserved row-meta key `decisionCardId`
+(`RESERVED_ROW_META_KEYS`, so a caller's own `meta` cannot write it, and a typed
+`[Decision card]` text settles nothing).
+
+**Leaving `sending`, only on evidence.** The send handler marks the request just
+before it appends the answer's user row (`decision_cards.note_committed`). Then:
+
+1. The card is open again only when chat admission refused the answer before that
+   mark (every refusal code, and an exception raised before it), or when the answer's
+   row never reached disk (above). A `stopped` receipt
+   (a Stop or Pause all held the turn) comes after the row was written (under Pause all
+   a Resume still delivers it), so it keeps the card `sending` like any receipt after the mark.
+2. The card is finished only when the user row carrying its `decisionCardId` (and the
+   `decisionCardOpen` of this open of it, so an answer to a card the Bot withdrew and
+   opened again under the same id never settles the new one, and a row that names no
+   open settles only a card that predates open ids) is in the
+   thread's transcript on disk (`decision_cards.settle_sending`, which reads the
+   transcript newest first back to the card's creation, and the size-rotation archives
+   too when the live files end before that). A card with an open id is told apart by
+   it, so its read goes back a card's lifetime (`CARD_TTL_SECS`) further, and a clock
+   that stepped back still settles the card under the rows written after its answer.
+   When a later transcript of the thread's chain has rotated, its archive is newer
+   than the transcripts before it, so when the live files do not hold the answer the
+   whole chain is read in order. A thread that cannot be read keeps the card
+   `sending`, and a press on a card whose thread cannot be read is refused
+   (`503 checkpoint_failed`): its first answer may be on disk.
+   Finishing a card, and opening it again after a refused answer, check the open id
+   again: a card the Bot opened again under the id meanwhile stays. The HTTP receipt, a `202`, an
+   SSE stream that broke after the row was written, or a reset connection finish nothing.
+3. Anything else keeps the card `sending`: not listed and not answerable.
+
+A restart never reopens a card it left `sending`, even when its transcript holds no
+answer row: with Shared Crew on, the accepted send is in the admission store before the
+row is appended (`admit_chat_turn` with `row_meta`), and the restart note writes that row
+later with its `decisionCardId` (`shared_crew.host_hooks._deliver`). Reopening it could
+take a second answer. The Bot still sees the card as `sending` in `decision_card_list` and
+can withdraw it; otherwise it leaves at its expiry.
+
+A card remembers which transcript its thread had when the Bot asked (`transcript`, the
+metadata line's `created_at`, `decision_cards_transcript.transcript_of`; the delete-won guard uses
+the same identity). A chat deleted and taken over under the same name has a new one, so
+an answer there is refused `404 decision_card_not_found` and the card is removed; the
+Bot's own list and withdraw in that chat leave such a card out; the answer's write checks
+the transcript again under its lock, so a chat replaced while the answer waited is not
+written, and an open whose chat is being deleted (the session delete's in-flight mark) or
+was deleted and reopened under its name while it read the transcript is refused `409
+slot_closed`, and one whose chat started going while the card was saved is refused the
+same (a retry of the open too), the request that made the card taking it back; the Bot's list and withdraw check the same after their transcript read; a metadata line that cannot be read refuses the open, the press, the list or
+the withdraw with `503 checkpoint_failed` and changes no card. An open whose thread is not
+on disk yet (a first turn) saves the thread first, and one that still has no transcript
+is refused `503 checkpoint_failed`, so every card names a transcript.
+An answer is a person's send: one marked as an agent's (`turn_origin`) or a script's is
+refused `403 decision_answer_not_person` before the card is reserved
+(`decision_cards_gate.card_gate`), so every admitted answer takes the write below. An
+answer sent with an `Idempotency-Key` is refused `400 decision_answer_idempotency_key`
+(a retry under the key would replay a refused answer's record as a success; the card
+already refuses a second answer), and every press gets a `sendId` the gateway mints
+(`answer_send_id`; the client's own is not kept), so a restart's recovery of accepted
+work tells its row by an id no earlier answer carries: not by text an earlier answer of
+the same words matches, nor by a client id a retry reused. The tray draws the answer
+from its echo, which needs an id but not its own. An
+answer's user row reaches disk before it enters the thread's window, under the slot's
+turn reservation (so no second turn starts beside it), and before the send is acknowledged
+(`decision_cards_gate.write_answer_row`): the row is built off the slot
+(`answer_row`, the `ts`, author and `mid` the append would give it), and the window as
+it stands under the transcript lock (so every row a save of the thread already wrote is
+in it; the frozen-prefix count is read before the window, as the periodic save reads
+them, so a front trim between the two refuses the write) plus that row, stamped there
+after the window's tail (the window is copied again when a row arrived between the copy
+and the stamp), is written as the thread's transcript, the private snapshot a
+rewind or Regenerate writes (`_save_slot_to_history` with that snapshot and
+`retired_rows=[]`, so a row another writer appended meanwhile is kept), in a worker
+thread, registered as a guarded write so a close of the thread waits for it. Its commit
+publishes a swap that adds the row (`write_guards.publish_swap`, history.md "Swap-won
+guard"), so a periodic save that copied the window before the write re-takes its copy
+with the row rather than writing it away. Only once it lands is the row appended to the
+window with the same `ts` and `mid`, at the place the write put it: right after the row
+it followed (`AppliedSwap.after`), so a row that arrived in the window during the write
+stays after the answer and memory, disk and every `ts` agree before any later save (a
+later save folds the two copies by `mid`; when a reader already loaded the row from disk
+into the window, as an idle thread's detail does, that row is used and none is appended;
+one that copies the window while memory's
+copy is still at its tail puts it in place too, since the swap is applying until the
+row is moved), and only then do the tabs' `chat_message` echo, the send's
+audit, its Shared Crew send claim and the row's member event happen and the turn start,
+so a gateway that stops after the `200` still has the row that settles the card, and no
+reader (the thread's detail, the event stream, a tab) sees an answer that is then
+refused. A second send meanwhile waits on the claim (`send_race.SETTLE_WAIT_SECONDS`)
+and then queues behind the answer. While a send is answering a card in this process
+(`DecisionCardStore.answering`), `settle_sending` leaves that card alone until the send
+has its outcome, and a refused answer under Pause all owes Resume all no turn. A write
+that finds the transcript busy is one attempt, never the lock's wait, and is tried again
+for up to two seconds (`ANSWER_ROW_WRITE_SECS`); one still not written refuses the
+answer with `503 checkpoint_failed`: nothing entered the window, no turn starts, and the
+card is open again under a new open id, so pressing it again sends. A write that raised
+after its rename may have landed the row; that row names the old open, so it never
+settles the card.
+
+`settle_sending` runs six seconds after an answer's row was written (one dirty-slot
+flush and a margin), then again at doubling intervals up to five minutes while a card is
+still `sending`. It also runs at startup once the restore has put the tabs back, and when
+a crewmate thread the startup deferred is built (`member_slot_retry`), and when the
+preview is turned on, from any writer (`decision_cards.on_preview_change`, a
+`dashboard.feature_previews` applier in `config_watch`). It also writes and tells the
+tabs any change the file does not hold yet (`held_back`): a refused answer's release or a
+retried write that came while the preview was off. A thread whose tab
+is not built is read from disk under the card's session key. A thread that is absent,
+deferred or unreadable leaves the card `sending` for the next read.
+
+**The dashboard.** With the preview on, one flat tray sits at the bottom of the dashboard's
+main area on every page (`website/src/decisionCards/tray/`, mounted by `DecisionTrayMount`
+in `App.tsx` under `<main>`, a lazy chunk that loads nothing while the preview is off). It
+holds the owner's open cards from every Bot and chat, in the gateway's order; a chat has no
+card list of its own. The layout and the motion follow a mock the maintainer approved, and
+every number they use lives in `tray/constants.ts`. The files split three ways: the data
+read (`useDecisionCards.ts`, the whole list, unfiltered), the tray (`DecisionTray`,
+`TrayCount`, `TrayCard`, `DoneFace`, and `DecisionCardBody.tsx` for what an open card says),
+and the motion (`trayMotion.ts`, `openFit.ts`, `useLeaving.ts`, `flightPath.ts`,
+`flightLayer.ts`, `palette.ts`).
+
+The tray's left block shows how many cards wait, with the waiting Bots' faces, and is where
+an answered card lands; while a card is open it names that card's Bot instead, the two faces
+swapping without overlap at the motion's half. Beside it the row of small cards (164 by 96
+px, 132 wide at 520 px or less, where the row comes to rest with one whole card) scrolls
+sideways with the browser's own scroll, snapping to card edges, a vertical wheel turned
+into a sideways one; a cut end fades over 28 px and the card it cuts shows under the fade.
+The row keeps 8 px inside its scroll box at each end (`ROW_BLEED_PX`, taken back by a
+negative margin), so at either end of the scroll the end card shows whole, with its full
+border ring and a shadow the scroll box does not cut; a fade shows only at an end that has
+cards scrolled past it, covers that 8 px and runs over the next 28. A row that scrolls is as
+wide as a whole number of cards plus one 28 px fade, so at its scroll end the last card sits
+one card gap (10 px) from the end controls, and the card the left end cuts stays inside the
+fade. On a phone (520 px or narrower) the row takes the whole room instead, because its open
+card and peeks are shares of the width. The row does not snap while a card on it moves.
+No chip counts the cards past an end. A small card shows its Bot riding the top-left edge,
+the question and the Bot's subtitle, all in one font. The tray minimizes in place to a pill
+with the faces and the count (`kirocrew.decisionTray.minimized` in the tab's storage).
+
+A small card opens in place: one clock (`trayMotion.openCard`, 240 ms) grows its slot to
+the open width (420 px; 86% of the screen at 520 px or less, centred, `PHONE_OPEN_SHARE`,
+with 14 px of the card before and after it showing at the screen's sides at 0.94, `peekBox`) and the card on it, so the
+cards beside it move in the same frames; a card the row's end would cut scrolls the row,
+pushing the cards on its left to the left. On a phone a switch to a card further away than
+the one beside slides the whole row through the cards between, each drawn as its open face
+at 0.94, and the new card starts from its place in that row. The open face is laid out at the open width from
+the first frame and only scales, so nothing moves when the motion ends. The card has one
+title node in every state, which moves and grows between the small title's place and the
+open heading's on the same clock (on one line while it moves), so the title's left edge and
+first line never step on open, close or a switch to another card. Near rest it is the
+small title as laid out at rest, only scaled, so its ellipsis never moves a character; from
+there its box widens to the end of the heading's first line, never past it, cut rather
+than ended with an ellipsis, and a heading that wraps fades its later lines in over the
+last part of an open and out from the first frames of a close, whole lines, never cut
+across their letters, laid out at the heading's own width and size and scaled, so it
+breaks where the heading breaks, its box widening to the heading's width. While it moves
+it stands on whole device pixels, so nothing is drawn again when the motion ends. No card that is open, opening or
+closing is ever clipped or masked by the row (REGRESSIONS.md R1): a card the row cuts or
+fades at an end stays a small card in the row, trimmed like any other, until the row has
+brought it clear of the row's ends and its fades, and is lifted whole from there; a closing
+card that lands in a small card the row cuts shrinks to the part the row shows and puts its
+small face where the small card is. Every frame of an open, a close and a switch is laid out
+by one function of the row (`motionFrame.rowPack`, `phonePack` on a phone, driven by
+`rowMotion`): one card follows its own path and every other card stands one row gap from its
+neighbour, and a request taken over in flight goes on from where each value is drawn and how
+fast it moves, never turning round. A moving card's width and height go on one progress and
+its content is scaled to cover the box, never squashed; its one title stays on the content's
+heading; a closing card's small face is laid out at the box's size, never scaled. In a switch the row's stop for the card that opens
+counts the open card that closes in the same frames, so the new card ends where an open card
+rests, in the row's view. While a motion moves the row, the resting slots are moved
+(each its own translate), never the row's content, so no lifted card sits in a transformed box
+the row's clip would cut; a card back at rest keeps no clip, and a close with no card left to
+move still slides the tray back to its centre. Stopping one card's motion lets go of that card
+only. On a phone each card drawn beside the open one is opened by a tap on any part of it the
+screen shows; a card the phone's row hides under an open card (one that arrives meanwhile
+included) is out of the tab order and takes no taps until it shows again, while a small card
+the resting row cuts at an end is not drawn but stays in reach, since focusing it scrolls the
+row to it, and takes taps again once it opens or is drawn beside the open one (a card a
+withdrawal slides into the row is drawn on the frame it comes clear, not once the withdrawal
+ends, and one cut again while it fades back is hidden at once); a withdrawn card leaves from
+the opacity it is drawn at, so one the row hides stays hidden while its slot closes and one
+still fading back grows only fainter; and one that is withdrawn keeps its place in that row while its frame narrows
+towards the open card and fades, its edge beside the open card standing still (so that gap stays
+the row's gap) and its content cut by the frame, so no other card moves into it, and the open
+card stays centred;
+the card next to it in the row then fades in beside the open card on the frame the withdrawn
+one has gone. A page that crosses the phone breakpoint during a leave ends it at once. While a card is open a
+person cannot scroll the row from under it. Crossing the phone
+breakpoint ends every motion and puts every card of the old layout back before the open card is
+laid out again. A scroll of the row during a motion does not measure the row again; the last motion's end
+does.
+Closing (Escape, a
+press on the dimmed page, "Ask in chat") is the reverse in 210 ms. A close during the open,
+or an open during the close, stops the other motion and goes on from where the card
+stands. An open card stays no wider than the tray can hold when the page narrows, takes the
+width a card opened now gets when the page crosses the phone breakpoint, and is no
+taller than the room above the row when the page gets shorter; the tray it pins stays inside
+its area, its slot keeps the open width, its title stands on the heading as it wraps then,
+and closing goes back to a scroll inside the row's range (`openFit.ts`: `readPage` reads the
+tray's area, the tray, the page and the window once, and `openGeometry` derives every size
+from that, the pin bounds included, so the tray and the motions measure one element; the
+slot takes the open width and `settleTitle` sets the visible title on the heading). The open card
+(`DecisionCardBody`) shows "From <Bot>", the title and subtitle, its answers as one single
+choice (`RadioChipGroup`, also for a card with one answer), the line that says why the
+buttons wait, "Ask in chat" (the card's own chat, `/members?member=<Bot>`, left through
+`useGuardedLeave`, so a page with unsaved edits is asked first and a refusal keeps the
+card open; Escape closes an open card through `useEscapeLayer`), and at most two
+buttons: Later when the card has a `later_send`, and Send. Send names the action, never the
+answer, and stays disabled until an answer is picked. A card with one answer has nothing to
+choose, so that answer is picked from the start. With two or more, nothing is picked for the
+person unless the card marks an answer `recommended`; that answer is picked first and says
+"Recommended" in words on its own line under the answer's name, so the badge never takes
+the name's room. The name keeps the chip's full width and wraps to two lines before it is
+cut; a screen reader reads the whole name. A stored card from an older Bot that is longer
+than today's limits still draws and can be answered. An open card grows to at most
+`min(62vh, 540px)` and the room above the row, and scrolls inside with the answer row in
+view.
+
+An answer goes to the card's own chat and Bot from any page, whether or not that chat is
+open: the `POST /api/chat` send above. The gateway answers only into a thread it holds, so a
+send it refuses with `card_target_invalid` opens the Bot's thread (`POST
+/api/members/{slug}/thread`, the get-or-create its chat page runs) and sends once more. Only
+one answer is on its way at a time; while one is, an open card says "Your answer is on its
+way." While the card's own thread is busy (`selectComposerBusy`, or its row in the slot list
+marked `running`, the only signal for a chat nobody has open), every answer and Later wait,
+and the card says "You can answer when the Bot finishes its reply." The answered card leaves
+the gateway's list at once, but the tray keeps it where it was (`useLeaving`): its content
+fades over 70 ms and its done face shows (a tick drawn along its stroke, short leg first, in
+160 ms once the old content is gone, then the answer and "Sent to <Bot>" rising in over the
+tick's last 60 ms, all on one clock; the content goes once the tick has drawn 2% of its
+stroke, `doneFrame`, so no frame shows an empty card or a lone dot); after the hold (600 ms from Send, never less than the
+face's 250 ms entrance) it flies to the count on an arc at -15 degrees for 520 ms
+(`flightPath`, a copy of the card on its own layer with a glow, a trail and a landing burst
+on one canvas, in four colours derived from the theme's `--accent` in OKLCH, a grey accent
+taking a cool and a warm side), the row closing its place from the flight's first frame
+(260 ms), and the count drops by one when it lands, on a timer of the same length. The last
+card's place closes at take-off too; when it lands the count turns into a tick with "All
+answered", the tray says "All answered." once, and 700 ms after the landing (the landing's
+520 ms effect and a 180 ms beat) the tray fades and sinks 8 px over 300 ms
+(`TRAY_LEAVE_EXIT`); the count never shows 0. A card that leaves the list without an
+answer from this tray (its Bot withdrew it, it expired, or another tab answered it) does
+not fly and shows no done face: it stays in the row from the render its list arrives in,
+leaves on the row's one clock (`RowMotion.withdraw`, the same clock as every open, close and
+switch, so the leave and those motions never draw the same card at once), and the count drops
+as it starts; the driver tells the tray it has gone on its last frame. It is never scaled: its frame
+collapses sideways to nothing about the middle of the place it leaves while its height and
+its content's size stay put (the content keeps its place and is cut by the narrowing frame)
+and it fades, over 220 ms, while its slot and the gap after it close in the same frames, so
+the two gaps beside it stay equal, every other gap is the row's and no card is drawn over
+another (`withdrawFrame`: an item of the row whose width, its slot and the gap after it, goes
+to 0). An open card withdrawn first closes back to its small card, then leaves the same way;
+so does a card a switch is closing, once the switch has landed it. While another
+card is open, that card keeps its size and face and holds its place on screen: the tray
+moves against its slot's drift and the row scrolls for what the tray cannot take
+(`holdOpen`). The last such card goes with the tray, which sinks 10 px and fades with it,
+the count staying at 1, with no tick and no "All answered". The tray says once that the
+Bot withdrew it or it was answered elsewhere (or that it expired). A card the list holds
+again while it leaves stops leaving and rests, and a card that arrives while the last one
+leaves keeps the tray. Opening another card while
+one still shows its done face makes that one fly at once. Under reduced motion there is no
+flight, no drawing and no slide: the done face shows, and after the hold the card is gone and
+the count is right. Focus goes to the card now in the answered one's place, else to the main
+area, and the tray says "Sent to <Bot>. <n> still waiting." ("Sent to <Bot>." for the last card,
+and "All answered." at once under reduced motion, which has no landing)
+once in its own live region (the done face is hidden from assistive tech).
+
+The list is the `GET /api/decision-cards` read, kept
+current by the owner socket's `decision_cards_changed` frame and read again on reconnect.
+One rule decides which update wins: the gateway's newest list, by `(epoch, seq)`. The
+gateway's half is that one version names one list, versions only rise, and every change
+it keeps is written and told (`view`, `held_back`). The tab's half is one function that
+applies every update to the held list (`applyDecisionCards` in
+`website/src/api/decisionCards.ts`): a read, a frame, a press taking its card out
+(`take`) and a refused press putting it back (`putBack`). Tests:
+`test_decision_cards_pairs.py` walks every ordered pair of a read, a frame, an open, an
+answer, a refused answer's release, the preview off and the preview on, through the real
+store, and `website/src/api/decisionCards.test.ts` walks every ordered pair of updates
+through `applyDecisionCards`. A read or a frame replaces the held list when it comes from
+another gateway run (another `epoch`, whatever its wall clock says, so a restart under a
+clock set back is not frozen out) or names a higher `seq` in the same run, so a read that
+answers after a newer frame never puts back an older list; a list without both numbers
+is ignored. A local change (the card that leaves
+on an answer, or comes back on a refusal) keeps the held version. A refused answer puts
+its card back only while the held list is still the one the press edited: a newer list
+from the gateway is the truth and already holds the card if it is still open. A refused
+answer stops the card leaving: it comes back to rest in the row.
+A card with a page has a Show details disclosure, closed at first: it reads the page from
+`GET /api/decision-cards/{card_id}/frame` (`html`) and draws it with the card's own
+allow-list renderer (see Reading). The tray's lines sit above it, each in an opaque box: a
+`404 decision_card_not_found` (withdrawn or expired) and a `409` for a card already being
+answered are each one line. An answer the person has not picked is drawn at full
+contrast, so it never looks like the disabled Send. Any other failure puts the card back where it
+was, with a line that names the thread's own reason when it gave one (busy, waiting on an
+approval or a question, too many card sends) and otherwise says to check the connection
+and press again. The answer carries a `sendId`, because the gateway echoes a card's row
+to the open tabs only for a send that has one, and a card has no bubble of its own. A list read that
+fails before any list arrived says so where the tray would be instead of drawing nothing; a
+failed re-read keeps the list it had and says "This list may be out of date.", also over
+an empty held list, so held cards never pass for fresh ones. The refusal lines end
+"then press Send again", since an answer chip only picks. These lines skip the agent hand-off because a
+composer draft may be open above. A tray that fails to render says so in its place. With the
+preview off nothing is read and nothing is drawn.
+
+**Leaving the list.** A card leaves when it is answered on the card, when its Bot
+withdraws it, or after seven days. A message the person types into the thread leaves
+every card open: the Bot reads that message and withdraws a card the message settles.
+A card answered on the card leaves the list as soon as it
+is `sending` and leaves the store once its row is on disk; a refused answer writes the
+card back as `open`. Every card expires at its TTL, a `sending` one included, so a card
+whose thread never shows its answer does not stay; the expiry timer therefore only ever
+waits for a card the sweep can drop. The startup read arms that timer for the cards it
+reads back, even when it changes none of them. Expired cards are dropped on the write path
+(`publish`), never by a read. A later change whose write fails stays pending and is written again five seconds later. An open card does not count as an open decision for `has_open_decision`, so
+it never blocks a Dashboard card's send or an `ask_question` card.
+
+**Persistence.** `decision_cards.json` in the `decision-cards` directory under the data home, written off the
+loop after each change. At the operator's request the `decision-cards` directory is hidden
+from sandboxed agent code in every mode (`sandbox_leaves._CREW_HIDDEN_LEAVES`, precreated,
+no alias, refused by the file tools); only the gateway reads and writes it, and a Bot
+reaches its cards through its tools and the `/api/agent-decision` routes. Records are still
+not trusted as written: each carries an HMAC under a vault subkey (`decision-cards-store-v1`)
+of the data home's own vault. A copy of the file the gateway itself wrote earlier, put back
+by a process outside the sandbox, loads as written (records carry no generation); that is
+outside what the store defends.
+The signed-file mechanics are one module that `change_cards.json` uses too
+(`dashboard/signed_json_store.py`: the canonical JSON the MAC covers, the read bounded by
+the size cap it checks, the locked atomic write, the key, and the per-record check); each store keeps its
+own MAC purpose, size limit and in-flight policy. A record the gateway did not write is
+dropped on load, and so is one whose MAC is not 64 lowercase hex characters or whose text
+cannot be encoded (a lone surrogate): the rest still load, so a tampered file never
+breaks a person's send into the thread. Every record in the file is loaded. The file a
+restart reads back is at most 24 MiB, so an open that would make the written file larger
+is refused
+(`409 decision_card_limit`, withdraw a card or shrink `body_html`). One chat's open cards
+may take at most a quarter of that (`decision_cards.BOT_SHARE_MAX`, counted in the UTF-8
+bytes the file stores, so Chinese text gets the same share), so one Bot cannot
+fill the store for every other Bot: an open past the share is refused with
+`409 decision_card_bot_limit` (a chat's first open card is never refused by it). The open measures the
+file as if every open card were already `sending` (an answer writes that longer status with
+no check of its own), and a withdrawal holds the open lock until its write settled, since a
+failed one puts the card back. Those are early refusals; the guarantee is the one writer
+(`decision_cards._write_locked`): a payload over 24 MiB is refused before the file is
+touched, as a failed write, so a strict flush answers `503 checkpoint_failed` and its caller
+rolls back, and any other change stays pending for the next write. A file over the limit
+found at startup (one the gateway did not write) makes every route answer
+`503 store_unavailable` and the store is not replaced. A card still
+`sending` when the gateway stopped loads as `sending` and is settled by `settle_sending`
+as above; until then an answer for it gets `409 decision_card_answering`. The two
+`GET` routes write nothing: they load the file (`decision_cards.ready`) and read. Every
+read (the tray's list, a Bot's own list, a card's page) shows a card the file holds as the
+file holds it until a change to it is on disk, under the version that names that state:
+a withdrawal or an answer's reservation whose write is still running, or failed, is
+shown as nothing new, and the write that lands moves the version. An answer that finds
+such a card not open waits for that write (the open lock) and looks again before it
+refuses, so a withdrawal whose write fails never makes an open card answer `404`.
+
+The text limits are checked on the text as stored, after redaction, so a `send` that a
+redaction makes longer than 600 characters is refused at open (`400 invalid_card`)
+instead of becoming a card no answer can send.
+
 ### Tasks & capacity (`handlers/tasks.py`, `pages/system/TasksCapacityCard.tsx`)
 
 The durable task queue's read surface and the one dashboard panel that renders

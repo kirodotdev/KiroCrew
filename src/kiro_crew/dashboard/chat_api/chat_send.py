@@ -180,7 +180,9 @@ async def api_chat(request: web.Request) -> web.StreamResponse:
     background (``record_crew_steer_later``), and a failed one reaches the composer
     over the socket, so it never shows a recorded steer that was only delivered.
     """
-    resp = await _api_chat_send(request)
+    from kiro_crew.dashboard import decision_cards_gate
+
+    resp = await decision_cards_gate.settle_after(request, _api_chat_send)
     pending = request.get(_CREW_PERSON_STEER)
     # Only an accepted send is a steer; its receipt is always a plain 200.
     if not pending or resp.status != 200:
@@ -236,7 +238,13 @@ async def api_chat(request: web.Request) -> web.StreamResponse:
 async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     """The send itself; :func:`api_chat` adds the Crew Mode worker steer record."""
     # Imported here: this module's bodies run in the chat_handlers namespace.
-    from kiro_crew.dashboard import card_send, channel_prompt, draft_hold, redaction_audience
+    from kiro_crew.dashboard import (
+        card_send,
+        channel_prompt,
+        decision_cards_gate,
+        draft_hold,
+        redaction_audience,
+    )
 
     _timing_t0 = turn_timing.now()
     state: DashboardState = request.app["state"]
@@ -244,6 +252,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    # A decision card's answer checks its caller before anything below names its thread.
+    if (_card_caller := decision_cards_gate.caller_refusal(request, body)) is not None:
+        return _card_caller
     # A launch whose text the person did not type says so (`launch_origin:
     # "software"`), and its turn then goes out as injected context on every arm
     # below, so a picture the text names stays a path. The field can only take
@@ -418,10 +429,14 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # so a refused one leaves no trace, and then reduced to the text and the
     # thread. Whatever else the body carries (agent, theme, steer, meta, files) is
     # dropped: a card is words from a page, nothing more.
+    # A decision card's answer is one too, and its text is the card's (decision_cards).
+    card_origin, card_tag, gated = await decision_cards_gate.card_gate(
+        request, state, existing, body, message, person=_person_send
+    )
+    if isinstance(gated, web.Response):
+        return gated
+    message = gated
     if card_origin:
-        card_refusal = await card_send.card_send_refusal(request, state, existing, message)
-        if card_refusal is not None:
-            return card_refusal
         body = {"message": message, "slot": slot_name, "origin": card_send.CARD_ORIGIN}
         agent = ""
         color_theme = ""
@@ -431,6 +446,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # to the tab over the socket, which is the one place a card's row appears,
         # because a card has no optimistic bubble of its own.
         _card_sid = normalize_send_id(user_meta.get("sendId")) if user_meta else None
+        _card_sid = decision_cards_gate.answer_send_id(request, _card_sid)
         user_meta = {"sendId": _card_sid} if _card_sid else None
     # An app's send keeps to its own transcripts and its own agents.
     if await _app_send_refused(state, request_app, agent, existing, _requested_key):
@@ -933,7 +949,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # A card's reply is redacted like any non-human text and gains its
     # ``[Dashboard card]`` tag before it is stored or run (see card_send).
     if card_origin:
-        message = card_send.card_turn_text(message)
+        message = card_send.card_turn_text(message, card_tag)
 
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import responsive_chat
@@ -1454,6 +1470,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         _user_row_meta[card_send.CARD_ORIGIN_META_KEY] = True
         # The page's text is context, not the person's words, on a Regenerate too.
         _user_row_meta[TEXT_INJECTED_META_KEY] = True
+        # A decision answer names its card, so a restart can tell it landed.
+        decision_cards_gate.mark_row(request, _user_row_meta)
     if _text_injected:
         # The row keeps the mark, so a regenerate of its answer is context too.
         _user_row_meta[TEXT_INJECTED_META_KEY] = True
@@ -1658,31 +1676,41 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             slot.drain()
             slot_buffers.flush_restored_hold(slot, logger=logger)
             _restored_frames = slot.drain()
-        _user_row = slot.append("user", message, "msg msg-u", meta=_user_row_meta)
-        _send_race.commit_request(
-            request, message_id=str(_user_row.get("meta", {}).get("mid") or _send_id_of(user_meta))
-        )
-        schedule_action_audit(
-            ActionType.MESSAGE,
-            session_key=slot.key,
-            initiator=_actor,
-            outcome=ActionOutcome.ACCEPTED,
-            target=str(_user_row.get("meta", {}).get("mid") or ""),
-        )
+        # Past every refusal: a decision answer's card now waits for its row on disk.
+        decision_cards_gate.note_committed(request)
+        # A decision answer's row is written to disk before it enters the window (below).
+        _row_staged = _reserve_turn_admission and decision_cards_gate.is_answer(request)
+        if _row_staged:
+            _user_row = decision_cards_gate.answer_row(slot, message, "msg msg-u", _user_row_meta)
+        else:
+            _user_row = slot.append("user", message, "msg msg-u", meta=_user_row_meta)
         _user_mid = _user_row.get("meta", {}).get("mid")
-        if not may_configure or not ws_mode or (user_meta and user_meta.get("sendId")):
-            # Raw user content belongs on the per-client slot-authorized WS path.
-            # The global SSE queues have no slot gate. The one send left out is a
-            # `?ws=1` send with no `sendId`: a composer may have drawn that row and
-            # could not match an echo to it. No dashboard composer sends on the
-            # bare SSE endpoint, so no open tab drew a row sent there, and its
-            # stream to the caller is unchanged: the echo goes to WS clients only.
-            # An app's turn on a user's session always reaches the user's open tabs,
-            # whose composer never drew it.
-            state.broadcast_ws(
-                "chat_message",
-                chat_message_frame({**_user_row, "slot": slot.key}, include_metadata=True),
+
+        def _publish_user_row(row: dict[str, Any]) -> None:
+            _send_race.commit_request(request, message_id=str(_user_mid or _send_id_of(user_meta)))
+            schedule_action_audit(
+                ActionType.MESSAGE,
+                session_key=slot.key,
+                initiator=_actor,
+                outcome=ActionOutcome.ACCEPTED,
+                target=str(_user_mid or ""),
             )
+            if not may_configure or not ws_mode or (user_meta and user_meta.get("sendId")):
+                # Raw user content belongs on the per-client slot-authorized WS path.
+                # The global SSE queues have no slot gate. The one send left out is a
+                # `?ws=1` send with no `sendId`: a composer may have drawn that row and
+                # could not match an echo to it. No dashboard composer sends on the
+                # bare SSE endpoint, so no open tab drew a row sent there, and its
+                # stream to the caller is unchanged: the echo goes to WS clients only.
+                # An app's turn on a user's session always reaches the user's open
+                # tabs, whose composer never drew it.
+                state.broadcast_ws(
+                    "chat_message",
+                    chat_message_frame({**row, "slot": slot.key}, include_metadata=True),
+                )
+
+        if not _row_staged:
+            _publish_user_row(_user_row)
 
         # Note: untitled slots display as "New Session…" via _ChatSlot.display_title
         # (serialization layer), so there's no bare chat-N flash to patch here. The
@@ -1715,13 +1743,21 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # send is an injection into the slot, not the person opening it, and the
         # eligibility test rules out every non-dashboard origin besides.
         if _reserve_turn_admission:
-            # Counts Stop presses; read before the await so one that lands inside it
-            # is seen even though it found no task to cancel and settled at once.
+            # Counts Stop presses; read before the awaits so one that lands inside
+            # them is seen even though it found no task to cancel and settled at once.
             _stop_gen_before_hold = slot._stop_generation
+            # A decision answer's row on disk before anything acknowledges the send
+            # (an answer is always a person's send: an app token cannot answer).
+            _answer_row_written = await decision_cards_gate.write_answer_row(
+                request, state, slot, _user_row
+            )
+            if _answer_row_written and _row_staged:
+                _user_row = decision_cards_gate.append_answer_row(slot, _user_row)
+                _publish_user_row(_user_row)
             await maybe_auto_link_slack(state, slot)
-            # The await above is the one suspension between accepting the row and
-            # dispatching the turn; a close that lands inside it must not have its
-            # turn run on the detached slot.
+            # The awaits above are the suspensions between accepting the row and
+            # dispatching the turn, under the reservation; a close that lands inside
+            # them must not have its turn run on the detached slot.
             if not slot_is_live(state, slot):
                 return web.json_response(
                     {"error": "session closed", "code": "slot_closed"}, status=409
@@ -1734,7 +1770,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # not start, and the row stays a message that was stopped unanswered.
             # The paused prompt is owed to Resume all (as at the dispatch gate);
             # a pause lifted before that is recorded lets the turn start.
-            held = crew_pause.holds_slot(slot)
+            # A refused answer owes Resume all nothing: its row was taken back.
+            held = _answer_row_written and crew_pause.holds_slot(slot)
             if held and slot._stop_generation == _stop_gen_before_hold:
                 try:
                     held = await asyncio.to_thread(crew_pause.owe_turn, slot.key)
@@ -1742,7 +1779,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                     # As at the dispatch gate: end it, as the hold says.
                     logger.warning("crew pause: could not record the turn owed to %s", slot.key)
                 held = held or crew_pause.holds_slot(slot)
-            if slot._stop_generation != _stop_gen_before_hold or held:
+            # An answer whose row never reached disk never entered the window either:
+            # it is refused, its card is open again and the person can press again.
+            if slot._stop_generation != _stop_gen_before_hold or held or not _answer_row_written:
                 # Release capacity before the drain tries to admit its next turn.
                 await turn_admission.abandon()
                 # The reservation stays up across the drain's awaits (the
@@ -1750,6 +1789,11 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 # instead of dispatching a second turn beside the drained one.
                 if slot._queue:
                     await _start_next_queued_turn(state, slot)
+                if not _answer_row_written:
+                    return web.json_response(
+                        {"error": "the answer could not be saved", "code": "checkpoint_failed"},
+                        status=503,
+                    )
                 return web.json_response({"ok": True, "slot": slot.key, "stopped": True})
 
         # Edition message observer (CPP seam). Fire-and-forget, fail-safe: a

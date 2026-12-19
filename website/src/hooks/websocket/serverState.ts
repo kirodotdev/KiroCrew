@@ -23,6 +23,7 @@ import { threadQueryKey, threadsQueryKey } from '../../api/threads'
 import { applyStatusDelta, applyStatusDeltaToLinks, parseStatusDelta } from '../../utils/pullRequestStatusDelta'
 import { GUIDE_PENDING_QUERY_KEY } from '../../api/guide'
 import { CHANGE_CARDS_QUERY_PREFIX } from '../../api/cards'
+import { DECISION_CARDS_QUERY_KEY } from '../../api/decisionCards'
 import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
@@ -486,6 +487,8 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: DESKTOP_AGENT_STATE_QUERY_KEY })
   // Same for a change-card frame: every slot's cards are re-read.
   queryClient.invalidateQueries({ queryKey: CHANGE_CARDS_QUERY_PREFIX })
+  // A disabled query (the decision cards preview off) is not fetched by this.
+  queryClient.invalidateQueries({ queryKey: DECISION_CARDS_QUERY_KEY })
   // An open Dashboard tab is moved by `dashboard_fields`, `member_projection` and
   // `dashboard_value_written` frames, and every one sent while the socket was down
   // is lost. Its read sets no staleTime, so without this it waits for the 60 s

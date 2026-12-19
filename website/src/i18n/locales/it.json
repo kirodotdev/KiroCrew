@@ -13636,7 +13636,9 @@
         "chat_runtime_sharing_harness_desc": "Attivo: le nuove chat su questo harness condividono un programma in background. Disattivo: ogni chat esegue il proprio.",
         "conductor_worker_guidance": "Indicazioni per i worker nelle chat conductor",
         "conductor_worker_guidance_desc": "Una chat conductor segue conductor.md in {{rulesGlobal}} (per impostazione predefinita) o {{rulesProject}} del workspace, e può dare a un worker note da {{global}} (per impostazione predefinita) o {{project}} del workspace, scelte per attività in base alla descrizione. I file aggiungono solo note, mai strumenti o accessi.",
-        "conductor_worker_guidance_doc": "Come funzionano conductor.md e la cartella workers/"
+        "conductor_worker_guidance_doc": "Come funzionano conductor.md e la cartella workers/",
+        "decision_cards": "Schede di decisione",
+        "decision_cards_desc": "Un Bot può chiederti di scegliere tra un massimo di quattro risposte. La scheda resta in una barra in fondo alla dashboard finché non rispondi."
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",
@@ -23752,5 +23754,38 @@
       "turn_on_or_drag_screen_recording": "Attiva il suo interruttore qui sopra. Non c’è? Trascinalo.",
       "tile_failed": "Impossibile caricare l’icona da trascinare"
     }
+  },
+  "decisionCards": {
+    "all_answered": "Tutto risposto",
+    "answered_elsewhere": "Questa scheda ha già una risposta. La trovi nella chat del Bot.",
+    "ask_in_chat": "Chiedi in chat",
+    "count_label": "Decisioni da prendere",
+    "expand": "Mostra le decisioni ({{n}} in attesa)",
+    "expired_said": "«{{title}}» di {{name}} è scaduta.",
+    "from_bot": "Da {{name}}",
+    "gone": "Il Bot ha ritirato questa scheda, oppure è scaduta. Chiedi al Bot nella sua chat se ti serve ancora.",
+    "gone_said": "{{name}} ha ritirato «{{title}}», oppure ha avuto risposta altrove.",
+    "hide_page": "Nascondi dettagli",
+    "in_front": "In primo piano",
+    "later": "Più tardi",
+    "list_stale": "Questo elenco potrebbe non essere aggiornato. Ricarica la pagina per vedere le schede più recenti.",
+    "list_unavailable": "Non è stato possibile caricare le tue schede di decisione. Ricarica la pagina per riprovare.",
+    "minimize": "Riduci le decisioni",
+    "not_sent": "La tua risposta non è arrivata al Bot. Controlla la connessione, poi premi di nuovo «Invia».",
+    "page_unavailable": "Non è stato possibile caricare i dettagli di questa scheda. Chiedi al Bot nella sua chat se ti servono.",
+    "rate_limited": "Sono partite troppe risposte in poco tempo. Aspetta un momento, poi premi di nuovo «Invia».",
+    "recommended": "Consigliato",
+    "region_label": "Decisioni in attesa",
+    "said_all_answered": "Tutto risposto.",
+    "said_left": "Inviato a {{name}}. Ne restano {{n}}.",
+    "said_sent": "Inviato a {{name}}.",
+    "send": "Invia",
+    "sending_answer": "La tua risposta è in arrivo.",
+    "sent_to": "Inviato a {{name}}",
+    "show_page": "Mostra dettagli",
+    "thread_busy": "Il Bot sta ancora lavorando nella sua chat. Aspetta la sua risposta, poi premi di nuovo «Invia».",
+    "thread_waiting": "Il Bot aspetta un'approvazione o una domanda nella sua chat. Rispondi prima a quella, poi premi di nuovo «Invia».",
+    "tray_failed": "Non è stato possibile mostrare le schede di decisione. Ricarica la pagina per riprovare.",
+    "wait_for_bot": "Potrai rispondere quando il Bot avrà finito la sua risposta."
   }
 }
