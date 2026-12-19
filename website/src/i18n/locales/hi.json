@@ -12140,6 +12140,7 @@
       "drop_into_folder": "{{name}} में छोड़ें",
       "drop_to_reference_session": "इस सेशन का संदर्भ जोड़ने के लिए यहाँ छोड़ें",
       "duplicate": "चैट फ़ोर्क करो",
+      "fork_in_progress": "फ़ोर्क हो रहा है…",
       "expand_folder_name": "फ़ोल्डर {{name}} विस्तृत करें",
       "expand_group_results": "{{group}} के नतीजे विस्तृत करें",
       "failed_to_load_preview": "पूर्वावलोकन लोड नहीं हो सका।",

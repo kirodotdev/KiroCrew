@@ -12413,6 +12413,7 @@
       "drop_into_folder": "Déposer dans {{name}}",
       "drop_to_reference_session": "Déposez ici pour référencer cette session",
       "duplicate": "Bifurquer la discussion",
+      "fork_in_progress": "Bifurcation…",
       "expand_folder_name": "Développer le dossier {{name}}",
       "expand_group_results": "Développer les résultats de {{group}}",
       "failed_to_load_preview": "Échec du chargement de l'aperçu.",
