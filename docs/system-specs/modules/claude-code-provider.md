@@ -277,7 +277,11 @@ file's content is the proof: with those choices dropped and Crew's key order bac
 must be the bytes this data home recorded, so an owner's edit keeps every rule the
 project's. Only its asks
 equal to the session's own count as Crew's; its deny rules stay the project's, a
-crewmate worker's included. A session whose own
+crewmate worker's included. Even those asks stay while the settings carrying them fit
+one spawn's argument limit (`_CLAUDE_SETTINGS_ARG_LIMIT`: 131,071 bytes on Linux,
+Windows' 32,767-character command line, macOS's `ARG_MAX`), since a start there takes
+them and they keep the file's credential reads at the sensitive-path check; only past
+that limit does the budget leave them out. A session whose own
 build failed, or a seed another data home wrote, has its copy read as the project's:
 carried inline, so on Windows such a session can fail to start. A Side Chat's seed
 carries them, so its seed matches a sibling's, while its envelope and its inline

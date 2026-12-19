@@ -578,6 +578,39 @@ def _holds_crew_seed_claude_code_resaved(path: Path) -> bool:
         return False
 
 
+#: The longest ``settings`` one spawn takes on the command line: Linux's one-argument
+#: limit (``MAX_ARG_STRLEN``, 128 KiB with its NUL), Windows' whole command line, and
+#: macOS's ``ARG_MAX``, which caps the arguments together rather than one at a time.
+_CLAUDE_SETTINGS_ARG_LIMIT = (
+    32_767 if platform_compat.IS_WINDOWS else 131_071 if platform_compat.IS_LINUX else 1_048_576
+)
+
+
+def _resaved_seed_asks_kept(
+    client: ClaudeAcpClient, path: Path, inline: dict[str, Any]
+) -> set[str]:
+    """The session's own asks a seed Claude Code saved again at *path* holds, while
+    *inline*, carrying them, fits :data:`_CLAUDE_SETTINGS_ARG_LIMIT`.
+
+    :func:`_project_settings_restrictions_for` counts them as Crew's, which lets the
+    budget leave the credential-path asks out. That is only needed past the argument
+    limit, where a start carrying them fails with ``E2BIG``; within it they keep the
+    file's credential reads at Crew's sensitive-path check, so they stay.
+    """
+    # shortcut: measures Crew's inline settings, not the finished command line (Windows
+    # quoting, the other arguments, macOS's environment), so a start just under the
+    # limit can still fail with E2BIG; measure the envelope as sent if that shows up.
+    if client._foreign_settings_is_crew_seed(path) or not _holds_crew_seed_claude_code_resaved(
+        path
+    ):
+        return set()
+    text = json.dumps(inline, ensure_ascii=False, separators=(",", ":"))
+    if len(text.encode("utf-8", "surrogatepass")) > _CLAUDE_SETTINGS_ARG_LIMIT:
+        return set()
+    found = _project_settings_restrictions(path) or []
+    return {rule for kind, rule in found if kind == "ask"} & _own_claude_file_asks(client)
+
+
 def _project_settings_restrictions_for(
     client: ClaudeAcpClient, path: Path
 ) -> list[tuple[str, str]] | None:
@@ -746,6 +779,7 @@ def _exclude_foreign_local_settings(
             if merged:
                 permissions[kind] = merged
     project_asks = {rule for kind, rule in project_rules if kind == "ask"}
+    project_asks |= _resaved_seed_asks_kept(self, local_settings, inline)
     # Crew's own file asks may be left out to fit the command line; the project's rules
     # may not. Past the budget without the former, the settings go over the adapter's
     # stdin request, which a claude whose launcher adds its own ``--settings`` refuses.
