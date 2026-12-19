@@ -1812,7 +1812,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 is the user's opt-in (Title Lines on Session Cards). The full
                 string stays reachable through the `title` attribute, and the
                 rename box below shows it in full. */}
-            <CompactTitleRow on={compactSessionCards && !renamingHere} actions={!foreignRow && !isMobile} forced={guideTarget} marks={<>
+            <CompactTitleRow on={compactSessionCards && !renamingHere} actions={!foreignRow && !isMobile} forced={guideTarget} pending={isForking} marks={<>
               {crewRoot && (
                 <CompactCrewMarks root={s.key} work={s.crew_work} own={compactAttention} iconPx={ROW_ICON_PX}
                   ownOwed={!!rowStateEntry && (OWED_ROW_STATE_KEYS.has(rowStateEntry.key) || rowStateEntry.key === 'code_channel_crew')}
