@@ -21,7 +21,7 @@ import { fmtTime } from '../../../i18n/format'
 import { reportForError } from '../../../utils/errorReport'
 import type { Conversation as Channel, Msg } from './botMessagingApi'
 import {
-  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages,
+  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useOlderMessages,
 } from './useBotMessaging'
 
 /** An action whose failure the surface shows: `run` starts it, `failed` says it failed. */
@@ -503,6 +503,13 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, headerLea
   const c = useConversation(channelId)
   const { me } = useBotMessagingUsers()
   const history = useMessages(channelId)
+  const paging = useOlderMessages(channelId, history.data)
+  // The loaded pages above the latest one, then the latest, each row once.
+  const msgs = useMemo(() => {
+    const byId = new Map<number, Msg>()
+    for (const m of [...paging.older, ...(history.data ?? [])]) byId.set(m.id, m)
+    return [...byId.values()].sort((a, b) => a.id - b.id)
+  }, [paging.older, history.data])
   const { markRead } = useBotMessagingActions()
   const [markFailed, setMarkFailed] = useState(false)
   const draftHeld = useBotMessagingDraftHeld()
@@ -518,19 +525,31 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, headerLea
   // message shows, so a mark the server keeps refusing cannot loop.
   const tried = useRef('')
   const isMember = !!c && c.members.includes(me)
+  // The unread messages are the newest ones by others: when there are more of them
+  // than such rows are loaded and older pages are left, some were never shown, and
+  // a mark through the newest would clear them too. No mark until they are loaded.
+  const unreadHidden = paging.hasOlder && unread > msgs.filter(m => !m.system && m.by !== me).length
   useEffect(() => {
     const key = `${channelId}:${shownThrough}`
-    if (unread > 0 && isMember && history.isSuccess && shownThrough > 0 && tried.current !== key) {
+    if (unread > 0 && isMember && !unreadHidden && history.isSuccess && shownThrough > 0 && tried.current !== key) {
       tried.current = key
       markRead(channelId, shownThrough).then(() => setMarkFailed(false), () => setMarkFailed(true))
     }
-  }, [channelId, unread, isMember, history.isSuccess, shownThrough]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [channelId, unread, isMember, unreadHidden, history.isSuccess, shownThrough]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!c) return null
   return (
     <ConversationBody
       c={c}
-      msgs={history.data ?? []}
+      msgs={msgs}
       bot={bot}
+      older={paging.hasOlder && (
+        <div className="mb-2 flex flex-col items-center gap-1">
+          <Btn onClick={() => void paging.loadOlder()} disabled={paging.loading} data-testid="bot-messaging-show-older">
+            {t(unreadHidden ? 'pages.botMessaging.show_older_unread' : 'pages.botMessaging.show_older')}
+          </Btn>
+          <ErrorNotice variant="inline" askAgent={!draftHeld} message={paging.failed ? t('pages.botMessaging.read_failed') : null} testId="bot-messaging-older-error" />
+        </div>
+      )}
       onToggleInfo={onToggleInfo}
       infoOpen={infoOpen}
       headerLead={headerLead}
@@ -540,10 +559,12 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, headerLea
   )
 }
 
-function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, notice, onReached }: {
+function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, notice, onReached, older }: {
   c: Channel
   msgs: Msg[]
   bot: string
+  /** Above the first row: the control that loads the page above it. */
+  older?: ReactNode
   onToggleInfo?: () => void
   infoOpen?: boolean
   headerLead?: ReactNode
@@ -623,6 +644,7 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
       {/* relative: each row's offsetTop is measured from this pane. */}
       <div className="relative flex min-h-0 flex-1 flex-col">
         <div ref={pane} onScroll={report} className="relative min-h-0 flex-1 overflow-y-auto px-3 py-3" aria-live="polite" data-testid="bot-messaging-messages">
+          {older}
           {msgs.map(m => (
             <div key={m.id} data-msg-id={m.system ? undefined : m.id}>
               <MessageRow m={m} channelId={c.id} run={action.run} />

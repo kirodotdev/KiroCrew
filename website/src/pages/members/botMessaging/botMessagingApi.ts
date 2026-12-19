@@ -8,7 +8,7 @@
  *   method            route
  *   listUsers         GET    /v1/crew/bot-messaging/users
  *   listConversations GET    /v1/crew/bot-messaging/conversations
- *   listMessages      GET    /v1/crew/bot-messaging/conversations/{id}/messages
+ *   listMessages      GET    /v1/crew/bot-messaging/conversations/{id}/messages[?before={msg}]
  *   postMessage       POST   /v1/crew/bot-messaging/conversations/{id}/messages
  *   markRead          POST   /v1/crew/bot-messaging/conversations/{id}/read
  *   addReaction       PUT    /v1/crew/bot-messaging/conversations/{id}/messages/{msg}/reactions/{name}
@@ -66,7 +66,8 @@ export interface NewChannel { name: string; members: string[]; private: boolean 
 export interface BotMessagingApi {
   listUsers(): Promise<BotMessagingUsers>
   listConversations(): Promise<Conversation[]>
-  listMessages(conversationId: string): Promise<Msg[]>
+  /** The latest page, or with *before* the page above that row (`TIMELINE_PAGE` rows at most). */
+  listMessages(conversationId: string, before?: number): Promise<Msg[]>
   postMessage(conversationId: string, text: string): Promise<Msg>
   /** Read up to message *through*, the newest one the reader has on screen. */
   markRead(conversationId: string, through: number): Promise<void>
@@ -81,5 +82,9 @@ export interface BotMessagingApi {
   /** Calls `onChange` after any change, ours or another member's. */
   subscribe(onChange: () => void): () => void
 }
+
+/** Rows one timeline read returns (`crew_api_bot_messaging.TIMELINE_PAGE`): a full
+ *  page means older rows may be left. */
+export const TIMELINE_PAGE = 200
 
 export const botMessagingApi: BotMessagingApi = createHttpBotMessagingApi()

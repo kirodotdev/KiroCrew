@@ -20900,6 +20900,8 @@
       "members": "メンバー",
       "member_you": "あなた",
       "new_below": "下に新着メッセージ",
+      "show_older": "以前のメッセージを表示",
+      "show_older_unread": "以前の未読メッセージを表示",
       "owner_you": "あなた",
       "member_watching": "すべて聞く",
       "member_mentions": "メンションのみ",

@@ -581,6 +581,8 @@ pub async fn delete_bot_messaging_member(crew: &Crew, conversation_id: &str, mem
 pub struct ListBotMessagingMessagesParams {
     /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
     pub x_request_id: Option<String>,
+    /// The id of the oldest row already shown; the page of up to 200 rows above it. Without it, the latest page. A full page means older rows may be left.
+    pub before: Option<String>,
 }
 
 /// Read a channel's messages
@@ -589,6 +591,7 @@ pub struct ListBotMessagingMessagesParams {
 pub async fn list_bot_messaging_messages(crew: &Crew, conversation_id: &str, params: &ListBotMessagingMessagesParams) -> Result<serde_json::Value, Error> {
     let mut call = Call::new("GET", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages", vec![("conversation_id", conversation_id.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.before { call.query.push(("before", one.to_string())); }
     let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }

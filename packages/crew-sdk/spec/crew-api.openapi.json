@@ -9171,6 +9171,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The id of the oldest row already shown; the page of up to 200 rows above it. Without it, the latest page. A full page means older rows may be left.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9]{1,18}$",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -9182,7 +9192,7 @@
                 }
               }
             },
-            "description": "The latest messages and membership changes, oldest first",
+            "description": "Up to 200 messages and membership changes, oldest first",
             "headers": {
               "Crew-API-Version": {
                 "$ref": "#/components/headers/Crew-API-Version"

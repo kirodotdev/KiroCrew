@@ -37,7 +37,7 @@ export function createHttpBotMessagingApi(): BotMessagingApi {
   return {
     listUsers: () => read<BotMessagingUsers>(t.get(`${BASE}/users`)),
     listConversations: () => read<Conversation[]>(t.get(`${BASE}/conversations`)),
-    listMessages: id => read<Msg[]>(t.get(`${conv(id)}/messages`)),
+    listMessages: (id, before) => read<Msg[]>(t.get(`${conv(id)}/messages${before ? `?before=${encodeURIComponent(String(before))}` : ''}`)),
     postMessage: (id, text) => read<Msg>(t.post(`${conv(id)}/messages`, { text })),
     markRead: (id, through) => done(t.post(`${conv(id)}/read?through=${encodeURIComponent(String(through))}`)),
     addReaction: (id, messageId, name) => done(t.put(`${msg(id, messageId)}/reactions/${encodeURIComponent(name)}`, {})),

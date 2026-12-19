@@ -1642,6 +1642,20 @@ class TestRoutes:
         assert (r.status, (await r.json())["error"]["code"]) == (400, "invalid_request")
 
     @pytest.mark.asyncio
+    async def test_a_timeline_page_above_the_oldest_shown_row(self, client: Any) -> None:
+        path = "/v1/crew/bot-messaging/conversations/launch/messages"
+        assert (await client.get(path)).status == 200
+        assert (await client.get(f"{path}?before=7")).status == 200
+        for bad in ("0", "x", "-1", "1" * 19, "%C2%B2"):
+            r = await client.get(f"{path}?before={bad}")
+            assert (r.status, (await r.json())["error"]["code"]) == (400, "invalid_request")
+        reads = [a for t, a in client.chat.calls if t == "list_messages"]
+        assert reads == [
+            {"conversation": "launch", "limit": 200},
+            {"conversation": "launch", "limit": 200, "before": 7},
+        ]
+
+    @pytest.mark.asyncio
     async def test_a_read_mark_goes_up_to_the_message_on_screen(self, client: Any) -> None:
         path = "/v1/crew/bot-messaging/conversations/launch/read"
         assert (await client.post(f"{path}?through=7")).status == 204

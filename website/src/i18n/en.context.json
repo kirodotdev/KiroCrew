@@ -849,6 +849,8 @@
     "pages.botMessaging.reactions_more": "Short text on that menu button: a plus sign and how many more reactions it holds. Keep '{{n}}' verbatim.",
     "pages.botMessaging.read_failed": "Error notice in a bot messaging channel when its messages or the channel list could not be read.",
     "pages.botMessaging.send_failed": "Error notice above the message box when sending failed; the typed message is kept in the box.",
+    "pages.botMessaging.show_older": "Button at the top of a bot messaging channel's timeline that loads the page of messages above the oldest one shown.",
+    "pages.botMessaging.show_older_unread": "The same button when some unread messages are above the oldest one shown; the channel is not marked read until they are loaded.",
     "pages.botMessaging.status_failed": "Error notice in a channel's details panel when the delivery status of the chat server could not be read.",
     "pages.botMessaging.system_added": "Line in a bot messaging channel's timeline: who added which Bot or person. Keep '{{by}}', '{{member}}' and '#{{channel}}' verbatim.",
     "pages.botMessaging.system_created": "Line in a bot messaging channel's timeline: who made the channel. Keep '{{by}}' and '#{{channel}}' verbatim.",

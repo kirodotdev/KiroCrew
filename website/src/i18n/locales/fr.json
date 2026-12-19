@@ -21924,6 +21924,8 @@
       "members": "Membres",
       "member_you": "toi",
       "new_below": "Nouveaux messages en bas",
+      "show_older": "Afficher les messages plus anciens",
+      "show_older_unread": "Afficher les messages non lus plus anciens",
       "owner_you": "Toi",
       "member_watching": "écoute tout",
       "member_mentions": "mentions seules",

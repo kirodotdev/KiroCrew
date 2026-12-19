@@ -3501,7 +3501,12 @@ export type ListBotMessagingMessagesData = {
          */
         conversation_id: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * The id of the oldest row already shown; the page of up to 200 rows above it. Without it, the latest page. A full page means older rows may be left.
+         */
+        before?: string;
+    };
     url: '/v1/crew/bot-messaging/conversations/{conversation_id}/messages';
 };
 
@@ -3540,7 +3545,7 @@ export type ListBotMessagingMessagesError = ListBotMessagingMessagesErrors[keyof
 
 export type ListBotMessagingMessagesResponses = {
     /**
-     * The latest messages and membership changes, oldest first
+     * Up to 200 messages and membership changes, oldest first
      */
     200: Array<unknown>;
 };

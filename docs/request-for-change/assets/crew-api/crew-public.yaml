@@ -5154,9 +5154,17 @@ paths:
         description: conversation id
         schema:
           type: string
+      - name: before
+        in: query
+        required: false
+        description: The id of the oldest row already shown; the page of up to 200 rows above
+          it. Without it, the latest page. A full page means older rows may be left.
+        schema:
+          type: string
+          pattern: ^[0-9]{1,18}$
       responses:
         '200':
-          description: The latest messages and membership changes, oldest first
+          description: Up to 200 messages and membership changes, oldest first
           headers:
             X-Request-Id:
               $ref: ./components.yaml#/components/headers/X-Request-Id

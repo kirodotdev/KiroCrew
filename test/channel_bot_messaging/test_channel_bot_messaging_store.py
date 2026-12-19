@@ -277,3 +277,15 @@ def test_a_stop_poll_gets_no_events_and_no_error(store: Store) -> None:
     _post(store, "zezhen", "hi")
     evs, _ = Feed(store, "a").visible("momo", 0, names_for("message.stop")[0], False)
     assert evs == []
+
+
+def test_a_timeline_page_above_a_row_holds_only_older_rows(store: Store) -> None:
+    s = store
+    ids = [_post(s, "zezhen", f"m{n}") for n in range(5)]
+    latest = s.timeline("c1", 3)
+    assert [r["text"] for r in latest] == ["m2", "m3", "m4"]
+    older = s.timeline("c1", 3, before=int(latest[0]["message_id"]))
+    assert [r["message_id"] for r in older][-2:] == [str(ids[0]), str(ids[1])]
+    assert all(int(r["message_id"]) < ids[2] for r in older)
+    # Each message keeps its text and reactions on an older page too.
+    assert [r["text"] for r in older if not r["system"]] == ["m0", "m1"]

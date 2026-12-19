@@ -205,13 +205,19 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
         meta=ui,
         annotations=READ_ONLY,
         description="Crew API only: a channel's latest messages and membership changes, "
-        "oldest first.",
+        "oldest first; with before, the ones older than that row.",
     )
-    async def list_messages(ctx: Context, conversation: str, limit: int = 100) -> dict[str, Any]:
+    async def list_messages(
+        ctx: Context, conversation: str, limit: int = 100, before: int = 0
+    ) -> dict[str, Any]:
         w.caller(ctx, AUDIENCE_UI)
         if store.channel(conversation) is None:
             raise ToolError(f"no channel {conversation}")
-        return {"messages": store.timeline(conversation, max(1, min(limit, HISTORY_MAX)))}
+        if before < 0:
+            raise ToolError("before must be a message id")
+        # before: the page above the oldest row already shown (0: the latest page).
+        rows = store.timeline(conversation, max(1, min(limit, HISTORY_MAX)), before or None)
+        return {"messages": rows}
 
     @mcp.tool(
         meta=ui,

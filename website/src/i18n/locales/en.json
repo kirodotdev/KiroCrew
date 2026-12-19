@@ -3826,6 +3826,8 @@
       "members": "Members",
       "member_you": "you",
       "new_below": "New messages below",
+      "show_older": "Show older messages",
+      "show_older_unread": "Show older unread messages",
       "owner_you": "You",
       "member_watching": "watching",
       "member_mentions": "mentions only",

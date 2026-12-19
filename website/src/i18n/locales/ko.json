@@ -20900,6 +20900,8 @@
       "members": "멤버",
       "member_you": "나",
       "new_below": "아래에 새 메시지",
+      "show_older": "이전 메시지 보기",
+      "show_older_unread": "이전 읽지 않은 메시지 보기",
       "owner_you": "나",
       "member_watching": "모두 듣는 중",
       "member_mentions": "멘션만",

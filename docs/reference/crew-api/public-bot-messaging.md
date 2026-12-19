@@ -103,6 +103,12 @@ Path parameters:
 |---|---|---|---|
 | `conversation_id` | string | yes | conversation id |
 
+Query parameters:
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `before` | string | no | The id of the oldest row already shown; the page of up to 200 rows above it. Without it, the latest page. A full page means older rows may be left. |
+
 Request headers:
 
 | Name | Type | Required | Description |
@@ -110,7 +116,7 @@ Request headers:
 | `Crew-API-Version` | string | no | The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old. |
 | `X-Request-Id` | string | no | A caller may supply its own; an id assigned by an intermediary in front of the gateway wins. |
 
-Response `200`: The latest messages and membership changes, oldest first.
+Response `200`: Up to 200 messages and membership changes, oldest first.
 
 Response headers:
 

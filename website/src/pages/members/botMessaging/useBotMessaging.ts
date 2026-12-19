@@ -7,7 +7,7 @@
  * Bot list and no request to its routes. Channels sit in the Bot list on
  * /members above the Bots, Slack style; a channel opens over the main chat column.
  */
-import { createContext, useContext, useEffect, useSyncExternalStore } from 'react'
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
@@ -15,7 +15,7 @@ import { refreshDashboardReads } from '../../../api/dashboardRefresh'
 import { useViewerIsNotOwner } from '../../../hooks/sharedCrew/useSharedCrew'
 import { usePreviewFlag } from '../../../hooks/usePreviewFlag'
 import { PREVIEW_BOT_MESSAGING, PREVIEW_MCP_EVENTS } from '../../../utils/previewFlags'
-import { botMessagingApi, type Conversation, type ListenMode, type NewChannel } from './botMessagingApi'
+import { TIMELINE_PAGE, botMessagingApi, type Conversation, type ListenMode, type Msg, type NewChannel } from './botMessagingApi'
 
 /** Whether bot messaging shows: its Feature Preview with MCP events on, and only
  *  once this tab is known to be the machine owner's. Its routes refuse a Shared
@@ -88,6 +88,39 @@ export function useBotMessagingReadError(id: string | null): Error | null {
   const conversations = useQuery({ queryKey: keys.conversations, queryFn: () => botMessagingApi.listConversations(), enabled: on })
   const messages = useQuery({ queryKey: keys.messages(id ?? ''), queryFn: () => botMessagingApi.listMessages(id ?? ''), enabled: on && !!id })
   return users.error ?? conversations.error ?? (id ? messages.error : null) ?? null
+}
+
+const NO_ROWS: Msg[] = []
+
+/** The pages above channel *channelId*'s latest one, loaded on request ("Show
+ *  older"), oldest first; `hasOlder` while a read may still find more.
+ *  shortcut: the latest page is polled and these are not, so an edit or reaction on
+ *  an older row shows once the channel is reopened; poll them too if that matters. */
+export function useOlderMessages(channelId: string, latest: Msg[] | undefined) {
+  const [pages, setPages] = useState<{ ch: string; rows: Msg[]; more: boolean }>({ ch: channelId, rows: NO_ROWS, more: true })
+  const [loading, setLoading] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const mine = pages.ch === channelId ? pages : { ch: channelId, rows: NO_ROWS, more: true }
+  const hasOlder = mine.rows.length > 0 ? mine.more : (latest?.length ?? 0) >= TIMELINE_PAGE
+  const loadOlder = async () => {
+    const oldest = mine.rows[0] ?? latest?.[0]
+    if (!oldest || loading) return
+    setLoading(true)
+    setFailed(false)
+    try {
+      const page = await botMessagingApi.listMessages(channelId, oldest.id)
+      // Only onto this channel's own pages: an answer after a switch is dropped.
+      setPages(p => {
+        const base = p.ch === channelId ? p.rows : []
+        return { ch: channelId, rows: [...page, ...base], more: page.length >= TIMELINE_PAGE }
+      })
+    } catch {
+      setFailed(true)
+    } finally {
+      setLoading(false)
+    }
+  }
+  return { older: mine.rows, hasOlder, loading, failed, loadOlder }
 }
 
 function useStatusQuery() {

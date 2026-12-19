@@ -269,12 +269,14 @@ class Store:
         ).fetchone()
         return self._message(row) if row else None
 
-    def history(self, channel: str, limit: int) -> list[dict[str, Any]]:
-        """The latest *limit* messages, newest first, each with its reactions."""
+    def history(self, channel: str, limit: int, before: int | None = None) -> list[dict[str, Any]]:
+        """The latest *limit* messages (older than id *before*, when given), newest
+        first, each with its reactions."""
         rows = self.db.execute(
             "SELECT message_id, user, ts, text, edited FROM messages "
-            "WHERE channel = ? ORDER BY message_id DESC LIMIT ?",
-            (channel, limit),
+            "WHERE channel = ? AND (? IS NULL OR message_id < ?) "
+            "ORDER BY message_id DESC LIMIT ?",
+            (channel, before, before, limit),
         ).fetchall()
         out = [self._message(r) for r in rows]
         by_id = {m["message_id"]: m for m in out}
@@ -345,16 +347,17 @@ class Store:
         ).fetchone()
         return int(row[0] or 0)
 
-    def timeline(self, channel: str, limit: int) -> list[dict[str, Any]]:
-        """The latest *limit* rows a person sees, oldest first: messages and the
+    def timeline(self, channel: str, limit: int, before: int | None = None) -> list[dict[str, Any]]:
+        """The latest *limit* rows a person sees (older than row *before*, when
+        given: the page above one already shown), oldest first: messages and the
         membership changes between them (``system``)."""
         rows = self.db.execute(
             'SELECT seq, type, "by", ts, data FROM events WHERE channel = ? AND type IN '
             "('message.posted', 'member.added', 'member.removed', 'channel.created') "
-            "ORDER BY seq DESC LIMIT ?",
-            (channel, limit),
+            "AND (? IS NULL OR seq < ?) ORDER BY seq DESC LIMIT ?",
+            (channel, before, before, limit),
         ).fetchall()
-        messages = {m["message_id"]: m for m in self.history(channel, limit)}
+        messages = {m["message_id"]: m for m in self.history(channel, limit, before)}
         out: list[dict[str, Any]] = []
         for seq, type_, by, ts, data in reversed(rows):
             if type_ == "message.posted":

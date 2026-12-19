@@ -140,7 +140,10 @@ longer its parent.
   of a member already in as that kind succeeds and writes nothing (decided inside
   the write, so two tabs adding one Bot both succeed), and
   `post_as_person` answers with the committed message, so the Crew API needs no
-  second read after either. Its state (key files, cursors, queue, store, routes) lives in its own folder,
+  second read after either. `list_messages` pages: the Crew API reads up to
+  `TIMELINE_PAGE` (200) rows, the latest or, with `?before=<row id>`, the ones above
+  that row; the page shows "Show older" while a full page may have more above it,
+  and marks a channel read only once every unread message is loaded. Its state (key files, cursors, queue, store, routes) lives in its own folder,
   `<data home>/channel-host/builtin` (`boot.BUILTIN_DIRNAME`), and its facade passes
   `connect --builtin` to read its key file there, so a `channel_servers.servers`
   entry named `bot-messaging` shares nothing with it.

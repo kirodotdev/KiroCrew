@@ -211,9 +211,21 @@ async def _conversations(request: web.Request) -> web.Response:
     return web.json_response([conversation(r) for r in rows])
 
 
+#: Rows one read of a channel's timeline returns; a full page means older ones may
+#: be left, read with ``?before=`` the oldest row's id.
+TIMELINE_PAGE = 200
+
+
 async def _messages(request: web.Request) -> web.Response:
     channel = request.match_info["conversation_id"]
-    rows = (await _call("list_messages", {"conversation": channel, "limit": 200}))["messages"]
+    args: dict[str, Any] = {"conversation": channel, "limit": TIMELINE_PAGE}
+    before = request.query.get("before")
+    if before is not None:
+        # As through (_read): ASCII digits, at most 18 (an SQLite integer), above 0.
+        if not (before.isascii() and before.isdigit()) or len(before) > 18 or int(before) < 1:
+            raise _Refused(400, "invalid_request", "before must be a message id")
+        args["before"] = int(before)
+    rows = (await _call("list_messages", args))["messages"]
     return web.json_response([message(r) for r in rows])
 
 

@@ -499,6 +499,25 @@ describe('Bot messaging channel pane', () => {
     await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 7))
   })
 
+  it('unread messages above the latest page are loaded before the channel is marked read', async () => {
+    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 250 }])
+    const list = vi.spyOn(botMessagingApi, 'listMessages').mockImplementation(async (_id, before) => (before ? rows(51, 100) : rows(101, 300)))
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue(undefined)
+    renderPane()
+    await screen.findByText('m300')
+    // 250 unread, 200 loaded: the 50 above are not shown, so nothing is marked.
+    const older = screen.getByTestId('bot-messaging-show-older')
+    expect(older).toHaveTextContent('Show older unread messages')
+    expect(mark).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(older) })
+    expect(list).toHaveBeenLastCalledWith('team', 101)
+    await screen.findByText('m51')
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 300))
+    // A short page: nothing is left above it.
+    expect(screen.queryByTestId('bot-messaging-show-older')).toBeNull()
+  })
+
   it('an unread reply below the fold is marked read only once the pane reaches it', async () => {
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
