@@ -450,7 +450,9 @@ class TestRules:
             "body": "Turn on **Settings > Chat > Split**.",
             "translations": _DE,
         }
-        res = tr.apply_drafts(root, _ctx(root), {"add": [{"bank": "card", "tip": tip}]})
+        res = tr.apply_drafts(
+            root, _ctx(root), {"add": [{"bank": "card", "ref": "R1", "tip": tip}]}
+        )
         assert not res.added and any("is taken" in why for _, why in res.dropped)
 
     def test_untyped_ref_and_when_do_not_abort(self, tmp_path: Path) -> None:
@@ -583,12 +585,26 @@ class TestRules:
         root = _tree(tmp_path)
         _write(root, tf.BANK_FILES["exploratory"], _bank([]))
         tip = {"id": "side", "body": "Bad \ud800 text.", "requires": []}
-        res = tr.apply_drafts(root, _ctx(root), {"add": [{"bank": "thinking", "tip": tip}]})
+        res = tr.apply_drafts(
+            root, _ctx(root), {"add": [{"bank": "thinking", "ref": "R1", "tip": tip}]}
+        )
         assert not res.added
         assert (
             json.loads((root / tf.BANK_FILES["exploratory"]).read_text(encoding="utf-8"))["tips"]
             == []
         )
+
+    def test_an_add_must_cite_a_release_item_that_is_not_a_skip(self, tmp_path: Path) -> None:
+        root = _tree(tmp_path)
+        tip = {"id": "side", "body": "Ask a side question.", "requires": []}
+        rows = [
+            {"bank": "thinking", "tip": tip},
+            {"bank": "thinking", "ref": "R99", "tip": tip},
+            {"bank": "thinking", "ref": "R1", "tip": tip},
+        ]
+        drafts = {"items": [{"ref": "R1", "class": "skip"}], "add": rows}
+        res = tr.apply_drafts(root, _ctx(root), drafts)
+        assert not res.added and len(res.dropped) == 3
 
     def test_a_malformed_button_url_is_dropped_not_fatal(self, tmp_path: Path) -> None:
         root = _tree(tmp_path)
@@ -599,7 +615,9 @@ class TestRules:
             "translations": _DE,
             "action": {"kind": "route", "label": "Go", "route": "//[bad/x"},
         }
-        res = tr.apply_drafts(root, _ctx(root), {"add": [{"bank": "card", "tip": tip}]})
+        res = tr.apply_drafts(
+            root, _ctx(root), {"add": [{"bank": "card", "ref": "R1", "tip": tip}]}
+        )
         assert not res.added and res.dropped
 
     def test_the_fallback_report_lists_every_release_item(self, tmp_path: Path) -> None:

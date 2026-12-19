@@ -994,8 +994,12 @@ def apply_drafts(root: Path, ctx: dict, drafts: dict) -> Result:
                 )
             )
             continue
-        entry, why = validate_add(draft, ctx, banks, new, corpus, reserved)
         label = f"add {_text(draft['tip'].get('id')) or '?'}"
+        ref = draft.get("ref")
+        if ref not in items or res.classes.get(ref, ("new", ""))[0] == "skip":
+            res.dropped.append((label, "cites no release item that is new or changed"))
+            continue
+        entry, why = validate_add(draft, ctx, banks, new, corpus, reserved)
         if entry is None:
             res.dropped.append((label, why))
             continue
