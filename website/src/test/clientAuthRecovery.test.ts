@@ -14,6 +14,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { attemptSilentRefresh, checkSessionExpired, removeAuthBanner, __resetAuthRecoveryStateForTests } from '../api/client'
 import { queryClient } from '../api/queryClient'
+import { pendingRefresh } from '../api/refreshOnce'
 import { noteSessionExpiredResponse } from '../api/sessionExpirySignal'
 
 const deny403 = (): Response =>
@@ -111,6 +112,24 @@ describe('client silent-refresh recovery (warm / background-poll path)', () => {
     resolveFetch(new Response('{}', { status: 200 }))
     await flushMicrotasks()
     expect(bannerEl()).toBeNull()  // recovered → banner never appears
+  })
+
+  it('checkSessionExpired: follows a stalled refresh once, however many 403s arrive while it runs', async () => {
+    // Each 403 used to add one more handler to the refresh in flight, kept for as
+    // long as it stalled. One follow-up per refresh says the same thing.
+    let resolveFetch: (r: Response) => void = () => {}
+    fetchMock.mockImplementation(() => new Promise<Response>((res) => { resolveFetch = res }))
+    checkSessionExpired(deny403())
+    const renewal = pendingRefresh()
+    expect(renewal).not.toBeNull()
+    const handlers = vi.spyOn(renewal!, 'then')
+    for (let refusal = 0; refusal < 5; refusal++) checkSessionExpired(deny403())
+    expect(handlers).not.toHaveBeenCalled()
+
+    resolveFetch(new Response(JSON.stringify({ error: 'refresh_chain_revoked' }), { status: 401 }))
+    await flushMicrotasks()
+    expect(document.querySelectorAll('#mc-session-expired')).toHaveLength(1)
+    expect(fetchMock.mock.calls.filter((c) => c[0] === '/api/auth/refresh')).toHaveLength(1)
   })
 
   it('checkSessionExpired: shows the banner only after a terminal 401 refresh', async () => {

@@ -16,7 +16,7 @@ import { useThemeSheetsPrewarm } from './themeSheetsPrewarm'
 // bare factory across most of the test corpus, and the replay path below must
 // not depend on exports those mocks never define.
 import { ApiError } from '../api/apiError'
-import { pendingRefresh } from '../api/refreshOnce'
+import { pendingRefresh, sessionRotations, waitForRefresh } from '../api/refreshOnce'
 import { retryDelayPolicy, retryPolicy } from '../api/queryClient'
 import { reportSeamCollision } from '../apps/seamCollision'
 import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
@@ -804,6 +804,9 @@ interface CatalogFetchHooks {
   activeSlug: () => string | null
   /** The active pack's detail landed ahead of the catalog and is injected. */
   onActiveDetail: (detail: CustomThemeData) => void
+  /** A refresh this fetch stopped waiting on rotated the session after all. The
+   *  same function for every fetch, so a refresh its retries gave up on runs it once. */
+  onLateRenewal: () => void
 }
 
 /**
@@ -818,10 +821,18 @@ interface CatalogFetchHooks {
  * (the banner latches only on 401). It is thrown as a plain retryable
  * failure instead, so the boot loop retries and the notice reports it.
  */
-async function awaitRefreshOrThrow(authError: ApiError): Promise<void> {
+async function awaitRefreshOrThrow(authError: ApiError, rotationsBefore: number, onLateRenewal: () => void): Promise<void> {
+  // Rotated since the read went out: replay at once. A refresh still running was
+  // started by a refusal that answered late, and cannot improve a renewed session.
+  if (sessionRotations() !== rotationsBefore) return
   const recovery = pendingRefresh()
-  if (!recovery) return
-  const result = await recovery
+  // None running and none rotated: with the banner already up the client starts
+  // none, and a replay would only send the same refused sign-in again.
+  if (!recovery) throw authError
+  // A refresh with no answer in time is transient too: the boot loop retries,
+  // and if that refresh rotates the session after the retries ran out, the
+  // caller reads the catalog again.
+  const result = (await waitForRefresh(recovery, onLateRenewal)) ?? { ok: false, status: 0, body: null }
   if (result.ok) return
   if (result.status === 401) throw authError
   // The message is never rendered (the Display panel notice is keyed, not
@@ -879,6 +890,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
         .catch(() => null)
     : Promise.resolve(null)
   let res: { themes?: Array<{ slug: string; name: string; emoji: string; source?: string }> }
+  const listingSent = sessionRotations()
   try {
     res = await api.themes()
   } catch (e) {
@@ -889,7 +901,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
     // notice suppressed and no retry left. Throw instead, so it reaches the notice.
     const refreshable = e instanceof ApiError && e.authRequired && !e.edgeChallenge
     if (replayed || !refreshable) throw e
-    await awaitRefreshOrThrow(e)
+    await awaitRefreshOrThrow(e, listingSent, hooks.onLateRenewal)
     return fetchCatalog(hooks, true)
   }
   if (hooks.superseded()) throw supersededError()
@@ -908,6 +920,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
   const dataMap = new Map<string, CustomThemeData>()
   if (early && catalogSlugs.has(early.slug)) dataMap.set(early.slug, early)
   const pending = entries.filter((t) => !dataMap.has(t.slug))
+  const detailsSent = sessionRotations()
   const results = await Promise.allSettled(pending.map((t) => api.themeDetail(t.slug)))
   if (hooks.superseded()) throw supersededError()
   // The cookie can lapse BETWEEN the listing and the details (a gateway restart
@@ -924,7 +937,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
     // wait for, so replaying it only spends another round-trip on the same
     // refusal. Throwing surfaces it through the Display panel's notice.
     if (replayed || (denied.reason as ApiError).edgeChallenge) throw denied.reason
-    await awaitRefreshOrThrow(denied.reason)
+    await awaitRefreshOrThrow(denied.reason, detailsSent, hooks.onLateRenewal)
     return fetchCatalog(hooks, true)
   }
   // Only the selected pack's sheets go into the page here: each new sheet
@@ -1058,6 +1071,20 @@ function useThemeState(): ThemeContextValue {
   const loadGenerationRef = useRef(0)
 
   const queryClient = useQueryClient()
+  // A catalog that settled failed is read once more after a refresh its fetch
+  // stopped waiting on rotates the session; a fetch already in flight then is
+  // kept, since it carries the renewed session. Once until a catalog loads: a
+  // refused read again starts a refresh of its own, and if that one answers
+  // late too, another read would keep the two going (`readQueryAfterRenewal`).
+  const lateReadSpentRef = useRef(false)
+  const refetchFailedCatalog = useCallback(() => {
+    if (lateReadSpentRef.current) return
+    lateReadSpentRef.current = true
+    void queryClient.invalidateQueries(
+      { queryKey: CATALOG_QUERY_KEY, predicate: (q) => q.state.status === 'error' },
+      { cancelRefetch: false },
+    )
+  }, [queryClient])
   // One fetch of the catalog, shared by the boot query and the imperative
   // refresh below. Every await inside may resume after a newer fetch has
   // started (a reinstall event, a mutation's refresh, a query refetch), so the
@@ -1093,8 +1120,10 @@ function useThemeState(): ThemeContextValue {
         // pass may never reach its own bump if /api/themes fails.
         if (writeDataMap(new Map(dataMapRef.current).set(d.slug, d), skipEqual)) bumpThemeVersion()
       },
+      onLateRenewal: refetchFailedCatalog,
     })
     if (superseded()) throw supersededError()
+    lateReadSpentRef.current = false
     const currentSlug = activeCustomSlug(colorThemeRef.current)
     const listed = new Set(snapshot.themes.map((t) => t.value.slice('custom-'.length)))
     const next = new Map(snapshot.dataMap)
@@ -1104,7 +1133,7 @@ function useThemeState(): ThemeContextValue {
     }
     if (writeDataMap(next, skipEqual)) bumpThemeVersion()
     return snapshot
-  }, [bumpThemeVersion, writeDataMap])
+  }, [bumpThemeVersion, refetchFailedCatalog, writeDataMap])
 
   // The installed-theme catalog is a query, so the app's existing recovery
   // paths own it: the token-paste sign-in invalidates every errored, data-less

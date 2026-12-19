@@ -16,7 +16,7 @@
  */
 import { installSessionExpiryHandler } from './sessionExpirySignal'
 import { ApiError, friendlyErrText, statusErrText, toApiError, AcceptedBodyUnreadable, isPermissionRefusal, withOutageRead } from './apiError'
-import { refreshOnce, __resetRefreshOnceForTests } from './refreshOnce'
+import { refreshOnce, __resetRefreshOnceForTests, type RefreshResult } from './refreshOnce'
 import { retryEdgeThrottle } from './edgeThrottleRetry'
 import { holdRead, noteTransportRejection, noteTransportResponse, transportEpoch } from './transportHealth'
 import {
@@ -369,6 +369,10 @@ export function isAuthBannerShown(): boolean {
  * exchange. A consumer that acts on recovery (dropping a stale auth failure)
  * must read the second; a consumer that only mirrors banner presence reads
  * the first.
+ *
+ * A refresh that rotated the session, silent or scheduled, is
+ * `mc-auth-renewed`, emitted by `refreshOnce` itself: with no banner up,
+ * `removeAuthBanner` returns before `mc-auth-recovered`.
  */
 function _emitAuthEvent(
   kind: 'mc-auth-required' | 'mc-auth-cleared' | 'mc-auth-recovered',
@@ -415,6 +419,10 @@ export function removeAuthBanner(): void {
 // Reactive warm-path recovery: background-poll 403s funnel here, through the
 // shared single-flight refreshOnce(). True if the 30-day cookie rotated.
 let _silentRefreshExhausted = false
+// The refresh whose outcome `checkSessionExpired` already follows. Every 403
+// while one runs asks for it, and a stalled refresh would gain one more
+// follow-up, and keep it, per refusal.
+let _followedRefresh: Promise<RefreshResult> | null = null
 // One hub hand-off per pane DOCUMENT. Without this every 403 from every
 // background poll posts another `mc-auth-expired`, and the hub answers each one
 // with an SSH token mint (rate-limited, never stopped) — a mint storm behind a
@@ -441,6 +449,14 @@ function postAuthExpiredToHub(): boolean {
   return true
 }
 
+/** Run `then` with the outcome of the silent refresh, once per refresh. */
+function followSilentRefresh(then: (ok: boolean) => void): void {
+  const renewal = refreshOnce()
+  if (renewal === _followedRefresh) return
+  _followedRefresh = renewal
+  void attemptSilentRefresh().then(then)
+}
+
 export function attemptSilentRefresh(): Promise<boolean> {
   return refreshOnce().then((res) => {
     if (res.ok) {
@@ -458,6 +474,7 @@ export function attemptSilentRefresh(): Promise<boolean> {
 /** Test-only: reset module auth-recovery state between cases. */
 export function __resetAuthRecoveryStateForTests(): void {
   _silentRefreshExhausted = false
+  _followedRefresh = null
   _embeddedHandoffPosted = false
   _sessionExpiredShown = false
   _staleOwnerBanner = false
@@ -863,7 +880,7 @@ export function checkSessionExpired(r: Response): Response {
     // per rate-limit window for as long as the window stayed open.
     if (window.parent && window.parent !== window) {
       if (!_silentRefreshExhausted) {
-        void attemptSilentRefresh().then((ok) => {
+        followSilentRefresh((ok) => {
           if (ok) removeAuthBanner()
           else postAuthExpiredToHub()
         })
@@ -879,7 +896,7 @@ export function checkSessionExpired(r: Response): Response {
     // this recovers without ever showing the banner. Only banner if the
     // refresh can't recover (chain revoked / no refresh cookie).
     if (!_silentRefreshExhausted) {
-      void attemptSilentRefresh().then((ok) => {
+      followSilentRefresh((ok) => {
         if (ok) removeAuthBanner()
         else if (_silentRefreshExhausted) signInOrElse(showSessionExpiredBanner)
       })
