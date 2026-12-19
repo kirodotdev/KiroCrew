@@ -68,6 +68,9 @@ export interface RowStatusView {
   /** A plain click on this row shows or hides the side panel: it is the active
    *  LOCAL row, outside Split View, while Settings allows it (lib/reclickPanelToggle). */
   reclickPanel: boolean
+  /** The same row while Settings turned that click off: a plain click on it does
+   *  nothing, so it never re-fetches the transcript already open. */
+  reclickHeld: boolean
   /** This row is the Crew Mode root whose worker the chat pane shows. */
   isCrewParent: boolean
   isUnread: boolean
@@ -86,6 +89,7 @@ export function rowStatusOf(status: RowStatus, slot: Slot, next: Slot | null = n
     isActive,
     isSidebarActiveSlot: local !== null && status.activeSlot === local,
     reclickPanel: local !== null && !status.splitMode && !status.openFailed && !status.reclickOff && isActive,
+    reclickHeld: local !== null && !status.splitMode && !status.openFailed && status.reclickOff && isActive,
     isCrewParent: local !== null && !status.crewWindow && status.crewParent === local,
     isUnread: local !== null && status.unread.has(local),
     isForking: local !== null && status.forking.has(local),
@@ -185,10 +189,10 @@ export function useRowStatus(slot: Slot, next: Slot | null = null): RowStatusVie
 }
 
 // One number per row, so the snapshot compares by value: bit 0 active, 1 sidebar
-// active, 2 reclick, 3 crew parent, 4 unread, 5 next row active, 6 forking.
+// active, 2 reclick, 3 crew parent, 4 unread, 5 next row active, 6 forking, 7 reclick held.
 function packView(v: RowStatusView): number {
-  return (v.isActive ? 1 : 0) | (v.isSidebarActiveSlot ? 2 : 0) | (v.reclickPanel ? 4 : 0) | (v.isCrewParent ? 8 : 0) | (v.isUnread ? 16 : 0) | (v.nextIsActive ? 32 : 0) | (v.isForking ? 64 : 0)
+  return (v.isActive ? 1 : 0) | (v.isSidebarActiveSlot ? 2 : 0) | (v.reclickPanel ? 4 : 0) | (v.isCrewParent ? 8 : 0) | (v.isUnread ? 16 : 0) | (v.nextIsActive ? 32 : 0) | (v.isForking ? 64 : 0) | (v.reclickHeld ? 128 : 0)
 }
 function unpackView(n: number): RowStatusView {
-  return { isActive: !!(n & 1), isSidebarActiveSlot: !!(n & 2), reclickPanel: !!(n & 4), isCrewParent: !!(n & 8), isUnread: !!(n & 16), nextIsActive: !!(n & 32), isForking: !!(n & 64) }
+  return { isActive: !!(n & 1), isSidebarActiveSlot: !!(n & 2), reclickPanel: !!(n & 4), isCrewParent: !!(n & 8), isUnread: !!(n & 16), nextIsActive: !!(n & 32), isForking: !!(n & 64), reclickHeld: !!(n & 128) }
 }

@@ -270,6 +270,14 @@ describe('ChatSidebar – re-clicking the open chat toggles the side panel', () 
       fireEvent.click(row('Session 1'), { detail: 1 })
       settle()
       expect(store.getState().chat.activityOpen).toBe(false)
+      // Nor does it fetch the open transcript again.
+      expect(switchSlotMock).not.toHaveBeenCalled()
+    })
+
+    it('a modifier-click on the open chat still goes past the held click', () => {
+      renderSidebar()
+      fireEvent.click(row('Session 1'), { detail: 1, shiftKey: true })
+      settle()
       expect(switchSlotMock).toHaveBeenCalledWith({ key: 's1', announceOnMissing: true, gesture: true })
     })
 
