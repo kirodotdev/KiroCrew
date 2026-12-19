@@ -574,6 +574,14 @@ class BotMessaging:
         async with self._refresh_lock:
             return await self._refresh_members()
 
+    async def is_member(self, slug: str, channel: str) -> bool:
+        """Whether Bot *slug* is in *channel* now, asked of the server (not the cache,
+        which a failed refresh can leave behind). Raises when the server cannot say."""
+        channels = (await self.call("list_channels", {}))["channels"]
+        return any(
+            c["id"] == channel and any(m["id"] == slug for m in c["members"]) for c in channels
+        )
+
     async def _refresh_members(self) -> dict[str, list[str]]:
         channels = (await self.call("list_channels", {}))["channels"]
         table: dict[str, list[str]] = {}

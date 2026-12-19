@@ -87,7 +87,8 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
     from kiro_crew.channel_host import deliver as deliver_mod
     from kiro_crew.channel_host.boot import admit, bot_permitted, workflows_on
     from kiro_crew.channel_host.deliver import deliver_to_session
-    from kiro_crew.channel_host.host import ChannelHost
+    from kiro_crew.channel_host.host import DROPPED, ChannelHost
+    from kiro_crew.channel_host.mcp_http import ChannelServerError
     from kiro_crew.channel_host.routing import PENDING_PREFIX, Routes
     from kiro_crew.config.loader import KiroCrewConfig
 
@@ -116,6 +117,15 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
         admitted = await admit(permitted, bot_messaging.SERVER, event)
         if admitted is not True:
             return admitted
+        # Membership now, not when the event was written: a Bot removed while its
+        # queue waited never gets what came after (a private channel's text).
+        # Unknown (the server cannot say) holds the event for the next try.
+        channel = str((event.get("data") or {}).get("conversation_id") or "")
+        try:
+            if not await chat.is_member(bot, channel):
+                return DROPPED
+        except (OSError, ChannelServerError):
+            return False
         state = orch.dashboard_state
         pending = session_key.startswith(PENDING_PREFIX)
         if pending or (

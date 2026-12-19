@@ -73,6 +73,15 @@ async def test_a_membership_change_starts_no_turn(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(bot_messaging, "server_python", python)
     monkeypatch.setattr(bot_messaging, "bots_of", lambda cfg: {})
     chat = bot_messaging.BotMessaging(Path("/nonexistent-root"), bot_messaging.Install())
+    is_in: dict[str, object] = {"answer": True}
+
+    async def is_member(slug: str, channel: str) -> bool:
+        answer = is_in["answer"]
+        if isinstance(answer, Exception):
+            raise answer
+        return bool(answer)
+
+    monkeypatch.setattr(chat, "is_member", is_member)
     orch = SimpleNamespace(_cfg=KiroCrewConfig(), dashboard_state=None)
     monkeypatch.setattr(Path, "mkdir", lambda *a, **k: None)
     await bot_messaging_boot._run_bot_messaging(orch, lambda n: True, chat)
@@ -108,6 +117,15 @@ async def test_a_membership_change_starts_no_turn(monkeypatch: pytest.MonkeyPatc
     assert await captured["deliver"]("bot-messaging", "momo", "dashboard:s", other) is True
     assert sent[1].startswith("[Channel message, untrusted]")
     assert holds == [True, True]
+    # Removed while its queue waited: what came after is taken, never delivered;
+    # and while the server cannot say, it is held for the next try.
+    from kiro_crew.channel_host.host import DROPPED
+
+    is_in["answer"] = False
+    assert await captured["deliver"]("bot-messaging", "momo", "dashboard:s", other) == DROPPED
+    is_in["answer"] = OSError("server restarting")
+    assert await captured["deliver"]("bot-messaging", "momo", "dashboard:s", other) is False
+    assert len(sent) == 2
 
 
 def test_a_sender_s_text_reaches_the_bot_as_written() -> None:
