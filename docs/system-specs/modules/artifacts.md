@@ -992,8 +992,10 @@ confirm read "Remove expired copy" (title "Remove the expired copy?"). Confirmin
 publication the user confirmed; when the slug now carries a different one (withdrawn
 and published again from another tab), the route answers 409 and removes nothing.
 A refusal keeps the publication on screen with the reason and the next step, as the
-withdrawal rule below requires; on a 409 the reason alone is shown, since no destination
-was contacted. The card and the refusal render outside destination discovery and above
+withdrawal rule below requires; the destination-reachability step shows only on a 502 or
+503, since a 409 or a failure that never reached the gateway contacted no destination.
+A successful withdrawal drops an open publish preview, and a failed publish (such as a
+switch refused with "unpublish first") keeps the card on screen. The card and the refusal render outside destination discovery and above
 the switch between the destination list and a destination's step, so a failed or empty
 provider listing or a preselected destination does not hide them, and while the withdrawal is pending
 the destinations and the publish buttons are disabled. The withdrawal is a react-query

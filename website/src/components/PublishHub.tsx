@@ -410,6 +410,15 @@ export function PublishHub({
       artifact_id: publication.artifact_id,
       published_at: publication.published_at,
       provider: publication.provider ?? '',
+    }, {
+      // An open preview was built for the withdrawn publication (its visibility is
+      // kept, not chosen); drop it so the destination's own choices are offered again.
+      // Per-call, so it runs only while this panel is mounted and holds that preview.
+      onSuccess: () => {
+        setPreview(null)
+        setScanBlocked(null)
+        setContentDigest('')
+      },
     })
   }
 
@@ -685,9 +694,10 @@ export function PublishHub({
         title={i18nT('components.publishHub.unpublish_failed')}
         message={unpublishMessage}
         messagePlacement="below"
-        // A 409 means the publication changed and no destination was contacted, so a
-        // reachability step would point at the wrong place; the reason says what to do.
-        footer={lastWithdrawal?.httpStatus === 409 ? undefined : <p>{i18nT('components.publishHub.unpublish_failed_next_step', {
+        // Only a 502/503 is the destination failing to confirm or being unreachable. A
+        // 409 (publication changed) or a failure that never reached the gateway did not
+        // contact the destination, so the reason alone says what to do.
+        footer={lastWithdrawal?.httpStatus !== 502 && lastWithdrawal?.httpStatus !== 503 ? undefined : <p>{i18nT('components.publishHub.unpublish_failed_next_step', {
           provider: coreProviders.find(p => p.name === lastWithdrawal?.provider)?.display_name
             || lastWithdrawal?.provider || '',
         })}</p>}
@@ -744,7 +754,9 @@ export function PublishHub({
       {/* Above the list / destination switch, so every view shows the publication and a
           pending or refused withdrawal: an expired publication opens on its own
           destination, and a reopened panel lands there again. */}
-      {!result && withdrawal && <div className="mb-3">{withdrawal}</div>}
+      {/* Also on a failed publish: a switch to another destination is refused with
+          "unpublish first", and this is where that is done. */}
+      {(!result || result.error) && withdrawal && <div className="mb-3">{withdrawal}</div>}
 
       {/* Provider list. Also shown when the preselected destination (an expired
           publication's own) is not among those listed. */}

@@ -266,6 +266,70 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     expect(deletes(fetchSpy)).toHaveLength(1)
   })
 
+  it('gives no destination step when the DELETE never reached the gateway', async () => {
+    mockFetch(fetchSpy, () => { throw new TypeError('Failed to fetch') })
+    render(<PublishHub artifact={artifact(publication())} />, { wrapper })
+    fireEvent.click(await screen.findByRole('button', { name: /unpublish/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    expect(await screen.findByText('Unpublish failed')).toBeTruthy()
+    expect(screen.queryByText(/is reachable, then try again/)).toBeNull()
+  })
+
+  it('drops an open publish preview when the withdrawal succeeds', async () => {
+    const sharing = {
+      ...coreDescriptor,
+      capabilities: ['sharing'],
+      sharing_model: { supports_private: true, supports_shared: false, supports_public: true },
+    }
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'DELETE') return new Response(JSON.stringify({ slug: 'test-doc', publication: null }), { status: 200 })
+      if (url.includes('/api/artifacts/publish-providers')) {
+        return new Response(JSON.stringify({ providers: [sharing], kind: 'markdown' }), { status: 200 })
+      }
+      if (url.includes('/api/publish-providers')) return new Response(JSON.stringify({ providers: [] }), { status: 200 })
+      return new Response('{}', { status: 200 })
+    })
+    render(<PublishHub artifact={artifact(publication({ visibility: 'PRIVATE' }))} />, { wrapper })
+    fireEvent.click(await screen.findByText('MarkBin'))
+    // A re-publish keeps the PRIVATE visibility, so no choice is offered; open its preview.
+    expect(screen.queryByRole('radio', { name: /private/i })).toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: /^publish$/i }))
+    expect(await screen.findByRole('button', { name: /save privately|confirm/i })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /^unpublish$/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    await waitFor(() => expect(deletes(fetchSpy)).toHaveLength(1))
+    // The preview built for the withdrawn copy is gone; a first publish's choice is back.
+    expect(await screen.findByRole('radio', { name: /private/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /save privately|confirm/i })).toBeNull()
+  })
+
+  it('keeps Unpublish on screen when a publish elsewhere is refused with "unpublish first"', async () => {
+    const ephy = { ...coreDescriptor, name: 'ephy', display_name: 'Ephy' }
+    const REFUSED = 'This artifact is published to markbin. Unpublish it first to publish elsewhere.'
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'POST' && url.includes('/api/artifacts/test-doc/publish')) {
+        return new Response(JSON.stringify({ error: REFUSED }), { status: 409 })
+      }
+      if (url.includes('/api/artifacts/publish-providers')) {
+        return new Response(JSON.stringify({ providers: [coreDescriptor, ephy], kind: 'markdown' }), { status: 200 })
+      }
+      if (url.includes('/api/publish-providers')) return new Response(JSON.stringify({ providers: [] }), { status: 200 })
+      return new Response('{}', { status: 200 })
+    })
+    render(<PublishHub artifact={artifact(publication())} />, { wrapper })
+    fireEvent.click(await screen.findByText('Ephy'))
+    fireEvent.click(await screen.findByRole('button', { name: /^publish$/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /confirm/i }))
+    // A public destination asks for the exposure acknowledgment first.
+    const ack = screen.queryByRole('dialog')
+    if (ack) fireEvent.click(within(ack).getAllByRole('button').at(-1) as HTMLElement)
+    expect(await screen.findByText(new RegExp(REFUSED.slice(0, 30)))).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^unpublish$/i })).toBeTruthy()
+  })
+
   it('shows a pending or refused withdrawal when a reopened panel lands on the expired destination', async () => {
     let settle: (r: Response) => void = () => {}
     mockFetch(fetchSpy, () => new Promise<Response>(res => { settle = res }) as unknown as Response)
