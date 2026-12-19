@@ -54,6 +54,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import random
 import time as _time
 from datetime import datetime, time, timezone, tzinfo
@@ -72,6 +73,10 @@ JITTER_MAX_SECS = 20 * 60
 _MAX_SLEEP_SECS = 15 * 60
 #: The record of the last overnight restart, in the data home.
 RECORD_FILE = "overnight_update.json"
+#: The version the desktop app's own overnight restart did not bring in, set on
+#: the first gateway the app starts after it (``runtime/update/overnight.js``):
+#: the app runs the night of a gateway it hosts, so that gateway posts the bell entry.
+DESKTOP_NOT_INSTALLED_ENV = "KIROCREW_OVERNIGHT_NOT_INSTALLED"
 _MAX_FAILED_VERSIONS = 20
 #: How often a night that found nothing looks again, until the window ends: an
 #: install manager may install the update after the night's first look (Builder
@@ -782,11 +787,14 @@ async def _take_back(state: Any, armed_at: float | None, spent: dict[str, Any] |
 async def settle_last_night(state: Any) -> str:
     """At the coordinator's first cycle: note a restart that did not bring its version in.
 
-    Posts the one bell entry this feature has, for that failure only.
+    Posts the one bell entry this feature has, for that failure only, or for the
+    one the desktop app hands on (:data:`DESKTOP_NOT_INSTALLED_ENV`). Popped, so
+    a restart of this process does not post it again.
     """
     import kiro_crew
 
-    lost = await asyncio.to_thread(note_boot, kiro_crew.__version__)
+    handed = os.environ.pop(DESKTOP_NOT_INSTALLED_ENV, "")
+    lost = await asyncio.to_thread(note_boot, kiro_crew.__version__) or handed
     if lost and state is not None:
         try:
             state.notify(
