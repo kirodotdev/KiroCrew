@@ -8440,7 +8440,9 @@ after the directory is gone raises `UninstallNotRecorded`: the DELETE handler
 answers 500 with code `skill_uninstall_not_recorded`, and the Skills tab's
 failed-delete banner says to delete it again, since without the record the next
 start reinstalls it. Both installers read the record once per pass and skip every
-name in it. The record is read fail-open (missing, unreadable or malformed reads
+name in it. The record is parsed with `user_json.loads_user_json`, so one leading UTF-8
+byte-order mark an editor left on a re-saved record is dropped and its names
+still read. It is read fail-open (missing, unreadable or malformed reads
 as empty, so a damaged record reinstalls the shipped defaults rather than
 blocking startup), written atomically, and its read-modify-write is serialized by
 an in-process lock. `SkillsLoader.uninstalled_builtins` lists recorded names the
