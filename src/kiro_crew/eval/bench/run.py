@@ -473,12 +473,17 @@ def format_report(outcome: RunResult, *, k_values: Sequence[int] = (1, 5, 8, 10)
 
     if m.by_category:
         cat_rows: list[tuple[str, ...]] = [
-            (cat, _metric_cell(blk, "recall_all@5"), _metric_cell(blk, "ndcg@5"))
+            (
+                cat,
+                str(blk["measurable@5"]) if "measurable@5" in blk else ABSENT,
+                _metric_cell(blk, "recall_all@5"),
+                _metric_cell(blk, "ndcg@5"),
+            )
             for cat, blk in m.by_category.items()
         ]
         out += [
             "## By category (session-level, k=5)",
-            _table(cat_rows, ("category", "recall_all@5", "ndcg@5")),
+            _table(cat_rows, ("category", "queries", "recall_all@5", "ndcg@5")),
             "",
         ]
         if any(ABSENT in row for row in cat_rows):
