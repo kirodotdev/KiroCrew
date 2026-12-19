@@ -11667,7 +11667,8 @@
         "ready_of_total": "{{total}} MCP sunucusundan {{ready}} tanesi hazır",
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Kapalı",
-        "state_registry_dropped": "İlke gereği dışarıda bırakıldı"
+        "state_registry_dropped": "İlke gereği dışarıda bırakıldı",
+        "still_connecting": "MCP sunucuları hâlâ bağlanıyor. Her biri bağlandıkça araçları görünür."
       },
       "mcpOAuthBanner": {
         "authenticated": "kimliği doğrulandı.",

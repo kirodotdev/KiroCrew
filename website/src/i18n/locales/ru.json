@@ -11125,6 +11125,7 @@
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Отключён",
         "state_registry_dropped": "Исключён политикой",
+        "still_connecting": "MCP-серверы ещё подключаются. Инструменты каждого появляются после его подключения.",
         "list_label": "MCP-серверы этого сеанса"
       },
       "taskProgressBar": {

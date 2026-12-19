@@ -192,6 +192,14 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
               ? <ChevronDown size={12} className="shrink-0" aria-hidden="true" />
               : <ChevronRight size={12} className="shrink-0" aria-hidden="true" />}
           </button>
+          {/* Said once when loading starts, so a person typing in the composer
+              hears why some tools are not there yet. The count stays in the
+              button's own name, not here, so each connect is not read out. */}
+          {loading && (
+            <span className="sr-only" role="status" data-testid="mcp-loading-status">
+              {i18nT('pages.chat.mcpLoadingBar.still_connecting')}
+            </span>
+          )}
           {/* Keyed by slot: another chat's list never plays its exit under this pill. */}
           <AnimatePresence key={slot} initial={false}>
           {expanded && (

@@ -431,6 +431,18 @@ describe('McpLoadingBar: motion and announcements', () => {
     }
   })
 
+  it('says once, in a status region, that servers are still connecting, and drops it after', () => {
+    vi.useFakeTimers()
+    const { update } = renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b', 'c'] } }))])
+    const status = screen.getByRole('status')
+    expect(status).toHaveTextContent('MCP servers are still connecting.')
+    expect(status.textContent).not.toMatch(/[0-9]/)
+    update(report({ ready: ['a', 'b'], states: { connecting: ['c'] } }))
+    expect(screen.getByRole('status')).toBe(status)
+    update(report({ ready: ['a', 'b', 'c'], states: {} }))
+    expect(screen.queryByTestId('mcp-loading-status')).toBeNull()
+  })
+
   it('keeps the count out of every live region, so each connect is not read out', () => {
     renderBar([slot('slot-1', report({ ready: ['a'], states: { connecting: ['b', 'c'] } }))])
     expect(pill()!.closest('[role="status"], [aria-live]')).toBeNull()

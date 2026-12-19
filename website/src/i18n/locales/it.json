@@ -10893,6 +10893,7 @@
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Disattivato",
         "state_registry_dropped": "Escluso dai criteri",
+        "still_connecting": "I server MCP si stanno ancora connettendo. Gli strumenti di ciascuno compaiono quando si connette.",
         "list_label": "Server MCP di questa sessione"
       },
       "taskProgressBar": {

@@ -10429,6 +10429,7 @@
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "已关闭",
         "state_registry_dropped": "因策略未加载",
+        "still_connecting": "MCP 服务器仍在连接。每个服务器连接后，其工具即可使用。",
         "list_label": "本会话的 MCP 服务器"
       },
       "taskProgressBar": {

@@ -10661,6 +10661,7 @@
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "বন্ধ করা আছে",
         "state_registry_dropped": "নীতির কারণে বাদ পড়েছে",
+        "still_connecting": "MCP সার্ভারগুলো এখনও সংযুক্ত হচ্ছে। প্রতিটি সার্ভার সংযুক্ত হলে তার টুলগুলো দেখা যায়।",
         "list_label": "এই সেশনের MCP সার্ভার"
       },
       "taskProgressBar": {

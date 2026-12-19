@@ -10429,6 +10429,7 @@
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "オフ",
         "state_registry_dropped": "ポリシーにより除外",
+        "still_connecting": "MCP サーバーはまだ接続中です。各サーバーのツールは接続が完了すると使えるようになります。",
         "list_label": "このセッションの MCP サーバー"
       },
       "taskProgressBar": {

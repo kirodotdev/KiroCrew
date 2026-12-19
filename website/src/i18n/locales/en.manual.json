@@ -5993,6 +5993,7 @@
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Switched off",
         "state_registry_dropped": "Left out by policy",
+        "still_connecting": "MCP servers are still connecting. Their tools appear as each one connects.",
         "list_label": "MCP servers in this session"
       },
       "taskProgressBar": {

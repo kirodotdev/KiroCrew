@@ -10893,6 +10893,7 @@
         "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Desactivado",
         "state_registry_dropped": "Excluido por la política",
+        "still_connecting": "Los servidores MCP aún se están conectando. Las herramientas de cada uno aparecen cuando se conecta.",
         "list_label": "Servidores MCP de esta sesión"
       },
       "taskProgressBar": {
