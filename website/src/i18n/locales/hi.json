@@ -21188,6 +21188,8 @@
       "sessions_wakes_omitted": "पुराने ऐप वेक जो नहीं रखे गए: {{count}}",
       "sessions_panel_reopen": "सत्र फिर से खोलो",
       "sessions_panel_remote": "यह सत्र {{crew}} पर चलता है। इसे वहीं खोलो।",
+      "sessions_panel_link_missed": "लिंक किया गया सत्र {{name}} का सत्र नहीं है।",
+      "sessions_panel_link_failed": "लिंक किया गया सत्र नहीं खुल सका।",
       "recap_loading": "लोड हो रहा है…",
       "recap_failed": "इस सत्र का विवरण लोड नहीं हो सका।",
       "recap_answer_where": "जवाब देने के लिए साइडबार से वह सत्र खोलो",

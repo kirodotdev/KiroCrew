@@ -2,7 +2,7 @@
  * The chat SidePanel docked to the Crewmates page. `useMembersPageSidePanel`
  * binds it to the open crewmate's confirmed slot: the tab strip, the views it
  * withholds, the document and terminal actions, reply threads, the dashboard
- * preview link and mount continuity. `MembersPageSidePanel` renders it as a
+ * preview and session links and mount continuity. `MembersPageSidePanel` renders it as a
  * docked column or an overlay, with an open reply thread over its tabs.
  *
  * The hook also declares two pieces of Profile-card state, at their place in
@@ -47,6 +47,7 @@ import { BOTS_SIDE_PANEL_WIDTH_KEY } from '../chat/sidePanelWidth'
 import type { SidePanelLeadingTab, SidePanelWithholdable } from '../chat/SidePanel'
 import SidePanel, { SIDE_PANEL_MIN_W } from '../chat/LazySidePanel'
 import { useRailWidth } from '../../hooks/useRailWidth'
+import { useRenderedLocationIsCurrent } from '../../hooks/useRenderedLocationIsCurrent'
 import { useAnyLiveAppTab, usePanelTabs, type ViewKind } from '../../hooks/usePanelTabs'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { usePanelTabDescriptors } from '../../hooks/panelTabRegistry'
@@ -62,7 +63,7 @@ import { type MembersPageRosterView } from './MembersPageRoster'
 import { type MembersPageThreadState } from './MembersPageThread'
 import { CREW_HISTORY_SEARCH_TAB_ID, CREW_HISTORY_SEARCH_TAB_IDS, useCrewHistorySearchTab } from './useCrewHistorySearchTab'
 import { historySearchHostMarks } from '../../hooks/useMessageSearch'
-import { CREW_DASHBOARD_TAB_ID, CREW_PANEL_TAB_IDS, CREW_SESSIONS_TAB_ID, MEMBERS_UNCONFIRMED_WITHHELD_VIEWS, MEMBERS_WITHHELD_VIEWS, PANEL_GAPS_W, type ProfileCardOpen } from './membersPageModel'
+import { CREW_DASHBOARD_TAB_ID, CREW_PANEL_TAB_IDS, CREW_SESSIONS_TAB_ID, MEMBER_PARAM, MEMBERS_UNCONFIRMED_WITHHELD_VIEWS, MEMBERS_WITHHELD_VIEWS, PANEL_GAPS_W, type ProfileCardOpen } from './membersPageModel'
 import { type MembersPageDrawers } from './useMembersPageDrawers'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
@@ -71,6 +72,9 @@ import { isWakeKey, isWakeOf } from '../../lib/crewWorkers'
 /** The chat side panel's right-dock mount preset — module-pure, so one
  *  constant serves every render. */
 const dockMotion = sidePanelDockMotion('right')
+
+/** `/members?member=<Bot>&session=<key>`: open that session in the Sessions tab. */
+const SESSION_LINK_PARAM = 'session'
 
 interface MembersPageSidePanelStateOptions {
   layout: MembersPageLayout
@@ -578,6 +582,40 @@ export function useMembersPageSidePanel({
     if (!claimDashboardOnLoad(activeMemberName, activeSlot || '')) return
     focusPanelTab(CREW_DASHBOARD_TAB_ID)
   }, [activeMemberName, activeSlot, focusPanelTab])
+  // A SESSION LINK -- `?session=<key>` beside `?member=` -- opens the panel on the
+  // Sessions tab, which opens that key once the server says it is one of the Bot's
+  // sessions (BotSessionsPanelTab). Taken once the thread's slot confirms, after the
+  // refresh's Dashboard claim above, then dropped from the URL: which session is
+  // open is this page's state.
+  const sessionLink = searchParams.get(SESSION_LINK_PARAM) || ''
+  const linkMember = searchParams.get(MEMBER_PARAM) ?? ''
+  const [linkedSession, setLinkedSession] = useState<{ member: string; root: string; key: string } | null>(null)
+  const locationIsCurrent = useRenderedLocationIsCurrent()
+  useEffect(() => {
+    if (!sessionLink || !confirmedSlot) return
+    // The open Bot follows the URL a render late: a link to another Bot waits
+    // for that Bot's thread to confirm, or it would be taken against this one.
+    if (linkMember !== activeMemberName) return
+    // A render that lags a newer navigation must not take the old link or replace
+    // the newer entry; it runs again once the router catches up.
+    if (!locationIsCurrent()) return
+    setLinkedSession({ member: activeMemberName, root: confirmedSlot, key: sessionLink })
+    // A session left open in the tab steps aside for the one the link names.
+    setOpenPanelSession(null)
+    focusPanelTab(CREW_SESSIONS_TAB_ID)
+    revealPanelAfterOpen()
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev)
+      next.delete(SESSION_LINK_PARAM)
+      return next
+    }, { replace: true, state: location.state })
+  }, [sessionLink, confirmedSlot, linkMember, locationIsCurrent, activeMemberName, setOpenPanelSession, focusPanelTab, revealPanelAfterOpen, setSearchParams, location.state])
+  // A link still waiting is the Bot's it named: moving to another Bot drops it.
+  useEffect(() => {
+    if (linkedSession && linkedSession.member !== activeMemberName) setLinkedSession(null)
+  }, [linkedSession, activeMemberName])
+  const sessionLinkKey = linkedSession?.root === activeMemberKey ? linkedSession.key : null
+  const settleSessionLink = useCallback(() => setLinkedSession(null), [])
   // The overlay scrim hides only the side panel. Profile is a sibling and stays
   // mounted, so closing the overlay is not a schedule-draft exit.
   const requestCloseOverlay = useCallback(() => {
@@ -595,6 +633,7 @@ export function useMembersPageSidePanel({
     openSessionGuarded, drivingSessions, openPanelSession, setOpenPanelSession, openSessionInPanel, slotsLoaded,
     panelSessionFocused, setPanelSessionFocused, browserFollowKeys, browserFollowTitles, watchSessionBrowser,
     dashboardPreviewLink, focusPanelTab, leaveDashboardPreview, requestCloseOverlay, activeTabId,
+    sessionLinkKey, settleSessionLink,
     ...historySearch,
   }
 }
@@ -637,7 +676,7 @@ export function MembersPageSidePanel({
     openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError,
     requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
     setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
-    browserFollowKeys, browserFollowTitles, watchSessionBrowser,
+    browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink,
   } = sidePanel
   const { reduceMotion } = profileFlight
   const { openArtifactInPanel } = navigation
@@ -753,6 +792,8 @@ export function MembersPageSidePanel({
           slotsLoaded={slotsLoaded}
           openKey={openPanelSession}
           onOpenKey={setOpenPanelSession}
+          linkKey={sessionLinkKey}
+          onLinkSettled={settleSessionLink}
           onOpenInChat={openSessionGuarded}
           onPaneFocusChange={setPanelSessionFocused}
           panelHidden={sidePanelHiddenNow}

@@ -21681,6 +21681,8 @@
       "sessions_wakes_omitted": "Activaciones de apps anteriores no guardadas: {{count}}",
       "sessions_panel_reopen": "Volver a abrir la sesión",
       "sessions_panel_remote": "Esta sesión se ejecuta en {{crew}}. Ábrela allí.",
+      "sessions_panel_link_missed": "La sesión enlazada no es una de las sesiones de {{name}}.",
+      "sessions_panel_link_failed": "No se pudo abrir la sesión enlazada.",
       "recap_loading": "Cargando…",
       "recap_failed": "No se pudieron cargar los detalles de esta sesión.",
       "recap_answer_where": "abre esa sesión desde la barra lateral para responder",

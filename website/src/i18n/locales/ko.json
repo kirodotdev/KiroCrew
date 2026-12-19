@@ -20695,6 +20695,8 @@
       "sessions_wakes_omitted": "보관하지 않은 이전 앱 깨우기: {{count}}",
       "sessions_panel_reopen": "세션 다시 열기",
       "sessions_panel_remote": "이 세션은 {{crew}}에서 실행됩니다. 그곳에서 여세요.",
+      "sessions_panel_link_missed": "링크된 세션은 {{name}}의 세션이 아닙니다.",
+      "sessions_panel_link_failed": "링크된 세션을 열지 못했습니다.",
       "recap_loading": "불러오는 중…",
       "recap_failed": "이 세션의 세부 정보를 불러오지 못했습니다.",
       "recap_answer_where": "사이드바에서 해당 세션을 열어 답하세요",
