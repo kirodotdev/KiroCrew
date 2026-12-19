@@ -758,11 +758,14 @@ async def _check_for_updates_via_provider(self: GatewayOrchestrator, provider: o
         return
 
     if result.available:
+        from kiro_crew import update_overnight
         from kiro_crew.config import KiroCrewConfig
 
         cfg = await asyncio.to_thread(KiroCrewConfig.load)
-        if cfg.overnight_update:
-            logger.info("Auto-update is on, but %s; notifying instead", effect.reason)
+        # Where the night restarts onto an installed version (an edition's
+        # restart path), no person applies it: the night's own line says so.
+        if cfg.overnight_update and not await asyncio.to_thread(update_overnight.applies):
+            logger.info("Update overnight is on, but %s; notifying instead", effect.reason)
         self._publish_provider_update_state(result)
         if self.dashboard_state:
             self.dashboard_state.push_refresh("update_available")
@@ -1050,6 +1053,7 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
 
         if info.get("update_available"):
             logger.info("Updates available from remote")
+            from kiro_crew import update_overnight
             from kiro_crew.config import KiroCrewConfig
 
             cfg = await asyncio.to_thread(KiroCrewConfig.load)
@@ -1076,11 +1080,16 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
                     str(info.get("channel") or ""), str(info.get("latest_version") or "")
                 )
             else:
-                if cfg.overnight_update and effect.manual_only:
+                # Where the night brings it in (a headless Windows desktop
+                # install, an edition's restart path), no person applies it.
+                notify = cfg.overnight_update and not await asyncio.to_thread(
+                    update_overnight.applies
+                )
+                if notify and effect.manual_only:
                     # The operator's policy chose this, so it is not a fault: the
                     # provider path logs the same case at INFO.
-                    logger.info("Auto-update is on, but %s — notifying instead", effect.reason)
-                elif cfg.overnight_update and not installs:
+                    logger.info("Update overnight is on, but %s — notifying instead", effect.reason)
+                elif notify and not installs:
                     # `kirocrew update` knows a wheel install's shape: the in-place
                     # upgrade for a plain pip environment, the installer for pipx. The
                     # policy source pin refuses it too, so a pinned host gets no step.
@@ -1090,7 +1099,7 @@ async def _check_for_updates_legacy(self: GatewayOrchestrator) -> None:
                         else ""
                     )
                     logger.warning(
-                        "Auto-update is on, but this install (%s) cannot apply it "
+                        "Update overnight is on, but this install (%s) cannot apply it "
                         "unattended (%s) — notifying instead%s",
                         info.get("managed_by") or "unknown",
                         effect.reason,
