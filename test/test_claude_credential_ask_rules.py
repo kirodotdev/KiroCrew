@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from types import SimpleNamespace
 
 import pytest
 from acp_seed_provenance_helpers import _empty_claude_settings_tiers  # noqa: F401
@@ -446,9 +445,7 @@ class TestCredentialAskRules:
         _seeded(probe)
         assert len(measured[0]) < len(measured[0].encode("utf-8"))
         monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", len(measured[0]))
-        monkeypatch.setattr(
-            client_claude_session, "platform_compat", SimpleNamespace(IS_WINDOWS=windows)
-        )
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
         client = _client(tmp_path)
         client._claude_adapter_disk_version = "0.84.0"
         _seeded(client)
