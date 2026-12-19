@@ -712,12 +712,12 @@ class TestWrapArgvWiring:
 
 
 class TestHostRefusalFollowsTheProbeToken:
-    """Off the container branch, the refusal names the fix doctor names (#52329).
+    """Off the container branch, the refusal names the fix doctor names.
 
     The log, chat errors and Slack read the refusal text, and doctor renders
-    ``remedy_guidance(token)`` for the same verdict. Before the fix, a host that is
-    not a detected container dropped the token and got the AppArmor profile text
-    (when the AppArmor sysctl read 1) or the generic "install a backend" text.
+    ``remedy_guidance(token)`` for the same verdict, so a host that is not a
+    detected container gets the token's own text, not the AppArmor profile text
+    (when the AppArmor sysctl reads 1) or the generic "install a backend" text.
     """
 
     _HOST_TOKENS = (
