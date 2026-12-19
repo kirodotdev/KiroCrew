@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import io
+import logging
 import signal
 import sys
 import threading
@@ -568,7 +569,7 @@ async def test_the_exit_path_runs_every_drain_and_exits_once(
     seams.cleanup.assert_called_once_with()
     gw.flush_audit_queue_before_hard_exit.assert_awaited_once_with()
     cli_mod.drain_log_queue_before_hard_exit.assert_awaited_once_with()
-    assert "Graceful shutdown timed out — force exiting" in caplog.text
+    assert "Graceful shutdown failed after" in caplog.text
     if drain_fails == "returns-false":
         assert "the session's log did not fully drain before exit" in caplog.text
         assert "the member event log did not fully drain before exit" in caplog.text
@@ -588,6 +589,130 @@ def _bare_orchestrator() -> Any:
     orch._sign_in_refresher_task = None
     orch._shutdown = AsyncMock()
     return orch
+
+
+def _deadline_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.name == gw.logger.name and r.getMessage().startswith("Graceful shutdown")
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [RuntimeError, TimeoutError])
+async def test_a_shutdown_step_that_raises_is_named_and_not_worded_as_a_timeout(
+    monkeypatch, seams, caplog, error_type
+) -> None:
+    """An error in ``_shutdown()`` names the step it came from and keeps its traceback,
+    even a ``TimeoutError`` of the step's own: only the stop's deadline is a timeout."""
+    from slack_gateway_helpers import _make_orchestrator, _mock_sessions
+
+    _graceful_exit_seams(monkeypatch)
+    # A safety net, never a race: the broker stop raises on its first call.
+    monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", FALLBACK_TIMEOUT_SECS)
+    orch = _make_orchestrator(test_mode=True)
+    orch.sessions = _mock_sessions()
+    orch._stop_mcp_broker_for_exit = AsyncMock(side_effect=error_type("broker stop failed"))
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.slack.gateway"):
+        await orch._shutdown_and_exit()
+
+    (line,) = _deadline_lines(caplog)
+    assert line.getMessage().startswith("Graceful shutdown failed after ")
+    assert "in step 'stopping the MCP broker' — force exiting" in line.getMessage()
+    assert line.exc_info is not None and isinstance(line.exc_info[1], error_type)
+
+
+@pytest.mark.asyncio
+async def test_a_shutdown_held_past_its_deadline_names_the_step_and_the_time(
+    monkeypatch, seams, caplog
+) -> None:
+    """The deadline line says how long the stop ran and which step the budget ended in."""
+    _graceful_exit_seams(monkeypatch)
+    # The held step never finishes, so this budget always runs out.
+    monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", 0.05)  # flake-ok: held step never ends
+    orch = _bare_orchestrator()
+
+    async def _held_in_a_step() -> None:
+        orch._shutdown_step = "closing sessions, channels and the dashboard"
+        await asyncio.Event().wait()
+
+    orch._shutdown = _held_in_a_step
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.slack.gateway"):
+        await orch._shutdown_and_exit()
+
+    (line,) = _deadline_lines(caplog)
+    assert line.getMessage().startswith("Graceful shutdown timed out after ")
+    assert line.getMessage().endswith(
+        "s in step 'closing sessions, channels and the dashboard' — force exiting"
+    )
+    assert line.exc_info is None
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_a_step_absorbs_is_still_logged(monkeypatch, seams, caplog) -> None:
+    """A step that catches the deadline's cancel and returns (cron's stop does) still
+    leaves the deadline line, naming that step and the time."""
+    _graceful_exit_seams(monkeypatch)
+    # The held step never finishes on its own, so this budget always runs out.
+    monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", 0.05)  # flake-ok: held step never ends
+    orch = _bare_orchestrator()
+
+    async def _absorbs_the_cut() -> None:
+        orch._shutdown_step = "stopping cron"
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            pass
+
+    orch._shutdown = _absorbs_the_cut
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.slack.gateway"):
+        await orch._shutdown_and_exit()
+
+    (line,) = _deadline_lines(caplog)
+    assert line.getMessage().startswith("Graceful shutdown timed out after ")
+    assert line.getMessage().endswith("s in step 'stopping cron' — force exiting")
+    assert line.exc_info is None
+
+
+@pytest.mark.asyncio
+async def test_a_cut_inside_the_autonudge_drain_keeps_the_drain_as_the_step(
+    monkeypatch, seams
+) -> None:
+    """A cancel that lands while the AutoNudge drain holds (the deadline's own cut)
+    leaves the drain as the step the warning names, after the teardown has run."""
+    from slack_gateway_helpers import _make_orchestrator, _mock_sessions
+
+    _graceful_exit_seams(monkeypatch)
+    # No drain window: the drain is cut at once and holds until the test cancels.
+    monkeypatch.setattr(gw, "PERSISTENCE_DRAIN_GRACE_SECS", 0)
+    orch = _make_orchestrator(test_mode=True)
+    orch.sessions = _mock_sessions()
+    drain_cut = asyncio.Event()
+
+    async def _drain_held_past_its_cut() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            drain_cut.set()
+        await asyncio.Event().wait()
+
+    async def _teardown_names_its_own_step(**_kw: Any) -> None:
+        orch._shutdown_step = "stopping cron"
+
+    orch.autonudge_svc = MagicMock()
+    orch.autonudge_svc.shutdown = AsyncMock(side_effect=_drain_held_past_its_cut)
+    orch._stop_services_and_sessions = _teardown_names_its_own_step
+    shutdown = asyncio.create_task(orch._shutdown())
+    await asyncio.wait_for(drain_cut.wait(), timeout=FALLBACK_TIMEOUT_SECS)
+    # The cancel the graceful bound sends when its deadline passes.
+    shutdown.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(shutdown, timeout=FALLBACK_TIMEOUT_SECS)
+    assert getattr(orch, "_shutdown_step", None) == "draining AutoNudge"
 
 
 @pytest.mark.asyncio

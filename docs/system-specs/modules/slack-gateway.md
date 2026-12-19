@@ -1459,6 +1459,20 @@ Not covered here:
    finished its stop has unregistered it, so after an orderly shutdown the seam
    finds only stops that are safe to repeat.
 
+**The deadline line names the step.** Each step of `_shutdown()` and
+`_stop_services_and_sessions()` records its name in `_shutdown_step` before it
+starts, and a wait inside a step reads as that step. A deadline that comes
+during the AutoNudge drain names the drain, even after the cut teardown has
+started. When the 10s deadline cuts the stop, the one warning reads `Graceful
+shutdown timed out after 10.0s in step 'stopping the MCP broker' — force
+exiting`. When `_shutdown()` raises, it reads `Graceful shutdown failed after
+<s>s in step '<step>' — force exiting` and carries the traceback. A `TimeoutError`
+a step raises on its own, before the deadline, is such an error: the bound is an
+`asyncio.timeout` and only its `expired()` makes the line a timeout. A step that
+catches the deadline's cancel and returns (cron's stop absorbs its reaper's) still
+leaves the timed-out line: an expired bound is logged even when nothing raised.
+Either way the exit path then runs as in step 5.
+
 **Self-initiated exits carry a non-zero status.** `_shutdown_and_exit` composes
 `shutdown_exit_code(watchdog) or persistence_lost_exit_code(...) or
 listener_guard_exit_code(...) or bind_refused_exit_code(...)` (the first term, the stale-asset watchdog's, is 0 in every state), so an operator
