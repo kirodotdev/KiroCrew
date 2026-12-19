@@ -335,7 +335,7 @@ def test_a_switch_is_recorded_once_its_reset_lands(spans, monkeypatch):
 
     verdicts = iter([False, True])
 
-    async def reset(state, slot, session_key, *, skip_if_busy):
+    async def reset(state, slot, session_key, *, skip_if_busy, refuse_if=None):
         return next(verdicts)
 
     monkeypatch.setattr(ch, "_reset_slot_session", reset)
@@ -413,7 +413,7 @@ def test_a_switch_names_the_session_its_reset_tore_down(spans, monkeypatch):
 
     sessions.opened(CHAT, _Source("acp-old"), T0)
 
-    async def reset(state, slot, session_key, *, skip_if_busy):
+    async def reset(state, slot, session_key, *, skip_if_busy, refuse_if=None):
         sessions.closed(CHAT, "reset", T0)
         sessions.opened(CHAT, _Source("acp-new"), T1)  # a prefetch, mid-teardown
         return True
@@ -522,7 +522,7 @@ def test_a_reset_switch_uses_the_key_the_registry_folds_onto(spans, monkeypatch)
 
     sessions.opened("slack:1700000000.000100", _Source("acp-s"), T0)
 
-    async def reset(state, slot, session_key, *, skip_if_busy):
+    async def reset(state, slot, session_key, *, skip_if_busy, refuse_if=None):
         return True
 
     monkeypatch.setattr(ch, "_reset_slot_session", reset)
@@ -657,7 +657,7 @@ def test_a_reset_switch_rebound_mid_reset_records_no_switch(spans, monkeypatch):
     sessions.opened(CHAT, _Source("acp-a"), T0)
     slot = SimpleNamespace(key=CHAT)
 
-    async def reset(state, slot_, session_key, *, skip_if_busy):
+    async def reset(state, slot_, session_key, *, skip_if_busy, refuse_if=None):
         slot.linked_session_key = "slack:1700000000.000200"  # a cron links the tab
         return True
 
