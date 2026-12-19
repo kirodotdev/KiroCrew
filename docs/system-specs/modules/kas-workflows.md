@@ -1286,7 +1286,9 @@ Stop only.
   the note's first line cut to fit, and Needs you while a waiting note's step is
   parked; an error note is the error notice), and an edit of an earlier
   message is disabled while a run started at or after it is live (the rewind
-  guard).
+  guard); an editor already open when such a run starts keeps its draft, and
+  its Send and Enter send nothing, Send greyed out with the Edit button's
+  reason as its title.
 - The chat side panel's Workflows tab, which its + menu offers once the chat has a
   run, a Kiro Workflows run in the shared state included (`useKasChatHasRuns`),
   lists the chat's runs (`KasChatRuns.tsx`) and opens one as the run view

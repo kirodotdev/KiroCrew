@@ -455,6 +455,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   }, [editRequest, editing, canEdit, onEditResend, onEditConsumed, startEdit])
   const cancel = useCallback(() => setEditing(false), [])
   const submit = useCallback(() => {
+    // A block that arrived while the editor was open (a run started): send
+    // nothing and keep the editor open on the draft.
+    if (editBlockedReason) return
     const trimmed = draft.trim()
     if (!trimmed) { setEditing(false); return }
     // The block the editor hid goes back on the head, so the resent text
@@ -462,7 +465,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     const resend = carriedQuote && content.startsWith(quoteBlock(carriedQuote)) ? prependQuote(trimmed, carriedQuote) : trimmed
     if (onEditResend?.(messageIndex ?? 0, messageTs ?? '', resend) === false) return
     setEditing(false)
-  }, [draft, onEditResend, messageIndex, messageTs, carriedQuote, content])
+  }, [draft, onEditResend, messageIndex, messageTs, carriedQuote, content, editBlockedReason])
 
   const userRef = useRef<HTMLDivElement>(null)
   const { term, caseSensitive } = useSearchHighlight()
@@ -711,7 +714,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
         <button onClick={cancel} className="px-3 py-1 text-[13px] leading-5 text-muted hover:text-text rounded border border-border hover:bg-bg-hover transition-colors" title={i18nT('pages.chat.userMessage.cancel_esc')}>
           {i18nT('pages.chat.userMessage.cancel')}
         </button>
-        <button onClick={submit} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors" title={sendTitle}>
+        <button onClick={submit} disabled={!!editBlockedReason} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-accent" title={editBlockedReason || sendTitle}>
           <Send size={10} /> {i18nT('pages.chat.userMessage.send')}
         </button>
       </>

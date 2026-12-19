@@ -112,6 +112,24 @@ describe('the Edit & resend guard (gap 3)', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
   })
 
+  it('an editor already open when a run starts keeps its draft, and its Send and Enter send nothing', () => {
+    // Given: the person has opened Edit & Resend and changed the text
+    const onEditResend = vi.fn()
+    const view = render(<UserMessage content="original" renderContent={renderContent} canEdit onEditResend={onEditResend} />)
+    fireEvent.click(screen.getByTitle('Edit & Resend'))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'the new words' } })
+    // When: a run starts in the chat, and the person presses Send and then Enter
+    view.rerender(<UserMessage content="original" renderContent={renderContent} canEdit onEditResend={onEditResend} editBlockedReason="Stop the workflow first." />)
+    const send = screen.getByRole('button', { name: /send/i })
+    fireEvent.click(send)
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+    // Then: nothing is resent, the editor stays open on the draft, and Send is greyed out with the reason
+    expect(onEditResend).not.toHaveBeenCalled()
+    expect(screen.getByRole('textbox')).toHaveValue('the new words')
+    expect(send).toBeDisabled()
+    expect(send).toHaveAttribute('title', 'Stop the workflow first.')
+  })
+
   it('the note rides the editor when the runs have ended', () => {
     render(<UserMessage content="original" renderContent={renderContent} canEdit onEditResend={() => {}} editNote="Editing won't undo it." />)
     fireEvent.click(screen.getByTitle('Edit & Resend'))
