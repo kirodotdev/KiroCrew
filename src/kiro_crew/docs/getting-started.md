@@ -130,8 +130,8 @@ later, press **Change Kiro profile** on the **Kiro account** tab: no new sign-in
 is needed, and a chat on this sign-in starts a new agent on the new profile
 before its next turn.
 
-**Signing in with a Kiro API key.** The machine owner can press **Use a Kiro API
-key** on the **Kiro account** tab instead of signing in. **Save key** writes it as
+**Signing in with a Kiro API key.** To set a key up, the machine owner can press
+**Use a Kiro API key** on the **Kiro account** tab instead of signing in. **Save key** writes it as
 `KIRO_API_KEY` to the data home's `.env` and turns on `agent.kas_bundle`,
 `agent.kas_api_key_sign_in` and the Kiro Agent harness; the key is never shown
 again. When the gateway's own environment already sets `KIRO_API_KEY`, the form
@@ -143,7 +143,10 @@ for later. While the key comes first and your sign-in is still valid, **Use my
 sign-in instead** puts the sign-in first again and keeps the key saved. With the
 key not first, a stored sign-in wins even once it expires: the key takes over only
 after **Sign out** or `kirocrew kas logout` removes it.
-A saved key shows **Replace key** and **Remove key**, even while unused;
+A saved key shows **Replace key** and **Remove key**, even while unused. A saved
+key that is not in use also shows **Use this key**, unless machine mode or a
+workload identity is in use: it puts the key ahead of your sign-in
+(`agent.kas_api_key_first`) without replacing the key or signing you out.
 **Remove key** takes it out of `.env` and turns both key settings off. A key set
 in the gateway's own environment cannot be replaced or removed here: in place of
 **Remove key** it shows **Stop using key** while the engine uses it, which turns
