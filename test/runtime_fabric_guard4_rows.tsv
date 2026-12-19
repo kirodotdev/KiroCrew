@@ -641,6 +641,7 @@ kiro_crew.session_cleanup_spare	note_rss_measured	5f5528a1fc24a0eb	ungated	?	sam
 kiro_crew.session_cleanup_spare	rss_limit_for	327ecdd9f4236490	ungated	?	same-as-main (reason 4) (ungated-read-4.md)	kiro_crew.session_cleanup_spare:rss_limit_for	b8ee2f5e5632b3e5	8807068be45a8895
 kiro_crew.session_idle_clock	hibernate_limit	7ddabce0ab1a1fa6	shaped	L1	no off reference			
 kiro_crew.session_lifecycle_parts.fleet	close_all	c3235073f8c53ea5	main	L6b		kiro_crew.session_lifecycle_parts.fleet:close_all	c3235073f8c53ea5	e3b0c44298fc1c14
+kiro_crew.session_lifecycle_parts.identity_retirement	retire_kiro_identity_sessions	c2dbc829905c58e4	ungated	?	480e735e41e: main 00e753cb93f closes to joins through runtime_ownership.table(), which is RUNTIME_OWNERSHIP off (main's object, same call); on it is the fabric table	kiro_crew.session_lifecycle_parts.identity_retirement:retire_kiro_identity_sessions	f3b890ec67c32dd1	e0f35e974e1d3cc7
 kiro_crew.session_lifecycle_parts.parent_end	_cancel_parent_children	a9f6c3603212c242	main	L6b		kiro_crew.session_lifecycle_parts.parent_end:_cancel_parent_children	a9f6c3603212c242	e3b0c44298fc1c14
 kiro_crew.session_lifecycle_parts.teardown	_pid_is_still_held	6110775cfd0506cf	main	L1b		kiro_crew.session_lifecycle_parts.teardown:_pid_is_still_held	6110775cfd0506cf	e3b0c44298fc1c14
 kiro_crew.session_lifecycle_parts.teardown	reset	67b27cd6804c385d	main	L1b		kiro_crew.session_lifecycle_parts.teardown:reset	67b27cd6804c385d	e3b0c44298fc1c14
