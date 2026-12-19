@@ -168,8 +168,8 @@ export function TipCard({ tip: servedTip, onDismiss }: TipCardProps) {
   const collapseRef = useRef<HTMLButtonElement>(null)
   const focusAfterToggleRef = useRef<'card' | 'pill' | null>(null)
   // The first expand of each tip is counted, so the step between the pill's
-  // "shown" and a click is visible. Collapsing and expanding again counts once
-  // once a request has been accepted.
+  // "shown" and a click is visible. Collapsing and expanding again does not
+  // count it again once a request has been accepted.
   // Fire-and-forget: opening the card never waits on the request.
   const expandedTipId = useRef<string | null>(null)
   const openCard = useCallback(() => {
