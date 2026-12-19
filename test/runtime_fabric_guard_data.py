@@ -435,6 +435,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_shared_listing", "StdioServer.inflight"),
         ("kiro_crew.mcp_shared_policy", "_resolve_tool_policy"),
         ("kiro_crew.mcp_shared_wire", "_frame_within"),
+        ("kiro_crew.mcp_shared_wire", "_start_stdin_pump._pump"),
         ("kiro_crew.slack.gateway_runtime.mcp_broker", "_apply_mcp_gateway_enabled"),
         ("kiro_crew.slack.gateway_runtime.mcp_broker", "_keep_mcp_handshakes"),
         ("kiro_crew.subprocess_pool.executor", "_Child.request"),
