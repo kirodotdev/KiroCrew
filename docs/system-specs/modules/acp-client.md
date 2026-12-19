@@ -6126,10 +6126,13 @@ start repairs its extracted files, `retry_wait` when a start is retried in place
 `engine_note` when a start of Kiro Crew's bundled engine records that it ran, and
 `failed_start_cleanup` when a start fails), so a slow start names the step that took
 the time. A retried start adds to
-the same names. When a new `AcpRuntime` session is ready and a server reported or a
-declared one has not, one `acp_session_mcp_init` line gives `ready_ms` from the moment
-the start leaves the session-start gate to send `session/new`, how many servers reported, how many declared ones are still
-starting, and the five slowest, each timed to the frame that first reported it up or
+the same names. When an `AcpRuntime` session is ready, new or resumed, and a server finished
+initializing (up or failed) or a declared one is still starting, one
+`acp_session_mcp_init` line gives `ready_ms` from the moment the start leaves the
+session-start gate to send `session/new` (a resume: from its `session/load` or
+`session/resume` request), `servers=` (how many servers finished initializing, up or
+failed; a server that only asked for sign-in is not counted, and on its own does not
+cause the line), how many declared ones are still starting, and the five slowest, each timed to the frame that first reported it up or
 failed (a frame keeps its arrival time, so one held until its session is known is not
 timed late). Neither line names a session or request id.
 

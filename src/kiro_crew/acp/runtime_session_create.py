@@ -180,12 +180,15 @@ def _add_start_phase(phases: dict[str, float] | None, name: str, started: float)
 def _log_mcp_settle_times(runtime: AcpRuntime, session_id: str, sent_at: float) -> None:
     """Log, once the session is ready, how long its MCP servers took to report.
 
-    One INFO line, when a server reported or a declared one has not yet: the time
-    from the ``session/new`` request (*sent_at*, ``time.monotonic``) to the ready
-    session, how many servers reported, how many declared ones are still starting
-    (they report after this line), and the five slowest, each to the frame that
-    first reported it up or failed (``McpSessionReport.settled_at``). Like the
-    start's other structured lines it names no session.
+    One INFO line, when a server finished initializing (up or failed) or a declared
+    one is still starting (``McpSessionReport.still_starting``): the time from the
+    ``session/new`` request, or a resume's ``session/load`` or ``session/resume``
+    (*sent_at*, ``time.monotonic``), to the ready session; ``servers=``, how many
+    servers finished initializing, up or failed (``McpSessionReport.settled_at``);
+    how many declared ones are still starting (they may settle after this line);
+    and the five slowest, each to the frame that first reported it up or failed. A
+    server that only asked for sign-in is not counted, and on its own does not cause
+    the line. Like the start's other structured lines it names no session.
     """
     report = runtime._mcp_reports().get(session_id)
     if report is None:
