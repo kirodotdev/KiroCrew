@@ -20,6 +20,31 @@ if TYPE_CHECKING:
 # installs it stay in that one table.
 _SDK_PACKAGE_NAMES: dict[str, str] = {"teams": "PyJWT", "feishu": "lark-oapi"}
 
+# The config field each roster channel admits senders from. Empty, the gateway
+# starts the channel and rejects every message (fail closed), and the channel's
+# ``GET /api/<channel>/config`` answers ``configured: false``, so Settings shows
+# it as needing setup. Discord's section reports the same state for Discord.
+_SENDER_ALLOW_LISTS: dict[str, str] = {
+    "telegram": "allowed_user_ids",
+    "teams": "allowed_emails",
+    "webex": "allowed_emails",
+    "feishu": "allowed_open_ids",
+    "imessage": "allowed_handles",
+}
+
+
+def _sender_allow_list_empty(cfg: object, channel: str) -> bool:
+    """Whether *channel*'s sender allow-list is a list with nothing on it.
+
+    Only a list counts, as the loader builds it: a value of any other shape is
+    left to the gateway's own warning rather than read as empty here.
+    """
+    attr = _SENDER_ALLOW_LISTS.get(channel)
+    if attr is None:
+        return False
+    value = getattr(getattr(cfg, channel, None), attr, None)
+    return isinstance(value, (list, tuple)) and not value
+
 
 def _print_sdk_fix(command: str) -> None:
     """Say how to add a channel's missing SDK, given its install *command*.
@@ -381,7 +406,8 @@ def _doctor_other_channels(
     tool whose whole job is telling them what is wrong. Readiness is derived from
     descriptor data, so the next channel is covered by adding its descriptor.
     Readiness is config-only, so a channel whose gateway also needs an optional
-    SDK is probed here before it is reported as fine.
+    SDK is probed here whatever its config says, and a ready channel whose sender
+    allow-list is empty is reported as failing rather than fine.
     """
     print("\nOther Channels")
     try:
@@ -407,18 +433,28 @@ def _doctor_other_channels(
             continue
         name = row.channel_type
         # The same probe Settings' optional-SDK card uses: a find_spec lookup
-        # (never an import), and a command only where pip can install.
-        installed, _supported, command = (
-            _channel_sdk_status(name) if row.ready else (True, False, "")
-        )
+        # (never an import), and a command only where pip can install. Probed
+        # whatever the config says, as that card is, so a channel missing both
+        # its SDK and a credential names both in one run.
+        installed, _supported, command = _channel_sdk_status(name)
         if not installed:
             package = _SDK_PACKAGE_NAMES.get(name, f"the {name} SDK")
             print(f"  {name + ':':12} ❌ enabled, but {package} is not installed,")
             print("               so the channel cannot start")
             _print_sdk_fix(command)
             issues.append(f"{name}: {package} not installed")
-        elif row.ready:
-            print(f"  {name + ':':12} ✅ enabled, credentials present")
+        if row.ready:
+            if installed and _sender_allow_list_empty(cfg, name):
+                attr = _SENDER_ALLOW_LISTS[name]
+                print(f"  {name + ':':12} ❌ enabled, but {name}.{attr} is empty,")
+                print("               so EVERY message is denied")
+                print(
+                    "               Fix: add yourself under Settings > Messaging Channels,"
+                    " then `kirocrew restart`"
+                )
+                issues.append(f"{name}: empty {attr} denies every message")
+            elif installed:
+                print(f"  {name + ':':12} ✅ enabled, credentials present")
         else:
             # Credentials and required config are reported separately because they
             # live in different places: a secret belongs in .env, a non-secret like
