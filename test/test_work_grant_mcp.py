@@ -1102,7 +1102,7 @@ async def test_a_question_reported_in_the_gap_stays_unanswered(records, delivere
 
 def _stamp(monkeypatch, at: str) -> None:
     """Every report's ``last_report_at`` is *at* from now on."""
-    monkeypatch.setattr("kiro_crew.work_ledger_writes._now_iso", lambda: at)
+    monkeypatch.setattr(wl, "_now_iso", lambda: at)
 
 
 def _report_in_the_gap(monkeypatch, item_id: str, status: str, summary: str, at: str) -> None:
