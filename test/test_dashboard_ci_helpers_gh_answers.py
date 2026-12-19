@@ -11,6 +11,10 @@ A head with no check at all is answered by gh with exit 1, nothing on stdout and
 ``test_accept_eval_pr_checks_errors.py`` pins for the same call). For a CI board that
 is an empty board, and pr-watch keeps every other watched PR's lanes. Every other
 empty-stdout answer still ends the helper with gh's error.
+
+pr-watch's ``--pr`` takes every spelling gh takes (``#7``, the PR's link, its head
+branch) and stamps each lane with the PR's number; a value ``int()`` reads costs no gh
+call beyond ``gh pr checks``.
 """
 
 from __future__ import annotations
@@ -56,6 +60,13 @@ FAILURES = {
     "no checks, more text": [1, "", "no checks reported on the 'docs-only' branch\nboom\n"],
 }
 
+#: PR 7 as a link and as its head branch: gh is asked for the number.
+PR7_SPELLINGS = ("https://github.com/o/r/pull/7", "fix-the-lint")
+#: What gh itself reads as PR 7 (one ``#``, then Go's ``strconv.Atoi``): no extra gh call.
+INT_SPELLINGS = ("7", "007", "+7", "#7", "#+7")
+#: Branch names ``int()`` reads but gh does not: each is PR 12's head branch.
+BRANCH_LIKE = (" 7", "7 ", "7_0", "\u0667", "9" * 20)
+URL = PR7_SPELLINGS[0]
 CI = ("project-report", "project_report_ci.py")
 LANES = ("pr-watch", "pr_watch_lanes.py")
 
@@ -67,6 +78,22 @@ def _answers(pr9_checks: list[Any]) -> dict[str, list[Any]]:
         "pr checks 7": [1, json.dumps(CHECKS_7), ""],
         "pr checks 9": pr9_checks,
     }
+
+
+def _spelled(*selectors: str, over: dict[str, list[Any]] | None = None) -> dict[str, list[Any]]:
+    answers = _answers([1, json.dumps(CHECKS_7[:2]), ""])
+    for sel in (*selectors, *INT_SPELLINGS):
+        answers[f"pr checks {sel}"] = answers["pr checks 7"]
+        answers[f"pr view {sel}"] = [0, json.dumps({"number": 7}), ""]
+    return {**answers, **(over or {})}
+
+
+def _branch(sel: str) -> dict[str, list[Any]]:
+    """*sel* is PR 12's head branch, as gh reads it."""
+    answers = _answers([1, json.dumps(CHECKS_7[:2]), ""])
+    answers[f"pr checks {sel}"] = answers["pr checks 7"]
+    answers[f"pr view {sel}"] = [0, json.dumps({"number": 12}), ""]
+    return answers
 
 
 def _prs(*prs: str) -> list[str]:
@@ -84,6 +111,17 @@ CASES: dict[str, tuple[tuple[str, str], dict[str, list[Any]], list[str]]] = {
         for name, a in FAILURES.items()
     },
     **{f"lanes {name}": (LANES, _answers(a), _prs("7", "9")) for name, a in FAILURES.items()},
+    "bare": (LANES, _spelled(), _prs("7", "9")),
+    **{f"spelled {sel}": (LANES, _spelled(sel), _prs(sel, "9")) for sel in PR7_SPELLINGS},
+    **{f"int {sel}": (LANES, _spelled(), _prs(sel, "9")) for sel in INT_SPELLINGS},
+    **{f"branch {sel!r}": (LANES, _branch(sel), _prs(sel, "9")) for sel in BRANCH_LIKE},
+    "no lane": (LANES, _spelled(URL, over={f"pr checks {URL}": NO_CHECKS}), _prs(URL)),
+    "not found": (LANES, _spelled(), _prs("no-such-branch")),
+    "view fails": (
+        LANES,
+        _spelled(URL, over={f"pr view {URL}": [1, "", "HTTP 502: Bad Gateway\n"]}),
+        _prs(URL),
+    ),
 }
 
 
@@ -189,3 +227,40 @@ class TestNoChecksYet:
         """Only ``pr checks`` reads gh's no-checks answer as nothing yet."""
         _ended(runs, "ci head read", "pr view 9 --repo o/r --json headRefOid")
         assert [call[:3] for call in runs["ci head read"][1]] == [["pr", "view", "9"]]
+
+
+class TestPrSpelling:
+    @pytest.mark.parametrize("spelling", PR7_SPELLINGS)
+    def test_a_pr_spelled_as_gh_takes_it_gets_the_numbers_payload(self, runs, spelling) -> None:
+        lanes = _value(runs, f"spelled {spelling}")
+        assert lanes == _value(runs, "bare")
+        assert {lane["pr"] for lane in lanes} == {7, 9}
+        _accepted("pr-watch", "lanes", lanes)
+
+    @pytest.mark.parametrize("number", INT_SPELLINGS)
+    def test_what_gh_reads_as_a_number_costs_no_extra_gh_call(self, runs, number) -> None:
+        assert {lane["pr"] for lane in _value(runs, f"int {number}")} == {7, 9}
+        assert [call[:2] for call in runs[f"int {number}"][1]] == [["pr", "checks"]] * 2
+
+    @pytest.mark.parametrize("branch", BRANCH_LIKE)
+    def test_a_branch_int_would_read_is_asked_of_gh(self, runs, branch) -> None:
+        name = f"branch {branch!r}"
+        assert {lane["pr"] for lane in _value(runs, name)} == {12, 9}
+        assert [call[:2] for call in runs[name][1]] == [
+            ["pr", "checks"],
+            ["pr", "view"],
+            ["pr", "checks"],
+        ]
+
+    def test_a_spelling_with_no_lane_asks_gh_nothing_more(self, runs) -> None:
+        assert _value(runs, "no lane") == []
+        assert [call[:2] for call in runs["no lane"][1]] == [["pr", "checks"]]
+
+    def test_a_pr_gh_cannot_find_still_ends_the_helper(self, runs) -> None:
+        proc, _calls = runs["not found"]
+        assert (proc.returncode, proc.stdout) == (1, "")
+        assert proc.stderr.startswith("gh pr checks no-such-branch --repo o/r --json name,bucket")
+
+    def test_a_number_gh_cannot_give_ends_the_helper(self, runs) -> None:
+        _ended(runs, "view fails", f"pr view {URL} --repo o/r --json number")
+        assert runs["view fails"][0].stderr.endswith("HTTP 502: Bad Gateway\n")
