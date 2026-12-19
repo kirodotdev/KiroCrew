@@ -291,7 +291,13 @@ paths:
         upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an
         app''s file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in
         an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an
-        image yet. Capabilities report `input_modalities` [text, file] for every agent.'
+        image yet. Capabilities report `input_modalities` [text, file] for every agent. Amendment, 2026-12-18,
+        proposed: (1) The Response''s `output` is what the turn did, in order: one `message` item per run of reply
+        text, one `mcp_call` item per tool call and one `mcp_approval_request` item per approval the turn raised,
+        with the approval''s `apr_` id. A tool call or an approval ends the text before it, so the text after it is
+        a new `message` item. The same holds for the stream (ResponseStreamEvent), for the turn read back with GET
+        /v1/responses/{response_id} and for the conversation''s items. (2) What an app credential is given of a call
+        and an approval is in McpCallItem and McpApprovalRequestItem: never its arguments or its output.'
       requestBody:
         required: true
         content:
@@ -1201,7 +1207,10 @@ paths:
         `asc` is that order and `desc`, the default, is its reverse. The texts are the stored ones, which are
         redacted. (2) A turn that failed, was cancelled or was cut short is listed too, and each of its items
         has `status: incomplete`. (3) A turn still running is not listed until it ends. (4) Every item is a
-        `message`: tool call and approval items are not served yet. (5) `after` is an item id of this history;
+        `message`: tool call and approval items are not served yet. Amendment, 2026-12-18, proposed: (4) is
+        replaced: a turn''s reply is its Response''s output items in turn order, `message`, `mcp_call` and
+        `mcp_approval_request` items; of a turn that did not complete only the `message` items read `status:
+        incomplete`, and a call keeps its own status. (5) `after` is an item id of this history;
         any other value is 400 invalid_request, as is a `limit` or `order` outside what the parameters allow;
         the 400 response is part of this amendment.'
   /v1/models:

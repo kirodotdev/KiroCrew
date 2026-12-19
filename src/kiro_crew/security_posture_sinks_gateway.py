@@ -1071,6 +1071,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "continuations discarded. Approved links' token values are redacted too.",
     ),
     (
+        "Crew API response feed",
+        "dashboard/crew_api_response_feed.py",
+        "A POST /v1/responses turn's output as JSON: each run of reply text from the "
+        "turn's live record, already redacted on the chat's wire, passes the route's "
+        "_redact whole again. Tool call and approval texts come redacted from the "
+        "record and are redacted again on every read (crew_api_response_reads).",
+    ),
+    (
         "Crew API chat list",
         "dashboard/crew_api_chat_rows.py",
         "The title of each chat served by GET /v1/crew/chats, to the owner and to an app "
