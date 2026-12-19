@@ -18,6 +18,7 @@ import logging
 import os
 import shlex
 import sys
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -33,7 +34,12 @@ from stray_line_helpers import too_deep_line
 from conftest import host_abs
 from kiro_crew import platform_compat
 from kiro_crew.mcp_discovery import McpServerInfo, _read_stdio_jsonrpc_response, probe_server
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, wait_until
+from kiro_crew.testing.wait import (
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    default_timeout,
+    wait_until,
+)
 
 # The stopped-server, start-up-wait and stderr cases each start a real interpreter
 # child whose exit or reply IS the case under test, so one shared module-scoped child
@@ -1593,9 +1599,16 @@ class TestWindowsProbeReapsTheLaunchedServer:
         real_reap = platform_compat.kill_process_tree
         ready: list[bool] = []
 
+        # Readiness and the gone-check share one default budget, so the two waits
+        # together end with a readable failure and time left for the finalizer.
+        deadline = time.monotonic() + default_timeout()
+
+        def _left() -> float:
+            return max(deadline - time.monotonic(), 0.0)
+
         def _reap_once_ready(pid: int, sig: int) -> None:
             try:
-                wait_until(_server_pid)
+                wait_until(_server_pid, timeout=_left())  # flake-ok: one default_timeout() deadline
                 ready.append(True)
             except AssertionError:
                 ready.append(False)
@@ -1613,6 +1626,7 @@ class TestWindowsProbeReapsTheLaunchedServer:
         assert server_pid is not None
         await async_wait_until(
             lambda: not platform_compat.pid_exists(server_pid),
+            timeout=_left(),  # flake-ok: the rest of the readiness wait's default_timeout() deadline
             describe=lambda: f"server pid {server_pid} outlived its launcher's probe",
         )
         assert not pidfile.with_suffix(".expired").exists(), "the server outlived the reap"
