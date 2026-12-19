@@ -500,10 +500,22 @@ describe('PortabilityTab restoring browser settings', () => {
     expect(i18nT('settings.tabs.channels.label')).toBe('Messaging Channels')
     expect(lines[0].textContent).toBe(
       'This install kept its own security settings, so a backup cannot loosen them: agent.sandbox and telegram.enabled. '
-      + "To use the archive's values, set them again in Settings, in Settings → Messaging Channels for Telegram and Discord, "
+      + "To use the archive's values, set them again in Settings, in Settings → Messaging Channels for chat channels, "
       + 'or in config.json.',
     )
     // The kept lines are not counted as imported.
+    expect(screen.getByText(/Import complete \(1 item\)\./)).toBeTruthy()
+  })
+
+  it('says on the page that the archive MCP server list was skipped', async () => {
+    await importWith({
+      items: ['MCP server list (skipped: add servers from MCP Servers)', 'full replace'],
+      mcp_server_list_skipped: true,
+    })
+    const lines = await screen.findAllByTestId('portability-import-warning')
+    expect(lines.map((line) => line.textContent)).toEqual([
+      "This install kept its own MCP server list; the archive's list was not imported. Add servers on the MCP Servers page.",
+    ])
     expect(screen.getByText(/Import complete \(1 item\)\./)).toBeTruthy()
   })
 })

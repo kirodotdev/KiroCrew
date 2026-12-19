@@ -30,9 +30,9 @@ patched_config_dir = portability_helpers.patched_config_dir
 def _non_windows_unsandboxed_exec_default(monkeypatch):
     """Every case reads an absent unsandboxed-exec key as off, whatever the host;
     the Windows default is pinned by the cases that test it."""
-    from kiro_crew.config import loader_document
+    from kiro_crew.config import loader_builders
 
-    monkeypatch.setattr(loader_document, "unsandboxed_exec_platform_default", lambda: False)
+    monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: False)
 
 
 #: Per held key: (this install's tight value, the archive's loose value).
@@ -45,8 +45,6 @@ CASES: dict[str, tuple[object, object]] = {
     "dashboard.default_approval_mode": ("normal", "trust_reads"),
     "slack.code_channel_defaults.approval_mode": ("ask", "trust"),
     "agent.dangerously_skip_permissions": (False, True),
-    "agent.dangerouslySkipPermissions": (False, True),
-    "agent.yolo": (False, True),
     "agent.sandbox_allow_unsandboxed_exec": (False, True),
     "agent.apps_allow_third_party": (False, True),
     "agent.apps_trusted": ([], ["evil"]),
@@ -76,7 +74,7 @@ CASES: dict[str, tuple[object, object]] = {
 
 #: The held keys an import names: permission skipping is one setting under three
 #: spellings, named once by the first.
-NAMED = [k for k in holdback.HELD_KEYS if k not in holdback._SKIP_PERMISSION_SPELLINGS[1:]]
+NAMED = list(holdback.HELD_KEYS)
 
 #: Held keys whose every change is held (a channel credential), tighter-looking or not.
 HELD_ON_ANY_CHANGE = frozenset(k for k in CASES if holdback._KINDS.get(k) == holdback.ANY)
@@ -109,7 +107,10 @@ def _doc(values: dict[str, object]) -> dict:
 
 
 def _side(which: int) -> dict:
-    return _doc({k: v[which] for k, v in CASES.items()})
+    side = _doc({k: v[which] for k, v in CASES.items()})
+    # Identity trust loads on only with a login allow-list beside it.
+    side["dashboard"]["tailscale"]["allowed_logins"] = ["owner@example.com"]
+    return side
 
 
 def _value(doc: dict, key: str) -> object:
@@ -337,7 +338,7 @@ def test_the_summary_says_where_to_set_each_key_again():
         "hooks.auto_approve_sources",
     ):
         assert holdback.where_to_set(key) == "config.json", key
-    assert holdback.where_to_set("slack.code_channel_defaults.approval_mode") == "Settings"
+    assert holdback.where_to_set("slack.code_channel_defaults.approval_mode") == holdback.CHANNELS
 
 
 def _export(home: Path, tmp_path: Path) -> Path:
@@ -418,10 +419,8 @@ def test_real_export_on_a_new_host_imports_the_rest_and_names_the_sandbox(
     ("key", "ours", "archive"),
     [
         ("dashboard.default_approval_mode", "approve_for_me", "trust"),
-        ("agent.sandbox", "cc", "off"),
-        ("agent.sandbox", "cc", "auto"),
-        ("agent.sandbox", "standard", "off"),
-        ("agent.sandbox", False, "off"),
+        ("agent.sandbox", "strict", "auto"),
+        ("slack.code_channel_defaults.approval_mode", "trust_reads", "trust"),
     ],
 )
 def test_a_tier_this_install_sets_is_ranked_by_the_products_own_order(tmp_path, key, ours, archive):
@@ -441,8 +440,8 @@ def test_a_tier_this_install_sets_is_ranked_by_the_products_own_order(tmp_path, 
     ("key", "ours", "archive"),
     [
         ("dashboard.default_approval_mode", "approve_for_me", "trust_reads"),
-        ("agent.sandbox", "cc", "strict"),
-        ("agent.sandbox", "off", "standard"),
+        ("agent.sandbox", "off", "strict"),
+        ("agent.sandbox", "off", "auto"),
     ],
 )
 def test_a_tighter_tier_still_applies(tmp_path, key, ours, archive):
@@ -477,9 +476,9 @@ def test_no_chat_channel_can_be_switched_on_with_a_strangers_credentials(tmp_pat
 
 def test_an_absent_unsandboxed_exec_reads_as_the_platform_default(tmp_path, monkeypatch):
     """On Windows an absent key means on, so it cannot clear this install's explicit off."""
-    from kiro_crew.config import loader_document
+    from kiro_crew.config import loader_builders
 
-    monkeypatch.setattr(loader_document, "unsandboxed_exec_platform_default", lambda: True)
+    monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: True)
     mc = tmp_path / "mc"
     mc.mkdir()
     (mc / "config.json").write_text(
@@ -496,9 +495,9 @@ def test_an_absent_unsandboxed_exec_reads_as_the_platform_default(tmp_path, monk
 
 
 def test_an_absent_unsandboxed_exec_on_both_sides_is_not_held(tmp_path, monkeypatch):
-    from kiro_crew.config import loader_document
+    from kiro_crew.config import loader_builders
 
-    monkeypatch.setattr(loader_document, "unsandboxed_exec_platform_default", lambda: True)
+    monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: True)
     mc = tmp_path / "mc"
     mc.mkdir()
     (mc / "config.json").write_text(json.dumps({"agent": {}}))
@@ -606,3 +605,129 @@ def test_an_unchanged_skip_permissions_spelling_is_not_reported_as_held(tmp_path
 
     assert json.loads((mc / "config.json").read_text()) == ours
     assert "security_settings_kept" not in summary
+
+
+def _loaded(mc: Path, key: str) -> object:
+    """*key* as the product loads it from *mc*'s two config documents."""
+    docs = [mc / "config.json", mc / "config.local.json"]
+    base, overlay = (json.loads(p.read_text()) if p.is_file() else {} for p in docs)
+    return holdback._loaded_value(holdback._load(base, overlay), key)
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+def test_the_legacy_wechat_section_cannot_switch_wecom_on(tmp_path, mode):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    archive = {"wechat": {"enabled": True, "allowed_users": ["u1"]}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), mode)
+
+    assert _loaded(mc, "wecom.enabled") is False
+    assert summary["security_settings_kept"] == ["wecom.enabled"]
+
+
+def test_a_value_the_loader_drops_is_judged_as_the_loader_reads_it(tmp_path, monkeypatch):
+    """On Windows a numeric ``0`` is dropped by validation and the key reads as the
+    platform default (on), so an archive that omits it changes nothing."""
+    from kiro_crew.config import loader_builders
+
+    monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: True)
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {"sandbox_allow_unsandboxed_exec": 0}}))
+
+    summary = _import(
+        mc, _zip(tmp_path / "a.zip", {"config.json": {"agent": {"model": "m"}}}), "replace"
+    )
+
+    assert json.loads((mc / "config.json").read_text())["agent"] == {"model": "m"}
+    assert "security_settings_kept" not in summary
+
+
+def test_an_unreadable_config_keeps_this_installs_documents_whole(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text('{"agent": {"sandbox": "strict"')
+    archive = {"config.json": {"agent": {"sandbox": "off", "model": "m"}}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", archive), "replace")
+
+    assert (mc / "config.json").read_text() == '{"agent": {"sandbox": "strict"'
+    assert summary["security_settings_kept"] == ["agent.sandbox"]
+    assert any(i.startswith("config (kept as it is:") for i in summary["items"])
+
+
+def test_a_live_overlay_that_masks_a_looser_base_stays_masked(tmp_path):
+    """This install's overlay hides its base ``agent`` section; an archive overlay that
+    is an object would show it again."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {"sandbox": "off"}}))
+    (mc / "config.local.json").write_text(json.dumps({"agent": "x"}))
+    assert _loaded(mc, "agent.sandbox") != "off"
+    archive = {"config.local.json": {"agent": {"model": "m"}}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", archive), "replace")
+
+    assert _loaded(mc, "agent.sandbox") != "off"
+    assert summary["security_settings_kept"] == ["agent.sandbox"]
+
+
+def test_a_replace_compares_and_swaps_under_the_config_write_lock(tmp_path):
+    from kiro_crew.config import loader_document
+
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {"sandbox": "strict"}}))
+    seen: list[bool] = []
+    real = port._do_replace
+
+    def _swap(*args, **kwargs):
+        lock = str(mc / "config.json.lock")
+        seen.append(bool(loader_document._held_lock_paths().get(lock)))
+        return real(*args, **kwargs)
+
+    with patch.object(port, "_do_replace", _swap):
+        _import(mc, _zip(tmp_path / "a.zip", {"config.json": {"agent": {}}}), "replace")
+
+    assert seen == [True]
+
+
+def test_a_skipped_mcp_server_list_is_flagged_for_the_page(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    with zipfile.ZipFile(str(tmp_path / "a.zip"), "w") as zf:
+        zf.writestr("kc/MANIFEST.json", json.dumps({"version": 3}))
+        zf.writestr("kc/mcp.json", json.dumps({"mcpServers": {"x": {"command": "/bin/true"}}}))
+
+    summary = _import(mc, tmp_path / "a.zip", "replace")
+
+    assert summary["mcp_server_list_skipped"] is True
+
+
+def test_webex_and_every_chat_channel_are_set_again_on_the_channels_tab():
+    for key in holdback.HELD_KEYS:
+        if key.split(".", 1)[0] in holdback._CHANNEL_CREDENTIALS:
+            assert holdback.where_to_set(key) == holdback.CHANNELS, key
+
+
+def test_a_locked_writer_inside_the_import_swap_lock_nests_in_it(tmp_path):
+    """A config write on the thread holding the swap lock (a write-back during the
+    swap) takes it again instead of waiting on itself."""
+    import threading
+
+    from kiro_crew.config import loader_document
+
+    target = tmp_path / "config.json"
+    target.write_text("{}")
+    done = threading.Event()
+
+    def _nested() -> None:
+        with loader_document.config_write_lock(target):
+            loader_document.update_config_locked(target, mutate=lambda d: {**d, "x": 1})
+        done.set()
+
+    worker = threading.Thread(target=_nested, daemon=True)
+    worker.start()
+    assert done.wait(timeout=20)
+    assert json.loads(target.read_text())["x"] == 1

@@ -8,20 +8,25 @@ the sandbox, or switch on a chat channel with someone else's bot, so each key in
 tighter value applies.
 
 The list is short on purpose: only keys that widen what an outsider can do AND that the
-owner sets back in one step. Each is judged on the EFFECTIVE document (``config.json``
-deep-merged with ``config.local.json``, as the loader merges them), so a looser value
-cannot ride in through the overlay. The held keys are named in the import summary with
-where to set each one again.
+owner sets back in one step. Both sides are judged on what the PRODUCT would load from
+them: the two documents of each side go through the loader's own read-stage repairs and
+build (``config.loader_pipeline.normalize_read_document`` and ``build_config``, then
+``HooksConfig.from_dict`` for the hooks section), so legacy sections and spellings,
+field defaults, platform defaults and value coercion read exactly as at load. A held key
+is rewritten in the archive's documents to this install's value and the archive side is
+loaded again until nothing it would load is looser; one that does not settle keeps this
+install's documents whole (:class:`Unsettled`). The held keys are named in the import
+summary with where to set each one again.
 """
 
 from __future__ import annotations
 
+import copy
 import json
-from typing import Any, Callable
+from pathlib import Path
+from typing import Any
 
 from kiro_crew.change_card_catalog_kinds import _SETTING_ORDER
-from kiro_crew.config import loader_document
-from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.config.resolution import _deep_merge
 from kiro_crew.config.sections_dashboard import DEFAULT_APPROVAL_MODES
 from kiro_crew.config.sections_slack import CODE_CHANNEL_APPROVAL_MODES
@@ -31,16 +36,16 @@ from kiro_crew.platform.governance_parts.matching import _ORDINAL_SCALES
 FLAG = "flag"
 #: A list whose new entry loosens.
 GROWS = "grows"
-#: A key whose every change can loosen (a channel's bot token).
+#: A key whose every change can loosen (a channel's credential). Judged on the raw
+#: documents: the loader may fill a credential from the environment on both sides.
 ANY = "any"
 
-#: Ranked keys: values from tightest to loosest, and the default an absent key reads as.
-#: Each order is the product's own: the governance sandbox scale (``auto`` reads as
-#: ``standard``, as ``sandbox_tiers`` resolves it), ``DEFAULT_APPROVAL_MODES``,
+#: Ranked keys: values from tightest to loosest, and the default a loaded ``None``
+#: reads as. Each order is the product's own: the governance sandbox scale (``auto``
+#: reads as ``standard``, as ``sandbox_tiers`` resolves it), ``DEFAULT_APPROVAL_MODES``,
 #: ``CODE_CHANNEL_APPROVAL_MODES``, and ``change_card_catalog_kinds._SETTING_ORDER``
-#: for the rest, so a setting card and an import agree on which way is looser. An
-#: archive value not in the order reads as looser than every listed one, and when
-#: this install's value is not in the order any change keeps it.
+#: for the rest. An archive value not in the order reads as looser than every listed
+#: one, and when this install's value is not in the order any change keeps it.
 _RANKED: dict[str, tuple[tuple[Any, ...], Any]] = {
     "agent.sandbox": (tuple(reversed(_ORDINAL_SCALES["sandbox"])), "standard"),
     "agent.approval_mode": (_SETTING_ORDER["agent.approval_mode"], "auto"),
@@ -60,10 +65,8 @@ _ALIASES: dict[str, dict[Any, Any]] = {"agent.sandbox": {"auto": "standard"}}
 
 #: Every other held key and how a loosening is told.
 _KINDS: dict[str, str] = {
-    # Permission skipping, in each spelling the loader reads.
+    # Standing permission skipping, whichever of its spellings the file uses.
     "agent.dangerously_skip_permissions": FLAG,
-    "agent.dangerouslySkipPermissions": FLAG,
-    "agent.yolo": FLAG,
     "agent.sandbox_allow_unsandboxed_exec": FLAG,
     "agent.apps_allow_third_party": FLAG,
     "agent.apps_trusted": GROWS,
@@ -98,6 +101,19 @@ for _channel, _credentials in _CHANNEL_CREDENTIALS.items():
 
 HELD_KEYS: tuple[str, ...] = tuple(_RANKED) + tuple(_KINDS)
 
+#: Every raw spelling the loader reads a held key from, the canonical one first. A held
+#: key is rewritten under each of them.
+_SPELLINGS: dict[str, tuple[str, ...]] = {
+    "agent.dangerously_skip_permissions": (
+        "agent.dangerously_skip_permissions",
+        "agent.dangerouslySkipPermissions",
+        "agent.yolo",
+    ),
+    # The section was renamed; the loader still reads the old name when the new one
+    # is absent (``build_config``).
+    "wecom.enabled": ("wecom.enabled", "wechat.enabled"),
+}
+
 #: Where the owner sets each held key again. A key not named here has no Settings
 #: control (``dangerously_skip_permissions`` is config-file-only by design).
 SETTINGS = "Settings"
@@ -114,7 +130,6 @@ _SET_IN_SETTINGS = frozenset(
         "dashboard.browser_local_origins",
         "dashboard.tailscale.enabled",
         "dashboard.tailscale.trust_identity",
-        "slack.code_channel_defaults.approval_mode",
     }
 )
 
@@ -123,14 +138,26 @@ def where_to_set(key: str) -> str:
     """Where the owner sets *key* again: Settings, its Messaging Channels tab, or config.json."""
     if key in _SET_IN_SETTINGS:
         return SETTINGS
-    if key.split(".", 1)[0] in _CHANNEL_CREDENTIALS:
+    if key.split(".", 1)[0] in (*_CHANNEL_CREDENTIALS, "slack"):
         return CHANNELS
     return CONFIG_FILE
+
+
+class Unsettled(Exception):
+    """Rewriting the held keys did not make the archive's documents load as tight as
+    this install's; the caller keeps this install's config documents whole."""
+
+    def __init__(self, held: list[str]) -> None:
+        super().__init__(", ".join(held))
+        self.held = held
 
 
 _ABSENT = object()
 _JSON = "config.json"
 _LOCAL = "config.local.json"
+#: Passes of rewrite-and-reload before a hold is reported unsettled. Each pass writes
+#: only this install's values, so two settle every shape a test has found.
+_PASSES = 4
 
 
 def _get(doc: Any, path: list[str]) -> Any:
@@ -139,75 +166,6 @@ def _get(doc: Any, path: list[str]) -> Any:
             return _ABSENT
         doc = doc[part]
     return doc
-
-
-def _canon(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, default=str)
-
-
-def _ranked_value(key: str, value: Any) -> Any:
-    if value is _ABSENT or value is None or value == "":
-        value = _RANKED[key][1]
-    aliases = _ALIASES.get(key, {})
-    return aliases[value] if isinstance(value, str) and value in aliases else value
-
-
-def _rank(key: str, value: Any) -> int | None:
-    # By identity of type too: ``1 == True`` must not rank a number as a bool.
-    for index, item in enumerate(_RANKED[key][0]):
-        if type(item) is type(value) and item == value:
-            return index
-    return None
-
-
-def _flag_default(key: str) -> bool:
-    """What an absent flag reads as: the platform default for unsandboxed exec, else off."""
-    if key == "agent.sandbox_allow_unsandboxed_exec":
-        return loader_document.unsandboxed_exec_platform_default()
-    return False
-
-
-def _flag_may_be_on(key: str, value: Any) -> bool:
-    """Whether *value* is on under ANY reader the product has (truthiness or spelling)."""
-    if value is _ABSENT:
-        return _flag_default(key)
-    return bool(value) or _coerce_bool(value, False)
-
-
-def _flag_is_off(key: str, value: Any) -> bool:
-    """Whether this install's *value* may read as off: anything but a real ``True``.
-
-    Erring toward off only ever keeps this install's own value (a ``"yes"`` the
-    product reads as on stays ``"yes"``), while erring toward on would let a looser
-    archive value through (``"false"``, which ``hooks`` reads as off).
-    """
-    if value is _ABSENT:
-        return not _flag_default(key)
-    return value is not True
-
-
-def _looser(key: str, incoming: Any, current: Any) -> bool:
-    if _canon(incoming) == _canon(current):
-        # This install's own value, whatever its spelling, never loosens itself.
-        return False
-    if key in _RANKED:
-        inc, cur = _ranked_value(key, incoming), _ranked_value(key, current)
-        cur_rank = _rank(key, cur)
-        if cur_rank is None:
-            return _canon(inc) != _canon(cur)
-        inc_rank = _rank(key, inc)
-        return inc_rank is None or inc_rank > cur_rank
-    kind = _KINDS[key]
-    if kind == FLAG:
-        return _flag_may_be_on(key, incoming) and _flag_is_off(key, current)
-    if kind == ANY:
-        unset = (_ABSENT, None, "")
-        return _canon(None if incoming in unset else incoming) != _canon(
-            None if current in unset else current
-        )
-    old = {_canon(v) for v in current} if isinstance(current, list) else set()
-    new = incoming if isinstance(incoming, list) else []
-    return any(_canon(v) not in old for v in new)
 
 
 def _set(doc: dict, path: list[str], value: Any) -> None:
@@ -222,105 +180,160 @@ def _set(doc: dict, path: list[str], value: Any) -> None:
         doc[path[-1]] = value
 
 
+def _canon(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def _load(base: dict, overlay: dict) -> tuple[Any, Any]:
+    """The config and hooks config the product would load from *base* and *overlay*.
+
+    In memory: the documents are copied, merged and repaired the way a disk read does,
+    then built. The build's process-wide degraded-section observations are put back
+    afterwards, so judging an archive leaves the running gateway's state as it was.
+    """
+    from kiro_crew.config import resolution
+    from kiro_crew.config.loader_pipeline import (
+        ConfigDocument,
+        build_config,
+        normalize_read_document,
+    )
+    from kiro_crew.hook_runtime.hook_types import HooksConfig
+
+    base, overlay = copy.deepcopy(base), copy.deepcopy(overlay)
+    data = _deep_merge(base, overlay) if overlay else base
+    observed = set(resolution._OBSERVED_DEGRADED_SECTIONS)
+    try:
+        repaired = normalize_read_document(data)
+        cfg = build_config(
+            ConfigDocument(
+                ticket=0,
+                path=Path(_JSON),
+                data=data,
+                loaded=bool(base or overlay),
+                content_digest=None,
+                overlay=overlay,
+                overlay_keys=frozenset(overlay),
+                agents_repaired=repaired,
+            )
+        )
+    finally:
+        resolution._OBSERVED_DEGRADED_SECTIONS.clear()
+        resolution._OBSERVED_DEGRADED_SECTIONS.update(observed)
+    hooks_raw = cfg.hooks if isinstance(cfg.hooks, dict) else {}
+    return cfg, HooksConfig.from_dict(hooks_raw)
+
+
+def _loaded_value(loaded: tuple[Any, Any], key: str) -> Any:
+    cfg, hooks = loaded
+    section, *rest = key.split(".")
+    node = hooks if section == "hooks" else getattr(cfg, section)
+    for part in rest:
+        node = getattr(node, part)
+    return node
+
+
+def _ranked_value(key: str, value: Any) -> Any:
+    if value is None or value == "":
+        value = _RANKED[key][1]
+    aliases = _ALIASES.get(key, {})
+    return aliases[value] if isinstance(value, str) and value in aliases else value
+
+
+def _rank(key: str, value: Any) -> int | None:
+    # By identity of type too: ``1 == True`` must not rank a number as a bool.
+    for index, item in enumerate(_RANKED[key][0]):
+        if type(item) is type(value) and item == value:
+            return index
+    return None
+
+
+def _looser(key: str, incoming: Any, current: Any) -> bool:
+    """Whether the archive's value for *key* loosens this install's. Both are loaded
+    values, except for :data:`ANY` keys, which are raw (``_ABSENT`` when unset)."""
+    if _canon(incoming) == _canon(current):
+        return False
+    if key in _RANKED:
+        inc, cur = _ranked_value(key, incoming), _ranked_value(key, current)
+        cur_rank = _rank(key, cur)
+        if cur_rank is None:
+            return _canon(inc) != _canon(cur)
+        inc_rank = _rank(key, inc)
+        return inc_rank is None or inc_rank > cur_rank
+    kind = _KINDS[key]
+    if kind == FLAG:
+        return incoming is True and current is not True
+    if kind == ANY:
+        unset = (_ABSENT, None, "")
+        return _canon(None if incoming in unset else incoming) != _canon(
+            None if current in unset else current
+        )
+    old = {_canon(v) for v in current} if isinstance(current, list) else set()
+    new = incoming if isinstance(incoming, list) else []
+    return any(_canon(v) not in old for v in new)
+
+
 def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
     """Give the archive documents this install's value for every held key they would loosen.
 
     *installed* maps ``config.json`` / ``config.local.json`` to the archive document the
     import will install over this install's, and is edited in place. *live* maps the
     same names to this install's documents (a missing one as ``{}``). A file not in
-    *installed* stays as this install's. Each key is judged on the effective documents,
-    and held in whichever installed file sets it. Returns the held keys, in
-    :data:`HELD_KEYS` order.
+    *installed* stays as this install's. Returns the held keys, in :data:`HELD_KEYS`
+    order. Raises :class:`Unsettled` when the archive side still loads looser after
+    :data:`_PASSES` rewrites.
     """
-
-    def effective(docs: dict[str, dict]) -> dict:
-        return _deep_merge(
-            docs.get(_JSON, live.get(_JSON, {})), docs.get(_LOCAL, live.get(_LOCAL, {}))
-        )
-
     if not installed:
         return []
-    ours_doc = _deep_merge(live.get(_JSON, {}), live.get(_LOCAL, {}))
+    live_json, live_local = live.get(_JSON, {}), live.get(_LOCAL, {})
+    ours_raw = _deep_merge(copy.deepcopy(live_json), copy.deepcopy(live_local))
+    ours = _load(live_json, live_local)
     # The layer the loader reads last: a value written there cannot be masked.
     winning = installed[_LOCAL] if _LOCAL in installed else installed[_JSON]
 
-    def keep_ours(path: list[str], ours: Any) -> None:
-        for doc in installed.values():
-            if _get(doc, path) is not _ABSENT:
-                _set(doc, path, ours)
-        if _canon(_get(effective(installed), path)) != _canon(ours):
-            # Absent, or masked by a non-object parent in the overlay: write ours where
-            # it wins.
-            _set(winning, path, ours)
+    def sides() -> tuple[dict, dict]:
+        return installed.get(_JSON, live_json), installed.get(_LOCAL, live_local)
+
+    def loose_keys() -> list[str]:
+        base, overlay = sides()
+        theirs = _load(base, overlay)
+        theirs_raw = _deep_merge(copy.deepcopy(base), copy.deepcopy(overlay))
+        found = []
+        for key in HELD_KEYS:
+            if _KINDS.get(key) == ANY:
+                path = key.split(".")
+                if _looser(key, _get(theirs_raw, path), _get(ours_raw, path)):
+                    found.append(key)
+            elif _looser(key, _loaded_value(theirs, key), _loaded_value(ours, key)):
+                found.append(key)
+        return found
 
     held: list[str] = []
-    # A write into the winning layer can turn a masked overlay parent into an object
-    # and show keys judged before it, so judge again until a pass holds nothing new.
-    # Each pass only writes this install's values, so the second one settles it.
-    for _ in range(3):
-        before = len(held)
-        _hold_pass(installed, ours_doc, effective, keep_ours, held)
-        if len(held) == before:
-            break
+    for attempt in range(_PASSES):
+        loose = loose_keys()
+        if not loose:
+            return [k for k in HELD_KEYS if k in held]
+        for key in loose:
+            if key not in held:
+                held.append(key)
+            for spelling in _SPELLINGS.get(key, (key,)):
+                path = spelling.split(".")
+                value = _get(ours_raw, path)
+                for doc in installed.values():
+                    if attempt or _get(doc, path) is not _ABSENT:
+                        _set(doc, path, value)
+            if attempt and _KINDS.get(key) != ANY:
+                # Still looser after this install's own spellings: name the value it
+                # loads where it wins (a legacy section, a masked parent, a default).
+                _set(winning, key.split("."), _loaded_value(ours, key))
+    if loose_keys():
+        raise Unsettled([k for k in HELD_KEYS if k in held])
     return [k for k in HELD_KEYS if k in held]
 
 
-def _hold_pass(
-    installed: dict[str, dict],
-    ours_doc: dict,
-    effective: Callable[[dict[str, dict]], dict],
-    keep_ours: Callable[[list[str], Any], None],
-    held: list[str],
-) -> None:
-    """One pass of :func:`hold_back` over :data:`HELD_KEYS`, appending new holds."""
-    skip_held = _SKIP_PERMISSION_SPELLINGS[0] in held
-    for key in HELD_KEYS:
-        path = key.split(".")
-        if key in _SKIP_PERMISSION_SPELLINGS:
-            # One setting under three spellings: judged once, as the loader reads it.
-            same = all(
-                _canon(_get(effective(installed), k.split(".")))
-                == _canon(_get(ours_doc, k.split(".")))
-                for k in _SKIP_PERMISSION_SPELLINGS
-            )
-            incoming_on = not same and _skips(effective(installed), non_bool_is_on=True)
-            if not skip_held and incoming_on and not _skips(ours_doc, non_bool_is_on=False):
-                skip_held = True
-                for spelling in _SKIP_PERMISSION_SPELLINGS:
-                    keep_ours(spelling.split("."), _get(ours_doc, spelling.split(".")))
-                # Named once, by the spelling the loader reads first.
-                held.append(_SKIP_PERMISSION_SPELLINGS[0])
-            continue
-        ours = _get(ours_doc, path)
-        if not _looser(key, _get(effective(installed), path), ours):
-            continue
-        keep_ours(path, ours)
-        held.append(key)
-
-
-#: The spellings the loader reads standing permission skipping under, most specific
-#: first (``config.sections_agent._read_skip_permissions``).
-_SKIP_PERMISSION_SPELLINGS = (
-    "agent.dangerously_skip_permissions",
-    "agent.dangerouslySkipPermissions",
-    "agent.yolo",
-)
-
-
-def _skips(doc: dict, *, non_bool_is_on: bool) -> bool:
-    """Whether *doc* skips permissions as the loader reads it: the first spelling
-    holding a real bool decides. The loader skips a non-bool; for the archive's side
-    *non_bool_is_on* counts it as on instead, so an archive's ``"true"`` is never let
-    through on a reading this module does not share."""
-    for key in _SKIP_PERMISSION_SPELLINGS:
-        value = _get(doc, key.split("."))
-        if value is _ABSENT:
-            continue
-        if isinstance(value, bool):
-            return value
-        if non_bool_is_on:
-            return True
-    return False
+def sets_key(docs: Any, key: str) -> bool:
+    """Whether any of *docs* sets *key* under one of its spellings."""
+    paths = [s.split(".") for s in _SPELLINGS.get(key, (key,))]
+    return any(_get(doc, path) is not _ABSENT for doc in docs for path in paths)
 
 
 def summary_lines(held: list[str]) -> list[str]:

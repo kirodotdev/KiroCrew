@@ -416,6 +416,134 @@ class ConfigDocument:
     agents_repaired: bool = False
 
 
+def normalize_read_document(data: dict) -> bool:
+    """Apply the read stage's fail-closed repairs and validation to *data*, in place.
+
+    The part of :func:`read_config_document` that works on the merged document alone
+    (no file, cache or security-event I/O), so a document assembled in memory reads
+    the way a load reads it. Returns whether validation dropped an ``agents`` entry
+    the document names (``ConfigDocument.agents_repaired``).
+    """
+    # Preserve fail-closed security semantics before advisory schema
+    # validation can replace malformed input with a missing-field default.
+    # Normalize resource_limits FIRST, for exactly that reason. Its
+    # fields are declared ``int | None``, so jsonschema reads a
+    # hand-edited ``512.5`` as a type violation and
+    # ``_apply_field_default`` POPS the key -- deleting a ceiling the
+    # parse rule would have accepted, since it truncates. That deletion
+    # is not neutral: the rlimit path's fallback for a missing value is
+    # ``0``, which means "leave inherited", so a 512 MB ceiling becomes
+    # NO ceiling, and ``to_dict`` then persists ``null`` over what the
+    # operator wrote. Normalizing here means validation sees the same
+    # integers ``from_raw`` would produce; it is idempotent, so
+    # build_config agrees by construction.
+    if isinstance(data.get("resource_limits"), dict):
+        data["resource_limits"] = asdict(ResourceLimitsConfig.from_raw(data["resource_limits"]))
+    # Same fail-closed-before-validation reason for the seven agent
+    # switches whose safe direction is FALSE.
+    # `agent.session_control` is the operator's single withdrawal of
+    # cross-session control, `agent.member_dispatch` gates whether
+    # a crew member bypasses that withdrawal, `agent.crew_panel`
+    # gates the member's own webview, `agent.kas_persist_mcp_sign_in`
+    # decides whether Crew stores remote MCP OAuth tokens,
+    # `agent.conductor_own_child_verbs` lets a conductor send to its own
+    # children unprompted, `agent.kas_repair_kiro_cli_extract` lets Crew
+    # move kiro-cli's broken KAS extract aside, and `agent.deny_override`
+    # decides whether a deny-rules refusal can be overridden on a card.
+    # Schema validation pops a
+    # present-but-malformed value and the missing-field default is TRUE
+    # for all seven, so a quoted `"false"` -- a routine operator quoting
+    # mistake -- would silently ride that default back to the
+    # capability staying enabled. Coerce a present non-bool to False
+    # HERE, so validation sees a valid bool and keeps it; a genuinely
+    # absent key is left absent and still defaults to true (today's
+    # behaviour). One loop, so no switch can keep the guard while
+    # another loses it.
+    #
+    # Say so out loud. The coercion resolves a malformed value one way,
+    # and an operator who meant the other way has no other signal:
+    # validation sees the repaired bool and stays quiet. The line names
+    # the key, the type it found and the JSON it wanted, so the fix is
+    # the next thing the operator does rather than a capability they
+    # find missing later.
+    _agent_section = data.get("agent")
+    if isinstance(_agent_section, dict):
+        for _fail_closed_key in (
+            "session_control",
+            "member_dispatch",
+            "crew_panel",
+            "kas_persist_mcp_sign_in",
+            "conductor_own_child_verbs",
+            "kas_repair_kiro_cli_extract",
+            "deny_override",
+        ):
+            if _fail_closed_key in _agent_section and not isinstance(
+                _agent_section[_fail_closed_key], bool
+            ):
+                logger.warning(
+                    "agent.%s is %s, not a boolean; reading it as the safe "
+                    "value false (the capability is OFF). Write true or false "
+                    "without quotes to choose.",
+                    _fail_closed_key,
+                    type(_agent_section[_fail_closed_key]).__name__,
+                )
+                _agent_section[_fail_closed_key] = False
+    # ``telemetry.enabled`` defaults to TRUE (local recording on), so the same
+    # fail-closed rule applies: a present ``enabled`` that is not a bool, or a
+    # ``telemetry`` that is not an object (an overlay's ``null`` replacing the base
+    # section), reads as false before validation could drop it and leave the on
+    # default. An absent key still takes the default.
+    _telemetry_section = data.get("telemetry")
+    if "telemetry" in data and not isinstance(_telemetry_section, dict):
+        logger.warning(
+            "telemetry is %s, not an object; reading telemetry.enabled as false "
+            "(local recording is OFF).",
+            type(_telemetry_section).__name__,
+        )
+        data["telemetry"] = {"enabled": False}
+    elif (
+        isinstance(_telemetry_section, dict)
+        and "enabled" in _telemetry_section
+        and not isinstance(_telemetry_section["enabled"], bool)
+    ):
+        logger.warning(
+            "telemetry.enabled is %s, not a boolean; reading it as false (local "
+            "recording is OFF). Write true or false without quotes to choose.",
+            type(_telemetry_section["enabled"]).__name__,
+        )
+        _telemetry_section["enabled"] = False
+    # Keep a genuinely absent default backward-compatible with older
+    # configs, but normalize a PRESENT malformed value before advisory
+    # schema validation can delete it and turn corruption into the
+    # missing-field Persistent default.
+    _dashboard_section = data.get("dashboard")
+    if isinstance(_dashboard_section, dict) and "default_memory_mode" in _dashboard_section:
+        _dashboard_section["default_memory_mode"] = _default_memory_mode_from(
+            _dashboard_section["default_memory_mode"]
+        )
+    # Validate against JSON Schema (advisory — never fatal)
+    agents_named = "agents" in data
+    agents_before = data.get("agents")
+    names_before = set(agents_before) if isinstance(agents_before, dict) else None
+    _validate_config_data(data)
+    # A roster key or member id that is not one path component is joined into file paths
+    # later, so its row is not part of the roster. Dropped here, before ``kept`` is
+    # taken, so the read reports it as a repair.
+    _drop_unsafe_agent_rows(data)
+    # A present ``agents`` that is not an object, or a name the build will not read as
+    # a crewmate (dropped, or left as a non-object), is a repair of this read. It is
+    # recorded per load, never in the sticky set: once the file is fixed the next read
+    # reports a clean roster, so the live appliers stop deferring.
+    agents_after = data.get("agents")
+    kept = (
+        {name for name, entry in agents_after.items() if isinstance(entry, dict)}
+        if isinstance(agents_after, dict)
+        else set()
+    )
+    agents_repaired = agents_named and (names_before is None or not names_before <= kept)
+    return agents_repaired
+
+
 def read_config_document() -> ConfigDocument:
     """Read ``config.json`` and ``config.local.json`` into a :class:`ConfigDocument`.
 
@@ -650,123 +778,7 @@ def read_config_document() -> ConfigDocument:
             overlay_unreadable=overlay_unreadable,
         )
 
-    # Preserve fail-closed security semantics before advisory schema
-    # validation can replace malformed input with a missing-field default.
-    # Normalize resource_limits FIRST, for exactly that reason. Its
-    # fields are declared ``int | None``, so jsonschema reads a
-    # hand-edited ``512.5`` as a type violation and
-    # ``_apply_field_default`` POPS the key -- deleting a ceiling the
-    # parse rule would have accepted, since it truncates. That deletion
-    # is not neutral: the rlimit path's fallback for a missing value is
-    # ``0``, which means "leave inherited", so a 512 MB ceiling becomes
-    # NO ceiling, and ``to_dict`` then persists ``null`` over what the
-    # operator wrote. Normalizing here means validation sees the same
-    # integers ``from_raw`` would produce; it is idempotent, so
-    # build_config agrees by construction.
-    if isinstance(data.get("resource_limits"), dict):
-        data["resource_limits"] = asdict(ResourceLimitsConfig.from_raw(data["resource_limits"]))
-    # Same fail-closed-before-validation reason for the seven agent
-    # switches whose safe direction is FALSE.
-    # `agent.session_control` is the operator's single withdrawal of
-    # cross-session control, `agent.member_dispatch` gates whether
-    # a crew member bypasses that withdrawal, `agent.crew_panel`
-    # gates the member's own webview, `agent.kas_persist_mcp_sign_in`
-    # decides whether Crew stores remote MCP OAuth tokens,
-    # `agent.conductor_own_child_verbs` lets a conductor send to its own
-    # children unprompted, `agent.kas_repair_kiro_cli_extract` lets Crew
-    # move kiro-cli's broken KAS extract aside, and `agent.deny_override`
-    # decides whether a deny-rules refusal can be overridden on a card.
-    # Schema validation pops a
-    # present-but-malformed value and the missing-field default is TRUE
-    # for all seven, so a quoted `"false"` -- a routine operator quoting
-    # mistake -- would silently ride that default back to the
-    # capability staying enabled. Coerce a present non-bool to False
-    # HERE, so validation sees a valid bool and keeps it; a genuinely
-    # absent key is left absent and still defaults to true (today's
-    # behaviour). One loop, so no switch can keep the guard while
-    # another loses it.
-    #
-    # Say so out loud. The coercion resolves a malformed value one way,
-    # and an operator who meant the other way has no other signal:
-    # validation sees the repaired bool and stays quiet. The line names
-    # the key, the type it found and the JSON it wanted, so the fix is
-    # the next thing the operator does rather than a capability they
-    # find missing later.
-    _agent_section = data.get("agent")
-    if isinstance(_agent_section, dict):
-        for _fail_closed_key in (
-            "session_control",
-            "member_dispatch",
-            "crew_panel",
-            "kas_persist_mcp_sign_in",
-            "conductor_own_child_verbs",
-            "kas_repair_kiro_cli_extract",
-            "deny_override",
-        ):
-            if _fail_closed_key in _agent_section and not isinstance(
-                _agent_section[_fail_closed_key], bool
-            ):
-                logger.warning(
-                    "agent.%s is %s, not a boolean; reading it as the safe "
-                    "value false (the capability is OFF). Write true or false "
-                    "without quotes to choose.",
-                    _fail_closed_key,
-                    type(_agent_section[_fail_closed_key]).__name__,
-                )
-                _agent_section[_fail_closed_key] = False
-    # ``telemetry.enabled`` defaults to TRUE (local recording on), so the same
-    # fail-closed rule applies: a present ``enabled`` that is not a bool, or a
-    # ``telemetry`` that is not an object (an overlay's ``null`` replacing the base
-    # section), reads as false before validation could drop it and leave the on
-    # default. An absent key still takes the default.
-    _telemetry_section = data.get("telemetry")
-    if "telemetry" in data and not isinstance(_telemetry_section, dict):
-        logger.warning(
-            "telemetry is %s, not an object; reading telemetry.enabled as false "
-            "(local recording is OFF).",
-            type(_telemetry_section).__name__,
-        )
-        data["telemetry"] = {"enabled": False}
-    elif (
-        isinstance(_telemetry_section, dict)
-        and "enabled" in _telemetry_section
-        and not isinstance(_telemetry_section["enabled"], bool)
-    ):
-        logger.warning(
-            "telemetry.enabled is %s, not a boolean; reading it as false (local "
-            "recording is OFF). Write true or false without quotes to choose.",
-            type(_telemetry_section["enabled"]).__name__,
-        )
-        _telemetry_section["enabled"] = False
-    # Keep a genuinely absent default backward-compatible with older
-    # configs, but normalize a PRESENT malformed value before advisory
-    # schema validation can delete it and turn corruption into the
-    # missing-field Persistent default.
-    _dashboard_section = data.get("dashboard")
-    if isinstance(_dashboard_section, dict) and "default_memory_mode" in _dashboard_section:
-        _dashboard_section["default_memory_mode"] = _default_memory_mode_from(
-            _dashboard_section["default_memory_mode"]
-        )
-    # Validate against JSON Schema (advisory — never fatal)
-    agents_named = "agents" in data
-    agents_before = data.get("agents")
-    names_before = set(agents_before) if isinstance(agents_before, dict) else None
-    _validate_config_data(data)
-    # A roster key or member id that is not one path component is joined into file paths
-    # later, so its row is not part of the roster. Dropped here, before ``kept`` is
-    # taken, so the read reports it as a repair.
-    _drop_unsafe_agent_rows(data)
-    # A present ``agents`` that is not an object, or a name the build will not read as
-    # a crewmate (dropped, or left as a non-object), is a repair of this read. It is
-    # recorded per load, never in the sticky set: once the file is fixed the next read
-    # reports a clean roster, so the live appliers stop deferring.
-    agents_after = data.get("agents")
-    kept = (
-        {name for name, entry in agents_after.items() if isinstance(entry, dict)}
-        if isinstance(agents_after, dict)
-        else set()
-    )
-    agents_repaired = agents_named and (names_before is None or not names_before <= kept)
+    agents_repaired = normalize_read_document(data)
     # Clamp security-relevant resource-limit knobs to their API ceilings
     # BEFORE caching, so a hand-edited/prompt-injected config.json that
     # exceeds a ceiling cannot drive resource exhaustion (DoS). Runs only

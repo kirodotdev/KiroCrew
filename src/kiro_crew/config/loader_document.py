@@ -937,6 +937,16 @@ def _config_write_lock(p: Path, *, wait: bool = True) -> Iterator[None]:
     :meth:`KiroCrewConfig.save`).
     """
     lock_path = p.parent / (p.name + ".lock")
+    held_here = _held_lock_paths()
+    if held_here.get(str(lock_path)):
+        # This thread already holds it (a writer inside a locked swap): a second
+        # advisory lock on a new descriptor would wait on this thread forever.
+        held_here[str(lock_path)] += 1
+        try:
+            yield
+        finally:
+            held_here[str(lock_path)] -= 1
+        return
     p.parent.mkdir(parents=True, exist_ok=True)
     fd = platform_compat.open_create_or_existing(str(lock_path), os.O_RDWR, 0o600)
     try:
@@ -965,6 +975,15 @@ def _held_lock_paths() -> dict[str, int]:
     if held is None:
         held = _write_lock_held.paths = {}
     return held
+
+
+@contextlib.contextmanager
+def config_write_lock(p: Path) -> Iterator[None]:
+    """Hold *p*'s config write lock across a step that is not one read-modify-write
+    (an import's swap of the whole document). Every locked writer on this thread
+    inside the block nests in it; one on another thread waits for the block."""
+    with _config_write_lock(_lock_target(p)):
+        yield
 
 
 @contextlib.contextmanager

@@ -47,6 +47,7 @@ from kiro_crew.config.loader import (
     ConfigWriteRefused,
     update_config_locked,
 )
+from kiro_crew.config.loader_document import config_write_lock
 from kiro_crew.config.paths import config_dir, kiro_agents_dir
 from kiro_crew.dashboard.folder_portability import (
     FolderMerge,
@@ -411,19 +412,48 @@ def _hold_back_security_settings(
     if mode != "replace":
         names = () if os.path.lexists(mc / "config.json") else ("config.json",)
     installed = {n: d for n in names if isinstance(d := vetted.get(n), dict)}
+    if not installed:
+        return
     live: dict[str, dict] = {}
+    reason = ""
     for name in ("config.json", "config.local.json"):
         try:
             live[name] = read_config_for_update(mc / name)
         except ConfigReadError:
-            live[name] = {}
-    held = holdback.hold_back(installed, live)
+            reason = "this install's config could not be read; fix it, then import again"
+    if not reason:
+        try:
+            held = holdback.hold_back(installed, live)
+        except holdback.Unsettled:
+            reason = "the archive's security settings could not be matched to this install's"
+    if reason:
+        # Nothing this install's own value is known for, or could be kept, is installed:
+        # its config documents stay as they are, byte for byte.
+        _keep_live_config_documents(snap, mc, installed)
+        held = [k for k in holdback.HELD_KEYS if holdback.sets_key(installed.values(), k)]
+        summary["items"].append(f"config (kept as it is: {reason})")
+        for name in installed:
+            vetted.pop(name, None)
     if not held:
         return
-    for name, document in installed.items():
-        atomic_write(snap / name, json.dumps(document, indent=2), restrict_to_owner=True)
+    if not reason:
+        for name, document in installed.items():
+            atomic_write(snap / name, json.dumps(document, indent=2), restrict_to_owner=True)
     summary["items"].extend(holdback.summary_lines(held))
     summary["security_settings_kept"] = held
+
+
+def _keep_live_config_documents(snap: Path, mc: Path, names: Iterable[str]) -> None:
+    """Stage this install's own copy of each config document in *names* over the
+    archive's, so a Replace installs it back unchanged; one this install lacks is not
+    staged at all."""
+    for name in names:
+        live = mc / name
+        staged = snap / name
+        if os.path.lexists(staged):
+            staged.unlink()
+        if live.is_file() and not live.is_symlink():
+            shutil.copy2(str(live), str(staged))
 
 
 #: What a Merge says about a settings document it left alone. Replace is the path
@@ -1066,6 +1096,7 @@ def apply_import_zip(
         if (snap / "mcp.json").is_file():
             (snap / "mcp.json").unlink()
             summary["items"].append("MCP server list (skipped: add servers from MCP Servers)")
+            summary["mcp_server_list_skipped"] = True
 
         # Incoming memory databases and the `crew-teams` document are validated with the
         # restore's own validator before EITHER branch moves anything. Both branches can
@@ -1079,9 +1110,12 @@ def apply_import_zip(
         # Before either branch too: a settings document neither branch may install is
         # removed from the extraction here, and reported.
         vetted_settings = _vet_archive_settings(snap, summary)
-        # Before either branch as well: a vetted config document keeps this install's
-        # value for every security key it would loosen (`archive_security_holdback`).
-        _hold_back_security_settings(snap, mc, vetted_settings, summary, mode)
+        # A Merge's config document keeps this install's value for every security key
+        # it would loosen (`archive_security_holdback`) here; a Replace does it inside
+        # the swap, under the config write lock, so a settings save cannot land between
+        # the comparison and the install.
+        if mode != "replace":
+            _hold_back_security_settings(snap, mc, vetted_settings, summary, mode)
 
         # Before either branch as well: the archive's agent config under ``workspace/``
         # (``.claude/``, ``.mcp.json``, ``.kiro/`` ...) must not govern the next agent
@@ -1142,6 +1176,9 @@ def apply_import_zip(
                         vetted_settings["notification_settings.json"],
                     )
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
+                # Last, so it nests inside the other stores' writer locks.
+                swap_guard.enter_context(config_write_lock(mc / "config.json"))
+                _hold_back_security_settings(snap, mc, vetted_settings, summary, mode)
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:
                     # Every component but `dashboard`: this import adds the archive's

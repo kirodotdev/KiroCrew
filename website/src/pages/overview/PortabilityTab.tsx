@@ -558,6 +558,9 @@ export default function PortabilityTab() {
         if (unmoved) {
           warnings.push(i18nT('pages.overview.portabilityTab.import_home_paths_unmoved', { unmoved: fmtNumber(unmoved) }))
         }
+        if (summary.mcp_server_list_skipped === true) {
+          warnings.push(i18nT('pages.overview.portabilityTab.import_mcp_server_list_skipped'))
+        }
         const keptSecurity = keptSecuritySettings(summary.security_settings_kept)
         if (keptSecurity.length) {
           warnings.push(i18nT('pages.overview.portabilityTab.import_security_settings_kept', {

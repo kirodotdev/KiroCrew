@@ -115,7 +115,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 |---|---|
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
 | `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
-| `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock, the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
+| `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock (re-entrant on the thread that holds it; `config_write_lock` holds it across an import's swap), the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
 | `config/write_provenance.py` | The record of the latest `config.json` / `config.local.json` / `refresh_chains.json` inode this gateway process published (read from the staged descriptor, held open), vouched for from each file of the bounded run of its own saves that led to it, with its per-process nonce, read by the Linux launcher's pin (security.md). Written by `write_config_atomically` and the refresh-token store; logs under `kiro_crew.config.loader`. |
 | `config/loader_builders.py` | The load-time field readers, the security clamp and its SEL event, the agent, session, telemetry and dashboard `_build_*` helpers, the harness-choice mapping (`_read_backend_choice`, `_stored_agent_dict`, `_restore_stored_harness_fields`), and the loop-stall and managed-launch readers. |
 | `config/loader_snapshots.py` | Published snapshots (the materialized agents with their scan, refresh, dispatch and default-agent healer; the alias table; the compaction threshold; the timezone) and the resolvers that answer from them. Every `global` it rebinds has its one home here, served through the facade. |
@@ -1986,26 +1986,35 @@ every chat channel section's `enabled` plus each credential it reads from the co
 (`_CHANNEL_CREDENTIALS`: Telegram, Discord and Webex bot tokens, the Weixin token and
 account, the Teams app id and password). Listed only when the key widens what an
 outsider can do AND the owner sets it back in one step; the rest of the document
-imports as it is. Ranked keys take the product's own tight-to-loose order: the
-governance sandbox scale (`auto` read as `standard`), `DEFAULT_APPROVAL_MODES`,
+imports as it is. Both sides are judged on what the product LOADS from them: each
+side's two documents are merged and repaired by the read stage's own
+`loader_pipeline.normalize_read_document` and built by `build_config` (hooks through
+`HooksConfig.from_dict`), in memory, with the build's sticky degraded-section set put
+back afterwards. So legacy sections and spellings (`wechat`, `yolo`), defaults,
+platform defaults (`unsandboxed_exec_platform_default()`) and value coercion read
+exactly as at load, and a value the loader drops reads as the loader reads it. A
+credential is compared on the raw documents, since the build may fill it from the
+environment on both sides. Ranked keys take the product's own tight-to-loose order:
+the governance sandbox scale (`auto` read as `standard`), `DEFAULT_APPROVAL_MODES`,
 `CODE_CHANNEL_APPROVAL_MODES`, else `change_card_catalog_kinds._SETTING_ORDER`; when
-this install's value is outside the order, any change keeps it. An absent flag reads
-as the loader reads it (`agent.sandbox_allow_unsandboxed_exec` as
-`unsandboxed_exec_platform_default()`, on on Windows), and only a real `true` counts
-as this install's flag being on; a value never loosens itself. Permission skipping is
-one setting under its three spellings (`dangerously_skip_permissions`,
-`dangerouslySkipPermissions`, `yolo`), judged as the loader reads them and named once.
-A kept value the archive leaves absent, or masks with a non-object parent, is written
-into the installed layer the loader reads last, and the keys are judged again after
-such a write, since it can show values the mask hid. Each key is judged on the EFFECTIVE documents (`config.json` deep-merged with
-`config.local.json`, `config/resolution._deep_merge`) this mode installs against this
-install's effective value, and held in whichever installed file sets it; a same or
-tighter value applies. The import names the keys in `security_settings_kept` and one
-summary item per place to set them again
+this install's value is outside the order, any change keeps it. A held key is
+rewritten in the installed documents to this install's raw value under each spelling
+the loader reads, and the archive side is loaded again; a key still looser gets this
+install's loaded value written into the layer the loader reads last
+(`config.local.json` when installed). When four passes do not settle it
+(`archive_security_holdback.Unsettled`), or when this install's own config cannot be
+read, the archive's config documents are not installed at all: this install's are
+staged back byte for byte, and the summary says `config (kept as it is: <reason>)`
+and names every held key the archive set. A Replace compares and swaps under the
+config write lock (`loader_document.config_write_lock`, nested in the other stores'
+locks), so a settings save cannot land between the two. The import names the keys in
+`security_settings_kept` and one summary item per place to set them again
 (`Security settings (kept as they are: <keys>; set them again in <Settings | Settings -> Messaging Channels | config.json>)`),
-and the dashboard shows one warning line (`import_security_settings_kept`). Both name
-the channels tab by its own label (`settings.tabs.channels.label`). Channel
-allow-lists are not held. `kirocrew restore` is not affected.
+and the dashboard shows one warning line (`import_security_settings_kept`), which
+names the channels tab by its own label (`settings.tabs.channels.label`) for chat
+channels. A skipped `mcp.json` sets `mcp_server_list_skipped`, which the dashboard
+shows as its own warning line (`import_mcp_server_list_skipped`). Channel allow-lists
+are not held. `kirocrew restore` is not affected.
 
 The import's **Merge** (the dashboard default) never overwrites, like every
 other merge in the product, and it is honest about it
