@@ -206,3 +206,12 @@ def test_a_measured_engine_keeps_the_sentence_under_the_sharing_preview(setting,
         is True
     )
     assert floors == []
+
+
+# With the runtime fabric off: main's own test, as main has it.
+def test_the_sharing_preview_keeps_todays_sentence(setting):
+    setting(True, sharing=True)
+    assert (
+        engine.contract_names_engine_subagents(PROVIDER_LABEL_KAS, "kirocrew", "dashboard:t1")
+        is False
+    )

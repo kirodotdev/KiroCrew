@@ -1565,3 +1565,28 @@ def test_the_early_initialize_answer_reports_inflight_as_the_loop_does(
         assert listing._answer_early(server, listing.EarlyFrames(), init)
         experimental = sent[0]["capabilities"].get("experimental", {})
         assert (INFLIGHT_CAPABILITY_KEY in experimental) is want, name
+
+
+# With the runtime fabric off: main's own test, as main has it.
+@pytest.mark.parametrize(
+    "module_name, entry_name, expected",
+    [
+        ("kiro_crew.mcp_core", "run_mcp_core_server", True),
+        ("kiro_crew.mcp_cron", "run_mcp_server", False),
+        ("kiro_crew.mcp_work", "run_mcp_server", False),
+        ("kiro_crew.mcp_guide", "run_mcp_server", False),
+        ("kiro_crew.mcp_panel", "run_mcp_server", False),
+    ],
+)
+def test_only_kirocrew_core_opts_into_the_inflight_report(
+    module_name: str, entry_name: str, expected: bool, monkeypatch
+) -> None:
+    """Opting in lowers the gateway's recycle ceiling under a running call, so
+    it is reserved for the one server that parks ``DeferredTool`` calls."""
+    import importlib
+
+    module = importlib.import_module(module_name)
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(module, "run_mcp_stdio_loop", lambda *a, **k: captured.update(k))
+    getattr(module, entry_name)()
+    assert captured.get("reports_inflight", False) is expected

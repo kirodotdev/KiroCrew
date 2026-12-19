@@ -437,3 +437,9 @@ class TestManagedServersFollowTheControlPlane:
         section: dict = {"stub_servers": ["docs-mcp"]}
         _record_stub_decisions(section, ["docs-mcp"], True)
         assert "stub_overrides" not in section
+
+    # With the runtime fabric off: main's own test, as main has it.
+    def test_the_cron_server_follows_core(self) -> None:
+        """Cron reads its caller per call, so it is pooled whenever core is."""
+        assert "kirocrew-cron" in _resolve_stub_servers({"stub_servers": ["kirocrew-core"]})
+        assert "kirocrew-cron" not in _resolve_stub_servers({"stub_servers": ["builder-mcp"]})

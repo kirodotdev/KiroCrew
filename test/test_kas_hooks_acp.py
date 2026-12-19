@@ -704,6 +704,36 @@ class TestTheRoute:
 
         assert runtime.responses == [(7, {"hooks": []})]
 
+    # With the runtime fabric off: main's own test, as main has it.
+    @pytest.mark.asyncio
+    async def test_a_list_request_is_answered_with_crews_hooks(self, store: ScriptHookStore):
+        created = store.create({"name": "audit", "event": "PreToolUse", "command": "echo hi"})
+        set_global_hook_store(store)
+        handle = _FakeHandle("route-1")
+        runtime = handle._runtime
+        msg = JsonRpcMessage(
+            id=5,
+            method="_kiro/hooks/list",
+            params={"trigger": "preToolUse", "sessionId": "a-different-session"},
+        )
+
+        await AcpSessionHandle._answer_kas_hooks_request(handle, msg)
+
+        assert runtime.responses == [
+            (
+                5,
+                {
+                    "hooks": [
+                        {
+                            "id": f"crew:script:{created.id}",
+                            "name": "audit",
+                            "action": {"type": "runCommand", "command": "echo hi", "timeout": 30},
+                        }
+                    ]
+                },
+            )
+        ]
+
 
 # ── executeHook ──
 
