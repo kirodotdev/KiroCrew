@@ -291,7 +291,17 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
     a server is stopped or seen gone (`_retire`), and the secret is dropped with
     it. A poll reads the number first; `vouched` answers whether it still
     stands when the message is taken. The proof is of where the message came
-    from, so it is read once.
+    from, so it is read once: when `boot.deliver` takes the message
+    (`proven_listed`; the label's `owner_message` reads it again with no wait
+    between). That answer holds until the turn's mark is set, when
+    `session_deliver.deliver` starts the turn or queues the entry with its mark;
+    from then on the mark decides (Delivery, below). The waits in between (the
+    line built off the event loop, `deliver._resolve_slot`) add nothing to the
+    answer: a server that exits or restarts during them does not change who
+    sent a message it already proved, and a second read at the mark would close
+    nothing, since the server could as well exit just after it while the turn
+    runs on. A message the session cannot take yet is held, and the shim takes
+    it again from a new poll under the start then running.
   - **`live: [bool, ...]`**, one per event in the page's order: the server took
     that message off its own connection to the chat app in this process. No
     list, one of another length, or a value that is not `true` marks none; a Stop
