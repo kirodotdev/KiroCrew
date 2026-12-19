@@ -26,14 +26,28 @@ _STATE = {
 }
 
 
+def _no_checks_yet(out: subprocess.CompletedProcess[str]) -> bool:
+    """gh's answer for a head with no check at all: exit 1, nothing on stdout."""
+    err = out.stderr.strip()
+    return (
+        out.returncode == 1
+        and err.startswith("no checks reported on the '")
+        and err.endswith("' branch")
+    )
+
+
 def _checks(repo: str, pr: str) -> list[dict[str, object]]:
     args = ["pr", "checks", pr, "--repo", repo, "--json", "name,bucket"]
     out = subprocess.run(
         ["gh", *args], capture_output=True, text=True, encoding="utf-8", timeout=60, check=False
     )
     # `gh pr checks` exits non-zero while checks are pending or failed and still prints
-    # the JSON, so only an empty stdout is a failure.
+    # the JSON, so only an empty stdout is a failure -- except gh's answer for a head
+    # with no check yet (just pushed, or every workflow filtered out): that PR has no
+    # lane, and the other watched PRs keep theirs.
     if not out.stdout.strip():
+        if _no_checks_yet(out):
+            return []
         sys.exit(f"gh {' '.join(args)} failed: {out.stderr.strip() or out.returncode}")
     rows = json.loads(out.stdout)
     return rows if isinstance(rows, list) else []
