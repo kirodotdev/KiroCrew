@@ -196,6 +196,11 @@ export interface TranscriptRendererOptions {
    *  the named crew member where that code's fix lives. Omitted on a surface
    *  with no crew editor. */
   onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
+  /** Fix affordances for a `project_identity_changed` row: switch this chat
+   *  to the project the row names, or open the project picker when it names
+   *  none. Omitted on a surface that does not own the chat's project picker. */
+  onSwitchProject?: (project: string) => void
+  onOpenProjectPicker?: () => void
   /** Fix affordance for a `turn_timeout` row: deep-link to the Turn Time Limit
    *  setting. Omitted on a surface with no settings route. */
   onOpenTurnLimit?: () => void
@@ -967,6 +972,10 @@ export function createTranscriptRenderers(
         // Signed in since this row: Resume, with the kept sign-in button,
         // reruns its turn in this chat, with copy that says so.
         const signInWorks = authRequired && onContinue !== undefined
+        // The project switch fixes the chat's current state, so only the newest
+        // unresolved project-changed row offers it; an older one is settled.
+        const projectSwitch =
+          refusal?.code === 'project_identity_changed' && newest && capabilityRefusalIsNewest(ctx.messages)
         return ctx.row(
           <ErrorCard
             content={transient ? transient.text : m.content}
@@ -1002,6 +1011,8 @@ export function createTranscriptRenderers(
             kiroCliMissing={featureRequestFormUrl ? isKiroCliMissing(m) : undefined}
             onOpenCapabilities={openCapabilities}
             onOpenFile={openShadowFile}
+            onSwitchProject={projectSwitch ? o.onSwitchProject : undefined}
+            onOpenProjectPicker={projectSwitch ? o.onOpenProjectPicker : undefined}
             onOpenTurnLimit={isTurnTimeout(m) ? o.onOpenTurnLimit : undefined}
             turnLimitSlot={isTurnTimeout(m) ? o.slot : undefined}
             onFreshSession={

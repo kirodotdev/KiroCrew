@@ -13,6 +13,7 @@ vi.mock('../api/client', () => ({
   api: {
     artifactSessionDocs: vi.fn(async () => ({ docs: [] })),
     kasLoginStatus: vi.fn(),
+    chatSlotEnvironment: vi.fn(async () => ({ profile: null })),
   },
 }))
 
@@ -46,6 +47,7 @@ function props(over: Partial<Props> = {}): Props {
     revealAppInPanel: fn(), lastTextIdx: -1, regenerateIdx: -1, regenerating: false, handleRegenerate: fn(), replacingMids: new Set<string>(), continuable: false, continuing: false,
     freshSession: { phase: 'idle' } as never, handleContinue: fn(), handleFreshSession: fn(), interrupted: false, openDefaultModelSetting: fn(),
     openKiroSignIn: fn(), openMemberCapabilities: fn(), openModelPickerFromError: fn(), openTurnLimitSetting: fn(), quoteWholeMessage: fn(),
+    setProject: vi.fn(async () => undefined), openProjectPickerFromError: fn(), projectLocked: false,
     handleAsk: undefined, handleQuote: fn(), handleEditResend: fn(), editLast: null, farmPassRef: { current: false }, handleEditConsumed: fn(),
     renderUserContentCb: () => <span />, transcriptHot: false, toggleAct: fn(), handleSpeak: fn(), handleApplyPlan: vi.fn(async () => true),
     renderedDisplayItems: [], stableMsgKey: (m: ChatMessage) => String(m.ts), handleLoadEarlier: fn(), isPinned: () => false,
@@ -271,6 +273,26 @@ describe('the jump mark on a run of messages that share a ts', () => {
     const { result } = render({ messages: msgs, messagesRef: { current: msgs }, highlightTs: 'same', jumpMid: null })
     const marks = msgs.map((m, i) => markOf(result.current.renderMessage(i, m)))
     expect(marks.map(m => m.target)).toEqual(['same', 'same'])
+  })
+})
+
+describe('the project switch on a project-changed row', () => {
+  afterEach(cleanup)
+  it('is offered only once the chat is confirmed local: withheld while the placement is unread and on a remote environment', async () => {
+    const row = msg('error', 'project_identity_changed: x', 'p1', { code: 'project_identity_changed', member: 'reviewer', project: '/work/p' })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let settle: (v: { profile: null }) => void = () => {}
+    vi.mocked(api.chatSlotEnvironment).mockImplementationOnce(() => new Promise((r) => { settle = r }) as never)
+    const p = props({ messages: [row], messagesRef: { current: [row] } })
+    function Row() { return <>{useTranscriptRendering(p).renderMessage(0, row)}</> }
+    renderDom(<QueryClientProvider client={client}><Row /></QueryClientProvider>)
+    await waitFor(() => expect(api.chatSlotEnvironment).toHaveBeenCalled())
+    expect(screen.queryByTestId('error-card-switch-project')).toBeNull()
+    await act(async () => { settle({ profile: null }) })
+    await waitFor(() => expect(screen.getByTestId('error-card-switch-project')).toBeInTheDocument())
+    vi.mocked(api.chatSlotEnvironment).mockResolvedValue({ profile: 'devbox', profiles: [] } as never)
+    await client.refetchQueries()
+    await waitFor(() => expect(screen.queryByTestId('error-card-switch-project')).toBeNull())
   })
 })
 

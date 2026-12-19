@@ -36,6 +36,9 @@ interface TurnRecoveryOptions {
   anchorModelBtn: (rect: DOMRect, trigger?: HTMLElement | null) => void
   setModelDropdown: (open: boolean) => void
   modelPickerReturnsFocusRef: MutableRefObject<boolean>
+  /** The project picker's anchor and open state, for the project-changed fix. */
+  anchorProjectBtn: (rect: DOMRect, trigger?: HTMLElement | null) => void
+  setProjectPickerOpen: (open: boolean) => void
   showRefusedPress: (action: 'continue' | 'fresh_session' | 'repair_images', e: unknown) => void
 }
 
@@ -53,6 +56,8 @@ export function useTurnRecovery({
   anchorModelBtn,
   setModelDropdown,
   modelPickerReturnsFocusRef,
+  anchorProjectBtn,
+  setProjectPickerOpen,
   showRefusedPress,
 }: TurnRecoveryOptions) {
   // ---- Continue the thread ---------------------------------------------------
@@ -106,6 +111,14 @@ export function useTurnRecovery({
     modelPickerReturnsFocusRef.current = false
     setModelDropdown(true)
   }, [anchorModelBtn, setModelDropdown, modelPickerReturnsFocusRef])
+  // Same anchoring for a `project_identity_changed` row that names no project.
+  const openProjectPickerFromError = useCallback(() => {
+    const chip = document.querySelector<HTMLElement>('[data-testid="composer-project-chip"]')
+    const rect = chip?.getBoundingClientRect()
+      ?? new DOMRect(16, Math.max(0, window.innerHeight - 96), 160, 28)
+    anchorProjectBtn(rect, chip)
+    setProjectPickerOpen(true)
+  }, [anchorProjectBtn, setProjectPickerOpen])
   // The Default Model setting lives only on the full dashboard's Settings →
   // Chat tab. /embed/settings is a different page (Display), and a popout has
   // no settings route at all, so on both surfaces the affordance is omitted
@@ -265,7 +278,7 @@ export function useTurnRecovery({
   // transcriptRenderers.tsx `lastErrorIndex`.)
   return {
     continuable, interrupted, sendUnconfirmed, continuing, handleContinue,
-    openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openTurnLimitSetting,
+    openModelPickerFromError, openProjectPickerFromError, openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openTurnLimitSetting,
     cardOwnsRecovery, resumeAfterSignIn,
     freshSession, handleFreshSession,
     repairImages, handleRepairImages,
