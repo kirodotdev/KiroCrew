@@ -141,15 +141,18 @@ prompt is `_meta.systemPrompt`, in place of
 Claude Code's coding preset when the spec declares `"tools": []` and as
 `{"append": ...}` to the preset otherwise. Left out for the default agent, a
 prompt-less spec, the managed contract pointer, a Bot's session, whose
-essentials carry the prompt, and a prompt the block's render would change (one
-carrying Crew's placeholders, such as `{bot_name}`): only the block fills those, so
-it stays the one copy. The text is recorded as the session's native
+essentials carry the prompt, and a pinned-memory prompt, whose render records its
+intro as told. A prompt carrying Crew's placeholders, such as `{bot_name}` or the
+sub-agent cap, travels as the block's render on live readings
+(`render_live_contract`, the text KAS's wire prompt carries), so a caller with no
+block gets it filled; a render that fails or comes out empty sends none, and text
+the render only appends to travels as written. The text is recorded as the session's native
 `template://<agent>#prompt` document (the direct client's
 `_harness_native_documents`, the shared runtime's handle in `bind_session_handle`).
 A chat's first message still carries the block, so a chat on a named agent holds
 the prompt twice at its start. That copy is kept on purpose: a resumed claude
 session replays its messages and builds its envelope from the spec as it is then,
-which can leave the prompt out (one that gained a placeholder), so the
+which can leave the prompt out (one that gained a pinned-memory token), so the
 replayed first message is what keeps it. Resume, respawn and the session record
 work as on every other harness. A caller that streams the provider directly has
 no block and gets the prompt once. After a compaction, which keeps the system
