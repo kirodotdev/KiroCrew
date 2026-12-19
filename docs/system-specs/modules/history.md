@@ -2474,6 +2474,26 @@ no longer destroy older turns.
   system notice on disk and after a reload, so the next Regenerate's scan,
   in the handler and in the frontend, passes over it to the reply that was
   kept, and a later success keeps that reply as a version.
+  The handler's scan also passes over a row the chat page draws as nothing
+  (`hidden_reply.is_hidden_reply_at`, the twin of the dashboard's
+  `isHiddenReplyAt`): an invisible-only reply, or a `[STEERING …]` note-only
+  reply when a tool-blocked inject, or a row carrying a host decline's cause,
+  sits between it and the nearest user row (which may be several turn-opening
+  injects back) and that user row is not a steer. It judges the rows as
+  `_prepare_messages` sends them (`wire_rows.WireRows`). The text rules are the
+  shared ones the dashboard's gateway-text helpers mirror
+  (`preview_text.hidden_invisible_assistant_row`, `messaging/steer_ack`); only
+  JavaScript truthiness for the metadata flags is local, and
+  `test/fixtures/hidden_reply_rows.json` holds both twins to one verdict per
+  row. So Regenerate re-runs the reply the button sits on and keeps it as a
+  version. That version carries the turn stats the page drew under it: its own,
+  or those of a steering-note-only row hidden after it in the same turn, where
+  the runner stamped them (`hidden_reply.reply_turn_stats`, the twin of
+  `replyTurnStats`, passed to `variant_from_row` as `shown_turn_stats`); the
+  same fixture pins that twin. A stored alternation placeholder keeps its own rule, checked first:
+  it is the target only when its turn has no other reply. A turn whose replies
+  are otherwise all hidden is refused `no_assistant_message`, after the
+  refusals that answer first.
 - **Swap-won guard** (`write_guards.swap_basis` / `snapshot_predates_swap`):
   every save reads the slot's swap epoch before it copies the window, and a
   committed Regenerate swap publishes itself inside the transcript lock

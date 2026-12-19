@@ -36,7 +36,13 @@ from kiro_crew.dashboard.chat_utils import (
     variant_from_row,
 )
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
 from kiro_crew.dashboard.handlers import source_providers
+from kiro_crew.dashboard.hidden_reply import (
+    is_hidden_reply_at,
+    reply_turn_stats,
+    turn_stats_row,
+)
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
     reject_if_kiro_unverified,
@@ -53,6 +59,7 @@ from kiro_crew.dashboard.slot_ownership import (
 )
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, DashboardState, _ChatSlot
 from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.dashboard.wire_rows import WireRows
 from kiro_crew.history_schema import (
     CHANNEL_ORIGIN_META_KEY,
     HUMAN_TURN_META_KEY,
@@ -170,6 +177,13 @@ PERSON_REQUEST_META_KEY = "personRequest"
 _RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"})
 
 
+def _no_assistant_message() -> web.Response:
+    return web.json_response(
+        {"error": "no assistant message to regenerate", "code": "no_assistant_message"},
+        status=400,
+    )
+
+
 def _turn_opening_inject_kind(row: dict) -> str | None:
     """The ``injectKind`` of an ``inject`` row that opened a turn of its own
     (``TURN_OPENING_INJECT_KINDS``: a cron notification, an app message, an
@@ -247,8 +261,14 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             return _crew_paused_response(slot)
 
         msgs = slot.messages
+        # Rows as the dashboard receives them, projected only where the scan reads.
+        wire = WireRows(msgs)
         ai_idx = -1
         echo_idx = -1
+        # The newest reply the dashboard draws as nothing. With no drawn reply in
+        # the turn it stands in for the target until the refusals below have run,
+        # so each answers exactly as it did before this skip existed.
+        hidden_idx = -1
         for i in range(len(msgs) - 1, -1, -1):
             role = msgs[i].get("role")
             # A taken-back steer keeps its row, text cleared, inside the turn it
@@ -271,20 +291,28 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 continue
             # A stored alternation placeholder is the target only when its turn has
             # no other reply, so that turn re-runs (the dashboard offers no press there).
+            # Checked before the hidden skip: the wire sends it as the say-nothing reply.
             if is_stored_echo_row(msgs[i]):
                 echo_idx = i if echo_idx < 0 else echo_idx
+                continue
+            # A row the dashboard draws as nothing (``isHiddenReplyAt``: an
+            # invisible-only reply, or a [STEERING …] note in a policy-block turn)
+            # does not carry the Regenerate button; the row above it does. Taking
+            # it as the target would keep it as the variant and drop the reply on
+            # screen.
+            if is_hidden_reply_at(wire, i):
+                if hidden_idx < 0:
+                    hidden_idx = i
                 continue
             ai_idx = i
             break
         if ai_idx < 0:
             ai_idx = echo_idx
-        if ai_idx < 0:
-            return web.json_response(
-                {"error": "no assistant message to regenerate", "code": "no_assistant_message"},
-                status=400,
-            )
+        anchor = ai_idx if ai_idx >= 0 else hidden_idx
+        if anchor < 0:
+            return _no_assistant_message()
         u_idx = -1
-        for i in range(ai_idx - 1, -1, -1):
+        for i in range(anchor - 1, -1, -1):
             if (
                 msgs[i].get("role") == "user" and not is_retracted_steer_row(msgs[i])
             ) or _turn_opening_inject_kind(msgs[i]):
@@ -333,7 +361,6 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "empty user message", "code": "empty_user_message"}, status=400
             )
-
         # The rewind route's Kiro Workflows guard, on this sibling door: the re-run
         # retires every row after the request, and the request can start a second
         # run, so a live run launched from it on is refused. After the refusals
@@ -348,11 +375,25 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        if ai_idx < 0:
+            # The turn holds replies, but none the dashboard shows.
+            return _no_assistant_message()
 
         ai_msg = msgs[ai_idx]
         _rv = ai_msg.get("variants")
         variants: list[dict] = list(_rv) if isinstance(_rv, list) else []  # type: ignore[arg-type]
-        current_entry = variant_from_row(ai_msg)
+        # The kept version carries the stats the page showed under it: its own, or
+        # those of the hidden steering note after it, which the swap removes. That
+        # note's engine sub-agent record goes with its stats.
+        stats_idx = turn_stats_row(wire, ai_idx)
+        shown_meta = msgs[stats_idx].get("meta") if stats_idx is not None else None
+        current_entry = variant_from_row(
+            ai_msg,
+            shown_turn_stats=reply_turn_stats(wire, ai_idx),
+            shown_subagents=(
+                shown_meta.get(RECORD_META_KEY) if isinstance(shown_meta, dict) else None
+            ),
+        )
         # The placeholder is not a reply, so it is not kept as a variant.
         if not is_stored_echo_row(ai_msg) and not any(
             v.get("content") == current_entry["content"] for v in variants

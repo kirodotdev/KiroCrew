@@ -111,7 +111,9 @@ def with_blocked_links(out: dict, text: object) -> dict:
     return shown
 
 
-def variant_from_row(row: dict) -> dict:
+def variant_from_row(
+    row: dict, *, shown_turn_stats: object = None, shown_subagents: object = None
+) -> dict:
     """Stash a row as a variant, taking its redaction records and turn stats with it.
 
     The mirror of ``adopt_variant_text``: that one moves a variant onto the row,
@@ -126,6 +128,13 @@ def variant_from_row(row: dict) -> dict:
     wherever the list moves it, and a discussion card keys its sends on it. A
     row that has a list shows one of its versions, and its ``mid`` names only
     the newest, so a stash of it takes no id.
+
+    *shown_turn_stats* are the stats the page drew under the row when it has none
+    of its own (``hidden_reply.reply_turn_stats``): a policy-block turn's stats sit
+    on the hidden steering note after it, which the Regenerate swap removes. The
+    row's own stats win; a row whose ``meta`` is not a dict carries none.
+    *shown_subagents* is the engine sub-agent record stamped on that same hidden
+    row, kept the same way when the row has no record of its own.
     """
     entry = {"content": row.get("content", ""), "ts": row.get("ts", "")}
     meta = row.get("meta")
@@ -140,6 +149,8 @@ def variant_from_row(row: dict) -> dict:
             if records:
                 entry[key] = records
         stats = meta.get("turn_stats")
+        if not isinstance(stats, dict):
+            stats = shown_turn_stats
         if isinstance(stats, dict):
             # Redacted as the row's meta is when it is saved: the list is saved too.
             entry["turn_stats"] = _redact_value(stats)
@@ -148,6 +159,8 @@ def variant_from_row(row: dict) -> dict:
         from kiro_crew.dashboard.engine_subagent_record import RECORD_META_KEY
 
         record = meta.get(RECORD_META_KEY)
+        if not isinstance(record, dict):
+            record = shown_subagents
         if isinstance(record, dict):
             entry[RECORD_META_KEY] = record
         # An older build's suspicious-URL placeholder keeps the records that hold its
@@ -219,14 +232,10 @@ def _variant_for_emit(variant: dict) -> dict:
     redaction records rebuilt through their bounded constructors, and the
     blocked-link records of that text. Runs inside the same allowed-host scope as
     the row it belongs to, so a variant shows the links its row shows."""
-    from kiro_crew.security.blocked_links import restore_legacy_blocked_links
-
     bounded = with_bounded_redaction_records(variant)
     out = {
         **{k: v for k, v in bounded.items() if k not in RETIRED_RECORD_KEYS},
-        "content": redact_display_content(
-            restore_legacy_blocked_links(bounded.get("content", ""), variant)
-        ),
+        "content": display_variant_content(bounded.get("content", ""), variant),
     }
     # The page reads a reply's stats from its row, which a switch updates; the
     # variant's copy is only there for the switch to put back.
@@ -240,6 +249,15 @@ def _variant_for_emit(variant: dict) -> dict:
         shown = _redact_meta_for_role("assistant", {RECORD_META_KEY: record})
         out[RECORD_META_KEY] = shown[RECORD_META_KEY]
     return with_blocked_links(with_bounded_redaction_records(out), out["content"])
+
+
+def display_variant_content(content: Any, holder: object) -> str:
+    """A variant's text as the client receives it (:func:`_variant_for_emit`):
+    legacy blocked-link placeholders put back from *holder*'s records, then
+    display-redacted. Always a string."""
+    from kiro_crew.security.blocked_links import restore_legacy_blocked_links
+
+    return redact_display_content(restore_legacy_blocked_links(content, holder))
 
 
 def adopt_variant_text(row: dict, variant: dict) -> None:
@@ -1331,6 +1349,47 @@ def _prepare_messages(
         return _prepare_messages_scoped(messages, running, live_child=live_child)
 
 
+def display_row_content(m: dict) -> str | None:
+    """A stored row's ``content`` as the client receives it, or ``None`` for a row
+    with no ``content`` key, which the wire sends without one.
+
+    Gate is `!= "user"`, NOT `not in ("user", "system")`. This is the
+    display-time redaction boundary for everything the slot detail endpoint
+    returns — including the frozen-prefix lines read straight off disk — so it
+    must cover every non-user role. The load path does not redact on load, and
+    `system` content is written to disk unredacted (see _build_message_entry's
+    gate), so excluding it here would emit raw stored bytes. User-authored
+    content stays raw: the user typed it and is the only one who sees it back.
+    Content may be structured (a legacy or hand-edited row):
+    redact_display_content recurses into it rather than raising.
+    """
+    if "content" not in m:
+        return None
+    # A stored alternation placeholder is sent as the say-nothing reply, in its
+    # place, so row indexes still match (``is_stored_echo_row``).
+    text = "\u200b" if is_stored_echo_row(m) else m["content"]
+    if m.get("role", "") != "user" and text:
+        # An older build's suspicious-URL placeholder goes back as the address its
+        # records kept, so the chip, an allowed host and the masks decide it now.
+        from kiro_crew.security.blocked_links import restore_legacy_blocked_links
+
+        return redact_display_content(restore_legacy_blocked_links(text, m.get("meta")))
+    # The wire-string invariant covers EVERY row, not just the redacted ones: a
+    # structured user row or a falsy container serializes to text (without
+    # redaction) instead of shipping a raw container the client render chokes on.
+    return serialize_wire_content(text)
+
+
+def display_meta(m: dict) -> object:
+    """The ``meta`` a stored row's wire meta is built from: the parsed JSON ``cls``
+    whenever it is a dict (an empty one included), else the stored ``meta``. The
+    branch condition of :func:`_prepare_messages_scoped`; the redaction it then
+    applies rewrites string values only, so a key's presence and a list's
+    emptiness read the same before and after it."""
+    parsed = parse_cls_meta(m.get("cls", ""))
+    return parsed if parsed is not None else m.get("meta")
+
+
 def _prepare_messages_scoped(messages: list[dict], running: bool, *, live_child: str) -> list[dict]:
     """:func:`_prepare_messages` inside its allowed-host scope."""
     out: list[dict] = []
@@ -1360,36 +1419,9 @@ def _prepare_messages_scoped(messages: list[dict], running: bool, *, live_child:
                     row["meta"] = shown
                 out.append(row)
             continue
-        # Sent as the say-nothing reply, in its place, so row indexes still match.
-        if is_stored_echo_row(m):
-            m = {**m, "content": "\u200b"}
-        text = m.get("content", "")
-        # Gate is `!= "user"`, NOT `not in ("user", "system")`. This is the
-        # display-time redaction boundary for everything the slot detail
-        # endpoint returns — including the frozen-prefix lines read straight
-        # off disk — so it must cover every non-user role. The load path does
-        # not redact on load, and `system` content is written to disk
-        # unredacted (see _build_message_entry's gate), so excluding it here
-        # would emit raw stored bytes.
-        # User-authored content stays raw: the user typed it and is the only
-        # one who sees it back.
-        # Content may be structured (a legacy or hand-edited row):
-        # redact_display_content recurses into it rather than raising.
-        if role != "user" and text:
-            # An older build's suspicious-URL placeholder goes back as the address its
-            # records kept, so the chip, an allowed host and the masks decide it now.
-            from kiro_crew.security.blocked_links import restore_legacy_blocked_links
-
-            text = restore_legacy_blocked_links(text, m.get("meta"))
-            m = {**m, "content": redact_display_content(text)}
-        else:
-            # The wire-string invariant covers EVERY row, not just the
-            # redacted ones: a structured user row or a falsy container
-            # serializes to text (without redaction) instead of shipping a
-            # raw container the client render chokes on.
-            wire = serialize_wire_content(text)
-            if wire is not text:
-                m = {**m, "content": wire}
+        wire_content = display_row_content(m)
+        if wire_content is not None and wire_content is not m.get("content"):
+            m = {**m, "content": wire_content}
         msg_out = without_unknown_row_fields(m)
         if msg_out.get("variants"):
             # Snapshot for the same reason as _redact_meta — this runs in a
