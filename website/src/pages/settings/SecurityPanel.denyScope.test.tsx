@@ -199,8 +199,13 @@ describe('SecurityPanel — deny rule scope', () => {
     fireEvent.click(screen.getByRole('button', { name }))
     expect(screen.getByTestId('deny-scope-min-lock')).toHaveTextContent(
       i18nT('pages.settings.securityPanel.denyScope.min_lock', {
+        off: i18nT('pages.settings.securityPanel.denyScope.stop_off'),
         stop: i18nT('pages.settings.securityPanel.denyScope.stop_trust'),
       }),
+    )
+    // The line names Off as allowed and leaves the locked stops to the strikethrough.
+    expect(screen.getByTestId('deny-scope-min-lock').textContent).toBe(
+      "Your organization's policy allows Off or Trust and higher for this rule.",
     )
     const slider = screen.getByRole('slider', { name })
     // A stop below the minimum snaps back up to it, so nothing is written.
@@ -220,8 +225,12 @@ describe('SecurityPanel — deny rule scope', () => {
     fireEvent.click(screen.getByRole('button', { name }))
     expect(screen.getByTestId('deny-scope-min-lock')).toHaveTextContent(
       i18nT('pages.settings.securityPanel.denyScope.min_lock_top', {
+        off: i18nT('pages.settings.securityPanel.denyScope.stop_off'),
         stop: i18nT('pages.settings.securityPanel.denyScope.stop_yolo'),
       }),
+    )
+    expect(screen.getByTestId('deny-scope-min-lock').textContent).toBe(
+      "Your organization's policy allows Off or YOLO for this rule.",
     )
     // Normal, Approve for me and Trust are locked; Off and YOLO are not.
     expect(screen.getAllByTestId('deny-scope-locked-stop').map(s => s.textContent)).toEqual([
@@ -355,11 +364,14 @@ describe('SecurityPanel — deny rule scope', () => {
         phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_approve_for_me'), count: '1',
       }),
     )
-    // The count line names only the rules that really go to Normal.
-    expect(within(dialog).getByTestId('deny-scope-set-all-count')).toHaveTextContent(
+    // The headline counts every rule that changes, the held one included; the
+    // held line above breaks it down. 2 change + 4 kept = 6.
+    const count = within(dialog).getByTestId('deny-scope-set-all-count')
+    expect(count).toHaveTextContent(
       i18nT('pages.settings.securityPanel.denyScope.set_all_count', {
-        phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_normal'), changed: '1', total: '6', kept: '4',
+        phrase: i18nT('pages.settings.securityPanel.denyScope.stop_phrase_normal'), changed: '2', total: '6', kept: '4',
       }),
     )
+    expect(count.textContent).toMatch(/^Rules that change: 2 of 6, to “.+” unless noted below\. Rules left as they are: 4\.$/)
   })
 })

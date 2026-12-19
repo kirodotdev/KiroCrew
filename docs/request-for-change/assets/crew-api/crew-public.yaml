@@ -7392,6 +7392,7 @@ x-crew-scopes:
   work:write: Create items and change the goal on the board of a channel this grant created (planned)
 x-crew-owner-only-scopes:
 - approvals:answer
+- cards:answer
 - grants:manage
 - instance:manage
 - bots:manage

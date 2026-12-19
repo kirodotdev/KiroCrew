@@ -587,9 +587,16 @@ async def run_night(
     if not await asyncio.to_thread(overnight_enabled):
         return "off"
     running = kiro_crew.__version__
-    version = await asyncio.to_thread(waiting_version, running)
     record = await asyncio.to_thread(read_record)
     night = _night_key(deadline)
+    # One restart a night, so a spent night has nothing to look for. A record an
+    # older build wrote for its same-version relaunch (``relaunched``) did not
+    # spend it.
+    if record.get("night") == night and not record.get("relaunched"):
+        if record.get("to") == running:
+            return f"restarted onto {running} tonight"
+        return "done_tonight"
+    version = await asyncio.to_thread(waiting_version, running)
     # A gateway that runs through the stable link cannot build beside itself, and
     # a headless Windows desktop install cannot replace the files it runs from
     # (``relaunch_first``): its one restart arms the update, and the next start
@@ -607,10 +614,6 @@ async def run_night(
             note = update_restart_ready.current()
             # Says whether an update was found but nothing staged, the case a person asks about.
             return f"nothing (ready: {note.reason if note else 'none'})"
-    # One restart a night. A record an older build wrote for its same-version
-    # relaunch (``relaunched``) did not spend it.
-    if record.get("night") == night and not record.get("relaunched"):
-        return "done_tonight"
     refusal = update_ownership.restart_refusal()
     target_refusal = None if refusal else (await updates._resolve_restart_target())[2]
     if refusal or target_refusal:

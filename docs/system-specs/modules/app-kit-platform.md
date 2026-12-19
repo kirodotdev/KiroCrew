@@ -15793,7 +15793,8 @@ refuse it as an undeclared create option. Then, in the create's order:
   create of the key meanwhile is refused with its retryable 409 `delete_in_flight`, it
   withdraws newest first: the seed, then a saved map without it, then the record line,
   deleted only while the transcript is still that one line
-  (`ConversationLog.delete_if_metadata_only` with `_is_this_creates_line`), so a file that
+  (`session_line_delete.delete_own_metadata_line` over `ConversationLog.delete_if_metadata_only`
+  with `_is_this_creates_line`), so a file that
   gained a message, or a line another writer changed, is kept, and tried again up to three
   times while a refused unlink (a Windows sharing violation) left it so; and last the
   record, put back (`app_turn_transcripts.restore`, only for the install it was written

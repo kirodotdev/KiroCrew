@@ -110,7 +110,12 @@ def _zip_attrs(info: zipfile.ZipInfo) -> str:
     if info.create_system != 3 or not mode:
         return ("d" if info.is_dir() else "-") + " -"
     # A writer that stores the permission bits alone leaves the type to the name.
-    fallback = "d" if info.is_dir() else ("-" if not stat.S_IFMT(mode) else "?")
+    if info.is_dir():
+        fallback = "d"
+    elif not stat.S_IFMT(mode):
+        fallback = "-"
+    else:
+        fallback = "?"
     letter = next((ch for test, ch in _ZIP_TYPE_LETTERS if test(mode)), fallback)
     return f"{letter} {stat.S_IMODE(mode):04o}"
 

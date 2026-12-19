@@ -879,6 +879,46 @@ class CardStore:
 
     # ── step execution (called by the route hook) ──
 
+    def admission(
+        self, rec: dict[str, Any], *, revision: object, op: str
+    ) -> tuple[list[dict[str, Any]], int] | None:
+        """``(plan, expected step)`` for *op* on *rec* at *revision*, ``None`` to replay.
+
+        The card-state half of :meth:`begin_step`, which changes nothing: ``None``
+        when the operation already finished, :class:`CardError` when the card is
+        not in a state *op* answers.
+        """
+        self._refresh(rec)
+        if _coerce_int(revision) != rec["revision"]:
+            raise CardError(409, "stale_revision", "the card changed since it was shown")
+        return self._admit(rec, op)
+
+    @staticmethod
+    def _admit(rec: dict[str, Any], op: str) -> tuple[list[dict[str, Any]], int] | None:
+        """:meth:`admission` on a card already refreshed and at the caller's revision."""
+        if op == catalog.OP_APPLY:
+            if rec["status"] in (STATUS_APPLIED, STATUS_PARTIAL, STATUS_UNDONE):
+                return None
+            if rec["status"] in (STATUS_PENDING, STATUS_FAILED):
+                return rec["plan"]["apply"], 0
+            if rec["status"] == STATUS_APPLYING:
+                return rec["plan"]["apply"], len(rec["evidence"])
+            raise CardError(409, f"card_{rec['status']}", f"this card is {rec['status']}")
+        if op == catalog.OP_UNDO:
+            if rec["status"] == STATUS_UNDONE:
+                return None
+            if rec["status"] not in (STATUS_APPLIED, STATUS_PARTIAL):
+                raise CardError(409, "not_applied", "only an applied card can be undone")
+            plan = rec["plan"].get("undo") or []
+            if not plan:
+                raise CardError(
+                    409,
+                    "undo_unavailable",
+                    rec.get("undo_unavailable_reason") or "this change cannot be undone",
+                )
+            return plan, len(rec["undo_evidence"])
+        raise CardError(400, "invalid_op", "X-Card-Op must be apply or undo")
+
     def begin_step(self, rec: dict[str, Any], *, revision: object, op: str, index: object) -> dict:
         """Admit one plan step. Returns ``{"step", "replay"}``; raises :class:`CardError`.
 
@@ -891,31 +931,10 @@ class CardStore:
         idx = _coerce_int(index)
         if not isinstance(idx, int) or idx < 0:
             raise CardError(400, "invalid_step", "X-Card-Step must be a step index")
-        if op == catalog.OP_APPLY:
-            if rec["status"] in (STATUS_APPLIED, STATUS_PARTIAL, STATUS_UNDONE):
-                return {"step": None, "replay": True}
-            plan = rec["plan"]["apply"]
-            if rec["status"] in (STATUS_PENDING, STATUS_FAILED):
-                expected = 0
-            elif rec["status"] == STATUS_APPLYING:
-                expected = len(rec["evidence"])
-            else:
-                raise CardError(409, f"card_{rec['status']}", f"this card is {rec['status']}")
-        elif op == catalog.OP_UNDO:
-            if rec["status"] == STATUS_UNDONE:
-                return {"step": None, "replay": True}
-            if rec["status"] not in (STATUS_APPLIED, STATUS_PARTIAL):
-                raise CardError(409, "not_applied", "only an applied card can be undone")
-            plan = rec["plan"].get("undo") or []
-            if not plan:
-                raise CardError(
-                    409,
-                    "undo_unavailable",
-                    rec.get("undo_unavailable_reason") or "this change cannot be undone",
-                )
-            expected = len(rec["undo_evidence"])
-        else:
-            raise CardError(400, "invalid_op", "X-Card-Op must be apply or undo")
+        admitted = self._admit(rec, op)
+        if admitted is None:
+            return {"step": None, "replay": True}
+        plan, expected = admitted
         if idx >= len(plan):
             raise CardError(409, "invalid_step", "no such step")
         repeat_ok = plan[idx].get("repeat") and idx == expected - 1 and op == catalog.OP_APPLY

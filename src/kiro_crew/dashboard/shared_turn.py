@@ -21,6 +21,12 @@ Only an internally authenticated request is judged, by the session it names
 marked refuses it. A browser request is never judged, so the owner's dashboard is
 never refused. Every other route, and every unmarked session, passes untouched.
 
+A native Slack session whose background job's wake turn runs now is judged the
+same way (``agent_sdk.background_tasks.BackgroundTaskStore.unattended_wake_keys``): no
+message opened that turn, so it reads no owner data whoever started the job. The
+mark is the engine's own turn boundary, kept across a session's MCP reload; a
+session with jobs off, and every dashboard chat, never carries it.
+
 Built like the Dashboard card's delegation gate (``dashboard/card_send.py``): an
 arrival layer records the marks before anything awaits, so a mark the owner's next
 turn clears mid-request cannot admit a request that arrived while it was set.
@@ -113,6 +119,20 @@ def is_owner_data_route(method: str, path: str) -> bool:
 
 #: Request key: the marked sessions when the request ARRIVED.
 _MARKED_AT_ARRIVAL = "kirocrew_shared_turn_marks_at_arrival"
+#: Request key: the sessions a job's wake turn ran on when the request ARRIVED.
+_WAKES_AT_ARRIVAL = "kirocrew_shared_turn_wakes_at_arrival"
+
+
+def _unattended_wakes() -> frozenset[str] | None:
+    """The native Slack sessions a job's wake turn runs on now; None when unreadable."""
+    try:
+        from kiro_crew.agent_sdk.background_tasks import STORE
+
+        return STORE.unattended_wake_keys()
+    except Exception:  # noqa: BLE001 -- the caller fails closed
+        logger.warning("unattended wake turns unreadable; refusing", exc_info=True)
+        return None
+
 
 #: The owner-data routes a marked session keeps while every person who drove it is a
 #: ``member`` (``slack.turn_requester.session_all_members``): the memory look-up, the
@@ -137,6 +157,7 @@ async def shared_turn_arrival_middleware(request: web.Request, handler: Any) -> 
     """
     if _judged_route(request.method, request.path):
         request[_MARKED_AT_ARRIVAL] = marked_sessions()
+        request[_WAKES_AT_ARRIVAL] = _unattended_wakes()
     return await handler(request)
 
 
@@ -151,10 +172,27 @@ def _marked_for(request: Any, session_key: str) -> bool:
     """Whether *session_key* is marked now, or was when *request* arrived."""
     if not session_key:
         return False
-    if shared_session_marked(session_key):
+    if shared_session_marked(session_key) or _wake_running_for(request, session_key):
         return True
     arrived = request.get(_MARKED_AT_ARRIVAL)
     return isinstance(arrived, frozenset) and session_mark_key(session_key) in arrived
+
+
+def _wake_running_for(request: Any, session_key: str) -> bool:
+    """Whether a job's wake turn runs on native Slack *session_key*, now or at arrival.
+
+    Unreadable reads as running for a native Slack session (fail closed); any other
+    session is never one (``BackgroundTaskStore.unattended_wake_keys``).
+    """
+    from kiro_crew.messaging.link import canonical_key
+
+    key = canonical_key(session_key)
+    if not key.startswith("slack:"):
+        return False
+    for wakes in (_unattended_wakes(), request.get(_WAKES_AT_ARRIVAL, frozenset())):
+        if wakes is None or key in wakes:
+            return True
+    return False
 
 
 async def _marked_callers(request: web.Request) -> list[str]:
@@ -166,7 +204,12 @@ async def _marked_callers(request: web.Request) -> list[str]:
     declared = request.headers.get("X-Session-Key", "").strip()
     marked = [declared] if _marked_for(request, declared) else []
     token = request.headers.get("X-Session-Token", "")
-    if not token or not (any_session_marked() or request.get(_MARKED_AT_ARRIVAL)):
+    if not token or not (
+        any_session_marked()
+        or request.get(_MARKED_AT_ARRIVAL)
+        or _unattended_wakes() != frozenset()
+        or request.get(_WAKES_AT_ARRIVAL)
+    ):
         # Nothing is marked, so no session the token could name is: skip its read.
         return marked
     from kiro_crew.session_token_sig import verify_session_token
@@ -229,6 +272,10 @@ async def shared_turn_owner_data_middleware(
     """
     if request.get("internal_auth") is True and is_owner_data_route(request.method, request.path):
         marked = await _marked_callers(request)
+        if marked and any(_wake_running_for(request, key) for key in marked):
+            # A job's wake turn runs there: no message opened it, so no member's
+            # exception applies (a lesson save would be written in a member's name).
+            return _refusal(request)
         if marked:
             try:
                 declared = request.headers.get("X-Session-Key", "").strip()

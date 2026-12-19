@@ -226,9 +226,9 @@ def test_a_large_base_is_copied_under_its_own_size_s_deadline(repo: Path, monkey
     budgets: list[float] = []
     real_copy = sides._copy_fd
 
-    def spy(src, dst, *, deadline):
+    def spy(src, dst, *, deadline, **kw):
         budgets.append(deadline - engine.time.monotonic())
-        return real_copy(src, dst, deadline=deadline)
+        return real_copy(src, dst, deadline=deadline, **kw)
 
     monkeypatch.setattr(sides, "_copy_fd", spy)
     s = engine.compute(_req(f, size_hint=2))
@@ -1163,10 +1163,10 @@ def test_a_file_that_grows_past_the_cap_reports_its_size_not_the_bytes_read(
     f.write_bytes(b"x" * 6)
     real_copy = sides._copy_fd
 
-    def grow_then_copy(src, dst, *, deadline):
+    def grow_then_copy(src, dst, *, deadline, **kw):
         with open(f, "ab") as out:
             out.write(b"y" * 94)
-        return real_copy(src, dst, deadline=deadline)
+        return real_copy(src, dst, deadline=deadline, **kw)
 
     monkeypatch.setattr(sides, "_copy_fd", grow_then_copy)
     monkeypatch.setattr(sides, "_COPY_CHUNK", 4)

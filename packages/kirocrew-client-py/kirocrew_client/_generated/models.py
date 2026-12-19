@@ -913,6 +913,81 @@ class OwnerBotGoals(BaseModel):
     spend: dict[str, Any] | None = None
 
 
+class Plan(BaseModel):
+    apply: list[dict[str, Any]]
+    undo: list[dict[str, Any]] | None = None
+
+
+class OwnerCard(BaseModel):
+    """
+    One change card, as the dashboard reads it. A card that is running a step also has step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied with a server this gateway cannot serve until it restarts has gateway_restart_required.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    changes: list[dict[str, Any]] | None = None
+    error: dict[str, Any] | None = None
+    gateway_restart_required: bool | None = None
+    """
+    The applied change adds an MCP server this gateway serves only after a restart.
+    """
+    id: str
+    kind: str
+    """
+    What the card changes, such as crewmate.goal or crewmate.capabilities.
+    """
+    params: dict[str, Any] | None = None
+    plan: Plan
+    progress: dict[str, Any] | None = None
+    reason: str | None = None
+    result: dict[str, Any] | None = None
+    resume: dict[str, Any] | None = None
+    """
+    Where a run that stopped part way goes on.
+    """
+    revision: int
+    risk: str | None = None
+    """
+    normal, tighten, widen (the Bot may do more without asking) or code_exec.
+    """
+    slot_key: str | None = None
+    status: str
+    """
+    Known values: pending, applying, applied, partial, failed, cancelled, expired, undone. Open set: a later server may send others.
+    """
+    step_running: bool | None = None
+    title: str | None = None
+    undo_resume: dict[str, Any] | None = None
+    """
+    Where an undo that stopped part way goes on.
+    """
+    widen: bool | None = None
+
+
+class OwnerCardDecision(BaseModel):
+    """
+    The owner's answer to one change card.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    decision: Literal["apply", "undo", "dismiss"]
+    revision: Annotated[int | None, Field(ge=0)] = None
+    """
+    The card revision the owner saw; the card's own revision when left out or null.
+    """
+
+
+class OwnerCardList(BaseModel):
+    """
+    The change cards as GET /api/cards/pending returns them.
+    """
+
+    cards: list[OwnerCard]
+
+
 class OwnerGoalMember(BaseModel):
     """
     The Bot's exact name, as an undo of the Goals tab sends it.

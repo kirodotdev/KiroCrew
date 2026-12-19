@@ -374,10 +374,18 @@ def _stage(
     else:
         oid = resolve_ref(req.base[len(BASE_REF_PREFIX) :], repo, env=env, deadline=deadline)
         spec = f"{oid}:{repo.rel}"
-    old = stage_git(spec, repo, old_raw, env=env, deadline=deadline, deadline_for=deadline_for)
+    # Staging lives in the cache's disk budget: a side larger than what the budget leaves
+    # it is over the cap (``too_large``) and is never copied, so a pair cannot fill the
+    # disk before the entry's own budget check in ``compute``.
+    budget = cache.budget_bytes()
+    old = stage_git(
+        spec, repo, old_raw, env=env, deadline=deadline, deadline_for=deadline_for, limit=budget
+    )
     if deadline_for is not None:
         deadline = max(deadline, deadline_for(old.size))  # the base's budget holds for the rest
-    new = stage_working(req.path, new_raw, deadline=deadline, deadline_for=deadline_for)
+    new = stage_working(
+        req.path, new_raw, deadline=deadline, deadline_for=deadline_for, limit=budget - old.size
+    )
     if (old.mode or new.mode) and not honours_file_mode(repo, env=env, deadline=deadline):
         # git ignores the executable bit here, so a mode change is no change.
         old, new = dataclasses.replace(old, mode=""), dataclasses.replace(new, mode="")
@@ -668,6 +676,11 @@ def _text_of(
         raise DiffRefusal(result.reason or "unsupported")
     remaining(deadline)
     return dst
+
+
+#: The largest text ``git diff`` compares (xdiff's ``MAX_XDIFF_SIZE``, 1023 MiB): past it
+#: git fails the diff, so a side whose text is larger is ``too_large`` before it is run.
+GIT_DIFF_MAX_BYTES = 1023 * 1024 * 1024
 
 
 def _git_diff(staging: Path, deadline: float) -> Path:
@@ -989,6 +1002,8 @@ def _texts(
             norm.unlink(missing_ok=True)
             redacted = True
         (staging / f"{name}.raw").unlink(missing_ok=True)
+        if txt.stat().st_size > GIT_DIFF_MAX_BYTES:
+            raise DiffRefusal("too_large")  # git's diff refuses it: never a failed diff
         line_counts[name] = index.index_lines(txt, staging / f"{name}.lines.bin", check)
         if kind == "sheet" and view == "cells":
             index.index_sheets(txt, staging / f"{name}.sheets.json", check)

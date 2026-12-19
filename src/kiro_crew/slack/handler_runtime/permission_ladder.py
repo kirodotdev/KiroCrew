@@ -213,6 +213,18 @@ async def _answer_permission_request(
     _agent = turn._agent
     answer = turn.answer
     task = turn.task
+    from kiro_crew.agent_sdk.background_tasks import provider_wake_request
+
+    if getattr(turn, "_wake", False) is True or provider_wake_request(
+        client, event.request_id, session_key
+    ):
+        # A turn a background job's end started: no message opened it, so nobody it
+        # answers to can approve. Every ask is refused (``slack.wake_turns``), also
+        # each one a typed prompt reads because its drain took that turn over; the
+        # prompt's own asks run the ladder below.
+        from kiro_crew.slack import wake_turns
+
+        return await wake_turns.deny_unopened_approval(turn, client, event)
     from kiro_crew import mate_held_rules, person_ask
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),

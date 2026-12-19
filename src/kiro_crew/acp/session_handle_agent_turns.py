@@ -20,7 +20,7 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: none (its four fields are class defaults on the handle).
+Instance fields written: none (its eleven fields are class defaults on the handle).
 
 Instance fields read: ``_abandoned_prompt_id``, ``_awaited_responses``, ``_queue``,
 ``_runtime``, ``_session_id``, ``_turn_done``.
@@ -35,9 +35,9 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.acp.client import _effective_prompt_timeout_async
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _starts_agent_turn
-from kiro_crew.acp.kas_background_jobs import starts_wake_turn
+from kiro_crew.acp.kas_background_jobs import is_turn_end, starts_wake_turn
 from kiro_crew.acp.session_frame_queue import SessionFrameQueue
-from kiro_crew.acp.types import AcpEvent, JsonRpcMessage
+from kiro_crew.acp.types import METHOD_REQUEST_PERMISSION, AcpEvent, JsonRpcMessage
 from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
@@ -135,6 +135,9 @@ def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
     (``_abandoned_prompt_id``): its late frames are that prompt's tail, which the
     next turn's drain discards, as :func:`_rearm_agent_turn` holds.
     """
+    # Only a KAS session's store records job wakes (``holds_job_wake``), so this is a
+    # no-op on every other backend.
+    _note_job_wake_request(self, msg)
     if (
         self._agent_turn_start is not None
         or not self._turn_done.is_set()
@@ -149,6 +152,43 @@ def _note_queued_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> None:
     callback = self._on_agent_turn
     if callback is not None:
         asyncio.get_running_loop().call_soon(_call_agent_turn_callback, callback)
+
+
+#: The most permission request ids of job-end turns a handle remembers.
+_WAKE_REQUESTS_MAX = 64
+#: The most job wake start frames a handle keeps numbered.
+_WAKE_STARTS_MAX = 16
+
+
+def _note_job_wake_request(handle: AcpSessionHandle, msg: JsonRpcMessage) -> None:
+    """Remember each permission request a KAS job's wake turn raises, as it is queued.
+
+    From the wake's ``turn_start`` to the next ``turn_end``, whoever then reads the
+    frames (the wake's reader, or a prompt whose drain took them over): a channel
+    refuses those asks alone (``wake_request_ids``), not the prompt's own.
+    """
+    if starts_wake_turn(msg):
+        # A start already numbered (a requeue, its wake perhaps handed off already)
+        # keeps its number; only a new one the store holds as a job wake takes one.
+        # Read, not taken: the hand-off that may follow (``_rearm_agent_turn``) takes it.
+        known = next((n for frame, n in handle.job_wake_starts if frame is msg), 0)
+        if not known and background_tasks.STORE.holds_job_wake(handle._session_id, msg):
+            handle.job_wake_seq += 1
+            known = handle.job_wake_seq
+            handle.job_wake_starts = (*handle.job_wake_starts, (msg, known))[-_WAKE_STARTS_MAX:]
+        if known:
+            handle._job_wake_open = True
+            handle._job_wake_open_seq = known
+        return
+    if not handle._job_wake_open:
+        return
+    if is_turn_end(msg):
+        handle._job_wake_open = False
+        # The wake this end closes, also when a requeue shows an old end again.
+        handle.job_wake_ended_seq = max(handle.job_wake_ended_seq, handle._job_wake_open_seq)
+    elif msg.is_method(METHOD_REQUEST_PERMISSION) and msg.id is not None:
+        if msg.id not in handle.wake_request_ids:
+            handle.wake_request_ids = (*handle.wake_request_ids, msg.id)[-_WAKE_REQUESTS_MAX:]
 
 
 def _opens_agent_turn(msg: JsonRpcMessage, backend: str, session_id: str = "") -> bool:
