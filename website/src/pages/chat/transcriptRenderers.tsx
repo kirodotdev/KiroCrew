@@ -485,6 +485,12 @@ function followsUpError(messages: readonly ChatMessage[], idx: number, j: number
 export function createTranscriptRenderers(
   o: TranscriptRendererOptions,
 ): readonly MessageRenderer[] {
+  // The chat a completion card's file peek reads for: the one its click opens
+  // the file for. A host that opens this gateway's files from these rows (the
+  // chat page, a pane) passes that chat as `slot`; the crew window opens none,
+  // and its `slot` names no local chat. Peek only: `slotKey` would also key the
+  // card's folds, widgets and Blocked link Allow.
+  const peekSlot = o.onFileOpen ? o.slot : undefined
   const toolLine = (m: ChatMessage, ctx: MessageRenderContext) => {
     const dKey = toolDisclosureKey(m, ctx.key)
     return ctx.row(
@@ -602,6 +608,7 @@ export function createTranscriptRenderers(
           sessions={o.sessions}
           activeSession={o.activeSession}
           messageTs={m.ts}
+          peekSlot={peekSlot}
           disclosureKey={ctx.key}
           onOpenPanel={o.onOpenSubagentPanel}
         />,
@@ -802,6 +809,7 @@ export function createTranscriptRenderers(
           sessions={o.sessions}
           activeSession={o.activeSession}
           messageTs={m.ts}
+          peekSlot={peekSlot}
           disclosureKey={ctx.key}
         />,
         true,

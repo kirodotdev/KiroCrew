@@ -544,9 +544,16 @@ def test_every_response_header_the_spa_reads_reaches_the_opaque_pane():
             r"headers\.get\(['\"]([A-Za-z0-9-]+)['\"]\)", path.read_text(encoding="utf-8")
         ):
             read.add(name.lower())
-    # Not relay concerns: CORS-safelisted, the hub's own relay-client error, and a
-    # header read off a direct fetch to another origin.
-    read -= {"content-type", "x-kiro-relay-error", "access-control-allow-origin"}
+    # Not relay concerns: CORS-safelisted, the hub's own relay-client error, a
+    # header read off a direct fetch to another origin, and file-window headers.
+    # A relayed file read is never windowed, so the pane never needs the latter.
+    read -= {
+        "content-type",
+        "x-kiro-relay-error",
+        "access-control-allow-origin",
+        "x-line-start",
+        "x-window-truncated",
+    }
     assert read, "found no headers.get sites"
     missing = sorted(read - _RELAY_RESP_ALLOW_HEADERS)
     unexposed = sorted(read - {h.lower() for h in _APP_RESPONSE_HEADERS})

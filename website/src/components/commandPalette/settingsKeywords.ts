@@ -311,6 +311,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.usage-limit-windows': ['5-hour limit', 'weekly limit', 'usage window', 'credit limit reset'],
   'developer.pause-agent-work-until-your-usage-limit-resets': ['5-hour limit', 'usage limit pause', 'pause crons at limit', 'resume after reset'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
+  'developer.link-peeks': ['link peeks', 'file link hover', 'hover a file link', 'preview lines on hover', 'peek at a file'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mark-out-of-date-dashboard-fields': ['stale fields', 'outdated dashboard', 'stale dashboard fields'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],
