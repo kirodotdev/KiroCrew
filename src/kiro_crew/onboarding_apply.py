@@ -45,6 +45,7 @@ from kiro_crew.config.loader import (
     read_merged_config_files,
     update_config_locked,
 )
+from kiro_crew.config.resolution import _deep_merge
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.onboarding_plan import _SAFE_NAME_RE, _merge_missing
 from kiro_crew.onboarding_scan import _Item
@@ -309,6 +310,12 @@ def _write_workspace(
     # landing between the read and the atomic write is silently reverted by this
     # import's whole-document publish.
     outcome: _WriteOutcome | None = None
+    overlay_workspaces = _overlay_document(data_home).get("workspaces")
+    if not isinstance(overlay_workspaces, dict):
+        # shortcut: an overlay "workspaces" that is not an object replaces the whole
+        # section on load, which no strategy here can resolve; read as no overlay
+        # entries until the results screen has an outcome for it.
+        overlay_workspaces = {}
 
     def _mutate(data: dict) -> dict | None:
         nonlocal outcome
@@ -321,7 +328,11 @@ def _write_workspace(
             return None
 
         canonical = str(workspace)
-        for existing in workspaces.values():
+        # The overlay's entries deep-merge over the base's on load, so the folder
+        # is already there only when the table that loads holds it: a base entry
+        # whose dir the overlay replaces does not load. A name either file holds is
+        # still taken below.
+        for existing in _deep_merge(workspaces, overlay_workspaces).values():
             if isinstance(existing, dict):
                 existing_dir = existing.get("dir")
             elif isinstance(existing, str):
@@ -330,16 +341,18 @@ def _write_workspace(
                 existing_dir = None
             if not isinstance(existing_dir, str):
                 continue
+            # A relative dir sits under the data home, the loader's placement rule.
             try:
-                if str(Path(existing_dir).expanduser().resolve()) == canonical:
+                placed = data_home / Path(existing_dir).expanduser()
+                if str(placed.resolve()) == canonical:
                     outcome = _WriteOutcome("existing")
                     return None
-            except (OSError, RuntimeError):
+            except (OSError, RuntimeError, ValueError):
                 continue
 
         base_name = _SAFE_NAME_RE.sub("-", workspace.name).strip("-._").lower()
         base_name = base_name[:64] or f"imported-{item.source_id}"
-        if base_name not in workspaces:
+        if base_name not in workspaces and base_name not in overlay_workspaces:
             workspaces[base_name] = {"dir": canonical}
             outcome = _WriteOutcome("imported")
             return data
@@ -354,7 +367,7 @@ def _write_workspace(
             f"{base_name}-{item.source_id}"[:64],
             f"{base_name[:55]}-{item.fingerprint[:8]}",
         ):
-            if candidate not in workspaces:
+            if candidate not in workspaces and candidate not in overlay_workspaces:
                 workspaces[candidate] = {"dir": canonical}
                 outcome = _WriteOutcome("imported", renamed_to=candidate)
                 return data
