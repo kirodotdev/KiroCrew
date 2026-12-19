@@ -64,8 +64,8 @@ item, for its own worker, when **all three** hold:
    deliberately no "run this command" kind; never invent a condition. Read
    `<this skill's dir>/references/work-items.md` before you write an
    acceptance, and `references/acceptance-kinds.md` before a kind new to this goal.
-3. **Long-running** — judged per line, after the count: long enough that the
-   user would plausibly want to open it and steer it while it runs. A shorter
+3. **Long-running** — judged per line, after the count: long enough that
+   running it in parallel saves more than a worker costs. A shorter
    line rides in its closest line's seed, except a check (your prompt's
    check-item rule); two long lines never merge.
 
