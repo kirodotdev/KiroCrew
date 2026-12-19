@@ -585,16 +585,18 @@ class TestWhatsAppSection:
     def home(self, tmp_path: Path, monkeypatch) -> Path:
         """Pin the data home the section reports on, so no real store is read.
 
-        The vantage is pinned unconfined too: from a confined shell an absent
-        store reads as hidden, which would change these rows when the suite
-        itself runs inside an agent sandbox.
+        The mount table is pinned too, to one with nothing over the data home: an
+        absent store asks the sandbox stand-in check, which reads this process's
+        table and, on a confined Linux host that cannot read it, answers masked.
         """
-        from kiro_crew.doctor_checks import confinement
+        from kiro_crew import cron_script
 
         target = tmp_path / "home"
         target.mkdir()
+        mountinfo = tmp_path / "mountinfo"
+        mountinfo.write_text("", encoding="utf-8")
         monkeypatch.setattr(cli_doctor, "data_home", lambda: target)
-        monkeypatch.setattr(confinement, "_doctor_vantage_confined", lambda: False)
+        monkeypatch.setattr(cron_script, "_MOUNTINFO_PATH", str(mountinfo))
         return target
 
     @staticmethod

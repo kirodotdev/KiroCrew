@@ -306,13 +306,17 @@ def _doctor_whatsapp(cfg: KiroCrewConfig, issues: list[str]) -> None:
     # The store exists from the first gateway start, before any pairing.
     paired = store_has_paired_device(store) if present else False
     # Every agent sandbox hides ``whatsapp/``: macOS refuses the ``stat``, while
-    # Linux masks the folder with an empty one, so the store reads as absent.
-    # From a shell known to be confined, an absent store proves nothing either.
+    # Linux binds one of its stand-ins over the folder, so the store reads as
+    # absent. Only that stand-in makes an absent store prove nothing, and the
+    # vault's check already tells it from a plain folder or a mount of the
+    # operator's own; with no mount list to read it counts a confined Linux
+    # process as masked.
     masked = False
     if not present and refused is None:
-        from kiro_crew.doctor_checks import confinement
+        # Through the cron script facade, the import path its owner module names.
+        from kiro_crew.cron_script import _vault_is_masked
 
-        masked = render._known_confined(confinement._doctor_vantage_confined)
+        masked = _vault_is_masked(store.parent)
     if paired:
         print(f"  session:     ✅ paired session store at {store}")
     elif refused is not None or masked:
