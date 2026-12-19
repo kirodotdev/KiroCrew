@@ -643,10 +643,7 @@ class TestLostCallBesideAnApprovedCall:
         ds = _slotless_dashboard()
         job = _run_cron_runs(gate, dashboard=ds)
 
-        line = (
-            "1 of 2 tool call(s) did not run, refused or not approved: "
-            f"{named}."
-        )
+        line = f"1 of 2 tool call(s) did not run, refused or not approved: {named}."
         body = ds.notify.call_args.args[2]
         assert body.startswith(line + "\n\n"), body
         assert "I was unable to complete" in body, "the model's own prose was dropped"
