@@ -28,7 +28,7 @@ from kiro_crew.kiro_prerequisite import (
     spawned_under,
 )
 from kiro_crew.metrics.sessions import END_REASON_RETIRED, record_sessions_ended
-from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+from kiro_crew.runtime_ownership import table
 
 if TYPE_CHECKING:
     from kiro_crew.session_lifecycle import SessionLifecycleService
@@ -385,7 +385,7 @@ async def retire_kiro_identity_sessions(
                     if defer_sessions:
                         # Every Kiro engine process, a founder's too: it publishes inside
                         # its permit but registers its chat after this scan.
-                        RUNTIME_OWNERSHIP.close_runtimes_to_joins(
+                        table().close_runtimes_to_joins(
                             self._deps.provider_uses_kiro_identity_store
                         )
                     # Same lock hold as the removals, not down in the shutdown
