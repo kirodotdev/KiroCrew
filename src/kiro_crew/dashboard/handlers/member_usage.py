@@ -7,11 +7,13 @@ worker sessions bound to the items of that slot's ``workstreams`` fold, and the
 runs of the scheduled jobs bound to the Bot's ``member_id`` (a ``cron:<id>`` key, or
 a reply typed in a tab linked to one, by the row's ``transcript``). Only rows at
 or after the thread binding's ``created_ts`` count, so a memory-store change (a new
-slot, a rewritten binding) starts the count again.
+slot, a rewritten binding) starts the count again; a row stamped after the read's
+now counts nowhere.
 
 Each figure follows the Daily History rule (``usage_series._report_cell``): a figure
 nothing measured is ``None`` (the page reads "Not reported"), never ``0``. The same
-rows are also summed per model, keyed by the canonical id the usage series uses. Worker
+rows are also summed per model, keyed by the canonical id the usage series uses, and
+per gateway-local calendar date of the row's ``ts``. Worker
 session keys are read from the fold STATE, never from its render, and neither they
 nor job ids leave this module.
 """
@@ -33,11 +35,12 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers.member_goals import _deny, _owner_member
 from kiro_crew.dashboard.handlers.usage import (
     SPEND_WINDOW_DAYS,
+    _parse_row_day,
     _parse_row_ts,
     _shards_in_window,
     _usage_number,
 )
-from kiro_crew.dashboard.handlers.usage_series import _add, _report_cell, _str_field
+from kiro_crew.dashboard.handlers.usage_series import _add, _day_axis, _report_cell, _str_field
 from kiro_crew.jsonl_util import bounded_records
 
 logger = logging.getLogger(__name__)
@@ -78,11 +81,14 @@ def _partial(state: dict[str, Any]) -> bool:
 
 
 def _sum_rows(
-    slots: set[str], jobs: set[str], since: float, days: int
-) -> tuple[dict[str, float], dict[str, dict[str, float]], float | None]:
-    """The period sums of the token rows whose slot is in *slots* or that ran *jobs*,
-    the same rows' credits and cost per canonical model id, and the epoch of the
-    newest of those rows (``None`` with none). FILE I/O.
+    slots: set[str], jobs: set[str], since: float, now: float, days: int
+) -> tuple[
+    dict[str, float], dict[str, dict[str, float]], dict[str, dict[str, float]], float | None
+]:
+    """The sums of the token rows stamped from *since* through *now* whose slot is in
+    *slots* or that ran *jobs*, the same rows' credits and cost per canonical model
+    id and per local date, and the epoch of the newest of those rows (``None`` with
+    none). FILE I/O.
 
     A job's row is keyed ``cron:<id>`` or ``cron:<id>:<run or agent>``, or is a reply
     whose ``transcript`` is such a key. A row matching several counts once. Newest
@@ -97,8 +103,9 @@ def _sum_rows(
 
     sums = dict.fromkeys(_SUMMED, 0.0)
     by_model: dict[str, dict[str, float]] = {}
+    by_day: dict[str, dict[str, float]] = {}
     newest: float | None = None
-    for path in _shards_in_window(days):
+    for path in _shards_in_window(days, until=now):
         try:
             with path.open("rb") as fh:
                 for line in bounded_records(fh, path, label="usage"):
@@ -115,23 +122,27 @@ def _sum_rows(
                         or ran_a_job(str(row.get("transcript") or ""))
                     ):
                         continue
-                    ts = _parse_row_ts(str(row.get("ts") or ""))
-                    if ts is None or ts < since:
+                    stamp = str(row.get("ts") or "")
+                    ts = _parse_row_ts(stamp)
+                    if ts is None or ts < since or ts > now:
                         continue
                     newest = ts if newest is None else max(newest, ts)
                     model = model_registry.canonicalize_for_provider(
                         _str_field(row, "model"), _str_field(row, "provider")
                     )
                     model_sums = by_model.setdefault(model, {"credits": 0.0, "cost": 0.0})
+                    day = _parse_row_day(stamp) or ""
+                    day_sums = by_day.setdefault(day, {"credits": 0.0, "cost": 0.0})
                     for name, field in _SUMMED.items():
                         value = _usage_number(row.get(field))
                         if value is not None and value > 0:
                             sums[name] = _add(sums[name], value)
-                            if name in model_sums:
-                                model_sums[name] = _add(model_sums[name], value)
+                            for part in (model_sums, day_sums):
+                                if name in part:
+                                    part[name] = _add(part[name], value)
         except (OSError, UnicodeDecodeError):
             continue
-    return sums, by_model, newest
+    return sums, by_model, by_day, newest
 
 
 def usage_figures(sums: dict[str, float]) -> dict[str, Any]:
@@ -161,6 +172,23 @@ def model_figures(by_model: dict[str, dict[str, float]]) -> list[dict[str, Any]]
     return entries
 
 
+def day_figures(
+    by_day: dict[str, dict[str, float]], since: float, now: float
+) -> list[dict[str, Any]]:
+    """One ``{day, credits, cost}`` per local date from *since*'s through *now*'s,
+    oldest first, a quiet date included; each pair decided as the totals are.
+    :func:`_sum_rows` counts no row after *now*, so no counted date is left out.
+    """
+    today = datetime.fromtimestamp(now).date()
+    dates = (today - datetime.fromtimestamp(since).date()).days + 1
+    entries = []
+    for day in _day_axis(dates, today):
+        sums = by_day.get(day, {"credits": 0.0, "cost": 0.0})
+        cell = _report_cell("", [sums["credits"], sums["cost"], 0, 0])
+        entries.append({"day": day, "credits": cell["credits"], "cost": cell["cost"]})
+    return entries
+
+
 def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[str, Any] | None:
     """The Usage section's answer, or ``None`` when there is none to show. FILE I/O.
 
@@ -169,7 +197,8 @@ def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[s
     cell reads ``pending`` and asks one background prime, as Credits used does.
     ``partial`` when the fold dropped rows or the job store is present but unusable.
     ``last_used`` is the newest counted row's time as a UTC ISO string, ``None``
-    when the period counts no row; ``models`` is :func:`model_figures`, ``[]`` then.
+    when the period counts no row; ``models`` is :func:`model_figures`, ``[]`` then;
+    ``by_day`` is :func:`day_figures`.
     """
     from kiro_crew.crew_log import projection, slot_prime
     from kiro_crew.crew_log.projection_catalogue import WORKSTREAMS_FOLD_NAME
@@ -196,8 +225,9 @@ def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[s
         slots = {members_mod._slot_part(slot)}
         slots.update(members_mod._slot_part(key) for key in _workstreams_bound_tasks(state))
         jobs, jobs_read = member_job_ids_from_disk(cfg.agents[member].member_id)
-        since = max(_period_start(days, time.time()), bound_at)
-        sums, by_model, newest = _sum_rows(slots, jobs, since, days)
+        now = time.time()
+        since = max(_period_start(days, now), bound_at)
+        sums, by_model, by_day, newest = _sum_rows(slots, jobs, since, now, days)
         partial = _partial(state) or not jobs_read
         last_used = None if newest is None else datetime.fromtimestamp(newest, timezone.utc)
         return {
@@ -206,6 +236,7 @@ def read_usage(cfg: KiroCrewConfig, slug: str, member: str, days: int) -> dict[s
             **usage_figures(sums),
             "last_used": last_used and last_used.isoformat(),
             "models": model_figures(by_model),
+            "by_day": day_figures(by_day, since, now),
         }
     except Exception:
         logger.debug("no usage for %r", slug, exc_info=True)

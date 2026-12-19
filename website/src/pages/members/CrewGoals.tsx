@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { SendReceiptStatus } from '../../chat-core/transport/sendTurn'
 import { createPortal } from 'react-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -12,7 +12,8 @@ import TruncatedText from '../../components/TruncatedText'
 import ErrorNotice from '../../components/ErrorNotice'
 import Modal from '../../components/Modal'
 import { MEMBER_GOALS_QUERY_PREFIX } from '../../api/membersQuery'
-import { fmtCredits, fmtCurrency, fmtDateTime, fmtList, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
+import { fmtCredits, fmtCurrency, fmtDateFields, fmtDateTime, fmtList, fmtNumber, fmtRelative, fmtUnit } from '../../i18n/format'
+import { parseLocalDay } from '../telemetryRange'
 import { cn } from '../../lib/utils'
 import { ProfilePagePushContext, ProfileTabSwitchContext } from './CrewProfilePanel'
 
@@ -236,7 +237,9 @@ export function useMemberUsage(slug: string, member: string, days: UsagePeriod) 
  *  `pausedAt` from the page's pause read, '' for anyone else or no pause. By
  *  model lists each model's credits and dollar cost, both when both are set,
  *  and is left out while the figures read At least (a dropped worker may have
- *  used a model it misses). */
+ *  used a model it misses). By day lists each date of a period of two or more
+ *  dates under the same rule, with a bar of the period's unit (credits, else
+ *  cost), and is left out with a zero bar figure. */
 function UsageSection({ slug, member, name, pausedAt }: { slug: string; member: string; name: string; pausedAt: string }) {
   const { t } = useTranslation()
   const [days, setDays] = useState<UsagePeriod>(DEFAULT_USAGE_PERIOD)
@@ -262,6 +265,11 @@ function UsageSection({ slug, member, name, pausedAt }: { slug: string; member: 
     ...(pausedAt ? [['paused-since', t('pages.membersPage.goals_usage_paused_since'), fmtDateTime(pausedAt)] as const] : []),
   ] : []
   const models = usage?.status === 'reported' && !usage.partial ? usage.models : []
+  const inCredits = usage?.status === 'reported' && usage.credits !== null
+  const barOf = (d: { credits: number | null; cost: number | null }) => inCredits ? d.credits : d.cost
+  const perDay = usage?.status === 'reported' && !usage.partial && usage.by_day.length > 1 && (usage.credits ?? usage.cost ?? 0) > 0 ? usage.by_day : []
+  const peak = Math.max(0, ...perDay.map(d => barOf(d) ?? 0)) || 1
+  const byDayTitle = t(inCredits ? 'pages.membersPage.goals_usage_credits_by_day' : 'pages.membersPage.goals_usage_cost_by_day')
   return (
     <Section title={t('pages.membersPage.goals_usage')} icon={Activity} tone="quiet" testId="crew-goals-usage">
       <div data-testid="crew-goals-usage-body" data-days={days} data-fetching={q.isFetching ? 'true' : 'false'}>
@@ -308,6 +316,32 @@ function UsageSection({ slug, member, name, pausedAt }: { slug: string; member: 
                 </div>
               ))}
             </dl>
+          </div>
+        )}
+        {perDay.length > 0 && (
+          <div className="mt-3" data-testid="crew-goals-usage-by-day">
+            <div className="text-[11px] leading-none font-semibold tracking-wide uppercase text-muted mb-2" aria-hidden="true">{byDayTitle}</div>
+            <dl className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] items-center gap-x-3 gap-y-1 m-0" aria-label={byDayTitle}>
+              {perDay.map((d, i) => (
+                <div key={d.day} className="contents" data-testid="crew-goals-usage-day">
+                  <dt className="text-[13px] text-muted tabular-nums">
+                    {i === perDay.length - 1 ? t('pages.membersPage.goals_usage_today') : fmtDateFields(parseLocalDay(d.day), { month: 'short', day: 'numeric' })}
+                  </dt>
+                  <dd className="m-0 h-1.5 rounded-full bg-border overflow-hidden" aria-hidden="true">
+                    <div className="h-full rounded-full bg-accent" style={{ width: `${((barOf(d) ?? 0) / peak) * 100}%` }} />
+                  </dd>
+                  <dd className="m-0 text-[13px] font-semibold text-text tabular-nums text-right">
+                    {(inCredits ? [
+                      d.credits === null ? '' : t('pages.membersPage.goals_spend_value', { credits: fmtCredits(d.credits) }),
+                      d.cost === null ? '' : usd(d.cost),
+                    ] : [usd(d.cost ?? 0)]).filter(Boolean).map((part, n) => (
+                      <Fragment key={n}>{n > 0 && ' · '}<span className="whitespace-nowrap">{part}</span></Fragment>
+                    ))}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <span className="block mt-2 text-[12px] text-muted leading-snug">{t('pages.membersPage.goals_usage_by_day_part')}</span>
           </div>
         )}
         <span className="block mt-2 text-[12px] text-muted leading-snug">{t('pages.membersPage.goals_usage_hint', { name })}</span>
