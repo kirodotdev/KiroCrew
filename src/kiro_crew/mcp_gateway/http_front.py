@@ -1468,7 +1468,7 @@ async def start(
 
     app = web.Application(client_max_size=_MAX_BODY_BYTES)
     app.router.add_post("/mcp/{server}", _handle_post)
-    app.router.add_get("/mcp/{server}", _handle_get)
+    app.router.add_get("/mcp/{server}", _handle_get, allow_head=False)
     app.router.add_delete("/mcp/{server}", _handle_delete)
     # The dashboard's hardened runner: a connection that has not finished a
     # request's headers within its bound is closed, and an idle keep-alive one too.

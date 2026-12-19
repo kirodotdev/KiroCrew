@@ -217,3 +217,33 @@ async def test_a_single_stream_still_gets_its_event() -> None:
     session = _session()
     session.events.put_nowait(_note(1))
     assert await finished(http_front._next_event(session), "the wait") == _note(1)
+
+
+@pytest.mark.asyncio
+async def test_a_get_that_cannot_start_leaves_the_live_stream_attached(daemon, monkeypatch):
+    headers = await _open(daemon)
+    async with aiohttp.ClientSession() as http:
+        async with http.get(daemon.url, headers=headers) as live:  # type: ignore[attr-defined]
+            assert live.status == 200
+            real = aiohttp.web.StreamResponse.prepare
+
+            async def gone(self, request):
+                raise ConnectionResetError("the client went away")
+
+            monkeypatch.setattr(aiohttp.web.StreamResponse, "prepare", gone)
+            async with aiohttp.ClientSession() as other:
+                with pytest.raises(aiohttp.ClientError):  # its handler raised in prepare
+                    await other.get(daemon.url, headers=headers)  # type: ignore[attr-defined]
+            monkeypatch.setattr(aiohttp.web.StreamResponse, "prepare", real)
+            daemon.send.set()
+            got = await finished(_events(live, 2), "both events on the live stream")
+    assert got == [_ELICIT, _NOTE]
+    assert not [m for m in daemon.got if m.get("id") == "srv-1"]  # no refusal answered
+
+
+@pytest.mark.asyncio
+async def test_a_head_request_is_refused(daemon):
+    headers = await _open(daemon)
+    async with aiohttp.ClientSession() as http:
+        async with http.head(daemon.url, headers=headers) as resp:  # type: ignore[attr-defined]
+            assert resp.status == 405

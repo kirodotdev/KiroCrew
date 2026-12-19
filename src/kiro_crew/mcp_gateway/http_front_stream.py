@@ -54,11 +54,11 @@ async def _handle_get(request: Any) -> Any:
         session = await front._rejoin(request, grant, server, session_id)
     if session is None or session.server != server:
         return front._refuse(request, 405 if grant in front._GRANTS.values() else 401)
+    response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+    await response.prepare(request)  # a GET that cannot start ends no stream
     if (getter := getattr(session, "getter", None)) is not None:
         getter.cancel()  # one stream per session: the earlier one takes nothing more
     session.stream = me = object()
-    response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
-    await response.prepare(request)
     while not session.closed and session.stream is me:
         msg = await _next_event(session)
         if msg is None:
