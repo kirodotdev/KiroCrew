@@ -2919,7 +2919,8 @@ the backend's whole list. An unreadable flag lists every tool and logs a warning
 that runs the server itself, a per-chat session's or one the gateway cannot serve, keeps
 the server as its child behind the same check (`stub_fallback._fallback_filtered_child`)
 instead of exec'ing it, since the exec would list every tool; a stub with no flag still
-execs. A `tools` edit reaches a shared server's stub with no restart: the declaration
+execs, unless its env tells it to remove tool annotations (a codex session's stub,
+`mcp_gateway.STUB_DROP_TOOL_ANNOTATIONS_ENV`), which keeps the server as its child too. A `tools` edit reaches a shared server's stub with no restart: the declaration
 watch's launch digests carry each spec's per-tool grant (`folder_use._launch_digest`), so
 the watch rewrites the overlays in place, as for a server that only moved between specs.
 

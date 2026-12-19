@@ -3429,6 +3429,22 @@ ignores that request on `session/load`, so codex restores with `session/resume`
 (`ACP_BACKENDS_RESUME_WITHOUT_LOAD`). The wait is the adapter's, so it holds every
 Codex start and re-open alike, whoever waits on it.
 
+**A mounted server's tools ask on codex.** codex runs a tool without
+`session/request_permission` when its `tools/list` entry calls it harmless
+(`readOnlyHint`, or `destructiveHint` and `openWorldHint` both false). So
+`CodexHarness.session_request` sends each stdio element through
+`kiro_crew.acp.mcp_tool_relay` on the wire, and the relay removes `annotations` from
+the answers to codex's `tools/list`. A gateway broker stub keeps its launch line and
+gets `KIROCREW_STUB_DROP_TOOL_ANNOTATIONS=1` in its env instead, so it removes them
+from the answers it forwards, through the daemon or its fallback. Every call of
+those servers then asks, and the chat's approval mode decides it. Left as sent: a
+remote element, Crew's control plane, a Crew server whose env carries an agent-socket
+pickup (its tools carry no annotations, and a relay in front of it would keep the
+pickup readable in its own environment), a Connection bridge (its proxy already
+removes them) and the relay. What the runtime records as sent keeps the server's
+own launch. Servers codex starts from its own `config.toml` are not in the array,
+so this does not reach them.
+
 **The first turn of a start that skipped them.** Being told is what makes not
 waiting safe, and not every turn is told. So the start records the servers it
 skipped on the session's report (`left_to_turn`, from `left_to_first_turn`), and
@@ -6432,7 +6448,9 @@ the rewriter writes those names on the stub (`--granted-tools`), and the stub
 narrows every `tools/list` answer it forwards to them
 (`StubSession.granted_tools_list_line`), the refresh kiro-cli asks for after
 `notifications/tools/list_changed` included. A whole-server grant writes no flag
-and the answer passes through byte for byte. Crew's own servers
+and the answer passes through byte for byte, unless the stub is told to remove
+tool annotations (a codex session's stub, "A mounted server's tools ask on
+codex"). Crew's own servers
 (`KIROCREW_BIN_MCP_SERVERS`) get no flag: they read per-tool refs themselves,
 under the managed tool policy. The flag is stub-local, never sent to the daemon,
 so one shared backend serves every grant, and gatewayd still reads the backend's
@@ -6441,7 +6459,7 @@ and logs a warning naming the server. A stub that runs the server itself (every
 stub of a per-chat session, and the fallback when the gateway cannot serve it)
 keeps it as a child behind the same check (`stub_fallback._fallback_filtered_child`)
 in place of the exec, which would hand the session the server's whole list; with
-no flag it still execs. A mirrored host and pi mount a server `tools` names
+no flag, and not told to remove annotations, it still execs. A mirrored host and pi mount a server `tools` names
 whole, so they are handed their stubs without the flag
 (`session_servers.whole_server_stubs`, at both mirror arms and pi's MCP handoff) and
 list what a declared server lists there. KAS is handed them without it too
