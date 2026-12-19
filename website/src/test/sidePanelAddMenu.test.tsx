@@ -480,6 +480,27 @@ describe('workspace tab close menu', () => {
     expect(screen.getByRole('tab', { name: /gone.md/ })).toBeTruthy()
   })
 
+  it('names an edited file whose disk copy is gone as a last copy, not only as unsaved edits', async () => {
+    // The buffer holds the whole file once its disk copy is gone, so the batch
+    // warns that the file itself is lost, as the single × does.
+    fileReadMock.mockResolvedValue({ ok: false, status: 404, text: '', binary: false, truncated: false, redacted: false, lossy: false })
+    renderPanel()
+    act(() => {
+      panelController.openFile('/tmp/gone-draft.md', 'saved')
+      panelController.patchTab('file:/tmp/gone-draft.md', { content: 'unsaved' })
+      panelController.openView('browser')
+    })
+    fireEvent.contextMenu(screen.getByRole('tab', { name: /Preview/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close all tabs' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('These files are not on disk; closing them discards their only remaining copy.')).toBeTruthy()
+    expect(within(dialog).queryByText('These files have unsaved edits that will be lost.')).toBeNull()
+    expect(within(dialog).getByText('gone-draft.md')).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: 'Discard and close' })).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('tab', { name: /gone-draft.md/ })).toBeTruthy()
+  })
+
   it('closes a tab holding only the seeded "file not found" placeholder without asking', async () => {
     // The placeholder is no copy of the file, so its gone disk copy leaves nothing to keep.
     fileReadMock.mockResolvedValue({ ok: false, status: 404, text: '', binary: false, truncated: false, redacted: false, lossy: false })
