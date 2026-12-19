@@ -112,7 +112,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         "_TOKEN_USER_CLASS",
         "_process_token_sid",
         "_process_token_sid_unguarded",
+        "_process_token_sids_unguarded",
         "process_owner_sid",
+        "process_owner_sid_and_integrity",
         "_TOKEN_SID_CACHE",
         "current_user_sid",
         "make_owner_only_dir",
@@ -492,7 +494,7 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     (_LOCK, "release_lock"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_LOCK, "try_acquire_lock_or_raise"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_OWNER, "_process_token_sid"): (_PC, ("IS_POSIX",)),
-    (_OWNER, "_process_token_sid_unguarded"): (
+    (_OWNER, "_process_token_sids_unguarded"): (
         _PC,
         ("_PROCESS_QUERY_LIMITED_INFORMATION", "_TokenUser", "ctypes"),
     ),
@@ -500,6 +502,7 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     (_OWNER, "mkdir_with_user_entry"): (_PC, ("IS_POSIX", "ctypes")),
     (_OWNER, "path_writable_by_current_user"): (_PC, ("IS_POSIX", "_ACCESS_HONOURS_EFFECTIVE_IDS")),
     (_OWNER, "process_owner_sid"): (_PC, ("IS_POSIX",)),
+    (_OWNER, "process_owner_sid_and_integrity"): (_PC, ("IS_POSIX",)),
     (_OWNER, "restrict_dir_to_owner"): (_PC, ("IS_POSIX",)),
     (_OWNER, "restrict_to_owner"): (_PC, ("IS_POSIX",)),
     (_OWNER, "stat_owned_by_current_user"): (_PC, ("IS_POSIX",)),
