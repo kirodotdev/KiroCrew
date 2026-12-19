@@ -34,6 +34,7 @@ from kiro_crew.cron_service.model import (
     CronJob,
     CronSchedule,
     parked_by_its_run,
+    used_servers_field,
 )
 from kiro_crew.cron_service.schedule import pin_random_cron_fields
 from kiro_crew.cron_service.zone_default_migration import (
@@ -438,6 +439,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         target_session_key=_guard_str("target_session_key"),
         project_path=_guard_str("project_path"),
         model=_guard_str("model"),
+        mcp_servers_used=used_servers_field(j.get("mcp_servers_used")),
         last_retry_count=_guard_num("last_retry_count", 0),
         last_retry_run_ts=_guard_num("last_retry_run_ts", 0.0),
         run_generation=_guard_num("run_generation", 0),
@@ -708,6 +710,9 @@ def job_record(j: CronJob) -> dict[str, Any]:
     # kind saves to the bytes an older build wrote.
     if j.last_error_kind:
         record["last_error_kind"] = j.last_error_kind
+    # The servers its agent runs called, by the same rule.
+    if j.mcp_servers_used:
+        record["mcp_servers_used"] = dict(j.mcp_servers_used)
     return record
 
 
@@ -718,7 +723,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
 #: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
-#: ``limit_hold_until``, ``wait_for_host_sign_in`` (written only when off), and a
+#: ``limit_hold_until``, ``wait_for_host_sign_in`` (written only when off),
+#: ``mcp_servers_used``, and a
 #: non-default ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
 #: at the default). A record key outside this set came from a newer build. A key
 #: inside it is this build's to write or to omit, so a value this build cleared
@@ -750,6 +756,7 @@ _KNOWN_JOB_KEYS = frozenset(
             channel_type="-",
             target_id="-",
             last_error_kind="-",
+            mcp_servers_used={"-": 0},
             auto_pause_after_failures=0,
             alert_after_failures=2,
             acked_item_ids=["-"],

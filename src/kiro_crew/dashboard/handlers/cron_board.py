@@ -220,7 +220,10 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
 
     def _build() -> str:
         from kiro_crew.cron_service.auto_vouch import withheld_note
+        from kiro_crew.cron_service.mcp_check import McpCheck, missing_mcp_servers
 
+        # One read of each MCP source for the whole list.
+        mcp_check = McpCheck()
         data = [
             {
                 "id": j.id,
@@ -321,6 +324,14 @@ async def _jobs_response(request: web.Request, job_id: str | None) -> web.Respon
                 # A cron expression that matches no calendar date (`0 0 31 2 *`):
                 # saved as given, so the page says the job never runs.
                 "never_runs": never_fires(j.schedule),
+                # The MCP servers and sign-ins the job needs that its agent lacks
+                # (cron_service/mcp_check), or None: the row names them. `code` is
+                # one of mcp_check's fixed reason codes, which the page translates.
+                "mcp_missing": [
+                    {"server": _r(m.server), "reason": _r(m.reason), "code": m.code}
+                    for m in missing_mcp_servers(j, mcp_check)
+                ]
+                or None,
                 # Why `next_run_ts` may sit later than the schedule says: a job
                 # that keeps failing with auto-pause off (or a raised limit) backs
                 # off, and compute_next_run_ts already returns the shifted time.

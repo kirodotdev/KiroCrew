@@ -49,6 +49,10 @@ export interface CronJob {
   /** True when the cron expression matches no calendar date (`0 0 31 2 *`), so
    *  the job never runs. Absent on an older gateway. */
   never_runs?: boolean
+  /** MCP servers and sign-ins the job needs that its agent lacks. The page
+   *  translates `code`, and shows `reason` (the backend's English line) when
+   *  `code` is absent (an older gateway) or unknown. */
+  mcp_missing?: { server: string; reason: string; code?: 'not_set_up' | 'switched_off' | 'not_signed_in' | 'program_not_found' }[] | null
   /** The zone the cron expression's hour/minute fields are read in: an IANA name,
    * or 'local' (the zone of the computer Kiro Crew runs on, wherever it is). Absent
    * / null when the job names none and takes the default zone. */
