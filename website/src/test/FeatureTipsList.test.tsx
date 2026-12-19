@@ -70,7 +70,7 @@ describe('FeatureTipsList', () => {
       tips: [{
         id: 'secrets-vault',
         title: 'Store credentials in the encrypted vault',
-        body: 'For a command-based stdio MCP server, save the credential under **Settings > Secrets**, route the server through **MCP Management**, approve its launch, and restart Crew to use **secret://KEY** in its environment. HTTP/SSE servers cannot use this routing path.',
+        body: 'For a command-based stdio MCP server, save the credential under **Settings > Secrets**, route the server through **MCP Servers**, approve its launch, and restart Crew to use **secret://KEY** in its environment. HTTP/SSE servers cannot use this routing path.',
         action: { kind: 'route', label: 'Open Secrets settings', route: '/settings/secrets' },
       }],
     })
