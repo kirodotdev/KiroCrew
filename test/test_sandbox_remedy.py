@@ -786,6 +786,8 @@ class TestHostRefusalFollowsTheProbeToken:
 
         message = self._refusal_text()
 
-        assert sb.remedy_guidance(token) in message
+        remedy = sb.remedy_guidance(token).removesuffix(sb._MOUNT_DENIED_OPTOUT).rstrip()
+        assert remedy in message
         assert "This host is GOVERNED" in message
         assert "As a last resort" not in message
+        assert "sandbox_allow_unsandboxed_exec=true" not in message

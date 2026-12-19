@@ -37,6 +37,7 @@ from kiro_crew.sandbox_delegation import (
     kiro_internal_sandbox_enabled,
 )
 from kiro_crew.sandbox_probe import (
+    _MOUNT_DENIED_OPTOUT,
     _PROBE_TRANSIENT_RETRY_DELAY_SECS,
     _WARM_JOIN_TIMEOUT_SECS,
     REMEDY_MOUNT_DENIED,
@@ -1287,9 +1288,12 @@ def wrap_argv(
                 # prints for it (remedy_guidance), not the AppArmor or generic text
                 # _no_backend_guidance picks from the host's sysctl alone. The
                 # mount_denied text already ends with the opt-out; a mandating floor
-                # drops it from the other two, as _no_backend_guidance does.
+                # drops the opt-out from all three, as _no_backend_guidance does.
                 guidance = _linux_remedy_guidance(probe_remedy)
-                if probe_remedy != REMEDY_MOUNT_DENIED and not floor_mandates_sandbox:
+                if probe_remedy == REMEDY_MOUNT_DENIED:
+                    if floor_mandates_sandbox:
+                        guidance = guidance.removesuffix(_MOUNT_DENIED_OPTOUT).rstrip() + ". "
+                elif not floor_mandates_sandbox:
                     guidance += _unsandboxed_optout()
             else:
                 # Under a mandating floor, drop the opt-out sentence but keep the

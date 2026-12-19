@@ -461,6 +461,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _CLONE_NEWUSER,
         _LINUX_REMEDY_GUIDANCE,
         _MAX_USER_NAMESPACES_PATH,
+        _MOUNT_DENIED_OPTOUT,
         _PROBE_CHILD_FD_SWEEP_CAP,
         _PROBE_CHILD_GONE_ERRNOS,
         _PROBE_HANDSHAKE_TIMEOUT_SECS,
