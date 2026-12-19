@@ -66,7 +66,9 @@ def _environment_identity() -> dict[str, str]:
     * ``platform`` -- OS and machine; the vendored llama.cpp payload differs per
       architecture, and so does BLAS.
     * ``sqlite`` -- the FTS5 tokenizer lives here, and the keyword fallback path is
-      scored by it.
+      scored by it. Read from the driver the store opens its database through
+      (``kiro_crew._sqlite_compat``: ``pysqlite3``'s bundled SQLite when installed),
+      not from the stdlib module, which that store may never touch.
     * ``numpy`` -- the cosine path's arithmetic, including which BLAS it binds.
 
     Pinning the full dependency set would be stricter and, with no lockfile in this
@@ -76,8 +78,9 @@ def _environment_identity() -> dict[str, str]:
     make the common causes visible rather than silent.
     """
     import platform
-    import sqlite3
     import sys
+
+    from kiro_crew._sqlite_compat import sqlite3
 
     identity = {
         "python": platform.python_version(),
@@ -407,8 +410,13 @@ def _excluded_phrase(m: RetrievalAggregate) -> str:
     return f", excluded {m.skipped_unscorable} ({' and '.join(parts)})"
 
 
-def format_report(outcome: RunResult, *, k_values: Sequence[int] = (1, 5, 8, 10)) -> str:
-    """Markdown, with the caveats above the numbers rather than in a footnote."""
+def format_report(outcome: RunResult, *, k_values: Sequence[int] | None = None) -> str:
+    """Markdown, with the caveats above the numbers rather than in a footnote.
+
+    ``k_values`` picks the rows. Left out, each level walks every cut-off the run
+    computed (the keys of its measurable counts), so a cut-off the JSON report
+    carries is never missing here: it gets a row, or the "omitted" line below.
+    """
     m = outcome.metrics
     out: list[str] = [
         f"# {outcome.corpus_name} / {outcome.corpus_variant} — retrieval",
@@ -435,7 +443,20 @@ def format_report(outcome: RunResult, *, k_values: Sequence[int] = (1, 5, 8, 10)
         ("turn", m.turn, m.turn_measurable),
     ):
         if not block:
+            if k_values is None and counts:
+                # Scored queries, and no cut-off at this level measurable for any of
+                # them. The window reason below does not hold here on its own: a query
+                # with no gold at this level is measurable at no cut-off.
+                out += [
+                    f"## {level}-level",
+                    "",
+                    f"k = {', '.join(str(k) for k in sorted(counts))} omitted: every "
+                    f"scored query has no gold {level} or fewer than {min(counts)} "
+                    f"distinct {level}s in its retrieval window.",
+                    "",
+                ]
             continue
+        level_ks = sorted(counts) if k_values is None else k_values
         rows: list[tuple[str, ...]] = [
             (
                 str(k),
@@ -445,13 +466,14 @@ def format_report(outcome: RunResult, *, k_values: Sequence[int] = (1, 5, 8, 10)
                 f"{block.get(f'recall_micro@{k}', 0.0):.3f}",
                 f"{block.get(f'ndcg@{k}', 0.0):.3f}",
             )
-            for k in k_values
+            for k in level_ks
             if f"recall_all@{k}" in block
         ]
-        # A cut-off the fragment window never exposed is absent from `block`. Name
-        # it rather than let it vanish -- a silently missing row reads as "not
-        # requested", when in fact it was requested and found unmeasurable.
-        omitted = [str(k) for k in k_values if k in counts and f"recall_all@{k}" not in block]
+        # A cut-off measurable for no query is absent from `block`. Name it rather
+        # than let it vanish -- a silently missing row reads as "not requested". A
+        # query with no gold at this level is measurable at no cut-off, however wide
+        # its window, so the reason names gold and window together.
+        omitted = [str(k) for k in level_ks if k in counts and f"recall_all@{k}" not in block]
         if rows:
             out += [
                 f"## {level}-level",
@@ -463,8 +485,8 @@ def format_report(outcome: RunResult, *, k_values: Sequence[int] = (1, 5, 8, 10)
             ]
             if omitted:
                 out += [
-                    f"k = {', '.join(omitted)} omitted: the retrieval window never "
-                    f"exposed that many distinct {level}s for any query, so the "
+                    f"k = {', '.join(omitted)} omitted: no query with a gold {level} "
+                    f"had that many distinct {level}s in its retrieval window, so the "
                     "cut-off is bounded by the window rather than by the ranker. "
                     "Enlarging the window would change what MMR reranks and "
                     "measure a different configuration.",
@@ -473,12 +495,17 @@ def format_report(outcome: RunResult, *, k_values: Sequence[int] = (1, 5, 8, 10)
 
     if m.by_category:
         cat_rows: list[tuple[str, ...]] = [
-            (cat, _metric_cell(blk, "recall_all@5"), _metric_cell(blk, "ndcg@5"))
+            (
+                cat,
+                str(blk["measurable@5"]) if "measurable@5" in blk else ABSENT,
+                _metric_cell(blk, "recall_all@5"),
+                _metric_cell(blk, "ndcg@5"),
+            )
             for cat, blk in m.by_category.items()
         ]
         out += [
             "## By category (session-level, k=5)",
-            _table(cat_rows, ("category", "recall_all@5", "ndcg@5")),
+            _table(cat_rows, ("category", "queries", "recall_all@5", "ndcg@5")),
             "",
         ]
         if any(ABSENT in row for row in cat_rows):
@@ -726,8 +753,30 @@ def compare_reports(baseline: dict, candidate: dict, *, k: int = 5) -> str:
     bn = _measurable_count(_section(baseline, "metrics"), "session_measurable", k)
     cn = _measurable_count(_section(candidate, "metrics"), "session_measurable", k)
 
+    # The config check above has shown both retrieval configs equal, so the baseline's
+    # cut-offs are both runs' cut-offs. A -k outside them is one the harness never
+    # computes (a re-run computes the same set), but only a report that has a usable
+    # count for each of them and no entry for -k is whole; any other is damaged or stale.
+    computed = _section(baseline, "config", "retrieval").get("k_values")
+    computed_ks = (
+        computed
+        if isinstance(computed, list)
+        and computed
+        and all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in computed)
+        else []
+    )
+    whole = all(
+        str(k) not in _section(m, "session_measurable")
+        and all(_measurable_count(m, "session_measurable", v) is not None for v in computed_ks)
+        for m in (_section(baseline, "metrics"), _section(candidate, "metrics"))
+    )
     population_note: str | None = None
-    if bn is None or cn is None:
+    if whole and computed_ks and k not in computed_ks:
+        population_note = (
+            f"@{k} is not a cut-off these runs computed; they computed "
+            f"k = {', '.join(str(v) for v in computed_ks)}. Pass one of those with -k."
+        )
+    elif bn is None or cn is None:
         population_note = (
             f"one or both reports are missing a usable per-cut-off "
             f"`session_measurable` count for @{k} (absent, non-numeric or negative), "

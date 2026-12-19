@@ -12,13 +12,14 @@ class binds it by name, so it reads and writes the session's own state on the in
 and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
-``_claude_held_project_servers``, ``_claude_inline_settings``,
-``_claude_local_memory_held``, ``_claude_local_settings_excluded``,
+``_claude_held_project_servers``, ``_claude_inline_project_asks``,
+``_claude_inline_settings``, ``_claude_local_memory_held``,
+``_claude_local_settings_excluded``, ``_claude_own_asks_past_budget``, ``_claude_own_prompt``,
 ``_claude_project_mcp_unreadable``, ``_claude_project_memory_loaded``,
 ``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``,
-``_claude_side_read_denies``, ``_claude_start_response``,
+``_claude_sent_settings_over_stdin``, ``_claude_side_read_denies``, ``_claude_start_response``,
 ``_claude_tools_withheld_reason``, ``_claude_worker_builtin_tools``,
-``claude_mode_pinned_notice``.
+``_harness_native_documents``, ``claude_mode_pinned_notice``.
 
 Instance fields read: ``_agent``, ``_agent_version``, ``_agent_version_read``,
 ``_claude_code_pinned``, ``_claude_credential_asks``,
@@ -40,7 +41,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import launch as launch_mod
@@ -49,11 +50,17 @@ from kiro_crew.acp.claude_settings_sources import (
     project_file_keeps_its_mode,
     read_claude_settings_bytes,
 )
+from kiro_crew.acp.claude_spec_prompt import (
+    claude_spec_prompt,
+    native_prompt_key,
+    system_prompt_meta,
+)
 from kiro_crew.acp.client_claude_file_asks import (  # noqa: F401  (facade surface)
     _GITIGNORE_PATTERN_CHARS,
     _carry_own_file_asks,
     _claude_root_pattern,
     _fit_inline_own_file_asks,
+    _note_own_asks_past_budget,
     _own_claude_file_asks,
 )
 from kiro_crew.acp.client_permissions import _scrub_observed
@@ -150,9 +157,10 @@ _CLAUDE_WITHHELD_PROJECT_FILE = (
     "folder, then start a new session.",
 )
 
-#: The system prompt a claude session whose spec declares ``"tools": []`` runs on in
-#: place of Claude Code's coding preset (``_claude_session_meta``), for every agent
-#: but ``kirocrew-lite``, which gets ``kas_prompt._KAS_FALLBACK_PROMPT``.
+#: The system prompt a claude session whose spec declares ``"tools": []`` and carries
+#: no prompt of its own runs on in place of Claude Code's coding preset
+#: (``_claude_session_meta``), for every agent but ``kirocrew-lite``, which gets
+#: ``kas_prompt._KAS_FALLBACK_PROMPT``.
 _CLAUDE_TOOL_LESS_PROMPT = (
     "You have no tools: you cannot read files, run commands or browse. Answer from "
     "the conversation alone, in the format the request asks for, and never write "
@@ -301,6 +309,65 @@ def _fits_credential_ask_argv_budget(settings: dict[str, Any]) -> bool:
     return len(text.encode("utf-8", "surrogatepass")) <= _CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET
 
 
+def _claude_adapter_version(client: object) -> str:
+    """The claude-agent-acp version *client* is judged on: its handshake's once read,
+    before that the version its launch read off disk (``_claude_adapter_disk_version``)."""
+    if getattr(client, "_agent_version_read", False):
+        return getattr(client, "_agent_version", "") or ""
+    return getattr(client, "_claude_adapter_disk_version", "") or ""
+
+
+def _claude_settings_over_stdin(client: object) -> bool:
+    """Whether *client*'s settings go over stdin rather than in ``--settings``.
+
+    Only a client that starts again when Claude Code refuses them
+    (``_claude_restarts_on_stdin_refusal``, the per-session ``ClaudeAcpClient``)
+    sends them that way, on an adapter ``claude_mod.settings_go_over_stdin``
+    accepts, until Claude Code refused this session's stdin delivery
+    (``_claude_settings_in_flag``). A session on the shared runtime has no such start
+    again, so it keeps the flag. Only this session's own start writes that refusal, so
+    nothing another session does changes its delivery.
+    """
+    return (
+        bool(getattr(client, "_claude_restarts_on_stdin_refusal", False))
+        and not getattr(client, "_claude_settings_in_flag", False)
+        and claude_mod.settings_go_over_stdin(_claude_adapter_version(client))
+    )
+
+
+def _inline_settings_for_delivery(
+    client: ClaudeAcpClient, inline: dict[str, Any]
+) -> dict[str, Any]:
+    """A copy of the exclusion's *inline* settings with the own file asks it can carry.
+
+    Judged as the envelope is built, on the delivery it names
+    (:func:`_claude_settings_fit`): over stdin every ask goes; in the flag, past the
+    budget, the write-protected asks go first, then the credential-path asks
+    (``_fit_inline_own_file_asks``). A Side Chat carries deny rules for the credential
+    paths instead, so both sets go. A project file's own asks always stay
+    (``_claude_inline_project_asks``). Copied: the exclusion keeps *inline* whole.
+    """
+    settings = copy.deepcopy(inline)
+    _fit_inline_own_file_asks(
+        client,
+        settings,
+        set(getattr(client, "_claude_inline_project_asks", ())),
+        side=getattr(client, "_side_read_only", False),
+        fits=lambda candidate: _claude_settings_fit(client, candidate),
+        log_credential_over=_log_credential_asks_over_argv_budget,
+    )
+    return settings
+
+
+def _claude_settings_fit(client: ClaudeAcpClient, settings: dict[str, Any]) -> bool:
+    """Whether *client*'s envelope *settings* can go as they are.
+
+    Over stdin (:func:`_claude_settings_over_stdin`) any size can; in the flag,
+    only within :data:`_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET`.
+    """
+    return _claude_settings_over_stdin(client) or _fits_credential_ask_argv_budget(settings)
+
+
 def _held_rules_fit_argv_budget(client: ClaudeAcpClient) -> bool:
     """Whether the rules the folder's settings hold would carry inline fit the budget.
 
@@ -314,6 +381,22 @@ def _held_rules_fit_argv_budget(client: ClaudeAcpClient) -> bool:
 
     hold = project_settings_hold(client._work_dir, local_is_crews=False)
     return _fits_credential_ask_argv_budget(carry_held_rules(None, hold))
+
+
+def _side_chat_settings(settings: Any, read_denies: Iterable[str]) -> dict[str, Any]:
+    """A copy of *settings* with a Side Chat's read ask rules, deny rules and hooks off."""
+    side_settings = dict(settings or {})
+    side_permissions = dict(side_settings.get("permissions") or {})
+    ask = list(side_permissions.get("ask") or [])
+    ask.extend(rule for rule in _CLAUDE_SIDE_READ_ONLY_ASK_RULES if rule not in ask)
+    side_permissions["ask"] = ask
+    deny = list(side_permissions.get("deny") or [])
+    carried = set(deny)
+    deny.extend(rule for rule in read_denies if rule not in carried)
+    side_permissions["deny"] = deny
+    side_settings["permissions"] = side_permissions
+    side_settings["disableAllHooks"] = True
+    return side_settings
 
 
 def _log_credential_asks_over_argv_budget() -> None:
@@ -613,10 +696,10 @@ def _exclude_foreign_local_settings(
         least,
         project_asks,
         side=True,
-        fits=_fits_credential_ask_argv_budget,
+        fits=lambda settings: _claude_settings_fit(self, settings),
         log_credential_over=_log_credential_asks_over_argv_budget,
     )
-    self._claude_rules_past_budget = not _fits_credential_ask_argv_budget(least)
+    self._claude_rules_past_budget = not _claude_settings_fit(self, least)
     if (
         self._claude_rules_past_budget
         and self._claude_stdin_settings_refused
@@ -632,18 +715,11 @@ def _exclude_foreign_local_settings(
         )
         self._claude_tools_withheld_reason = _CLAUDE_WITHHELD_RULES_TOO_LONG
         return False
-    # Inline settings ride the command line, and a Side Chat adds deny rules for the
-    # credential paths to them. Crew's own copies of its file asks go as they must, a
-    # sibling Crew seed's copy with them (_project_settings_restrictions_for).
-    _fit_inline_own_file_asks(
-        self,
-        inline,
-        project_asks,
-        side=getattr(self, "_side_read_only", False),
-        fits=_fits_credential_ask_argv_budget,
-        log_credential_over=_log_credential_asks_over_argv_budget,
-    )
+    # Kept whole: which of Crew's own file asks the command line can carry depends on
+    # the delivery the envelope names, known only once the handshake has read the
+    # adapter's version (_inline_settings_for_delivery).
     self._claude_inline_settings = inline
+    self._claude_inline_project_asks = frozenset(project_asks)
     self._claude_local_settings_excluded = True
     self._claude_project_tier_by_hold = by_hold
     if requested in _CLAUDE_GATE_ESCAPING_MODES:
@@ -682,11 +758,7 @@ def _claude_adapter_below_setting_sources_floor(self: ClaudeAcpClient) -> bool:
     handshake. Unknown reads as below the floor, so the exclusion is never taken
     on a guess.
     """
-    if getattr(self, "_agent_version_read", False):
-        version = getattr(self, "_agent_version", "")
-    else:
-        version = getattr(self, "_claude_adapter_disk_version", "")
-    return not _claude_adapter_honours_setting_sources(version)
+    return not _claude_adapter_honours_setting_sources(_claude_adapter_version(self))
 
 
 def _note_claude_adapter_version(self: ClaudeAcpClient) -> None:
@@ -740,7 +812,7 @@ def _claude_below_floor_refusal(
     """
     floor = ".".join(str(part) for part in CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION)
     named = f"claude-agent-acp {_scrub_observed(version)}" if version else ""
-    upgrade = f"npm i -g {claude_mod.CLAUDE_ACP_NPM_PKG}"
+    upgrade = CLAUDE_ACP_TESTED_INSTALL
     if _claude_held_setting_tiers(client) and not _claude_needs_options_besides_holds(client):
         # The folder's own settings files are the one need (beside any held
         # servers): turning them on removes it, so the text names that way.
@@ -842,12 +914,12 @@ def _log_claude_adapter_below_floor(
         "%s %s and claude-agent-acp reported version %r, not "
         "verified to honour settingSources (needs %s or newer), so the file cannot "
         "be left out; the session runs without Crew's MCP tools. Upgrade with "
-        "'npm i -g %s'.",
+        "'%s'.",
         local_settings,
         whose,
         _scrub_observed(getattr(self, "_agent_version", "")),
         floor,
-        claude_mod.CLAUDE_ACP_NPM_PKG,
+        CLAUDE_ACP_TESTED_INSTALL,
     )
 
 
@@ -897,7 +969,8 @@ async def _prepare_claude_credential_asks(client: ClaudeAcpClient) -> None:
 
 
 async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
-    """Read the session's project-server holds and its Bot's held-limit asks off the loop.
+    """Read the session's project-server holds, its Bot's held-limit asks and the
+    agent's own prompt off the loop.
 
     ``mate_held_rules.claude_ask_rules`` reads the migration ledger and the
     session's execution record from disk. Any session attributed to a Bot with
@@ -915,6 +988,7 @@ async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
     if not key:
         self._claude_held_asks = ()
         self._claude_held_mcp = False
+        await _prepare_claude_own_prompt(self, getattr(self, "_session_agent_spec", None))
         return
     servers: list[str] = [
         str(e["name"])
@@ -924,6 +998,21 @@ async def _prepare_claude_held_asks(self: ClaudeAcpClient) -> None:
     asks = await asyncio.to_thread(mate_held_rules.claude_ask_rules, key, servers)
     self._claude_held_asks = tuple(asks)
     self._claude_held_mcp = await asyncio.to_thread(mate_held_rules.claude_holds_mcp, key)
+    await _prepare_claude_own_prompt(self, getattr(self, "_session_agent_spec", None))
+
+
+async def _prepare_claude_own_prompt(self: ClaudeAcpClient, spec: object) -> None:
+    """Resolve the agent's own prompt for the envelope (:func:`claude_spec_prompt`),
+    off the loop: it reads the session's execution record and a ``file://`` prompt."""
+    key = getattr(self, "_session_key", None) or ""
+    work_dir = getattr(self, "_work_dir", None)
+    self._claude_own_prompt = await asyncio.to_thread(
+        claude_spec_prompt,
+        getattr(self, "_agent", None),
+        spec,
+        key,
+        os.fspath(work_dir) if work_dir else None,
+    )
 
 
 async def _prepare_claude_project_settings_hold(client: ClaudeAcpClient) -> None:
@@ -1041,6 +1130,10 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     (``kas_prompt._KAS_FALLBACK_PROMPT``), on any other agent
     :data:`_CLAUDE_TOOL_LESS_PROMPT`.
 
+    A named agent whose spec carries a prompt of its own gets it as
+    ``systemPrompt`` instead (:mod:`kiro_crew.acp.claude_spec_prompt`): in place of
+    the preset when the session has no tools, appended to it otherwise.
+
     A Bot's worker session (``members.is_crewmate_worker_session``) gets
     ``strictMcpConfig`` too, so a worker runs only the servers its spec grants.
     One whose crewmate file excludes a native tool, and a named agent whose spec
@@ -1084,9 +1177,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     """
     # Cleared first: an envelope that raises below is never sent.
     self._claude_project_memory_loaded = False
+    self._claude_own_asks_past_budget = False
     self._claude_local_memory_held = None
     options: dict[str, Any] = {}
     shipped_hold: Any = None
+    held_seed_hold: Any = None
     excluded = getattr(self, "_claude_local_settings_excluded", False) or getattr(
         self, "_session_mcp_excludes_local", False
     )
@@ -1097,7 +1192,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         if not isinstance(inline, dict):
             inline = getattr(self, "_session_mcp_inline_settings", None)
         if isinstance(inline, dict) and inline:
-            options["settings"] = dict(inline)
+            options["settings"] = _inline_settings_for_delivery(self, inline)
         if getattr(self, "_claude_project_tier_by_hold", False):
             # Beside a sibling's seed the folder's hold decides ``settings.json``: it
             # loads once the owner's yes covers it, else its rules ride inline.
@@ -1126,6 +1221,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
             from kiro_crew.agent_sdk.claude_project_settings_gate import carry_held_rules
 
             options["settings"] = carry_held_rules(options.get("settings"), hold)
+        if isinstance(seed, dict) and seed:
+            held_seed_hold = hold
     held_project = getattr(self, "_claude_held_project_servers", ())
     if held_project:
         carried_settings = dict(options.get("settings") or {})
@@ -1183,7 +1280,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         carried_settings = _carry_own_file_asks(
             self,
             dict(options.get("settings") or {}),
-            _fits_credential_ask_argv_budget,
+            lambda settings: _claude_settings_fit(self, settings),
             _log_credential_asks_over_argv_budget,
         )
         if carried_settings:
@@ -1273,24 +1370,13 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         options["tools"] = list(CLAUDE_READ_ONLY_BUILTINS)
         options["strictMcpConfig"] = True
         options["allowDangerouslySkipPermissions"] = False
-        side_settings = dict(options.get("settings") or {})
-        side_permissions = dict(side_settings.get("permissions") or {})
-        ask = list(side_permissions.get("ask") or [])
-        ask.extend(rule for rule in _CLAUDE_SIDE_READ_ONLY_ASK_RULES if rule not in ask)
-        side_permissions["ask"] = ask
         read_denies = getattr(self, "_claude_side_read_denies", ())
         if not read_denies:
             raise AcpError(
                 "a claude Side Chat session has no sensitive-path deny rules to "
                 "carry, so it was not started"
             )
-        deny = list(side_permissions.get("deny") or [])
-        carried = set(deny)
-        deny.extend(rule for rule in read_denies if rule not in carried)
-        side_permissions["deny"] = deny
-        side_settings["permissions"] = side_permissions
-        side_settings["disableAllHooks"] = True
-        options["settings"] = side_settings
+        options["settings"] = _side_chat_settings(options.get("settings"), read_denies)
     if self.memory_mode != "persistent" or not getattr(self, "_include_memory", True):
         # Claude Code's auto-memory reads the project's MEMORY.md into the
         # session and writes memory files with no permission request. The
@@ -1319,7 +1405,20 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         self, "_claude_keeps_commands_in_own_sandbox", True
     ):
         options["settings"] = {**options["settings"], "sandbox": {"enabled": False}}
-    claude_mod.name_settings_delivery(options)
+    if held_seed_hold is not None:
+        # Measured on the finished settings: every rule and key added above
+        # lengthens what the delivery below chooses between argv and stdin for.
+        _note_own_asks_past_budget(
+            self,
+            options["settings"],
+            held_seed_hold,
+            fits=_fits_credential_ask_argv_budget,
+            log_credential_over=_log_credential_asks_over_argv_budget,
+        )
+    # Recorded with the envelope: a refused start retries in the flag only when this
+    # start sent its settings over stdin (client_claude_mode_seams).
+    self._claude_sent_settings_over_stdin = _claude_settings_over_stdin(self)
+    claude_mod.name_settings_delivery(options, over_stdin=self._claude_sent_settings_over_stdin)
     # What this envelope ships, recorded as it is built: the session freezes
     # these deny and ask rules at creation, and a later re-seed (``_reseed_after_capture``)
     # moves the live inline settings without reaching the session.
@@ -1344,14 +1443,25 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     if raw_filter is not None:
         claude_code["emitRawSDKMessages"] = raw_filter
     meta: dict[str, Any] = {"claudeCode": claude_code}
-    if getattr(self, "_spec_zero_tools", False):
+    agent = getattr(self, "_agent", None)
+    zero_tools = bool(getattr(self, "_spec_zero_tools", False))
+    # Resolved off the loop before the envelope (_prepare_claude_own_prompt).
+    own_prompt = getattr(self, "_claude_own_prompt", "") or ""
+    # Read back by the provider and the shared runtime as the session's native
+    # documents, so the context builder leaves out the block this text already is.
+    self._harness_native_documents = (
+        {native_prompt_key(str(agent)): own_prompt} if own_prompt else {}
+    )
+    if own_prompt:
+        meta["systemPrompt"] = system_prompt_meta(own_prompt, zero_tools=zero_tools)
+    elif zero_tools:
         # The adapter's default is Claude Code's coding preset, which tells the model
         # to read files and run commands. With no tool to call, a request that names
         # a file is answered with tool-call markup written as text, until the caller
         # gives up. A string here replaces the preset (claude-agent-acp
         # ``_meta.systemPrompt``). Crew's own background agent gets the brief KAS
         # sends it.
-        if getattr(self, "_agent", None) in _KAS_FALLBACK_PROMPT_AGENTS:
+        if agent in _KAS_FALLBACK_PROMPT_AGENTS:
             meta["systemPrompt"] = _KAS_FALLBACK_PROMPT
         else:
             meta["systemPrompt"] = _CLAUDE_TOOL_LESS_PROMPT

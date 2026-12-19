@@ -190,6 +190,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "chat_voice.py::api_voice_synthesize": ("<default>", _BOUNDED_BY_DEFAULT),
     "chat_voice.py::api_voice_cancel": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/feedback.py::api_feedback_submit": ("<default>", _BOUNDED_BY_DEFAULT),
+    # One sign-in link token, well under a kilobyte, so 8 KiB is far above any
+    # legitimate body.
+    "handlers/auth_mobile.py::api_auth_mobile_link_status": (
+        "_STATUS_BODY_MAX_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # The live-target cutover takes a path, two flags and an optional staged path;
     # a removal lease call takes one path or one token. Both read at 32 KiB: two paths
     # of up to 4096 characters, JSON-escaped, and two flags.
@@ -507,6 +513,9 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "chat_api/followup_card.py::api_chat_slot_followup": ("None", _UNBOUNDED_USER_CONTENT),
     "chat_api/resume.py::api_chat_slot_resume": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/slot_approval.py::api_chat_mode": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # The All chats pill and the YOLO scope: one mode or scope word and a slot key.
+    "mode_scope.py::api_all_chats_mode": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    "mode_scope.py::api_yolo_scope": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "chat_api/slot_approval.py::api_chat_slot_approve": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # An ask answer is at most MAX_TOOL_RESULT_CHARS (8000) of answer text plus an
     # ask id, checked again by _parse_answer_body, so the shared 64 KB default sits

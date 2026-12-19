@@ -412,7 +412,7 @@ def _get_static_system_info() -> dict[str, object]:
                         from kiro_crew.dashboard import session_transfer
 
                         limit, _headroom = session_transfer._cgroup_memory_bounds(
-                            measured_only=True
+                            measured_only=True, agents=True
                         )
                         if limit is not None:
                             total_bytes = min(total_bytes, limit)
@@ -696,7 +696,9 @@ def _collect_system_metrics() -> dict[str, object]:
                     total_bytes, free_bytes = total_kb * 1024, free_kb * 1024
                     from kiro_crew.dashboard import session_transfer
 
-                    limit, headroom = session_transfer._cgroup_memory_bounds(measured_only=True)
+                    limit, headroom = session_transfer._cgroup_memory_bounds(
+                        measured_only=True, agents=True
+                    )
                     if limit is not None:
                         total_bytes = min(total_bytes, limit)
                         if headroom is not None:

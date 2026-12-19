@@ -15,6 +15,7 @@ Contract: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -89,14 +90,53 @@ def _provider(state: Any, slot: Any) -> Any:
         return None
 
 
-def _availability(state: Any, slot: Any, provider: Any) -> tuple[bool, str | None, str | None, str]:
-    """``(enabled, unavailable_reason, backend, session_id)`` for *slot* now."""
+def _bot_slot(slot: Any) -> bool:
+    from kiro_crew.dashboard.background_tasks import is_bot_slot
+
+    return is_bot_slot(slot)
+
+
+async def _gets_jobs(request: web.Request, slot: Any) -> tuple[bool, web.Response | None]:
+    """:func:`bt.chat_gets_jobs` for *slot*, off the loop: it reads the session's binding.
+
+    The read awaits, so the slot the request was admitted for is checked again after
+    it: a slot closed (or reopened under its key) or rebound meanwhile answers
+    ``slot_not_found``, and nothing of the new session is read for this request.
+    """
+    from kiro_crew.dashboard.chat_handlers import slot_not_found
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
+    if not bt.preview_on():
+        return False, None
+    key = effective_session_key(slot)
+    gets = await asyncio.to_thread(bt.chat_gets_jobs, key, getattr(slot, "agent", "") or "")
+    state = request.app["state"]
+    if state._slots.get(request.match_info["slot"]) is not slot or (
+        effective_session_key(slot) != key
+    ):
+        return False, slot_not_found()
+    return gets, None
+
+
+def _availability(
+    state: Any, slot: Any, provider: Any, gets_jobs: bool
+) -> tuple[bool, str | None, str | None, str]:
+    """``(enabled, unavailable_reason, backend, session_id)`` for *slot* now.
+
+    *gets_jobs* is :func:`_gets_jobs`, read by the caller before this runs on the loop.
+    """
     session_id, backend = bt.provider_session(provider)
     if not bt.preview_on():
         return False, None, backend or None, session_id
-    if not bt.chat_gets_jobs(effective_session_key(slot), getattr(slot, "agent", "") or ""):
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    # A chat whose session start stated jobs on is one they are for: a Bot's thread
+    # names its Bot on the slot, not the conductor agent its session runs.
+    if (
+        not gets_jobs
+        and bt.session_jobs_record(effective_session_key(slot)) is not True
+        and not (_bot_slot(slot) and bt.provider_jobs_on(provider))
+    ):
         return False, _UNAVAILABLE_CHAT, backend or None, session_id
     if backend == bt.BACKEND_KAS and bt.provider_engine_has_jobs(provider) is False:
         return False, _UNAVAILABLE_FLOOR, backend, session_id
@@ -115,8 +155,12 @@ async def api_background_tasks(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     state = request.app["state"]
+    # Read first: the binding read awaits, and the provider is read on the loop after.
+    gets_jobs, gone = await _gets_jobs(request, slot)
+    if gone is not None:
+        return gone
     provider = _provider(state, slot)
-    enabled, reason, backend, session_id = _availability(state, slot, provider)
+    enabled, reason, backend, session_id = _availability(state, slot, provider, gets_jobs)
     if enabled:
         dash_bt.watch(state, slot, provider)
     actions = bt.BACKEND_ACTIONS.get(backend or "", bt.NO_ACTIONS) if enabled else bt.NO_ACTIONS
@@ -165,8 +209,12 @@ async def _live_task(
     if denied is not None:
         return None, None, None, denied
     state = request.app["state"]
+    # Read first: the binding read awaits, and the provider is read on the loop after.
+    gets_jobs, gone = await _gets_jobs(request, slot)
+    if gone is not None:
+        return None, None, None, gone
     provider = _provider(state, slot)
-    enabled, _reason, backend, session_id = _availability(state, slot, provider)
+    enabled, _reason, backend, session_id = _availability(state, slot, provider, gets_jobs)
     if not enabled:
         return (
             None,
@@ -253,8 +301,12 @@ async def api_background_task_move(request: web.Request) -> web.Response:
             "tool_call_id must be the id of a running tool call.", 400, "bad_tool_call_id"
         )
     state = request.app["state"]
+    # Read first: the binding read awaits, and the provider is read on the loop after.
+    gets_jobs, gone = await _gets_jobs(request, slot)
+    if gone is not None:
+        return gone
     provider = _provider(state, slot)
-    enabled, _reason, backend, session_id = _availability(state, slot, provider)
+    enabled, _reason, backend, session_id = _availability(state, slot, provider, gets_jobs)
     if not enabled or not bt.BACKEND_ACTIONS.get(backend or "", bt.NO_ACTIONS).move:
         return _error(
             "This chat's engine cannot move a call to the background.", 409, "action_unsupported"

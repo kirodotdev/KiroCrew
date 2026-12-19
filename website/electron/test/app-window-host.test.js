@@ -223,6 +223,24 @@ test("on macOS an overlay and a panel are non-activating panels, so they show ov
   assert.ok(panel.calls.some((call) => call[0] === "alwaysOnTop" && call[2] === "floating"));
 });
 
+test("revealing an overlay or a panel keeps the host Regular and in the Dock on macOS, and only there", async (t) => {
+  for (const platform of ["darwin", "linux"]) {
+    const { host, fake } = await started([appRow("pets", FULL_SCREEN_APP)], { platform });
+    t.after(() => host.stop());
+    const dock = [];
+    fake.electron.app = {
+      setActivationPolicy: (policy) => dock.push(policy),
+      dock: { show: () => { dock.push("dock.show"); } },
+    };
+    const [overlay, panel] = fake.created;
+    fake.ipc[CHANNELS.ready](fromWindow(overlay));
+    fake.ipc[CHANNELS.ready](fromWindow(panel));
+    assert.strictEqual(overlay.isVisible() && panel.isVisible(), true, platform);
+    const expected = platform === "darwin" ? ["regular", "dock.show", "regular", "dock.show"] : [];
+    assert.deepStrictEqual(dock, expected, platform);
+  }
+});
+
 const protectionCalls = (win) => win.calls.filter((c) => c[0] === "contentProtection").map((c) => c[1]);
 
 test("turning content protection off reaches the open overlay and later ones, not the background page", async (t) => {

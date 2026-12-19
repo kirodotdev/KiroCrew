@@ -107,6 +107,29 @@ exist to catch, and the override record is read as proof a person checked the
 finding, so even a security finding the agent judges *not a defect* goes to a
 writer to verify and post.
 
+## Why local review stops at three passes
+
+The cap was ten, and loops spent all ten and more: 18 rounds and 9.5 hours on
+one change before its first push, 55 rounds on another. A fresh whole-diff
+review is not a convergent check. Each run reads the diff anew and returns new
+Medium advice, and each fix is new code for the next run to read. Meanwhile CI
+has not seen the head, and CI is where the full suites and the whole-design
+lanes run. Three passes is one full review and two verifications of its fixes.
+A Critical/High that survives them is rarely one more patch away: the mechanism
+that carries it is too large for the PR, so the cap sends it to question 3
+(remove) instead of to pass 4. Security, data-loss, corruption and crash defects
+are the exception, because pushing one is worse than a slow PR.
+
+## Why the second finding in one mechanism changes the approach
+
+`--rounds` counts fixes per span, and a span is one path and one lane. A
+mechanism spread over several files produces findings on several spans, so the
+count stays low while the same test is patched at one call site per round. At
+about 35 minutes a CI round, eleven rounds on one PR went to two tests that
+were each spelled at several sites, and to a retry that kept producing cases.
+One predicate ends the first kind: there is one place left to be wrong.
+Deleting the generator ends the second: there is nothing left to re-spell.
+
 ## Why the fetch in Phase 1 must succeed
 
 Operating on a stale `origin/<base>` ref was the root cause of the 2026-07-31
@@ -434,6 +457,8 @@ The implicit form (`--force-with-lease` with no SHA) silently accepts a
 just-fetched remote-tracking ref, so a maintainer commit pushed between iterations is
 overwritten without the lease firing. The pin must record the remote tip *before*
 any fetch/rebase/squash that could advance the ref.
+The push names the recorded SHA itself, not a shell variable: the push floor
+refuses any `$` expansion in a push, because it cannot verify the target.
 
 The pre-squash ancestor check (`git merge-base --is-ancestor origin/<branch> HEAD`)
 is not re-run after the squash because it can never pass on a rewritten branch — the

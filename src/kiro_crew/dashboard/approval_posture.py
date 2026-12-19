@@ -36,7 +36,13 @@ def trust_reaches_subagents(slot: Any) -> bool:
     again, and one already running loses its ``parent_policy=auto`` grant on its next
     tool request (``subagent_manager.turn_session.parent_trust_revoked``).
     """
-    return bool(getattr(slot, "_trust", False))
+    if not getattr(slot, "_trust", False):
+        return False
+    # A Bot's job turn asks nobody, so its Trust reaches no sub-agent it starts either;
+    # an idle Bot's standing Trust carries as before.
+    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+
+    return not running_asks_nobody(slot)
 
 
 def trust_carries(slot: Any) -> bool:

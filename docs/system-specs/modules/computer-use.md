@@ -6773,10 +6773,12 @@ and the apps' cookie copy `Xauthority`.
 - **The cookie.** 16 bytes from `secrets`. Xvfb reads it from a memfd sealed with
   SHRINK, GROW, WRITE and SEAL (`sealed_cookie_fd`, Linux only), never from a file: a
   server re-reads its authority file, and one with no entries lets every local client
-  in. A Python built against older headers has `os.memfd_create` but may name no seal
-  or memfd flag, so each name this one lacks takes the kernel's fixed value. The apps'
-  copy is one FamilyWild entry for the display, created new (`O_EXCL`, no-follow) at
-  0600 once Xvfb has answered with its number. The cookie is in no argument,
+  in. A Python built against older headers may lack `os.memfd_create` or name no seal
+  or memfd flag: the memfd then comes from libc's own `memfd_create` (an `OSError`
+  with `ENOTSUP` when libc has none or cannot be loaded), and each name this one lacks
+  takes the kernel's fixed value. The apps' copy is one FamilyWild entry for the
+  display, created new (`O_EXCL`, no-follow) at 0600 once Xvfb has answered with its
+  number. The cookie is in no argument,
   environment value, error or log; only the paths that hold it are.
 - **The session bus.** `dbus-daemon --nofork --nopidfile --config-file=<gen>/session.conf
   --print-address=<w>`. The config is a `session` bus listening only on
@@ -8778,7 +8780,17 @@ and sets the bounds at once: the window never animates. A display added, removed
 changed while the panel shows places it again as a show does, at the top center of the
 display under the pointer, so an undocked display never keeps it. On macOS it draws the
 window's shadow again after every fit, a size the window already has included,
-because the surface changes shape inside it. The colors are the theme's tokens in light and dark,
+because the surface changes shape inside it. Kiro Crew keeps its Dock tile, which a
+person clicks to show the main window, and stays the active app while the panel shows
+and after it hides: on macOS the call that puts the panel on every Space and over
+full-screen apps (`setVisibleOnAllWorkspaces` with `visibleOnFullScreen`) would make
+Electron turn the app into an accessory, which takes its tile out of the Dock and makes
+an active app hand activation to the next one, so a panel summoned from the main window
+would lose the keys. The panel passes `skipTransformProcessType`, so the process type
+never changes; the `type: "panel"` style alone keeps it over full-screen apps. The
+desktop window host's overlays and panels still make the call without it and put the
+app back in the Dock right after (`keep-in-dock.js`).
+The colors are the theme's tokens in light and dark,
 and a theme or mode picked in the main window repaints the panel at once (themes.md,
 *The desktop agent's panel follows the main window's pick*); the poses are `GhostPoses`. Every send receipt status has its own ruling, an
 exhaustive switch: `dispatched` confirms the row, `queued` drops it for the chat's
@@ -8967,7 +8979,8 @@ still names the person's app: showing the panel never activates Kiro Crew (a
 read passes over Kiro Crew and takes the first other app in window order. An older
 summon's answer does not matter once a newer one is out, and a
 Stop pressed during the wait is the one stop request. Only the panel posts a summon:
-the shortcut and the tray's Ask reach it as `desktop-agent:shortcut`. The words leave
+the shortcut and the tray's Ask reach it as `desktop-agent:shortcut`, the Ask app's
+click as `desktop-agent:summon`. The words leave
 the field only once the ask answered: while the send waits they stay in it, and the
 island shows them once the mark is opened. Words typed there during the wait are not
 sent, and stay once the send goes (`afterSentWords`): what follows the words that went,
@@ -8985,6 +8998,114 @@ run. The tray keeps Stop until one of those answers says the run is `idle` or
 `stopped`; any other answer, a failure or no token keeps it. The tray's Stop always
 reaches the stop route itself, and stays while a run is live even with the agent
 turned off.
+
+**The Ask app** (`website/electron/native/ask-app/`). A small Mac app, Ask Kiro Crew
+(Ask Kiro Crew Nightly, Ask Kiro Crew LTS), nested at
+`Contents/Applications/Ask <display name>.app` in the desktop app, with the bundle id
+of the app it sits in plus `.ask`. It is a launcher on Foundation and AppKit only: it
+never captures, sends input, asks for a permission or starts a process, so every
+grant stays Kiro Crew's, and the build refuses any import outside
+`allowed-symbols.txt` (see [desktop-app](../../build/desktop-app.md)). On launch, a
+Dock click or Cmd-Tab it hides itself and gives activation back to the app the person
+was in: the last other app that was active, never its containing app, through
+`yieldActivationToApplication:` and `activateFromApplication:options:` on macOS 14 and
+later. At launch that is the app in front before the Ask app checked in with
+LaunchServices, which `main()` reads before it creates `NSApplication`: a launch that
+LaunchServices started (the Dock, Finder, Spotlight, `open`, Settings' Open) brings the
+Ask app to the front as `NSApplication` checks it in, so by
+`applicationWillFinishLaunching:` the front app is the Ask app itself and the person's
+app's deactivation was posted before its workspace observers existed. The front app
+read there still wins when it is another app, as on a launch nothing brought forward
+(`AskFrontAtLaunch`). It reads no window list, since `CGWindowList*` is a refused
+import. When no such app is known it calls `[NSApp deactivate]`, which hands the front
+to no one: macOS can keep the hidden, windowless Ask app the active app, and the link
+then opens on the fallback below. That is the case when Settings' Open starts it, since
+the app in front then is its containing app. After the hand-back it opens
+`kirocrew://ask` at its containing bundle with `activates = NO`, on resigning active or
+after a 0.5 s fallback, whichever comes first and once per activation, so that app
+stays in front and the panel's summon names it. The summon's front-app read passes over
+the Ask app even while it is still active: it has no window, so the window list does not
+name it, and its id is a Kiro Crew one (`_is_kiro_crew`). What it does on each event is
+decided in `handoff.h`, plain C that `ask-app-handoff.test.js` drives without AppKit.
+The containing bundle is the nearest `.app` above its own path, found by path alone, and
+its id is the one the build stamped into the Ask app's own Info.plist
+(`AskContainerBundleIdentifier`), taken only when it is the Ask app's id minus `.ask`.
+The Ask app reads no file outside its own bundle, so a copy in Downloads, Desktop or
+Documents raises no folder prompt, and a running app is the container only when its
+resolved path and its id both match. The link is never resolved by the scheme or a
+bundle id, which two copies of a channel share, and no Apple Event is sent, which would
+raise an Automation prompt. It quits as soon as that app exits: once the app runs (at
+launch, once the hand-off started it, or at the check below), a dispatch source watches
+its pid for the kernel's exit event, beside the workspace's termination notification,
+which can arrive late or not at all for a hidden app. A hand-off before the app runs
+arms a 60 s check: the app still absent then, the Ask app quits; running, its pid is
+watched. No path leaves the Ask app running without its containing app. Its Quit only
+quits it: the panel keeps its own Stop and hide. The ids in its Info.plist are
+the ones the build uses: the `beforePack` hook `scripts/ask-app-stage.js` stages the Ask
+app at the start of every macOS pack with electron-builder's own app id
+(`packager.appInfo.id`, so a `-c.appId=` override counts).
+
+The shell takes exactly that link (`deep-link.js`) and hands it to the owner, never to
+the dashboard (`deep-link-handler.js`). It compares the string it was handed with the
+link character by character, ignoring only ASCII case, and never a parsed URL, whose
+normalization would turn a dot segment, an escape, a tab or newline, an empty user or
+port, or a trailing slash into it: every other spelling and every path under it is
+refused. `kirocrew://ask` is `ask()`: while the agent is usable it
+shows the panel as the tray's Ask does, and the panel hears `desktop-agent:summon`.
+It takes the keys only while the app in front as the link arrived is still in front
+when the panel shows (`runtime/desktop-agent/front-app.js`, `lsappinfo front` read
+at both points); a cold launch can show it many seconds later, so after a switch, or
+a read that fails, it shows without key focus and a click focuses it. The second
+read comes after the panel's window exists; making that window never changes the
+process type, so it never moves the front. The keys go only to the panel the latest ask showed, still on screen, and never while the panel
+reports it is listening: a check that answers after Escape, after a newer ask or
+once dictation started gives none, and a panel window that went away takes its
+listening report with it. The shortcut and the tray's Ask take the keys at once.
+Any program on the Mac can open the link, so the panel answers it by recording the
+summon and focusing its field, in voice and typing mode alike: it never opens the
+microphone, sends or stops. While the panel listens or a run is live a click only
+shows it. The shortcut and the tray's Ask still listen in voice mode; main sends them
+on `desktop-agent:shortcut`, a channel the link never reaches. Otherwise the link
+opens Settings > Computer Use in the dashboard window. A launch the link started
+(macOS hands it to `open-url` before `ready`; on Windows and Linux it is in the launch
+arguments) builds the dashboard window hidden (`createWindow({ show: false })`; a
+saved maximized or fullscreen frame waits for its first show), connects without
+revealing it (`connect(..., { hidden: true })`, so only a state that needs the person
+shows it), and saves no window state until it has shown, so a quit before then keeps
+the person's frame; the connection windows a relaunch left come back at that first
+show, not behind the person's back (`restoreConnectionWindows`). That launch
+registers the `activate` handler as soon as the window exists, so a Dock click or a reopen shows it during the boot too; every other launch
+keeps the late registration. Before the window exists (the boot first waits on an
+update apply and the move-to-Applications dialog) a Dock click (`activate`) or a
+relaunch without a link (`second-instance`) reaches no window, so the window owner
+notes it (`noteShowRequest`) and builds the window shown, an Ask launch's included.
+A bare `kirocrew://` asks for that window too: after one the launch is no longer an
+Ask launch (`askLaunch()` is false), so a window not built yet is built shown, and a
+later ask does not hide it again. A link after `ready` never hides a window. The link is held until
+the gateway serves and the owner has read whether it is offered (`desktopAgentReady`),
+so the panel shows rather than the setup page. A later ordinary link drops a held
+one.
+
+Settings > Computer Use shows **Open** at the right end of the Ask Kiro Crew
+section's heading (`DesktopAgentAskAppOpen.tsx`, through `SettingsSection`'s `action`),
+the section that sets the desktop agent up, so one heading names both the panel and
+the app that opens it. It shows in the desktop app only, once the app's config is
+read, while the desktop agent is offered and on (its on/off is the shortcut's,
+`desktopAgent.enabled`, which the shortcut step in the same section turns on). Like
+that section's other steps it does not follow Computer Use: Open is disabled only
+while a click is in flight, and with Computer Use off the panel it shows says to turn
+Computer Use on (`desktopAgent.panel.computer_use_off`). A no or a failure shows one
+line under the heading that names the app (`desktopAgent.open_ask_app_failed`). Open sends
+`desktop-agent:open-ask-app` with no argument, behind the same gate as every desktop
+agent channel; the shell checks that the desktop agent is offered and on (not the
+Computer Use switch, which the gateway owns) and opens the Ask app from its own
+bundle with `shell.openPath`, as a Dock click opens it. The Ask app is the one entry
+of `<appBundlePath>/Contents/Applications` whose name ends in `.app`, the rule both
+signing lanes sign and verify it by (`runtime/desktop-agent/ask-app.js`
+`findAskApp`), so a pack whose display name differs from `app.getName()` opens it
+too; no such entry, more than one, or a shell that runs from no `.app` refuses, with
+a log line. The answer is whether it opened; a no, or a failed call, shows one short
+line under the row (`desktopAgent.open_ask_app_failed`), which the next click clears.
 
 **The routes** (`dashboard/handlers/computer_use_desktop_agent.py`): `GET
 /api/computer-use/desktop-agent` (`desktop_agent.read`) and `POST .../summon`,
@@ -9106,10 +9227,14 @@ on the dashboard origin through `loadDashboardWithToken`, navigates nowhere else
 admits its page as a local surface while it is open. The page
 (`PermissionGuidePage.tsx`) holds a heading that names the grant (Turn on
 Accessibility, Turn on Screen Recording), one tile (this app's bundle name and Finder
-icon) with a caption that says where the tile goes: the guide sits under the System
-Settings window, so it reads Drag Kiro Crew into the list above (one key per pane,
-`drag_accessibility` and `drag_screen_recording`), in at most the two lines the window
-is sized for in every catalog, and a close button. The tile reads as something to pick up and
+icon) with a caption that says what to do in the list above the guide, and a close
+button. By the time the guide shows, the app is usually already in that list,
+switched off: macOS adds it when the app asks, and so does Kiro Crew's first trust
+check (above). So the caption leads with the switch and keeps the drag for an app the
+list does not show. It reads Turn on its switch above. Not listed? Drag this in. One
+key per pane carries it (`turn_on_or_drag_accessibility` and
+`turn_on_or_drag_screen_recording`), in at most the two lines the window is sized for
+in every catalog. The tile reads as something to pick up and
 adds no words: a grip at its leading edge, a raised card (`bg-elevated` with a strong
 border and a shadow on the window's `bg` surface) whose border and grip take the
 accent under the pointer, never moving (the dashboard's hover only repaints), and
@@ -9332,6 +9457,13 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `dashboard/handlers/computer_use.py` | `/api/computer-use/{config,invoke,frame}` |
 | `dashboard/handlers/computer_use_setup.py` | `/api/computer-use/setup` (GET, POST): gate, deadline (`verify` on the dispatch pool), document shaping |
 | `website/src/pages/settings/ComputerUsePanel.tsx` | Settings → Computer Use |
+| `website/src/pages/desktop-agent/DesktopAgentAskAppOpen.tsx` | Open in the Ask Kiro Crew section's heading, and its failure line |
+| `website/electron/native/ask-app/` | the Ask app: `main.m`, its decisions in plain C (`handoff.h`), its `Info.plist` and the symbols it may import (`allowed-symbols.txt`) |
+| `website/electron/scripts/ask-app-stage.js` | the `beforePack` hook that stages the Ask app for every macOS pack with the id, name, icon and version the build uses |
+| `website/electron/runtime/desktop-agent/ask-app.js` | the Ask app's path in this app's bundle and its opener for `desktop-agent:open-ask-app` |
+| `packaging/desktop-ask-app.sh` | builds the Ask app for a channel and refuses an import outside the allowlist |
+| `website/electron/scripts/mac-sign.js` | the local signing lane's hook that signs the nested app with its own entitlements, then verifies it on its own (`verifyNestedApps`) |
+| `packaging/signing/verify-nested-apps.sh` | the release lane's own check of each nested app, which `sign.sh` fails the job on |
 | `website/src/pages/settings/ComputerUseSetupStatus.tsx` | the Setup card on that page, with the private desktop's row and Stop |
 | `website/src/pages/settings/ComputerUseSetupDialog.tsx` | the first-use setup dialog, with the private desktop's view (Start, or why it cannot run) |
 | `website/src/pages/settings/computerUseSetup.ts` | state → view, step walk, bounded poll, the System Settings opener |

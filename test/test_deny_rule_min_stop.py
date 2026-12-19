@@ -1,0 +1,242 @@
+"""A policy's minimum deny-rule stop (``deny_rule_min_stop``): load, fold, read, write.
+
+The policy names a built-in rule id, or ``*`` for every rule, and the lowest stop
+a rule that is on may sit at. ``security/deny_scope.py`` raises each rule's stop
+to it; ``dashboard/handlers/deny_scope_route.py`` refuses a lower stop and raises
+Set all rules to it. Every file write lands under ``tmp_path``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from dashboard_owner_helpers import as_owner
+
+from kiro_crew.dashboard.handlers.deny_scope_route import api_denied_commands_scope
+from kiro_crew.dashboard.handlers.security import (
+    api_denied_commands_list,
+    build_denied_commands_snapshot,
+)
+from kiro_crew.platform import context as platform_context
+from kiro_crew.platform import governance
+from kiro_crew.platform.context import PlatformCompositionError
+from kiro_crew.platform.governance_parts.parsing import DENY_RULE_MIN_STOPS
+from kiro_crew.platform.governance_parts.tiers import _intersect_ceilings
+from kiro_crew.security import deny_scope
+
+_CHMOD = "local-destructive-chmod-777"
+_MKFS = "local-destructive-mkfs"
+_BOOT = {"fail_closed": True}
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _quiet_sel():
+    with patch("kiro_crew.dashboard.handlers.security._sel") as m:
+        m.return_value = MagicMock()
+        yield
+
+
+def _policy(monkeypatch: pytest.MonkeyPatch, mins: dict) -> None:
+    ceiling = governance.parse_policy({"version": 1, "boot": _BOOT, "deny_rule_min_stop": mins})
+    monkeypatch.setattr(
+        platform_context, "current_context", lambda: SimpleNamespace(governance=ceiling)
+    )
+
+
+def _seed(home: Path, state: dict) -> None:
+    (home / "denied_commands.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def _read(home: Path) -> dict:
+    return json.loads((home / "denied_commands.json").read_text(encoding="utf-8"))
+
+
+def _row(snap: dict, rid: str) -> dict:
+    return next(r for r in snap["builtins"] + snap["user_added"] if r["id"] == rid)
+
+
+def _client() -> TestClient:
+    app = web.Application()
+    app.router.add_get("/api/security/denied-commands", api_denied_commands_list)
+    app.router.add_patch("/api/security/denied-commands/scope", api_denied_commands_scope)
+    return TestClient(TestServer(as_owner(app)))
+
+
+# ── load ──
+
+
+def test_the_stops_are_the_deny_scope_ladder_without_off():
+    assert DENY_RULE_MIN_STOPS == deny_scope.STOPS[1:]
+
+
+def test_a_policy_minimum_loads_by_rule_id_and_for_every_rule():
+    ceiling = governance.parse_policy(
+        {"version": 1, "boot": _BOOT, "deny_rule_min_stop": {"*": "trust", _CHMOD: "yolo"}}
+    )
+    assert ceiling.deny_rule_min_stop == {"*": "trust", _CHMOD: "yolo"}
+    assert governance.parse_policy({"version": 1, "boot": _BOOT}).deny_rule_min_stop == {}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"no-such-rule": "yolo"},
+        {_CHMOD: "off"},
+        {_CHMOD: "everywhere"},
+        {"*": 3},
+        ["*"],
+        "yolo",
+        None,
+    ],
+)
+def test_an_unknown_rule_or_stop_is_refused_at_load(raw):
+    with pytest.raises(PlatformCompositionError):
+        governance.parse_policy({"version": 1, "boot": _BOOT, "deny_rule_min_stop": raw})
+
+
+def test_a_profile_may_not_set_it():
+    with pytest.raises(PlatformCompositionError):
+        governance.parse_profile({"name": "p", "deny_rule_min_stop": {"*": "yolo"}})
+
+
+def test_two_tiers_fold_each_rule_to_the_higher_stop():
+    authority = governance.parse_policy(
+        {
+            "version": 1,
+            "boot": _BOOT,
+            "deny_rule_min_stop": {"*": "trust", _CHMOD: "approve_for_me"},
+        }
+    )
+    lower = governance.parse_policy(
+        {
+            "version": 1,
+            "boot": _BOOT,
+            "deny_rule_min_stop": {"*": "normal", _CHMOD: "yolo", _MKFS: "trust"},
+        }
+    )
+    folded = _intersect_ceilings(authority, lower)
+    assert folded.deny_rule_min_stop == {"*": "trust", _CHMOD: "yolo", _MKFS: "trust"}
+
+
+# ── read ──
+
+
+def test_the_minimum_raises_a_rule_that_is_on_and_leaves_one_that_is_off(home, monkeypatch):
+    _policy(monkeypatch, {"*": "approve_for_me", _CHMOD: "yolo"})
+    state = {
+        "enabled_ids": [_CHMOD, _MKFS],
+        "scope": {_CHMOD: "normal", _MKFS: "normal", "user-1": "trust"},
+        "user_added": [{"id": "user-1", "pattern": "frob.*", "enabled": True}],
+    }
+    assert deny_scope.stop_in_state(state, _CHMOD) == "yolo"
+    assert deny_scope.stop_in_state(state, _MKFS) == "approve_for_me"
+    # A stop above the minimum is kept.
+    assert deny_scope.stop_in_state(state, "frob.*") == "trust"
+    _seed(home, {"enabled_ids": [_CHMOD], "scope": {_CHMOD: "normal"}})
+    assert deny_scope.rule_stop(_CHMOD) == "yolo"
+    assert deny_scope.applies_under_yolo(_CHMOD)
+    snap = build_denied_commands_snapshot()
+    assert (_row(snap, _CHMOD)["scope"], _row(snap, _CHMOD)["scope_min"]) == ("yolo", "yolo")
+    # The minimum never turns a rule on.
+    assert (_row(snap, _MKFS)["scope"], _row(snap, _MKFS)["scope_min"]) == ("off", "approve_for_me")
+
+
+def test_a_custom_pattern_spelling_a_rule_id_cannot_hide_its_minimum(monkeypatch):
+    """A refusal key that is a rule id (a git-publish tag) keeps that rule's minimum
+    even when a custom rule's pattern is the same text."""
+    gid = "git-publish-push-protected-branch-name"
+    _policy(monkeypatch, {gid: "yolo"})
+    state = {
+        "enabled_ids": [gid],
+        "scope": {gid: "normal", "user-1": "normal"},
+        "user_added": [{"id": "user-1", "pattern": gid, "enabled": True}],
+    }
+    assert deny_scope.stop_in_state(state, gid) == "yolo"
+
+
+def test_no_policy_keeps_every_stop_and_an_unreadable_one_reads_as_yolo(monkeypatch):
+    state = {"enabled_ids": [_CHMOD], "scope": {_CHMOD: "normal"}}
+    monkeypatch.setattr(
+        platform_context, "current_context", lambda: SimpleNamespace(governance=None)
+    )
+    assert deny_scope.policy_min_stop(_CHMOD) == "normal"
+    assert deny_scope.stop_in_state(state, _CHMOD) == "normal"
+
+    def _broken():
+        raise PlatformCompositionError("no context")
+
+    monkeypatch.setattr(platform_context, "current_context", _broken)
+    assert deny_scope.policy_min_stop(_CHMOD) == "yolo"
+    assert deny_scope.stop_in_state(state, _CHMOD) == "yolo"
+
+
+# ── write ──
+
+
+@pytest.mark.asyncio
+async def test_a_stop_below_the_minimum_is_refused_and_writes_nothing(home, monkeypatch):
+    _policy(monkeypatch, {_CHMOD: "trust"})
+    _seed(home, {"enabled_ids": [_CHMOD], "scope": {_CHMOD: "yolo"}})
+    before = _read(home)
+    async with _client() as client:
+        resp = await client.patch(
+            "/api/security/denied-commands/scope", json={"scope": "normal", "ids": [_CHMOD]}
+        )
+        assert resp.status == 409
+        body = await resp.json()
+    assert body["code"] == "policy_min_stop"
+    assert "trust or higher" in body["error"]
+    assert _read(home) == before
+
+
+@pytest.mark.asyncio
+async def test_the_minimum_and_above_and_off_are_accepted(home, monkeypatch):
+    _policy(monkeypatch, {_CHMOD: "trust"})
+    _seed(home, {"enabled_ids": [_CHMOD], "scope": {_CHMOD: "yolo"}})
+    async with _client() as client:
+        for stop in ("trust", "yolo", "off"):
+            resp = await client.patch(
+                "/api/security/denied-commands/scope", json={"scope": stop, "ids": [_CHMOD]}
+            )
+            assert resp.status == 200, stop
+    state = _read(home)
+    assert state["enabled_ids"] == []
+    assert "scope" not in state
+
+
+@pytest.mark.asyncio
+async def test_set_all_raises_each_rule_to_its_minimum(home, monkeypatch):
+    _policy(monkeypatch, {"*": "approve_for_me", _CHMOD: "yolo"})
+    _seed(
+        home,
+        {
+            "enabled_ids": [_CHMOD, _MKFS],
+            "user_added": [{"id": "user-1", "pattern": "frob.*", "enabled": True}],
+        },
+    )
+    async with _client() as client:
+        resp = await client.patch("/api/security/denied-commands/scope", json={"scope": "normal"})
+        assert resp.status == 200
+        snap = await resp.json()
+    assert _read(home)["scope"] == {
+        _CHMOD: "yolo",
+        _MKFS: "approve_for_me",
+        "user-1": "approve_for_me",
+    }
+    assert [_row(snap, r)["scope"] for r in (_CHMOD, _MKFS, "user-1")] == [
+        "yolo",
+        "approve_for_me",
+        "approve_for_me",
+    ]

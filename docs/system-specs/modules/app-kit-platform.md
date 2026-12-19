@@ -11125,7 +11125,11 @@ in the same attempt to the codeload archive (redirects refused, 60 s, 64 MiB cap
 `archiveSha256` checked) when git is absent or the network fails. The verified
 archive is renamed into place through `replace_with_retry`; a rename that still
 fails is the transient `stage_io_failed` (`disk_full` for ENOSPC), never a network
-code, since the download itself succeeded. Both locations
+code, since the download itself succeeded. A process that ends mid-download never
+removes its `.<archive>.part-<8 random>`, so each archive fetch first runs
+`asset_downloader.sweep_stale_staging` over that name shape for every pin (a regular
+file six hours without a write whose lock it can take; the download holds that lock on
+its own file). Both locations
 come from the pin (`builtin_adoption_fetch.staged_location`), and the clone's
 moved-aside checkouts are deleted off the event loop. The staged
 artifact is copied into a throwaway owner-only directory, its `treeSha256` checked
@@ -13678,8 +13682,10 @@ destination, and each guarantee below follows from it.
   a lock keyed on one spelling would let two spellings of one destination run at once.
   The lock file is opened with no truncation and never through a link
   (`open_create_or_existing` with `O_NOFOLLOW` relative to the folder on POSIX,
-  `open_create_no_reparse` on Windows), is never written and is never removed:
-  removing a lock file another fetch holds splits the lock in two.
+  `open_create_no_reparse` on Windows) and is never removed: removing a lock file
+  another fetch holds splits the lock in two. While a fetch holds it, it names that
+  fetch's staging file, and the fetch empties it when it ends, after its own cleanup. A
+  lock file with a second name (a hard link) is never written.
 - *Verified before visible.* The bytes stream into `.<32 hex>.kc-dl`, created
   `O_CREAT | O_EXCL` in the destination's own folder, so the install is one
   same-filesystem rename, and `download_to` (`size` and `min_bytes` both the declared
@@ -13694,9 +13700,16 @@ destination, and each guarantee below follows from it.
   freed inode number to the next file anyone makes in the folder. That
   covers the engine's own refusal cleanup (a stale staging name, an overflow, a digest
   or size mismatch, the post-rename identity check of `install_verified`), and a final
-  `discard_own` of the staging name runs on every exit while the lock is held. A
+  `discard_own` of the staging name runs on every exit while the lock is held, and then
+  `forget_staging` empties the record. A fetch whose process ended mid-transfer never ran
+  that cleanup, and the lock file still names its staging file. So under the lock,
+  before it stages, a fetch removes a regular file at the name the lock file records, and
+  no other name, then records its own (`_OwnFiles.remove_ended_staging`, through the
+  locking handle, since Windows locks byte 0 for that handle alone). A removal that
+  fails, an ended fetch's or this fetch's own, leaves the record for the next fetch. A
   destination whose post-rename identity is not the verified file is reported and left,
-  never unlinked. The residual is the two steps of a removal, an identity read and an
+  never unlinked.
+  The residual is the two steps of a removal, an identity read and an
   `unlink`: a process outside the SDK that swaps a file in at the fetch's random staging
   name between them loses it; no other fetch can, because none runs in the folder.
 - *Contained.* `dest` is a relative path of plain names, parsed once: an anchor, a
@@ -14400,7 +14413,9 @@ route, and no backend SDK name, since a spawned backend holds no dashboard reque
 spawns the CLI (`python -m kiro_crew pod ...`) and parses one JSON document per read, built
 in `pod/read_json.py`, instead of importing `pod.runtime`, `pod.provision` or `pod.config`.
 Level 31 added `pod url --json`, `pod logs --json` and the service unit and isolated home on
-`pod status --json`. Level 49 adds the rest of what such an app read privately: each
+`pod status --json`. On Windows `pod logs --json` reads the appended log files as
+UTF-8 with replacement, independent of the process locale, matching the encoding used
+by the pod's Python output. Level 49 adds the rest of what such an app read privately: each
 `pod ls --json` row names its `unit` and `home` too, so one listing locates every running
 pod's resources; and `pod status --json` names the pod's checkout pin as `pin` with
 `checkout` (`read_json.pin`) and the build state of the checkout `pod up` would boot as
@@ -14766,7 +14781,8 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   percent-decoded, with dot segments resolved and repeated slashes merged, case ignored,
   and each `{token}` matching any run of characters. A read the pane keeps but whose
   answer no text pass can bound is refused the same way, matched the same way
-  (`is_owner_only_read`, the set `OWNER_ONLY_READS`): a file's content at a path the
+  (`is_owner_only_read`, the set `OWNER_ONLY_READS`, which holds the paged diff's
+  `/api/file-diff/summary`, `/hunks`, `/lines` and `/blob` beside `/api/file-diff`): a file's content at a path the
   caller names (`/api/file-read` and the other file readers, `/api/file-watch`, an
   outbox file, a skill file), a stored channel credential's preview
   (`/api/<channel>/config`), an MCP server's stored env, header and argument values
@@ -15911,7 +15927,8 @@ refuse it as an undeclared create option. Then, in the create's order:
   create of the key meanwhile is refused with its retryable 409 `delete_in_flight`, it
   withdraws newest first: the seed, then a saved map without it, then the record line,
   deleted only while the transcript is still that one line
-  (`ConversationLog.delete_if_metadata_only` with `_is_this_creates_line`), so a file that
+  (`session_line_delete.delete_own_metadata_line` over `ConversationLog.delete_if_metadata_only`
+  with `_is_this_creates_line`), so a file that
   gained a message, or a line another writer changed, is kept, and tried again up to three
   times while a refused unlink (a Windows sharing violation) left it so; and last the
   record, put back (`app_turn_transcripts.restore`, only for the install it was written

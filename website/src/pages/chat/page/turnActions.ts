@@ -46,7 +46,8 @@ export type RefusedPressAction = keyof typeof REFUSED_PRESS_TITLE_KEYS
 
 /** The turn-opening inject kinds whose row is the gateway's own fixed text (a
  *  workflow follow-up, a heartbeat prompt, the sub-agent synthesis kick-off), so
- *  Regenerate re-runs it. Regenerate stops at every `inject` row that opened a turn
+ *  Regenerate re-runs it. A sub-agent health notice is not one: it states a fact that
+ *  may have passed, and a rerun would send it without the gateway's check. Regenerate stops at every `inject` row that opened a turn
  *  (`injectOpensTurn`), and the server refuses the other openers (a cron
  *  notification, an app message, an automation notice). Mirrors
  *  `_RERUN_INJECT_KINDS` and `_turn_opening_inject_kind` in chat_regenerate.py. */

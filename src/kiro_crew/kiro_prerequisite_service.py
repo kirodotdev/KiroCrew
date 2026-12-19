@@ -510,6 +510,16 @@ class KiroPrerequisiteService:
         hints = await asyncio.to_thread(_resolve_config_set_hints)
         if hints is not None:
             result["config_set_hints"] = hints
+        from kiro_crew.edition import is_lts
+
+        if is_lts():
+            # An LTS build never offers kiro-cli, and KAS on Crew's own engine needs
+            # none, so the setup gate names the real reason a harness cannot start
+            # rather than a kiro-cli step (RFC crew-lts-edition D4). LTS only: an
+            # ``oss`` snapshot keeps its shape. Off-loop: the route reads config,
+            # the vault and kiro-cli's store.
+            result["kiro_cli_offered"] = False
+            result["kas_bundle_route"] = await asyncio.to_thread(self._kas_bundle_route)
         # A missing Kiro candidate cannot produce a sandbox_unavailable verdict,
         # and Kiro's delegated sandbox does not establish a Crew OS backend for
         # other harnesses. Use the runtime detector independently, off-loop because

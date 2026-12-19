@@ -501,7 +501,7 @@ require("./window-lifecycle-source-contracts").register({
 
 describe("main window frame-load diagnostics", () => {
   it("journals frame loads on the dashboard webContents", () => {
-    const createWindow = SOURCE.match(/function createWindow\(\) \{([\s\S]*?)\n  \}\n/);
+    const createWindow = SOURCE.match(/function createWindow\([^)]*\) \{([\s\S]*?)\n  \}\n/);
     assert.ok(createWindow, "createWindow missing");
     assert.match(
       createWindow[1],
@@ -625,6 +625,8 @@ describe("dashboard window wiring order", () => {
       "view.on:did-fail-load",
       "win.on:closed",
       "win.on:resize",
+      // The resize settle's timers are cleared at teardown.
+      "win.on:closed",
       "win.on:closed",
       "win.on:enter-full-screen",
       "win.on:leave-full-screen",

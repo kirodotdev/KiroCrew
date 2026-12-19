@@ -348,6 +348,7 @@ in-app-browser hand-off below applies.
 | `content_token` | string | Optimistic-concurrency token for the current store-backed content: 256 random bits as 64-char lowercase hex, rotated on every content write (`ArtifactStore._rotate_content_token_locked`). A current store-backed read echoes it back as `expected_token` on a conditional save (see [HTTP](#http)); a malformed value is dropped and reassigned on the next current read. Absent for untokened legacy records and live file-backed artifacts |
 | `created_by_app` | string | The installed app whose own app token created the artifact: written only by a genuine create on `POST /api/artifacts`, from the app claim token auth verified (`creating_app`), never from a body field, and kept across every later write. Absent for every other creator (the owner, the dashboard, an agent, the internal-secret transport) and for a `source_path` dedup, which updates an existing artifact. A non-string value loads as no app's. It is what lets that app delete the artifact (`DELETE /api/apps/{name}/artifacts/{slug}`); an artifact saved before the field existed carries none, so no app may delete it that way |
 | `source_mirror_pending` | string | Set when a save of a live `source_path` pointer could not be written to the file because another program held it open (the pinned writer answered `busy`, which happens on Windows): the file's `mtime_ns:size` stamp at that save. The link stays: reads serve `current.html` while it is set, and the next save or `get` retries the mirror, clearing it on success. A retry never writes over a file whose stamp moved (the holder saved its own edit), and replaces only the bytes it hashed at that stamp (compare-and-swap, so a save during the write wins): the artifact demotes to `source_copy_only` instead, as on a refusal, so both edits survive. A refused mirror demotes at once. Absent when empty; `relocate` clears it |
+| `source_mirror_pending_as_given` | bool | `true` beside `source_mirror_pending` when `current.html` holds the held save exactly as given; written only beside a stamp, never in a response. A save held by an earlier store has no mark: that store wrote each `\n` as the platform line separator (`\r\n` on Windows), so reads and the mirror retry undo that, and the file gets the text the user saved. Until that hold ends, every save and Snapshot of the record keeps that form and leaves the mark unset, so a write that fails part-way never leaves bytes the record misnames; a Snapshot's version is written from the text as given. When that hold ends (the file is written, the artifact demotes, or `relocate` clears the stamp), `current.html` is rewritten as given, only after the record without the stamp is written; if that rewrite fails, the copy keeps the earlier form |
 | `created_at` / `updated_at` | string | ISO 8601 UTC microseconds |
 
 ## Public API
@@ -587,7 +588,7 @@ kirocrew artifact delete <slug>
 
 `show --docx FILE` writes a markdown or text artifact to a new Word file, one paragraph per source line. An empty name or a sensitive path is refused before any request; an existing file is refused when the write begins, after the artifact is fetched. The file is created owner-only where the filesystem keeps modes (a FAT or exFAT drive keeps its own). Only headings are styled; lists, tables, quotes and inline marks stay as typed text. Over 20,000 lines or 1,000,000 characters it writes nothing, and a failed write, flush or close removes the file it created.
 
-`show --xlsx FILE` writes the pipe tables of a markdown or text artifact to a new workbook, one sheet per table, named after the heading above it (cut to 31 characters, the characters a sheet name cannot hold replaced by a space, `Table N` when there is none or the heading is `History`, a number added when the name is taken in any case). Every cell is stored as text, so a cell that starts with `=`, `+`, `-` or `@` is never a formula and `007` keeps its zeros; the rest of the artifact is not written. It shares the path, kind and create rules of `--docx`. An artifact with no table, over 50 tables, 65,536 cells or 1,000,000 characters, or with a cell over 32,767 characters, writes nothing.
+`show --xlsx FILE` writes the pipe tables of a markdown or text artifact to a new workbook, one sheet per table, named after the heading above it (cut to 31 characters counted in UTF-16 units, as the spreadsheet app counts them, so an emoji counts two, and never inside an emoji or a character and its marks unless that one alone is longer; the characters a sheet name cannot hold replaced by a space, `Table N` when there is none or the heading is `History`, a number added when the name is taken in any case). Every cell is stored as text, so a cell that starts with `=`, `+`, `-` or `@` is never a formula and `007` keeps its zeros, and a typed `_xHHHH_` (such as `Due_x0020_Date`) is written with its underscore escaped, so the app shows it as typed rather than as the character it names; the rest of the artifact is not written. It shares the path, kind and create rules of `--docx`. An artifact with no table, over 50 tables, 65,536 cells or 1,000,000 characters, or with a cell over 32,767 characters as typed or once those underscores are escaped, writes nothing.
 
 The CLI proxies through the gateway HTTP API (matches `kirocrew learn`).
 With neither `--content` nor `--content-file`, `save` and `update` read piped
@@ -2490,7 +2491,9 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   and supplies defaults for missing keys, so future schema additions don't break
   existing files. A hand-edited `tags` is read as strings: a bare string is one
   tag, a number its text, and a `null`, bool, object or list entry is dropped,
-  so a list search or a page reading `tags` never meets a non-string. An
+  so a list search or a page reading `tags` never meets a non-string. A `null`
+  `name` reads as the slug, never as `None`; `created_at`, `updated_at`, `description`
+  and `session_key` keep `str()` (the generation guards, the retention sweep and the session scope compare them). An
   `Infinity` number (which `json.loads` accepts) falls back like any other
   unreadable number: a publication or fork counter reads 0, an infinite
   publication `version_map` entry is dropped, and a `version`
@@ -2714,7 +2717,12 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   artifact, a chat widget and the crewmate Dashboard tab) is built with
   `buildSrcdoc({ aliveReply: true })`, and `useFrameAliveRecovery` re-mints a
   document that does not answer the host's ping after a `load`, at most three
-  times in a row. Their web links go through the host's link bridge, a report's
+  times in a row. An answer from the document that landed resets that count;
+  a late answer from the one a re-mint is replacing does not, so a document
+  that answers just past the deadline is re-minted three times and then left
+  alone. That late answer counts only if the frame loads the old URL again
+  before the new one lands, as after a failed re-mint.
+  Their web links go through the host's link bridge, a report's
   links are inert and no click reaches a thumbnail, so little else moves them:
   a `_self` or relative link, the page's own script, or a link in a
   welcome-brief widget (it has no bridge) to a site the dashboard's `frame-src`
@@ -2751,13 +2759,15 @@ Each `create()` writes the initial content to `current.html` and snapshots
 it as `versions/v1.html`. `update(slug, content=…, snapshot=False)` updates the
 live state without adding a numbered version; `snapshot=True` also increments
 `version` and writes `versions/v{N}.html`. A version is a byte copy of
-`current.html`. A linked artifact reads clean (`live_dirty` false) when the file's
-text equals the latest version in either of two forms: its UTF-8 bytes with each
-`os.linesep` the store's text write made turned back into `\n`, so a CRLF file reads
-clean after a Snapshot; or with every `\r\n` and lone `\r` read as `\n`, so a version
-another machine's store wrote, carried in by a restored snapshot, matches an unchanged
-LF file. The MCP `artifact_update` path defaults
-to snapshots, while dashboard Save does not unless it sends `snapshot: true`.
+`current.html`, with one exception: a Snapshot of a record that holds an older store's
+save writes the version from the text as given. A linked artifact reads clean
+(`live_dirty` false) when the file's text equals the latest version in one of three
+forms: its UTF-8 bytes as stored, so a CRLF file reads clean after a Snapshot; those
+bytes with each `os.linesep` turned back into `\n`, for a version an older Windows store
+wrote, which wrote each `\n` that way; or with every `\r\n` and lone `\r` read as `\n`,
+so a version another machine's store wrote, carried in by a restored snapshot, matches
+an unchanged LF file. The MCP `artifact_update` path defaults to snapshots, while
+dashboard Save does not unless it sends `snapshot: true`.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by
 `artifact_revert`.

@@ -129,6 +129,12 @@ SAFE_SITES: dict[str, str] = {
     f"{_PREPARE_PR}push_guard_commit.py::_commit_by_name::pathspec:add": (
         "every path carries :(top,literal)"
     ),
+    **{
+        f"src/kiro_crew/dashboard/file_diff/sides.py::{owner}::pathspec:ls-files": (
+            "the path carries :(top,literal), written as an f-string"
+        )
+        for owner in ("_unmerged", "_git_mode")
+    },
     "src/kiro_crew/code_fingerprint.py::_git_fingerprint::pathspec:diff": (
         "the pathspec is the work tree itself; the text is only digested"
     ),

@@ -45,10 +45,13 @@ def _execution_budget_paused(info: Any) -> Iterator[None]:
     owns_budget = isinstance(budget, int) and not isinstance(budget, bool) and budget > 0
     if owns_budget:
         info.timeout_secs = budget + _REAPER_HOLD_SECS
+    info._exec_pause_started_mono = started
     try:
         yield
     finally:
         waited = time.monotonic() - started
+        info._exec_paused_secs += waited
+        info._exec_pause_started_mono = None
         if owns_budget:
             info.timeout_secs = budget + math.ceil(waited)
         if remaining is not None:
@@ -99,9 +102,9 @@ async def resend_after_usage_limit(
         info._usage_limit_wait = False
     if parked is not True:
         raise exc
-    # The wait was no silence of the run's own: idle time starts again at the wake.
-    info.last_activity = time.time()
-    info._last_activity_mono = time.monotonic()
+    # The wait was no silence of the run's own: idle time starts again at the wake, and a
+    # stall flagged before the wait ends with it, so a later silence is read afresh.
+    await manager._touch_activity(info)
     if output or info.tool_count > 0:
         return _TRANSIENT_CONTINUE_MSG
     await _discard_failed_prompt(client, f"Subagent {info.id}")

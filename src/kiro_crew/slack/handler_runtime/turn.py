@@ -942,6 +942,8 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             # one-shot flag so this turn re-injects that context exactly once;
             # the finally re-arms it if this turn never lands.
             _needs_reinjection = consume_reinjection(sessions, session_key)
+            # Passed only when set, so a person's turn builds with the arguments it always did.
+            _bot_kwargs: dict[str, Any] = {"from_trusted_bot": True} if from_trusted_bot else {}
             # Off-loop: build_message embeds the episodic query (blocking urllib).
             full_message, _ = await run_in_embed_pool(
                 context_builder.build_message,
@@ -971,6 +973,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 quick_prompts=turn.interpret_commands,
                 # A Slack message opened this turn: its sender's role line and block.
                 slack_sender=user_id,
+                **_bot_kwargs,
                 _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             )
         else:

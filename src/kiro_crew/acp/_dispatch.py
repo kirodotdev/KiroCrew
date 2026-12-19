@@ -220,15 +220,21 @@ def attach_kas_custom_agents(
     """
     if not agents:
         return
+    from kiro_crew.acp.kas_gate_only_asks import batch_limited_capabilities, with_gate_only_asks
     from kiro_crew.acp.kas_parent_limits import CREW_PARENT_LIMITS_KEY
     from kiro_crew.acp.kas_settings_mcp import finish_settings_mcp
     from kiro_crew.acp.kas_subagent_targets import on_legacy_negotiation
 
     crew_only = CREW_ONLY_ENTRY_KEYS | {CREW_PARENT_LIMITS_KEY}
+    # A limit only the gate applies needs its call to come back as a request. Any
+    # entry's limits may judge any entry's call (a mode switch, a native sub-agent),
+    # so every entry asks for all of them (``kas_gate_only_asks``).
+    batch_limited = batch_limited_capabilities(agents)
 
     def wire_entry(entry: Any) -> Any:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             return entry
+        entry = with_gate_only_asks(entry, batch_limited)
         out = {k: v for k, v in finish_settings_mcp(entry).items() if k not in crew_only}
         out["id"] = kas_wire_agent_id(entry["id"])
         if "tools" in out:

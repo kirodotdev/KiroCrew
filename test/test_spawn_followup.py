@@ -187,7 +187,6 @@ class TestFollowUpDelivery:
         an event; SEL-only failure would leave it waiting forever)."""
         mgr = _manager()
         _fast(mgr, monkeypatch)
-        mgr._default_timeout = -301  # deadline already in the past
         announced: list = []
 
         async def _on_done(i):
@@ -195,6 +194,7 @@ class TestFollowUpDelivery:
 
         mgr._on_done = _on_done
         info = SubagentInfo(id="r6", task="t", parent_session_key="dash:9")  # never done
+        info.timeout_secs, info._deadline_captured = -301, True  # deadline already past
         mgr._agents["r6"] = info
         info.pending_followups = ["msg"]
         continues: list = []
@@ -227,7 +227,6 @@ class TestFollowUpDelivery:
         """
         mgr = _manager()
         _fast(mgr, monkeypatch)
-        mgr._default_timeout = -301  # deadline already in the past
         parent = "dash:9"
         announcing = asyncio.Event()
         release = asyncio.Event()
@@ -238,6 +237,7 @@ class TestFollowUpDelivery:
 
         mgr._on_done = _on_done
         info = SubagentInfo(id="r-held", task="t", parent_session_key=parent, done=True)
+        info.timeout_secs, info._deadline_captured = -301, True  # deadline already past
         mgr._agents[info.id] = info
         finished: asyncio.Future = asyncio.get_running_loop().create_future()
         finished.set_result(None)
@@ -351,6 +351,123 @@ class TestFollowUpDelivery:
 
         assert continues == [info.id]
         assert info.pending_followups == []
+
+    @pytest.mark.asyncio
+    async def test_watcher_with_no_default_deadline_still_waits_for_the_capture(
+        self, monkeypatch
+    ) -> None:
+        """With no default deadline the watcher still waits for the run's capture, so a
+        deadline set while the run waited for approval is timed from the run's start,
+        not from the moment the follow-up was queued."""
+        from types import SimpleNamespace
+
+        import kiro_crew.subagent as subagent_module
+
+        mgr = _manager()
+        mgr._default_timeout = 0
+        info = SubagentInfo(id="r6-late", task="t")
+        mgr._agents[info.id] = info
+        info.pending_followups = ["important correction"]
+        continues: list[str] = []
+        _patch_continue(
+            monkeypatch,
+            mgr,
+            lambda cid, task, **kw: (
+                continues.append(cid),
+                SubagentInfo(id="child", task=task),
+            )[1],
+        )
+        clock = [0.0]
+        polls = [0]
+
+        async def _poll(_delay: float) -> None:
+            polls[0] += 1
+            clock[0] += 200.0
+            if polls[0] == 1:
+                mgr._default_timeout = 60  # set while the run waits for its approval
+            elif polls[0] == 2:
+                info.timeout_secs, info._deadline_captured = 60, True  # the run starts
+            else:
+                info.done = True
+
+        monkeypatch.setattr(subagent_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        monkeypatch.setattr(subagent_module, "asyncio", SimpleNamespace(sleep=_poll))
+
+        await mgr._deliver_followups(info)
+
+        # 400 s had passed when the run captured its 60 s deadline: a clock started when
+        # the follow-up was queued would already be past 60 + 300 and drop the message.
+        assert continues == [info.id]
+        assert info.pending_followups == []
+
+    @pytest.mark.asyncio
+    async def test_a_running_run_with_no_deadline_keeps_its_watcher(self, monkeypatch) -> None:
+        """A run that captured no deadline is waited for as long as it runs, however
+        long that is, and its follow-up is delivered when it ends."""
+        from types import SimpleNamespace
+
+        import kiro_crew.subagent as subagent_module
+
+        mgr = _manager()
+        info = SubagentInfo(id="r6-none", task="t")
+        info._deadline_captured = True  # captured 0: no deadline
+        mgr._agents[info.id] = info
+        info.pending_followups = ["important correction"]
+        continues: list[str] = []
+        _patch_continue(
+            monkeypatch,
+            mgr,
+            lambda cid, task, **kw: (
+                continues.append(cid),
+                SubagentInfo(id="child", task=task),
+            )[1],
+        )
+        clock = [0.0]
+        polls = [0]
+
+        async def _poll(_delay: float) -> None:
+            polls[0] += 1
+            clock[0] += 100_000.0  # more than a day a poll
+            if polls[0] == 3:
+                info.done = True
+
+        monkeypatch.setattr(subagent_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+        monkeypatch.setattr(subagent_module, "asyncio", SimpleNamespace(sleep=_poll))
+
+        await mgr._deliver_followups(info)
+
+        assert polls[0] == 3
+        assert continues == [info.id]
+        assert info.pending_followups == []
+
+    @pytest.mark.asyncio
+    async def test_a_finished_run_with_no_deadline_cannot_keep_its_watcher(
+        self, monkeypatch
+    ) -> None:
+        """Once a run with no deadline is done, its teardown gets the grace and no
+        more: a task entry that is never popped ends the watcher with the expiry
+        announce, so the parent is not left owed work forever."""
+        mgr = _manager()
+        _fast(mgr, monkeypatch)
+        monkeypatch.setattr(SubagentManager, "_FOLLOWUP_TEARDOWN_GRACE_SECS", 0)
+        announced: list = []
+
+        async def _on_done(i):
+            announced.append(i)
+
+        mgr._on_done = _on_done
+        info = SubagentInfo(id="r6-wedged", task="t", parent_session_key="dash:9", done=True)
+        info._deadline_captured = True  # captured 0: no deadline
+        mgr._agents[info.id] = info
+        finished: asyncio.Future = asyncio.get_running_loop().create_future()
+        finished.set_result(None)
+        mgr._tasks[info.id] = finished  # type: ignore[assignment]
+        info.pending_followups = ["msg"]
+
+        await await_until(asyncio.ensure_future(mgr._deliver_followups(info)))
+
+        assert len(announced) == 1
+        assert announced[0].done and "expired" in announced[0].error
 
     @pytest.mark.asyncio
     async def test_user_stopped_run_suppresses_followups(self, monkeypatch) -> None:
@@ -517,7 +634,6 @@ class TestFollowUpDelivery:
         after the reset arms a NEW watcher that can dispatch."""
         mgr = _manager()
         _fast(mgr, monkeypatch)
-        mgr._default_timeout = -301  # first watcher's deadline already past
         announced: list = []
 
         async def _on_done(i):
@@ -525,6 +641,8 @@ class TestFollowUpDelivery:
 
         mgr._on_done = _on_done
         info = SubagentInfo(id="r10", task="t")  # alive: not done
+        # The first watcher's deadline is already past.
+        info.timeout_secs, info._deadline_captured = -301, True
         mgr._agents["r10"] = info
         ok, _ = await mgr.follow_up_run("r10", "first")
         assert ok
@@ -535,7 +653,7 @@ class TestFollowUpDelivery:
         assert info._followup_watcher is False, "latch must reset with the task"
         assert "r10" not in mgr._followup_watchers
         # A later follow-up arms a NEW watcher and delivers once the run ends.
-        mgr._default_timeout = 3600
+        info.timeout_secs = 3600
         dispatched: list = []
         _patch_continue(
             monkeypatch,
@@ -561,7 +679,6 @@ class TestFollowUpDelivery:
         never stranded as 'queued' with no watcher."""
         mgr = _manager()
         _fast(mgr, monkeypatch)
-        mgr._default_timeout = -301  # first watcher expires immediately
         announced: list = []
 
         async def _on_done(i):
@@ -569,6 +686,8 @@ class TestFollowUpDelivery:
 
         mgr._on_done = _on_done
         info = SubagentInfo(id="r11", task="t")  # alive
+        # The first watcher expires immediately.
+        info.timeout_secs, info._deadline_captured = -301, True
         mgr._agents["r11"] = info
         dispatched: list = []
         _patch_continue(
@@ -599,7 +718,7 @@ class TestFollowUpDelivery:
         ok, _ = await mgr.follow_up_run("r11", "second")
         assert ok and info.pending_followups == ["first", "second"]
         # Release the announce; the done-callback must re-arm for "second".
-        mgr._default_timeout = 3600  # the re-armed watcher gets a real deadline
+        info.timeout_secs = 3600  # the re-armed watcher gets a real deadline
         slow_gate.set()
         await await_until(first_watcher)
         await async_wait_until(lambda: "r11" in mgr._followup_watchers)

@@ -32,11 +32,13 @@ export async function readGuideTile(): Promise<GuideTile> {
 const TILE_QK = ['permission-guide-tile']
 
 /** The heading for each grant the guide opens for, naming that grant's list in
- *  System Settings, and the tile's caption, which says to drag the app into the
- *  list above the guide. Literal keys so the i18n key checker resolves them. */
-export const GUIDE_TEXT: Record<AskableGrant, { heading: string; drag: string }> = {
-  accessibility: { heading: 'desktopAgent.guide.heading_accessibility', drag: 'desktopAgent.guide.drag_accessibility' },
-  screen_recording: { heading: 'desktopAgent.guide.heading_screen_recording', drag: 'desktopAgent.guide.drag_screen_recording' },
+ *  System Settings, and the tile's caption, which says to turn on the app's
+ *  switch in the list above the guide, where macOS has already listed it, and
+ *  to drag the tile in when the list does not show it. Literal keys so the i18n
+ *  key checker resolves them. */
+export const GUIDE_TEXT: Record<AskableGrant, { heading: string; caption: string }> = {
+  accessibility: { heading: 'desktopAgent.guide.heading_accessibility', caption: 'desktopAgent.guide.turn_on_or_drag_accessibility' },
+  screen_recording: { heading: 'desktopAgent.guide.heading_screen_recording', caption: 'desktopAgent.guide.turn_on_or_drag_screen_recording' },
 }
 
 /** The grant the guide's route names (`?grant=`, which main sets), or null for any other word. */
@@ -46,11 +48,11 @@ export function guideGrantOf(word: string | null): AskableGrant | null {
 
 /**
  * The permission guide's window (`/desktop-agent/guide?grant=<word>`): a
- * heading naming the grant, this app's tile with a caption that says to drag
- * the app into the list above, and a close button, under System Settings'
- * window. The person drags the
- * tile into the list; the desktop app starts that drag itself, of its own
- * bundle, so the page names no file. The tile reads as something to pick up: a
+ * heading naming the grant, this app's tile with a caption that says to turn
+ * on the app's switch in the list above, or to drag the tile in when the list
+ * does not show the app, and a close button, under System Settings' window.
+ * The desktop app starts a drag of the tile itself, of its own bundle, so the
+ * page names no file. The tile reads as something to pick up: a
  * grip, a raised card whose border and grip take the accent under the pointer
  * and whose shadow presses flatter on a grab, and an arrow before the heading
  * that points up at the list above the window, bobbing gently (still under
@@ -117,7 +119,7 @@ export default function PermissionGuidePage() {
             {icon && <img src={icon} alt="" width={36} height={36} draggable={false} className="shrink-0" />}
             <div className="min-w-0">
               <div className="truncate text-[13px]">{name}</div>
-              {text && <div className="text-[12px] text-muted">{i18nT(text.drag)}</div>}
+              {text && <div className="text-[12px] text-muted">{i18nT(text.caption)}</div>}
             </div>
           </div>
         )}

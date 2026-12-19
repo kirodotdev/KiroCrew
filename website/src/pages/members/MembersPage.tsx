@@ -899,6 +899,7 @@ export default function MembersPage() {
         rosterView={rosterView} rosterSignals={rosterSignals} profileFlight={profileFlight}
         navigation={navigation} teamView={teamView} activeName={activeName}
         scrollActiveRowIntoView={scrollActiveRowIntoView} gone={gone} createOpen={createOpen}
+        threadFailed={thread.activeThreadFailed || !!thread.activeCollision}
         openAdvanced={openAdvanced} openQuick={openQuick} postCreateError={postCreateError}
         createHeld={createHeld} importHeld={importHeld} ownerCheckFailed={!!ownerCheck.error} slotKeyOf={slotKeyOf}
         faceOnStageFor={thread.entranceFaceHidden && active ? active.name : ''}

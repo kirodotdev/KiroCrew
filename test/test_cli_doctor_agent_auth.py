@@ -8,11 +8,13 @@ reports.
 from __future__ import annotations
 
 import errno
+import os
 import sys
 
 import pytest
 
 from kiro_crew import cli_doctor
+from kiro_crew.agent_sdk.kiro_cli_release import kiro_cli_update_step
 from kiro_crew.auth import bridge
 from kiro_crew.doctor_checks import confinement
 
@@ -542,11 +544,35 @@ class TestDoctorKasBundle:
         installed = self._installed(tmp_path, "0.66.33")
         monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
         monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: True)
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda: False)
         issues: list[str] = []
         cli_doctor._doctor_kas(issues)
         out = capsys.readouterr().out
-        assert "auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in" in out
+        assert "auth owner:  KIRO_API_KEY (agent.kas_api_key_sign_in; no Kiro Crew sign-in)" in out
+        assert "kept but unused" not in out
         assert "Kiro Crew vault" not in out
+        assert "not signed in" not in out
+        assert issues == []
+
+    def test_the_key_first_over_a_stored_sign_in_says_the_sign_in_is_kept(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """``agent.kas_api_key_first`` with a sign-in stored: the key still signs the
+        engine in, and the row must not claim there is no Kiro Crew sign-in."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, "0.66.33")
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: True)
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda: True)
+        issues: list[str] = []
+        cli_doctor._doctor_kas(issues)
+        out = capsys.readouterr().out
+        assert (
+            "auth owner:  KIRO_API_KEY (agent.kas_api_key_first; the stored Kiro Crew"
+            " sign-in is kept but unused)" in out
+        )
+        assert "no Kiro Crew sign-in" not in out
         assert "not signed in" not in out
         assert issues == []
 
@@ -831,6 +857,14 @@ class TestDoctorAgentAuthOnTheBundleRoute:
         assert "✅ KIRO_API_KEY (agent.kas_api_key_sign_in)" in out
         assert "not signed in" not in out
         assert "kirocrew kas login" not in out
+
+    def test_a_key_put_first_owns_the_row_over_a_stored_sign_in(self, monkeypatch, capsys):
+        """``agent.kas_api_key_first``: the engine takes the key, not the lapsed vault."""
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: True)
+        detail = "social/Google, expired, refresh token rejected -> not usable"
+        out = self._run(monkeypatch, capsys, vault_holds=True, detail=detail)
+        assert "✅ KIRO_API_KEY (agent.kas_api_key_sign_in)" in out
+        assert "Kiro Crew vault" not in out
 
     def test_a_signed_in_vault_mentions_no_second_store(self, monkeypatch, capsys):
         detail = "social/Google, expires in 42m, refresh token present -> usable"
@@ -1446,9 +1480,24 @@ class TestDoctorKiroCliPickOnAnOldKiroCli:
         cli_doctor._doctor_kas(issues)
         out = capsys.readouterr().out
         assert "your Kiro CLI selection stays on kiro-cli's v2 engine" in out
-        assert "Fix: run `kiro-cli update`, then restart Kiro Crew." in out
+        assert "Fix: To update that copy, run this, then restart Kiro Crew:" in out
+        # The step is the helper's own text for doctor's binary, so no spelling is retyped here.
+        step = kiro_cli_update_step(os.path.abspath("/opt/kiro-cli"), os.environ).splitlines()
+        assert all(line in out for line in step)
         assert "switch agent.acp_backend to kiro" not in out
         assert len(issues) == 1 and issues[0].startswith("kiro-cli is too old for its v3")
+
+    def test_a_relative_kiro_cli_is_named_by_its_absolute_path(self, monkeypatch, capsys, tmp_path):
+        """The fix line runs from any folder, not only the one doctor ran in."""
+        cfg = type("C", (), {"agent": type("A", (), {"acp_backend": "", "kas_bundle": False})()})
+        monkeypatch.setattr(cli_doctor.KiroCrewConfig, "load", classmethod(lambda cls: cfg()))
+        monkeypatch.setattr(cli_doctor, "_kiro_cli_selected", lambda: True)
+        monkeypatch.setattr(cli_doctor, "resolve_kiro_cli", lambda: "./kiro-cli")
+        monkeypatch.chdir(tmp_path)
+        cli_doctor._doctor_kas([])
+        out = capsys.readouterr().out
+        step = kiro_cli_update_step(str(tmp_path / "kiro-cli"), os.environ).splitlines()
+        assert all(line in out for line in step)
 
     _V3_HELP = (
         "Usage: kiro-cli acp [OPTIONS]\n  --agent-engine <ENGINE>  [possible values: v2, v3]\n"

@@ -687,7 +687,7 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # 5s-capped, read-only query. Reads only stdout (the ageing config) to
         # decide whether a tmpfiles rule ages the temp dir.
         "doctor_checks/resources.py::_tmpfiles_ages",
-        "cli_server.py::_logs_cmd",
+        "cli_server_service.py::_logs_cmd",
         "cli_server_restart.py::_spawn_detached_gateway",
         # Foreground last-resort restart (a cutover on a host with no drivable
         # service manager): a detached `kirocrew restart --port <marker port>`,
@@ -755,9 +755,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         "cloud/source.py::_tracked_tree_is_dirty",
         "cloud/source.py::_use_git_archive",
         # Release-tag probe before a packaged install's cloud launch: `<trusted
-        # git> ls-remote --exit-code --tags -- <repo> refs/tags/<ref>`, a fixed
-        # argv with no shell. The binary comes from
-        # `platform_compat.trusted_git_bin` (never PATH); `ref` is built by
+        # git> ls-remote --exit-code --tags -- <repo> refs/tags/<ref>` (on Windows
+        # with `-c http.sslBackend=schannel` first), a fixed argv with no shell.
+        # The binary comes from `platform_compat.trusted_git_bin` (never PATH); `ref` is built by
         # `release_channel.release_refs` from this build's own `__version__`
         # through a `\d+\.\d+\.\d+` regex, and `repo` is the template's public
         # URL or a caller argument `ec2.deploy` charset-validates -- neither is
@@ -810,6 +810,18 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # the gateway itself wrote into a fresh private temp dir. No argument,
         # path or cwd comes from the request.
         "git_no_index_diff.py::no_index_diff",
+        # The paged file diff's git calls: the same hardened list-argv
+        # (`-c diff.textconv= -c core.attributesFile=/dev/null -c core.fsmonitor=`,
+        # `--no-textconv --no-ext-diff`, no shell) and `git_command_env()` pins as
+        # the editor's `_run`, run only after `repo_exec_driver_reason` refuses a
+        # repository-named driver. A ref the caller names is checked with
+        # `rev-parse --verify --end-of-options` first, so it cannot be an option.
+        "dashboard/file_diff/sides.py::run_git",
+        # The editor's size probe names HEAD and the file's blob once, by object
+        # id: the same fixed list-argv and `git_command_env()` as `_run`; the
+        # caller's path is one argument after `--end-of-options`, so it cannot be
+        # an option.
+        "dashboard/file_api/editor.py::_object",
         "dashboard/file_api/desktop.py::api_screenshot",
         "dashboard/file_api/desktop.py::api_upload",
         "dashboard/handlers/knowledge_sources.py::_run_folder_dialog",

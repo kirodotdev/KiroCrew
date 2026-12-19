@@ -1063,11 +1063,17 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'query invalidateQueries ["credential-redaction"]',
     'query resetQueries ["file-read"]',
     'query resetQueries ["file-diff"]',
+    'query resetQueries ["file-diff-summary"]',
+    'query resetQueries ["file-diff-hunks"]',
+    'query resetQueries ["file-diff-lines"]',
   ],
   "credential_redaction_changed without a boolean": [
     'query invalidateQueries ["credential-redaction"]',
     'query resetQueries ["file-read"]',
     'query resetQueries ["file-diff"]',
+    'query resetQueries ["file-diff-summary"]',
+    'query resetQueries ["file-diff-hunks"]',
+    'query resetQueries ["file-diff-lines"]',
   ],
   "skills.pending_changed": [
     'query invalidateQueries ["skills-pending"]',
@@ -1236,11 +1242,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'action chat/fetchHistory/pending',
   ],
   "slot_clear active and background": [
-    'query cancelQueries ["chat-history-prompts","slot-a"] {"exact":true}',
-    'query setQueryData ["chat-history-prompts","slot-a"]',
     'action chat/clearMessages undefined',
-    'query cancelQueries ["chat-history-prompts","slot-b"] {"exact":true}',
-    'query setQueryData ["chat-history-prompts","slot-b"]',
     'action chat/clearSlotCache "slot-b"',
   ],
   "slot_agent_switch": [

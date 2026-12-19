@@ -501,6 +501,13 @@ export default [
               // Translating it would turn a retained credential into a new value.
               String.raw`^\[REDACTED\]$`,
 
+              // The open prefix every server redaction mark starts with (`[REDACTED: credential]`
+              // and the like), matched with `startsWith`/`includes` to tell a masked text from
+              // a plain one, e.g. `REDACTION_MARK` in store/chat/crewApiItems.ts. Never shown:
+              // a translated prefix would stop matching the gateway's marks and let an unmasked
+              // text replace a masked one.
+              String.raw`^\[REDACTED$`,
+
               // The same sentinel standing in for a URL QUERY, e.g. `?token=<redacted>`
               // and `?<query>` — the two values `safePaneUrl` substitutes for a query it
               // will not journal. Deliberately a separate entry from the bare sentinel
@@ -1023,7 +1030,7 @@ export default [
               // The local editor brands the "Open in {{editor}}" row names
               // (utils/remoteEditorUrl.ts `REMOTE_EDITORS`): a product name, the same in
               // every language. Whole-value-anchored like the entries above.
-              '^(VS Code|Kiro)$',
+              '^(VS Code|Kiro IDE)$',
               // Physical modifier key caps, chosen by platform (`isMac ? '⌘' : 'Ctrl'`).
               // The glyph half is already exempt for having no letters; this exempts the
               // spelled half on the same do-not-translate grounds `en.context.json`

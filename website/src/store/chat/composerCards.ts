@@ -187,6 +187,16 @@ export const composerCardReducers = {
       prev !== undefined &&
       prev.ask_id === action.payload.ask_id &&
       JSON.stringify(prev.questions) === JSON.stringify(action.payload.questions)
+    // The gateway keeps each ask a newer card replaces (bar stateless over stateless).
+    // Remember it per slot with its draft, re-seeded when it returns; the socket
+    // hook re-reads the listing once the slot is left with no card.
+    const prevId = prev?.ask_id || prev?.serverCardId
+    const held = state.displacedQuestions?.[key]
+    const back = identity ? held?.[identity]?.draftAnswers : undefined
+    if (identity) delete held?.[identity]
+    if (prevId && prevId !== identity && (prev?.ask_id || action.payload.ask_id)) {
+      ((state.displacedQuestions ??= {})[key] ??= {})[prevId] = { draftAnswers: prev?.draftAnswers, ...(prev?.ask_id ? { ask: true as const } : {}) }
+    }
     state.pendingQuestions[key] = {
       slot: action.payload.slot,
       ask_id: action.payload.ask_id,
@@ -200,7 +210,17 @@ export const composerCardReducers = {
       ...(action.payload.native ? { native: true } : {}),
       ...(sameShape && prev.draftActive === true ? { draftActive: true } : {}),
       ...(sameShape && prev.draftAnswers ? { draftAnswers: prev.draftAnswers } : {}),
+      ...(back ? { draftActive: true, draftAnswers: back } : {}),
     }
+  },
+  /** Remember a listed card a newer live card keeps off screen, as `setQuestionCard` would. */
+  noteDisplacedQuestion(state: ChatState, action: PayloadAction<{ slot: string; ask_id?: string; card_id?: string }>) {
+    const id = action.payload.ask_id || action.payload.card_id
+    if (!id || isUnsafeKey(action.payload.slot) || isUnsafeKey(id)) return
+    const key = safeKey(action.payload.slot)
+    const shown = state.pendingQuestions?.[key]
+    if (!shown || (shown.ask_id || shown.serverCardId) === id || !(shown.ask_id || action.payload.ask_id)) return
+    ((state.displacedQuestions ??= {})[key] ??= {})[id] ??= {}
   },
   /** Take a slot's card off screen, optionally only if it is still the card
    *  named by `card_id` (its server identity). The identity guard is for the
@@ -281,6 +301,8 @@ export const composerCardReducers = {
   resolveQuestionCard(state: ChatState, action: PayloadAction<{ ask_id?: string; card_id?: string; settled?: boolean; restored_notice?: string }>) {
     const { ask_id: askId, card_id: cardId, settled, restored_notice: restoredNotice } = action.payload
     if (!askId && !cardId) return
+    // A replaced card retired while off screen has nothing left to bring back.
+    for (const held of Object.values(state.displacedQuestions ?? {})) delete held[(askId || cardId) as string]
     for (const [slotKey, card] of Object.entries(state.pendingQuestions ?? {})) {
       const hit = askId ? card?.ask_id === askId : card?.serverCardId === cardId
       if (!hit) continue

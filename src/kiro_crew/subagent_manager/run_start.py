@@ -603,6 +603,11 @@ async def _create_shared_session_impl(
     _on_gate_acquired = self._manager._gate_exit_reset(info)
     _on_gate_queued = self._manager._gate_wait_mark(info)
     runtime = self._manager._get_parent_runtime(info.parent_session_key)
+    retiring = getattr(self._manager._sessions, "is_retiring", None)
+    if runtime is not None and callable(retiring) and retiring(info.parent_session_key) is True:
+        # Marked to restart on the current sign-in after this start was planned: its
+        # process may hold the previous one, so the sub-agent takes the companion runtime.
+        runtime = None
     if runtime is None:
         # Paused only while this start WAITS for the parent's companion
         # runtime: on the per-parent lock behind a sibling spawning it, and
@@ -750,6 +755,8 @@ async def _await_late_start_impl(
         # so the queue waits the abandoned attempt accumulated are not its.
         info._exec_started = now
         info._exec_started_mono = time.monotonic()
+        info._exec_paused_secs = 0.0
+        info._exec_pause_started_mono = None
         info._start_queue_wait_ms = 0.0
         info._start_queue_wait_mono_ms = 0.0
         info._gate_wait_started = None

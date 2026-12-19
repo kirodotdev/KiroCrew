@@ -2,7 +2,10 @@
  * ChatEmbed — embeddable chat widget using KiroCrew's native rendering.
  *
  * Uses ChatMessageList (shared with ChatPage) for message rendering.
- * Manages its own state via useAppApi() + React Query. No Redux store: the
+ * Manages its own state via React Query. Every request goes through one
+ * `ChatTransport` (chat-core/transport/chatTransport.ts); the embed builds the
+ * app-kit one, the dashboard `/api` routes over the app's scoped client
+ * (`useAppApi()`, see appKitTransport.ts). No Redux store: the
  * only chat-state imports are the pure queue-hydration helpers, so a queued
  * send renders here exactly as the dashboard's QueueStack shows it.
  *
@@ -81,13 +84,12 @@ import { deriveFollowUpOptions } from './protocol'
 import { useComposerDraft } from './useComposerDraft'
 import { useEmbedDraftPresence } from './draftReport'
 import { useStopPress, type StopPhase } from '../chat-core/stop/useStopPress'
-import { sendEmbedStop } from './embedStopTransport'
 import { StopControls } from '../components/chat-input/StopControls'
 import { useStopEscapeHatch } from '../hooks/useStopEscapeHatch'
 import { useAppApi, useAppInfo } from './index'
 import { permissionRowTarget } from '../types/approvalTarget'
 import { noPendingApprovalError } from '../api/apiError'
-import { appApiSendWire } from './appSendWire'
+import { useAppKitTransport } from './appKitTransport'
 import { sendTurn, mintSendId } from '../chat-core/transport/sendTurn'
 import { Composer, type ComposerCapabilities } from '../chat-core/composer/Composer'
 import { ComposerEditor, ComposerSend } from '../chat-core/composer/atoms'
@@ -104,7 +106,7 @@ import { mergeRecoveredDraft } from '../utils/chatDrafts'
 import { drainEmbedRecovery, stashEmbedRecovery, subscribeEmbedRecovery, type PendingEmbedRecovery } from './embedSendRecovery'
 import { retireSendTail, sendTailProof, hostProofBaseline, calmLineHolds, isPendingAcked, rowKey, type HostSendProof, type SendTail } from './embedSendTails'
 import { readEmbedSendTails, writeEmbedSendTails } from './embedSendTailStore'
-import { embedReadPath, isEmbedCursor, mergeEmbedRead, type EmbedCursor } from './embedIncrementalRead'
+import type { EmbedCursor } from './embedIncrementalRead'
 import { useSlotPush } from './slotPush'
 import { readSlotDraft, useEmbedSlotDraft, type SlotDraft } from './embedSlotDraft'
 import { useEmbedSlotRead } from './embedSlotRead'
@@ -518,6 +520,10 @@ function ChatEmbed({
   const appName = appInfo.name
   // A host that predates the flag leaves it unset: visible.
   const hostActive = appInfo.active !== false
+  // Every request this embed makes goes through its transport: today the
+  // dashboard `/api` routes over the app's scoped client (`appKitTransport`).
+  const transport = useAppKitTransport<ChatSlotData>(api, appName, agent)
+  const { stop: stopSlot, approve: approveSlot } = transport
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const lastHashRef = useRef('')
   // The transcript is ChatMessageList's virtualized mount: it owns the scroller
@@ -576,15 +582,11 @@ function ChatEmbed({
   const [, setPushLive] = useState(() => slotPush?.connected(slotKey) ?? false)
   const { data: slotData, refetch, isPlaceholderData, isError, isFetching, isFetchedAfterMount, status, dataUpdatedAt, errorUpdatedAt } = useQuery({
     queryKey: ['app-sdk-embed', slotKey, limit],
-    // Incremental: the held page's cursor is echoed, and only the rows after
-    // it come back while the rest still render the same (see
-    // embedIncrementalRead). A delta that does not fit is read again whole.
-    queryFn: async ({ queryKey }) => {
+    // Incremental: the transport folds the read onto the page held (see
+    // embedIncrementalRead), so only the rows after it come back.
+    queryFn: ({ queryKey }) => {
       const [, key, lim] = queryKey as [string, string, number]
-      const held = queryClient.getQueryData<ChatSlotData>(queryKey)
-      const sent = isEmbedCursor(held?.cursor) ? held.cursor : null
-      const res = await api.get<ChatSlotData>(embedReadPath(key, lim, sent))
-      return mergeEmbedRead(held, sent, res) ?? api.get<ChatSlotData>(embedReadPath(key, lim, null))
+      return transport.readPage(key, lim, queryClient.getQueryData<ChatSlotData>(queryKey))
     },
     // A wider page replaces the narrower one on arrival; until then the rows
     // already on screen stay put instead of blinking through an empty list.
@@ -861,13 +863,13 @@ function ChatEmbed({
   /** The slot's pending ask_question card, read through the slot's own question
    *  route (see EmbedQuestionCard). While one is up the follow-up chips stand
    *  down, as on every other surface. */
-  const { pending: pendingQuestion, loadFailed: questionLoadFailed } = useEmbedPendingQuestion(api, slotKey, running)
+  const { pending: pendingQuestion, loadFailed: questionLoadFailed } = useEmbedPendingQuestion(transport.questions, slotKey, running)
   const { followUpOptions: offeredOptions, followUpMulti, followUpSourceKey, followUpNotes: offeredNotes } = useMemo(
     () => deriveFollowUpOptions(messages, running, !!pendingQuestion),
     [messages, running, pendingQuestion]
   )
   // A note chip's pick spends the whole offer, as a sent reply does.
-  const noteChips = useEmbedNoteChips(api, slotKey, followUpSourceKey)
+  const noteChips = useEmbedNoteChips(transport.note, slotKey, followUpSourceKey)
   const followUpOptions = noteChips.spent ? NO_FOLLOW_UPS : offeredOptions
   const followUpNotes = noteChips.spent ? NO_FOLLOW_UPS : offeredNotes
 
@@ -943,7 +945,7 @@ function ChatEmbed({
       tailSnapshotsRef.current.set(scope, snapshot)
     }
   }, [appName, slotKey, sendTails])
-  const attachments = useEmbedAttachments(api, slotKey, hidden('attach'))
+  const attachments = useEmbedAttachments(transport.upload, slotKey, hidden('attach'))
   const { restore: restoreFiles, removeFile } = attachments
   /** Set before every change the user makes to the draft (typing, a chip
    *  delete or expand, a picker insert), so the undo history records it even
@@ -955,7 +957,7 @@ function ChatEmbed({
   const [noteDraftEdit, draftHoldRefused] = useEmbedDraftPresence(slotKey, hostActive, draft)
   const setDraftFromUser = useCallback((value: string) => { draftFromUserRef.current = true; noteDraftEdit(); setDraft(value) }, [setDraft, noteDraftEdit])
   const { pickers, onFileSelect: onPickedFile, removeFile: removeChip, anchorRef: pickerAnchorRef } = useEmbedPickers({
-    api, appName, slotKey, agent, draft, setDraft: setDraftFromUser, textareaRef, stage: attachments.stage, removeFile,
+    source: transport.pickers, slotKey, agent, draft, setDraft: setDraftFromUser, textareaRef, stage: attachments.stage, removeFile,
   })
   const { closePickers, openPickersForText } = pickers
   // A menu open on one session's text must not stay open over the next one's.
@@ -1256,7 +1258,7 @@ function ChatEmbed({
     return subscribeEmbedRecovery({ app: appName, slot: slotKey }, drain)
   }, [appName, slotKey, applyRecovery])
 
-  const wire = useMemo(() => appApiSendWire(api, agent, appName), [api, agent, appName])
+  const wire = transport.send
 
   // Receipt semantics live in the chat-core transport: `sendTurn` owns the
   // abort deadline and the shared classification, reached here through the
@@ -1475,8 +1477,8 @@ function ChatEmbed({
   // embed's scoped API. The embed learns turns from a poll, so it scopes the
   // press state to the turn, and it reads the backend's compaction decline.
   const sendStop = useCallback(
-    (force: boolean) => sendEmbedStop(api, slotKey, force).finally(refetchNow),
-    [api, slotKey, refetchNow],
+    (force: boolean) => stopSlot(slotKey, force).finally(refetchNow),
+    [stopSlot, slotKey, refetchNow],
   )
   const { stopState, onStop, stopError, stopErrorDetail, stopDeclined } = useStopPress({
     slotKey, busy: running, serverStopState: shown?.stop_state, sendStop,
@@ -1557,14 +1559,9 @@ function ChatEmbed({
     (decision: string, meta: Record<string, unknown> | undefined) => {
       const target = permissionRowTarget(meta, slotKey)
       if (!target || target.origin !== 'native') return Promise.reject(noPendingApprovalError())
-      return api.post(`/api/chat/slots/${encodeURIComponent(slotKey)}/approve`, {
-        action: decision,
-        origin: 'native',
-        request_id: target.id,
-        request_mid: target.mid,
-      })
+      return approveSlot(slotKey, decision, { id: target.id, mid: target.mid })
     },
-    [api, slotKey],
+    [approveSlot, slotKey],
   )
   const approveMutation = useMutation({
     mutationFn: ({ decision, meta }: { decision: string; meta?: Record<string, unknown> }) => decideRow(decision, meta),
@@ -1732,7 +1729,7 @@ function ChatEmbed({
 
       <EmbedQuestionCard
         key={slotKey}
-        api={api}
+        questions={transport.questions}
         slot={slotKey}
         pending={pendingQuestion}
         loadFailed={questionLoadFailed}

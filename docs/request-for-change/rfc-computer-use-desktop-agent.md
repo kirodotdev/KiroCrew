@@ -1,12 +1,12 @@
 ---
 title: Computer Use desktop agent
-status: accepted
+status: partial
 author: bolichen97
 created: 2026-12-15
 last-audited: 2026-12-15
 audited-at: 334954e14c
 doc-pr: 53400
-implementation-prs: []
+implementation-prs: [53569]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Computer Use desktop agent
 
-**Status:** Accepted 2026-12-15 by maintainer bolichen97 in [the sign-off on #53400](https://github.com/kirodotdev/KiroCrew/pull/53400#issuecomment-7732583864). Nothing is built yet. Every claim about current code was read at `origin/main` 334954e14c.
+**Status:** Accepted 2026-12-15 by maintainer bolichen97 in [the sign-off on #53400](https://github.com/kirodotdev/KiroCrew/pull/53400#issuecomment-7732583864). Phase 1 (the panel, Plan mode, voice and the safety controls) is on main from [#53569](https://github.com/kirodotdev/KiroCrew/pull/53569); Phases 2 to 4 (Realtime and Auto, starting while speaking, the keyboard tap) are not built. The current-state claims below were read at `origin/main` 334954e14c.
 
 ## Summary
 

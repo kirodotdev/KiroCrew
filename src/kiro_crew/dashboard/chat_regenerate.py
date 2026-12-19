@@ -166,8 +166,12 @@ PERSON_REQUEST_META_KEY = "personRequest"
 #: The turn-opening kinds whose row is the gateway's own fixed text (a workflow
 #: follow-up, a heartbeat prompt, the sub-agent synthesis kick-off), so re-running
 #: it repeats the turn's first run. Regenerate refuses the other openers: their row
-#: does not keep the delivery context the turn first ran with.
-_RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"})
+#: does not keep the delivery context the turn first ran with. A health notice is
+#: one of them: it states a fact true when it was sent (the gateway checks that at
+#: dispatch), and a rerun would dispatch the stored text with no such check.
+_RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"}) - {
+    "subagent_health"
+}
 
 
 def _turn_opening_inject_kind(row: dict) -> str | None:

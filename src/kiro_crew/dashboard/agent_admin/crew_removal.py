@@ -659,6 +659,12 @@ async def _delete_crew_member(
             # The asked-once page offer, under the same hold and on the same slug:
             # it sits in ``crew-panels``, which no other step here reaches.
             _reclaim_deleted_member_page_offer(name, cfg)
+            # The Bot page's record of apps' wakes is by name: a Bot made later under
+            # the same name must not list this one's, a wake still running included.
+            # Under the same hold, so no replacement can wake before it.
+            from kiro_crew.dashboard import crew_api_bot_wake_view
+
+            crew_api_bot_wake_view.forget_bot(name)
             return retired_store
 
         try:

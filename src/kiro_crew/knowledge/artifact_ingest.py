@@ -52,6 +52,7 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+from kiro_crew import _sqlite_compat
 from kiro_crew.artifacts import ArtifactNotFoundError, ArtifactStore
 from kiro_crew.embeddings import PRIORITY_BULK, PRIORITY_NORMAL
 from kiro_crew.security import is_sensitive_path
@@ -285,7 +286,7 @@ def _write_ownership_if_intact(
                              status="active", kind=kind)
         kstore.db.execute("COMMIT")
     except BaseException:
-        kstore.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(kstore.db)
         raise
     if not intact:
         logger.warning(

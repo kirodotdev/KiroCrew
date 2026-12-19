@@ -737,7 +737,17 @@ and the display turns off.
 On a Mac you can ask Kiro Crew to act on the app in front of you from a small panel
 over that app, without switching to the dashboard. Computer Use must be on, and the
 panel comes with the Kiro Crew desktop app when it runs its own gateway: set it up in
-Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar icon.
+Settings, then press your shortcut, choose **Ask Kiro Crew** from the menu bar icon,
+or click the **Ask Kiro Crew** app.
+
+- **The Ask Kiro Crew app.** It comes inside the Kiro Crew app, so Spotlight finds
+  it and you can keep it in the Dock. **Open** beside the **Ask Kiro Crew**
+  heading in Settings > Computer Use starts it, once your shortcut is on. A click shows the
+  panel over the app you are using, which stays in front, also on the click that
+  starts the Ask Kiro Crew app, and Kiro Crew starts first when it is not
+  running, without its window.
+  Quitting Kiro Crew quits it too.
+  It asks for no permission of its own.
 
 - **The panel.** It opens as a small bar at the top of the screen: the Kiro ghost,
   a field and the microphone. Once you ask, the same bar folds into a small capsule
@@ -773,9 +783,10 @@ Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar
   the card says so, with **Retry**. **Allow** has macOS show its own request for
   the app, opens that permission's pane in System Settings, and shows a small window
   under System Settings' window that names the permission, with an arrow pointing up
-  at the list, and shows the app's icon on a card with a grip that reads Drag Kiro
-  Crew into the list above: drag that card into that permission's list, then turn
-  its switch on. If the small
+  at the list, and shows the app's icon on a card with a grip that reads Turn on
+  its switch above. Not listed? Drag this in. The app is usually already in that
+  permission's list, switched off: turn its switch on. If the list does not show
+  it, drag that card into the list, then turn its switch on. If the small
   window cannot show the icon, it says so, with **Retry** and **Ask the agent**,
   which opens the chat in the main window with the error ready to send. If the page
   you are on there has unsaved changes, the chat opens once you discard them, however

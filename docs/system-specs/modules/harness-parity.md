@@ -600,7 +600,7 @@ from what the gate decided, and the positive set a start-time warning would key 
 four built-ins (`todo_list`, `knowledge`, `subagent`, `goal`) whose `tool_call` carries
 no `kind` and no MCP server, and that set's refusal would deny the two that ask
 (`knowledge`, `subagent`) -- so a start-time warning keyed on it would fire on the
-default harness. This is the
+Kiro CLI harness. This is the
 same line as pi's Side Chat above: a name proves nothing on a harness whose channels
 cannot carry one, and heartbeat is the one session with nobody to catch a forged
 name. Heartbeat tool use on such a harness returns when its adapter's channel joins
@@ -673,14 +673,19 @@ that runs on the KAS path is a KAS session and is parked like any other.
 A dashboard chat of the default agent sends its session-stable blocks as the KAS
 agent's prompt instead of in the first message (`session_head.py`,
 [providers.md](providers.md)). The gate is positive (H5): `KasHarness` builds the head
-only while its own `session_head_sent` holds (a relay at or above
-`KAS_AGENT_PROMPT_MIN_KIRO_CLI`), so Crew's bundled engine and every other harness
+only while its own `session_head_sent` holds (a relay whose spawned kiro-cli is at
+or above `KAS_AGENT_PROMPT_MIN_KIRO_CLI`, the version the agent-prompt notice
+reads), so Crew's bundled engine and every other harness
 build none and their first message is unchanged. `agent_prompt_applied` is the
 wider fact, that the engine applies a custom agent's prompt: it also holds on
 Crew's bundled engine from `KAS_AGENT_PROMPT_MIN_ENGINE`, and it gates only the
 record of that prompt (`template://<agent>#prompt`), never the head. The records
 it writes are read by an exact match, so a harness that writes none keeps every
-block in its message (`test_session_head.py`).
+block in its message (`test_session_head.py`). The `claude` harness writes the
+same record for a named agent whose prompt it sends as `_meta.systemPrompt`
+([claude-code-provider](claude-code-provider.md)), read back only for the agent
+the current turn runs (`test_claude_spec_prompt.py`). On claude the record is read
+only after a compaction: the first message keeps its block for a resume to replay.
 
 ### KAS skill scope
 

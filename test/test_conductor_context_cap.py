@@ -1342,3 +1342,76 @@ async def test_every_decision_logs_one_line(tmp_path, caplog, cap_clock, arrange
     assert len(lines) == 1, lines
     assert lines[0].startswith(f"Context cap: slot {slot.key}:")
     assert detail in lines[0]
+
+
+def _as_bot(monkeypatch) -> None:
+    """The conductor slot reads as a Bot's thread: only a Bot's keeps a job's session."""
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    monkeypatch.setattr(dash_bt, "is_bot_slot", lambda _slot: True)
+
+
+@pytest.mark.parametrize("held", ["wake_queued", "job_running"])
+@pytest.mark.asyncio
+async def test_a_session_holding_a_job_or_its_wake_is_not_trimmed(tmp_path, monkeypatch, held):
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    _as_bot(monkeypatch)
+    sessions = _Sessions(_Provider(412_000))
+    state, slot = _conductor(tmp_path, sessions)
+    if held == "wake_queued":
+        # A job's wake waits in the session, unread: the trim would throw it away.
+        sessions.provider.agent_turn_pending = lambda: True
+    else:
+        # A running job ends with its session.
+        monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_KAS))
+        bt.STORE.upsert("sid-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+
+    assert await _check(state, slot) == "jobs_held"
+    assert sessions.discards == []
+
+
+@pytest.mark.asyncio
+async def test_a_conductor_that_is_no_bot_keeps_mains_cap_while_a_job_runs(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    sessions = _Sessions(_Provider(412_000))
+    state, slot = _conductor(tmp_path, sessions)
+    monkeypatch.setattr(dash_bt, "is_bot_slot", lambda _slot: False)  # a worker's conductor
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_KAS))
+    bt.STORE.upsert("sid-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+
+    assert await _check(state, slot) == "trimmed"
+
+
+@pytest.mark.asyncio
+async def test_a_wake_that_queues_while_the_trim_waits_keeps_the_session(tmp_path, monkeypatch):
+    _as_bot(monkeypatch)
+    sessions = _Sessions(_Provider(412_000))
+    state, slot = _conductor(tmp_path, sessions)
+    reads = iter([False, True])
+    # Nothing is held at the check; the job's wake queues before the teardown's lock.
+    sessions.provider.agent_turn_pending = lambda: next(reads, True)
+
+    assert await _check(state, slot) == "busy"
+    assert sessions.provider is not None
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_job_just_ended_waits_for_its_wake(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    _as_bot(monkeypatch)
+    sessions = _Sessions(_Provider(412_000))
+    state, slot = _conductor(tmp_path, sessions)
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_KAS))
+    bt.STORE.upsert("sid-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    # The job ended; its wake turn has not reached the session yet.
+    bt.STORE.upsert("sid-1", bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+
+    assert await _check(state, slot) == "jobs_held"
+    assert sessions.discards == []
+    # A wake that never comes holds the session for the grace only.
+    bt.STORE._records["sid-1"].ended_awaiting_wake -= bt.WAKE_GRACE_SECS + 1
+    assert await _check(state, slot) == "trimmed"

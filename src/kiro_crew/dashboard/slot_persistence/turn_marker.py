@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from kiro_crew.dashboard.chat_delivery import (
     ATTACHMENT_LIST_MAX_ITEMS,
     ATTACHMENT_PATH_MAX_LEN,
+    DELAYED_DELIVERY_META_KEY,
     normalize_send_id,
 )
 from kiro_crew.dashboard.state import (
@@ -104,6 +105,8 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "dirs",
     "injectKind",
     "sendId",
+    DELAYED_DELIVERY_META_KEY,
+    "exclude_from_recap",
     "textInjected",
     "cardOrigin",
     "slackText",
@@ -115,6 +118,8 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
 )
 #: Marks kept only as the literal ``True`` their writers stamp.
 _LOCAL_TURN_PROMPT_TRUE_MARKS = (
+    DELAYED_DELIVERY_META_KEY,
+    "exclude_from_recap",
     "textInjected",
     "cardOrigin",
     "slackText",

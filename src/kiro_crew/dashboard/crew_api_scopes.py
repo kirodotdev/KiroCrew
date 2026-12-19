@@ -112,7 +112,10 @@ _WORKFLOWS: Final = _pub("workflows:run", needs=("workflows.run",))
 # Keyed by (METHOD, path pattern), the pattern being the route's canonical path.
 ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("POST", "/v1/responses"): _pub("responses:write"),
-    ("GET", "/v1/responses/{response_id}"): _pub("conversations:read", "responses:write"),
+    # schedules:manage reads only its own grant's schedule runs (crew_api_response_reads).
+    ("GET", "/v1/responses/{response_id}"): _pub(
+        "conversations:read", "responses:write", "schedules:manage"
+    ),
     ("POST", "/v1/responses/{response_id}/cancel"): _pub("responses:write"),
     ("GET", "/v1/responses/{response_id}/input_items"): _pub("conversations:read"),
     ("POST", "/v1/files"): _pub("responses:write"),
@@ -225,6 +228,8 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("PUT", "/v1/crew/owner/bots/{slug}/goals/key-results"): _own("bots:manage"),
     ("DELETE", "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}"): _own("bots:manage"),
     ("POST", "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore"): _own("bots:manage"),
+    ("GET", "/v1/crew/owner/cards"): _own("cards:answer"),
+    ("POST", "/v1/crew/owner/cards/{card_id}/decision"): _own("cards:answer"),
     ("GET", "/v1/crew/owner/approvals"): _own("approvals:answer"),
     ("GET", "/v1/crew/owner/approvals/{approval_id}"): _own("approvals:answer"),
     ("POST", "/v1/crew/owner/approvals/{approval_id}/decision"): _own("approvals:answer"),

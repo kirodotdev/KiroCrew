@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from governance_chokepoints_helpers import _isolate  # noqa: F401
 from governance_chokepoints_helpers import _install
+from named_cases_helpers import named_cases
 
 from kiro_crew.platform import governance_profiles as gp
 
@@ -219,17 +220,12 @@ class TestEveryBackendsSubAgentToolMeetsTheSpawnPolicy:
         assert result.action == TOOL_DENY
         assert "names no agent" in (result.reason or "")
 
-    @pytest.mark.parametrize(
+    _ADMITS_EVERY_AGENT = named_cases(
+        "test_an_agents_scope_that_admits_every_agent_does_not_deny_it",
         "policy",
         [_SPAWN_ANY_AGENT, _SPAWN_DENY_NONE, _SPAWN_RESEARCHER_OR_ANY],
         ids=["allow-any", "deny-none", "allow-list-with-any"],
     )
-    @pytest.mark.parametrize("shape", sorted(_UNTARGETED_SUBAGENT_REQUESTS))
-    def test_an_agents_scope_that_admits_every_agent_does_not_deny_it(self, shape, policy):
-        from kiro_crew.hooks import TOOL_DENY
-
-        _install(policy)
-        assert _gate(_UNTARGETED_SUBAGENT_REQUESTS[shape]()).action != TOOL_DENY
 
     @pytest.mark.parametrize(
         ("subordinate", "denied"),
@@ -309,11 +305,18 @@ class TestEveryBackendsSubAgentToolMeetsTheSpawnPolicy:
 
     @pytest.mark.parametrize(
         "policy",
-        [None, _SPAWN_ON, _SPAWN_CWD_ONLY],
-        ids=["ungoverned", "spawning-on", "cwd-scope-only"],
+        [
+            *_ADMITS_EVERY_AGENT,
+            *named_cases(
+                "test_spawning_on_with_no_agents_scope_does_not_deny_it",
+                "policy",
+                [None, _SPAWN_ON, _SPAWN_CWD_ONLY],
+                ids=["ungoverned", "spawning-on", "cwd-scope-only"],
+            ),
+        ],
     )
     @pytest.mark.parametrize("shape", sorted(_UNTARGETED_SUBAGENT_REQUESTS))
-    def test_spawning_on_with_no_agents_scope_does_not_deny_it(self, shape, policy):
+    def test_a_scope_that_admits_every_agent_or_names_none_does_not_deny_it(self, shape, policy):
         from kiro_crew.hooks import TOOL_DENY
 
         _install(policy)

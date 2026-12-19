@@ -187,6 +187,7 @@ def _gateway_visit(monkeypatch, *, turn=False, tight=False):
             decision_posture="tight" if tight else "ample",
             under_pressure=tight,
             memory_pressure_held=False,
+            gateway_cap_low=False,
         ),
     )
     visits = []

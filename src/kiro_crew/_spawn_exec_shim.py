@@ -315,8 +315,23 @@ def _default_ignored_signals() -> list[int]:
     return changed
 
 
+def _default_startup_ignores() -> list[int]:
+    """Set SIGPIPE and SIGXFSZ to the default, as ``subprocess`` does in a child it starts.
+
+    This interpreter ignored both at startup, and an ignore survives ``exec``. Read through
+    ``_signal``, the builtin ``signal`` wraps: importing ``signal`` loads ``enum`` on every
+    spawn. Returns the two for :func:`_reignore_signals`.
+    """
+    import _signal
+
+    startup_ignores = [_signal.SIGPIPE, _signal.SIGXFSZ]
+    for signum in startup_ignores:
+        _signal.signal(signum, _signal.SIG_DFL)
+    return startup_ignores
+
+
 def _reignore_signals(signums: list[int]) -> None:
-    """Undo :func:`_default_ignored_signals` on the path where ``exec`` did not happen."""
+    """Undo a reset to the default dispositions on the path where ``exec`` did not happen."""
     import signal
 
     for signum in signums:
@@ -453,9 +468,12 @@ def main(argv: list[str] | None = None) -> int:
     # missing must fail fast instead of stalling the shell for the budget.
     attempts = 1 if ctty_fd is not None else _EXECV_RETRY_ATTEMPTS
     # A terminal session starts from default signal dispositions, as it would
-    # from login. Done last, so the shim's own failure reports above still run
-    # under the dispositions it was given, and undone if exec does not happen.
-    reset_signals = _default_ignored_signals() if ctty_fd is not None else []
+    # from login; any other command gets back the two this interpreter ignored.
+    # Done last, so the shim's own failure reports above still run under the
+    # dispositions it was given, and undone if exec does not happen.
+    reset_signals = (
+        _default_ignored_signals() if ctty_fd is not None else _default_startup_ignores()
+    )
     try:
         for attempt in range(attempts):
             try:

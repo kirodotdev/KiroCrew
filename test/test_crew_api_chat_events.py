@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from kiro_crew.dashboard import crew_api_chat_list_events as list_events
 from kiro_crew.dashboard import crew_api_chat_turn_events as turn_events
 from kiro_crew.dashboard.crew_api_chat_event_records import ChatLog
 from kiro_crew.dashboard.crew_api_event_records import Resync
+from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import await_until, finished
 
@@ -914,6 +916,7 @@ TURN_STARTS = {
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): "task to chat",
     ("dashboard/mate_welcome.py", "dispatch_hidden_turn"): "Bot welcome",
     ("dashboard/crew_api_responses.py", "_run"): "unlisted: Crew API turn",
+    ("dashboard/crew_api_schedule_runs.py", "_turn"): "unlisted: Crew API schedule run",
     ("dashboard/crew_api_bot_wake.py", "_run_turn"): "unlisted: bot wake",
     ("dashboard/openai_compat.py", "api_completions"): "unlisted: chat completions turn",
 }
@@ -1118,6 +1121,45 @@ def test_a_loss_after_the_close_leaves_no_marker(log) -> None:
         "oldest_seq": 0,
         "has_more": False,
     }
+
+
+def test_a_close_cannot_come_between_finding_the_stream_and_reading_it(log, monkeypatch):
+    chat = _chat("c1")
+    log.create(chat)
+    assert log.put(chat, records.TURN_STARTED, turn=1)
+    assert log.put(chat, records.TURN_COMPLETED, turn=1, result="completed")
+    present = log._stream_present
+    closed: list[bool] = []
+
+    def close_unless_held(key: str) -> None:
+        # A close takes RETENTION_LOCK, so it runs here only while the reader holds none.
+        if not RETENTION_LOCK.acquire(blocking=False):
+            closed.append(False)
+            return
+        try:
+            log.remove(key)
+        finally:
+            RETENTION_LOCK.release()
+        closed.append(True)
+
+    def present_then_close(key: str) -> bool:
+        found = present(key)
+        thread = threading.Thread(target=close_unless_held, args=(key,))
+        thread.start()
+        thread.join()
+        return found
+
+    monkeypatch.setattr(log, "_stream_present", present_then_close)
+    try:
+        page = log.page(chat, 1, 10)
+        outcome = None if page is None else [e["type"] for e in page["events"]]
+    except Resync:
+        outcome = "resync"
+    monkeypatch.setattr(log, "_stream_present", present)
+    assert closed == [False]
+    assert outcome == [records.TURN_COMPLETED]
+    log.remove(chat)
+    assert log.page(chat, 2, 10) is None
 
 
 def test_a_reopened_stream_keeps_its_marker_until_clean_shutdown(log) -> None:
