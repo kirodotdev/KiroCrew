@@ -494,7 +494,13 @@ class LessonStore:
         return self._insert_or_enrich(lesson, enrich=False, new_lesson=new_lesson)
 
     @named_store_operation
-    def save_or_enrich(self, lesson: Lesson, *, superseded_out: list[str] | None = None) -> str:
+    def save_or_enrich(
+        self,
+        lesson: Lesson,
+        *,
+        superseded_out: list[str] | None = None,
+        evicted_out: list[str] | None = None,
+    ) -> str:
         """Insert *lesson*, or attach its NOT-clause to the record holding the same
         rule, in ONE lock acquisition. Returns
         ``inserted``/``enriched``/``unchanged``/``refused``.
@@ -509,8 +515,14 @@ class LessonStore:
         A ``preference`` insert also replaces the stored preferences it
         conflicts with (newest wins, :func:`_conflicting_preference`). The rule
         text of each replaced row is appended to *superseded_out* when given.
+
+        An insert into a full store drops older rows to ``_MAX_LESSONS_TOTAL``
+        (:func:`_prune_to_total`); the rule text of each is appended to
+        *evicted_out* when given.
         """
-        return self._insert_or_enrich(lesson, enrich=True, superseded_out=superseded_out)
+        return self._insert_or_enrich(
+            lesson, enrich=True, superseded_out=superseded_out, evicted_out=evicted_out
+        )
 
     @named_store_operation
     def replace_rule(self, old_rule: str, old_repo_scope: str | None, lesson: Lesson) -> str:
@@ -578,6 +590,7 @@ class LessonStore:
         *,
         enrich: bool,
         superseded_out: list[str] | None = None,
+        evicted_out: list[str] | None = None,
         new_lesson: bool = True,
     ) -> str:
         """Shared body for :meth:`save` and :meth:`save_or_enrich`.
@@ -689,6 +702,7 @@ class LessonStore:
             if outcome == "unchanged":
                 return outcome  # nothing to write; leave the file untouched
             replaced: list[str] = []
+            evicted: list[str] = []
             if not matched and enrich:
                 # Newest wins: an explicit preference replaces the stored
                 # preferences it conflicts with, so two contradicting rules are
@@ -707,7 +721,10 @@ class LessonStore:
                 submitted = replace(lesson, negative=wanted_negative, repo_scope=wanted_scope)
                 updated.append(submitted)
                 if len(updated) > _MAX_LESSONS_TOTAL:
+                    before_prune = updated
                     updated = _prune_to_total(updated)
+                    kept_ids = {id(row) for row in updated}
+                    evicted = [row.rule for row in before_prune if id(row) not in kept_ids]
                     # The submission is itself prunable, and at the cap it is the
                     # FIRST candidate when it is the oldest row of the lowest
                     # surviving class -- an `on_topic` write against a full store
@@ -728,6 +745,12 @@ class LessonStore:
             self._write_all(updated)
         if superseded_out is not None:
             superseded_out.extend(replaced)
+        # A cap eviction is a delete the caller did not ask for, so it is named
+        # apart from ``replaced``: the new row did not conflict with these.
+        if evicted_out is not None:
+            evicted_out.extend(evicted)
+        for rule in evicted:
+            logger.info("Evicted lesson at the row cap: %s", _log_rule(rule))
         logger.info("%s lesson: %s", outcome.capitalize(), _log_rule(lesson.rule))
         return outcome
 
