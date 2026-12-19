@@ -276,6 +276,25 @@ describe('sidebarCollision — manual-session eligibility', () => {
     expect(ids(hits)).toEqual(['root-lane'])
   })
 
+  it('keeps a pinned drag on its own container\'s unpinned row in the Flat lane, so the pins are not reordered', () => {
+    // The Flat lane ("Group by kind" off) registers no folder target around its
+    // rows, so the unpinned row under the pointer is inside no eligible target.
+    // The nearest-edge fallback must not hand the drop to the pinned row above.
+    const host = newRoot()
+    const pinnedA = container('pinned-session:flat:a', rect(100, 140), host,
+      { type: 'pinned-session', key: 'a', container: 'flat' })
+    const pinnedB = container('pinned-session:flat:b', rect(140, 180), host,
+      { type: 'pinned-session', key: 'b', container: 'flat' })
+    const row = container('manual-session:flat:u1', rect(180, 220), host,
+      { type: 'manual-session', key: 'u1', container: 'flat' })
+    const hits = sidebarCollision(args({
+      active: { type: 'session', key: 'a', pinned: true, container: 'flat' },
+      containers: [pinnedA, pinnedB, row],
+      pointer: { x: 50, y: 200 },
+    }))
+    expect(ids(hits)).toEqual(['manual-session:flat:u1'])
+  })
+
   it('never resolves to another container\'s row when no eligible droppable contains the pointer', () => {
     // The long-lane shape: the root lane is only viewport-tall and the unfiled
     // bucket under it has collapsed to zero height, so the unfiled row under the
