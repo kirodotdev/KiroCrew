@@ -141,14 +141,12 @@ def hard_mode_refusal_now() -> str | None:
     manager's exit: the config says whether hard mode is on, and the cgroup probe
     (just expired by :func:`settle`) whether a scope can be made now. A config that
     cannot be read refuses: a refusal costs only the retry, an unscoped start costs
-    the limits.
+    the limits. The launch itself refuses an unscoped argv in hard mode
+    (``acp.launch``); this earlier answer names why the retry stops.
     """
-    try:
-        from kiro_crew.config.sections_shared_crew import load_shared_crew_config
+    from kiro_crew.shared_crew.containment import hard_limits_on
 
-        hard = load_shared_crew_config().hard_limits
-    except Exception:  # noqa: BLE001 - fail closed on any config error
-        return "hard_limits: the Shared Crew config could not be read"
+    hard = hard_limits_on()
     if not hard:
         return None
     from kiro_crew.sandbox_cgroup import _probe_cgroup_scope

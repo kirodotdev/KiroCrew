@@ -459,29 +459,26 @@ async def test_hard_mode_with_no_scope_ends_the_wait_with_its_refusal() -> None:
 def test_hard_mode_refuses_only_when_on_and_no_scope_can_be_made(
     monkeypatch: pytest.MonkeyPatch, hard: bool, scope: tuple[bool, str], refused: bool
 ) -> None:
-    from kiro_crew import sandbox_cgroup
-    from kiro_crew.config import sections_shared_crew
+    from kiro_crew import sandbox
+    from kiro_crew.shared_crew import containment
 
-    monkeypatch.setattr(
-        sections_shared_crew,
-        "load_shared_crew_config",
-        lambda: sections_shared_crew.SharedCrewConfig(hard_limits=hard),
-    )
-    monkeypatch.setattr(sandbox_cgroup, "_probe_cgroup_scope", lambda: scope)
+    monkeypatch.setattr(containment, "hard_limits_on", lambda: hard)
+    monkeypatch.setattr(sandbox, "_probe_cgroup_scope", lambda: scope)
     reason = user_manager_exit.hard_mode_refusal_now()
     assert (reason is not None) is refused
     if refused:
         assert "no bus" in reason
 
 
-def test_a_config_that_cannot_be_read_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kiro_crew.config import sections_shared_crew
+def test_a_config_that_cannot_be_read_counts_as_hard_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.config import sections
+    from kiro_crew.shared_crew import containment
 
     def _broken() -> Any:
         raise OSError("unreadable")
 
-    monkeypatch.setattr(sections_shared_crew, "load_shared_crew_config", _broken)
-    assert user_manager_exit.hard_mode_refusal_now() is not None
+    monkeypatch.setattr(sections, "load_shared_crew_config", _broken)
+    assert containment.hard_limits_on() is True
 
 
 @pytest.mark.asyncio
