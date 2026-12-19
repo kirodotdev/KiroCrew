@@ -1389,8 +1389,13 @@ overnight) decides whether the `update-available` handler calls
 `startDownload()` itself; the old `autoDownloadUpdates` store key is no longer
 read, so an old off does not carry over. `runtime/update/overnight.js` runs the
 desktop overnight cycle: shortly after local midnight (a per-night jitter of up
-to 20 minutes, at most once a night, never a version that did not come in
-before, which Settings > About then names: `overnight.failedVersion`), it installs the staged build through the lane's Restart now path, which
+to 20 minutes, at most once a night; a version that did not come in is tried
+again the next night, Settings > About names it (`overnight.failedVersion`) and
+the next gateway the app starts posts its bell entry
+(`overnight.takeNoticeEnvironment`; an LTS sign-in screen, which posts nothing,
+hands it back for the gateway started after the sign-in, and a spawn that
+failed hands it back for the dialog's Retry; a start on another version drops
+it)), it installs the staged build through the lane's Restart now path, which
 stops the gateway with `userStop=false` (so YOLO and chat trust survive) and
 lets the gateway's graceful stop record the chats it cuts, which the first boot
 of the new build resumes. It does not wait for idle. With nothing staged, the

@@ -717,7 +717,10 @@ task, so the check, a staging build and the restart never overlap:
   same-version relaunch (`relaunched`) leaves the night open. Apart from that
   arm it never runs an installer, so the host step-up, a channel move, a source
   override and a policy-managed host keep the badge only.
-  A gateway the desktop app hosts is skipped (the app runs its own cycle). A
+  A gateway the desktop app hosts is skipped (the app runs its own cycle; a
+  version the app's restart did not bring in reaches the next gateway it starts in
+  `KIROCREW_OVERNIGHT_NOT_INSTALLED`, and that gateway's `settle_last_night`
+  posts the bell entry for it). A
   headless Windows desktop install (`_desktop_installs`: `headless_desktop_install`,
   no policy provider, no `KIROCREW_CDN_BASE` override, `unattended_apply_allowed()`,
   and `desktop_installer_update.local_checks`, the refusals `prepare` makes before
