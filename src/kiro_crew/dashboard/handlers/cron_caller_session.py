@@ -90,9 +90,10 @@ async def _recognize_session(
     ``restricted_session`` on the 403), so clients dispatch on the
     identifier rather than the prose.
 
-    ``memory_route`` is passed only by the lesson, recall and memory routes: a key
-    recognized only through its binding to a Bot's own store is recognized for them
-    alone, and every other caller answers it ``unknown_session``, as on main.
+    ``memory_route`` is passed only by the lesson, recall and memory routes and the
+    knowledge library's agent-document add: a key recognized only through its
+    binding to a Bot's own store is recognized for them alone, and every other
+    caller answers it ``unknown_session``.
     """
     if not sk:
         _sel().log_api_access(

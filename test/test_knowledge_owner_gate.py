@@ -156,6 +156,7 @@ async def test_internal_secret_caller_keeps_agent_document(monkeypatch):
         resp = await client.post(
             "/api/knowledge/agent-document",
             json={"title": "t", "content": "c", "source_uri": "u"},
+            headers={"X-Session-Key": "cli_chat"},
         )
     assert "app" not in seen[0]
     assert resp.status == 200

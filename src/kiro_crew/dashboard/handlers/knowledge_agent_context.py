@@ -14,18 +14,24 @@ import logging
 
 from aiohttp import web
 
+from kiro_crew.cli_chat_run_session import CLI_SESSION_KEY
 from kiro_crew.config.loader import KiroCrewConfig, coerce_config_field, data_home, read_config_text
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.crew_api_app_turn import knowledge_document_refusal
 from kiro_crew.dashboard.handlers._shared import (
+    _is_restricted_session,
+    _read_session_key,
     read_bounded_json,
     require_owner_for_dashboard_caller,
 )
+from kiro_crew.dashboard.handlers.cron import _headless_mode_refusal, _recognize_session
 from kiro_crew.dashboard.handlers.knowledge_access import _pipeline, _sel_log, _store
 from kiro_crew.executors import run_in_embed_pool
+from kiro_crew.history import is_incognito_transcript
 from kiro_crew.knowledge.agent_source import add_agent_document
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg
+from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
@@ -183,6 +189,103 @@ async def search_for_context(request: web.Request) -> web.Response:
     )
 
 
+async def _private_session_refusal(request: web.Request) -> web.Response | None:
+    """Refuse an unattested, unrecognized, incognito or temporary session, or ``None``.
+
+    A private chat learns nothing new, so its agent must not file a document in the
+    persistent library. The two halves of ``_memory_write_gate``, in its order:
+    recognition first, because the restricted check answers False for an unknown key.
+    A branch that decides the caller's own mode admits at once: the restricted check
+    matches a dashboard slot by the key's suffix, so a ``hook:nightly`` run would
+    otherwise take an unrelated ``nightly`` chat's mode.
+    """
+    state = request.app["state"]
+    sk = _read_session_key(request)
+    operation = "knowledge.agent_document.add"
+    claim = request.get("app")
+    app = claim if isinstance(claim, str) else ""
+    if request.get("unattested_session_key") is True or sk == "dashboard:ui":
+        # An internal-secret TCP caller whose declared key no transport attests is
+        # refused in either ``dashboard.unattested_session_keys`` mode, as the
+        # session ledger does: the key it names is the whole privacy decision. The
+        # browser's placeholder ``dashboard:ui`` is exempt from attestation and never
+        # calls this agent-only route, so no chat is known by it here either.
+        unattested = sk != "dashboard:ui"
+        sel().log_api_access(
+            caller=sk,
+            operation=operation,
+            outcome="denied",
+            source="dashboard",
+            resources="unattested_session_block" if unattested else "unknown_session",
+            app=app,
+        )
+        if unattested:
+            return web.json_response(
+                {"error": "caller session is not attested", "code": "session_unattested"},
+                status=403,
+            )
+        return web.json_response(
+            {"error": "unknown session", "code": "unknown_session"}, status=400
+        )
+    sessions = getattr(state, "sessions", None)
+    live = sessions is not None and sessions.has_session(sk) is True
+    admitted = ""
+    if sk == CLI_SESSION_KEY:
+        # shortcut: a plain terminal chat has no slot, transcript or binding to be
+        # recognized by, and it is always persistent. If it ever gains a private
+        # mode, it needs a record this check can read.
+        admitted = "cli_chat"
+    elif live and sk.startswith(("cron:", "hook:")):
+        # A scheduled run (``cron:<job>`` or a stateless ``cron:<job>:<run>``) or a
+        # webhook run (``hook:...``) is known by its live allocation alone; the mode
+        # its runner bound decides.
+        refusal = await _headless_mode_refusal(state, sk, operation, is_incognito_transcript)
+        if refusal is not None:
+            return refusal
+        admitted = "live_cron_session" if sk.startswith("cron:") else "live_hook_session"
+    elif live and sk.startswith("channel:"):
+        # shortcut: a room member (``channel:<room>:<agent>``) records no memory
+        # mode, and a room has no private mode, so its live allocation is enough.
+        # If rooms gain a private mode, bind it at member creation and route this
+        # key through ``_headless_mode_refusal`` with the two above.
+        admitted = "live_room_session"
+    if admitted:
+        sel().log_api_access(
+            caller=sk,
+            operation=operation,
+            outcome="allowed",
+            source="dashboard",
+            resources=admitted,
+            app=app,
+        )
+        return None
+    # ``memory_route=True``: a Bot's terminal run (``cli_chat:<run>``) is a
+    # persistent session known only through its store binding.
+    refusal = await _recognize_session(
+        state, sk, operation, blocks_persisted_mode=is_incognito_transcript, memory_route=True
+    )
+    if refusal is not None:
+        return refusal
+    if not _is_restricted_session(state, request):
+        return None
+    sel().log_api_access(
+        caller=sk,
+        operation=operation,
+        outcome="denied",
+        source="dashboard",
+        resources="restricted_session_block",
+        app=app,
+    )
+    return web.json_response(
+        {
+            "error": "Adding documents to the knowledge library is not allowed in this "
+            "session mode.",
+            "code": "restricted_session",
+        },
+        status=403,
+    )
+
+
 async def add_agent_document_route(request: web.Request) -> web.Response:
     """POST /api/knowledge/agent-document -- the agent adds one document.
 
@@ -196,6 +299,8 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     # A local grant's session adds a document only under the read_write memory setting.
     if (grant_denied := await knowledge_document_refusal(request)) is not None:
         return grant_denied
+    if (session_denied := await _private_session_refusal(request)) is not None:
+        return session_denied
     cfg = KiroCrewConfig.load()
     if not cfg.knowledge.auto_add_documents:
         return web.json_response(

@@ -21,6 +21,9 @@ from kiro_crew.knowledge.store import KnowledgeStore
 
 MODULE = "kiro_crew.dashboard.handlers.knowledge"
 
+# A recognized, persistent session: the agent-document route refuses any other.
+SESSION = {"X-Session-Key": "cli_chat"}
+
 
 @pytest.fixture(name="store")
 def store_fixture(tmp_path):
