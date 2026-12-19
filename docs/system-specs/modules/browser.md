@@ -1670,10 +1670,10 @@ the intentional 404 (no recording) stays quiet.
 | State | Shows |
 |---|---|
 | Waiting for Allow | which browser, the one step, no timeout |
-| Live | address, a Copy URL control, live dot, which browser, Take over, frame, current action (no step list: the side panel's big view lists the steps). Copy URL sits inside the address pill and counts as part of the pill, so the header still holds two controls (Take over and the overflow menu). The live hub keeps the URL through the browser operation's 4096-character URL bound, and Copy URL copies that complete value as the gateway sent it (already scrubbed) through `useCopyAck`, which resets when the page changes. A refused copy shows an `ErrorNotice` under the header with the full scrubbed address to select by hand |
+| Live | address, a Copy URL control, live dot, which browser, Take over, frame, current action (no step list: the side panel's big view lists the steps). Copy URL sits inside the address pill and counts as part of the pill, so the header still holds two controls (Take over and the overflow menu). The live hub keeps the URL through the browser operation's 4096-character URL bound, and Copy URL copies that complete value as the gateway sent it (already scrubbed) through `useCopyAck`, which resets when the page changes. A refused copy shows an `ErrorNotice` under the header with the full scrubbed address to select by hand. The overflow menu also carries Open in new tab (below the table) |
 | Hover | "Click to take over" |
 | In control | grown card, accent border, "You are in control", Hand back (Esc), a menu with Expand and Open in Chrome (loopback dashboards only) |
-| Done | one line: thumbnail, step count, duration, Open live (tab still open) or Open in Chrome, Replay; "tab closed" once it is gone |
+| Done | one line: thumbnail, the host with the same Copy URL control and refused-copy notice as the live view and an Open in new tab icon (disabled with its reason for an address it cannot open), step count, duration, Open live (tab still open) or Open in Chrome, Replay; "tab closed" once it is gone |
 | Reopened | the Live and In control faces under the finished turn's id, plus Close live view in the menu |
 | Login needed | "Take over to sign in" |
 | Error | the thumbnail and `detail` through `ErrorNotice` |
@@ -1714,6 +1714,23 @@ which the stream logs at info; an agent op while the
 person holds the reopened tab is held for the hand-back like any other. The done
 line keeps two actions: Open live and Replay when the tab is open (Open in Chrome
 moves into the live view's menu), else Replay and Open in Chrome.
+Open in new tab opens the page URL in the browser the dashboard is read in
+(`openExternal`, which the desktop app hands to the system browser), so unlike
+Open in Chrome it shows for a headless browser and on a dashboard read off the
+gateway host. For a non-http(s) URL, an address with a `[REDACTED` marker, an
+address at the 4096-character bound, which the hub may have cut, or a loopback
+page (`canOpenInNewTab`), it shows disabled with the reason "This address can't
+be opened here" and opens nothing, so the control stays where people look for
+it. It is `aria-disabled`, not `disabled`, so it stays focusable and its reason
+readable: the menu row is dimmed, carries the reason as a second line and its
+tooltip, and keeps the menu open when chosen; the done line's icon names the
+action and carries the reason as its tooltip and accessible description. It is
+hidden only when the turn has no URL. The gateway scrubs the URL on the wire, and
+a scrubbed address would not load the page. A loopback page (a Local preview
+origin) is the gateway host's own, and a loopback dashboard can be a tunnel from
+another machine, so it never opens for one. Copy URL stays in every case. On the
+done line it is an icon beside Copy URL on the host line, so the line still keeps
+two action buttons.
 An app's `BrowserView` with `stayLive` sends this same reopen by itself when its
 slot's current turn folds with `tab: open` and the view is on screen in a visible
 dashboard document, once per `turn_id` while it stays mounted. A hidden document

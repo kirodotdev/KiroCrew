@@ -10827,6 +10827,8 @@
         "live": "Canlı",
         "more_actions": "Diğer eylemler",
         "open_in": "Şununla aç: {{browser}}",
+        "open_in_new_tab": "Yeni sekmede aç",
+        "open_in_new_tab_unavailable": "Bu adres burada açılamaz",
         "open_live": "Canlı aç",
         "recording_load_failed": "Bu turun kaydı yüklenemedi.",
         "recording_retry": "Yeniden dene",

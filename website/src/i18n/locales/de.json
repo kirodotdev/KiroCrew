@@ -10102,6 +10102,8 @@
         "live": "Live",
         "more_actions": "Weitere Aktionen",
         "open_in": "In {{browser}} öffnen",
+        "open_in_new_tab": "In neuem Tab öffnen",
+        "open_in_new_tab_unavailable": "Diese Adresse lässt sich hier nicht öffnen",
         "open_live": "Live öffnen",
         "replay_steps_one": "{{count}} Schritt wiedergeben",
         "replay_steps_other": "{{count}} Schritte wiedergeben",

@@ -9909,6 +9909,8 @@
         "live": "直播",
         "more_actions": "更多操作",
         "open_in": "在 {{browser}} 打开",
+        "open_in_new_tab": "在新标签页中打开",
+        "open_in_new_tab_unavailable": "此地址无法在此处打开",
         "open_live": "打开实时画面",
         "replay_steps_other": "回放 {{count}} 步",
         "replaying": "回放中",
