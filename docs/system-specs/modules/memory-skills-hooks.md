@@ -7329,10 +7329,11 @@ session start, and the re-sent rule block is ranked against the next turn's requ
 the 37,000-character rule budget, so nothing guarantees a given memory comes back. A
 chat pins EXISTING memories of its own store instead, and each pinned memory is sent
 again, as it reads now, after every compaction. `memory.pinned_memory` (`off` /
-`enforce`, default `off`) switches the whole feature; `off` stops sending and changing
+`enforce`, default `enforce`) switches the whole feature; `off` stops sending and changing
 and leaves each chat's list, and the tool answers that it is off. The Settings -> Memory
-switch, marked with the same Preview badge as other preview settings, turns it on
-(decision: [2026-12-03](../../decisions/2026-12-03-pinned-memory-ships-as-a-preview-off-by-default.md)).
+switch, marked with the same Preview badge as other preview settings, turns it off
+(decision: [2026-12-18](../../decisions/2026-12-18-pinned-memory-is-on-by-default.md),
+which supersedes [2026-12-03](../../decisions/2026-12-03-pinned-memory-ships-as-a-preview-off-by-default.md)).
 A `setting.change` card can switch it too: the key is in `_EDITABLE_CONFIG`, classed
 in `_SETTING_ORDER` so a card that turns it on says it widens. The entry is marked
 `resettable`, so `unset` still removes the stored value. The key is listed in the

@@ -695,7 +695,11 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
     setRemindersSaving(true)
     try {
       await api.saveMemorySettings({ pinned_memory: on ? 'enforce' : 'off' })
-      setPinnedMemory(on)
+      // The switch shows what the runtime applies, read back from the server: off
+      // on a half-read config even after an on was saved. The saved value stands
+      // in when that read fails.
+      const read = await api.memorySettings().catch(() => null)
+      setPinnedMemory(read ? (read.pinned_memory ?? 'off') !== 'off' : on)
       // Each chat's Pinned memory item and pin lines follow the switch at once.
       void queryClient.invalidateQueries({ queryKey: ['chat-pinned-memory'] })
     } catch (e: unknown) {
