@@ -1132,9 +1132,11 @@ sites that follow it today: the user's editor (`kirocrew config edit`,
 gateway's dashboard auto-open in `slack/gateway_runtime/service_boot.py`, the sign-in
 page in `lts_signin_gateway.py`, and `_open_browser` in `cloud/login.py` and
 `cloud/connect.py`), and the computer-use app launch
-(`computer_use/launch_windows.spawn_detached`, which passes the variables Kiro Crew's
-`os.environ` holds, names upper-cased on Windows as for the terminal and the editor,
-without Kiro Crew's marker).
+(`computer_use/launch_windows.spawn_detached`, which passes only the desktop
+allowlist of `computer_use/desktop_env.py` taken from `os.environ`, plus its
+`WINDOWS_LAUNCH_NAMES`, so the app keeps the user's `PATH` and `PATHEXT` lookup and a
+`NoDefaultCurrentDirectoryInExePath` the user set themselves, in any letter case, and
+never gets the gateway's other variables or Kiro Crew's marker).
 
 The entry points that call `ensure_utf8_console()` first are `cli.py`, `__main__.py`
 and `mcp_entry.py`; `frontend.py`'s call is its `stage` command. gatewayd
