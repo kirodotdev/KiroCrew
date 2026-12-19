@@ -38,9 +38,15 @@ NOTICE_TEXT = (
 )
 
 #: The same line where the build sends product usage metrics to Kiro telemetry.
+#: ``metrics/signin_event.py`` is named here too: after each Google or GitHub
+#: browser sign-in it sends the Kiro sign-in token, which links this install's
+#: usage to the account. ``NOTICE_TEXT`` needs no such clause: that send goes only
+#: where this destination does.
 NOTICE_TEXT_KIRO = (
     "Kiro Crew records local performance metrics and sends product usage metrics to "
-    "Kiro telemetry with a hashed install ID (no prompts, files or credentials). "
+    "Kiro telemetry with a hashed install ID (no prompts or files). Each time you sign "
+    "in with Google or GitHub in your browser, it also sends your Kiro sign-in token to "
+    "link this install's usage to your Kiro account. "
     "To turn them off, run kirocrew telemetry disable or set DO_NOT_TRACK=1."
 )
 

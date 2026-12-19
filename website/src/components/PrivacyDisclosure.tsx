@@ -190,11 +190,14 @@ function DisclosureRow({
   icon,
   title,
   body,
+  more,
   fields,
 }: {
   icon: React.ReactNode
   title: string
   body: string
+  /** A second sentence with the same weight as `body`: data that leaves the machine stays unmuted. */
+  more?: string
   fields?: string
 }) {
   return (
@@ -204,6 +207,7 @@ function DisclosureRow({
         {title}
       </h3>
       <p className="text-[13px] text-muted leading-relaxed">{body}</p>
+      {more && <p className="text-[13px] text-muted leading-relaxed mt-1">{more}</p>}
       {fields && <p className="text-[12px] text-muted leading-relaxed mt-1">{fields}</p>}
     </div>
   )
@@ -222,7 +226,9 @@ function DisclosureRow({
  * `shared`: the reader is a teammate on someone else's Crew, so the records stay
  * on the Crew's computer, not on their device. `kiroTelemetry`: this build lists
  * the Kiro telemetry destination, so its row is shown; a build without it (an
- * LTS build, a CI host) shows no row for a destination it does not have.
+ * LTS build, a CI host) shows no row for a destination it does not have, and its
+ * "Never sent" row keeps credentials in the list: only a build with that destination
+ * sends the sign-in token, so only it names the exception.
  */
 export function PrivacyDisclosureSections({ shared = false, kiroTelemetry = false }: { shared?: boolean; kiroTelemetry?: boolean } = {}) {
   return (
@@ -244,12 +250,17 @@ export function PrivacyDisclosureSections({ shared = false, kiroTelemetry = fals
           icon={<Activity className="lucide-inline" aria-hidden="true" />}
           title={i18nT('privacyDisclosure.kiroTelemetryTitle')}
           body={i18nT('privacyDisclosure.kiroTelemetryBody')}
+          more={i18nT('privacyDisclosure.kiroTelemetrySignInBody')}
         />
       )}
       <DisclosureRow
         icon={<EyeOff className="lucide-inline" aria-hidden="true" />}
         title={i18nT('privacyDisclosure.dataNeverSentTitle')}
-        body={i18nT('privacyDisclosure.dataNeverSentBody')}
+        body={
+          kiroTelemetry
+            ? i18nT('privacyDisclosure.dataNeverSentKiroBody')
+            : i18nT('privacyDisclosure.dataNeverSentBody')
+        }
       />
       <DisclosureRow
         icon={<HardDrive className="lucide-inline" aria-hidden="true" />}
