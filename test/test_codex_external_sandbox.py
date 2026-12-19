@@ -9,6 +9,10 @@ offered AND the operator turned ``agent.codex_external_sandbox`` on, and keeps
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,6 +26,7 @@ from kiro_crew.agent_sdk import backends_routing
 from kiro_crew.agent_sdk.backends import permission_value_for
 from kiro_crew.config import live
 from kiro_crew.config.loader_builders import _agent_section_fields
+from kiro_crew.sandbox import sandbox_exec_argv
 
 
 def _options(*values: str) -> list[dict]:
@@ -130,3 +135,96 @@ async def test_the_client_driver_writes_the_resolved_value(
     writes: list = []
     await _client(tmp_path, options, writes)._apply_session_permission_routing()
     assert writes == [("mode", expected)]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs macOS Seatbelt")
+def test_codex_read_only_sandbox_cannot_nest_inside_crew_seatbelt(tmp_path, monkeypatch):
+    """The read-only mode Kiro Crew falls back to cannot start inside its wrap.
+
+    codex-acp offers no external-sandbox mode on releases through 2.13.0, so
+    Kiro Crew keeps ``read-only``.  Codex implements that mode with its own
+    Seatbelt profile, and Seatbelt refuses a nested ``sandbox_apply``.  This is
+    the OS-level failure behind the Codex shell-command bug.
+    """
+    codex = os.environ.get("CODEX_BIN")
+    if not codex:
+        if os.environ.get("KIROCREW_E2E_REQUIRE") == "1":
+            pytest.fail("CODEX_BIN not set; point it at @openai/codex@0.174.0")
+        pytest.skip("needs CODEX_BIN pointing at @openai/codex@0.174.0")
+    assert codex
+    if not os.path.isfile(codex) or not os.access(codex, os.X_OK):
+        if os.environ.get("KIROCREW_E2E_REQUIRE") == "1":
+            pytest.fail(f"CODEX_BIN is not an executable file: {codex}")
+        pytest.skip(f"CODEX_BIN is not an executable file: {codex}")
+
+    home = tmp_path / "home"
+    crew_home = tmp_path / "crew"
+    codex_home = tmp_path / "codex-home"
+    work = tmp_path / "work"
+    for path in (home, crew_home, codex_home, work):
+        path.mkdir()
+
+    # Pin PATH to the real node first: a version-manager shim reads HOME, and
+    # this child gets a temporary one.
+    node = shutil.which("node")
+    path_dirs = ([os.path.dirname(node)] if node else []) + ["/usr/local/bin", "/usr/bin", "/bin"]
+    env = {
+        "PATH": os.pathsep.join(path_dirs),
+        "HOME": str(home),
+        "USER": os.environ.get("USER", "runner"),
+        "LANG": "C.UTF-8",
+        "TERM": "dumb",
+        "CI": "1",
+        "KIROCREW_HOME": str(crew_home),
+        "CODEX_HOME": str(codex_home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "XDG_STATE_HOME": str(home / ".local" / "state"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "TMPDIR": str(tmp_path),
+    }
+    monkeypatch.setenv("KIROCREW_HOME", str(crew_home))
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+
+    command = [codex, "sandbox", "-c", "sandbox_mode=read-only", "--", "/usr/bin/true"]
+    control = subprocess.run(
+        command,
+        cwd=work,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    if control.returncode != 0 and os.environ.get("KIROCREW_E2E_REQUIRE") != "1":
+        pytest.skip("Codex's read-only sandbox cannot run on this host")
+    if control.returncode != 0:
+        pytest.fail(
+            "Codex's own read-only sandbox must work outside Kiro Crew: "
+            f"{control.stderr[-1000:]}"
+        )
+
+    wrapped_argv, cleanup = sandbox_exec_argv(command, sandbox_level="standard")
+    try:
+        wrapped = subprocess.run(
+            wrapped_argv,
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+    finally:
+        if cleanup:
+            try:
+                os.unlink(cleanup)
+            except OSError:
+                pass
+
+    assert wrapped.returncode != 0
+    assert "sandbox_apply: Operation not permitted" in wrapped.stderr
