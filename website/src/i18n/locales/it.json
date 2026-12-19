@@ -8767,6 +8767,11 @@
       "message": "Il tuo vecchio YOLO ora è Fiducia su tutte le chat, senza il timer di 6 ore. Fiducia chiede ancora per regole trattenute, eliminazioni nel cloud, schede dei sub-agenti e regole di blocco che hai attivato. Il nuovo YOLO si trova in Impostazioni > Sicurezza e approva tutto.",
       "message_normal": "YOLO è stato spostato in Impostazioni > Sicurezza, dove è disattivato. Il criterio della tua organizzazione non consente Fiducia, quindi le tue chat restano su Normale e chiedono prima di ogni strumento.",
       "dismiss_failed": "Impossibile salvare che hai chiuso questo avviso, quindi potrebbe ricomparire."
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} campo",
+      "heading_many": "Frontmatter · {{count}} campi",
+      "heading_other": "Frontmatter · {{count}} campi"
     }
   },
   "hooks": {
