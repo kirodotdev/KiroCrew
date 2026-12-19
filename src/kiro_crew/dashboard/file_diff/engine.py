@@ -72,8 +72,10 @@ logger = logging.getLogger(__name__)
 
 #: Bumped when anything the engine writes changes shape, so old entries miss. "4":
 #: pages follow the diff's one drawing policy (``meta.json`` ``escapes``), so an id
-#: of the earlier page format is never rebuilt into this one.
-ENGINE_VERSION = "4"
+#: of the earlier page format is never rebuilt into this one. "5": a workbook's
+#: ``cells`` view dates serial 60 as 1900-02-29, so a Cells diff cached before is
+#: computed again.
+ENGINE_VERSION = "5"
 DEADLINE_BASE_SECS = 10.0
 DEADLINE_PER_MB_SECS = 1.0
 #: The same, for a request whose sides go through a credential pass. The pass and
