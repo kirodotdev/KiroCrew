@@ -637,12 +637,17 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         ``visible=False`` queues the notice for the parent agent only: no row.
         """
         # Deliver to whichever tab shows the parent conversation, including a
-        # channel-born one; only a parent with no tab wants the owner DM.
-        slot_name = dashboard_slot_key(parent_session)
-        if not self.dashboard_state or not slot_name:
+        # channel-born one and a Task Runner result chat or workflow result tab
+        # (``_displaying_slot``); only a parent with no tab wants the owner DM.
+        if not self.dashboard_state:
             return False
-        slot = self.dashboard_state.get_slot(slot_name)
-        if slot is not None and getattr(slot, "window_pending", False) is True:
+        from kiro_crew.dashboard.state import _displaying_slot
+
+        slot = _displaying_slot(self.dashboard_state, parent_session)
+        if slot is None:
+            return False
+        slot_name = getattr(slot, "key", "") or dashboard_slot_key(parent_session)
+        if getattr(slot, "window_pending", False) is True:
             # A parent tab restored as a sidebar row loads its window before
             # the notice is appended, with the read off the loop. A window
             # that cannot be read is treated as no tab, so the manager falls

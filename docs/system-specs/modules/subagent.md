@@ -2308,7 +2308,9 @@ a backend named when the chat was created (its pick, `members.session_backend_pi
 is not one. A start that loses a guard on a backend configuration gives (what it gives
 the origin chat, with a workflow step's key resolved to its run's origin, and
 `subagent_start_backend` with no backend named) starts with no prompt; the first time for an (agent, backend, lost guards) set one line says so: a
-notice row in the origin chat when it has a tab, else the run's `guard_note`, which
+notice row in the origin chat when an open tab shows it (`_displaying_slot`, so a Task
+Runner result chat and a workflow result tab are found too), else the run's
+`guard_note`, which
 its completion event, fallback notification, `spawn_status`, `spawn_list`, blocking
 `spawn_sub_agents` records, and CLI `spawn list` and `spawn run` (stderr) carry.
 That line and the prompt's sentence below
@@ -3894,8 +3896,10 @@ A guard-ratchet in `test/test_spawn_silent_flag.py` fails any new
 `dashboard_state.notify` site in the injection routes that does not decide
 `info.silent`.
 
-The parent's tab is looked up first (`_parent_tab`); a tab restored as a
-sidebar row loads its window off the loop before the completion lands. When
+The parent's tab is looked up first (`_parent_tab`, by the parent key the open slot
+shows through `_slot_for_parent`, so a Task Runner result chat and a workflow
+result tab are found by their published name, not the key folded); a tab restored
+as a sidebar row loads its window off the loop before the completion lands. When
 that lookup or load raises (an unreadable stored window), `_subagent_done`
 logs it and treats the tab as closed: the completion takes the parent's own
 route now, as a parked completion does, instead of escaping before any route
@@ -3905,7 +3909,11 @@ The failure card (`_subagent_event` on `subagent_injection_failed`) and the
 orphan notice (`_orphan_notify`) load a restored tab the same way and treat an
 unreadable window as no tab too. The failure card then goes out as its
 `subagent_injection_failed` frame only, and `_orphan_notify` returns `False`,
-so the manager sends the notice to the owner instead.
+so the manager sends the notice to the owner instead. The failure card's tab and
+`_orphan_notify` resolve the open tab showing the parent (`_displaying_slot`,
+else the published tab name and the fold), so a Task Runner result chat and a
+workflow result tab are found; `notify_injection_failed` names the tab through
+the published tab name first for the same reason.
 
 ### Two-Level Timeout
 
@@ -5247,7 +5255,9 @@ when the parent's own call already returned every member it carries:
   takes the flagged ids only at the landed release of the turn that received
   them, where they go on `_subagents_inline_collected`, the synthesis turn's
   bookkeeping, and a completion of theirs already queued there is settled
-  (`_settle_collected_on_slot`).
+  (`_settle_collected_on_slot`). The tab showing the parent is resolved by
+  `_displaying_slot`, so a Task Runner result chat and a workflow result tab are
+  settled there too.
 - **A mark is pending until its turn releases, for every parent.** `written`
   means the reply's bytes reached kiro-cli's pipe, not that the parent's model
   finished with them: a cron deadline, a stop, a reap or a failure can still

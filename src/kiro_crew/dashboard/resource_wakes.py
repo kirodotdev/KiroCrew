@@ -44,7 +44,7 @@ from kiro_crew.dashboard import channel_slots
 from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard import session_control, session_deliver
 from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
-from kiro_crew.dashboard.chat_utils import dashboard_slot_key, effective_session_key
+from kiro_crew.dashboard.chat_utils import effective_session_key, subagent_event_slot
 from kiro_crew.dashboard.chat_utils_injected_rows import RESOURCE_WAKE_KIND
 from kiro_crew.dashboard.handlers.mcp_apps import _bounded_label
 from kiro_crew.dashboard.session_owners import session_closure_recorded, session_owned
@@ -179,8 +179,13 @@ def build_wake_text(
 
 
 def slot_key_for(session_key: str) -> str:
-    """The dashboard slot a subscribed session's wake is delivered to."""
-    return dashboard_slot_key(session_key) or session_key.removeprefix("dashboard:")
+    """The dashboard slot a subscribed session's wake is delivered to.
+
+    The published tab name comes first (``subagent_event_slot``), so a Task
+    Runner result chat and a workflow result tab are found; the key's fold, or
+    the historical prefix strip when no tab is open, answers as before.
+    """
+    return subagent_event_slot(session_key)
 
 
 def queued_wake(slot: "_ChatSlot", subscription_id: str) -> bool:

@@ -14223,8 +14223,9 @@ allow it. What it holds:
   card at most.
 - **One person-only card per app, in the caller's tab.** The card is a state-level
   approval (`DashboardState.request_approval(..., person_only=True)`), shown in the
-  dashboard tab of the request's `X-Session-Key` (`dashboard_slot_key`: where it shows,
-  nothing more), with the id `host-exec-grant-<app>-<hex>` and the app's name as its
+  dashboard tab of the request's `X-Session-Key` (`dashboard_tab_name`, else
+  `dashboard_slot_key`: where it shows, nothing more, so a Task Runner result chat
+  and a workflow result tab are found), with the id `host-exec-grant-<app>-<hex>` and the app's name as its
   source. One card per app is open at a time; a call made while it is open waits on that
   card. The app writes the question (`text`, the card's input) and the detail line
   (`purpose`), each a non-empty `str` of at most 2,000 characters (`TypeError` or

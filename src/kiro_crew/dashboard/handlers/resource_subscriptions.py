@@ -44,6 +44,7 @@ from kiro_crew.dashboard.handlers.cron import _recognize_session
 from kiro_crew.history import is_incognito_transcript
 from kiro_crew.member_memory_auth import session_key_is_attested
 from kiro_crew.sel import sel
+from kiro_crew.session_surface import is_task_review_session_key
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.mcp_gateway.resource_subscription_store import HolderRecord
@@ -202,6 +203,27 @@ def _require_internal(request: web.Request, operation: str) -> Optional[web.Resp
     return web.json_response({"error": "forbidden", "code": "internal_secret_required"}, status=403)
 
 
+def _has_wake_tab(state: Any, sk: str) -> bool:
+    """Whether *sk* is a session a resource wake can land in.
+
+    A ``dashboard:`` session's tab is its folded slot name. A Task Runner result
+    chat's ``taskrunner:<task>:chat:<token>`` key is that tab's own session only
+    while its ``task-review-<token>`` tab is open; a channel or cron key has no
+    wake tab and is refused.
+    """
+    if sk.startswith("dashboard:"):
+        from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+
+        return bool(dashboard_slot_key(sk))
+    if not is_task_review_session_key(sk):
+        return False
+    from kiro_crew.dashboard.slot_ownership import own_session_key
+    from kiro_crew.dashboard.state import _displaying_slot
+
+    slot = _displaying_slot(state, sk)
+    return slot is not None and own_session_key(slot) == sk
+
+
 async def _caller(request: web.Request, operation: str) -> tuple[str, Optional[web.Response]]:
     """The vetted calling session, or the refusal to return.
 
@@ -312,12 +334,11 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         return _unavailable(sk, operation)
     if not service.started:
         return _still_starting(sk, operation)
-    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-    # A surfaced tab is not enough: wake delivery and every closure check key
-    # on a ``dashboard:`` session, so any other key would never be delivered
-    # to or retired once its tab went away.
-    if not sk.startswith("dashboard:") or not dashboard_slot_key(sk):
+    # Wake delivery resolves a Task Runner result chat to its own open
+    # ``task-review-<token>`` tab, whose close retires its subscriptions too,
+    # so both a dashboard session and a Task Runner result chat with its own
+    # open tab can be woken. Any other key has no dashboard tab to wake.
+    if not _has_wake_tab(request.app["state"], sk):
         _audit(sk, operation, "denied", f"server={server} refused={REFUSED_NO_DASHBOARD_SLOT}")
         return _refused(
             REFUSED_NO_DASHBOARD_SLOT,
