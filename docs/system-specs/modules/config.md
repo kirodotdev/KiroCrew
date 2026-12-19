@@ -3080,6 +3080,13 @@ load reports `onboarded=false`, validates the whole body first (a 400 writes not
 answers an unreadable file with `500 {"code": "config_unreadable"}` and the bytes
 untouched, and builds its response from a fresh load.
 
+`run_config_write` holds the loop-side config lock until its worker thread is done,
+through `run_to_completion`: a cancelled caller keeps waiting, and the cancellation is
+re-raised afterwards. Only when the worker's own task is cancelled, which only a loop
+teardown does (`asyncio.run` cancelling every task after a second Ctrl-C), does it
+re-raise at once instead of spinning; `asyncio.run` still waits for the thread, so the
+write finishes. Pinned by `test/test_run_config_write_loop_teardown.py`.
+
 ### Partial config updates: `read_config_for_update()` / `write_config_atomically()`
 
 Many callers do not hold a whole `KiroCrewConfig` — they flip one toggle

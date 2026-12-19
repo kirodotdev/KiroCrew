@@ -47,24 +47,20 @@ async def run_config_write(fn, /, *args, **kwargs):
         # drain is itself a suspension point, so a SECOND cancel (a graceful
         # shutdown escalating after its timeout, which is exactly when a config
         # write is most likely to be in flight) unwinds the `async with` with the
-        # thread still writing. Hence the loop: every cancellation is absorbed,
-        # and only a finished future ends it.
+        # thread still writing. Hence run_to_completion's loop: every cancellation
+        # of THIS await is absorbed, and only a finished worker ends it.
+        #
+        # The one exception is the worker's own task being cancelled, which only
+        # the loop's teardown does (``asyncio.run`` cancels every pending task).
+        # Re-awaiting it then raises at once without yielding, so absorbing it
+        # would spin the loop thread forever; it is re-raised instead. No other
+        # writer can run on a loop that is shutting down, and ``asyncio.run``
+        # still waits for the thread, so the write itself still finishes.
         #
         # Draining cannot change WHETHER the write happens -- the thread runs to
         # completion either way -- so this only decides whether the lock outlives
         # it. The cancellation is re-raised once, never swallowed.
-        fut = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
-        cancelled = False
-        while True:
-            try:
-                result = await asyncio.shield(fut)
-            except asyncio.CancelledError:
-                cancelled = True
-                continue
-            break
-        if cancelled:
-            raise asyncio.CancelledError
-        return result
+        return await run_to_completion(asyncio.to_thread(fn, *args, **kwargs))
 
 
 async def run_to_completion(aw):
