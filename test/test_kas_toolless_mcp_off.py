@@ -95,3 +95,12 @@ def test_unreadable_spec_or_failed_send_does_not_raise() -> None:
     rt, _ = _runtime(dict(LITE), send_fails=True)
     asyncio.run(launch._switch_off_mcp_for_toolless_spawn(rt))
     assert rt._mcp_switched_off is False
+
+
+def test_a_runtime_kept_on_for_the_organization_sign_in_keeps_mcp() -> None:
+    # The engine reads the identityProvider block only while MCP is on.
+    rt, sent = _runtime(dict(LITE))
+    rt._mcp_kept_on = True
+    asyncio.run(launch._switch_off_mcp_for_toolless_spawn(rt))
+    assert sent == []
+    assert rt._mcp_switched_off is False

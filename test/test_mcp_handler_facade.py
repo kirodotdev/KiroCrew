@@ -71,6 +71,7 @@ _NOT_OWNERS = frozenset(
         "mcp_client_secret",
         "mcp_custom",
         "mcp_discover",
+        "mcp_org_sign_in",
         "mcp_project_file",
     }
 )

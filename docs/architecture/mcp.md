@@ -1165,6 +1165,93 @@ one (`test/test_mcp_probe_stale_error.py`).
   secret row links to the server's MCP Servers row
   (`/capabilities?tab=mcp-servers&server=<name>`), which opens its client secret
   field.
+  The organization sign-in row links to the organization sign-in row at the top
+  of MCP Servers (`/capabilities?tab=mcp-servers`). Its copy names no place, so
+  in a host with no router (an app's embedded chat) the link is a plain anchor
+  that opens the dashboard in a new tab.
+
+  The organization sign-in row (`McpOrgSignInRow`, `handlers/mcp_org_sign_in.py`,
+  all owner-only) serves KAS Enterprise-Managed Authorization, one sign-in per
+  gateway. `GET /api/mcp/org-sign-in` reads the top-level `identityProvider`
+  block (`issuer`, `clientId`, optional `name`) of the Kiro-global `mcp.json`,
+  the file the engine reads it from, and answers `not_configured`,
+  `invalid_config`, `needs_kas` (the deployment's backend policy leaves Kiro
+  Agent, the only engine that reads the block, unselectable; the row links to
+  the chat settings), `unavailable` (MCP
+  sign-in saving is off, so no engine keeps the sign-in), `signing_in` (with `oauthUrl` once the link is out), or
+  `signed_in`/`signed_out` by the vault's `kiro.mcp.idp.*.session` entry for
+  that block, read as the engine reads it (a record with an `idToken` is a
+  sign-in; the `expiredAs` record the engine saves when it cannot renew reads
+  `signed_out` with reason `expired`); a vault that cannot be read answers 503
+  `org_vault_unreadable` (and `start` starts nothing), never `signed_out`, and an
+  `mcp.json` that cannot be read or parsed answers 503 `org_config_unreadable`,
+  not `invalid_config`, since setup cannot write it either. A
+  running sign-in is bound to the issuer and client ID it started for, so after
+  the block is edited by hand the row shows none of its link or reason, and a
+  start for the new block ends it. `POST .../setup` writes the block under the
+  mcp.json lock after checking the issuer is an `https` URL on port 443 (the
+  only port the endpoint approval reads metadata on) with a host and no
+  credentials, query or fragment, keeps the block's other fields (such as
+  `authorizationEndpoint`) while the issuer is unchanged, refuses (409
+  `org_changed`) a form opened on another working setup than the one saved now
+  (it sends that setup as `was`), and first ends a
+  sign-in running for the old block (writing nothing, with 503
+  `org_sign_in_settling`, while a secret write it sent may still land).
+  `POST .../start` runs the sign-in on a KAS engine of its own
+  (`connections/mint_kas_idp.py`): a mint spec that mounts no server
+  (`mint.write_serverless_mint_spec`), spawned with MCP kept on
+  (`AcpRuntime.keep_mcp_on_for_identity_provider`; a tool-less spawn is
+  otherwise switched off, and the engine reads the `identityProvider` block only
+  while MCP is on) and with no session, since the engine starts MCP servers only
+  for a session: none of the user's `mcp.json` or Powers servers runs for it.
+  `AcpRuntime.begin_identity_provider_sign_in` sends
+  `_kiro/mcp/identityProvider/signIn` and holds the runtime's one link slot (a
+  server sign-in waits for it, and it waits for one). The engine's
+  `_kiro/openExternalUrl` with `identityProviderSignIn: true` is held on the
+  runtime only while that sign-in runs (`runtime_identity_provider.deliver_link`);
+  one the engine opens by itself is refused. The link passes the banner gate once
+  `mcp_oauth_discovery.approve_identity_provider_endpoint` finds its exact host
+  and path advertised by the configured issuer's own RFC 8414 or OpenID Connect
+  metadata (scoped to `organization-sign-in:<id>`, per issuer and client ID
+  (`mint_kas_idp.approval_scope`), so one organization's approval never serves
+  the next one set up). The engine answers the sign-in
+  `success` only after it stored the sign-in, so that answer turns the row
+  signed in; any other answer, the process ending, or the mint TTL ends it, and
+  the engine is released like any mint. A second
+  start while one runs returns the running one. `POST .../sign-out` ends a running
+  sign-in, first waiting for any `_kiro/secret/*` write its engine already sent
+  (`AcpRuntime.drain_secret_requests`, which waits on those answers only, not on
+  the sign-in request itself), and deletes the vault entry, after writing a sign-out marker
+  (`crew.mcp.idp-signed-out.<digest>`) that makes `kas_secret_storage` refuse, or
+  take back, any engine's later store of that sign-in, so a chat renewing the
+  sign-in it read cannot restore it; only the organization sign-in's own engine
+  (`SecretStorageServer(signs_in_organization=True)`) saves past it, and lifts
+  the marker it saved past once that write lands (by revision, so a sign-out
+  landing meanwhile keeps its own); other engines stay fenced while the new
+  sign-in runs. A delete that fails takes the marker back, since the sign-in is
+  still saved and its row still reads signed in. A setup that names another
+  issuer or client ID removes the previous organization's saved sign-in the
+  same way, after it writes the new block. When such a write
+  is still running after the wait it answers 503 `org_sign_out_busy` and deletes
+  nothing; a retry waits on that same write first, and a sign-out also waits
+  for the release of a flow that already ended and is still draining its own, and until it settles (or while a
+  cancel is still waiting on one) the row answers 503 `org_sign_in_settling`
+  rather than `signed_out`, and no start begins. A start and a
+  sign-out check the setup and act under the mcp.json lock, and setup ends a
+  running sign-in before it releases that lock, so none can slip between
+  another's steps. A start is refused (409 `org_sign_in_needs_kas`) unless Kiro
+  Agent is in the policy-narrowed `acp_backends.selectable_backends()`, whatever
+  `agent.acp_backend` picks, since a Bot or a chat pinned with
+  `agents.<name>.acp_backend` runs on it either way; and each
+  attempt first sweeps mint specs an exited gateway left (`_sweep_mint_specs`);
+  a flow cancelled with nobody ending its row (a gateway shutting down) releases
+  its engine and spec itself. `start` and `sign-out` carry the `issuer` and `clientId` the row
+  showed and answer 409 `org_changed` when another organization is set up
+  since. After a sign-out, an engine already running keeps the
+  sign-in it holds in memory until it restarts (a known limit, marked in
+  `mint_kas_idp.forget_session`). The callback listens on the gateway host
+  (`localhost:3128`, KAS's own), so a browser elsewhere cannot finish it; the
+  row offers no relay. The row says both limits in its own text.
 
   A remote server whose `oauth` block names a `clientId` carries `clientSecret`
   on its `/api/mcp/servers` row: `config` when its own block names one (that
@@ -1253,8 +1340,9 @@ one (`test/test_mcp_probe_stale_error.py`).
   `<data_home>/kas/mcp-grants/.vault/secrets.enc` for its plain-text entry NAMES
   only, looking for `kiro.mcp.<sha256(url.trim().toLowerCase() + "|")>.tokens`.
   The vault also holds the engine's organization (identity provider) sign-in,
-  `kiro.mcp.idp.<sha256 hex>.session` (`acp/kas_secret_storage.py`), which no
-  server row's check reads. The key file is never opened and nothing is decrypted, so only a boolean
+  `kiro.mcp.idp.<sha256(issuer|clientId)>.session` (`acp/kas_secret_storage.py`,
+  `mcp_grant_kas.kas_idp_session_entry_name`), which no server row's check
+  reads; the organization sign-in row reads it instead (below). The key file is never opened and nothing is decrypted, so only a boolean
   leaves the module. Both stores are consulted whatever the configured backend,
   since the backend can differ per agent and per route. `_runtime_grant_present`
   combines them: kiro-cli `true` decides it without reading the vault (so no

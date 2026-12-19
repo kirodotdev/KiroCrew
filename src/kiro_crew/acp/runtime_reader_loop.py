@@ -8,8 +8,8 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_answer_tasks``, ``_last_activity``, ``_load_replay_frames``,
-``_pending_requests``, ``_routed_requests``, ``_session_activity_at``,
-``_unrouted_child_frames``.
+``_pending_requests``, ``_routed_requests``, ``_secret_answer_tasks``,
+``_session_activity_at``, ``_unrouted_child_frames``.
 
 Instance fields read: ``_acp_backend``, ``_announced_children``, ``_announced_overflow``,
 ``_agent_capabilities``, ``_fold_mcp_frame``, ``_follow_shared_model_picker``, ``_kas_host_auth``, ``_launch_cwd_roots``,
@@ -737,6 +737,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 )
                 self._answer_tasks.add(_secret_task)
                 _secret_task.add_done_callback(self._answer_tasks.discard)
+                self._secret_answer_tasks.add(_secret_task)
+                _secret_task.add_done_callback(self._secret_answer_tasks.discard)
                 continue
             # The end of a mid-session sign-in. It names no session, so it goes
             # only to the one that was shown the link, never to every session.

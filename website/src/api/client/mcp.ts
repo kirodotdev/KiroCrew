@@ -8,6 +8,19 @@
 import type { McpApplyChange, McpServer } from '../../types'
 import type { ClientTransport } from './transport'
 
+/** GET /api/mcp/org-sign-in: the organization sign-in row (KAS Enterprise-Managed
+ *  Authorization). `oauthUrl` is set while a sign-in waits for the person; `reason`
+ *  after one that did not finish. */
+export interface McpOrgSignIn {
+  state: 'not_configured' | 'invalid_config' | 'needs_kas' | 'unavailable' | 'signed_out' | 'signing_in' | 'signed_in'
+  issuer?: string
+  host?: string
+  name?: string
+  clientId?: string
+  oauthUrl?: string
+  reason?: string
+}
+
 /** GET/POST /api/security/tool-grants: the grants in force, and for the named
  *  server the code that refuses its grants ('' when they may be given). */
 export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string }
@@ -195,6 +208,15 @@ export function createMcpEndpoints({ get, post, put, j, jfetch: fetch }: ClientT
      *  secret goes in the body only; the answer never carries it. */
     mcpClientSecretSet: (name: string, target: string, secret: string) => post('/api/mcp/client-secret', { name, target, secret }).then(j),
     mcpClientSecretClear: (name: string, target: string) => post('/api/mcp/client-secret/clear', { name, target }).then(j),
+    mcpOrgSignInStatus: () => get('/api/mcp/org-sign-in').then(j) as Promise<McpOrgSignIn>,
+    // The organization the row showed: the gateway refuses the action (409 org_changed) when another is set up since.
+    mcpOrgSignInStart: (issuer: string, clientId: string) =>
+      post('/api/mcp/org-sign-in/start', { issuer, clientId }).then(j) as Promise<McpOrgSignIn>,
+    mcpOrgSignInSignOut: (issuer: string, clientId: string) =>
+      post('/api/mcp/org-sign-in/sign-out', { issuer, clientId }).then(j) as Promise<McpOrgSignIn>,
+    // `was`: the setup the form was opened on; another saved since answers 409 org_changed.
+    mcpOrgSignInSetup: (issuer: string, clientId: string, name: string, was: { issuer: string; clientId: string }) =>
+      post('/api/mcp/org-sign-in/setup', { issuer, clientId, name, was }).then(j) as Promise<McpOrgSignIn>,
     mcpOAuthRelay: (server: string, redirectUrl: string) =>
       post('/api/mcp/oauth/relay', { server, redirect_url: redirectUrl }).then(j) as Promise<{ ok: boolean }>,
   }

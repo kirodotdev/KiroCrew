@@ -289,7 +289,7 @@ class TestNotice:
         }
         # Removing the mode, not setting it to "browser": the MCP Servers row reads a
         # mode-only block as one Crew sends nothing from.
-        assert "remove oauth.mode from each server's entry" in row["text"]
+        assert "Sign in to your organization under MCP Servers" in row["text"]
 
     def test_both_kinds_get_their_own_row(self, rows):
         payload = {"blocked": {"billing": BLOCKED_CLIENT_SECRET, "linear": BLOCKED_ORGANIZATION}}
