@@ -97,6 +97,7 @@ from kiro_crew.agent_discovery import (
     session_skill_globs,
     warm_project_agent_names,
 )
+from kiro_crew.agent_sdk import request_limit as request_limit_gate  # noqa: F401  (owners read it)
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name  # noqa: F401
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout
@@ -293,6 +294,10 @@ from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.regenerate_swap import (  # noqa: F401
     RegenerateTarget,
     release_regenerate_on_done,
+)
+from kiro_crew.dashboard.chat_turn.request_limit_notice import (
+    _bind_request_limit,
+    _unbind_request_limit,
 )
 from kiro_crew.dashboard.chat_turn.segment_flush import (  # noqa: F401
     _TOOL_GROUP_ROLES,
@@ -1327,6 +1332,7 @@ async def _run_chat(
     _timing_hidden = None if _recorded else turn_timing.suspend()
     # Held from the stream's start to this turn's end: see the hold below.
     _turn_notes = ExitStack()
+    _request_limit_binding = None
     try:
         if _recorded:
             turn_timing.mark("admit_start")
@@ -1432,6 +1438,10 @@ async def _run_chat(
         # behind this turn, so the session's background helpers (title, tags)
         # cannot delay it from here on: this is the mark they wait for.
         prompt_handed_off(slot)
+        # The request limit gate reads the turn's priority and hold row from this
+        # task's context, undone in ``finally``: a person's own send goes first.
+        # The ``finally`` also settles a hold row that a Stop left pending.
+        _request_limit_binding = _bind_request_limit(turn)
         async for event in event_stream:
             if _recorded:
                 turn_timing.mark("first_event")
@@ -1779,6 +1789,7 @@ async def _run_chat(
             # Before the queue hand-off below, which can skip chat_done; never raises.
             _wake_turn_ended(state, slot.key)
         _disarm_first_event_notice(turn)
+        _unbind_request_limit(_request_limit_binding)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
         _turn_notes.close()  # never raises

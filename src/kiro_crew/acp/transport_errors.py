@@ -22,6 +22,7 @@ import sys as _sys
 from typing import TYPE_CHECKING, Any, Sequence
 
 from kiro_crew import _facade_mirror, kiro_cli
+from kiro_crew.acp import user_rate_limit_errors as _url
 from kiro_crew.acp.compaction_errors import (  # noqa: F401 - re-exported via this module's facade
     _COMPACTION_DETAIL_KEYS,
     _COMPACTION_DETAIL_MAX_CHARS,
@@ -1463,9 +1464,8 @@ def _raise_acp_error(
     raw_message_field = str(error.get("message", "") or "") if isinstance(error, dict) else ""
     _data_kind = classify_provider_error(raw_data, data=raw_data_field).kind
     err.model_unavailable = bool(err.transient) and _data_kind == PROVIDER_ERROR_MODEL_UNAVAILABLE
-    err.user_rate_limit = bool(err.throttle) and is_user_rate_limit(
-        f"{raw_data_field} {raw_message_field}"
-    )
+    _frame_text = f"{raw_data_field} {raw_message_field}"
+    err.user_rate_limit = _url.pace_user_rate_limit(err.throttle, _frame_text)
     if err.user_rate_limit and backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS):
         note_user_rate_limit()  # pauses the dashboard's background one-liners
     # The claude adapter's overflow rides in ``message`` (anchored, _RE_ADAPTER_INPUT_TOO_LONG)

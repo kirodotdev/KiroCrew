@@ -1777,7 +1777,8 @@ class OrphanStallMonitor(ManagerComponent):
         if not (info.turns > 0 or info._pid is not None):
             return
         # Healthy waits, not stalls: a human tool approval (it bumps `turns` first), its
-        # prompt-start hooks, a usage limit's reset, or its own background jobs' ends.
+        # prompt-start hooks, a usage limit's reset, its own background jobs' ends, or
+        # Kiro's request limit gate holding its prompt (the admission restarts activity).
         if crew_owns_the_wait(info):
             return
         # Blocked in its own wave: its children stream on their own sessions, so

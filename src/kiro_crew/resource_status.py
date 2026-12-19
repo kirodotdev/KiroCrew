@@ -829,6 +829,12 @@ class ResourceStatus:
             band = " — TIGHT" if self.slice_tasks_tight else ""
             lines.append(f"  Agent slice tasks: {tasks}{band}")
         lines.extend(adaptive_summary_lines())
+        # The gateway loaded the gate's module to install it (``service_boot``). A tool
+        # server never loads it, so it has no gate, and the resource_status tool reads
+        # the gateway's from ``GET /api/spawn/adaptive``.
+        request_limit = sys.modules.get("kiro_crew.agent_sdk.request_limit")
+        if request_limit is not None:
+            lines.extend(request_limit_summary_lines(request_limit.snapshot()))
         return lines
 
 
@@ -1124,6 +1130,45 @@ def adaptive_summary_lines(state: dict | None = None) -> list[str]:
     counts = state.get("counts") or {}
     if counts:
         lines.append("  Decisions: " + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    return lines
+
+
+def request_limit_summary_lines(state: dict | None) -> list[str]:
+    """The Kiro request limit gate's ``resource_status`` lines for one snapshot.
+
+    *state* is ``acp.request_limit_gate.snapshot()`` in the gateway, or the
+    ``request_limit`` field of ``GET /api/spawn/adaptive`` in a tool server, which has
+    no gate of its own. None gives no lines.
+    """
+    if not state:
+        return []
+    head = "Kiro request limit (one gate for every Kiro prompt in the gateway):"
+    if not state.get("enabled", True):
+        return [head, "  Off (agent.request_limit_gate=false): every prompt is sent at once"]
+    waiting = state.get("waiting") or {}
+    queued = sum(int(v) for v in waiting.values() if isinstance(v, int))
+    in_flight = state.get("in_flight", 0)
+    if state.get("state") == "cooling":
+        now = (
+            f"  Cooling for {state.get('cool_remaining_secs', 0):.0f} s after a throttle; "
+            f"then at most {state.get('limit')} prompts in flight"
+        )
+    elif state.get("state") == "capped":
+        now = f"  At most {state.get('limit')} prompts in flight, learned from throttles"
+    else:
+        now = "  Open: no throttle seen recently, nothing is held"
+    lines = [head, now, f"  In flight: {in_flight}   waiting: {queued}"]
+    if queued:
+        lines[-1] += (
+            f" (typed {waiting.get('interactive', 0)}, other {waiting.get('normal', 0)}, "
+            f"sub-agents {waiting.get('background', 0)})"
+        )
+    age = state.get("last_throttle_age_secs")
+    if age is not None:
+        lines.append(
+            f"  Throttles: {state.get('throttles_10m', 0)} in the last 10 min, "
+            f"{state.get('throttles_total', 0)} since start; the last {age} s ago"
+        )
     return lines
 
 
