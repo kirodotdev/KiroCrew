@@ -190,6 +190,7 @@ class _ChecksLeft:
         self.left = left
         self.calls = 0
         self.redact = None  # no credential pass: member checksums read as they are
+        self.checksum_key = None
 
     def check(self) -> None:
         self.calls += 1

@@ -911,7 +911,10 @@ Wired sites:
   verdict is kept only if neither the governance generation, the published redaction setting,
   nor this thread's redact-degrade count moved while it ran, so an
   answer the bare baseline gave in the active context's place is never reused; a scan that
-  raises caches nothing and still fails closed.
+  raises caches nothing and still fails closed. Inside `scan_verdicts_not_kept()` (a
+  context variable) a scan still reads the kept verdicts and runs in full but keeps none:
+  the file diff's vet of a media or byte side scans many one-off windows of one file, which
+  would otherwise evict every other caller's verdicts.
 - Gate-side LOG lines (`kiro_crew.platform.redact_log_via_context`) — the same
   companion-aware redaction for an operational log or audit line, which unlike an
   egress sink cannot afford to raise. `redact_via_context` propagates

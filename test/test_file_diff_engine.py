@@ -629,7 +629,7 @@ def test_a_failed_normalize_never_reaches_git(repo: Path, monkeypatch) -> None:
     f.write_bytes(b"b\n")
     seen: list[Path] = []
 
-    def fail(kind, view, src, dst, *, deadline, cell_redactor=None):
+    def fail(kind, view, src, dst, *, deadline, cell_redactor=None, checksum_key=None):
         dst.write_text("partial")
         seen.append(dst)
         return formats.NormalizeResult(ok=False, reason="unsupported")

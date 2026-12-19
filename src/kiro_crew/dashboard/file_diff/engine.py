@@ -40,6 +40,7 @@ from typing import Any
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.dashboard.file_diff import (
     cache,
+    fingerprint,
     formats,
     formats_stream,
     index,
@@ -425,9 +426,16 @@ def _core_flagged(window: bytes, redactor: Callable[[str], str]) -> bool:
     """The binary and wide-text detectors, for an audience that needs the core pass."""
     if redaction_mode(redactor) == REDACTION_OWNER_VIEW:
         return False
-    from kiro_crew.platform.context import binary_content_is_flagged, wide_content_is_flagged
+    from kiro_crew.platform.context import (
+        binary_content_is_flagged,
+        scan_verdicts_not_kept,
+        wide_content_is_flagged,
+    )
 
-    return binary_content_is_flagged(window) or wide_content_is_flagged(window)
+    # A window is bytes no gate scans again: its verdict would only evict the
+    # verdicts the shared cache keeps for other uploads.
+    with scan_verdicts_not_kept():
+        return binary_content_is_flagged(window) or wide_content_is_flagged(window)
 
 
 def _wide_flagged(
@@ -444,10 +452,11 @@ def _wide_flagged(
     same check a text side gets, where the pass reads past such a character.
     """
     if redaction_mode(redactor) != REDACTION_OWNER_VIEW:
-        from kiro_crew.platform.context import wide_content_is_flagged
+        from kiro_crew.platform.context import scan_verdicts_not_kept, wide_content_is_flagged
 
-        if wide_content_is_flagged(window):
-            return True
+        with scan_verdicts_not_kept():  # as in ``_core_flagged``
+            if wide_content_is_flagged(window):
+                return True
     return any(_refused(text, redactor) for text in scan.step(block))
 
 
@@ -640,6 +649,7 @@ def _text_of(
     view: str,
     deadline: float,
     redactor: Callable[[str], str] | None = None,
+    checksum_key: bytes | None = None,
 ) -> Path:
     """*side* normalized to the view's text, at ``<name>.norm``.
 
@@ -654,7 +664,13 @@ def _text_of(
         return dst
     src = side.raw
     result = formats.normalize_to_file(
-        kind, view, src, dst, deadline=deadline, cell_redactor=redactor  # type: ignore[arg-type]
+        kind,  # type: ignore[arg-type]
+        view,  # type: ignore[arg-type]
+        src,
+        dst,
+        deadline=deadline,
+        cell_redactor=redactor,
+        checksum_key=checksum_key,
     )
     if not result.ok:
         # A partial text is never diffed, cached or served.
@@ -813,7 +829,7 @@ def _compute_into(
     else:
         try:
             redacted, redacted_count, line_counts = _texts(
-                req, staging, (old, new), kind, view, deadline
+                req, staging, (old, new), kind, view, deadline, fingerprint.diff_key(diff_id)
             )
         except DiffRefusal as exc:
             if status == "clean":
@@ -838,7 +854,7 @@ def _compute_into(
             if txt.is_file()
         )
         patch = _git_diff(staging, deadline)
-        counts = index.index_patch(patch, staging / "hunks.bin")
+        counts = index.index_patch(patch, staging / "hunks.bin", lambda: remaining(deadline))
         stats = {
             "additions": counts.additions,
             "deletions": counts.deletions,
@@ -937,13 +953,24 @@ def _texts(
     kind: str,
     view: str,
     deadline: float,
+    checksum_key: bytes | None = None,
 ) -> tuple[bool, int, dict[str, int | None]]:
-    """Both sides as indexed ``<name>.txt``; whether a credential pass ran, how many values it hid, and line counts."""
+    """Both sides as indexed ``<name>.txt``; whether a credential pass ran, how many values it hid, and line counts.
+
+    *checksum_key* keys the checksums a redacted audience sees, one key for both sides.
+    """
     counting = _CountingRedactor(req.redactor) if req.redactor is not None else None
+    # The vets run the pass over scan windows whose text is never shown: they get the
+    # plain redactor, so only the passes that write a side count what they hid.
+    vet_req = req
     if counting is not None:
         req = dataclasses.replace(req, redactor=counting)
     redacted = False
     line_counts: dict[str, int | None] = {"old": None, "new": None}
+
+    def check() -> None:
+        remaining(deadline)
+
     for name, side in zip(_SIDES, sides):
         if view in _BYTE_VIEWS and side.size > formats_stream.HEX_MAX_BYTES:
             # Past the dump's cap the answer is the same whatever the bytes hold,
@@ -952,12 +979,12 @@ def _texts(
     if _copies_source_text(kind, view):
         # Both sides before either is written: a refusal serves neither.
         for side in sides:
-            _vet_wide_text_side(side, req, deadline)
+            _vet_wide_text_side(side, vet_req, deadline)
     for name, side in zip(_SIDES, sides):
         if req.redactor is not None and view in _BYTE_VIEWS and side.raw is not None:
             # A dump of the bytes hides a credential from the text pass that
             # follows, so the bytes are redacted first.
-            _vet_byte_side(side, req, deadline)
+            _vet_byte_side(side, vet_req, deadline)
             masked = staging / f"{name}.masked"
             try:
                 redact_stream.redact_bytes_file(side.raw, masked, req.redactor, deadline=deadline)
@@ -976,7 +1003,7 @@ def _texts(
                 raise DiffRefusal("timeout") from exc
             side = dataclasses.replace(side, raw=pre, size=pre.stat().st_size)
             redacted = True
-        norm = _text_of(side, staging, name, kind, view, deadline, req.redactor)
+        norm = _text_of(side, staging, name, kind, view, deadline, req.redactor, checksum_key)
         txt = staging / f"{name}.txt"
         (staging / f"{name}.masked").unlink(missing_ok=True)
         (staging / f"{name}.pre").unlink(missing_ok=True)
@@ -992,9 +1019,9 @@ def _texts(
         (staging / f"{name}.raw").unlink(missing_ok=True)
         if txt.stat().st_size > GIT_DIFF_MAX_BYTES:
             raise DiffRefusal("too_large")  # git's diff refuses it: never a failed diff
-        line_counts[name] = index.index_lines(txt, staging / f"{name}.lines.bin")
+        line_counts[name] = index.index_lines(txt, staging / f"{name}.lines.bin", check)
         if kind == "sheet" and view == "cells":
-            index.index_sheets(txt, staging / f"{name}.sheets.json")
+            index.index_sheets(txt, staging / f"{name}.sheets.json", check)
     return redacted, (counting.replaced if counting is not None else 0), line_counts
 
 

@@ -224,6 +224,16 @@ answers it with `computing` and starts no job (`handlers._recorded_change`), so 
 panel polls until the side is written, and a job that meets it anyway answers
 `timeout`, which offers a retry. `session-file-diff` serves the change's ids for
 such a side at once, so **Show changes** still opens the snapshot base.
+A stored side holds the file's bytes: a side whose file holds a byte that is not
+UTF-8 is captured as text that keeps that byte (`surrogateescape`, the read's
+`exact` text in `chat_turn/file_changes.py`) and written back as the byte, so an
+edit that swaps one such byte for another stores two sides that differ there, while
+the turn record shows a replacement character. A copy's last budget read, rename and
+prune, and every prune a lowered budget starts, run under one lock
+(`blob_store._publish_lock`), and a capture that meets a budget of `0` (one queued
+before the owner set it) clears the store before it returns, so a budget set to `0`
+while a capture is in flight leaves no copy on disk. A whole after read once with
+its exact text is stored from that read, not read again.
 An inline pair is staged straight into the diff's own staging directory and never
 written to the snapshot store, so `files.snapshot_store_max_bytes = 0` still serves an
 ordinary small edit. A change that names both stored whole sides
@@ -329,6 +339,12 @@ copy, normalize and redaction loops check it per chunk; past it the answer is
 `tarfile`'s own `r|*`, which expands each 10 KiB of input in one unbounded call:
 a few hundred bytes of bzip2 would otherwise hold a worker for minutes and take
 gigabytes. An xz stream whose decoder needs more than 128 MiB is `unreadable`.
+The index writers (`index.index_patch`, `index_lines`, `index_sheets`) take the
+deadline as a check they call every 1,024 reads of at most 64 KiB, so indexing a
+large patch or text stops with the rest. A workbook's rows check it per sheet, row
+and segment, and a slide deck has the parser's own strict deadline; a `.docx`
+read (`doc_parser.parse_admitted_ooxml`) takes no deadline and is bounded by its
+member count and per-entry size cap only.
 
 **Jobs.** Requests with the same path, base, view, audience mode and file state (the
 working file's `lstat`, or the recorded change's hash) share one running job
@@ -487,7 +503,10 @@ searched and read joined to the step before it. Wide text across an edge, a
 discovery run the edge splits included, is found and read whole up to one step in
 length, the same bound as the byte carry; a wide credential spread over more than
 one step (1 MiB) is not read whole. Each step's bytes are searched twice, so the
-search costs about twice the figures above. The PDF text
+search costs about twice the figures above. A step's verdicts are not kept in the
+delivery gates' shared verdict cache (`platform.context.scan_verdicts_not_kept`):
+each step is bytes no gate scans again, and keeping them would evict the 256
+verdicts other uploads reuse. The scans themselves run in full. The PDF text
 check below steps the same way. Either failure answers `reason: "unsupported"` (`reason_detail`
 `media_kind_mismatch` or `media_credential_detected`), and the viewer offers the
 download. A PDF's text sits in compressed streams no byte scan reads, so a PDF side
@@ -527,9 +546,12 @@ restart, and the entries the old process wrote age out under the size budget. A
 budget, `website/src/pierre/renderBudget.ts` `isPierreFilePairWithinBudget`: at most
 400 lines per side and 128 Ki UTF-16 code units for both sides together
 (`pair_budget.within_pair_budget`). Past it the panel pages `hunks`. `redacted` says
-whether the credential pass ran, and `redacted_count` how many values it replaced; the
+whether the credential pass ran, and `redacted_count` how many values it replaced (the
+passes that write a side count; the scans that vet a side run the uncounted pass, so
+one value is not counted once per scan; a value masked at capture time, before the
+diff, is not counted, and one value on both sides counts twice); the
 viewer's **Credentials hidden** badge shows only when that count is above zero. `old` / `new` carry `exists`, `size` and,
-for a text view, `lines`; never a digest of the raw bytes, which would fingerprint text the credential pass may have masked. The same holds for every checksum the normalizers write (an archive member's CRC, a notebook payload's CRC) and for a capture id: for an audience with a credential pass they are keyed with a secret of the gateway process (`file_diff/fingerprint.py`), so equal bytes still read equal and no value can be recomputed from a guess; the owner without a pass sees the plain CRC. `same_bytes`
+for a text view, `lines`; never a digest of the raw bytes, which would fingerprint text the credential pass may have masked. The same holds for every checksum the normalizers write (an archive member's CRC, a notebook payload's CRC) and for a capture id: for an audience with a credential pass they are keyed with a secret of the gateway process (`file_diff/fingerprint.py`), so equal bytes still read equal and no value can be recomputed from a guess; the owner without a pass sees the plain CRC. A diff's checksums are keyed with a key of that diff alone (`fingerprint.diff_key` of its diff id, the same for both sides), so the listing of another archive, one the user controls and whose checksums they choose, shows values that cannot be compared with a masked member's. A capture id is still keyed with the process secret, so inside one capture mode two captures of the same text share an id. `same_bytes`
 says whether the two sides hold the same bytes (the mode-only banner needs only that).
 In the `text` view, the header's "Open in editor" link and each hunk's link open the
 current file at the first line the change touches (an added line, or the line now
