@@ -10657,13 +10657,11 @@
         "state_queued": "In der Warteschlange"
       },
       "mcpLoadingBar": {
-        "ready_of_total": "{{ready}} von {{total}} MCP-Servern bereit",
-        "still_connecting": "MCP-Server verbinden sich noch. Die Tools jedes Servers erscheinen, sobald er verbunden ist.",
-        "state_connecting": "Verbindet",
+        "ready_of_total": "{{ready}} / {{total}} MCP, {{ready}} von {{total}} MCP-Servern bereit",
+        "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Ausgeschaltet",
         "state_registry_dropped": "Durch Richtlinie ausgelassen",
-        "not_counted": "Nicht mitgezählt: {{n}}",
-        "untracked": "Einige Server werden nicht erfasst",
+        "still_connecting": "MCP-Server verbinden sich noch. Die Tools jedes Servers erscheinen, sobald er verbunden ist.",
         "list_label": "MCP-Server dieser Sitzung"
       },
       "taskProgressBar": {

@@ -10889,13 +10889,11 @@
         "state_queued": "Na fila"
       },
       "mcpLoadingBar": {
-        "ready_of_total": "{{ready}} de {{total}} servidores MCP prontos",
-        "still_connecting": "Os servidores MCP ainda estão se conectando. As ferramentas de cada um aparecem quando ele se conecta.",
-        "state_connecting": "Conectando",
+        "ready_of_total": "{{ready}} / {{total}} MCP, {{ready}} de {{total}} servidores MCP prontos",
+        "ring_count": "{{ready}} / {{total}} MCP",
         "state_disabled": "Desativado",
         "state_registry_dropped": "Excluído pela política",
-        "not_counted": "Fora da contagem: {{n}}",
-        "untracked": "Alguns servidores não são acompanhados",
+        "still_connecting": "Os servidores MCP ainda estão se conectando. As ferramentas de cada um aparecem quando ele se conecta.",
         "list_label": "Servidores MCP desta sessão"
       },
       "taskProgressBar": {

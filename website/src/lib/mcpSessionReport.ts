@@ -9,7 +9,13 @@ import type { McpSessionReport } from '../types'
  * absent is the same class of false authority this whole view exists to remove
  * — it would just move the wrong answer from one surface to another.
  */
-export type McpSessionServerState = 'started' | 'failed' | 'awaiting_auth' | 'disabled' | 'no_report'
+export type McpSessionServerState =
+  | 'started'
+  | 'failed'
+  | 'awaiting_auth'
+  | 'disabled'
+  | 'registry_dropped'
+  | 'no_report'
 
 /**
  * What ``name`` reported in this session.
@@ -18,6 +24,8 @@ export type McpSessionServerState = 'started' | 'failed' | 'awaiting_auth' | 'di
  * no live session looks like. A server the report's `states` names `disabled`
  * (switched off by its owner or the host) is in no bucket, so it is read there.
  * One that also waits for a sign-in stays `awaiting_auth`, so its Sign in shows.
+ * A server `states.registry_dropped` names was left out by policy and is read
+ * there too, so the view says why it never started.
  */
 export function mcpSessionServerState(
   name: string,
@@ -27,6 +35,7 @@ export function mcpSessionServerState(
   if (report.ready?.includes(name)) return 'started'
   if (report.awaiting_auth?.includes(name)) return 'awaiting_auth'
   if (report.states?.disabled?.includes(name)) return 'disabled'
+  if (report.states?.registry_dropped?.includes(name)) return 'registry_dropped'
   if (report.failed?.includes(name)) return 'failed'
   return 'no_report'
 }
