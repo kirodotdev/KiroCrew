@@ -3580,6 +3580,33 @@ view: a stage opened for another of its sessions closes the older one.
   neither reads as zero. It is not shown while the answer is `partial` (a
   dropped worker could have used a model it misses), for `[]`, or while the card
   reads **Still counting**, has failed or is hidden.
+  The answer's `by_day` sums the same counted rows, in the same row pass, per
+  gateway-local calendar date of the row's `ts` (`usage_store._parse_row_day`):
+  one entry per date from `since`'s date through today, a quiet date included,
+  oldest first, stepped by date as `usage_series._day_axis` does (never by 86400
+  seconds, so a DST change neither skips nor repeats a date), normally 8 for 7
+  days and 31 for 30, starting on the binding's date when the binding is later.
+  Each entry is exactly `{day, credits, cost}`, the pair decided on that date's
+  sums by `_report_cell`'s rule, so a quiet date reads `credits` 0 and `cost`
+  null and a dollar-only date `credits` null. A row stamped after the read's
+  now (a turn that lands mid-read, a clock set back) counts in no total, model
+  or date, so each unit's dates add up to its total, within each cell's own
+  rounding. The card shows them under
+  By model as **Credits by day**, or **Cost by day** for a period whose
+  `credits` is null: the bar figure is a date's `credits` under Credits by day
+  and its `cost` under Cost by day, drawn against the period's largest (a
+  `null` figure draws no bar), the bar a `dd` hidden from assistive technology
+  beside the date (`dt`, month and day; the last reads **Today**) and the
+  value as text. Under Credits by day the value is By model's expression (the
+  credits with the unit and the dollar cost, each only when set, so a
+  dollar-only date never reads 0.00 credits); under Cost by day it is only
+  the cost, a quiet date reading $0.00. A muted line says the first and last
+  days count only part of a day. The block is shown only with two or more
+  dates (never for Today, nor for a Bot bound today), not while the answer is
+  `partial`, not with a zero bar figure for the period (its `credits`, else
+  its `cost`), and not while the card reads **Still counting**, has failed or
+  is hidden. The dates are the gateway's days, as Today and the usage shards
+  are, while Last used and Paused since show in the browser's time.
   The card reads again on each open of the spend page and each period change;
 - **where they show**: neither card is on the Goals tab. The Profile tab has
   ONE **Credits used** row (`CrewProfilePanel`'s `spendBody` / `spendValue`,

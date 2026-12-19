@@ -390,6 +390,9 @@ export type MemberUsage =
     /** What each model the counted rows name used, credit models first; `''` is a
      *  blank model, and a `null` figure is Not reported, as in the totals. */
     models: { model: string; credits: number | null; cost: number | null }[]
+    /** What each gateway-local date from the period start's through today used,
+     *  oldest first, a quiet date included; the pair is decided as the totals are. */
+    by_day: { day: string; credits: number | null; cost: number | null }[]
   }
   | { status: 'pending' }
 

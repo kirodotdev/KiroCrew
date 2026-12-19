@@ -1476,7 +1476,10 @@ returns `last_used`, the newest counted row's time, chosen by the epoch `_parse_
 parses (never by comparing `ts` strings, whose offset changes at a DST change) and
 written as UTC, `null` when no row counts, and `models`, the same rows' `credits` and
 `cost` summed per `model_registry.canonicalize_for_provider(model, provider)` id (a
-blank model one `""` entry), each pair decided by the same rule (crew-mode, Usage).
+blank model one `""` entry), each pair decided by the same rule, and `by_day`, the
+same rows' `credits` and `cost` summed per gateway-local date of their `ts`
+(`_parse_row_day`), one entry per date from the period start's through today, each
+pair decided by the same rule (crew-mode, Usage).
 
 **Per-turn injection breakdown (`context/composed`).** Recorded in the crew log
 rather than on this row (see above). Its `sources` are

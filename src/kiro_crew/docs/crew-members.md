@@ -176,7 +176,13 @@ Tapping it opens a page with two cards:
   **Model not reported**. Models with credits come first, most credits first,
   then the ones billed only in dollars. One model can show under two names when
   its turns were recorded by different agents. The list is left out while the
-  figures read **At least**.
+  figures read **At least**. For 7 or 30 days, **Credits by day** (or **Cost
+  by day**, on an agent that bills only in dollars) lists each day of the
+  period through **Today**, with a bar and the day's figures; the first and
+  last days count only part of a day. It is left out while the figures read
+  **At least** and when the period used nothing. The days are the gateway's
+  days, as Today is, while Last used and Paused since show in your browser's
+  time.
 
 The sessions a Bot opens are listed in its **Sessions** tab. To see them on
 the Sessions page too, turn on **Show {name}'s sessions in Sessions** at the
