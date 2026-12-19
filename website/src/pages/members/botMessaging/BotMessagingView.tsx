@@ -623,10 +623,11 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, headerLead, no
     const ids: number[] = []
     el.querySelectorAll<HTMLElement>('[data-msg-id]').forEach(row => {
       const end = row.offsetTop + row.offsetHeight
-      if (fits || (end > el.scrollTop && end <= bottom)) ids.push(Number(row.dataset.msgId))
+      // At the end, the 8px slack that counts as the end counts for the last row too.
+      if (fits || (end > el.scrollTop && end <= bottom + (atBottom ? 8 : 0))) ids.push(Number(row.dataset.msgId))
     })
-    // At the end (within the 8px slack), the newest row is shown.
-    if (atBottom) ids.push(real[real.length - 1].id)
+    // Seen rows come from what is in view alone: at the end, join and leave rows
+    // can fill the view while the last message stays above it.
     if (ids.length > 0) onReached(ids)
   }, [msgs, onReached, infoOpen])
   useEffect(() => { report() }, [report])

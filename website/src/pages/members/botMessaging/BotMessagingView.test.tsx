@@ -696,6 +696,31 @@ describe('Bot messaging channel pane', () => {
     expect(mark).not.toHaveBeenCalledWith('team', 300)
   })
 
+  it('a jump to the end reads no reply that join and leave rows keep out of view', async () => {
+    const system = (id: number): Msg => ({ id, by: 'owner', ts: 1500 + id, text: '', reacts: {}, system: true, event: { type: 'member.added', member: 'momo', by: 'owner' } })
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
+      { id: 1, by: 'owner', ts: 1000, text: 'first', reacts: {} },
+      { id: 2, by: 'momo', ts: 1100, text: 'the reply', reacts: {} },
+      ...Array.from({ length: 10 }, (_, k) => system(3 + k)),
+    ])
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue(undefined)
+    // Two 100px message rows, then 1000px of join rows, in a 100px pane.
+    const isPane = (el: HTMLElement) => el.dataset.testid === 'bot-messaging-messages'
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return isPane(this) ? 1200 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return isPane(this) ? 100 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? (Number(this.dataset.msgId) - 1) * 100 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? 100 : 0 })
+    renderPane()
+    await screen.findByText('the reply')
+    const pane = screen.getByTestId('bot-messaging-messages')
+    let top = 0
+    Object.defineProperty(pane, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v } })
+    await act(async () => { fireEvent.scroll(pane) })
+    await act(async () => { fireEvent.click(screen.getByTestId('bot-messaging-new-below')) })
+    expect(mark).not.toHaveBeenCalledWith('team', 2)
+  })
+
   it('a jump to the newest reply reads no reply it skipped', async () => {
     const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 10 }])
