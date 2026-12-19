@@ -2,9 +2,10 @@
 
 * ``chat_yolo.end_all`` and ``chat_yolo.end`` run before the boot read the previous
   per-chat YOLO record (the dashboard serves before the restore runs). An end of
-  every chat removes the record too, so a crash before the restore rewrote it
-  brings none of them back at the next start; an end of one chat does not yet
-  (https://github.com/kirodotdev/KiroCrew/issues/55522).
+  every chat removes the record too, and an end of one chat takes that chat's rows
+  out of it, so a crash before the restore rewrote it brings no ended grant back at
+  the next start. The restore holds the record's writer lock until it armed the
+  store, so such an end lands wholly before its read or wholly after.
 * ``mode_scope.begin_pick`` marks a chat's own pick before the pick writes. Two
   owner picks that are both refused (a Trust pick with no signing key, twice)
   leave no mark, so a later All chats pick still reaches the chat.
@@ -66,16 +67,119 @@ class TestAnEndBeforeTheRestoreHoldsOnDisk:
         assert chat_yolo.restore_at_boot() == 0
         assert not chat_yolo.live(SESSION) and not chat_yolo.live(OTHER)
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason="a one-chat end before the restore is fenced in memory only: "
-        "https://github.com/kirodotdev/KiroCrew/issues/55522",
-    )
     def test_a_chat_pick_survives_a_crash_before_the_restore(self, home: Path) -> None:
         _two_kept_grants()
         chat_yolo.end(SESSION)  # Normal picked in chat 1 before the restore
         _new_process()
         assert chat_yolo.restore_at_boot() == 1
+        assert not chat_yolo.live(SESSION) and chat_yolo.live(OTHER)
+
+    def test_two_chat_picks_survive_a_crash_and_keep_per_chat_on(self, home: Path) -> None:
+        _two_kept_grants()
+        chat_yolo.end(SESSION)
+        chat_yolo.end(OTHER)
+        _new_process()
+        assert chat_yolo.restore_at_boot() == 0
+        assert chat_yolo.per_chat_available()
+
+    def test_a_chat_pick_audits_the_kept_grant_it_removes_once(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _two_kept_grants()
+        rows: list[tuple[str, str, str]] = []
+        monkeypatch.setattr(
+            chat_yolo, "_audit", lambda op, out, res, **_: rows.append((op, out, res))
+        )
+        chat_yolo.end(SESSION)
+        assert chat_yolo.restore_at_boot() == 1
+        assert rows == [
+            (
+                "mode_change:yolo",
+                "disabled",
+                "chat-1-a, scope:chat, kept_after_restart, reason:picked",
+            ),
+            ("mode_change:yolo", "enabled", "chat-2-b, scope:chat, kept_after_restart"),
+        ]
+
+    def test_a_refused_rewrite_removes_the_whole_record(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _two_kept_grants()
+        monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
+        chat_yolo.end(SESSION)
+        assert chat_yolo.last_write_saved() is True
+        assert not (kept_grants.kept_dir() / kept_grants.CHAT_YOLO_RECORD).exists()
+
+    def test_a_chat_pick_after_a_user_stop_writes_no_record_back(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _two_kept_grants()
+        assert kept_grants.mark_user_stop("cli")
+        rows: list[tuple[str, str, str]] = []
+        monkeypatch.setattr(
+            chat_yolo, "_audit", lambda op, out, res, **_: rows.append((op, out, res))
+        )
+        chat_yolo.end(SESSION)
+        assert not (kept_grants.kept_dir() / kept_grants.CHAT_YOLO_RECORD).exists()
+        assert chat_yolo.restore_at_boot() == 0
+        assert rows == [("yolo_scope:chat", "disabled", "cleared_by_user_stop")]
+
+    def test_the_restore_holds_the_writer_lock_until_it_armed(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _two_kept_grants()
+        seen: list[tuple[str, bool, bool]] = []
+        real_read, real_flush = kept_grants.read_record, chat_yolo._flush
+
+        def _read(name: str, kind: str):
+            seen.append(("read", chat_yolo._store.write_lock.locked(), chat_yolo._store.armed))
+            return real_read(name, kind)
+
+        def _flush() -> None:
+            seen.append(("flush", chat_yolo._store.write_lock.locked(), chat_yolo._store.armed))
+            real_flush()
+
+        monkeypatch.setattr(kept_grants, "read_record", _read)
+        monkeypatch.setattr(chat_yolo, "_flush", _flush)
+        assert chat_yolo.restore_at_boot() == 2
+        assert seen == [("read", True, False), ("flush", False, True)]
+
+    def test_an_end_on_the_restores_own_thread_does_not_wait_on_itself(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _two_kept_grants()
+        real_read = kept_grants.read_record
+        ended: list[bool] = []
+
+        def _read_then_end(name: str, kind: str):
+            body = real_read(name, kind)
+            if not ended:  # once: the change reads the record through here too
+                ended.append(None)
+                ended[0] = chat_yolo.end(SESSION)
+            return body
+
+        monkeypatch.setattr(kept_grants, "read_record", _read_then_end)
+        assert chat_yolo.restore_at_boot() == 1
+        assert ended == [False]
+        assert not chat_yolo.live(SESSION) and chat_yolo.live(OTHER)
+
+    def test_a_settings_on_on_the_restores_own_thread_is_refused_not_hung(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _two_kept_grants()
+        real_read = kept_grants.read_record
+        answered: list[bool] = []
+
+        def _read_then_on(name: str, kind: str):
+            body = real_read(name, kind)
+            if not answered:  # once, at the restore's own read
+                answered.append(None)
+                answered[0] = chat_yolo.set_available(True)
+            return body
+
+        monkeypatch.setattr(kept_grants, "read_record", _read_then_on)
+        assert chat_yolo.restore_at_boot() == 2
+        assert answered == [False]
 
     def test_each_kept_grant_an_every_chat_pick_removes_is_audited(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
