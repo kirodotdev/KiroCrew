@@ -253,7 +253,14 @@ def _cut_utf8(data: bytes) -> bytes:
         back += 1
     if back < end:
         lead = data[end - 1 - back]
-        need = 4 if lead >= 0xF0 else 3 if lead >= 0xE0 else 2 if lead >= 0xC0 else 1
+        if lead >= 0xF0:
+            need = 4
+        elif lead >= 0xE0:
+            need = 3
+        elif lead >= 0xC0:
+            need = 2
+        else:
+            need = 1
         if need > back + 1:
             return data[: end - 1 - back]
     return data
@@ -304,8 +311,7 @@ def read_hunks(
                 f"@@ -{_range(old_lines, old_start)} +{_range(new_lines, new_start)} @@"
                 + suffix.decode("utf-8", errors="replace")
             )
-            text = _shown(body)
-            text = text[:-1] if text.endswith("\n") else text
+            text = _shown(body).removesuffix("\n")
             # The page is charged what it carries: a byte that is not UTF-8 is drawn as a
             # four-character escape, so the source size is not the size of the answer.
             rendered = len(header.encode("utf-8")) + 1 + len(text.encode("utf-8"))
