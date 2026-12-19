@@ -1509,3 +1509,54 @@ class TestWindowsProbeReapOrder:
         self, monkeypatch
     ) -> None:
         assert await self._run(monkeypatch, stops_on_stdin_close=True) == ["tree:4242"]
+
+
+_WIN_SERVER_SRC = """\
+import os, pathlib, sys, time
+pidfile, stop = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+pidfile.write_text(str(os.getpid()), encoding="utf-8")
+# Never reads stdin, so closing it does not end this process.
+deadline = time.monotonic() + 300
+while not stop.exists() and time.monotonic() < deadline:
+    time.sleep(0.1)
+"""
+
+
+@pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="Windows process tree")
+class TestWindowsProbeReapsTheLaunchedServer:
+    """A real ``.cmd`` launcher (``cmd.exe`` root, as ``npx.cmd`` is) starts a server
+    that ignores stdin close; once the probe returns, that server is gone."""
+
+    @pytest.mark.asyncio
+    async def test_the_server_a_cmd_launcher_started_ends_with_the_probe(
+        self, monkeypatch, tmp_path, request
+    ) -> None:
+        server_py = tmp_path / "server.py"
+        server_py.write_text(_WIN_SERVER_SRC, encoding="utf-8")
+        pidfile = tmp_path / "server.pid"
+        stop = tmp_path / "server.stop"
+
+        def _cleanup() -> None:
+            # The stop file ends whatever the probe left running; no pid is signalled.
+            stop.write_text("", encoding="utf-8")
+
+        request.addfinalizer(_cleanup)
+        # The base interpreter, so the pid the server records is the process the
+        # launcher started, not a venv redirector's extra child.
+        python = getattr(sys, "_base_executable", sys.executable)
+        launcher = tmp_path / "launch.cmd"
+        launcher.write_text(f'@"{python}" "{server_py}" "{pidfile}" "{stop}"\r\n', encoding="utf-8")
+        # A local probe waits four times this for the handshake that never comes,
+        # long enough for cmd.exe to start the server first.
+        monkeypatch.setattr("kiro_crew.mcp_discovery._get_probe_timeout", lambda: 1.0)
+        monkeypatch.setattr("kiro_crew.mcp_discovery._PROBE_TEARDOWN_WAIT_SECS", 0.5)
+
+        result = await probe_server(McpServerInfo(name="win-cmd", command=str(launcher)))
+
+        assert result.status == "error"  # timed out, as designed
+        assert pidfile.exists(), "the launcher never started the server"
+        server_pid = int(pidfile.read_text(encoding="utf-8").strip())
+        await async_wait_until(
+            lambda: not platform_compat.pid_exists(server_pid),
+            describe=lambda: f"server pid {server_pid} outlived its launcher's probe",
+        )
