@@ -3,6 +3,7 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import type { Artifact } from '../../types'
 import { artifactSlugFromHref } from '../../components/markdown/linkTargets'
+import { isFileLinkDest } from '../../components/markdown/pathReferences'
 import { dashboardPreviewTargetFromRef } from '../../utils/dashboardPreview'
 import { i18nT } from '../../i18n/t'
 
@@ -70,10 +71,12 @@ export function classifyDashboardLink(url: string, origin: string, workspaceDir:
   } catch {
     return { kind: 'refused', target: parsed.pathname }
   }
-  // A dashboard route (`/chat`, `/members`) never shares the workspace's first
-  // segment (`/home`, `/Users`); a path that does is a file link, inside or not.
+  // A dashboard route (`/chat`, `/members`, `/api/...`) neither shares the
+  // workspace's first segment (`/home`, `/Users`) nor matches `isFileLinkDest`.
+  // Any file-like path outside the workspace is refused with a clear message
+  // instead of falling through to the link bridge and redirecting to chat.
   const firstSegment = root.split('/')[1]
-  if (path.split('/')[1] !== firstSegment) return { kind: 'external' }
+  if (path.split('/')[1] !== firstSegment && !isFileLinkDest(path)) return { kind: 'external' }
   const segments = path.split('/').slice(1)
   const clean = !parsed.search && !parsed.hash
     && !/[\u0000-\u001f\u007f\\]/.test(path)
