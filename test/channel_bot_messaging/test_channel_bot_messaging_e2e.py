@@ -165,7 +165,27 @@ def _free_port() -> int:
         return int(s.getsockname()[1])
 
 
+#: Starts tried when the port _free_port handed out was taken before the child bound it.
+START_TRIES = 5
+
+
+class _PortTaken(Exception):
+    """The child exited because another listener bound its port first."""
+
+
 def _start(state: Path) -> tuple[subprocess.Popen[bytes], str]:
+    """The server on a free port. The child needs its port number before it can
+    listen (``CHANNEL_PORT``), so another process can bind that number between
+    _free_port and the child: then a new port is tried (D9)."""
+    for _ in range(START_TRIES - 1):
+        try:
+            return _start_once(state)
+        except _PortTaken:
+            continue
+    return _start_once(state)
+
+
+def _start_once(state: Path) -> tuple[subprocess.Popen[bytes], str]:
     port = _free_port()
     gate = state / "posture_gate.py"
     gate.write_text(POSTURE_GATE, encoding="utf-8")
@@ -195,7 +215,11 @@ def _start(state: Path) -> tuple[subprocess.Popen[bytes], str]:
 
     def listening() -> bool:
         if proc.poll() is not None:
-            raise AssertionError(log.read_text(encoding="utf-8", errors="replace") or "exited")
+            text = log.read_text(encoding="utf-8", errors="replace")
+            # Linux and macOS say "Address already in use"; Windows says WinError 10048.
+            if "address already in use" in text.lower() or "10048" in text:
+                raise _PortTaken(port)
+            raise AssertionError(text or "exited")
         Mcp(url, "ui-key")
         return True
 
@@ -225,6 +249,24 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, Path
         yield url, state
     finally:
         _stop(proc)
+
+
+def test_a_port_taken_before_the_child_binds_it_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = _free_port
+    with socket.socket() as held:
+        # Bound, not listening: the child's bind fails, and nothing answers on it.
+        held.bind(("127.0.0.1", 0))
+        taken = int(held.getsockname()[1])
+        handed = iter([taken])
+        # The first number handed out is one another listener already holds.
+        monkeypatch.setitem(globals(), "_free_port", lambda: next(handed, 0) or real())
+        proc, url = _start(tmp_path)
+        try:
+            assert f":{taken}/" not in url
+        finally:
+            _stop(proc)
 
 
 def _channel(url: str, conversation: str) -> Mcp:
