@@ -33,7 +33,7 @@ from kiro_crew.platform import PROFILE_STANDALONE, current_context, safe_context
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.suggestions import recent_history_excerpt
 from kiro_crew.tips_allowlist import TIP_DOC_ALLOWLIST
-from kiro_crew.tips_exploratory import load_exploratory_tips
+from kiro_crew.tips_exploratory import clean_exploratory_tips, load_exploratory_tips
 from kiro_crew.tips_metrics import (
     record_context_pick,
     record_tip_feedback_metric,
@@ -510,8 +510,9 @@ class TipsCache:
     # the counter already knows.
     metric_tip_ids: frozenset[str] = frozenset()
     # The exploratory bank (kiro_crew.tips_exploratory), shown beside
-    # "Thinking..." and never in the tip card. Public pool only: an edition
-    # pool replaces every public tip, and these advertise public features.
+    # "Thinking..." and never in the tip card. The public bank is never served
+    # on an edition build: an edition pool replaces every public tip, and these
+    # advertise public features. It serves its own ``TipsPool.exploratory``.
     exploratory: list[dict] = field(default_factory=list)  # type: ignore[type-arg]
     # Contextual tips (kiro_crew.tips_context): tip id -> triggers, public pool
     # only (empty for an edition pool). ``pick_by_tip`` remembers, in memory, how
@@ -713,6 +714,34 @@ def _sanitize_pool(pool: TipsPool) -> tuple[list[dict], list[CatalogEntry]]:  # 
     return curated, catalog
 
 
+def _sanitize_pool_exploratory(
+    pool: TipsPool,
+    curated: list[dict],  # type: ignore[type-arg]
+    catalog: list[CatalogEntry],
+) -> list[dict]:  # type: ignore[type-arg]
+    """The pool's exploratory tips that pass the public bank's checks.
+
+    A tip whose id is also a card tip of the pool is dropped too: both lists
+    share one dismissal store, and feedback for an id in this bank is read as a
+    thinking-row reaction, so a shared id would dismiss a card tip with it and
+    leave its card impression uncounted. The card ids are the curated ids and
+    the ids the catalog fallback derives from each doc (``X.md`` becomes
+    ``X-tip``).
+    """
+    served = {t.get("id") for t in curated}
+    served |= {e.doc.replace(".md", "-tip") for e in catalog}
+    valid = clean_exploratory_tips(pool.exploratory)
+    tips = [dict(t) for t in valid if t["id"] not in served]
+    dropped = len(pool.exploratory) - len(tips)
+    if dropped:
+        logger.warning(
+            "tips pool %r: dropped %d malformed or duplicate exploratory tip(s)",
+            pool.pool_id,
+            dropped,
+        )
+    return tips
+
+
 # A tip id the feedback counter may carry as a name: a lowercase slug, the shape
 # every shipped curated id has.
 _METRIC_TIP_ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -800,11 +829,21 @@ async def get_tips_cache(state: DashboardState) -> TipsCache:
                     curated, catalog = await loop.run_in_executor(None, _sanitize_pool, pool)
                     pool_id = pool.pool_id
                     metric_tip_ids = _pool_metric_tip_ids(pool, curated)
+                    exploratory = _sanitize_pool_exploratory(pool, curated, catalog)
+                    # The edition ships its exploratory bank as a fixed list of
+                    # slug ids, so every served id may name the counter's feature.
+                    metric_tip_ids |= {
+                        str(t["id"])
+                        for t in exploratory
+                        if len(str(t["id"])) <= _METRIC_TIP_ID_MAX_CHARS
+                    }
                     logger.debug(
-                        "Tips pool %r composed by the edition (%d curated, %d catalog)",
+                        "Tips pool %r composed by the edition (%d curated, %d catalog, "
+                        "%d exploratory)",
                         pool_id,
                         len(curated),
                         len(catalog),
+                        len(exploratory),
                     )
                 else:
                     pool_id = PUBLIC_POOL_ID
@@ -1545,7 +1584,8 @@ async def api_tips_exploratory(request: web.Request) -> web.Response:
     Returns ``{"tips": [{id, body, requires, shortcut?}]}``: the active pool's exploratory
     bank minus the tips this user dismissed. Empty when ``tips_enabled`` is off,
     the user opted out of tips, the saved state could not be read, or an
-    edition pool is active (it has no exploratory bank). Read-only: showing a
+    edition pool without an exploratory bank is active. An edition pool serves
+    its own bank, never the public one. Read-only: showing a
     tip is reported through ``/api/tips/feedback``. With ``tips_contextual`` on,
     the answer also says ``contextual: true`` and a tip the context map prefers
     while the user types carries ``when: ["turn_draft"]``.
