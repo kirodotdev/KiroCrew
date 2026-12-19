@@ -296,7 +296,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   // Whom the Add Source form adds for ('' is Global). SourcesList sets it when
   // its form opens; it lives here so a tab switch keeps it (#53649).
   const [addFor, setAddFor] = useState('')
-  const audienceDraft = useRef<AddAudienceDraft>({ form: 'closed' })
+  const audienceDraft = useRef<AddAudienceDraft>({ open: false })
   // Whether SourcesList's Add Source form is open, for the notices out here.
   const [addOpen, setAddOpen] = useState(false)
   // Whose documents the page shows and adds: '' every source, 'global', or a

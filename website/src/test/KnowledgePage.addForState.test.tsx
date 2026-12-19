@@ -5,10 +5,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 
 /**
- * The Add Source form's For value is set once, when a closed form opens, and
+ * The Add Source form's For value is set only when a closed form opens, and
  * after that only the person changes it (GPT 6.1 on PR #53649). The real page
- * and the real SourcesList: a failed upload that reopens the form, or a page
- * picker change while the form is open, must not rewrite it; a picker naming
+ * and the real SourcesList: a form opened after an upload failed (by the
+ * failure, or by the person while the failed row is listed) takes that
+ * upload's choice; a failure or a page picker change while the form is open
+ * must not rewrite it; a picker naming
  * a bot that no list holds keeps that name, so the For value never depends on
  * when the bot list arrives; the server refuses a name that is no bot at save
  * and the form shows that refusal.
@@ -98,6 +100,13 @@ function dropFile(name: string) {
   fireEvent.drop(zone, { dataTransfer: { files: [f], items: [{ kind: 'file', getAsFile: () => f, webkitGetAsEntry: () => ({ isDirectory: false, name }) }] } })
 }
 
+/** Close the form the way a person does: the web page form's Cancel. */
+function closeForm() {
+  fireEvent.click(screen.getByRole('radio', { name: 'Web Page' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('combobox', { name: 'Available to' })).not.toBeInTheDocument()
+}
+
 const ingestUrls = () => mockKnowledgeApi.mock.calls.map(c => String(c[0])).filter(p => p.startsWith('/ingest'))
 
 describe('KnowledgePage — the Add Source For value belongs to the person', () => {
@@ -112,27 +121,6 @@ describe('KnowledgePage — the Add Source For value belongs to the person', () 
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Available to' })).toBeInTheDocument())
     expect(forTrigger()).toHaveTextContent('Ada')
     dropFile('a.md')
-    await waitFor(() => expect(ingestUrls()).toHaveLength(2))
-    expect(ingestUrls()[1]).toContain('audience_bot=ada')
-  })
-
-  it('restores the submitted bot if the form was reopened before the upload failed', async () => {
-    await renderPage('')
-    fireEvent.click(screen.getByText('+ Add Source'))
-    await pick('Available to', 'Ada')
-    let failUpload!: (error: Error) => void
-    const pending = new Promise<void>((_, reject) => { failUpload = reject })
-    mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/ingest') ? pending : api(path))
-    dropFile('private.md')
-    await waitFor(() => expect(ingestUrls()).toHaveLength(1))
-    fireEvent.click(screen.getByText('+ Add Source'))
-    expect(forTrigger()).toHaveTextContent('Global')
-
-    mockKnowledgeApi.mockImplementation(api)
-    failUpload(new Error('Upload interrupted'))
-    await screen.findByText('Upload interrupted')
-    await waitFor(() => expect(forTrigger()).toHaveTextContent('Ada'))
-    dropFile('private.md')
     await waitFor(() => expect(ingestUrls()).toHaveLength(2))
     expect(ingestUrls()[1]).toContain('audience_bot=ada')
   })
@@ -156,6 +144,93 @@ describe('KnowledgePage — the Add Source For value belongs to the person', () 
     dropFile('next.md')
     await waitFor(() => expect(ingestUrls()).toHaveLength(2))
     expect(ingestUrls()[1]).toContain('audience_bot=ada')
+  })
+
+  it('keeps the page picker default in the reopened form when an earlier Global upload fails', async () => {
+    await renderPage('')
+    fireEvent.click(screen.getByText('+ Add Source'))
+    let failUpload!: (error: Error) => void
+    const pending = new Promise<void>((_, reject) => { failUpload = reject })
+    mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/ingest') ? pending : api(path))
+    dropFile('first.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(1))
+    expect(ingestUrls()[0]).not.toContain('audience_bot=')
+    // The person picks a bot on the page; the new form starts there.
+    await pick('Bot', 'Ada')
+    fireEvent.click(screen.getByText('+ Add Source'))
+    expect(forTrigger()).toHaveTextContent('Ada')
+
+    mockKnowledgeApi.mockImplementation(api)
+    failUpload(new Error('Upload interrupted'))
+    await screen.findByText('Upload interrupted')
+    expect(forTrigger()).toHaveTextContent('Ada')
+    dropFile('next.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(2))
+    expect(ingestUrls()[1]).toContain('audience_bot=ada')
+  })
+
+  it('restores the failed upload\'s bot when the failure reopens a form the person closed', async () => {
+    await renderPage('')
+    fireEvent.click(screen.getByText('+ Add Source'))
+    await pick('Available to', 'Ada')
+    let failUpload!: (error: Error) => void
+    const pending = new Promise<void>((_, reject) => { failUpload = reject })
+    mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/ingest') ? pending : api(path))
+    dropFile('private.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(1))
+    // Opened again (Global, from the page picker) and closed before the failure.
+    fireEvent.click(screen.getByText('+ Add Source'))
+    expect(forTrigger()).toHaveTextContent('Global')
+    closeForm()
+
+    mockKnowledgeApi.mockImplementation(api)
+    failUpload(new Error('Upload interrupted'))
+    // The form comes back on the kind the person left it on (Web Page).
+    expect(await screen.findByRole('combobox', { name: 'Available to' })).toHaveTextContent('Ada')
+    fireEvent.click(screen.getByRole('radio', { name: 'Files and folders' }))
+    expect(screen.getByText('Upload interrupted')).toBeInTheDocument()
+    dropFile('private.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(2))
+    expect(ingestUrls()[1]).toContain('audience_bot=ada')
+  })
+
+  it('restores the failed upload\'s bot when the person reopens the form while that row is listed', async () => {
+    ingestFails = 1
+    await renderPage('')
+    fireEvent.click(screen.getByText('+ Add Source'))
+    await pick('Available to', 'Ada')
+    dropFile('a.md')
+    await screen.findByText('temporary failure')
+    closeForm()
+    fireEvent.click(screen.getByText('+ Add Source'))
+    expect(forTrigger()).toHaveTextContent('Ada')
+    fireEvent.click(screen.getByRole('radio', { name: 'Files and folders' }))
+    dropFile('a.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(2))
+    expect(ingestUrls()[1]).toContain('audience_bot=ada')
+  })
+
+  it('restores the failed upload\'s bot when a tab switch closed the reopened form before the failure', async () => {
+    await renderPage('')
+    fireEvent.click(screen.getByText('+ Add Source'))
+    await pick('Available to', 'Ada')
+    let failUpload!: (error: Error) => void
+    const pending = new Promise<void>((_, reject) => { failUpload = reject })
+    mockKnowledgeApi.mockImplementation((path: string) => path.startsWith('/ingest') ? pending : api(path))
+    dropFile('private.md')
+    await waitFor(() => expect(ingestUrls()).toHaveLength(1))
+    fireEvent.click(screen.getByText('+ Add Source'))
+    expect(forTrigger()).toHaveTextContent('Global')
+    // No failure is listed yet, so the remounted list shows the form closed.
+    await userEvent.click(screen.getByRole('tab', { name: /List View/ }))
+    await userEvent.click(screen.getByRole('tab', { name: /Sources/ }))
+    await screen.findByText('+ Add Source')
+    expect(screen.queryByRole('combobox', { name: 'Available to' })).not.toBeInTheDocument()
+
+    mockKnowledgeApi.mockImplementation(api)
+    failUpload(new Error('Upload interrupted'))
+    await screen.findByText('Upload interrupted')
+    expect(forTrigger()).toHaveTextContent('Ada')
   })
 
   it('keeps For when a tab switch remounts the list and the failed upload reopens the form', async () => {

@@ -384,7 +384,7 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
 }
 
 export interface AddAudienceDraft {
-  form: 'closed' | 'untouched' | 'chosen'
+  open: boolean
   handledFailure?: IngestionJob
 }
 
@@ -422,14 +422,16 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
     return () => onShowAddChange?.(false)
   }, [showAdd, onShowAddChange])
   // Whom a new source is for ('' is Global), held by the page so a tab switch
-  // that remounts this list keeps it. Set once when a closed form opens, from
-  // the page picker's own value, never from the loaded bot list, so it does not
-  // depend on when that list arrives. A retry restores the submitted choice.
+  // that remounts this list keeps it. Set only when a closed form opens: to a
+  // listed failed upload's choice, so a retry goes where the upload was meant
+  // to, else to the page picker's own value, never from the loaded bot list,
+  // so it does not depend on when that list arrives. While the form is open
+  // only the person changes it, never an async result.
   // A name that is no bot is refused by the server at save, and the form shows
   // that refusal. Without the page's pair (a list rendered on its own) the
   // list holds it itself.
   const [ownFor, setOwnFor] = useState('')
-  const ownDraft = useRef<AddAudienceDraft>({ form: 'closed' })
+  const ownDraft = useRef<AddAudienceDraft>({ open: false })
   const draft = pageDraft ?? ownDraft
   const addFor = pageFor ?? ownFor
   const setAddFor = setPageFor ?? setOwnFor
@@ -438,15 +440,16 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
   const addForUnlisted = addFor !== '' && !audienceBots.some(b => b.name === addFor)
   const addForOptions = ['', ...audienceBots.map(b => b.name), ...(addForUnlisted ? [addFor] : [])]
   const addForLabels = [i18nT('pages.knowledge.audience.global'), ...audienceBots.map(b => b.label), ...(addForUnlisted ? [addFor] : [])]
+  const failedUpload = ingestionJobs.find(j => j.status === 'error')
   const openAdd = () => {
     if (!showAdd) {
-      draft.current.form = 'untouched'
-      setAddFor(addAudienceBot(audience) ?? '')
+      draft.current.open = true
+      setAddFor(failedUpload ? failedUpload.bot ?? '' : addAudienceBot(audience) ?? '')
     }
     setShowAdd(true)
   }
   const closeAdd = () => {
-    draft.current.form = 'closed'
+    draft.current.open = false
     setShowAdd(false)
   }
   // A file over the ceiling is refused here, before any request; the rest of
@@ -463,20 +466,25 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
     if (!big.length) closeAdd()
   }
   // A file the server refused (an unsupported format, say) is known only once
-  // the drop has closed the panel, so a failed upload row opens it again.
-  const failedUpload = ingestionJobs.find(j => j.status === 'error')
+  // the drop has closed the panel, so a new failed upload row opens a closed
+  // form with that upload's choice. An open form is left as it is.
   useEffect(() => {
-    if (!failedUpload) return
+    if (!failedUpload) {
+      // A remount with no failed row shows the form closed; say so, so a
+      // later failure counts it as closed.
+      if (!showAdd) draft.current.open = false
+      return
+    }
     if (draft.current.handledFailure !== failedUpload) {
       draft.current.handledFailure = failedUpload
-      if (draft.current.form !== 'chosen') {
+      if (!draft.current.open) {
         setAddFor(failedUpload.bot ?? '')
-        draft.current.form = 'untouched'
+        draft.current.open = true
       }
     }
     // On a tab remount, show the existing retry form unless the person closed it.
-    if (draft.current.form !== 'closed') setShowAdd(true)
-  }, [draft, failedUpload, setAddFor])
+    if (draft.current.open) setShowAdd(true)
+  }, [draft, failedUpload, setAddFor, showAdd])
   // Files and folders share one view (#26892): files upload at once, and a
   // folder opens the watched-folder form below the drop zone.
   const [addType, setAddType] = useState<'local' | 'url' | 'bedrock_kb'>('local')
@@ -986,10 +994,7 @@ export default function SourcesList({ audience = '', audienceBots = [], addFor: 
                 optionLabels={addForLabels}
                 truncateLabels
                 value={addFor}
-                onChange={value => {
-                  draft.current.form = 'chosen'
-                  setAddFor(value)
-                }}
+                onChange={setAddFor}
                 aria-label={i18nT('pages.knowledge.audience.add_for')}
               />
             </div>
