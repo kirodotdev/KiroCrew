@@ -33,7 +33,7 @@ from stray_line_helpers import too_deep_line
 from conftest import host_abs
 from kiro_crew import platform_compat
 from kiro_crew.mcp_discovery import McpServerInfo, _read_stdio_jsonrpc_response, probe_server
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, wait_until
 
 # The stopped-server, start-up-wait and stderr cases each start a real interpreter
 # child whose exit or reply IS the case under test, so one shared module-scoped child
@@ -1514,9 +1514,14 @@ class TestWindowsProbeReapOrder:
 _WIN_SERVER_SRC = """\
 import os, pathlib, sys, time
 pidfile, stop = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-pidfile.write_text(str(os.getpid()), encoding="utf-8")
-# Never reads stdin, so closing it does not end this process.
-deadline = time.monotonic() + 300
+# Written whole, then renamed, so a reader never sees a partial pid.
+partial = pidfile.with_suffix(".tmp")
+partial.write_text(str(os.getpid()), encoding="utf-8")
+os.replace(partial, pidfile)
+# Never reads stdin, so closing it does not end this process. The lifetime cap
+# sits under the 180 s pytest timeout, so a worker the timeout kills before the
+# finalizer runs leaves nothing behind for long.
+deadline = time.monotonic() + float(sys.argv[3])
 while not stop.exists() and time.monotonic() < deadline:
     time.sleep(0.1)
 """
@@ -1526,6 +1531,11 @@ while not stop.exists() and time.monotonic() < deadline:
 class TestWindowsProbeReapsTheLaunchedServer:
     """A real ``.cmd`` launcher (``cmd.exe`` root, as ``npx.cmd`` is) starts a server
     that ignores stdin close; once the probe returns, that server is gone."""
+
+    # The gone-check ends well before the server's own lifetime cap could end it.
+    _READY_SECS = 20.0
+    _GONE_SECS = 20.0
+    _SERVER_LIFETIME_SECS = 90
 
     @pytest.mark.asyncio
     async def test_the_server_a_cmd_launcher_started_ends_with_the_probe(
@@ -1545,18 +1555,41 @@ class TestWindowsProbeReapsTheLaunchedServer:
         # launcher started, not a venv redirector's extra child.
         python = getattr(sys, "_base_executable", sys.executable)
         launcher = tmp_path / "launch.cmd"
-        launcher.write_text(f'@"{python}" "{server_py}" "{pidfile}" "{stop}"\r\n', encoding="utf-8")
-        # A local probe waits four times this for the handshake that never comes,
-        # long enough for cmd.exe to start the server first.
-        monkeypatch.setattr("kiro_crew.mcp_discovery._get_probe_timeout", lambda: 1.0)
+        launcher.write_text(
+            f'@"{python}" "{server_py}" "{pidfile}" "{stop}" {self._SERVER_LIFETIME_SECS}\r\n',
+            encoding="utf-8",
+        )
+        monkeypatch.setattr("kiro_crew.mcp_discovery._get_probe_timeout", lambda: 0.25)
         monkeypatch.setattr("kiro_crew.mcp_discovery._PROBE_TEARDOWN_WAIT_SECS", 0.5)
+
+        def _server_pid() -> int | None:
+            with contextlib.suppress(OSError, ValueError):
+                return int(pidfile.read_text(encoding="utf-8").strip())
+            return None
+
+        # Readiness barrier: the reap waits for the server to record its pid, so a
+        # slow worker cannot reach teardown before the launcher has started it.
+        real_reap = platform_compat.kill_process_tree
+        ready: list[bool] = []
+
+        def _reap_once_ready(pid: int, sig: int) -> None:
+            try:
+                wait_until(_server_pid, timeout=self._READY_SECS)
+                ready.append(True)
+            except AssertionError:
+                ready.append(False)
+            real_reap(pid, sig)
+
+        monkeypatch.setattr(platform_compat, "kill_process_tree", _reap_once_ready)
 
         result = await probe_server(McpServerInfo(name="win-cmd", command=str(launcher)))
 
         assert result.status == "error"  # timed out, as designed
-        assert pidfile.exists(), "the launcher never started the server"
-        server_pid = int(pidfile.read_text(encoding="utf-8").strip())
+        assert ready == [True], "the launcher never started the server before the reap"
+        server_pid = _server_pid()
+        assert server_pid is not None
         await async_wait_until(
             lambda: not platform_compat.pid_exists(server_pid),
+            timeout=self._GONE_SECS,
             describe=lambda: f"server pid {server_pid} outlived its launcher's probe",
         )
