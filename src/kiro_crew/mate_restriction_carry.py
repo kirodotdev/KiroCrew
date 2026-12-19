@@ -18,11 +18,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.mate_config_migration")
 
 
-def _hold(name: str, held: list[dict[str, str]]) -> bool:
+def _hold(name: str, held: list[dict[str, str]], fingerprint: str = "") -> bool:
     """Record *held* for crewmate *name* before its file changes; whether it was recorded.
 
     Refused while another instance keeps a Bot file of that name in this Kiro
     home (``mate_config.refuse_foreign_file``): the entry is that Bot's.
+    *fingerprint* is the lossless identity of the policy the hold came from
+    (:func:`mate_held_rules.policy_fingerprint`), recorded when the caller has
+    it; the startup recheck refuses to auto-clear a hold that has none.
     """
     from kiro_crew.mate_config import MateConfigError, refuse_foreign_file
     from kiro_crew.mate_config_migration import LedgerUnreadable, _member_id
@@ -30,7 +33,7 @@ def _hold(name: str, held: list[dict[str, str]]) -> bool:
 
     try:
         refuse_foreign_file(name)
-        record_held(name, _member_id(name), held)
+        record_held(name, _member_id(name), held, fingerprint)
     except (OSError, LedgerUnreadable, MateConfigError):
         logger.warning("crewmate migration: %s's held limits not recorded", name, exc_info=True)
         return False

@@ -27,6 +27,7 @@ Blocking file I/O; never raises from the gate.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Iterator
@@ -321,12 +322,40 @@ def _held_rule(text: str, capability: str, paths: list[str] | None) -> dict[str,
     return rule
 
 
-def record_held(name: str, member_id: str, held: list[dict[str, str]]) -> None:
+def policy_fingerprint(policy: dict[str, Any]) -> str:
+    """SHA-256 of *policy* as canonical JSON: the lossless identity of a hold's source.
+
+    Held rules record only effect/capability/match text, so a later edit that
+    adds e.g. ``exclude`` to a held deny can rebuild an equal-looking hold from
+    a relaxed policy. Recovery compares fingerprints instead (fail-closed: a
+    hold recorded without one is never auto-cleared by the recheck path).
+    """
+    return hashlib.sha256(json.dumps(policy, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def held_policy_has_unrecorded_fields(policy: Any) -> bool:
+    """Whether *policy* carries fields held-rule text does not record (``exclude``/``paths``).
+
+    Such a policy must never be auto-carried over a hold: the recorded text
+    cannot tell it apart from the stronger restriction it replaced.
+    """
+    if isinstance(policy, dict):
+        if "exclude" in policy or "paths" in policy:
+            return True
+        return any(held_policy_has_unrecorded_fields(v) for v in policy.values())
+    if isinstance(policy, (list, tuple)):
+        return any(held_policy_has_unrecorded_fields(v) for v in policy)
+    return False
+
+
+def record_held(
+    name: str, member_id: str, held: list[dict[str, str]], fingerprint: str = ""
+) -> None:
     """Record *held* as Bot *name*'s restrictions that need a person, until one releases them."""
     from kiro_crew.mate_ledger_lock import ledger_lock
 
     with ledger_lock():
-        _record_held(name, member_id, held)
+        _record_held(name, member_id, held, fingerprint)
 
 
 def drop_held(name: str, member_id: str) -> None:
@@ -453,14 +482,19 @@ def _drop_hold_asks(name: str, source: str, released: list[Any]) -> None:
         )
 
 
-def _record_held(name: str, member_id: str, held: list[dict[str, str]]) -> None:
+def _record_held(
+    name: str, member_id: str, held: list[dict[str, str]], fingerprint: str = ""
+) -> None:
     from kiro_crew.mate_config_migration import _read_ledger, _write_ledger
 
     data = _read_ledger()
     entries = data.get(HELD_KEY)
     entries = entries if isinstance(entries, dict) else {}
     if held:
-        entries[name] = {"member_id": member_id, "rules": held}
+        entry: dict[str, Any] = {"member_id": member_id, "rules": held}
+        if fingerprint:
+            entry["fingerprint"] = fingerprint
+        entries[name] = entry
     else:
         entries.pop(name, None)
     data[HELD_KEY] = dict(sorted(entries.items()))
