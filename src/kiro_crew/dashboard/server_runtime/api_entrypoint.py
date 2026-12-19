@@ -532,6 +532,10 @@ async def start_api_server(
     _engine_task = asyncio.create_task(asyncio.to_thread(_kas_bundle.ensure_engine_at_startup))
     state._background_tasks.add(_engine_task)
     _engine_task.add_done_callback(state._background_tasks.discard)
+    # Parity with start_dashboard: learned Bot note rules are read post-bind, while on.
+    from kiro_crew.dashboard.notification_coordinator import load_rules_soon
+
+    load_rules_soon(state)
     # Parity with start_dashboard's post-bind restore: build fair admission's
     # service (and probe containment) before any channel turn can arrive, so a
     # headless gateway enforces the configured limits too. Never raises.

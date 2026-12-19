@@ -5090,6 +5090,23 @@
         "roster_load_failed": "Bot-Details konnten nicht geladen werden, daher werden Name und Avatar des Absenders nicht angezeigt.",
         "retry": "Erneut versuchen"
       },
+      "noteFeedback": {
+        "next_time": "Nächstes Mal",
+        "answer_group": "Wie dich solche Benachrichtigungen künftig erreichen",
+        "sooner": "Früher",
+        "later": "Später",
+        "not_needed": "Unnötig",
+        "rule_line_now": "Ab jetzt klingeln Benachrichtigungen von {{bot}} aus {{source}}.",
+        "rule_line_digest": "Ab jetzt kommen Benachrichtigungen von {{bot}} aus {{source}} leise an.",
+        "rule_line_silent": "Ab jetzt bleiben Benachrichtigungen von {{bot}} aus {{source}} stumm.",
+        "tag_now": "Durch deine Regel hervorgehoben",
+        "tag_digest": "Durch deine Regel leise",
+        "tag_silent": "Durch deine Regel stumm",
+        "undo": "Rückgängig",
+        "answer_failed": "Deine Antwort konnte nicht gespeichert werden. Versuch es erneut.",
+        "undo_failed": "Die Regel konnte nicht rückgängig gemacht werden. Versuch es erneut.",
+        "read_failed": "Die Antwortknöpfe für Bot-Benachrichtigungen konnten nicht geladen werden. Versuch es erneut."
+      },
       "notificationCard": {
         "from_app": "Von {{name}}"
       }
@@ -18062,6 +18079,19 @@
         "dnd_on_manual": "Aktiv, bis du es ausschaltest",
         "channel_crew_api": "Apps über die Crew API",
         "channel_tip_crew_api": "Wenn eine App, die du mit diesem {{productName}} verbunden hast, dir eine Benachrichtigung schickt. Jede zeigt den Namen der App."
+      },
+      "notificationsLearnedRules": {
+        "title": "Gelernte Regeln",
+        "toggle_label": "Aus meinen Antworten lernen, wann ich benachrichtigt werde",
+        "toggle_hint": "Fügt Bot-Benachrichtigungen „Früher“, „Später“ und „Unnötig“ hinzu. Dieselbe Antwort zweimal hintereinander legt eine Regel für diesen Bot und diese Quelle fest.",
+        "rule_now": "Klingelt",
+        "rule_digest": "Kommt leise an",
+        "rule_silent": "Bleibt stumm",
+        "empty": "Gib zwei Benachrichtigungen von einem Bot und einer Quelle dieselbe Antwort, um eine Regel anzulegen.",
+        "load_failed": "Deine gelernten Regeln konnten nicht geladen werden. Versuch es erneut.",
+        "save_failed": "Diese Einstellung konnte nicht gespeichert werden. Versuch es erneut.",
+        "switch_load_failed": "Diese Einstellung konnte nicht geladen werden. Versuch es erneut.",
+        "owner_check_failed": "Es ließ sich nicht bestätigen, dass das deine Crew ist. Bis dahin bleibt „Rückgängig“ ausgeblendet."
       },
       "privacyPanel": {
         "recordMetricsDescription": "Leistungsmetriken nur auf diesem Rechner aufzeichnen.",

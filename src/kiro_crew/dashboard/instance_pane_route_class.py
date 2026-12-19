@@ -379,7 +379,8 @@ _RELAYED_WRITE_SCOPES = (
 #: environment and its setup file, importing a session from a file, moving a
 #: chat's workspace or project root (the agent sandbox's scope), turning approvals
 #: off for a chat or for every session, ending YOLO for every session, registering a
-#: push endpoint the remote then posts to, and restarting the remote's sessions.
+#: push endpoint the remote then posts to, teaching or undoing a rule for a Bot's
+#: notes (it outlives the capability), and restarting the remote's sessions.
 _RELAYED_WRITE_EXCLUDED: frozenset[tuple[str, str]] = frozenset(
     {
         ("PUT", "/api/chat/slots/{slot}/environment"),
@@ -395,6 +396,8 @@ _RELAYED_WRITE_EXCLUDED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/yolo-scope"),
         ("POST", "/api/chat/yolo-migration-notice/dismiss"),
         ("POST", "/api/notifications/push/subscribe"),
+        ("POST", "/api/notifications/feedback"),
+        ("DELETE", "/api/notifications/bot-rules"),
         # Binding a chat to a Slack or other channel: the remote mirrors the chat
         # there until someone unlinks it, long after the capability lapsed.
         ("POST", "/api/chat/slots/{slot}/slack-link"),

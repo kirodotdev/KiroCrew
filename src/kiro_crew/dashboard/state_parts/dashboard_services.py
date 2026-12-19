@@ -1159,6 +1159,11 @@ async def acknowledge_visible_notifications(
     return await _notifications_for(self).acknowledge_visible(self, hidden)
 
 
+async def set_notification_feedback(self: DashboardState, ts: str, answer: str) -> bool | None:
+    """Persist, then store the owner's *answer* on the note *ts*; ``None`` for no such note."""
+    return await _notifications_for(self).set_feedback(self, ts, answer)
+
+
 def ensure_context_snapshots_loaded(self: DashboardState) -> bool:
     return _persistence_for(self).ensure_context_snapshots_loaded(self)
 

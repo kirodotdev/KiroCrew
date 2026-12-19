@@ -472,6 +472,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # the system notification, the top-bar pill). Settings → About writes it; a
     # required update is shown either way.
     "dashboard.update_reminders": {"type": "bool"},
+    # Learning from answers on Bots' notes (notifications/bot_rules.py), read per
+    # delivery from the live config; off by default.
+    "dashboard.note_feedback": {"type": "bool"},
     # Default shell for the built-in terminal panel (Settings → Display →
     # Terminal). "" = unset, use $SHELL / the platform default. The executable
     # check lives as an off-loop special case in the PATCH handler (a PATH

@@ -6,10 +6,11 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import Executor
 from typing import Any
 
+from kiro_crew.notifications.bot_rules import BotNoteRules, apply_rule, feedback_on, is_bot_slug
 from kiro_crew.notifications.bridge import BELL_ONLY_CHANNELS
 from kiro_crew.notifications.bus import PRIORITIES
 from kiro_crew.notifications.dnd import DoNotDisturb
@@ -99,17 +100,119 @@ def session_is_muted(state: Any, session_key: str) -> bool:
     muted_apps = {name for name, app in cfg.apps.items() if app.mute_sessions} if cfg else set()
     if slot.muted or slot._app in muted_apps:
         return True
+    return any(
+        creator.mutes_opened or creator._app in muted_apps for creator in _creators(state, slot)
+    )
+
+
+def _creators(state: Any, slot: Any) -> Iterator[Any]:
+    """The live slots up *slot*'s ``_created_by`` chain, its creator first.
+
+    A creator that is gone or a cycle ends the chain. Memory only.
+    """
     seen = {slot.key}
     key = slot._created_by
     while key and key not in seen:
         creator = state.get_slot(key)
         if creator is None:
-            return False
-        if creator.mutes_opened or creator._app in muted_apps:
-            return True
+            return
+        yield creator
         seen.add(key)
         key = creator._created_by
-    return False
+
+
+def bot_for_note(state: Any, note: dict[str, Any], publisher: str | None) -> str | None:
+    """The Bot *note* belongs to (RFC ``rfc-bots-learn-when-to-ping`` 3.1), else ``None``.
+
+    Only gateway-set fields count, and no file is read. Every Bot producer publishes
+    as ``system``; an ``app:`` or ``crew-api:`` note's fields come from its caller,
+    so it is never a Bot's note, and neither is a scheduled job's (``system.cron``).
+    The first match wins: the note's ``member`` (a Bot's own chat published it);
+    a ``slot`` or ``session_key`` that names a Bot's own thread; then a session the
+    note names (its publisher first) whose live ``_created_by`` chain reaches a
+    Bot's own thread, stopping at the first one, as the session mute walks it.
+    """
+    from kiro_crew.crew_mode import slot_is_mate_thread
+    from kiro_crew.dashboard.session_control import caller_slot_key
+    from kiro_crew.eventlog_hooks import member_slug_for_slot
+
+    if note.get("source") != "system" or note.get("channel") == "system.cron":
+        return None
+    member = note.get("member")
+    if isinstance(member, dict) and is_bot_slug(member.get("slug")):
+        return member["slug"]
+    named = [note.get("slot"), note.get("session_key")]
+    for name in named:
+        slug = member_slug_for_slot(name)
+        if slug is not None:
+            return slug
+    walked: set[str] = set()
+    for name in (publisher, *named):
+        if not isinstance(name, str) or not name:
+            continue
+        slot = state.get_slot(caller_slot_key(state, name))
+        if slot is None or slot.key in walked:
+            continue
+        walked.add(slot.key)
+        thread = next((s for s in (slot, *_creators(state, slot)) if slot_is_mate_thread(s)), None)
+        slug = member_slug_for_slot(thread.key) if thread is not None else None
+        if slug is not None:
+            return slug
+    return None
+
+
+def _about_an_approval(note: dict[str, Any]) -> bool:
+    """Whether *note* is the gateway's report that a tool approval expired unanswered.
+
+    That report shares the ``agent`` kind and channel with a Bot's own notes, so its
+    title names it. A Bot note that copies the title only loses its rule.
+    """
+    # Deferred: turn_dispatch is a chat-turn module, kept off the delivery import path.
+    from kiro_crew.dashboard.turn_dispatch import APPROVAL_EXPIRED_NOTE_TITLE
+
+    return note.get("source") == "system" and note.get("title") == APPROVAL_EXPIRED_NOTE_TITLE
+
+
+def _learn_from(state: Any, note: dict[str, Any], publisher: str | None) -> None:
+    """Stamp a Bot's note that can teach with its Bot, then apply the Bot's rule for it.
+
+    The caller runs it only for a note that is not urgent and not ``dnd_exempt``
+    (RFC 3.2); it does nothing while ``dashboard.note_feedback`` is off. A note a
+    channel mute already silenced keeps the mute and takes no rule. A ``restricted``
+    note (an Incognito or Temporary chat's) is not stamped, as such a chat learns
+    nothing, but its Bot's rule still shapes it: reading a rule learns nothing.
+    Memory only; the gateway entrypoints and switch-on path start the rule-file read.
+    """
+    rules = getattr(state, "notification_bot_rules", None)
+    if not isinstance(rules, BotNoteRules) or not feedback_on():
+        return
+    bot = bot_for_note(state, note, publisher)
+    if bot is None:
+        return
+    if note.get("restricted") is not True:
+        note["learn_bot"] = bot
+    if not note.get("silenced"):
+        apply_rule(note, rules.rule_for(bot, note.get("channel")))
+
+
+def load_rules_soon(state: Any) -> None:
+    """Start one read of the learned rule file in a worker while ``dashboard.note_feedback`` is on.
+
+    Called after the socket binds and when the switch turns on, never on the boot path
+    or the loop. Until the read finishes no rule applies; a write and the rules list read
+    the file themselves when no read has succeeded.
+    """
+    rules = getattr(state, "notification_bot_rules", None)
+    if not isinstance(rules, BotNoteRules) or not feedback_on():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:  # Off the loop: this thread may block.
+        rules.load()
+        return
+    task = loop.create_task(asyncio.to_thread(rules.load))
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
 
 
 def names_restricted_chat(state: Any, note: dict[str, Any]) -> bool:
@@ -294,6 +397,11 @@ class NotificationCoordinator:
         # Stamped after redaction so every surface (the WebSocket note the tab
         # toasts from, the stored row, the Web Push payload) carries one tag.
         note["tag"] = native_notification_tag(note)
+        # A Bot's rule is per Bot, so it follows the per-channel settings; Do Not
+        # Disturb and the session mute below still silence what it raised. A note about
+        # an approval takes no rule, as a note on system.approval takes none.
+        if not urgent and not dnd_exempt and not _about_an_approval(note):
+            _learn_from(state, note, publisher)
         # Applied last, so a channel priority override cannot undo either rule. Do Not
         # Disturb also spares a dnd_exempt note and one that override made critical;
         # a session mute spares neither.
@@ -612,6 +720,40 @@ class NotificationCoordinator:
                 return True
 
         operation = asyncio.create_task(_ack_once_written())
+        state._background_tasks.add(operation)
+        operation.add_done_callback(state._background_tasks.discard)
+        return await asyncio.shield(operation)
+
+    async def set_feedback(self, state: Any, ts: str, answer: str) -> bool | None:
+        """Persist, then store *answer* as the ``feedback`` of the note *ts*.
+
+        ``None`` when no stored note has *ts*; else whether it was written. As in
+        :meth:`acknowledge_visible`, the rows are written first and memory changes only
+        once that lands, so a failed write leaves the note as it was. A note that
+        already holds *answer* is not written again. Each change tells the owner's
+        and teammates' open tabs with a ``notification_feedback`` frame.
+        """
+
+        async def _set_once_written() -> bool | None:
+            async with self._rewrite_lock():
+                target = next((n for n in state._notification_log if n.get("ts") == ts), None)
+                if target is None:
+                    return None
+                if target.get("feedback") == answer:
+                    return True
+                rows = [
+                    {**note, "feedback": answer} if note is target else dict(note)
+                    for note in state._notification_log
+                ]
+                if not await asyncio.get_running_loop().run_in_executor(
+                    self._executor_provider(), self._rewrite_all, rows
+                ):
+                    return False
+                target["feedback"] = answer
+                state.broadcast_ws_owners("notification_feedback", {"ts": ts, "feedback": answer})
+                return True
+
+        operation = asyncio.create_task(_set_once_written())
         state._background_tasks.add(operation)
         operation.add_done_callback(state._background_tasks.discard)
         return await asyncio.shield(operation)

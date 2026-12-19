@@ -1,12 +1,12 @@
 ---
 title: Bots learn when to ping -- Sooner, Later and Not needed on a Bot's notes
-status: accepted
+status: partial
 author: jingchaodev
 created: 2026-12-11
-last-audited: 2026-12-16
-audited-at: 36727b558e
+last-audited: 2026-12-17
+audited-at: 34b13d2aa4
 doc-pr: 51278
-implementation-prs: []
+implementation-prs: [54675]
 tracking-issues: []
 supersedes: []
 superseded-by: []
@@ -14,14 +14,18 @@ superseded-by: []
 
 # RFC: Bots learn when to ping
 
-- Status: accepted 2026-12-16 by maintainer bolichen97 in
+- Status: partial. Accepted 2026-12-16 by maintainer bolichen97 in
   [his review of #51278](https://github.com/kirodotdev/KiroCrew/pull/51278#issuecomment-7786022038),
   with six conditions, all written in below: only the machine owner's answers
   teach (sections 3.4 and 3.5), Slack answers also wait for the
   `bridge_approvals` preview (3.8), phase 1 keys on the channel and leaves job
   notes out (6), the digest keeps one daily time and rules are listed in
   Settings only (3.5 and 3.6), the new rule file is sealed (3.4 and 8), and
-  `doc-pr` names #51278. Section 9 records his answers. Nothing built on main.
+  `doc-pr` names #51278. Section 9 records his answers. Phase 1 of section 6,
+  "Answers and rules in the bell", is built in [#54675](https://github.com/kirodotdev/KiroCrew/pull/54675), verified against
+  `34b13d2aa4`; the seal of section 8 is [#54503](https://github.com/kirodotdev/KiroCrew/pull/54503), which merges first.
+  Phases 2 to 4 (the digest, Only when I'm away, answers from Slack) are not
+  built.
 - It amends two non-goals of
   [rfc-notification-bridge-actions.md](rfc-notification-bridge-actions.md) in
   its own document (section 4), so that document is not edited. The maintainer
@@ -157,7 +161,10 @@ A Bot note can teach only when all of these hold at delivery:
 - the producer did not ask for `critical`, and the channel is not protected
   (the `urgent` reading `NotificationCoordinator.deliver` already makes before the
   user's settings);
-- the note is not `dnd_exempt`.
+- the note is not `dnd_exempt`;
+- the note is not the gateway's report that a tool approval expired. That report
+  names a Bot's session on `system.agent`, beside the Bot's own notes, and a note
+  about an approval takes no rule, as one on `system.approval` takes none.
 
 `deliver` stamps such a note `learn_bot: <slug>`. The bell shows the buttons only
 on a note that carries it, and the answer route refuses any other note. Like
@@ -186,9 +193,9 @@ and the tag, and before Do Not Disturb and the session mute:
 
 | Rule | What `deliver` does | Stamped |
 |---|---|---|
-| Tell me now | a `passive` note becomes `default`; a higher priority stays | `learned_rule: now` |
-| Hold for my digest | priority becomes `passive` | `learned_rule: digest`, `held: true` |
-| Don't tell me | `silenced: true`, priority `passive` | `learned_rule: silent` |
+| Tell me now | a `passive` note becomes `default`; a higher priority stays | `learned_rule: now`, `learned_rule_id: <id>` |
+| Hold for my digest | priority becomes `passive` | `learned_rule: digest`, `learned_rule_id: <id>`, `held: true` |
+| Don't tell me | `silenced: true`, priority `passive` | `learned_rule: silent`, `learned_rule_id: <id>` |
 
 So:
 
@@ -214,7 +221,8 @@ writes it, and the agent sandbox mounts it read-only (section 8):
 {
   "rules": [
     {"bot": "<slug>", "source": "system.monitor", "rule": "digest",
-     "since": "<ISO time>", "from": ["<note ts>", "<note ts>"]}
+     "since": "<ISO time>", "from": ["<note ts>", "<note ts>"],
+     "id": "<32 lower-case hex>"}
   ],
   "answers": [
     {"bot": "<slug>", "source": "system.member", "ts": "<note ts>", "answer": "sooner"}
@@ -228,7 +236,10 @@ two answers per pair. The store rewrites the file in place
 because a rename over a sealed file detaches the seal in a running sandbox. For
 the same reason a damaged file is copied aside, not renamed, before the next
 write. A damaged or torn file reads as empty with a warning, and `{}` reads as no
-rules and no answers. So a bad file means no rules, never a lost note.
+rules and no answers. So a bad file means no rules, never a lost note. A file the
+gateway cannot read also reads as no rules, and is left as it is: the next answer or
+Undo answers 409 `store_unreadable` until a read succeeds, as `chat_steering_off.json`
+does, so no write replaces rules the store never read.
 
 Routes, beside the channel settings routes in
 `dashboard/messaging_api/notifications.py`. Only the machine owner's answers
@@ -241,7 +252,7 @@ teach (section 9, question 1), so the two writes take the machine owner only
 |---|---|---|---|
 | `POST /api/notifications/feedback` | the machine owner; a teammate gets 403 `owner_only` | `{"ts", "answer"}` | the stored answer, and the rule when one was made; 404 for an unknown note, 400 `not_learnable`, 400 `invalid_answer`, 409 `feedback_off` |
 | `GET /api/notifications/bot-rules` | the owner or a teammate, as the channel settings routes | none | each rule, with the Bot's name read from the roster |
-| `DELETE /api/notifications/bot-rules` | the machine owner; a teammate gets 403 `owner_only` | `{"bot", "source"}` | removes the rule and that pair's answers |
+| `DELETE /api/notifications/bot-rules` | the machine owner; a teammate gets 403 `owner_only` | `{"bot", "source", "id"}` | removes the named current rule instance and that pair's answers; a stale id removes nothing |
 
 The answer is written to the note through the coordinator's rewrite, as an
 acknowledgement is. Each change broadcasts one frame (`notification_feedback`,
@@ -497,7 +508,7 @@ shows how people answer, and each needs its own review:
 ## 7. Backward compatibility
 
 Compatible. The switch is new and off, and while off `deliver` changes no note.
-The new note keys (`learn_bot`, `feedback`, `learned_rule`, `held`) are ignored by
+The new note keys (`learn_bot`, `feedback`, `learned_rule`, `learned_rule_id`, `held`) are ignored by
 a build that does not know them. The two new files are new, and the seal covers
 only the new rule file, so no existing reader or writer changes. `deliver_when`
 is new and optional, and a build without it rewrites a channel's settings entry

@@ -71,6 +71,12 @@ def register(app: web.Application) -> None:
     )
     app.router.add_get("/api/notifications/dnd", handlers.api_notification_dnd_get)
     app.router.add_put("/api/notifications/dnd", handlers.api_notification_dnd_put)
+    # A Bot's note: the owner's answer, and the rules answers made.
+    app.router.add_post("/api/notifications/feedback", handlers.api_notification_feedback)
+    app.router.add_get("/api/notifications/bot-rules", handlers.api_notification_bot_rules_get)
+    app.router.add_delete(
+        "/api/notifications/bot-rules", handlers.api_notification_bot_rules_delete
+    )
     # Web Push (dashboard-user): browser subscription lifecycle + VAPID key.
     app.router.add_get("/api/notifications/push/vapid-public-key", handlers.api_vapid_public_key)
     app.router.add_post("/api/notifications/push/subscribe", handlers.api_push_subscribe)

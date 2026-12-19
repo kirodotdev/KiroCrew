@@ -2316,6 +2316,23 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Couldn't load bot details, so the sender's name and avatar aren't shown.",
         "retry": "Retry"
+      },
+      "noteFeedback": {
+        "next_time": "Next time",
+        "answer_group": "How notes like this reach you next time",
+        "sooner": "Sooner",
+        "later": "Later",
+        "not_needed": "Not needed",
+        "rule_line_now": "From now on, {{source}} notes from {{bot}} ring.",
+        "rule_line_digest": "From now on, {{source}} notes from {{bot}} land quietly.",
+        "rule_line_silent": "From now on, {{source}} notes from {{bot}} stay silent.",
+        "tag_now": "Raised by your rule",
+        "tag_digest": "Held by your rule",
+        "tag_silent": "Silenced by your rule",
+        "undo": "Undo",
+        "answer_failed": "Couldn't save your answer. Try again.",
+        "undo_failed": "Couldn't undo the rule. Try again.",
+        "read_failed": "Couldn't load the answer buttons for Bot notes. Try again."
       }
     },
     "onboardingChapterShell": {
@@ -8657,6 +8674,19 @@
         "priority_passive": "Passive",
         "dnd_until_off": "Until I turn it off",
         "dnd_on_manual": "On until you turn it off"
+      },
+      "notificationsLearnedRules": {
+        "title": "Learned rules",
+        "toggle_label": "Learn when to ping from my answers",
+        "toggle_hint": "Adds Sooner, Later and Not needed to Bot notes. The same answer twice in a row sets a rule for that Bot and source.",
+        "rule_now": "Rings",
+        "rule_digest": "Lands quietly",
+        "rule_silent": "Stays silent",
+        "empty": "Give two notes from one Bot and source the same answer to make a rule.",
+        "load_failed": "Couldn't load your learned rules. Try again.",
+        "save_failed": "Couldn't save this setting. Try again.",
+        "switch_load_failed": "Couldn't load this setting. Try again.",
+        "owner_check_failed": "Couldn't confirm this is your Crew. Undo stays hidden until it does."
       },
       "postureDisclosure": {
         "unavailable": "unavailable",

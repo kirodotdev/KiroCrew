@@ -11961,6 +11961,7 @@
         "unfiled_sessions_above_folders": false,
         "update_nudge": {},
         "update_reminders": true,
+        "note_feedback": false,
         "translucent_panels": "",
         "onboarded": false,
         "import_onboarded": false,
@@ -14109,6 +14110,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "dashboard.note_feedback",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Learn when to ping from my answers",
+      "help": "Offer Sooner, Later and Not needed on a Bot's notes, and after two answers in a row of one kind make a rule for that Bot's later notes from that source.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "dashboard.translucent_panels",

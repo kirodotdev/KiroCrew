@@ -347,6 +347,9 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         *(f"dashboard.feature_previews.{_name}" for _name in FEATURE_PREVIEW_FLAGS),
         "dashboard.folder_sort",
         "dashboard.mcp_probe_timeout_secs",
+        # Only whether a Bot's notes offer answers and follow learned rules: a rule
+        # changes how a note is delivered, never what an agent may run or reach.
+        "dashboard.note_feedback",
         "dashboard.prevent_sleep",
         "dashboard.recent_tint_count",
         # An allowlist id that picks the local editor a link opens; no value

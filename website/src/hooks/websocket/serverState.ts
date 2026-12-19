@@ -27,6 +27,7 @@ import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
 import { NOTIFICATION_DND_KEY } from '../useNotificationDnd'
+import { NOTIFICATION_BOT_RULES_KEY } from '../../api/noteFeedback'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
 import { emitArtifactDeleted } from './browserEvents'
@@ -410,8 +411,10 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['artifact-versions'], predicate: onOpenPage })
   queryClient.invalidateQueries({ queryKey: ['artifact-events'] })
   queryClient.invalidateQueries({ queryKey: ['artifact-comments'] })
-  // A Do Not Disturb change made while the socket was down has no frame replay.
+  // A Do Not Disturb change made while the socket was down has no frame replay,
+  // and neither has a learned rule made or undone meanwhile.
   queryClient.invalidateQueries({ queryKey: NOTIFICATION_DND_KEY })
+  queryClient.invalidateQueries({ queryKey: NOTIFICATION_BOT_RULES_KEY })
   // Same one-shot problem for the artifact library: `artifact_update`
   // frames pushed while the socket was down were never delivered, and a
   // list query that ERRORED during the gap (gateway restart 403s /

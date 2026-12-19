@@ -5179,6 +5179,23 @@
         "roster_load_failed": "No se pudieron cargar los datos del Bot, así que no se muestran el nombre ni el avatar de quien lo envió.",
         "retry": "Reintentar"
       },
+      "noteFeedback": {
+        "next_time": "La próxima vez",
+        "answer_group": "Cómo te llegan las próximas notificaciones como esta",
+        "sooner": "Antes",
+        "later": "Más tarde",
+        "not_needed": "No hace falta",
+        "rule_line_now": "A partir de ahora, las notificaciones de {{source}} de {{bot}} sonarán.",
+        "rule_line_digest": "A partir de ahora, las notificaciones de {{source}} de {{bot}} llegarán sin avisar.",
+        "rule_line_silent": "A partir de ahora, las notificaciones de {{source}} de {{bot}} quedarán silenciadas.",
+        "tag_now": "Elevada por tu regla",
+        "tag_digest": "Sin aviso por tu regla",
+        "tag_silent": "Silenciada por tu regla",
+        "undo": "Deshacer",
+        "answer_failed": "No se pudo guardar tu respuesta. Inténtalo de nuevo.",
+        "undo_failed": "No se pudo deshacer la regla. Inténtalo de nuevo.",
+        "read_failed": "No se pudieron cargar los botones de respuesta de las notificaciones de Bot. Inténtalo de nuevo."
+      },
       "notificationCard": {
         "from_app": "De {{name}}"
       }
@@ -18506,6 +18523,19 @@
         "dnd_on_manual": "Activado hasta que lo desactives",
         "channel_crew_api": "Apps a través de la Crew API",
         "channel_tip_crew_api": "Cuando una app que conectaste a este {{productName}} te envía una notificación. Cada una muestra el nombre de la app."
+      },
+      "notificationsLearnedRules": {
+        "title": "Reglas aprendidas",
+        "toggle_label": "Aprender cuándo avisarme según mis respuestas",
+        "toggle_hint": "Agrega Antes, Más tarde y No hace falta a las notificaciones de Bot. La misma respuesta dos veces seguidas crea una regla para ese Bot y esa fuente.",
+        "rule_now": "Suena",
+        "rule_digest": "Llega sin avisar",
+        "rule_silent": "Queda silenciada",
+        "empty": "Da la misma respuesta a dos notificaciones de un mismo Bot y fuente para crear una regla.",
+        "load_failed": "No se pudieron cargar tus reglas aprendidas. Inténtalo de nuevo.",
+        "save_failed": "No se pudo guardar este ajuste. Inténtalo de nuevo.",
+        "switch_load_failed": "No se pudo cargar este ajuste. Inténtalo de nuevo.",
+        "owner_check_failed": "No se pudo confirmar que esta es tu Crew. Deshacer seguirá oculto hasta entonces."
       },
       "privacyPanel": {
         "recordMetricsLabel": "Registrar métricas",

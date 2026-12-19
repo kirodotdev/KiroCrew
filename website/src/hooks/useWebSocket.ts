@@ -6,7 +6,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
-import { addNotification, ackNotificationByTs, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications } from '../store/notificationsSlice'
+import { addNotification, ackNotificationByTs, setNotificationFeedback, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications } from '../store/notificationsSlice'
+import { NOTIFICATION_BOT_RULES_KEY } from '../api/noteFeedback'
 import { dispatchMcNotification, dispatchLiveNotification } from './notificationEvent'
 import { NOTIFICATION_DND_KEY, notificationDndQueryOptions, parseNotificationDnd } from './useNotificationDnd'
 import { quietsWorkerNote } from './quietWorkerChats'
@@ -525,6 +526,14 @@ export function useWebSocket() {
             break
           case 'notification_ack':
             dispatch(ackNotificationByTs(data.ts))
+            break
+          case 'notification_feedback':
+            // The owner's answer on a note was stored: {ts, feedback}.
+            dispatch(setNotificationFeedback({ ts: data?.ts, feedback: data?.feedback }))
+            break
+          case 'notification_bot_rules':
+            // A learned rule was made, replaced or undone; the frame is empty.
+            void queryClient.invalidateQueries({ queryKey: NOTIFICATION_BOT_RULES_KEY })
             break
           case 'notification_unack':
             dispatch(unackNotificationByTs(data.ts))

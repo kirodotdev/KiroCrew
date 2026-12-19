@@ -3879,12 +3879,13 @@ takes a restart, and a dashboard re-reads the catalog when its socket reconnects
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
 `dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `dashboard.schedule_enabled`,
-`dashboard.bots_enabled`, `overnight_update`, `dashboard.update_reminders` and the
+`dashboard.bots_enabled`, `overnight_update`, `dashboard.update_reminders`,
+`dashboard.note_feedback` and the
 sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
 `dashboard.show_unread_dot`, `dashboard.recent_tint_count`, `dashboard.expand_linked_items`,
 `dashboard.unfiled_sessions_above_folders`) (→ a `config` refresh frame, since the shell,
-Settings → About and the sidebar read each from the shared config query, which never goes
-stale on its own),
+Settings → About, Settings → Notifications, the bell and the sidebar read each from the
+shared config query, which never goes stale on its own),
 `workspaces` and `default_workspace` (→ a `config` refresh frame, since every Bot's Workspace
 list and Settings' Workspaces card read queries that never go stale on their own, so a workspace
 made in another dashboard or window, or by the CLI, is offered there only after one),
@@ -4406,6 +4407,7 @@ class DashboardConfig:
     session_sort: str = "date-desc" # sidebar session order: "date-desc" / "date-asc" (last activity), "created-desc" / "created-asc" (creation time), "name-asc" / "name-desc" (title), "manual" (the person's own drag order), "active-then-date" (running sessions first, then the rest, each part by last activity), "unread-then-date" (unread sessions first, then the rest, the same way). A view preference; pinned rows keep their own order. See "Sidebar session order" below.
     unfiled_sessions_above_folders: bool = False  # draw the sessions filed in no folder above the folder list (true) or below it (false), in the list view's folder tree and in each board column. A view preference; the drop that removes a session from its folder works in both layouts. See "Unfiled sessions above folders" below.
     update_reminders: bool = True  # the "Remind me about updates" switch (Settings → About): only a literal false hides the update popup, the desktop app's system notification and the top-bar update pill; a required update is shown either way. See "Update reminders" below.
+    note_feedback: bool = False  # the "Learn when to ping from my answers" switch (Settings → Notifications): only a literal true stamps a Bot's note that can teach `learn_bot` and applies the rules the owner's answers made. Read per delivery from `live.snapshot()`. See "Learning when to ping" below.
     onboarded: bool = False         # whether the "Choose your look" onboarding modal was completed
     import_onboarded: bool = False  # whether foreign-agent import was completed or skipped
     terminal: dict                  # the built-in Terminal tab: shell ("" = $SHELL on macOS and Linux, Windows PowerShell on Windows), max_sessions (12, server-wide ceiling), orphan_timeout_s (43200 = 12 h a shell runs with no browser attached before it and its processes are ended; floor 60), cwd ("" = the home folder), reuse_current (false; true = Run-in-terminal focuses the selected terminal and copies the command, never runs it), external_app ("" = none; one of EXTERNAL_TERMINAL_APPS, desktop app only), completion.enabled (true), plus enabled (true; false hides the panel). PATCH-able via /api/config/kirocrew
@@ -5296,6 +5298,31 @@ reads it. A value written outside the dashboard (the CLI,
 `$EDITOR`, a change card) or from another dashboard reaches every open one
 through the `config` refresh frame the `dashboard.update_reminders` applier
 pushes.
+
+### Learning when to ping
+
+`DashboardConfig.note_feedback` is the "Learn when to ping from my answers" switch in
+Settings → Notifications ([RFC](../../request-for-change/rfc-bots-learn-when-to-ping.md)).
+It defaults to `false`, and only a stored literal `true` turns it on. The loader coerces the
+stored value with `_safe_bool`; the PATCH allowlist accepts only a real boolean
+(`dashboard.note_feedback`, `{"type": "bool"}`), and a change card can carry it
+(`_CANNOT_WIDEN_SETTINGS`: a rule changes how a note is delivered, never what an agent may
+run or reach). It takes no restart: `NotificationCoordinator.deliver` and
+`POST /api/notifications/feedback` read it from `live.snapshot()` through
+`notifications.bot_rules.feedback_on`, and a gateway whose watcher holds no snapshot yet
+reads it as off. The agent sandbox mounts `config.json` read-only, so a Bot cannot turn it on.
+Like any PATCH key, an admitted Shared Crew teammate may switch it; only the machine owner's
+answers teach, whoever turned it on.
+
+While it is off, no note is stamped `learn_bot`, no learned rule applies, and the answer route
+answers 409 `feedback_off`. `notification_bot_rules.json` stays as it is, so turning the switch
+on again brings the rules back, and Undo (`DELETE /api/notifications/bot-rules`) works either
+way. The bell's answer control and the Settings switch read the key from the shared
+`kirocrewConfig` query; a value written outside the dashboard (the CLI, `$EDITOR`, a change
+card) or from another dashboard reaches every open one through the `config` refresh frame the
+`dashboard.note_feedback` applier pushes. The store, the rules and the routes are in
+[app-notifications](app-notifications.md) ("Learned Bot note rules"). The settings export
+does not carry the rule file.
 
 ### Sidebar session order
 

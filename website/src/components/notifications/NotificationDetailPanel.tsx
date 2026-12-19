@@ -17,6 +17,8 @@ import { api } from '../../api/client'
 import type { ChatSlot, Notification } from '../../types'
 import { KIND_META, DEFAULT_META, fmtFull, noteActionLabel, noteLinkLabel, noteText, safeInternalUrl, decisionFailedCopy, decidedClearFailedCopy } from './notifMeta'
 import { CrewmateNoteFace, CrewmateNoteName, CrewmateRosterError, noteMember } from './CrewmateNoteFace'
+import { NoteFeedbackReadError, NoteFeedbackRow, NoteRuleTag } from './LazyNoteFeedback'
+import { noteLearnBot, noteLearnedRule } from '../../api/noteFeedback'
 import { safeHttpUrl } from '../../lib/safeUrl'
 import { isGatewayConnected, sendErrorToChat, subscribeGatewayConnected } from '../../utils/errorReport'
 import { buildNotificationPrompt, isCutCronResult, wholeCronResult } from './notificationHandoff.prompt'
@@ -165,6 +167,8 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
   }
   const km = KIND_META[n.kind] || DEFAULT_META
   const member = noteMember(n)
+  const learnBot = noteLearnBot(n)
+  const learnedRule = noteLearnedRule(n)
   const slots = useAppSelector(s => s.dashboard.slots, sameNoteRows)
   // "Fix with Crew" stages a NEW chat whose composer is pre-filled with this
   // notification, through the same channel "Ask the agent" uses. Hidden while the
@@ -263,7 +267,11 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
           ? <button className="text-[13px] text-muted cursor-pointer hover:text-text bg-transparent border-none font-body" onClick={() => dispatch(unackNotification(n.ts))} {...uiLocation('notifications.detail.mark-unread')}><MailOpen className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.mark_unread')}</button>
           : <button className="text-[13px] text-ok cursor-pointer hover:text-text bg-transparent border-none font-body" onClick={() => dispatch(ackNotification(n.ts))}><Check className="lucide-inline" /> {i18nT('components.notifications.notificationDetailPanel.mark_read')}</button>
         }
+        {/* Keyed by the note: the bell popover reuses this panel across rows,
+            and an Undo's failure belongs to the note it was pressed on. */}
+        {learnedRule && <NoteRuleTag key={n.ts} n={n} onFocusLost={() => closeRef.current?.focus({ preventScroll: true })} />}
         {member && <CrewmateRosterError className="basis-full" />}
+        {(learnBot || learnedRule) && <NoteFeedbackReadError tagged={!!learnedRule} className="basis-full" />}
       </div>
 
       {/* Kind & navigation. The row prints the note's KIND (`km.label`, the same
@@ -351,6 +359,10 @@ export default function NotificationDetailPanel({ n, onClose, onLeave }: { n: No
             />
           </>
         )}
+
+        {/* Sooner / Later / Not needed, keyed by the note for the same reuse
+            reason as the tag above. */}
+        {learnBot && <NoteFeedbackRow key={n.ts} n={n} className="mt-4" />}
 
         {/* Kind-specific actions. A crew member's approval is decided on its
             conductor's approval card only: "Go to chat" above opens it. */}

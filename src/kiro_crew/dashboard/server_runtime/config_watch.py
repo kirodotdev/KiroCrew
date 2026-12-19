@@ -335,6 +335,18 @@ def _register_config_watch(
         if change.touched("dashboard.update_reminders"):
             state.push_refresh("config")
 
+    def _push_note_feedback(change: ConfigChange) -> None:
+        # The bell's answer buttons and Settings -> Notifications' switch read the saved
+        # value off the shared config query, so a switch set from the CLI, $EDITOR, a
+        # change card or another dashboard reaches every open one only through a
+        # refresh frame.
+        if change.touched("dashboard.note_feedback"):
+            state.push_refresh("config")
+            # Turned on: read the learned rule file in a worker, as a start with it on does.
+            from kiro_crew.dashboard.notification_coordinator import load_rules_soon
+
+            load_rules_soon(state)
+
     sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
 
     sidebar_switch_keys = (
@@ -600,6 +612,9 @@ def _register_config_watch(
             "dashboard.update_reminders",
             callback=_push_update_reminders,
             name="dashboard.update_reminders",
+        ),
+        live.subscribe(
+            "dashboard.note_feedback", callback=_push_note_feedback, name="dashboard.note_feedback"
         ),
         live.subscribe(
             *sandbox_posture_keys, callback=_push_sandbox_posture, name="agent.sandbox.posture"

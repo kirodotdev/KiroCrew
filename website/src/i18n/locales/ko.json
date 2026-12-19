@@ -5001,6 +5001,23 @@
         "roster_load_failed": "Bot 정보를 불러오지 못해 보낸 사람의 이름과 아바타가 표시되지 않습니다.",
         "retry": "다시 시도"
       },
+      "noteFeedback": {
+        "next_time": "다음에는",
+        "answer_group": "다음부터 이런 알림을 받는 방식",
+        "sooner": "더 빨리",
+        "later": "나중에",
+        "not_needed": "필요 없음",
+        "rule_line_now": "이제부터 {{bot}}의 {{source}} 알림은 소리로 알립니다.",
+        "rule_line_digest": "이제부터 {{bot}}의 {{source}} 알림은 조용히 도착합니다.",
+        "rule_line_silent": "이제부터 {{bot}}의 {{source}} 알림은 음소거됩니다.",
+        "tag_now": "규칙에 따라 소리로 알림",
+        "tag_digest": "규칙에 따라 조용히 도착",
+        "tag_silent": "규칙에 따라 음소거",
+        "undo": "실행 취소",
+        "answer_failed": "답변을 저장하지 못했습니다. 다시 시도하세요.",
+        "undo_failed": "규칙을 실행 취소하지 못했습니다. 다시 시도하세요.",
+        "read_failed": "Bot 알림의 답변 버튼을 불러오지 못했습니다. 다시 시도하세요."
+      },
       "notificationCard": {
         "from_app": "{{name}}에서"
       }
@@ -17644,6 +17661,19 @@
         "dnd_on_manual": "끌 때까지 켜짐",
         "channel_crew_api": "Crew API를 통한 앱",
         "channel_tip_crew_api": "이 {{productName}}에 연결한 앱이 알림을 보낼 때. 각 알림에 앱 이름이 표시됩니다."
+      },
+      "notificationsLearnedRules": {
+        "title": "학습한 규칙",
+        "toggle_label": "내 답변으로 알림 시점 학습",
+        "toggle_hint": "Bot 알림에 ‘더 빨리’, ‘나중에’, ‘필요 없음’을 추가합니다. 같은 답변을 두 번 연속하면 그 Bot과 소스에 대한 규칙이 만들어집니다.",
+        "rule_now": "소리로 알림",
+        "rule_digest": "조용히 도착",
+        "rule_silent": "음소거",
+        "empty": "같은 Bot과 소스의 알림 두 개에 같은 답변을 하면 규칙이 만들어집니다.",
+        "load_failed": "학습한 규칙을 불러오지 못했습니다. 다시 시도하세요.",
+        "save_failed": "이 설정을 저장하지 못했습니다. 다시 시도하세요.",
+        "switch_load_failed": "이 설정을 불러오지 못했습니다. 다시 시도하세요.",
+        "owner_check_failed": "이 Crew가 내 것인지 확인하지 못했습니다. 확인될 때까지 실행 취소를 표시하지 않습니다."
       },
       "postureDisclosure": {
         "filter": "{{label}} 필터",
