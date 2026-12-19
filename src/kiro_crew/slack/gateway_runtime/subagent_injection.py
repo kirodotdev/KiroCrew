@@ -645,6 +645,7 @@ async def _route_subagent_to_tab(
     own turn too: one the user stops before it lands still gets the result.
     """
     # Imported here: this body runs on the gateway's globals.
+    from kiro_crew.dashboard.chat_runner import stamp_reported_agent
     from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
     from kiro_crew.tracing import subagents as trace_subagents
 
@@ -812,17 +813,19 @@ async def _route_subagent_to_tab(
                     # The completion is not the person's words, so the text
                     # mark sends its turn as injected context: a picture the
                     # result names stays a path.
-                    trace_subagents.note_delivery(
-                        _injection_slot.queue_append(
-                            announce,
-                            kind=SUBAGENT_COMPLETION_KIND,
-                            meta={
-                                SUBAGENT_COMPLETION_META_KEY: sub_meta,
-                                TEXT_INJECTED_META_KEY: True,
-                            },
-                        ),
-                        carried,
+                    _queue_id = _injection_slot.queue_append(
+                        announce,
+                        kind=SUBAGENT_COMPLETION_KIND,
+                        meta={
+                            SUBAGENT_COMPLETION_META_KEY: sub_meta,
+                            TEXT_INJECTED_META_KEY: True,
+                        },
                     )
+                    # Its turn is judged as the cron turn's agent the run recorded.
+                    stamp_reported_agent(
+                        _injection_slot, _queue_id, getattr(info, "parent_agent", "")
+                    )
+                    trace_subagents.note_delivery(_queue_id, carried)
                     # Queuing is not delivery. The announce promises
                     # result paths the parent can read on demand, but
                     # it will not be in the parent's context until a
@@ -889,6 +892,9 @@ async def _route_subagent_to_tab(
                             SUBAGENT_COMPLETION_META_KEY: sub_meta,
                             TEXT_INJECTED_META_KEY: True,
                         },
+                    )
+                    stamp_reported_agent(
+                        _injection_slot, _queue_id, getattr(info, "parent_agent", "")
                     )
                     trace_subagents.note_delivery(_queue_id, carried)
                     self._defer_queued_delivery(
