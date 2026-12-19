@@ -2456,6 +2456,7 @@
       "agent_only_app": "App apenas para agentes",
       "app_crashed": "O app travou",
       "app_updated_reload_to_open": "Este app foi atualizado. Recarregue a página para abrir a nova versão.",
+      "app_updated_while_open": "Este app foi atualizado enquanto estava aberto, então algumas ações podem falhar até você recarregar. Recarregar atualiza o painel inteiro: salve antes seu trabalho nesta página.",
       "apps": "Apps",
       "enable_this_app_from_apps_to_use_it": "Ative este app em Apps para usá-lo.",
       "encountered_an_error": "encontrou um erro",

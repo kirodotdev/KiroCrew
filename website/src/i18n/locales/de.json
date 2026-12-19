@@ -2405,6 +2405,7 @@
       "agent_only_app": "Nur-Agent-App",
       "app_crashed": "App abgestürzt",
       "app_updated_reload_to_open": "Diese App wurde aktualisiert. Lade die Seite neu, um die neue Version zu öffnen.",
+      "app_updated_while_open": "Diese App wurde aktualisiert, während sie offen war. Manche Aktionen können fehlschlagen, bis du neu lädst. Neu laden aktualisiert das ganze Dashboard: Speichere vorher deine Arbeit auf dieser Seite.",
       "apps": "Apps",
       "enable_this_app_from_apps_to_use_it": "Aktiviere diese App unter „Apps“, um sie zu verwenden.",
       "encountered_an_error": "hat einen Fehler festgestellt",

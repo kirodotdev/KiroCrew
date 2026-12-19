@@ -2456,6 +2456,7 @@
       "agent_only_app": "App solo per agenti",
       "app_crashed": "L'app è andata in crash",
       "app_updated_reload_to_open": "Questa app è stata aggiornata. Ricarica la pagina per aprire la nuova versione.",
+      "app_updated_while_open": "Questa app è stata aggiornata mentre era aperta, quindi alcune azioni possono non riuscire finché non ricarichi. Ricaricare aggiorna l'intera dashboard: salva prima il tuo lavoro in questa pagina.",
       "apps": "App",
       "enable_this_app_from_apps_to_use_it": "Attiva questa app da App per poterla usare.",
       "encountered_an_error": "ha riscontrato un errore",
