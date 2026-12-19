@@ -956,6 +956,41 @@ def test_a_session_mask_refuses_an_unwrapped_launch_and_reclaims_the_launcher(
     assert not cleanup.exists()
 
 
+@pytest.mark.parametrize(
+    "hard, scoped, refused",
+    [(True, False, True), (True, True, False), (False, False, False)],
+    ids=["hard-unscoped", "hard-scoped", "off-unscoped"],
+)
+def test_hard_mode_refuses_a_launch_whose_argv_has_no_scope(
+    monkeypatch, tmp_path, hard: bool, scoped: bool, refused: bool
+) -> None:
+    """Every start, the first one and any retry, is checked on the argv it would run.
+
+    The user manager can go away after admission or after a retry's own check, and then
+    ``cgroup_scope_argv`` returns the argv unwrapped; in Shared Crew hard mode that start
+    must be refused with nothing spawned, not run without its ceilings.
+    """
+    from kiro_crew.acp import launch as launch_mod
+    from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+    _launch_env(monkeypatch)
+    monkeypatch.setattr(launch_mod, "_hard_limits_on", lambda: hard, raising=False)
+    host = _FakeHost(tmp_path)
+    rec = _Recording()
+    discards: list[int] = []
+    monkeypatch.setattr(host, "_discard_sandbox_cleanup", lambda: discards.append(1))
+    tools = _launch_tools(rec, scratch=_Scratch(tmp_path / "scratch"), scoped=scoped)
+
+    if refused:
+        with pytest.raises(ContainmentUnavailable, match="without a cgroup scope"):
+            _run_launch(host, _request(), tools)
+        assert "create_subprocess_limited" not in rec.calls, "nothing starts unscoped"
+        assert discards == [1], "the launcher file the wrap made is reclaimed"
+    else:
+        _run_launch(host, _request(), tools)
+        assert "create_subprocess_limited" in rec.calls
+
+
 def test_a_forward_the_wrap_dropped_is_the_one_the_tail_records_and_scrubs_with(
     monkeypatch, tmp_path
 ) -> None:
