@@ -12,6 +12,12 @@ import { mergeRenderers, resolveRenderer, type MessageRenderContext } from '../a
 import { createTranscriptRenderers } from '../pages/chat/transcriptRenderers'
 import { fmtMessageTime } from '../pages/chat/messageTime'
 import { renderWithProviders } from './helpers'
+import { namedCeiling } from './namedCeiling'
+
+// The marker row is `KasTurnMarkerRow` in `kasChatParts.tsx`, a `lazyRetry` of
+// `import('./KasTurnMarker')`: the first test to draw one waits for that import
+// and the Suspense commit, which a loaded worker can take past findBy's 1000ms default.
+const MARKER_CHUNK = namedCeiling('MARKER_CHUNK', 5000)
 
 vi.mock('../components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <div>{content}</div> }))
 vi.mock('../hooks/useSmoothStream', () => ({ useSmoothStream: (content: string) => content }))
@@ -34,7 +40,7 @@ async function timeLines(rows: ChatMessage[], bot: boolean): Promise<(string | n
     const ctx: MessageRenderContext = { index, messages: rows, running: false, key: `k${index}`, hideCardOwnedOAuth: false, autoDeniedIds: new Set<string>(), wrapper: (c: ReactNode) => c, row: (c: ReactNode) => c }
     return <div key={index} data-testid={`row-${index}`}>{resolveRenderer(m, renderers)?.render(m, ctx)}</div>
   })}</>)
-  expect(await within(screen.getByTestId('row-2')).findByTestId('kas-turn-marker')).toBeInTheDocument()
+  expect(await within(screen.getByTestId('row-2')).findByTestId('kas-turn-marker', {}, MARKER_CHUNK)).toBeInTheDocument()
   return rows.map((_, i) => within(screen.getByTestId(`row-${i}`)).queryByTestId('crewmate-time-divider')?.textContent ?? null)
 }
 
