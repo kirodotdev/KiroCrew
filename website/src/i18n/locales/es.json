@@ -5370,6 +5370,15 @@
       "title": "Esto creará un sitio web de acceso público"
     },
     "publishHub": {
+      "unpublish": "Despublicar",
+      "unpublishing": "Despublicando…",
+      "unpublish_failed": "Error al despublicar",
+      "unpublish_expired": "Quitar la copia caducada",
+      "unpublish_expired_confirm_title": "¿Quitar la copia caducada?",
+      "unpublish_failed_next_step": "Comprueba que {{provider}} esté accesible y vuelve a intentarlo.",
+      "unpublish_confirm_title": "¿Despublicar este artefacto?",
+      "unpublish_confirm_body": "El enlace “{{link}}” dejará de funcionar. El artefacto se conserva y puedes volver a publicarlo en cualquier destino.",
+      "unpublish_confirm_body_no_link": "Esto elimina la copia publicada en “{{provider}}”. El artefacto se conserva y puedes volver a publicarlo en cualquier destino.",
       "panel_load_failed": "No se pudieron cargar las opciones de publicación. Revisa la conexión con el gateway y vuelve a intentarlo.",
       "existing_link_check_failed": "No se pudo comprobar si ya hay un enlace público",
       "existing_link_check_failed_hint": "Si este artefacto ya está en la web pública, publicar aquí puede no actualizar esa página.",

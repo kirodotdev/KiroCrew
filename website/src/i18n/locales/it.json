@@ -5370,6 +5370,15 @@
       "title": "Questo creerà un sito web accessibile pubblicamente"
     },
     "publishHub": {
+      "unpublish": "Annulla pubblicazione",
+      "unpublishing": "Annullamento della pubblicazione…",
+      "unpublish_failed": "Annullamento della pubblicazione non riuscito",
+      "unpublish_expired": "Rimuovi la copia scaduta",
+      "unpublish_expired_confirm_title": "Rimuovere la copia scaduta?",
+      "unpublish_failed_next_step": "Verifica che {{provider}} sia raggiungibile, poi riprova.",
+      "unpublish_confirm_title": "Annullare la pubblicazione di questo artefatto?",
+      "unpublish_confirm_body": "Il link «{{link}}» smetterà di funzionare. L'artefatto resta, e puoi pubblicarlo di nuovo su qualsiasi destinazione.",
+      "unpublish_confirm_body_no_link": "Rimuove la copia pubblicata su «{{provider}}». L'artefatto resta, e puoi pubblicarlo di nuovo su qualsiasi destinazione.",
       "panel_load_failed": "Impossibile caricare le opzioni di pubblicazione. Controlla la connessione al gateway, poi riprova.",
       "existing_link_check_failed": "Impossibile verificare se esiste già un link pubblico",
       "existing_link_check_failed_hint": "Se questo artefatto è già sul web pubblico, pubblicarlo da qui potrebbe non aggiornare quella pagina.",
