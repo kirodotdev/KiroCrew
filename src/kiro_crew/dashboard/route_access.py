@@ -293,6 +293,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/owner/artifacts/{artifact_id}/comments"): RouteAccess(
         "crew_api.owner_artifacts.comments.list", PREVIEW
     ),
+    # Owner gate, then the machine owner alone (crew_api_owner_cards): the twin of
+    # GET /api/cards/pending, same handler, and the owner's answer to one change card.
+    # Contract test: test_crew_api_owner_cards.py.
+    ("GET", "/v1/crew/owner/cards"): RouteAccess("crew_api.owner_cards.list", PREVIEW),
+    ("POST", "/v1/crew/owner/cards/{card_id}/decision"): RouteAccess(
+        "crew_api.owner_cards.decide", PREVIEW
+    ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
     # Contract test: test_crew_api_owner_goals.py.

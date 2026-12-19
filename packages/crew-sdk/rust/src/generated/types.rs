@@ -7682,6 +7682,175 @@ pub struct OwnerBotGoals {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "One change card, as the dashboard reads it. A card that is running a step also has step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied with a server this gateway cannot serve until it restarts has gateway_restart_required."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerCard {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub changes: ::std::option::Option<
+        ::std::vec::Vec<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    >,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    #[doc = "The applied change adds an MCP server this gateway serves only after a restart."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub gateway_restart_required: ::std::option::Option<bool>,
+    pub id: ::std::string::String,
+    #[doc = "What the card changes, such as crewmate.goal or crewmate.capabilities."]
+    pub kind: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub params: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    pub plan: OwnerCardPlan,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub progress:
+        ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub reason: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub result:
+        ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    #[doc = "Where a run that stopped part way goes on."]
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub resume: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    pub revision: i64,
+    #[doc = "normal, tighten, widen (the Bot may do more without asking) or code_exec."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub risk: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub slot_key: ::std::option::Option<::std::string::String>,
+    #[doc = "Known values: pending, applying, applied, partial, failed, cancelled, expired, undone. Open set: a later server may send others."]
+    pub status: ::std::string::String,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub step_running: ::std::option::Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub title: ::std::option::Option<::std::string::String>,
+    #[doc = "Where an undo that stopped part way goes on."]
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub undo_resume: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub widen: ::std::option::Option<bool>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "The owner's answer to one change card."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCardDecision {
+    pub decision: OwnerCardDecisionDecision,
+    #[doc = "The card revision the owner saw; the card's own revision when left out or null."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub revision: ::std::option::Option<u64>,
+}
+#[doc = "`OwnerCardDecisionDecision`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerCardDecisionDecision {
+    #[serde(rename = "apply")]
+    Apply,
+    #[serde(rename = "undo")]
+    Undo,
+    #[serde(rename = "dismiss")]
+    Dismiss,
+}
+impl ::std::convert::TryFrom<&str> for OwnerCardDecisionDecision {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerCardDecisionDecision {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerCardDecisionDecision {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Apply => f.write_str("apply"),
+            Self::Undo => f.write_str("undo"),
+            Self::Dismiss => f.write_str("dismiss"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerCardDecisionDecision {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "apply" => Ok(Self::Apply),
+            "undo" => Ok(Self::Undo),
+            "dismiss" => Ok(Self::Dismiss),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "The change cards as GET /api/cards/pending returns them."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerCardList {
+    pub cards: ::std::vec::Vec<OwnerCard>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerCardPlan`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerCardPlan {
+    pub apply: ::std::vec::Vec<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub undo: ::std::option::Option<
+        ::std::vec::Vec<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
+    >,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
 #[doc = "The Bot's exact name, as an undo of the Goals tab sends it."]
 #[derive(
     :: serde :: Deserialize,
