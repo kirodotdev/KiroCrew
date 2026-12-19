@@ -7496,7 +7496,7 @@ after the crew's own key passes that rule and is refused
 `409 template_name_in_use` (the route and `agent create`): the Bot's file is
 resolved under its name, so the copy would be skipped. A stored `member_acp_backend: "kiro"` runs as `kas`, the Kiro
 backend that carries a member DM's dispatch tools, logged once per process at
-load (`loader_builders._note_member_remap`); `config.json` keeps `kiro`.
+load (`backend_from_stored`); `config.json` keeps `kiro`.
 
 **The ceiling holds on the merged spec.** `merge_worker_spec` runs
 `sanitize_agent_config_governance` over the result, and the projection's own
@@ -7548,7 +7548,10 @@ kiro-cli spelling check is judged on the harness the pin runs on
 (`kiro_spelling_applies(backend)`), pinned or inherited. A pin to a harness Bots cannot run on (outside the saved-spec,
 dispatch and worker-kit sets: goose, opencode, ...) runs the Bot on KAS
 (`CrewBackendPin.checked`, `harness_fallback`), logged once as an error and rung in
-the bell as an error; a pin that cannot start at all still refuses (H17). The Bot's
+the bell as an error; a pin that cannot start at all still refuses (H17). Where a
+policy denies KAS the gate lands elsewhere, so the Bot runs on the first selectable
+harness in sorted order that carries a Bot (`crewmate_harness.bot_fallback_backend`,
+also what `kas_pin_landing` shows), and the pin refuses when none does. The Bot's
 model follows the harness it lands on: `resolve_effective_model` is scoped to the
 gate's backend, so a model that harness cannot serve gives that harness's default.
 A person whose unpinned Bots left KAS only because they follow the Settings harness
@@ -7557,7 +7560,7 @@ first Bot cold start (`crewmate_harness_notice.deliver_moved`, awaited from
 `refresh_session_verdict`): it names the harness and how to set a Bot back to KAS,
 in the dashboard's language (`bots_follow_settings_harness`).
 It is claimed with an `O_EXCL` marker (`announced-bots-follow-settings-harness`)
-under the data home before it goes out, as `kiro_on_kas_notice` does. The cold
+under the data home before it goes out. The cold
 start also rings the per-Bot KAS note above when the fresh read says the Bot's own
 file now keeps it on KAS (an edit made outside Crew is not a config change, so no
 applier rang it), once per fact. Both cold-start notes go to the bell
@@ -7567,11 +7570,6 @@ only the Slack init publishes, so a gateway without Slack rings them too. A Bot'
 scheduled turn runs on its worker under the job's `cron:<id>` key and is such a
 cold start: a Bot that only ever runs through its cron jobs gets the note at its
 first run.
-Because a Bot can land on KAS with neither harness field naming it (an inherited
-member harness, or a pin that runs on KAS), the kiro-cli floor
-(`platform.bootstrap.apply_kas_cli_floor`) also probes when
-`crewmate_harness.bots_may_run_on_kas` says so, and marks KAS unservable on a
-kiro-cli that lacks its engine.
 
 - **One gate, one more tier.** `members.select_provider_backend` takes the pin as
   `crew_backend`: an explicit `spawn_run(backend=...)` still wins, then the pin,
@@ -7602,19 +7600,15 @@ kiro-cli that lacks its engine.
   argument, so the gate only ever sees a confirmed pin and never raises
   (harness-parity H17, the one exception to H3). Displays that name the pin as
   stored read `crewmate_stored_pin`, which never raises.
-- **A `kiro` pin on a v3 kiro-cli.** A stored `kiro` pin moves onto KAS on
-  kiro-cli's help verdict, without the v3 start a stored `agent.acp_backend: kiro`
-  waits for (`CrewBackendPin.resolve` calls `kiro_cli_listed_backend()` when
-  `agent.kas_bundle` is off), for the DM chat and the workers alike, while the
-  stored value still reads `kiro`
-  (`docs/decisions/2026-10-28-a-kiro-cli-choice-runs-on-kas.md`).
+- **A `kiro` pin.** A stored `kiro` pin runs on KAS (`backends.backend_from_stored`),
+  for the DM chat and the workers alike, while the stored value still reads `kiro`;
+  no kiro-cli is asked.
 - **Save time.** `PUT /api/agents/{name}` accepts `acp_backend` only as `""` or a
   harness in `crewmate_harness.crewmate_harnesses(config)`: selectable now
   (`selectable_backends()`, which the `agent_backend` governance scope narrows)
   AND in `ACP_BACKENDS_MEMBER_CAPABILITIES` ∩ `ACP_BACKENDS_MEMBER_DISPATCH` ∩
   `ACP_BACKENDS_MATE_WORKER_KIT` (RFC O6 and 5.4: KAS, Claude Code, Codex, Pi; never
-  deepseek), judged on the runtime the pin resolves to (so `kiro` counts as KAS only where
-  `kiro_cli_listed_backend()` moves it there), and that this host's session start
+  deepseek), judged on the runtime the pin resolves to (so `kiro` counts as KAS), and that this host's session start
   does not refuse (`tool_gate.sandbox_floor_refusal`: an enforced harness whose
   credential mask cannot apply here is refused with the launch's own sentence).
   A stored pin outside that list is
@@ -7632,9 +7626,9 @@ kiro-cli that lacks its engine.
 - **From the CLI.** `kirocrew agent create|update --backend <id>` stores the pin
   through the same `harness_pin_rejected` rule (`cli_commands_agent._agent_backend_or_exit`;
   `--backend=` clears it), exiting 1 with nothing written for any other value.
-  The CLI reads none of the gateway floor's host verdicts (`apply_kas_cli_floor`
-  runs in the gateway alone), so a pin to a harness that floor marked
-  unservable is stored and then refused at the Bot's next session (H17).
+  The CLI reads none of the gateway's host verdicts, so a pin to a harness the
+  gateway marked unservable is stored and then refused at the Bot's next
+  session (H17). A stored `kiro` pin reads as KAS.
   A harness change re-judges the stored `model` and `worker_model` against the
   new harness with the offline checks `--model` runs (`_agent_model_or_exit`
   with the pending pin), and `update` writes only `acp_backend` beside the other

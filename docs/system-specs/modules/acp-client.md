@@ -1324,7 +1324,7 @@ separate registry. The complete launch and host-capability table is in
 [agent-host-contract.md](agent-host-contract.md#column-meaning). The Kiro,
 Claude and Antigravity launches need additional detail here:
 
-- `""` (Kiro CLI): `kiro-cli acp --agent-engine v2 --agent <name>` (resolved by `_resolve_kiro_bin`). The engine is pinned, never left to kiro-cli's default, whenever the binary is the pinned install (`pin_kiro_cli`) and its `acp --help` lists `v2` for `--agent-engine` (`kiro_cli.kiro_acp_engine_args`, reusing `kas_relay_help`, cached per binary identity once a probe ran). An older kiro-cli without the flag, and a kiro-cli reached only through `PATH`, get the bare argv: the `acp --help` probe is made only of the pinned install (inside the sandbox at the configured tier, `kiro_cli._sandboxed_probe`), so a `PATH` file an agent could have planted is never run for it. The Tool Search gate's read of a `PATH`-only kiro-cli is its `--version`, and that runs inside the strict sandbox or not at all (`kiro_cli_path_probe`, through `kiro_prerequisite._run_process` in strict mode with `require_crew_sandbox`), so it has no more reach than the session's own launch of the file. Measured with `initialize`: 2.37.1 answers a bare `acp` on v2, 3.0.0 answers it on v3 (the `_meta.kiro.extensionMethods` block) although its help still says "v2 when neither is set", and `--agent-engine v2` gets v2 on both. A stored Kiro CLI pick leaves this launch only once this process confirmed the host's kiro-cli offers its v3 engine (`confirm_kiro_cli_offers_kas`) and while KAS is selectable — the gateway's KAS floor at boot, or a non-gateway spawn entry's `ensure_kiro_cli_kas_verdict` before its first spawn; then config load reads it as `"kas"` and it takes the launch below, because kiro-cli is retiring v2 and this launch's v2 projections (skill-view aliases, the `cli.json` overlay, re-filtered specs) are not read there ([harness-parity](harness-parity.md) H1). Per-session kiro settings are layered in via the workspace overlay `<work_dir>/.kiro/settings/cli.json` (written by `AcpProvider`, not the client): reasoning **effort** (`chat.modelDefaults`) and **MCP Tool Search** (`toolSearch.enabled` + activation thresholds from `agent.tool_search_min_pct` / `tool_search_min_tokens`, gated by `agent.tool_search`, default on) — see providers.md.
+- `""` (Kiro CLI): `kiro-cli acp --agent-engine v2 --agent <name>` (resolved by `_resolve_kiro_bin`). The engine is pinned, never left to kiro-cli's default, whenever the binary is the pinned install (`pin_kiro_cli`) and its `acp --help` lists `v2` for `--agent-engine` (`kiro_cli.kiro_acp_engine_args`, reusing `kas_relay_help`, cached per binary identity once a probe ran). An older kiro-cli without the flag, and a kiro-cli reached only through `PATH`, get the bare argv: the `acp --help` probe is made only of the pinned install (inside the sandbox at the configured tier, `kiro_cli._sandboxed_probe`), so a `PATH` file an agent could have planted is never run for it. The Tool Search gate's read of a `PATH`-only kiro-cli is its `--version`, and that runs inside the strict sandbox or not at all (`kiro_cli_path_probe`, through `kiro_prerequisite._run_process` in strict mode with `require_crew_sandbox`), so it has no more reach than the session's own launch of the file. Measured with `initialize`: 2.37.1 answers a bare `acp` on v2, 3.0.0 answers it on v3 (the `_meta.kiro.extensionMethods` block) although its help still says "v2 when neither is set", and `--agent-engine v2` gets v2 on both. Nothing selects this launch any more: the Kiro CLI harness is removed, and config load reads a stored Kiro CLI pick as `"kas"`, which takes the launch below ([harness-parity](harness-parity.md) H1). Its code stays until the RFC's Phase 4b deletes it. Per-session kiro settings are layered in via the workspace overlay `<work_dir>/.kiro/settings/cli.json` (written by `AcpProvider`, not the client): reasoning **effort** (`chat.modelDefaults`) and **MCP Tool Search** (`toolSearch.enabled` + activation thresholds from `agent.tool_search_min_pct` / `tool_search_min_tokens`, gated by `agent.tool_search`, default on) — see providers.md.
 - `"claude"` (`ACP_BACKEND_CLAUDE`): `claude-agent-acp` (resolved by `_resolve_claude_acp_bin` → `(list[str] | None, str)` (argv plus the augmented PATH actually searched)). Resolution order: `CLAUDE_AGENT_ACP_BIN` env var, then a **project-local copy** (`_resolve_vendored_claude_acp` — `<node_modules>/@agentclientprotocol/claude-agent-acp/dist/index.js` found under the roots `_vendored_acp_roots` returns: the package's optional `_vendor/node_modules` copy and `$KIROCREW_PROJECT_DIR/node_modules`; needs no global npm install or network), then `mise which claude-agent-acp` (respects MISE_DATA_DIR and all mise config), then a direct glob under mise's Node installs dirs (`_mise_node_installs_dirs` — `<mise-data>/installs/node`, roots from `env.mise_data_dirs` so MISE_DATA_DIR / XDG_DATA_HOME are honoured, and without them mise's own default, `~/.local/share/mise`, and on Windows `%LOCALAPPDATA%\mise` then `~/.local/share/mise`, which mise used there before; the version folders are ranked by `env._node_version_key`, the highest numbered version first and an alias folder such as `lts-iron` last, and in each installs dir the first folder holding the adapter wins; mise's Windows Node keeps no `bin` folder, so on Windows this rung finds nothing), then augmented PATH (`env.augmented_path` — mise shims, `~/.npm-packages/bin`, `~/.volta/bin`, n's `~/n/bin` and `~/.n/bin` (every `env._NODE_MANAGER_DIRS` shim dir, where `npm i -g` under that manager lands), `/opt/homebrew/bin`, plus EVERY per-version manager bin dir via `env.node_all_bin_dirs` (mise/asdf/nvm/fnm, all installed versions — a global npm binary can live under any of them), so a non-login launchd/systemd gateway also finds globally-installed binaries; an operator's `KIROCREW_NODE_BIN_DIR` leads every one of these, so an adapter installed under that Node runs on it ([mcp](../../architecture/mcp.md))). Nothing vendors the adapter into a build; `install.sh` provisions it with `npm install -g @agentclientprotocol/claude-agent-acp`. `_resolve_vendored_claude_acp` is the claude spelling of the ONE project-local check shared by the three Node adapter resolvers (`_vendored_adapter_entry`; codex-acp and pi-acp call it with their own entry and marker): a copy is accepted only when the adapter's dependency marker `@agentclientprotocol/sdk` is reachable the way Node resolves a bare import from the entry script's **real path** (`os.path.realpath`, then `node_modules` directories walked upward from there -- `_node_module_search_dirs`). An ordinary `npm install` satisfies that at the hoisted root; a `file:` / `npm link` install is a symlink whose dependencies sit under the link target's own `node_modules`, which the real-path walk reaches, so a linked adapter is accepted rather than falling through to the global copy on PATH. An entry whose dependency is reachable nowhere is still skipped in favour of the next candidate instead of being spawned and crashed, and the skip is logged once with the entry, the dependency and the real location, so the fall-through is never silent. For scripts under mise installs, returns `[node, script]` (the interpreter from `_resolve_node_for_script`: the version's `bin/node`, on Windows the `node.exe` in the version folder itself, and none for a file there with a runnable Windows suffix such as a `.cmd` launcher) to bypass `#!/usr/bin/env node` shebang resolution which fails in non-interactive daemon contexts. For standalone binaries, returns a one-element list holding the binary's path; an executable npm bin is returned alone too and runs as-is, its `#!/usr/bin/env node` picking the Node, and when that shebang finds no `node` on the child's PATH the spawn refuses the launch with a message naming Node.js (`_refuse_claude_without_node`, [claude-code-provider](claude-code-provider.md)). Pre-spawn the client writes `<work_dir>/.claude/settings.local.json` (with `permissions.defaultMode` only when the session requested a mode), so a session that requested none starts in the mode the user's own settings name. In `default` the adapter routes every tool decision its own rules and defaults do not settle back to Kiro Crew via `session/request_permission`. `_pin_claude_starting_mode` moves an `auto` or `bypassPermissions` start to `default` before the first prompt on the exclusion path and on a Side Chat session; with `KIROCREW_CC_PIN_INHERITED_MODE` on (off by default) it does the same on every session that carries Crew's MCP array and requested no mode, on an adapter at or above `CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION`. This makes claude-agent-acp participate in the same approve / trust_reads / trust / yolo protocol as kiro-cli — dashboard, subagents, channel agents, cron, and heartbeat all share the path. Kiro Crew still enforces per-tool security via `HooksConfig.auto_deny_tools` (evaluated by `HookManager.on_tool_call` in `hook_runtime/hook_manager.py`) on every `session/request_permission` event. `CLAUDE_CONFIG_DIR` (an isolated config root, distinct from the project-scope `<work_dir>/.claude/settings.local.json` the client writes itself) is **not** set by this core: the launch tail (`launch.launch`) merges a caller's `extra_env` into the child environment, so an edition can point the adapter's `SettingsManager` and the SDK at a seeded root, but with nothing supplied they read the user's global `~/.claude` — which is a live gate-bypass hazard for inherited `permissions.allow` entries, recorded as a known gap in claude-code-provider.md. The env also carries `CLAUDE_CODE_EXECUTABLE` (claude backend only, set by the Claude adapter's `apply_spawn_env` when unset): the adapter delegates the model turn to `@anthropic-ai/claude-agent-sdk`, which needs a per-platform native Claude binary (~250 MB each) shipped as npm `optionalDependencies` that the website install omits — so the vendored closure does **not** include it and the SDK fails `session/new` with `Claude native binary not found for <platform>`. The SDK does **not** search PATH for `claude` itself (so the host merely having the external agent CLI installed is not enough), and bundling a quarter-GB binary per platform is not viable; instead `_resolve_claude_code_executable` finds an existing `claude` (`CLAUDE_CODE_EXECUTABLE` override → `mise which claude` → augmented PATH incl. `~/.toolbox/bin`, where a managed distribution may ship the external agent CLI) and the adapter forwards it to the SDK as `pathToClaudeCodeExecutable` (no version check). If none is found the var is left unset so the adapter's native-binary error surfaces rather than a guessed bad path. The warning is skipped when the SDK's own per-platform package (`@anthropic-ai/claude-agent-sdk-<platform>-<arch>[-musl]`) holds a `claude` file (`_sdk_bundles_native_binary`, which walks up from the adapter's entry script the way Node resolves it, starting from the script an npm Windows shim launches when the cached argv is that shim); otherwise it names the coming failure. An explicit operator-set value wins on every other launch. A required run's launch names the adapter's own build (`required_run_claude_code`), whatever value the operator set.
 - `"antigravity"` (`ACP_BACKEND_ANTIGRAVITY`): the ACP Registry's standalone
   `agy_acp_server` runtime, launched with its sibling `localharness_external`
@@ -4497,7 +4497,7 @@ initialization drain.
 `marks_pointers` says the pointer would reach this gateway, and returns the array
 unchanged otherwise. Both must hold: the engine is at or above
 `POINTER_MIN_ENGINE_VERSION` (0.66.117; read from
-`KasHarness.bundle_engine_version`, else `relay_engine_version`; a version gate
+`KasHarness.bundle_engine_version`; a version gate
 because no engine announces `mcpRegistryPointers`, though both 0.66.117 and 0.66.145
 read the mark); and this gateway holds the loopback listener (`set_listening`, so a port
 another process holds is never handed the calls). The listener is
@@ -4684,7 +4684,7 @@ several such sessions.
 
 Three `initialize` flags under `agentCapabilities._meta.kiro` are read; `mcpRegistryPointers` and `mcpOAuthClientSecret` each turn on a change to what the KAS projection sends. Only a literal `true` counts, and with the flag absent the request is byte-identical to one built without the module. `runtime_session_setup` hands `kas_engine_features.advertised(self._agent_capabilities)` to every harness's `session_extras` as `engine_features`; only `KasHarness` reads it, down to `kas_agents._project_mcp_servers`.
 
-- `mcpServerOAuth`: read, gates nothing. KAS 0.66.104 (kiro-agent #4599) keeps a `customAgents` entry's `oauth` block and announces no flag; engines before it drop the block and still start the server and the agent (measured on 0.66.33 and 0.66.91). So every remote entry's block is narrowed to `clientId` and `redirectUri` (`carry_oauth`, through `mcp_oauth_projection.wire_oauth`) and sent, whatever the engine announces, and a nested `oauth.oauthScopes` moves to the entry's own `oauthScopes`. `clientMetadataUrl` is not sent: without a `clientId` the engine would key that grant `<url>||cimd:<metadata url>`, and `mcp_grant_kas` reads only `<url>|`. `clientSecret` is never sent in the block: KAS strips it from config on purpose (kiro-agent's client wire rules), and engines before 0.66.104 write the raw `customAgents` payload into their session file. On an engine without `mcpOAuthClientSecret` a block that carries one names a confidential client the engine cannot complete (it exchanges with PKCE and no secret), and that block is withheld whole, with one log line naming the field; its `clientId` would otherwise stop the engine's own registration for a server that offers it. The session-start "oauth discarded" notice (`turn_spec_hooks`, `discards_mcp_oauth`) is on only where Crew knows the engine is older than 0.66.104 (`kas_engine_features.engine_discards_oauth`): the bundle route, whose engine version the harness records on the session handle (`KasHarness.bundle_engine_version` -> `kas_bundle_engine_version`). The relay's `initialize` carries no `agentInfo`, so there the spawn reads the engine version from kiro-cli's unpacked engine extract (`kas/<version>-<sha256>/` through kiro-cli 3.9, `runtime/<version>-<sha256>/kas/` from 3.10; `chat_runtime_sharing.relay_engine_version`, off the loop; a failed read is unknown and never fails the spawn) and records it the same way (`KasHarness.relay_engine_version` -> `kas_relay_engine_version`), judged by the same `engine_discards_oauth`; the bundle version wins when both are set. With the relay's engine version unread the notice stays off, except for a block Crew sends nothing from (`mcp_oauth_projection.oauth_withheld`: it names a `clientSecret`, or keeps no `clientId`, `redirectUri` or nested `oauthScopes`, such as a `clientMetadataUrl`-only block): that one is withheld on every engine, so every KAS session names its server (`withholds_oauth_secret`). The projection and the notice read the same `mcp_oauth_projection.wire_oauth`. The dashboard reads it through `agent_sdk.kas_engine.discards_mcp_oauth`, its side of the agent-SDK boundary. No session-level element needs `_meta.kiro.oauth`: on KAS the session array carries only stdio servers (`hoist_servers_for_session`), never a remote one.
+- `mcpServerOAuth`: read, gates nothing. KAS 0.66.104 (kiro-agent #4599) keeps a `customAgents` entry's `oauth` block and announces no flag; engines before it drop the block and still start the server and the agent (measured on 0.66.33 and 0.66.91). So every remote entry's block is narrowed to `clientId` and `redirectUri` (`carry_oauth`, through `mcp_oauth_projection.wire_oauth`) and sent, whatever the engine announces, and a nested `oauth.oauthScopes` moves to the entry's own `oauthScopes`. `clientMetadataUrl` is not sent: without a `clientId` the engine would key that grant `<url>||cimd:<metadata url>`, and `mcp_grant_kas` reads only `<url>|`. `clientSecret` is never sent in the block: KAS strips it from config on purpose (kiro-agent's client wire rules), and engines before 0.66.104 write the raw `customAgents` payload into their session file. On an engine without `mcpOAuthClientSecret` a block that carries one names a confidential client the engine cannot complete (it exchanges with PKCE and no secret), and that block is withheld whole, with one log line naming the field; its `clientId` would otherwise stop the engine's own registration for a server that offers it. The session-start "oauth discarded" notice (`turn_spec_hooks`, `discards_mcp_oauth`) is on only where Crew knows the engine is older than 0.66.104 (`kas_engine_features.engine_discards_oauth`): the bundle route, whose engine version the harness records on the session handle (`KasHarness.bundle_engine_version` -> `kas_bundle_engine_version`). Every KAS spawn runs Crew's own engine, so that record is the only engine version read; no reader of kiro-cli's unpacked engine exists. With the relay's engine version unread the notice stays off, except for a block Crew sends nothing from (`mcp_oauth_projection.oauth_withheld`: it names a `clientSecret`, or keeps no `clientId`, `redirectUri` or nested `oauthScopes`, such as a `clientMetadataUrl`-only block): that one is withheld on every engine, so every KAS session names its server (`withholds_oauth_secret`). The projection and the notice read the same `mcp_oauth_projection.wire_oauth`. The dashboard reads it through `agent_sdk.kas_engine.discards_mcp_oauth`, its side of the agent-SDK boundary. No session-level element needs `_meta.kiro.oauth`: on KAS the session array carries only stdio servers (`hoist_servers_for_session`), never a remote one.
 - `mcpRegistryPointers`: a user entry carrying the registry marker is sent to `customAgents` as a pointer instead of withheld, with `agent.mcp_registry_mode` on or off. The pointer (`kas_engine_features.registry_pointer`) is `{"type": "registry"}` plus the entry's launch `command` and `args`, because an engine that drops a marker with no command would drop the server; its `env`, `headers` and other fields stay out, and carrying `env` is a follow-up. Crew's own servers are never pointers, in either mode: they stay `stdio` so `hoist_servers_for_session` moves them to the session-level array and stamps the session token, which a pointer has no slot for. In registry mode they therefore keep the "no slot for the marker" warning and the session notice exactly as without the flag. Carrying the session token on a pointer is a follow-up.
 - `mcpOAuthClientSecret`: KAS 0.66.135 (kiro-agent #5160) announces it, and serves `_kiro/mcp/oauth/setClientSecret`, only to a client that declared `secretStorage` (`agent.kas_persist_mcp_sign_in`). Then the session's own agent gets each confidential block that keeps a `clientId` without its `clientSecret` (`carry_oauth` with `prereg_out`; `mcp_oauth_projection.sends_with_secret`), the harness hands the secrets out as `SessionExtras.mcp_prereg_clients` (only servers the final entry still declares with a url and `oauth.clientId`; never in `repr`; a block with no `clientSecret` takes the one the owner saved from the MCP Servers row, read off-loop from `crew.mcp.client-secret.<sha256(url, clientId, issuer)>` (keyed by the issuer the entry sends) by `kas_client_secret.stored_secret_reader` only on an engine that announces the flag, and a failed read logs its error class and sends none; such a `stored` client is sent one at a time per process (`runtime._mcp_prereg_lock`) with the vault's value at that moment, so a removed one is not sent; if it changes during the send, the engine's new copy is deleted while it still holds the value sent; and any client, a config one too, is skipped as already sent only while the engine's copy is still that same secret), and `kas_client_secret.deliver_prereg_clients` sends `{sessionId, serverName, clientSecret}` per server after `session/new` or `session/load`, once the session's queue exists and before anything holds the session: `_finish_create_session` sends them before it claims the session, on a late-start adoption too, and `load_session` sends them after `set_mode` activates the session's own agent (a re-open parked in the server-less start agent declares none of its servers before that) and evicts a resumed session whose send is cancelled, keeping its stored record. Both run after the mode is activated (`TestDeliveryOrder`). The engine stores the secret in Crew's vault (`kiro.mcp.client-secret.<hash>`) and reconnects the servers that use it, so a client's secret is not sent again while it is the last one that engine process took (`_mcp_prereg_sent` keeps one digest per url and client id, never a value, and is reset at each handshake); a secret restored after a change is sent again. A refused or failed send logs the server name and the error class or JSON-RPC code, never a message or value, and the session goes on. A sub-agent target's confidential block stays withheld: the request names a server of the session. The session notice reads the same flag (`agent_sdk.kas_engine.sends_mcp_client_secret` -> `sends_oauth_secret`), so a block the engine now receives is not named. The Connections page and `ACP_BACKENDS_REMOTE_MCP_OAUTH` do not change: they are read before any engine runs, so they cannot tell whether a chat's engine announces the flag.
 
@@ -7049,12 +7049,9 @@ agent resolves an absent config to a no-op backend — so Crew's own sandbox sta
 engaged for this backend and KAS is excluded from
 `ACP_BACKENDS_INTERNAL_SANDBOX`.
 
-**KAS bundle route: the same harness, no kiro-cli.** `agent.kas_bundle = true`
-makes `KasHarness.resolve_spawn` spawn the engine from Kiro Crew's OWN install
-instead of kiro-cli's relay. Unset, a packaged build prefers it (rule 1b in the
-route paragraph below, `acp/kas_build_default`, read from the build's own
-distribution stamp, never the update-channel file; see config.md's omitted-key
-departures); a saved value always wins. `kirocrew kas install` (`cli_kas.py` →
+**KAS engine: the same harness, no kiro-cli.** `KasHarness.resolve_spawn`
+spawns the engine from Kiro Crew's OWN install on every KAS spawn (the route
+paragraph below). `kirocrew kas install` (`cli_kas.py` →
 `acp/kas_bundle.py`) fetches the pinned version's manifest from `agent.kas_bundle_url`
 (`<base>/kas/<version>/manifest.json`; there is no "current" pointer, because the
 release's pin is the only version anything asks for), picks this
@@ -7234,8 +7231,7 @@ carries `host_auth=False` and `machine_auth`, and the engine reads the token fil
 itself; Crew only checks the path with `access(2)` and `stat(2)`. The engine's
 environment loses Crew's API key and every name in `agent.kas_machine_env_drop`.
 A missing cell or token file refuses the spawn before any install
-(`machine_cell_missing`, `machine_token_missing`), and machine mode runs on
-`agent.kas_bundle` only (`machine_route_not_bundle`). The dashboard's KAS sign-in
+(`machine_cell_missing`, `machine_token_missing`). The dashboard's KAS sign-in
 prompts (`chat_needs_sign_in`, the Agent Harness line's `bots_need_sign_in`) are not
 raised in machine mode (`kas_route.bundle_route_lacks_sign_in`, `crew_sign_in_lapsed`).
 The other is the opt-in `agent.kas_api_key_sign_in` with machine mode off, an empty
@@ -7258,51 +7254,60 @@ installed version against the release pin, the `install.json` path and its two
 entry points, the exact spawn argv, the vault as the only owner with Crew's own
 sign-in remedy) and asks nothing of kiro-cli there; `kirocrew kas status` is the
 same facts alone, and its `bundle route:` line reports the route the next spawn
-takes (`kas_bundle.kas_route()`, with doctor's `describe()` reason), never the
-stored `agent.kas_bundle` setting, which reads off on an automatic switch. With no engine installed, doctor first asks
+takes (`kas_bundle.kas_route()`, always Crew's own engine). With no engine installed, doctor first asks
 `agent_sdk.kas_bundle.require_loadable_host`, and on a host that cannot run the
 engine prints that cause as a ❌ `bundle:` row and an issue, without the first-chat
-download, `kirocrew kas install` or `auto-approve:` lines. The one predicate every kiro-cli-facing diagnostic shares is
-`agent_sdk.kas_bundle.kas_bundle_route()` -- KAS selected AND the bundle route
-(`agent.kas_bundle` on, or the automatic switch below), positive on both
-halves, computed at call time -- so doctor's
-Dependencies and Connectivity rows, its per-harness `kas auth:` row, the
-diagnostics bundle's `versions.txt` (`kiro_cli_version:` says the binary is not
-used; `kas_engine:` names the installed engine and the pin), `kirocrew update`'s
+download, `kirocrew kas install` or `auto-approve:` lines. The readers that report
+the engine itself (doctor's KAS backend section and its Dependencies and
+Connectivity rows, and the diagnostics bundle's `versions.txt` `kas_engine:` line,
+the installed engine and the pin) ask
+`agent_sdk.kas_bundle.kas_selected_for_a_role()`: KAS for any configured role,
+positive, computed at call time, so a Claude main beside KAS crewmates still
+reports the engine those crewmates need (doctor's kiro-cli rows also require no
+role on Kiro CLI). "Which roles run what" has one read,
+`crewmate_harness.configured_harness_choices(config)`: the main and crewmate
+backends, each Bot's pin and the members of an enabled failover chain.
+`kas_selected_for_a_role`, `kas_selected_for_every_role` (the KAS-only Node verdict
+of doctor and setup) and `kiro_cli_runs_anywhere` all read it, and
+`test_role_harness_choices.py` pins, per file, the config reads that still decide
+on the main harness alone, each with its reason, so a new one fails. The per-harness `kas auth:` row always reads
+the Crew vault, whichever role selects KAS. The predicate the other
+kiro-cli-facing steps share is `agent_sdk.kas_bundle.kas_bundle_route()` -- KAS
+as the main harness, positive, computed at call time, since every KAS spawn runs
+Crew's own engine -- so `versions.txt`'s `kiro_cli_version:` (the binary is not
+used, read through `kiro_cli_outside_installation`), `kirocrew update`'s
 and the unattended auto-apply's `kiro-cli update` step (skipped, the reason
 printed or logged: the route never runs kiro-cli; the engine the new release
 pins is installed by the release install every update path runs,
 `platform/release_apply.apply_release`, see [cli.md](cli.md) § The release is
 the unit of install) and the gateway's boot-time outdated-kiro-cli
-warning (skipped) all agree on when kiro-cli is not part of the installation, and all keep their
+warning (skipped whenever `kiro_cli_outside_installation` holds, so a Claude main
+beside KAS crewmates runs no leftover kiro-cli either) all agree on when kiro-cli is not part of the installation, and all keep their
 relay-route behaviour byte for byte when the predicate is false.
-`kas_bundle_route()`'s route half is `kas_bundle.kas_spawn_takes_bundle(agent)`,
-the one spelling over a loaded `agent` section. Its optional `pin` (a session's
-stored Bot pin, `crewmate_harness.route_pin`) reaches `resolve_kas_route(pin=...)`,
-so rule 2 is judged on that pin as the spawn judges it; the turn-start readiness
-gate (`dashboard/kiro_readiness._kas_bundle_turn_sync`) applies the same two halves
-inline, so one `kas_route(pin)` read also answers the relay's `crew_auth`. The sign-in owner
-(`auth.whoami.agent_owns_sign_in`) reads it behind the backend half and the vault;
-the install probe and spec `permissions` gate (`backend_install._kas_bundle_route`)
-and a `?backend=kas` model list (`crewmate_harness.models_route`) read it bare,
-because they describe KAS whatever the default backend is. The KAS harness reads
-`agent.kas_bundle` alone (`harness/kas._bundle_route_selected`): it is KAS whatever
-selected it, and `resolve_spawn` decides the automatic half itself. Pinned by
+`kas_bundle.kas_spawn_takes_bundle(agent)` answers True for any `agent` section
+and Bot pin. The turn-start readiness gate (`dashboard/kiro_readiness._kas_bundle_turn_sync`)
+asks only whether the session's backend is KAS and an engine is installed. The
+sign-in owner (`auth.whoami.agent_owns_sign_in`) is the backend half alone; the
+install probe and spec `permissions` gate (`backend_install._kas_bundle_route`)
+and a `?backend=kas` model list (`crewmate_harness.models_route`) answer the
+engine for KAS whatever the default backend is. Pinned by
 `test_kas_bundle_route_predicate.py`.
 
 **Where nothing runs kiro-cli, no reader spawns an installed one.**
-`crewmate_harness.kiro_cli_outside_installation(config=None)` is true when the
-default harness is KAS with `agent.kas_bundle` on, no configured choice runs
+`crewmate_harness.kiro_cli_outside_installation(config=None)` is true when no
+configured choice runs
 kiro-cli (`kiro_cli_runs_anywhere`: the crewmate backend, a Bot pin, an enabled
 failover member), no chat in this process was created on the Kiro CLI harness
 (`members_parts.member_sessions._SESSION_BACKEND_PICKS`), and this process started
 no session process on kiro-cli (`crewmate_harness.kiro_cli_session_started`, set by
-the Kiro CLI harness's `resolve_spawn`, the KAS relay plan and `AcpClient`'s kiro-cli
-spawn, never cleared: a live chat that inherited a Kiro CLI default records no pick
-and keeps that process after the default moves to KAS); an unreadable config and
-the automatic switch (`agent.kas_bundle` off) answer false, because the relay can
-come back there. It is stricter than `kas_bundle_route()` on purpose: the readers
-it gates also answer the turn gate of a Bot or chat on Kiro CLI. While it holds, an
+the Kiro CLI harness's `resolve_spawn` and `AcpClient`'s kiro-cli spawn, never
+cleared: a live chat that inherited a Kiro CLI default records no pick and keeps
+that process after the default moves to KAS); an unreadable config answers false.
+The main harness is not a condition: KAS runs Kiro Crew's own engine whichever
+role selects it and no other harness runs kiro-cli, so a Claude main beside KAS
+crewmates is outside the installation too. It is stricter than
+`kas_bundle_route()` on purpose: the readers it gates also answer the turn gate of
+a Bot or chat on Kiro CLI. While it holds, an
 installed kiro-cli is never run to describe this installation: the readiness probe
 (`kiro_prerequisite_probe._probe`) of an established install (first-run setup
 complete) treats it as absent, so `GET /api/kiro-prerequisite` answers what a host
@@ -7331,193 +7336,57 @@ route. One read stays: the spec `permissions` gate still asks an installed
 kiro-cli's `--version` (below), because a hand-run kiro-cli reads the same
 `~/.kiro/agents` files. Pinned by `test_kas_bundle_runs_no_kiro_cli.py`.
 
-**Choosing KAS takes Crew's own engine when kiro-cli cannot run** (decision
-[2026-10-30](../../decisions/2026-10-30-choosing-kas-runs-kiro-crews-own-engine-when-kiro-cli-cannot.md)).
-Choosing KAS means Kiro Crew's own engine and Kiro Crew's own sign-in. The
-route is `acp/kas_route.py`, one rule read by the harness and, through
-`agent_sdk.kas_bundle.kas_route()`, by every reader that describes a spawn:
-(1) `agent.kas_bundle` on is the bundle route; (1b) `agent.kas_bundle` unset
-in any build, a source checkout included
-(`acp/kas_build_default.kas_bundle_preferred_by_build`: a host
-`host_unsupported_reason()` clears, whatever `beacon.baked_distribution()` says;
-every source install path lays the engine down, see
-[install](../../guides/install.md)) is the bundle route once Kiro Crew's own
-sign-in is usable, or the engine already ran on the host, and the route is open
-to the switch (no `KIROCREW_KIRO_BIN`, no stored Kiro CLI pick, no first-switch
-or sharing-preview failure cooling down), reason `build_default`
-(`kas_route.build_default_selects_bundle`). On a host the engine already ran on
-with no usable Kiro Crew sign-in, the route names the reason rules 3 and 4 give
-instead when they also choose the bundle (`no_kiro_cli`, `kiro_cli_signed_out`;
-`kas_route.build_default_reason`), the one that host's first spawn named, so a
-sign-in reply, `kirocrew doctor` and `kirocrew kas status` keep one reason after
-the engine first runs; the harness's `spawn_route_reason` stays `build_default`,
-which picks the fallback on a failed start. kiro-cli's sign-in is never copied:
-a host signed in only to kiro-cli keeps the relay, and Settings offers the
-owner that sign-in (`crew_sign_in_moves_to_bundle`, `GET /api/kas-bundle`
-`sign_in_moves_to_engine`, read by the Kiro account tab and the KAS row; the
-chat's `KiroSignInPrompt` does not show for it). A saved
-`agent.kas_bundle` of either value turns the rule off. Two kinds of host,
-told apart by the marker `kas/engine-ran` (written by the gateway after the first
-engine start that succeeded, `remember_engine_ran`, inside the sign-in store's
-`kas` directory, which every sandbox mode masks and the file tools refuse, so
-sandboxed code cannot choose the host's kind; a linked `kas` directory is not
-trusted, and the data-home-root `kas_engine_ran` an older build wrote is ignored,
-so such a host counts as a first switch until its next engine start): on a FIRST SWITCH (the
-default moved the host and the engine never ran there) a start that cannot build
-its plan (`kas_build_default.build_default_plan`) or whose engine dies or leaves
-`initialize` unanswered (`runtime_spawn_entry._fell_back_from_preview_bundle`)
-runs that chat on kiro-cli once, says so in a notice row
-(`ENGINE_FALLBACK_NOTICE`, `LLMProvider.engine_fallback_notice`), and keeps new
-chats on kiro-cli for `FIRST_SWITCH_COOLDOWN_SECS`, each spawn the cooldown alone
-keeps there carrying the same notice (a chat may land on a later spawn than the
-one that failed, such as a pre-started session); a host ALREADY ON THE ENGINE
-(the marker, a saved `true`, or no usable relay) is fixed in place: the engine
-start is tried `ENGINE_RETRIES` more times `ENGINE_RETRY_DELAY_SECS` apart
-(`runtime_spawn_entry._spawn_retrying_engine_in_place`), then fails with the
-plain `ENGINE_DID_NOT_START` and the chat's own Resume, the cause in the log
-only, and kiro-cli is never offered; (2) a stored Kiro CLI pick is
-the relay, because it runs on KAS only where kiro-cli itself offers v3
-([2026-10-28](../../decisions/2026-10-28-a-kiro-cli-choice-runs-on-kas.md)):
-the session's own Bot pin (`agents.<name>.acp_backend == "kiro"`) when it has
-one, else `agent.acp_backend == "kiro"` (`acp_backend_stored_as_kiro`). The
-spawn reads the pin from `SpawnContext.harness_pin`. The provider factory
-computes it (`crewmate_harness.route_pin`) in the selection's order: an
-explicit `backend_override` outranks the pin, so an overridden session carries
-none. The provider carries it (`LLMProvider.harness_pin`) into the runtimes it
-builds, and a companion runtime takes its parent provider's
-(`_collect_parent_runtime_kwargs`). The pin is the process's, not one
-session's, which is sound because a pinned Bot's DM and worker sessions never
-claim a warm-pool process (`bypass_member`) and a companion serves one parent.
-A session with no pin (the member route included), and every reader that
-describes the installation rather than one spawn, reads the global pick;
-(3) no kiro-cli resolves: the bundle route; (4) kiro-cli resolves, its own
-sign-in is PROVEN absent (`kiro_cli_signed_out`: no `KIRO_API_KEY` inherited or
-in the data home's `.env`, and `identity_fingerprint` read kiro-cli's store
-definitively empty), and Crew's sign-in cannot stand in for it (no vault
-identity, or an entry that passes the launcher's own sign-in check: a
-`kiro-cli` below 3.0.0 with no `kiro-cli-chat` beside it,
-`crew_entry_skips_launcher`; from 3.0.0 `kiro-cli` is the chat binary itself,
-`kiro_cli.standalone_kiro_cli`): the bundle route; (5) otherwise the relay.
-Every unknown -- an unreadable store, a relocated store, a login the reader cannot
-identify, a kiro-cli lookup that raised -- keeps the relay, whose own error names
-the cause. An operator's `KIROCREW_KIRO_BIN` is never second-guessed
-(`kas_route.is_operator_override`), and it is recognised in every spelling the
-resolver hands it through: on Windows that is its `realpath`, which turns an 8.3
-short name such as `RUNNER~1` into the long one. A kiro-cli
-that cannot run the v3 engine is still the gateway floor's (KAS marked unservable,
-Kiro CLI selected) where the next KAS spawn takes the relay, tracked in issue
-26629. That includes a kiro-cli whose
-`acp --help` lists v3 but whose `acp --agent-engine v3` exits with "V3 is
-currently not supported on this system." before `initialize`
-(`acp/kas_engine_refusal.py`, one signature for every reader). Two places learn
-it. The floor, before it moves a stored Kiro CLI pick onto KAS, starts the v3
-engine of the kiro-cli a session spawn runs once, with stdin and stdout on
-`/dev/null` (`agent_sdk.kas_engine_start_verdict` over
-`kiro_cli.kas_relay_start_output`, 30 s cap; a healthy engine exits at EOF, about
-ten seconds measured on kiro-cli 3.1.0). A start the sandbox launcher refused (its
-own exit line in the output) is unknown and never recorded
-(`kiro_cli._launcher_refused`, [slack-gateway](slack-gateway.md)). The start runs outside the sandbox, so it
-runs only the pinned install's own path (`kas_engine_start_binary`); a kiro-cli
-reached only through `PATH` is never started, its record alone is read, and with
-nothing recorded its help verdict stands. The start runs in an empty private
-directory and leads its own process group, so a timed-out start is killed with
-the engine it launched, and a pick whose start did not finish stays on the v2
-launch with the unknown notice. A refusal is a
-gap like any other: KAS marked unservable, the pick kept on the v2 launch, the
-notice logged. Neither gap marks anything where the next KAS spawn takes the
-bundle route, configured or chosen automatically, because that spawn never runs
-kiro-cli: the floor asks the route (`agent_sdk.kas_bundle.kas_route`) just before
-it would mark KAS, for KAS roles with no stored Kiro CLI pick (rule 2 keeps a pick
-on the relay, so it is not asked), so a healthy host never pays for the route
-read. Every KAS runtime, whatever spawned it (a chat session, the
-background one-liners, a companion, doctor), records the same verdict from its
-pre-`initialize` stderr latch (`AcpRuntime._drain_stderr` →
-`kas_engine_refusal.record_refused_kas_start`): KAS marked unservable (not where
-KAS is the governance floor), the v3 evidence withdrawn
-(`revoke_kiro_cli_offers_kas`, so a promoted pick loads as Kiro CLI again), the
-KAS install probe evicted and the config watcher woken for a forced reload, so
-the next session takes the Kiro CLI launch instead of the same relay. A companion
-runtime's spawn retry stops on it (`agent_sdk.kas_start_was_refused`, so the
-application-side companion module stays off `kiro_crew.acp`). On top of that, all
-three startup-death paths of `providers/acp_runtime_start.py` read the latch and
-raise the non-retryable `AcpKasEngineRefused` instead of the generic "process
-exited" card. Both verdicts outlive the process: `kas_engine_start.json` in the
-data home keeps, per kiro-cli binary identity (path, mtime, size, keyed like the
-start check, so a runtime's refusal on a `PATH`-only kiro-cli is kept for that
-binary), whether its v3 engine started or was refused, so the start runs once per
-kiro-cli install, not
-once per process, and a new kiro-cli is checked again. A record that is there but
-cannot be read is never rewritten from nothing: the new verdict is not kept. The
-floor reads that
-record without starting anything when no stored pick is at stake, so after a
-restart a defaulted or chosen KAS on a refusing kiro-cli falls back before the
-first chat; otherwise it confirms from the help text alone. In an LTS build, where
-KAS is the governance floor and is never marked, the boot gate reads the same
-record on the relay route (`lts_boot.kas_unrunnable`, after a help verdict that is
-not a gap) as a hint, never as proof: a recorded refusal runs ONE fresh bounded v3
-start (`kas_engine_start_verdict(start=False, revalidate=True)`, which bypasses the
-in-process start cache). Only a refusal that start meets refuses a gateway start
-whose main sessions run KAS, and otherwise is kept in memory for the boot so each KAS
-session is refused at its own start (`lts_boot.refuse_unstartable_kas`), as a help
-gap is. A record that no longer reproduces is rewritten and the boot goes on, so an
-entry an agent wrote cannot refuse a gateway start; a `PATH`-only kiro-cli is never
-started, so a record for it proves nothing there.
-A process outside the
-gateway (`kirocrew chat`, `kirocrew run`, eval, consolidation) reads the same
-record before its config load, in `ensure_kiro_cli_kas_verdict`, when its stored
-backend runs KAS (the default or `"kas"`, `acp_backend_stored_runs_kas`) off the
-configured bundle route: a refusal on record marks KAS unservable there too (not
-where KAS is the governance floor, nor where the next KAS spawn takes the bundle
-route automatically: `kas_bundle.kas_route` is asked only once a refusal is on
-record) and logs the floor's notice, so the next `kirocrew chat`
-starts on Kiro CLI instead of spawning the refused relay again. The record is an
-ordinary sandbox-visible leaf: an entry an agent wrote can only keep KAS off (the
-Kiro CLI launch the policy already allows) or cost one refused start, which
-records the truth again. `kirocrew doctor`'s engine row reads the floor's own
-verdicts for a stored Kiro CLI pick; otherwise it reads the verdict for the binary
-its help row read, starting the engine only when none is recorded. Either way it
-prints the refusal as the engine gap.
-For a stored Kiro CLI pick, the rows that matter only to KAS sessions (spec
-permissions, tool names) print only where the floor moves the pick onto KAS: both
-verdicts pass and KAS is selectable here.
-The decision is per spawn, so a later kiro-cli install or sign-in moves the next
-process back. It is never silent: `kas_route.note_spawn_route` logs each change
-of route (WARNING when automatic) and keeps the last spawn's route in a process
-slot that `GET /api/kas-bundle` returns as `route` (the Agent Harness engine card
-says why Crew's engine runs) and that leads a KAS sign-in message written with
-no runtime in hand (`host_auth._with_kas_route`). The same reply carries
-`restart_pending`, which the handler decides: `agent.kas_bundle` is saved and a
-process that is already running keeps that slot's engine until the gateway
-restarts. Saved on, it is true while that slot is a relay, since every spawn takes
-the engine once it is saved on. Saved off, the handler compares the last spawn's
-engine with the route a spawn takes now: true only while the slot is a bundle and
-a spawn started now takes the relay, because where kiro-cli cannot run a restart
-keeps the engine. The engine card shows its restart line only then, and no
-restart pill. It is false before the first spawn and with nothing saved, and it
-judges the last spawn only: once a newer process has started on the saved engine
-it is false, though an older chat keeps its engine until the restart. The dashboard
-polls this reply, and its route and sign-in questions each ask the shared sign-in
-resolver, which reads kiro-cli's sign-in store (`lts_sign_in._kiro_cli_entry`, audit
-id `lts_sign_in.kiro_cli_store`, a synchronous SEL row per read). So the handler
-builds the whole reply in one worker thread inside
-`lts_sign_in.one_kiro_cli_store_read`: the first resolver read that returns answers
-every question in that reply and is audited as every read is, a read that raises is
-read and audited again, and the next reply reads afresh
-(`test/test_kas_bundle_sign_in_reads.py`). `GET /api/acp-backends` asks its sign-in
-questions (`acp_backend_status._sign_in_fields`) and `GET /api/models` its relay
-check (`models_kas_bundle._crew_sign_in_starts_spawn`) inside one such block each,
-under the same test. The relay check's own reader
-(`kas_route.kiro_cli_signed_out`, through `store_identity_fingerprint`, audit id
-`kiro_prerequisite.identity_fingerprint`) is shared in the same block through
-`lts_sign_in.kiro_cli_identity_read`: its first definitive answer serves every
-route question in the reply, and an answer that is not definitive is read again.
-Across replies it reuses the readiness service's kept answer while the store's
-stat is unchanged and the answer is under 60 s old (session.md, Read sharing;
-`test/test_identity_fingerprint_read_sharing.py`). A message for a runtime's own
-failure names the route that runtime's harness recorded (`KasHarness.spawn_route`,
-read as `AcpRuntime.kas_spawn_route`), never this slot, which another chat's spawn
-can move first; `kirocrew doctor` prints a `route:` row computed
-fresh. **The gateway installs a missing engine.** `acp/kas_engine_install.install_pinned_engine`
+**KAS runs only Kiro Crew's own engine** (decision
+[2026-12-17](../../decisions/2026-12-17-kiro-crew-runs-only-its-own-kas-engine-and-drops-kiro-cli.md),
+which supersedes the 2026-10-28 and 2026-10-30 entries; design in phase 3 of
+[rfc-kiro-crew-drops-kiro-cli](../../request-for-change/rfc-kiro-crew-drops-kiro-cli.md)). Choosing KAS means Kiro Crew's own pinned engine and Kiro Crew's own
+sign-in, and no KAS spawn ever runs kiro-cli's relay. `acp/kas_route.py` keeps one
+route, `kas_route.OWN_ENGINE` (`route` is `"bundle"`, `reason` is `""`,
+`automatic` is false), which `resolve_kas_route` answers with no IO whatever the
+environment, the kiro-cli install or a Bot pin say, and which every reader that
+describes a spawn reads through `agent_sdk.kas_bundle.kas_route()`.
+`KasHarness.resolve_spawn` always builds the engine's plan (`_bundle_spawn_plan`),
+installing the pinned engine first when no root has it; there is no fallback to
+kiro-cli and no cooldown. A failed engine start is fixed in place: it is tried
+`ENGINE_RETRIES` more times `ENGINE_RETRY_DELAY_SECS` apart
+(`runtime_spawn_entry._spawn_retrying_engine_in_place`), then fails with the plain
+`ENGINE_DID_NOT_START` and the chat's own Resume, the cause in the log only. A
+host the engine cannot run on (`kas_bundle.KasHostUnsupported`) gets the final
+refusal `AcpKasHostUnsupported` naming the cause. `KIROCREW_KIRO_BIN` and a stored
+Kiro CLI pick no longer move a KAS spawn: the variable still names the kiro-cli the
+Kiro CLI harness runs, and a stored `"kiro"` pick that the floor moves onto KAS
+(`kiro_cli_pick_backend`) runs Crew's own engine like any KAS session. A host
+signed in only to kiro-cli therefore signs in to Kiro Crew once: the engine asks
+Crew for its token (`_kiro/auth/getAccessToken`) and an empty vault is the
+engine's own sign-in failure, which the runtime maps to the Kiro sign-in prompt.
+kiro-cli's sign-in is never copied.
+
+`agent.kas_bundle` is ignored. A saved value is loaded into the field and saved
+back as written, so no config file is rewritten, and the loader logs once per
+process that it changes nothing (`loader_builders._note_kas_bundle_ignored`);
+`save()` keeps an undeclared key off disk. KAS machine mode needs no setting
+beyond its own keys, since every spawn is on Crew's engine. `GET /api/kas-bundle`
+reports `engine_choice: "engine"`, `choice_saved: true`, `engine_only: true` and
+`restart_pending: false`, and the Settings engine card disables its Kiro CLI
+option on `engine_only`. Nothing probes kiro-cli to decide a backend: no KAS
+spawn runs it, and a stored Kiro CLI pick reads as KAS (`backend_from_stored`;
+the Kiro CLI harness is removed).
+`lts_boot.kas_unrunnable` refuses an LTS start only when the engine is not
+installed and this host cannot run it. A KAS sign-in sentence is led by the one
+route (`host_auth.kas_sentence_route` reads back only `OWN_ENGINE`).
+
+`kas_route.note_spawn_route` logs the route once per process and keeps the last
+spawn's route in a process slot that `GET /api/kas-bundle` returns as `route` and
+that leads a KAS sign-in message written with no runtime in hand
+(`host_auth._with_kas_route`). The dashboard polls that reply, and its sign-in
+questions read the sign-in resolver inside `lts_sign_in.one_kiro_cli_store_read`
+(`test/test_kas_bundle_sign_in_reads.py`), as before. `GET /api/acp-backends` asks its
+sign-in questions (`acp_backend_status._sign_in_fields`) and `GET /api/models` its
+relay check (`models_kas_bundle._crew_sign_in_starts_spawn`) inside one such block
+each, under the same test. A message for a runtime's
+own failure names the route that runtime's harness recorded
+(`KasHarness.spawn_route`, read as `AcpRuntime.kas_spawn_route`); `kirocrew doctor`
+prints a `route:` row computed fresh. **The gateway installs a missing engine.** `acp/kas_engine_install.install_pinned_engine`
 runs in the gateway process, one install at a time (a process lock; a second
 caller waits and reads what the first laid down), for both callers: a KAS spawn
 on the bundle route and `POST /api/kas-bundle/install`. Inside an agent sandbox
@@ -7573,11 +7442,11 @@ it reads the newest live provider in the shared `acp` namespace, which after a
 hot switch of `agent.acp_backend` can be a retained kiro-cli session whose own
 list (`auto` alone, say) would hide models the bundle account has.
 
-**A broken kiro-cli engine copy is moved aside once.** kiro-cli unpacks the KAS engine into `<its data dir>/kas/<version>-<sha256>/` and afterwards only checks that the directory exists, so a copy whose `node_modules` is missing or unreadable (a home directory copied to another machine) makes every relay start exit with `failed to canonicalize KAS server path: <dir>/node_modules/@kiro/agent/dist/server/acp-server.js`, and kiro-cli never unpacks again on its own (issue 33762). `runtime_spawn_entry.spawn` routes a KAS runtime's start (`acp_backend == ACP_BACKEND_KAS`, a declared identity test in `test_harness_parity.py`) through `_spawn_admitted_repairing_kas_extract`; every other harness, Kiro CLI included, starts exactly as before. On a KAS start: when a start fails and `_drain_stderr` latched that line before the first session (`_kas_extract_server_path`, latched whatever `recording_allowed` says, so temporary and incognito sessions are covered; printed only by kiro-cli, so only the relay route), `acp/kas_extract_repair.repair` moves `<version>` to `<data dir>/<version>.kas-broken-<UTC stamp>` (outside `kas/`, whose untracked entries kiro-cli deletes at its next start) under a process lock and the handle revives and starts once more (`_revive_after_failed_start`). The kiro-cli start a failed first switch or sharing-preview engine start falls back to (`_fell_back_from_preview_bundle`) reads the same extract, so a fallback start that latches the line takes this same repair and the same one start after it, and a first switch that then starts carries the fallback's chat notice. It renames only when the path parses to that layout with a real `<version>` name (not empty, `.` or `..`), the `kas` directory resolves to `<kiro-cli data dir>/kas` (`identity_stores.state_db_candidates`; a linked `kas` is refused), `<version>` is a real directory and not a link or junction (`platform_compat_links.is_link_or_junction`), nothing in `<version>` changed in the last `MIN_EXTRACT_AGE_SECS` (60 s, so another process's unpack is left alone), the server path does not resolve, and `agent.kas_repair_kiro_cli_extract` is on (default on, read fail-closed: a raised or degraded config load, or a non-boolean value, does not rename). A `<version>` already gone counts as repaired by a concurrent start. Otherwise, or when the second start fails the same way, the failing start's error (on a fallback, the relay start's) propagates with the runtime's `kas_extract_broken_message()` set; the provider's startup-death translation raises it as `AcpKasExtractBroken` (non-retryable, `user_worded`) beside `AcpDelegateLaunchFailed`, and `kas_extract_repair.note_blocked` records the directory so `session_pool`'s fill loop stops respawning a pool whose provider is KAS on the relay route (`agent_sdk.kas_floor_wait.kas_extract_held` -> `warm_pool_held`: `is_kas_backend`, and the last KAS spawn not on the bundle route) until the directory is moved or repaired; pools on other backends keep filling. None of this runs on a start that succeeds, and the warm-pool check reads one module slot unless a broken copy was recorded, so a healthy host makes no extra filesystem call.
+**A broken kiro-cli engine copy is moved aside once.** kiro-cli unpacks the KAS engine into `<its data dir>/kas/<version>-<sha256>/` and afterwards only checks that the directory exists, so a copy whose `node_modules` is missing or unreadable (a home directory copied to another machine) makes every relay start exit with `failed to canonicalize KAS server path: <dir>/node_modules/@kiro/agent/dist/server/acp-server.js`, and kiro-cli never unpacks again on its own (issue 33762). `runtime_spawn_entry.spawn` routes a KAS runtime's start (`acp_backend == ACP_BACKEND_KAS`, a declared identity test in `test_harness_parity.py`) through `_spawn_admitted_repairing_kas_extract`; every other harness, Kiro CLI included, starts exactly as before. On a KAS start: when a start fails and `_drain_stderr` latched that line before the first session (`_kas_extract_server_path`, latched whatever `recording_allowed` says, so temporary and incognito sessions are covered; printed only by kiro-cli, so only the relay route), `acp/kas_extract_repair.repair` moves `<version>` to `<data dir>/<version>.kas-broken-<UTC stamp>` (outside `kas/`, whose untracked entries kiro-cli deletes at its next start) under a process lock and the handle revives and starts once more (`_revive_after_failed_start`). No KAS start runs kiro-cli (`acp/kas_route.py`), so on this build the latch stays empty and the repair never runs; it is kept until the Kiro CLI harness and its helpers are removed. It renames only when the path parses to that layout with a real `<version>` name (not empty, `.` or `..`), the `kas` directory resolves to `<kiro-cli data dir>/kas` (`identity_stores.state_db_candidates`; a linked `kas` is refused), `<version>` is a real directory and not a link or junction (`platform_compat_links.is_link_or_junction`), nothing in `<version>` changed in the last `MIN_EXTRACT_AGE_SECS` (60 s, so another process's unpack is left alone), the server path does not resolve, and `agent.kas_repair_kiro_cli_extract` is on (default on, read fail-closed: a raised or degraded config load, or a non-boolean value, does not rename). A `<version>` already gone counts as repaired by a concurrent start. Otherwise, or when the second start fails the same way, the failing start's error propagates with the runtime's `kas_extract_broken_message()` set; the provider's startup-death translation raises it as `AcpKasExtractBroken` (non-retryable, `user_worded`) beside `AcpDelegateLaunchFailed`, and `kas_extract_repair.note_blocked` records the directory so `session_pool`'s fill loop stops respawning a pool whose provider is KAS on the relay route (`agent_sdk.kas_floor_wait.kas_extract_held` -> `warm_pool_held`: `is_kas_backend`, and the last KAS spawn not on the bundle route) until the directory is moved or repaired; pools on other backends keep filling. None of this runs on a start that succeeds, and the warm-pool check reads one module slot unless a broken copy was recorded, so a healthy host makes no extra filesystem call.
 
 **A signed-out backend holds the warm pool.** A pool start that fails with `AcpAuthRequired` would fail the same way on every health sweep until someone signs in, so `session_pool`'s fill loop records it (`agent_sdk.kas_floor_wait.note_warm_pool_start_failed` -> `acp/kiro_signin_hold.note_signed_out`) under the pool provider's backend id, and `warm_pool_start_held` skips the start while that backend's hold runs, alongside `kas_extract_held`. A start on the same backend that gets a session (`providers.acp_runtime_start._start_kiro_runtime`) releases it, so the next sweep after a chat turn on a renewed sign-in fills the pool. With nothing else starting, the hold lapses after 60 s, the pool tries once, and each further failure doubles the hold up to 15 min. The hold is keyed by backend, so one harness's sign-in neither holds nor releases another's pool.
 
-**Setup and the install probe follow the route.** On the bundle route (`agent.kas_bundle` on, or the automatic switch above), KAS never runs kiro-cli, so the two places that decide "is KAS usable on this host" ask the engine instead of the binary: `agent_sdk.backend_install._probe_kas` answers `installed` when `installed_bundle()` finds the pinned engine or when this host can run the engine the first spawn will install (`_engine_installable_here`: the platform keys and the glibc floor, no network), and `missing` with the one component `COMPONENT_KAS_BUNDLE` (and `kirocrew kas install` as the install command) only on a host that cannot run it, consulting kiro's resolver on neither path; and `KiroPrerequisiteService.record_independent_backend_setup("kas")` records first-run completion on the same rule, deciding the route through the shared `agent_sdk.kas_bundle.kas_bundle_route()` (its callers pass the configured backend, so the predicate's backend half is already settled there), spawning no `--version` / `acp --help` probe. A host with no kiro-cli at all therefore completes setup and gets its engine when the gateway starts: `acp/kas_engine_startup.ensure_engine_at_startup` (post-bind, off the loop) installs a missing pin through the same single-flight installer whatever `agent.kas_bundle` says, and a failure is logged as an error and held as the install state's `error` while the gateway keeps serving (the engine guarantee, #39623). The first chat retries it. The dashboard's install handler evicts the KAS probe (`forget_probe`) when an install lands, so the Agent Harness row flips without waiting out the probe TTL. With the switch off both checks are unchanged: KAS is kiro-cli's relay and its verdict is a copy of kiro's. **The spec `permissions` block follows the route too.** Crew's auto-approve list reaches KAS's policy engine as the spec's `permissions` block, and the one writer (`agent_materialization/auto_approve._write_derived_permissions`, gate `_spec_permissions_accepted`) writes it only when every program that may read the spec accepts it. With the switch off that is the installed kiro-cli alone (`kiro_cli.spec_permissions_supported(installed_kiro_cli_version())`, floor 2.23.0). With `agent.kas_bundle` on it is the installed engine bundle (`installed_bundle().version` through `kas_pin.engine_spec_permissions_supported`, floor `KAS_SPEC_PERMISSIONS_MIN_ENGINE_VERSION` (0.66.33, the engine release the block was measured against; `test_kas_pin` keeps the floor at or below the pin so a stock install always passes)), and also kiro-cli whenever one is installed (`kiro_cli.kiro_cli_installed`: a `resolve_kiro_cli` stat, never a spawn; a lookup that raises counts as installed; the doctor row reads the same predicate): the switch changes only the kas backend, and kiro-cli reads the same `~/.kiro/agents` files for a native Kiro session, a member on kiro, or a hand-run `kiro-cli`, where a release below its floor refuses the whole spec. A kiro-cli-free host is never version-probed and gets the block from the engine alone. The gate fails closed the way kiro-cli's does: no engine installed, or an engine below the floor (one selected through `KIROCREW_KAS_VERSION`), is an unknown reader and the block is withheld (an inherited block is removed, as on the relay route). `kirocrew doctor`'s bundle branch (`_report_kas_bundle_spec_permissions`) prints the `auto-approve:` row from the same predicates — written when the engine accepts and no installed kiro-cli refuses, withheld with the floor and the remedy when the engine is below it, withheld without a second issue when nothing is installed, and withheld naming kiro-cli and its update when an installed kiro-cli is old or unprobeable. The switch is read on every spec write through the install probe's own reader (`agent_sdk.backend_install._kas_bundle_route`) and never cached by the writer; a config that cannot be loaded selects the relay gate.
+**Setup and the install probe follow the engine.** KAS never runs kiro-cli, so the two places that decide "is KAS usable on this host" ask the engine instead of the binary: `agent_sdk.backend_install._probe_kas` answers `installed` when `installed_bundle()` finds the pinned engine or when this host can run the engine the first spawn will install (`_engine_installable_here`: the platform keys and the glibc floor, no network), and `missing` with the one component `COMPONENT_KAS_BUNDLE` (and `kirocrew kas install` as the install command) only on a host that cannot run it, consulting kiro's resolver on neither path; and `KiroPrerequisiteService.record_independent_backend_setup("kas")` records first-run completion on the same rule, deciding the route through the shared `agent_sdk.kas_bundle.kas_bundle_route()` (its callers pass the configured backend, so the predicate's backend half is already settled there), spawning no `--version` / `acp --help` probe. A host with no kiro-cli at all therefore completes setup and gets its engine when the gateway starts: `acp/kas_engine_startup.ensure_engine_at_startup` (post-bind, off the loop) installs a missing pin through the same single-flight installer whatever `agent.kas_bundle` says, and a failure is logged as an error and held as the install state's `error` while the gateway keeps serving (the engine guarantee, #39623). The first chat retries it. The dashboard's install handler evicts the KAS probe (`forget_probe`) when an install lands, so the Agent Harness row flips without waiting out the probe TTL. With the switch off both checks are unchanged: KAS is kiro-cli's relay and its verdict is a copy of kiro's. **The spec `permissions` block follows the engine.** Crew's auto-approve list reaches KAS's policy engine as the spec's `permissions` block, and the one writer (`agent_materialization/auto_approve._write_derived_permissions`, gate `_spec_permissions_accepted`) writes it only when the program that reads the spec accepts it. KAS runs Crew's own engine, so the engine's version alone decides (`_bundled_engine_accepts_permissions`): `installed_bundle().version` through `kas_pin.engine_spec_permissions_supported`, floor `KAS_SPEC_PERMISSIONS_MIN_ENGINE_VERSION` (0.66.33, the engine release the block was measured against; `test_kas_pin` keeps the floor at or below the pin so a stock install always passes). With no engine installed yet the release's pinned version answers, since the first KAS spawn installs it, so a spec written before that install keeps the operator's deny and ask rules. No harness runs kiro-cli, so an installed kiro-cli is not a reader and never withholds the block. An engine below the floor (one selected through `KIROCREW_KAS_VERSION`) withholds it, and an inherited block is removed. `kirocrew doctor`'s bundle branch (`_report_kas_bundle_spec_permissions`) prints the `auto-approve:` row from the same predicate: written when the installed engine accepts; with no engine installed, the pinned engine's verdict, named as the pin, with no second issue; and withheld with the floor and the remedy when the installed engine is below it.
 
 **Hooks on the bundle route: the same events, in the same shapes.** Kiro Crew's PreToolUse gate (`HookManager.on_tool_call`, reached through `hook_gate_kwargs`) and its SEL tool records are fed by three engine frames -- the `tool_call` update, the `session/request_permission` request and the `tool_call_update` frames through `completed` -- not by the `_kiro/hooks/*` surface, which the handshake announces on neither route: `KasHarness.client_capabilities` is the one `KAS_CLIENT_CAPABILITIES` constant with no route branch, so the engine asks for no hook on either and `kas_wire.hooks_announced()` is false for both. Measured live (2026-10-17) on the pinned 0.66.33 engine spawned by the bundle argv through a gateway with `agent.kas_bundle = true` and `KIROCREW_ACP_RECORD_FRAMES` set, one shell call (`run_command`) produced: a `tool_call` with `kind: execute`, `rawInput.command` and `_meta.kiro.toolOrigin: default`; a `session/request_permission` whose `_meta.kiro` carries `toolId: run_command`, `command`, `consent {capability: shell, resource, askType: implicit, triggeringResource, workspaceRoot}` and `consentRound`, with the four options `accept` / `always-accept` / `reject` / `always-reject`; and `tool_call_update` frames `in_progress`, `in_progress`, `completed` with `rawOutput {output, exitCode, message}`. Key path by key path those are the relay capture's shapes (`test/fixtures/acp_frames/kas/session.jsonl`, 0.63.3 through `kiro-cli acp --agent-engine v3`). Replayed through the same dispatch, both routes hand the gate the same permission event (`harness_tool_id` and trusted `mcp_tool_name` `run_command`, `is_shell`, `shell_classified`, `raw_params_trusted`, the same option ids) and the gate reaches the same decision; on the live run the SEL recorded the call through the dashboard dispatcher as `tool_invocation` `invoked`, `auto_approved`, then `refined` for each update, and the engine ran the command only after Crew answered the request. Nothing was adapted: the bundle route reaches the existing seam unchanged. The capture is `test/fixtures/acp_frames/kas/bundle-tool-path.jsonl` (its `_meta` names the spawn and the id reduction) and `test/test_kas_bundle_hooks_parity.py` pins the parity frame class by frame class, through `hook_gate_kwargs`, and through the gate's decision. Two differences from the 0.63.3 capture are engine-version, not route -- the relay forwards session frames byte for byte, so neither can be the relay's doing: 0.66.33 emitted an engine-internal `tool_call` of `kind: other` with `_meta.kiro.toolId: fetch_cloud_config` before the first prompt (the 0.66.117 capture shows none), and the completed update's `content[].text` is the `rawOutput.message` text rather than the JSON rendering of `rawOutput`; the parsed `tool_result` event has the same fields either way. The agent-spec `postToolUse` matcher is compared with the call's title on both routes, because the finished call names no tool (the same `spec_hooks` warning the relay logs).
 

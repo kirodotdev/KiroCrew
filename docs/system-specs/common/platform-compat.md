@@ -1053,9 +1053,8 @@ On every exit of a claimed boot the producer, not the task wrapper, writes
 spawning a gateway then publishes a `finished` receipt with its exit code,
 under the claim lock and only over its own unchanged `preparing` record. An
 escaped exception or an unproven Job drain withholds that receipt and leaves
-`preparing`. `finished` certifies that no gateway was spawned; it does not
-cover a descendant of a process started before any lifetime Job existed (the
-child-viability probe), the same residual the ready path accepts.
+`preparing`. `finished` certifies that no gateway was spawned; the boot starts
+no agent child before the lifetime Job exists.
 
 `stop` retires an unspawned (`preparing` or `finished`) generation only after
 proving its producer gone. It opens the producer by pid and creation identity

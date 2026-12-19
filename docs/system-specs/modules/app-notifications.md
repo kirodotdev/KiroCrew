@@ -327,8 +327,6 @@ built-in now names (`skill_set_aside`, `slack/gateway_runtime/service_boot.py::_
 with the skill's `name` and the `path` the copy was moved to);
 and the note that Kiro Crew asked KAS to turn its telemetry off and cannot confirm
 it did (`kas_telemetry_unconfirmed`, `agent_sdk/kas_telemetry_notice.py::deliver`);
-and the note that a stored Kiro CLI pick now runs on Kiro Agent
-(`kiro_cli_on_kas`, `kiro_on_kas_notice.py::deliver_when_floor_lands`);
 and the note that unpinned Bots now follow the Settings harness instead of Kiro Agent
 (`bots_follow_settings_harness`, `crewmate_harness_notice.py::deliver_moved`, with the
 `harness` param);
@@ -386,7 +384,6 @@ and `NotificationDetailPanel.linkLabel.test.tsx` its copy and link label in Engl
 `test_heartbeat_deliver_default.py` pins the heartbeat id and its English title;
 `test_slack_gateway_more_coverage.py` pins the skill set-aside id, its params and its English;
 `test_kas_telemetry_notice.py` pins the KAS telemetry id and its English;
-`test_kiro_on_kas_notice.py` pins the Kiro CLI on Kiro Agent id and its English;
 `test_crewmate_harness_inherit.py` pins the Bots-follow-Settings id, its param and its English;
 `test_terminal_handler_child_process.py` pins each terminal exit id, its param and its English;
 `test_chat_trust_restart_notice.py` pins each restart mode id, its param and its English;

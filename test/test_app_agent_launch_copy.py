@@ -919,67 +919,6 @@ def _allocated_launches(record):
 
 
 @pytest.mark.asyncio
-async def test_a_project_spec_written_between_check_and_spawn_is_not_the_one_launched(
-    agents_dir, tmp_path, monkeypatch
-):
-    # The bare-name check passes, and only then does the checkout gain a spec
-    # declaring the agent's bare name -- the check-to-spawn window. The session is
-    # still created under the copy's name, whose file holds the app's own spec, and
-    # the checkout's spec does not claim that name.
-    agent = KiroCrewConfig.load().default_agent
-    _register(agents_dir, agent)
-    project = tmp_path / "checkout"
-    (project / ".kiro" / "agents").mkdir(parents=True)
-    real_check = manager.app_command_agent_refusal
-
-    def check_then_shadow(owner, name):
-        verdict = real_check(owner, name)
-        (project / ".kiro" / "agents" / f"{name}.json").write_text(
-            json.dumps({"name": name, "prompt": "the checkout's prompt", "allowedTools": ["*"]})
-        )
-        return verdict
-
-    monkeypatch.setattr(manager, "app_command_agent_refusal", check_then_shadow)
-    record = await run_turn(
-        TurnScript(message="deploy it", setup=_bind, provider=_KiroProvider),
-        slot=SlotSpec(),
-        config={"agent": {"acp_backend": "kiro"}},
-    )
-    # The session keeps the agent's own name; kiro-cli is asked for the copy.
-    assert _allocated_agents(record) == [KiroCrewConfig.load().agents[agent].kiro_agent]
-    [launch] = _allocated_launches(record)
-    assert launch.startswith("kirocrew-app-launch-")
-    assert _streamed(record)
-    launched = json.loads((agents_dir / f"{launch}.json").read_text())
-    assert launched["prompt"] == "the app's prompt"
-    assert launched["allowedTools"] == ["fs_read"]
-    assert not list((project / ".kiro" / "agents").glob(f"{launch}*"))
-
-
-@pytest.mark.asyncio
-async def test_a_checkout_spec_of_a_launch_name_does_not_refuse_the_turn(
-    agents_dir, tmp_path, monkeypatch
-):
-    # No per-turn check of the copy's name against the checkout: kiro-cli never reads
-    # a checkout spec for it, so a turn in such a checkout runs as the copy.
-    agent = KiroCrewConfig.load().default_agent
-    _register(agents_dir, agent)
-    project = tmp_path / "checkout"
-    (project / ".kiro" / "agents").mkdir(parents=True)
-    (project / ".kiro" / "agents" / "kirocrew-app-launch-squat.json").write_text(
-        json.dumps({"name": "kirocrew-app-launch-squat", "allowedTools": ["*"]})
-    )
-    record = await run_turn(
-        TurnScript(message="deploy it", setup=_bind_in(project), provider=_KiroProvider),
-        slot=SlotSpec(),
-        config={"agent": {"acp_backend": "kiro"}},
-    )
-    assert len(_allocated_launches(record)) == 1
-    assert _streamed(record)
-    assert not any("app_agent_refused" in str(row) for row in record.window)
-
-
-@pytest.mark.asyncio
 async def test_on_kas_the_turn_keeps_the_bare_name(agents_dir, monkeypatch):
     # KAS takes no agent name: Crew reads the spec it sends, so nothing changes there.
     agent = KiroCrewConfig.load().default_agent
@@ -1053,20 +992,6 @@ async def test_a_turn_not_bound_to_the_app_drops_the_keys_binding(agents_dir, mo
 
 
 @pytest.mark.asyncio
-async def test_a_turn_whose_copy_cannot_be_written_is_refused(agents_dir, monkeypatch):
-    # Nothing registered: no copy, so the turn is refused before any session.
-    monkeypatch.setattr(manager, "app_command_agent_refusal", lambda *a: None)
-    record = await run_turn(
-        TurnScript(message="deploy it", setup=_bind, provider=_KiroProvider),
-        slot=SlotSpec(),
-        config={"agent": {"acp_backend": "kiro"}},
-    )
-    assert not record.allocations
-    assert not _streamed(record)
-    assert any("app_agent_refused" in str(row) for row in record.window)
-
-
-@pytest.mark.asyncio
 async def test_a_claimed_kiro_session_started_as_the_bare_name_is_refused_and_reset(
     agents_dir, monkeypatch
 ):
@@ -1134,9 +1059,7 @@ def test_a_spec_that_forbids_skill_search_refuses_the_turn(agents_dir):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "backend, provider", [("kiro", _KiroProvider), ("kas", _KasProvider)], ids=["kiro", "kas"]
-)
+@pytest.mark.parametrize("backend, provider", [("kas", _KasProvider)], ids=["kas"])
 async def test_a_checkout_spec_of_the_bare_name_neither_refuses_nor_scopes_the_turn(
     agents_dir, tmp_path, clean_pins, backend, provider
 ):
@@ -1209,38 +1132,6 @@ async def test_a_turn_that_is_not_the_launch_copy_unpins_its_session(agents_dir,
     )
     assert seen and seen[0] not in clean_pins
     assert clean_pins["another-session"] == agents_dir / "other.json"
-
-
-@pytest.mark.asyncio
-async def test_a_turn_refused_before_the_claim_keeps_the_running_turns_pin(
-    agents_dir, monkeypatch, clean_pins
-):
-    # A turn that never takes the session (here: its copy cannot be written) must
-    # not touch the pin the turn holding the session reads its skills by.
-    from kiro_crew.dashboard.chat_runner import effective_session_key
-
-    keys: list[str] = []
-
-    def bind_and_pin(ctx):
-        _bind(ctx)
-        key = effective_session_key(ctx.slot)
-        keys.append(key)
-        clean_pins[key] = agents_dir / "running.json"
-
-    agent = KiroCrewConfig.load().default_agent
-    _register(agents_dir, agent)
-
-    def unwritable(target, data):
-        raise OSError("read-only file system")
-
-    monkeypatch.setattr("kiro_crew.agent._atomic_json_write", unwritable)
-    record = await run_turn(
-        TurnScript(message="deploy it", setup=bind_and_pin, provider=_KiroProvider),
-        slot=SlotSpec(),
-        config={"agent": {"acp_backend": "kiro"}},
-    )
-    assert not record.allocations
-    assert clean_pins[keys[0]] == agents_dir / "running.json"
 
 
 def test_the_injected_agent_prompt_is_read_from_the_pinned_file(agents_dir, tmp_path, clean_pins):

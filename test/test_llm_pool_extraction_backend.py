@@ -38,7 +38,7 @@ AGENT_VALUES = [None, "", "kiro", KAS, CLAUDE, CODEX, OPENCODE, "no-such-harness
 @pytest.fixture(autouse=True)
 def _registry(_floor_monkeypatch):
     for name in ("_baseline", "_selectable"):
-        _floor_monkeypatch.setattr(acp_backends, name, {KIRO, KAS, CLAUDE, CODEX, OPENCODE})
+        _floor_monkeypatch.setattr(acp_backends, name, {KAS, CLAUDE, CODEX, OPENCODE})
     # This host's sandbox verdict is not under test: no harness is refused unless a test says so.
     _floor_monkeypatch.setattr(
         extraction_backend, "configured_harness_sandbox_mode", lambda _b: "auto"
@@ -55,6 +55,14 @@ def _sessions(bg_backend: str | None) -> object:
     )
 
 
+def _answer(*args: object, **kwargs: object) -> object:
+    """``_get_acp_backend``'s answer, or ``"refused"`` for its named refusal."""
+    try:
+        return _get_acp_backend(*args, **kwargs)  # type: ignore[arg-type]
+    except llm_pool_mod.KnowledgeHarnessUnavailable:
+        return "refused"
+
+
 def _config(agent: object, pick: object = None, **knowledge: object) -> dict:
     data: dict = {"agent": {} if agent is None else {"acp_backend": agent}}
     data["knowledge"] = dict(knowledge)
@@ -69,15 +77,15 @@ class TestNoChoice:
     @pytest.mark.parametrize("agent", AGENT_VALUES)
     def test_an_absent_or_empty_key_answers_as_before(self, agent, pick, bg):
         sessions = _sessions(bg)
-        before = _get_acp_backend(_config(agent), sessions=sessions)
-        assert _get_acp_backend(_config(agent, pick), sessions=sessions, pick_key=KEY) == before
+        before = _answer(_config(agent), sessions=sessions)
+        assert _answer(_config(agent, pick), sessions=sessions, pick_key=KEY) == before
 
     @pytest.mark.parametrize("pick", ["kiro", KAS, CLAUDE, CODEX, OPENCODE, "typo"])
     @pytest.mark.parametrize("agent", AGENT_VALUES)
     def test_a_pool_without_the_key_never_reads_it(self, agent, pick):
         # A pool built without backend_key: the harness and the model stay put.
         sessions = _sessions(KAS)
-        assert _get_acp_backend(_config(agent, pick), sessions=sessions) == _get_acp_backend(
+        assert _answer(_config(agent, pick), sessions=sessions) == _answer(
             _config(agent), sessions=sessions
         )
         with patch.object(llm_pool_mod, "_knowledge_spec_model", return_value="chat-model"):
@@ -115,10 +123,11 @@ class TestAPick:
         assert built[0]["acp_backend"] == CLAUDE
         assert built[0]["backend_key"] == KEY
 
-    def test_a_pick_that_cannot_run_takes_the_existing_fallback(self):
+    def test_a_pick_that_cannot_run_is_refused(self):
         # Codex fails the zero-tool question; KAS has no path without a session manager.
-        assert _get_acp_backend(_config(KAS, CODEX), pick_key=KEY) == KIRO
-        assert _get_acp_backend(_config(CLAUDE, KAS), pick_key=KEY) == KIRO
+        # There is no Kiro CLI harness to fall back to.
+        assert _answer(_config(KAS, CODEX), pick_key=KEY) == "refused"
+        assert _answer(_config(CLAUDE, KAS), pick_key=KEY) == "refused"
 
     def test_a_kas_pick_runs_where_the_background_runtime_runs_kas(self):
         assert _get_acp_backend(_config(KAS, KAS), sessions=_sessions(KAS), pick_key=KEY) == KAS
@@ -131,27 +140,13 @@ class TestAPick:
 
 class TestAKiroCliPick:
     @pytest.mark.parametrize("agent", [None, KAS, CLAUDE, "kiro"])
-    def test_an_allowed_kiro_pick_never_reaches_the_fallback(self, monkeypatch, agent):
-        monkeypatch.setattr(
-            llm_pool_mod, "_kiro_fallback", lambda reason: pytest.fail(f"fallback: {reason}")
-        )
-        assert _get_acp_backend(_config(agent, "kiro"), pick_key=KEY) == KIRO
+    @pytest.mark.parametrize("bg", [KAS, CLAUDE], ids=["chats-on-kas", "chats-elsewhere"])
+    def test_a_kiro_pick_runs_on_kas_in_the_gateway(self, agent, bg):
+        """A "kiro" pick reads as KAS, and the gateway runs it on KAS either way."""
+        assert _get_acp_backend(_config(agent, "kiro"), sessions=_sessions(bg), pick_key=KEY) == KAS
 
-    def test_it_runs_on_kas_beside_a_stored_kiro_pick_on_the_relay(self, monkeypatch):
-        monkeypatch.setattr(extraction_backend, "kiro_cli_pick_backend", lambda: KAS)
-        config = _config("kiro", "kiro")
-        assert _get_acp_backend(config, sessions=_sessions(KAS), pick_key=KEY) == KAS
-
-    @pytest.mark.parametrize(
-        ("agent", "pick_backend", "bg"),
-        [(KAS, KAS, KAS), ("kiro", KIRO, KAS), ("kiro", KAS, None)],
-        ids=["chats-chose-kas", "no-v3-verdict", "runtime-not-on-kas"],
-    )
-    def test_it_keeps_the_kiro_cli_launch_otherwise(self, monkeypatch, agent, pick_backend, bg):
-        monkeypatch.setattr(extraction_backend, "kiro_cli_pick_backend", lambda: pick_backend)
-        assert _get_acp_backend(_config(agent, "kiro"), sessions=_sessions(bg), pick_key=KEY) == (
-            KIRO
-        )
+    def test_a_kiro_pick_without_the_gateway_is_refused(self):
+        assert _answer(_config(None, "kiro"), pick_key=KEY) == "refused"
 
 
 class TestTheModel:
@@ -218,7 +213,7 @@ class TestAKeyChange:
 
     @pytest.fixture
     def pool_env(self, monkeypatch):
-        config = _config(KAS, None)
+        config = _config(OPENCODE, None)
         built: list[str] = []
 
         class _Worker:
@@ -255,7 +250,7 @@ class TestAKeyChange:
             await asyncio.gather(*(llm_pool_mod._BACKGROUND_TASKS - before))
             assert not pool._started
             await pool.acquire()
-            assert built == [KIRO, CLAUDE]
+            assert built == [OPENCODE, CLAUDE]
         finally:
             await pool.shutdown()
 
@@ -268,11 +263,11 @@ class TestAKeyChange:
             await pool.start()
             config["knowledge"][KEY] = CLAUDE
             await pool.reconfigure(config)
-            assert pool._started and built == [KIRO]
+            assert pool._started and built == [OPENCODE]
             pool._idle_since = time.monotonic() - 301
             assert await pool._maybe_scale_to_zero()
             await pool.acquire()
-            assert built == [KIRO, CLAUDE]
+            assert built == [OPENCODE, CLAUDE]
         finally:
             await pool.shutdown()
 
@@ -281,10 +276,10 @@ class TestTheSchemaValues:
     @pytest.mark.parametrize("bg", [None, CLAUDE, KAS], ids=["no-runtime", "claude", "kas"])
     def test_only_harnesses_the_pool_can_run_now(self, bg):
         # In the gateway KAS runs on the background runtime or on the pool's own process.
-        assert extraction_backend.choices(_sessions(bg)) == [CLAUDE, KAS, "kiro", OPENCODE]
+        assert extraction_backend.choices(_sessions(bg)) == [CLAUDE, KAS, OPENCODE]
 
     def test_without_the_gateway_kas_is_not_offered(self):
-        assert extraction_backend.choices(None) == [CLAUDE, "kiro", OPENCODE]
+        assert extraction_backend.choices(None) == [CLAUDE, OPENCODE]
 
     def test_a_harness_the_sandbox_floor_refuses_is_not_offered(self, monkeypatch):
         monkeypatch.setattr(
@@ -292,23 +287,23 @@ class TestTheSchemaValues:
             "sandbox_floor_refusal",
             lambda backend, _mode: "refused" if backend == OPENCODE else "",
         )
-        assert extraction_backend.choices(None) == [CLAUDE, "kiro"]
+        assert extraction_backend.choices(None) == [CLAUDE]
 
     @pytest.mark.parametrize(
         ("agent", "bg", "expected"),
         [
             (CLAUDE, None, "claude"),
-            ("kiro", KAS, "kiro"),
+            ("kiro", KAS, "kas"),
             (KAS, KAS, "kas"),
-            (CODEX, None, "kiro"),
-            (None, None, "kiro"),
+            (CODEX, None, None),
+            (None, None, "kas"),
         ],
         ids=[
             "claude",
-            "kiro-cli-while-chats-run-kas",
+            "kiro-reads-as-kas",
             "kas-runtime",
-            "codex-falls-back",
-            "kas-no-runtime",
+            "codex-is-refused",
+            "kas-on-the-pool-s-own-process",
         ],
     )
     def test_default_names_the_no_pick_harness_stored(self, monkeypatch, agent, bg, expected):
@@ -318,11 +313,10 @@ class TestTheSchemaValues:
         assert extraction_backend.default_choice(_sessions(bg)) == expected
 
     def test_default_names_nothing_where_the_pool_refuses(self, monkeypatch):
-        # LTS: KAS without the background runtime is the named refusal, not Kiro CLI.
-        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        # KAS without the gateway is the named refusal: no Kiro CLI takes its place.
         config = _config(KAS)
         monkeypatch.setattr(llm_pool_mod, "_read_config", lambda: config)
-        assert extraction_backend.default_choice(_sessions(None)) is None
+        assert extraction_backend.default_choice(None) is None
 
     @pytest.mark.parametrize(
         ("default", "carried"), [("kiro", {"defaultChoice": "kiro"}), (None, {})]

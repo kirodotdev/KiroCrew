@@ -4388,6 +4388,7 @@
       "other_agents_list_label": "编程代理",
       "agent_installed": "已安装",
       "agent_not_installed": "未安装",
+      "agent_policy_denied": "已被策略阻止",
       "agent_restart_needed": "已安装，尚未启用",
       "agent_unverified": "检查失败",
       "agent_wrong_version": "版本不符",
@@ -4872,8 +4873,6 @@
         "skill_set_aside_body": "它与内置技能“{{name}}”不一致，因此内置版本使用了这个名称。你的副本已移到 {{path}}，不再加载。要再次使用它，请把该文件夹重命名为任何内置技能都没有使用的名称，并去掉开头的点。",
         "kas_telemetry_unconfirmed_title": "{{productName}} 已请求 KAS 关闭遥测",
         "kas_telemetry_unconfirmed_body": "kiro-cli 遥测已关闭，因此 {{productName}} 请求 KAS 引擎也关闭其遥测。KAS 不会对此作出确认，所以 {{productName}} 无法检查是否已生效。",
-        "kiro_cli_on_kas_title": "Kiro CLI 现在运行在 Kiro Agent 上",
-        "kiro_cli_on_kas_body": "Kiro CLI 现在运行在 Kiro Agent 上，所以新会话已经在用它。打开“代理运行框架”，把 Kiro Agent 保存为你的设置。",
         "bots_follow_settings_harness_title": "Bot 现在使用 {{harness}}",
         "bots_follow_settings_harness_body": "Bot 现在使用“设置 → 代理运行框架”中选择的代理（{{harness}}），不再使用 Kiro Agent，除非某个 Bot 设置了自己的代理。Bot 的下一条消息会开启新对话。要让某个 Bot 继续使用 Kiro Agent，请在 Bot 页面打开它的“资料 → 设置”，设置“代理运行框架”。",
         "terminal_exited_title": "终端异常退出",
@@ -7805,6 +7804,16 @@
       "retry": "重试",
       "retry_failed": "重试未能开始（{{reason}}）。"
     },
+    "kiroCliRemovedNotice": {
+      "title": "{{productName}} 不再使用 Kiro CLI",
+      "engine": "{{productName}} 现在自带 Kiro Agent 引擎，因此不再需要也不再使用 Kiro CLI。",
+      "setup": "此版本会更改你的设置：已保存的 Kiro CLI 选项现在在 Kiro Agent 上运行。",
+      "windows": "在 Windows 上，已保存的 Kiro CLI 选项现在不受操作系统沙箱保护，与那里所有 Kiro Agent 聊天一样。",
+      "open_settings": "打开 Agent Harness",
+      "got_it": "知道了",
+      "dismiss_failed": "无法保存你已阅读此通知。请确认 {{productName}} 正在运行，然后重试。",
+      "retry": "重试"
+    },
     "kiroSignInNotice": {
       "sign_in_expired": "登录已失效。",
       "expired_detail": "重新登录即可恢复会话和 agent 工作。",
@@ -8322,13 +8331,9 @@
     "firstRunHarnessSetup": {
       "aside_headline": "设置你的智能体",
       "aside_body": "登录 Kiro，或使用自己的运行框架。之后可在“设置”中更改。",
-      "signed_in": "已登录",
-      "not_signed_in": "未登录",
       "set_up_later": "稍后设置",
       "continue": "继续",
       "back": "返回",
-      "kiro_cli_sign_in_title": "登录 Kiro CLI",
-      "kiro_cli_sign_in_body": "在终端中运行以下任一命令，然后点“重新检查登录状态”。",
       "ready_title": "一切就绪",
       "one_more_step": "还差一步",
       "ready_body": "新聊天将使用 {{name}}。",
@@ -8342,8 +8347,8 @@
       "bring_your_harness": "使用自己的运行框架",
       "without_sign_in": "不登录 Kiro，就用不了内置运行框架和 Kiro 模型。",
       "sign_in_save_failed": "无法完成设置。点“{{button}}”重试。",
-      "continue_with_kiro": "使用 Kiro 继续",
-      "continue_with_kiro_cli": "使用 Kiro CLI 继续"
+      "signs_in_with_api_key": "聊天使用此网关上设置的 KIRO_API_KEY 登录。",
+      "continue_with_kiro": "使用 Kiro 继续"
     },
     "guideLinkNotice": {
       "unknown": "这个版本里没有这个地方。",
@@ -12650,9 +12655,7 @@
         "claude_code_description": "Claude Code 在这台电脑上运行。它使用你的 Claude 登录，而不是 Kiro 账户。",
         "kiro_account_not_signed_in": "未登录",
         "kiro_account_signed_in_as": "已登录为 {{name}}",
-        "kiro_runs_on_kas": "你的 Kiro CLI 现在运行 Kiro Agent，新会话已在使用它。保存 Kiro Agent 让设置保持一致。",
-        "kiro_runs_on_kas_save": "将 Kiro Agent 保存为我的设置",
-        "kiro_runs_on_kas_saved": "已保存：Kiro Agent。",
+        "kiro_runs_on_kas": "你的 Kiro CLI 现在运行 Kiro Agent，新会话已在使用它。",
         "kiro_runs_on_kas_states": "你的设置：{{saved}} · 新会话使用：{{running}}",
         "loading_configuration": "正在加载配置…",
         "mcp_concern_auto_approve": "代理配置文件设定的自动批准规则 — {{name}} 不会套用它们",
@@ -13065,7 +13068,7 @@
         "stop_confirm_body": "代理将停止使用此密钥。可从“使用 Kiro API 密钥”重新启用。",
         "sign_in_kept": "你的 Kiro 登录已保留，但不会被使用。",
         "saved_not_used": "本机已保存一个 API 密钥，但未在使用。",
-      "sign_in_expired_body": "聊天仍使用你的 API 密钥。重新登录以使用你的 Kiro 账户。",
+        "sign_in_expired_body": "聊天仍使用你的 API 密钥。重新登录以使用你的 Kiro 账户。",
         "use_sign_in_instead": "改用我的登录",
         "could_not_change": "无法更改密钥"
       },

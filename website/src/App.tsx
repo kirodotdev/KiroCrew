@@ -124,6 +124,7 @@ import { DockMatesTiles, useDockMates } from './shell/nav/matesDock'
 const KiroSignInNotice = lazy(() => import('./components/KiroSignInNotice'))
 const KasEngineNotice = lazy(() => import('./components/KasEngineNotice'))
 const YoloMigrationNotice = lazy(() => import('./components/YoloMigrationNotice'))
+const KiroCliRemovedNotice = lazy(() => import('./components/KiroCliRemovedNotice'))
 
 // Route-level code splitting for the App Store split (PR1): Discover and
 // Library are independent surfaces, and neither belongs in the app-core
@@ -762,6 +763,15 @@ export default function App() {
           <MobileConnectDialog mobileConnect={mobileConnect} />
 
           <FirstRunChapters firstRun={firstRun} onboarded={onboarded} markOnboarded={markOnboarded} markImportOnboarded={markImportOnboarded} />
+          {/* Once per install, for an install that used Kiro CLI before this release. */}
+          {!isEmbed && !isPopout && (
+            <Suspense fallback={null}>
+              <KiroCliRemovedNotice
+                firstRunDone={onboarded && firstRun.importOnboarded}
+                chapterOpen={firstRun.showAgentImport || firstRun.showOnboarding}
+              />
+            </Suspense>
+          )}
         </>
       )}
 

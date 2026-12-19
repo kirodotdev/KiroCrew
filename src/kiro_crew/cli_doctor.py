@@ -95,7 +95,6 @@ from kiro_crew.agent_discovery import (
     project_agent_name,
 )
 from kiro_crew.agent_sdk import kas_bundle, kas_engine_gap
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.agent_spec_format import (  # noqa: F401
     NATIVE_SKILL_ALIAS_PREFIX,
@@ -127,16 +126,10 @@ from kiro_crew.cli_doctor_parts.host_probes import (
 from kiro_crew.cli_doctor_parts.kas_relay import (
     _doctor_kas,
     _kas_relay_help,
-    _kas_selectable,
-    _kiro_cli_selected,
-    _kiro_pick_verdict,
-    _report_bundle_kiro_cli_refusal,
     _report_kas_backend,
     _report_kas_bundle,
     _report_kas_bundle_pin,
     _report_kas_bundle_spec_permissions,
-    _report_kas_spec_permissions,
-    _report_kas_tool_vocabulary,
 )
 from kiro_crew.cli_doctor_parts.mcp_sections import (
     _doctor_gated_off_mcps,
@@ -513,61 +506,55 @@ def _doctor_lts_sign_in(issues: list[str]) -> None:
         issues.append(f"LTS sign-in: {line[2:].strip()}")
 
 
-def _selected_roles_run_kiro_cli(cfg: KiroCrewConfig) -> tuple[bool, bool]:
-    """Which selected roles spawn kiro-cli: ``(kiro_role, relay_kas_role)``.
+def _selected_roles_run_kiro_cli(cfg: KiroCrewConfig) -> bool:
+    """Whether a selected role spawns kiro-cli: the Kiro CLI backend.
 
-    The Kiro CLI backend, or KAS served through kiro-cli's relay, as the main
-    backend or as the crewmate backend. Both fields arrive already resolved by the
-    loader's selection gate. Positive tests, so a harness added later does not
-    inherit a fatal row for a binary it never runs.
-
-    The KAS route is the spawn's own (``kas_bundle.kas_spawn_takes_bundle``), not
-    ``agent.kas_bundle`` alone: a build that prefers the engine runs the bundle with
-    the setting unset. Blocking (resolves kiro-cli and the sign-in stores).
-    shortcut: judged with no Bot pin, as the other role checks here read only the
-    two role fields; pass a pin if doctor learns ``agents.<name>.acp_backend``.
+    As the main or crewmate backend, a Bot's pin or an enabled failover member
+    (``crewmate_harness.kiro_cli_runs_anywhere``). KAS runs Kiro Crew's own engine and
+    never kiro-cli (``acp/kas_route.py``). Positive test, so a harness added later
+    does not inherit a fatal row for a binary it never runs.
     """
-    selected = (cfg.agent.acp_backend, cfg.agent.member_acp_backend)
-    kiro_role = ACP_BACKEND_KIRO in selected
-    relay_kas_role = ACP_BACKEND_KAS in selected and not kas_bundle.kas_spawn_takes_bundle(
-        cfg.agent
-    )
-    return kiro_role, relay_kas_role
+    from kiro_crew.crewmate_harness import kiro_cli_runs_anywhere
+
+    return kiro_cli_runs_anywhere(cfg)
 
 
 def _selected_roles_run_claude(cfg: KiroCrewConfig) -> bool:
-    """Whether the main or the crewmate backend selects the Claude Code harness.
+    """Whether a configured role selects the Claude Code harness.
 
-    A positive test, like ``_selected_roles_run_kiro_cli``: only a role that names
-    ``ACP_BACKEND_CLAUDE`` makes a missing Claude component fatal. Imported here
-    rather than at module level so the name stays off this facade, where it would be
-    a second binding of the one ``doctor_checks.agents`` imports.
+    Every role (``crewmate_harness.configured_harness_choices``: main, crewmate, a
+    Bot's pin, an enabled failover member). A positive test, like
+    ``_selected_roles_run_kiro_cli``: only a role that names ``ACP_BACKEND_CLAUDE``
+    makes a missing Claude component fatal. Imported here rather than at module
+    level so the name stays off this facade, where it would be a second binding of
+    the one ``doctor_checks.agents`` imports.
     """
     from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE
+    from kiro_crew.crewmate_harness import configured_harness_choices
 
-    return ACP_BACKEND_CLAUDE in (cfg.agent.acp_backend, cfg.agent.member_acp_backend)
+    return ACP_BACKEND_CLAUDE in configured_harness_choices(cfg)
 
 
 def _selected_roles_run_codex(cfg: KiroCrewConfig) -> bool:
-    """Whether the main or the crewmate backend selects the Codex harness.
+    """Whether a configured role selects the Codex harness.
 
     The positive test of ``_selected_roles_run_claude``, for ``ACP_BACKEND_CODEX``,
-    and imported locally for the same reason.
+    over the same roles, and imported locally for the same reason.
     """
     from kiro_crew.acp_backends import ACP_BACKEND_CODEX
+    from kiro_crew.crewmate_harness import configured_harness_choices
 
-    return ACP_BACKEND_CODEX in (cfg.agent.acp_backend, cfg.agent.member_acp_backend)
+    return ACP_BACKEND_CODEX in configured_harness_choices(cfg)
 
 
 _KIRO_VERSION_TIMEOUT_SECS = 5
 
 
-def _kiro_cli_tested_range_rows(ver: str, *, relay_kas: bool) -> str:
+def _kiro_cli_tested_range_rows(ver: str) -> str:
     """What follows the version *ver* on the ``kiro-cli`` row, ``""`` when it does not parse.
 
-    The tested range, then on the KAS relay route (*relay_kas*) the engine that
-    kiro-cli unpacked for it, then the notice a new chat shows when *ver* is
-    outside the range. Never an issue: sessions still start on such a release.
+    The tested range, then the notice a new chat shows when *ver* is outside the
+    range. Never an issue: sessions still start on such a release.
     """
     from kiro_crew.agent_sdk import kiro_cli_release
     from kiro_crew.mcp_hot_reload import parse_kiro_cli_version
@@ -576,10 +563,6 @@ def _kiro_cli_tested_range_rows(ver: str, *, relay_kas: bool) -> str:
     if version is None:
         return ""
     rows = f" (tested range {kiro_cli_release.kiro_cli_tested_range_label()})"
-    if relay_kas:
-        engine = kiro_cli_release.kas_relay_engine_version(version)
-        shown = ".".join(str(part) for part in engine) if engine else "version not read"
-        rows += f"\n               KAS engine: {shown} (unpacked by this kiro-cli for its relay)"
     notice = kiro_cli_release.kiro_cli_untested_version_notice(
         ".".join(str(part) for part in version)
     )
@@ -588,9 +571,7 @@ def _kiro_cli_tested_range_rows(ver: str, *, relay_kas: bool) -> str:
     return rows
 
 
-def _kiro_cli_version_row(
-    kiro: str, issues: list[str], *, required: bool, relay_kas: bool = False
-) -> str:
+def _kiro_cli_version_row(kiro: str, issues: list[str], *, required: bool) -> str:
     """The Connectivity ``kiro-cli`` row: the version ``kiro --version`` prints.
 
     A binary that hangs past the timeout or cannot be launched (a dangling
@@ -624,7 +605,7 @@ def _kiro_cli_version_row(
         return f"  kiro-cli:    ⚠  {failure} (optional backend)"
     if result.returncode == 0:
         ver = result.stdout.strip() or result.stderr.strip()
-        return f"  kiro-cli:    ✅ {ver}{_kiro_cli_tested_range_rows(ver, relay_kas=relay_kas)}"
+        return f"  kiro-cli:    ✅ {ver}{_kiro_cli_tested_range_rows(ver)}"
     return "  kiro-cli:    ⚠  exits with error (optional backend)"
 
 
@@ -815,8 +796,11 @@ def _doctor(
     kiro = resolve_kiro_cli()
     # Decided once here and threaded to the Connectivity row below, so the two
     # kiro-cli rows of one report cannot read the config at different moments.
-    bundle_route = kas_bundle.kas_bundle_route()
-    kiro_role, relay_kas_role = _selected_roles_run_kiro_cli(cfg)
+    kiro_role = _selected_roles_run_kiro_cli(cfg)
+    # Either role on KAS, and neither on Kiro CLI: the engine is the program this
+    # installation runs, so its rows replace the kiro-cli ones whichever role
+    # selected it.
+    bundle_route = kas_bundle.kas_selected_for_a_role() and not kiro_role
     if kiro:
         print(f"  kiro-cli:    ✅ {kiro}")
         services._doctor_headless_auth(issues)
@@ -834,8 +818,8 @@ def _doctor(
             "  kiro-cli:    ⏭  not installed; not needed (KAS runs Kiro Crew's own engine bundle)"
         )
     else:
-        print("  kiro-cli:    ⏭  not found (the default agent backend)")
-        print("               Install kiro-cli per its docs, then: kiro-cli login")
+        # No selected harness runs kiro-cli: every KAS chat runs Crew's own engine.
+        print("  kiro-cli:    ⏭  not installed; not needed (no selected harness runs it)")
 
     agents._doctor_claude_backend(issues, required=_selected_roles_run_claude(cfg))
     agents._doctor_codex_backend(issues, required=_selected_roles_run_codex(cfg))
@@ -867,11 +851,12 @@ def _doctor(
     # The node row treats PATH's Node as unused only when EVERY selected role runs
     # on the bundle: a Bot role on another harness (Claude's adapter, say) spawns
     # on the Node from PATH, so its floor still fails the run.
-    # shortcut: reads the two role fields as the other role checks here do, not a
-    # bot's own agents.<name>.acp_backend pin; widen if doctor learns those.
+    # Every configured role, Bot pins and failover members included
+    # (``crewmate_harness.configured_harness_choices``).
+    from kiro_crew.crewmate_harness import configured_harness_choices
+
     roles_on_bundle = bundle_route and all(
-        backend == ACP_BACKEND_KAS
-        for backend in (cfg.agent.acp_backend, cfg.agent.member_acp_backend)
+        backend == ACP_BACKEND_KAS for backend in configured_harness_choices(cfg)
     )
     _report_node(issues, bundle_route=roles_on_bundle, bundle_node_version=bundle_node_version)
 
@@ -1063,7 +1048,7 @@ def _doctor(
     # After the probe for the same reason: the probe starts kirocrew-core outside
     # kiro-cli's own sandbox, so it passes on the host where that sandbox stops every
     # session. Fatal only when a selected role spawns kiro-cli.
-    confinement._doctor_kiro_sandbox_blocks_crew_mcp(issues, required=kiro_role or relay_kas_role)
+    confinement._doctor_kiro_sandbox_blocks_crew_mcp(issues, required=kiro_role)
 
     # ── Python Runtime ──
     print("\nRuntime")
@@ -1164,7 +1149,6 @@ def _doctor(
 
     # ── Connectivity ──
     print("\nConnectivity")
-    relay_entry = services.kas_relay_entry(kiro) if relay_kas_role else None
     if bundle_route:
         # The engine this host runs, where the kiro-cli version row goes on the
         # relay route: a ``--version`` spawn of a binary the route never runs
@@ -1175,30 +1159,25 @@ def _doctor(
             print(f"  engine:      ✅ {engine} (Kiro Crew's own bundle; kiro-cli not used)")
         else:
             print("  engine:      ⏭  no KAS bundle installed (see the KAS backend section)")
+    elif kiro and kiro_role:
+        print(_kiro_cli_version_row(kiro, issues, required=kiro_role))
     elif kiro:
-        # Relay KAS enters through the launcher unless Crew's vault names a
-        # sibling chat binary for it (``relay_entry``).
-        launcher_role = kiro_role or (relay_kas_role and relay_entry is None)
-        print(_kiro_cli_version_row(kiro, issues, required=launcher_role, relay_kas=relay_kas_role))
+        # Installed but run by no selected role: asking it ``--version`` would
+        # execute a program no session spawns, and a stale one that hangs would
+        # hold doctor for the whole probe timeout.
+        print("  kiro-cli:    ⏭  not probed (no selected backend runs it)")
     else:
         print("  kiro-cli:    ⏭  skipped (not installed)")
     # The launcher answers ``--version`` itself; this row asks the chat binary
     # every session actually execs, which is what a stale install breaks. It is
-    # fatal only when a harness that spawns kiro-cli is selected for either role:
-    # the Kiro CLI backend, or KAS served through kiro-cli's relay, as the main
-    # backend or as the crewmate backend. Both fields arrive already resolved by
-    # the loader's selection gate, so an unservable crewmate pick reads here as
-    # the Kiro CLI floor it actually runs on. Positive tests, so a harness added
-    # later does not inherit a fatal row for a binary it never runs.
-    # When Crew's vault signs relay KAS in, its spawn enters through the
-    # launcher's sibling chat binary instead (``services.kas_relay_entry``), so
-    # that binary is probed for the relay role while the launcher's delegate
-    # is still probed for a selected Kiro CLI role.
+    # fatal only when the Kiro CLI backend is selected for either role, as the
+    # main backend or as the crewmate backend. Both fields arrive already resolved
+    # by the loader's selection gate, so an unservable crewmate pick reads here as
+    # the Kiro CLI floor it actually runs on.
     services._doctor_kiro_chat_delegate(
         kiro,
         issues,
-        required=kiro_role or relay_kas_role,
-        relay_entry=relay_entry,
+        required=kiro_role,
         kiro_role=kiro_role,
     )
     services._doctor_gateway_reachability(dashboard, issues)

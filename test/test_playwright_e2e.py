@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
+from usage_egress_guard import EgressRecord, usage_egress_guard, usage_hosts
 
 # Gate the browser suite behind KIROCREW_E2E so it never runs in the default
 # unit-test pass. Applied as a decorator rather than a module-level pytestmark so
@@ -670,6 +671,55 @@ def _stage_dashboard_preview(home: Path) -> tuple[str, str]:
     return DASHBOARD_PREVIEW_MEMBER, url
 
 
+def _seed_kiro_sign_in(home: Path) -> None:
+    """A Kiro sign-in in *home*'s own vault, written by the vault's own writer.
+
+    Every chat here runs KAS on Kiro Crew's own engine (the harness's fake engine
+    root), whose credential is Kiro Crew's sign-in. Without one every page says
+    agents cannot reply and holds the first turn behind the sign-in, which is
+    not what these specs drive. The token is a placeholder: the fake engine asks
+    for none, and it never leaves this home.
+    """
+    from datetime import datetime, timezone
+
+    from kiro_crew.auth.bridge import default_token_store
+    from kiro_crew.auth.store import KasToken
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("KIROCREW_HOME", str(home))
+        default_token_store().save(
+            KasToken(
+                access_token="e2e-placeholder-token",
+                expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
+                provider="BuilderId",
+                identity="builder_id",
+            )
+        )
+
+
+def _set_environ(values: dict[str, str]) -> dict[str, str | None]:
+    """Set *values* in ``os.environ``; return what each name held before."""
+    saved = {name: os.environ.get(name) for name in values}
+    os.environ.update(values)  # flake-ok: the harness reads os.environ at spawn, restored after
+    return saved
+
+
+def _restore_environ(saved: dict[str, str | None]) -> None:
+    """Put back what :func:`_set_environ` saved. Safe to call more than once."""
+    for name, value in saved.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value  # flake-ok: restores what _set_environ saved
+
+
+def _assert_no_usage_egress(egress: EgressRecord) -> None:
+    """No usage endpoint was reached: the guard refused every usage connection."""
+    reached = sorted(set(egress.tunnelled) & usage_hosts())
+    assert not reached, f"the E2E gateway reached a usage endpoint: {reached}"
+    print(f"[test:e2e:playwright] usage connections refused: {len(egress.refused)}", flush=True)
+
+
 @_requires_e2e
 def test_dashboard_playwright_suite() -> None:
     """Boot a gateway and run the credential-less Playwright spec set against it."""
@@ -709,9 +759,20 @@ def test_dashboard_playwright_suite() -> None:
     prev_kiro_bin = os.environ.get("KIROCREW_KIRO_BIN")
     os.environ["KIROCREW_KIRO_BIN"] = str(fake_acp_backend.__file__)
     try:
-        with tempfile.TemporaryDirectory() as tmp:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            usage_egress_guard() as (proxy_env, egress),
+        ):
             report = Path(tmp) / "playwright-results.json"
-            with spawn_feature_gateway(fixture="minimal", approval="reads") as gw:
+            # The gateway alone goes through the guard (``usage_egress_guard``): the
+            # placeholder sign-in seeded below must never reach a usage endpoint.
+            # The harness reads ``os.environ`` at spawn, so the proxy is set for
+            # the spawn only and the Playwright run below does not inherit it.
+            saved_environ = _set_environ(proxy_env)
+            with contextlib.ExitStack() as stack:
+                stack.callback(_restore_environ, saved_environ)
+                gw = stack.enter_context(spawn_feature_gateway(fixture="minimal", approval="reads"))
+                _restore_environ(saved_environ)
                 from kiro_crew.config.loader import update_config_locked
 
                 # A new-member API request already provisions private memory, so
@@ -770,6 +831,7 @@ def test_dashboard_playwright_suite() -> None:
                     return data
 
                 update_config_locked(gw.home / "config.json", mutate=_seed_legacy_members)
+                _seed_kiro_sign_in(gw.home)
                 preview_member, preview_url = _stage_dashboard_preview(gw.home)
                 env = dict(os.environ)
                 env.update(
@@ -825,6 +887,7 @@ def test_dashboard_playwright_suite() -> None:
             # A stopped run fails with why it stopped, plus whatever counts its
             # report salvaged. Otherwise assert the counts even on failure: a red run
             # plus a collapsed spec count points at darkening, not at the failure.
+            _assert_no_usage_egress(egress)
             if stopped:
                 pytest.fail(f"{stopped}\n{salvaged[0] if salvaged else 'no readable report'}")
             _assert_suite_not_darkened(report, share)
@@ -902,17 +965,13 @@ def test_floor_accepts_a_run_at_the_floor(tmp_path: Path) -> None:
 def test_floor_counts_flaky_as_executed(tmp_path: Path) -> None:
     """CI runs retries:2, so a flake absorbed by a retry still ran: the floor counts
     it, and only the flaky ceiling fails the run."""
-    report = _write_report(
-        tmp_path, expected=MIN_EXECUTED_SPECS - 1, flaky=1, skipped=0
-    )
+    report = _write_report(tmp_path, expected=MIN_EXECUTED_SPECS - 1, flaky=1, skipped=0)
     with pytest.raises(AssertionError, match="passed only on a retry"):
         _assert_suite_not_darkened(report)
 
 
 def test_floor_rejects_a_collapsed_spec_count(tmp_path: Path) -> None:
-    report = _write_report(
-        tmp_path, expected=MIN_EXECUTED_SPECS - 1, flaky=0, skipped=0
-    )
+    report = _write_report(tmp_path, expected=MIN_EXECUTED_SPECS - 1, flaky=0, skipped=0)
     with pytest.raises(AssertionError, match="specs executed, floor is"):
         _assert_suite_not_darkened(report)
 
@@ -927,9 +986,7 @@ def test_floor_fails_when_the_report_is_missing(tmp_path: Path) -> None:
     """A missing report must fail loudly, not pass for lack of evidence."""
     # pytest.fail raises Failed, which derives from BaseException, so a plain
     # `pytest.raises(Exception)` would not catch it.
-    with pytest.raises(
-        pytest.fail.Exception, match="could not read Playwright JSON report"
-    ):
+    with pytest.raises(pytest.fail.Exception, match="could not read Playwright JSON report"):
         _assert_suite_not_darkened(tmp_path / "absent.json")
 
 

@@ -53,8 +53,8 @@ KIROCREW_RUNTIME_AGENT_ENV = "KIROCREW_RUNTIME_AGENT"
 # another process, where an argv0 basename is merely a name.
 #
 # It is a claim about the TREE, not about each process in it. The chokepoint has
-# callers whose argv0 is itself a managed harness -- a pod child probe, an unattended
-# fix-authoring agent -- and the marker is inherited, so a harness can carry it
+# callers whose argv0 is itself a managed harness -- an unattended fix-authoring
+# agent -- and the marker is inherited, so a harness can carry it
 # without being tool work. The reconciler therefore pairs this marker with the
 # managed-argv test and excludes only a pid that is marked AND is not a harness.
 #

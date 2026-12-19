@@ -952,7 +952,7 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         LaunchRequest(
             argv=argv,
             backend=self._acp_backend,
-            sandbox_mode=self._sandbox_mode,
+            sandbox_mode=plan.sandbox_mode or self._sandbox_mode,
             extra_env=self._extra_env,
             agent_env=self._spawn_agent_env,
             scratch_label="runtime",

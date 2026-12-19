@@ -793,6 +793,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # built-in engine signs in with, with its settings, or take it out again.
     ("POST", "/api/kas-login/api-key"): RouteAccess("kas_login.api_key_save", UNSTABLE),
     ("POST", "/api/kas-login/api-key/remove"): RouteAccess("kas_login.api_key_remove", UNSTABLE),
+    # Owner dashboard only (handlers/kas_bundle.py). Writes the data home's one marker
+    # that the Kiro CLI removal notice was read (kiro_cli_removed_notice).
+    ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"): RouteAccess(
+        "kas_bundle.kiro_cli_notice.dismiss", UNSTABLE
+    ),
     # The gateway's Do Not Disturb (messaging_api/notifications.py): the read is open
     # like the channel list; the write takes the channel settings gate (owner or
     # teammate, never another dashboard session).

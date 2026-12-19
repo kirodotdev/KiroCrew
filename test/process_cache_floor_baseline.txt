@@ -24,7 +24,6 @@ agent_scratch_trees.py::_TREE_INDEX_TICKETS
 agent_sdk/backend_install.py::_cache
 agent_sdk/backend_install.py::_probe_epoch
 agent_sdk/gate_extensions/strands/kiro_crew_strands_gate.py::_BUILTIN_TOOL_OBJECTS
-agent_sdk/kas_floor_wait.py::_armed
 agent_sdk/spec_hooks.py::_cache
 agent_sdk/spec_hooks.py::_user_file_cache
 agent_sdk/spec_hooks.py::_user_file_doc_counts
@@ -475,7 +474,6 @@ kiro_cli.py::_chat_engines_cache
 kiro_cli.py::_kas_start_cache
 kiro_cli.py::_unverified_probe_runs
 kiro_cli.py::_version_cache
-kiro_on_kas_notice.py::_TASK
 kiro_prerequisite_candidate.py::_OPERATOR_OVERRIDE_ATTESTATIONS
 kiro_prerequisite_service.py::_turn_auth_service
 knowledge/connectors/bedrock_kb.py::_last_searches

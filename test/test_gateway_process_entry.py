@@ -31,7 +31,6 @@ from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
 from kiro_crew.slack import gateway as gw
 
 _TASK_GLOBALS = (
-    "_KAS_CLI_FLOOR_TASK",
     "_SLICE_LIMITS_TASK",
     "_AGENTS_JANITOR_TASK",
     "_AGENT_SCRATCH_SWEEP_TASK",
@@ -84,7 +83,6 @@ def _seams(monkeypatch: pytest.MonkeyPatch, *, fail: bool) -> SimpleNamespace:
         return MagicMock(name=name, side_effect=RuntimeError(name) if fail else None)
 
     seams = SimpleNamespace(
-        kas_floor=_step("apply_kas_cli_floor"),
         slice_limits=_step("ensure_agents_slice_limits"),
         sweep_agents=_step("sweep_agents_dir"),
         reap=_step("reap_orphaned_readonly_specs"),
@@ -107,7 +105,6 @@ def _seams(monkeypatch: pytest.MonkeyPatch, *, fail: bool) -> SimpleNamespace:
     monkeypatch.setattr(gw, "configure_default_executor", MagicMock())
     monkeypatch.setattr(gw, "set_publish_disabled", MagicMock())
     monkeypatch.setattr(gw, "boot_platform", MagicMock())
-    monkeypatch.setattr(gw, "apply_kas_cli_floor", seams.kas_floor)
     monkeypatch.setattr(gw, "ensure_agents_slice_limits", seams.slice_limits)
     monkeypatch.setattr(gw, "sweep_agents_dir", seams.sweep_agents)
     monkeypatch.setattr(gw, "kiro_agents_dir", MagicMock(return_value="agents-dir"))
@@ -153,7 +150,6 @@ async def test_each_background_loop_wakes_and_runs_every_step(
 
     await _run_and_settle()
 
-    seams.kas_floor.assert_called_once()
     seams.slice_limits.assert_called_once_with()
     # Boot, then the hourly wake: numbered copies of Crew's specs regrow while it runs.
     assert seams.sweep_agents.call_count == 2
@@ -205,7 +201,6 @@ async def test_a_failing_step_is_logged_and_the_next_step_still_runs(
     assert seams.reap.call_count == 1  # the janitor's reap is never reached: its sweep raised
     seams.log_cap.assert_called_once_with()
     for line in (
-        "KAS kiro-cli floor check failed; continuing",
         "aggregate cgroup ceiling apply failed",
         "agents-dir janitor sweep failed at boot",
         "held conductor spec retry failed",

@@ -24,7 +24,6 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import env_overrides
 from kiro_crew.pod import runtime as rt
-from kiro_crew.pod import runtime_boot
 from kiro_crew.pod.config import PodConfig
 
 KEY = env_overrides.KIRO_BIN_KEY
@@ -212,39 +211,6 @@ def test_boot_reads_only_allowed_keys_and_rechecks_them(tmp_path: Path) -> None:
     assert len(refused) == 1 and "not an absolute path" in refused[0]
 
 
-# The child-viability probe
-
-
-def _dead_probe(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kiro_crew.agent_sdk import pod_child_probe
-
-    monkeypatch.setattr(
-        pod_child_probe,
-        "probe_pod_child_bootstrap",
-        lambda env, timeout_secs: pod_child_probe.ProbeResult(
-            pod_child_probe.PROBE_DEAD,
-            "exited immediately (2): error: unexpected argument '--auth-method'",
-            "/abs/fake",
-            "/pod/os-home",
-        ),
-    )
-
-
-def test_a_dead_test_double_boots_anyway(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    # The double was chosen to reproduce exactly this failure, so refusing the
-    # boot would hide the state the operator came to see.
-    _dead_probe(monkeypatch)
-    runtime_boot._probe_pod_child_bootstrap({}, test_double=True)
-    out = capsys.readouterr().out
-    assert "--auth-method" in out and "booting anyway" in out
-
-
-def test_a_dead_real_child_still_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    _dead_probe(monkeypatch)
-    with pytest.raises(rt.PodError, match="every agent turn in this pod"):
-        runtime_boot._probe_pod_child_bootstrap({})
-
-
 # Boot, pod exec and pod up
 
 
@@ -257,43 +223,34 @@ def _plane(root: Path, monkeypatch: pytest.MonkeyPatch) -> PodConfig:
     return c
 
 
-def _boot(c: PodConfig, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, dict]:
-    """Boot pod ``x``; return (the exec env, the probe's keyword arguments)."""
-    probed: dict = {}
+def _boot(c: PodConfig, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Boot pod ``x``; return the exec env."""
     execs: list[dict] = []
-
-    def _probe(pod_env: dict, **kw: object) -> None:
-        probed.update(kw, env=dict(pod_env))
-
-    monkeypatch.setattr(runtime_boot, "_probe_pod_child_bootstrap", _probe)
     monkeypatch.setattr(rt, "derive_port", lambda cfg, n: 7811)
     monkeypatch.setattr(os, "execve", lambda path, argv, e: execs.append(e))
     rt.boot(c, "x")
     assert len(execs) == 1, "boot did not exec exactly once"
-    return execs[0], probed
+    return execs[0]
 
 
 @requires_posix_pod_lifecycle
-def test_boot_hands_the_override_to_the_gateway_and_the_probe(
+def test_boot_hands_the_override_to_the_gateway(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     c = _plane(tmp_path, monkeypatch)
     fake = str(_fake_bin(tmp_path))
     rt.write_env_file(c, "x", {KEY: fake})
-    env, probed = _boot(c, monkeypatch)
+    env = _boot(c, monkeypatch)
     assert env[KEY] == fake
-    assert probed["env"][KEY] == fake
-    assert probed["test_double"] is True
 
 
 @requires_posix_pod_lifecycle
-def test_boot_without_an_override_probes_as_before(
+def test_boot_without_an_override_sets_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     c = _plane(tmp_path, monkeypatch)
-    env, probed = _boot(c, monkeypatch)
+    env = _boot(c, monkeypatch)
     assert KEY not in env
-    assert probed["test_double"] is False
 
 
 @requires_posix_pod_lifecycle
@@ -302,9 +259,8 @@ def test_boot_drops_a_hand_edited_value_that_fails_the_check(
 ) -> None:
     c = _plane(tmp_path, monkeypatch)
     rt.write_env_file(c, "x", {KEY: "relative/kiro-cli"})
-    env, probed = _boot(c, monkeypatch)
+    env = _boot(c, monkeypatch)
     assert KEY not in env
-    assert probed["test_double"] is False
     assert "ignoring env override" in capsys.readouterr().out
 
 

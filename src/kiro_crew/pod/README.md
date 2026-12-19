@@ -693,6 +693,7 @@ worktree build, and pinning a colliding pod's own `PORT=` remains the manual way
 | `KIROCREW_POD_HEALTH_SECS` | `90` | `pod up` readiness budget: the pod must be serving AND have published a fresh internal-API credential within it. Once ready, a pod `up` or `restart` started also waits, in the same budget, for the mint's ownership proof, which reads the gateway's pid record (under `--no-token` too: the agent pod surface runs both and mints right after); when the budget is spent first, the pod still comes up and the mint says why ownership is unproven. A pod still serving with no credential when it runs out fails with the same advice to raise the budget as a slow boot. `--wait-secs` wins and the result is clamped to 5–3600 seconds |
 | `KIROCREW_POD_BIN` | (auto) | binary baked into the Linux template unit; `pod up` replaces it with the worktree binary through a per-instance drop-in |
 | `KIROCREW_POD_KIRO_BIN` | (unset) | agent backend pinned into the service definition as `KIROCREW_KIRO_BIN` |
+| `KIROCREW_POD_KAS_ENGINE_DIR` | (unset) | KAS engine root pinned into the service definition as `KIROCREW_BUNDLED_KAS_DIR`; the offline seam for KAS chats (`kiro_crew.testing.fake_kas_engine`) |
 
 The `KIROCREW_POD_ENV_DIR` folder is made owner-only
 (`PodConfig.make_owner_only_pods_dir`, `restrict_dir_to_owner`) before the env
@@ -723,9 +724,9 @@ KIROCREW_KIRO_BIN=/abs/path/fake-kiro-cli` (or the `pod_up` tool's `env` field).
 Only the keys in `env_overrides.ALLOWED_KEYS` are accepted, and each names a test
 seam, never a secret. The value lands in the pod's env file and is applied after
 the env scrub at boot. Each `pod up` replaces the overrides, so an `up` without
-`--env` clears them; `pod restart` keeps them. A pod booted this way skips the
-child-viability refusal: a fake that fails to start is the state under test, so
-the boot prints its error and serves anyway.
+`--env` clears them; `pod restart` keeps them. The boot never spawns the named
+binary itself: no harness runs kiro-cli, so a fake that fails to start never
+blocks the boot.
 
 ## Safety
 
@@ -994,11 +995,9 @@ or unreadable proves nothing, so those keep the refusals above. The check can
 miss a restart: when the new session has already run longer than the old
 session had at the claim, the uptime is higher, and `pod down` still refuses. A
 `finished` receipt is that statement: the boot spawned no gateway and ended on
-its orderly refusal path, so its HOME is reclaimed. It does not cover a
-descendant of a process the boot started before any lifetime Job existed (the
-`kiro-cli` child-viability probe, which on Windows is killed but whose own
-children are not), the same residual the ready path's Job proof accepts for
-outside launch brokers. Deleting only `.winrun` is neither
+its orderly refusal path, so its HOME is reclaimed. The boot starts no agent
+child before the lifetime Job exists, so the only residual is the one the ready
+path's Job proof accepts for outside launch brokers. Deleting only `.winrun` is neither
 safe retirement nor sufficient to clear the other evidence. By contrast, a
 persisted `cancelled` start has never attempted `/Run`: fix the reported cleanup
 error and repeat `pod up` to finish its generation-checked cleanup and retry.

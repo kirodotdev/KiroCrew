@@ -477,6 +477,7 @@ POST /api/guide/agent/observe
 POST /api/guide/agent/start
 POST /api/hooks/agent
 POST /api/instances/{id}/crew-turn
+POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document
 POST /api/knowledge/import
 POST /api/knowledge/ingest
