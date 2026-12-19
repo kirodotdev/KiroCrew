@@ -1001,7 +1001,11 @@ provider listing or a preselected destination does not hide them, and while the 
 the destinations and the publish buttons are disabled. The withdrawal is a react-query
 mutation keyed `['artifact-unpublish', slug]` and read back with `useMutationState`, so
 it lives in the app's query client rather than the panel: closing and reopening the
-panel mid-DELETE still shows it pending, and then its refusal. This is also how a user
+panel mid-DELETE still shows it pending, and then its refusal. A successful publish drops
+those cached withdrawal outcomes. A withdrawal and a core publish both invalidate every
+cached view of the publication: `['artifact', slug]`, `['artifacts']`,
+`['upstream-status', slug]`, `['artifact-comments', slug]`, `['artifact-by-source-path']`
+and `['remote-artifacts']`. This is also how a user
 moves an artifact to another destination, since a publish to a different provider
 is refused while the publication exists.
 

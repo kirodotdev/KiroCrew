@@ -348,6 +348,19 @@ export function PublishHub({
   // panel: closing the panel while the DELETE is in flight unmounts it, and the
   // reopened panel must still show the withdrawal pending, or its refusal.
   const { confirm, confirmDialog } = useConfirm()
+  /** Every cached view a change of this artifact's publication can make stale: the
+   *  record and the library list (the publication block), the sync banner's upstream
+   *  status (it compares against the published copy), the comments (they merge the
+   *  published copy's remote comments), the side panel's record for its source file,
+   *  and the destinations' remote listings. */
+  const invalidatePublicationViews = (slug: string) => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['artifact', slug] }),
+    queryClient.invalidateQueries({ queryKey: ['artifacts'] }),
+    queryClient.invalidateQueries({ queryKey: ['upstream-status', slug] }),
+    queryClient.invalidateQueries({ queryKey: ['artifact-comments', slug] }),
+    queryClient.invalidateQueries({ queryKey: ['artifact-by-source-path'] }),
+    queryClient.invalidateQueries({ queryKey: ['remote-artifacts'] }),
+  ])
   const unpublishKey = ['artifact-unpublish', artifact.slug]
   const unpublishMutation = useMutation({
     mutationKey: unpublishKey,
@@ -356,10 +369,7 @@ export function PublishHub({
       api.unpublishArtifact(artifact.slug, { artifact_id, published_at }),
     // Options-level, so they run even when the panel closed meanwhile. A refusal can
     // mean the publication changed; either way, show the one that exists now.
-    onSettled: (_data, error) => Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['artifact', artifact.slug] }),
-      ...(error ? [] : [queryClient.invalidateQueries({ queryKey: ['artifacts'] })]),
-    ]),
+    onSettled: () => invalidatePublicationViews(artifact.slug),
   })
   // Filtered by slug here, not in `filters`: useMutationState re-reads on a cache
   // change only, so a filter naming the previous artifact would stick after the
@@ -589,9 +599,14 @@ export function PublishHub({
         } else {
           setResult('error' in outcome ? { error: outcome.error } : { url: outcome.url, notice: outcome.notice, notice_code: outcome.notice_code })
           // The publish wrote the artifact's publication record, and nothing else tells
-          // the cached artifact: refetch it, so a reopened panel shows the card and Unpublish.
-          void queryClient.invalidateQueries({ queryKey: ['artifact', artifact.slug] })
-          void queryClient.invalidateQueries({ queryKey: ['artifacts'] })
+          // the cached views: refetch them, so a reopened panel shows the card and Unpublish.
+          void invalidatePublicationViews(artifact.slug)
+          // An earlier withdrawal's outcome (a refusal) is about the copy this publish
+          // replaced; drop it so a reopened panel does not show it beside the new one.
+          if (!('error' in outcome)) {
+            const cache = queryClient.getMutationCache()
+            cache.findAll({ mutationKey: ['artifact-unpublish', artifact.slug] }).forEach(m => cache.remove(m))
+          }
         }
         return
       }

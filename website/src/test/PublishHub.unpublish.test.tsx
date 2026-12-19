@@ -23,6 +23,16 @@ function wrapper({ children }: { children: React.ReactNode }) {
 
 const LINK = 'https://markbin.example/b/abc123'
 
+/** The cached views a publication change makes stale (see `invalidatePublicationViews`). */
+const PUBLICATION_VIEWS = [
+  ['artifact', 'test-doc'],
+  ['artifacts'],
+  ['upstream-status', 'test-doc'],
+  ['artifact-comments', 'test-doc'],
+  ['artifact-by-source-path'],
+  ['remote-artifacts'],
+]
+
 const publication = (over: Partial<ArtifactPublication> = {}): ArtifactPublication => ({
   artifact_id: 'abc123',
   view_url: LINK,
@@ -396,7 +406,67 @@ describe('PublishHub — unpublish a published artifact (#54400)', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^publish$/i }))
     fireEvent.click(await screen.findByRole('button', { name: /save privately/i }))
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['artifact', 'test-doc'] }))
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['artifacts'] })
+    for (const key of PUBLICATION_VIEWS) expect(invalidate).toHaveBeenCalledWith({ queryKey: key })
+  })
+
+  it('refreshes every view of the publication after an Unpublish', async () => {
+    mockFetch(fetchSpy, () => new Response(JSON.stringify({ slug: 'test-doc', publication: null }), { status: 200 }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const invalidate = vi.spyOn(qc, 'invalidateQueries')
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter><PublishHub artifact={artifact(publication())} /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: /unpublish/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['upstream-status', 'test-doc'] }))
+    for (const key of PUBLICATION_VIEWS) expect(invalidate).toHaveBeenCalledWith({ queryKey: key })
+  })
+
+  it('drops a cached withdrawal refusal once the artifact is published again', async () => {
+    const privateCore = {
+      ...coreDescriptor,
+      capabilities: ['sharing'],
+      sharing_model: { supports_private: true, supports_shared: false, supports_public: true },
+    }
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === 'DELETE') {
+        return new Response(JSON.stringify({ error: 'artifact test-doc is not published' }), { status: 409 })
+      }
+      if (init?.method === 'POST' && url.includes('/api/artifacts/test-doc/publish')) {
+        return new Response(JSON.stringify({ slug: 'test-doc', publication: publication({ artifact_id: 'new1', visibility: 'PRIVATE' }) }), { status: 200 })
+      }
+      if (url.includes('/api/artifacts/publish-providers')) {
+        return new Response(JSON.stringify({ providers: [privateCore], kind: 'markdown' }), { status: 200 })
+      }
+      if (url.includes('/api/publish-providers')) return new Response(JSON.stringify({ providers: [] }), { status: 200 })
+      return new Response('{}', { status: 200 })
+    })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const Host = ({ open, art }: { open: boolean; art: Artifact }) => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>{open ? <PublishHub artifact={art} /> : null}</MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(<Host open art={artifact(publication())} />)
+    // A stale confirm: another tab already withdrew the copy.
+    fireEvent.click(await screen.findByRole('button', { name: /unpublish/i }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^unpublish$/i }))
+    expect(await screen.findByText(/is not published/)).toBeTruthy()
+    // The refetch shows it unpublished; publish a new copy from the same panel.
+    rerender(<Host open art={artifact(null)} />)
+    fireEvent.click(await screen.findByText('MarkBin'))
+    fireEvent.click(await screen.findByRole('radio', { name: /private/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /^publish$/i }))
+    fireEvent.click(await screen.findByRole('button', { name: /save privately/i }))
+    await waitFor(() => expect(qc.getMutationCache().findAll({ mutationKey: ['artifact-unpublish', 'test-doc'] })).toHaveLength(0))
+    // Reopened on the new publication: the old refusal is not shown beside it.
+    rerender(<Host open={false} art={artifact(publication({ artifact_id: 'new1', visibility: 'PRIVATE' }))} />)
+    rerender(<Host open art={artifact(publication({ artifact_id: 'new1', visibility: 'PRIVATE' }))} />)
+    expect(await screen.findByRole('button', { name: /^unpublish$/i })).toBeTruthy()
+    expect(screen.queryByText(/is not published/)).toBeNull()
   })
 
   it('shows an expired publication\'s date once', async () => {
