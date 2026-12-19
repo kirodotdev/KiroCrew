@@ -240,3 +240,22 @@ def test_the_early_answers_send_no_size_and_overwrite_the_clients(mode):
 def test_a_patch_of_the_facade_reader_still_takes_effect(switch):
     sized = {_KEY: 0} if switch == "1" else {}
     assert _edge("facade", switch)[0] == [{"patched": True, **sized}]
+
+
+@pytest.mark.parametrize("fabric", ["0", "1"], ids=["off", "on"])
+def test_the_stdin_pump_reads_mains_way_off_and_the_sized_way_on(fabric, monkeypatch):
+    """Off, the pump reads each frame with main's ``_read_message`` and never calls a
+    replaced ``_frame_within`` (main's tests script that seam for the loop alone); on,
+    it reads through ``_frame_within``, the read that sizes the frame."""
+    from kiro_crew import mcp_shared
+    from kiro_crew import mcp_shared_wire as wire
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    seen: list[str] = []
+    monkeypatch.setattr(mcp_shared, "_frame_within", lambda *a, **k: seen.append("frame_within"))
+    monkeypatch.setattr(mcp_shared, "_read_message", lambda stdin: seen.append("read_message"))
+
+    frames = wire._start_stdin_pump(object())
+
+    assert frames.get(timeout=FALLBACK_TIMEOUT_SECS) is None
+    assert seen == (["frame_within"] if fabric == "1" else ["read_message"])

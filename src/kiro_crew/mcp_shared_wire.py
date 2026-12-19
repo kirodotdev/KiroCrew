@@ -464,9 +464,12 @@ def _start_stdin_pump(stdin) -> "queue.Queue[Any]":
     frames: "queue.Queue[Any]" = queue.Queue(maxsize=STDIN_PUMP_MAX_FRAMES)
 
     def _pump() -> None:
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        fabric = runtime_fabric_on()  # on, the direct read is sized; off, main's read
         while True:
             try:
-                msg = _frame_within(stdin, None, None)  # the direct read: sized with the fabric on
+                msg = _frame_within(stdin, None, None) if fabric else _read_message(stdin)
             except BaseException as exc:  # noqa: BLE001 - re-raised by the loop
                 frames.put(exc)
                 return
