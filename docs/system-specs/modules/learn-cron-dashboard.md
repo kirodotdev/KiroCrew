@@ -600,7 +600,15 @@ writer rule history consolidation's delete also applies,
 or one with a missing or non-string `source`, is never deleted on a model
 verdict. The delete re-checks that in its own UPDATE
 (`delete_semantic(refuse_source="user_explicit")`, beside the body compare), so a
-person's same-body re-save while the verdict runs keeps the row. Each sweep delete pushes the `lessons` refresh frame, so an
+person's same-body re-save while the verdict runs keeps the row. A verdict deletes only
+when the whole reply is one JSON object, bare or alone in one plain or `json` Markdown
+fence (any text around it, such as a closing `KEEP`, keeps the candidate), with exactly the
+keys `verdict`, `situation` (the one both rules cover), `old` and `new` (what each rule
+says to do there), each once, `verdict` exactly `CONTRADICTORY` and the other three
+non-blank strings (`_contradiction_verdict`): rules about different situations, or that
+can both be followed, do not contradict, and a bare verdict, the prompt's blank sample
+object or any other reply keeps the candidate.
+Each sweep delete pushes the `lessons` refresh frame, so an
 open Memory tab re-reads, and on the default store also raises `lessons.changed`
 (`removed`). Member Memory V2 never schedules that sweep, and the
 helper refuses V2 even when called directly: inferred contradictions cannot
@@ -623,8 +631,16 @@ that cap evicts is logged as a warning.
 Only that internal caller takes a notice, since it is the one reader that prints it: an
 app or the Memory tab reading with the same key leaves it pending. A session that makes
 no later lesson call, and a client that stopped waiting before the route answered, never
-see one. A row the compare-and-delete kept records nothing. Pinned by
-`test/test_lesson_sweep_notice.py`.
+see one. So each delete is also shown in the saving chat, as a `notice` row naming
+both rules, redacted the same way. The row lands at once or, while that chat runs turns,
+once it stops (after any follow-up already queued): a row under a turn's open chunk or tool
+rows would stop `_flush_segment`'s backward walk and strand them (`_show_removal_in_saving_chat`, `meta.kind`
+`lesson_contradiction_removed`, which `TurnBlock.isAlwaysVisible` keeps unfolded). Only the agent's own
+save on the default store draws it (`show_in_chat`): a browser or app call may carry another chat's key, and a
+named store's lessons stay off the transcript as `post_notice` keeps them; a key with no live chat
+(`dashboard:ui`, a sub-agent or cron turn) draws none. A row the compare-and-delete
+kept records nothing. Pinned by `test/test_lesson_sweep_notice.py` and
+`test/test_lesson_sweep_delete.py`.
 
 Stores user corrections (e.g. "use X instead of Y", "remember that X", "never use X"), saved by the agent's `learn_add` tool or extracted by history consolidation, in `~/.kiro/crew/lessons.jsonl`. Categories: `tool`, `preference`, `knowledge`. Injected into LLM context as a `[Learned corrections]` block with complete applicable rules; startup does not trim uncertain rules by recency.
 
