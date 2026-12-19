@@ -277,9 +277,13 @@ def _has_direction(vec: list[float]) -> bool:
     """Whether *vec* can be ranked as stored: in 32 bits, all finite and one not zero.
 
     Read back from the stored form: a value too large for 32 bits is an infinity
-    there, and one too small is zero.
+    there, or cannot be packed at all (``OverflowError``, as on Python 3.14), and
+    one too small is zero.
     """
-    stored = struct.unpack(f"{len(vec)}f", floats_to_bytes(vec))
+    try:
+        stored = struct.unpack(f"{len(vec)}f", floats_to_bytes(vec))
+    except OverflowError:
+        return False
     return all(math.isfinite(value) for value in stored) and any(stored)
 
 

@@ -207,3 +207,16 @@ def test_a_query_whose_vector_is_unusable_gets_no_vector_leg(store, model):
     retriever = retrieval.HybridRetriever(store, embed, embed_sig=sig)
     assert retriever._vector_search("beta") is None
     assert [hit["title"] for hit in retriever.search("beta")] == ["beta"]
+
+
+def test_a_vector_too_large_to_pack_is_no_vector(model, monkeypatch):
+    """Python 3.14 raises on a 32-bit pack of 1e39 where 3.12 rounds it to an infinity;
+    either way the embedder answers no vector instead of raising into the search."""
+    from kiro_crew.knowledge import embedder as embedder_mod
+
+    def overflow(vec):
+        raise OverflowError("float too large to pack with f format")
+
+    monkeypatch.setattr(embedder_mod, "floats_to_bytes", overflow)
+    model.beta = [1e39, 1.0, 0.0, 0.0]
+    assert InProcessEmbedder().embed("beta") is None
