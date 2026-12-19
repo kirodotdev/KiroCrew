@@ -13,7 +13,6 @@ import type {
   RemoteEnvironmentHealth,
   RemoteFileContent,
   RemoteGitResult,
-  SessionEnvironmentsCheck,
   SessionEnvironmentWorkspace,
   SlotEnvironment,
 } from '../client'
@@ -54,6 +53,16 @@ export interface ChatSteering {
   files: ChatSteeringFile[]
 }
 
+/** A chat's "Use workflows" option (Kiro Agent's `workflowLaunch`), as
+ *  `selection-capabilities` and the `workflow-launch` write carry it. `value` is
+ *  the chat's live session's value, or, before the chat has a session, the value
+ *  its first session will be set to. Each option is a value id with the agent's
+ *  own name for it, which only a live session knows. */
+export interface SlotWorkflowLaunch {
+  value: string
+  options: { value: string; name?: string }[]
+}
+
 /** What `GET /api/chat/slots/follow-default` answers. */
 export interface FollowDefaultCount {
   count: number
@@ -61,6 +70,22 @@ export interface FollowDefaultCount {
   default_model: string
   models: { model: string; count: number }[]
   titles: string[]
+}
+
+/** `withheld`: the 'strict' agent sandbox lends no gateway login to remote sessions.
+ *  `unsupported`: a Windows gateway lends no git login to remote sessions yet. */
+export type GitLoginStatus = 'signed_in' | 'not_signed_in' | 'unchecked' | 'withheld' | 'unsupported'
+
+/** What `POST /api/session-environments/check` answers. */
+export interface SessionEnvironmentsCheck {
+  coder: { ok: boolean; owner?: string; error?: string }
+  profiles: { id: string; ok: boolean; error?: string }[]
+  /** Per saved Sprites profile: API token saved and accepted. Older gateways omit it. */
+  sprites?: { id: string; ok: boolean; error?: string }[]
+  /** Per saved boxd profile: CLI installed and signed in. Older gateways omit it. */
+  boxd?: { id: string; ok: boolean; error?: string }[]
+  /** Absent from a gateway that predates the git rows. */
+  git?: Record<string, GitLoginStatus>
 }
 
 export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fetch, jSlotEnvironment }: ClientTransport) {
@@ -108,6 +133,9 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
          *  present only while the session offers it. */
         approve_for_me?: boolean
         pin_row?: { pin: string; row: string }
+        /** The chat's "Use workflows" option; present only while the chat offers one,
+         *  a chat with no session yet included. */
+        workflow_launch?: SlotWorkflowLaunch
       }>,
     /** The steering files this chat receives, read-only (`handlers/chat_steering.py`). */
     chatSlotSteering: (slot: string) =>
@@ -190,6 +218,11 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
      *  Answers `auto_mode: false` once the session has left it. */
     chatSlotLeaveAutoMode: (slot: string) =>
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/auto-mode', { enabled: false }).then(j) as Promise<{ ok: boolean; auto_mode: boolean }>,
+    /** Set this chat's "Use workflows" value (a value id the chat offers). Answers the
+     *  option as it now reads, the agent's read-back for a live session; no
+     *  `workflow_launch` when the agent's reply dropped the option. */
+    chatSlotWorkflowLaunch: (slot: string, value: string) =>
+      post('/api/chat/slots/' + encodeURIComponent(slot) + '/workflow-launch', { value }).then(j) as Promise<{ ok: boolean; workflow_launch?: SlotWorkflowLaunch }>,
     /** Which Session Environment this slot's session runs on (`profile: null` =
      *  this machine) plus the configured profiles to choose from. Owner-only. */
     chatSlotEnvironment: (slot: string) =>
