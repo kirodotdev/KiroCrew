@@ -638,11 +638,20 @@ class TestRunScriptHook:
     async def test_cmd_skips_a_planted_program_when_the_user_turned_the_cwd_lookup_off(
         self, tmp_path, monkeypatch, user_set_it
     ):
-        # On a real cmd.exe, a bare `hostname` in a hook whose working folder
-        # holds hostname.cmd runs that file, unless the user's
-        # NoDefaultCurrentDirectoryInExePath reaches the hook. The unset case proves
-        # cmd.exe does look in the folder here, so the set case is not vacuous.
-        (tmp_path / "hostname.cmd").write_text('@echo planted>"%~dp0marker.txt"\r\n')
+        # On a real cmd.exe, a bare `kcprobe` in a hook whose working folder holds
+        # kcprobe.cmd runs that file, unless the user's
+        # NoDefaultCurrentDirectoryInExePath reaches the hook; then the PATH copy
+        # runs. The test owns PATH and PATHEXT, so no host setting picks the file.
+        # The unset case proves cmd.exe looks in the folder, so the set case is
+        # not vacuous.
+        work = tmp_path / "work"
+        bin_dir = tmp_path / "bin"
+        work.mkdir()
+        bin_dir.mkdir()
+        (work / "kcprobe.cmd").write_text("@echo planted\r\n")
+        (bin_dir / "kcprobe.cmd").write_text("@echo fallback\r\n")
+        monkeypatch.setenv("PATH", str(bin_dir))
+        monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
         if user_set_it:
             monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         else:
@@ -651,13 +660,13 @@ class TestRunScriptHook:
             id="no-cwd-run",
             name="no-cwd-run",
             event=HOOK_EVENT_USER_PROMPT_SUBMIT,
-            command="hostname",
+            command="kcprobe",
         )
 
-        result = await run_script_hook(hook, "ctx", cwd=str(tmp_path))
+        result = await run_script_hook(hook, "ctx", cwd=str(work))
 
         assert result.exit_code == 0, result.stderr
-        assert (tmp_path / "marker.txt").exists() is not user_set_it
+        assert result.stdout.strip() == ("fallback" if user_set_it else "planted")
 
     def test_subprocess_env_excludes_gateway_credentials(self, monkeypatch):
         from kiro_crew.hooks import _hook_subprocess_env
