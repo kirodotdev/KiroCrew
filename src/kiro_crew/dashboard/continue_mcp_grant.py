@@ -17,7 +17,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.dashboard.handlers.work_ledger_recording import _drain_before_cancelling
+from kiro_crew.dashboard.handlers import work_ledger as wlh
 
 #: The reply line for a run whose record has no selection.
 NOT_APPLIED = "mcp_servers not applied: this run already has every MCP server of its agent"
@@ -196,7 +196,9 @@ async def undo(conv_key: str, done: Any) -> web.Response | None:
 
     try:
         # A second cancel (gateway stop) waits for the put-back, as main's commits do.
-        await _drain_before_cancelling(asyncio.to_thread(mcp_grant_record.restore, conv_key, done))
+        await wlh._drain_before_cancelling(
+            asyncio.to_thread(mcp_grant_record.restore, conv_key, done)
+        )
     except (OSError, ValueError):
         logger.warning("continue grant on %s could not be put back", conv_key, exc_info=True)
         return _outcome_unknown("the continue failed and the run's record could not be put back")
