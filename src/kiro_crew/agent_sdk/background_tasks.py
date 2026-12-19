@@ -1048,6 +1048,18 @@ def provider_session(provider: Any) -> tuple[str, str]:
     return str(session_id or ""), str(getattr(client, "backend", "") or "")
 
 
+def provider_running_jobs(provider: Any) -> int:
+    """Running KAS jobs of *provider*'s live session: what ending that session stops.
+
+    Read by session id, so a job a retired session of the same chat left in the
+    store is not counted. Synchronous, so a caller can read it in a lock hold.
+    """
+    session_id, _backend = provider_session(provider)
+    if not session_id:
+        return 0
+    return sum(1 for t in STORE.running(session_id) if t.backend == BACKEND_KAS)
+
+
 class JobCallError(Exception):
     """A job client method the engine refused or did not answer in time.
 
