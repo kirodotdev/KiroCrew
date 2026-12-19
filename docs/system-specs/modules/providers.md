@@ -2345,6 +2345,14 @@ owner of its responsibility:
 | `turn_stream` | `stream_and_collect` and `stream_and_collect_json` |
 | `background_turns` | `run_bg_oneliner` and `background_turn` |
 
+With `single_dispatch=True`, `stream_and_collect` sends the message once and raises
+instead of retrying, changing models or sending a timed-out continuation, and it raises
+for a turn that ends with any stop reason but a normal end of turn (`max_tokens`, a
+refusal, a cancel; `classify_stop_reason`) or with a completion Kiro Crew synthesized
+(`synthetic_completion`, `tool_interrupted`), so partial text is never its answer; when supplied,
+`prompt_gate` is passed through to `provider.stream` for the provider's check under its
+write lock, and the writing-style rewrite uses both options.
+
 While the memory posture is critical, `background_turns` skips helper work:
 `run_bg_oneliner` at `BACKGROUND` start priority and every `background_turn` raise
 before acquiring a session, on the same `resource_status.admission_check` verdict that

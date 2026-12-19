@@ -84,6 +84,10 @@ const mockApi = vi.hoisted(() => ({
   members: vi.fn(),
   memberSoul: vi.fn(),
   saveMemberSoul: vi.fn(),
+  // The Writing style section, read and written by the same roster slug.
+  memberWritingStyle: vi.fn(),
+  saveMemberWritingStyle: vi.fn(),
+  deleteMemberWritingStyle: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
 const sendErrorToChat = vi.hoisted(() => vi.fn((_prompt: string, _opts?: unknown) => true))
@@ -224,6 +228,12 @@ beforeEach(() => {
   mockApi.members.mockResolvedValue({ members: [{ name: 'oncall', slug: 'oncall-x1' }] })
   mockApi.memberSoul.mockResolvedValue({ soul: '', voice: false, max_chars: 4000 })
   mockApi.saveMemberSoul.mockResolvedValue({ ok: true })
+  mockApi.memberWritingStyle.mockResolvedValue({
+    slug: 'oncall-x1', enabled: false, profile: '', examples: [], shared: false,
+    limits: { profile_max_chars: 2000, examples_max: 3, example_min_chars: 40, example_max_chars: 280 },
+  })
+  mockApi.saveMemberWritingStyle.mockResolvedValue({ ok: true })
+  mockApi.deleteMemberWritingStyle.mockResolvedValue({ ok: true, removed: true })
   // Reset, not clear: clearAllMocks keeps a queued ...Once refusal, so a test that
   // stops before its preview or Save consumes it would hand it to the next test.
   mockCaps.get.mockReset()
@@ -340,6 +350,7 @@ describe('CrewEditorNextDialog — section rail', () => {
     for (const [key, pane] of [
       ['general', null],
       ['soul', 'next-pane-soul'],
+      ['writingStyle', 'next-pane-writing-style'],
       ['builtFrom', 'next-pane-builtFrom'],
       ['approvals', 'next-pane-approvals'],
       ['schedules', 'next-pane-schedules'],
@@ -1642,6 +1653,52 @@ describe('CrewEditorNextDialog — General edits, footer, danger', () => {
     fireEvent.change(within(dialog).getByTestId('display-name-input'), { target: { value: 'Renamed' } })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     expect(await screen.findByTestId('crew-sched-discard-confirm')).toBeInTheDocument()
+  })
+
+  it.each(['Cancel', 'Escape'] as const)(
+    'raises the discard prompt when %s closes an unsaved Writing style draft',
+    async (action) => {
+      const user = userEvent.setup()
+      const dialog = await openNew()
+      await user.click(within(dialog).getByTestId('next-rail-writingStyle'))
+      const profile = await within(dialog).findByTestId('next-writing-style-profile')
+      await waitFor(() => expect(profile).toBeEnabled())
+      await user.type(profile, 'Short and direct.')
+
+      if (action === 'Cancel') {
+        await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      } else {
+        await user.keyboard('{Escape}')
+      }
+
+      expect(await screen.findByTestId('crew-sched-discard-confirm')).toBeInTheDocument()
+    },
+  )
+
+  it('keeps the Writing style section open while its Delete is in flight', async () => {
+    mockApi.memberWritingStyle.mockResolvedValue({
+      slug: 'oncall-x1', enabled: false, profile: 'Short and direct.', examples: [], shared: false,
+      limits: { profile_max_chars: 2000, examples_max: 3, example_min_chars: 40, example_max_chars: 280 },
+    })
+    let refuse: (error: Error) => void = () => {}
+    mockApi.deleteMemberWritingStyle.mockReturnValue(new Promise((_resolve, reject) => { refuse = reject }))
+    const user = userEvent.setup()
+    const dialog = await openNew()
+    await user.click(within(dialog).getByTestId('next-rail-writingStyle'))
+    const profile = await within(dialog).findByTestId('next-writing-style-profile')
+    await waitFor(() => expect(profile).toBeEnabled())
+    await user.click(within(dialog).getByTestId('next-writing-style-delete'))
+    await user.click(await screen.findByRole('button', { name: i18nT('crewEditorNext.writing_style_delete') }))
+    await waitFor(() => expect(mockApi.deleteMemberWritingStyle).toHaveBeenCalled())
+
+    // Neither another section nor Cancel unmounts the pane, and its notice, mid-Delete.
+    await user.click(within(dialog).getByTestId('next-rail-soul'))
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(within(dialog).getByTestId('next-pane-writing-style')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-sched-discard-confirm')).toBeNull()
+
+    refuse(new Error('synthetic delete refusal'))
+    expect(await within(dialog).findByTestId('next-writing-style-save-error')).toHaveTextContent('synthetic delete refusal')
   })
 })
 

@@ -528,6 +528,11 @@ def build_member_section(
     from kiro_crew.members import read_member_soul
 
     soul, soul_voice = read_member_soul(slug, member) if soul_override is None else soul_override
+    from kiro_crew.member_writing_style import read_writing_style
+
+    # Only whether the owner's writing style is in use reaches the section, never its text.
+    writing_style = read_writing_style(slug, member)
+    writing_style_in_use = writing_style is not None and writing_style.in_use
     from kiro_crew.member_mate_tools import binding_has_file_write, binding_has_mate_tools
 
     has_mate_tools = binding_has_mate_tools(crew, crew_key)
@@ -607,6 +612,11 @@ def build_member_section(
             # Fail closed but never silently (owner decision in docs/decisions, cases N3 and N4).
             + (_prompt(off_key) if off_key else "")
         )
+        if has_mate_tools and writing_style_in_use:
+            # Names ``restyle_as_owner``. The tool is listed in every Bot's own chat
+            # and refuses ``writing_style_off`` until the style is in use, so only
+            # this line follows the record.
+            identity.append(_prompt("conductor.writing_style_line"))
 
     parts = ["\n".join(identity)]
     if not desk_withheld:

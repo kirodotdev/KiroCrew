@@ -174,6 +174,11 @@ _EXEMPT: dict[str, str] = {
         "named by its per-turn note (dashboard/page_offer.py), which is the only time "
         "the crewmate may call it"
     ),
+    "restyle_as_owner": (
+        "named by conductor.writing_style_line, rendered only while the Bot's writing "
+        "style is in use; every Bot's chat lists the tool, which answers "
+        "writing_style_off until then"
+    ),
 }
 
 #: How long the preview child may run before the test gives up on it.

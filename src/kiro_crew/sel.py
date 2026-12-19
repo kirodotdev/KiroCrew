@@ -1123,7 +1123,7 @@ def _infer_source(session_key: str) -> str:
         return "taskrunner"
     if session_key == "_bg":
         return "background"
-    if session_key == "_consolidate":
+    if session_key in ("_consolidate", "_writing_style"):
         return "background"
     if session_key == "_hb":
         return "heartbeat"

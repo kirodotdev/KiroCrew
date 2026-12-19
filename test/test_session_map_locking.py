@@ -234,6 +234,27 @@ class TestBatchIsOneCriticalSection:
         # The partial sequence still reached disk (unchanged pre-existing rule).
         assert "dashboard:a" in session_map.mapped_sids_by_key()
 
+    def test_lock_if_free_never_waits_on_a_batch_in_another_thread(self, session_map):
+        with session_map.lock_if_free() as free:
+            assert free is True
+        holding, done, released = threading.Event(), threading.Event(), []
+
+        def batch() -> None:
+            with session_map.batched_save():
+                holding.set()
+                released.append(done.wait(timeout=30))
+
+        t = threading.Thread(target=batch)
+        t.start()
+        try:
+            assert holding.wait(timeout=30)
+            with session_map.lock_if_free() as free:
+                assert free is False
+        finally:
+            done.set()
+            t.join(timeout=30)
+        assert not t.is_alive() and released == [True]
+
 
 class TestLockFreeReadsSeeWholeStructures:
     """Property 3: what leaving the hot probes unlocked obliges writers to do."""

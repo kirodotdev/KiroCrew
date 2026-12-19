@@ -426,6 +426,10 @@ with no row here.
        is the resulting server list, which it already receives
    * - ``ACP_BACKENDS_HONOR_ZERO_TOOL_BAN``
      - semantic question (``SessionCapabilities.honors_zero_tool_ban``)
+   * - ``ACP_BACKENDS_WRITING_STYLE``
+     - pre-session registry query (whether a writing-style rewrite may run on the
+       background backend id, asked before its session is acquired and again of the
+       acquired session's backend id)
    * - ``ACP_BACKENDS_UNASKED_NATIVE_TOOLS``
      - driver-internal (whether some of the harness's own tools run with no
        permission request under the seeded asking posture; an input to
@@ -1510,6 +1514,7 @@ from kiro_crew.agent_sdk.backends_mcp import (  # noqa: E402,F401 - re-exported 
     ACP_BACKENDS_TOOL_SEARCH_OVERLAY,
     ACP_BACKENDS_UNASKED_NATIVE_TOOLS,
     ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY,
+    ACP_BACKENDS_WRITING_STYLE,
     overlay_project_scope,
 )
 from kiro_crew.agent_sdk.backends_members import (  # noqa: E402,F401 - re-exported vocabulary

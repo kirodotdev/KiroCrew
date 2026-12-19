@@ -9,6 +9,7 @@ process env, and in the flag tier's ``settings.env``, which no other settings
 tier's ``env`` overrides; a persistent session's envelope is unchanged. A
 sub-agent spawned with ``include_memory=false`` carries the same switch in any mode,
 and so does a Side Chat or reply thread opened on an incognito or temporary chat.
+The writing style rewrite's session also carries ``persistSession: false``.
 """
 
 from __future__ import annotations
@@ -94,6 +95,19 @@ def test_a_persistent_session_keeps_its_empty_envelope(tmp_path):
             "emitRawSDKMessages": _RAW_SDK_FILTER,
         }
     }
+
+
+def test_the_writing_style_rewrite_keeps_no_transcript(tmp_path):
+    """The rewrite's prompt holds the owner's writing style, so its session asks the
+    SDK to write no transcript; another stateless background key does not."""
+    from kiro_crew.session_parts.policy import CONSOLIDATE_KEY, WRITING_STYLE_KEY
+
+    client = _client(tmp_path, "temporary")
+    client._spec_zero_tools = True
+    client._session_key = WRITING_STYLE_KEY
+    assert _options(client)["persistSession"] is False
+    client._session_key = CONSOLIDATE_KEY
+    assert "persistSession" not in _options(client)
 
 
 @pytest.mark.parametrize("mode", [*_RESTRICTED, "persistent"])

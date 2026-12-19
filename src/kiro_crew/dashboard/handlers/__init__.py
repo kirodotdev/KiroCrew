@@ -1267,6 +1267,11 @@ if TYPE_CHECKING:
         api_webhooks,
         api_webhooks_switch,
     )
+    from kiro_crew.dashboard.handlers.members import (  # noqa: F401
+        api_member_writing_style_delete,
+        api_member_writing_style_get,
+        api_member_writing_style_put,
+    )
     from kiro_crew.dashboard.handlers.portability import (  # noqa: F401
         api_portability_export,
         api_portability_import,
@@ -1355,6 +1360,12 @@ _LAZY: dict[str, tuple[str, ...]] = {
         "api_webhook_token_update",
         "api_webhooks",
         "api_webhooks_switch",
+    ),
+    # Read through the members facade, whose writing style owner is lazy (members.py).
+    "kiro_crew.dashboard.handlers.members": (
+        "api_member_writing_style_delete",
+        "api_member_writing_style_get",
+        "api_member_writing_style_put",
     ),
     "kiro_crew.dashboard.handlers.portability": (
         "api_portability_export",

@@ -1624,7 +1624,9 @@ read and write the calling
 Bot's own goal record directly; `save_notes`, which replaces its own
 briefing; `memory_list`, which reads one page of its own facts, experiences or lessons;
 `propose_memory_changes`, which only offers a card of deletes and edits to
-them). An existing spec gains
+them; `restyle_as_owner`, which only returns a draft rewritten in the writing
+style the user saved for the Bot, and answers `writing_style_off` until that style
+is in use). An existing spec gains
 the ref and those grants once
 (`mate_platform_granted.json`). Every tool acts on the calling Bot alone
 and refuses outside its own dashboard turn. A Bot created on a template

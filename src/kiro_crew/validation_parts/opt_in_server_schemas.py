@@ -854,4 +854,13 @@ MCP_MATE_SCHEMAS: dict[str, ToolSchema] = {
             FieldSpec("reason", str, max_len=500),
         ],
     ),
+    "restyle_as_owner": ToolSchema(
+        tool_name="restyle_as_owner",
+        fields=[
+            # ``member_writing_style.DRAFT_MAX_CHARS`` and ``DRAFT_KINDS``, spelled out:
+            # importing that module here would load it before every server's tool list.
+            FieldSpec("text", str, required=True, max_len=10_000),
+            FieldSpec("kind", str, max_len=5, allowed=frozenset({"email", "slack", "other"})),
+        ],
+    ),
 }

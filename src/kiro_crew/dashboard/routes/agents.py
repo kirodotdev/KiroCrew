@@ -10,6 +10,8 @@ swallow it, so neither the lines within this function nor the order in which
 
 from __future__ import annotations
 
+from typing import Awaitable, Callable
+
 from aiohttp import web
 
 from kiro_crew.dashboard import handlers
@@ -121,6 +123,25 @@ def register(app: web.Application) -> None:
     app.router.add_put("/api/members/{slug}/soul", handlers.api_member_soul_put)
     # A Bot's channel connections (owner only, writes local only; handlers/bot_channels.py).
     bot_channels.register(app)
+
+    # A Bot's writing style (the machine owner only; handlers/members_writing_style.py).
+    # The handler is read per request, so registration does not load its lazy owner.
+    def _writing_style(name: str) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+        async def _dispatch(request: web.Request) -> web.StreamResponse:
+            return await getattr(handlers, name)(request)
+
+        _dispatch.__name__ = _dispatch.__qualname__ = name
+        return _dispatch
+
+    app.router.add_get(
+        "/api/members/{slug}/writing-style", _writing_style("api_member_writing_style_get")
+    )
+    app.router.add_put(
+        "/api/members/{slug}/writing-style", _writing_style("api_member_writing_style_put")
+    )
+    app.router.add_delete(
+        "/api/members/{slug}/writing-style", _writing_style("api_member_writing_style_delete")
+    )
     # A Bot's held limits and their release (owner or Shared Crew teammate only).
     app.router.add_get(
         "/api/members/{slug}/held-limits", member_held_limits.api_member_held_limits_get

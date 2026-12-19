@@ -31,11 +31,13 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
 )
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     EVENT_SUBAGENT_ACTIVITY,
+    STOP_CLASS_SUCCEEDED,
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TIMEOUT,
     STOP_RECOVERY_MAX_RETRIES,
     AcpTimeoutError,
     RefusalHopText,
+    classify_stop_reason,
     timed_out_continuation,
 )
 from kiro_crew.hooks import fire_tool_hooks, get_global_hook_store, unattended_turn
@@ -195,6 +197,8 @@ async def stream_and_collect(
     on_compaction: Callable[[LLMEvent], None] | None = None,
     on_tool_gate: Callable[[str, bool, bool, str, bool], None] | None = None,
     retry_transient: bool = True,
+    single_dispatch: bool = False,
+    prompt_gate: Callable[[], None] | None = None,
     max_turns: int | None = None,
     session_key: str = "",
     agent: str = "",
@@ -287,6 +291,17 @@ async def stream_and_collect(
             retried in-place with bounded backoff. Set False from callers that
             already own an outer transient-retry loop, so the inner arm doesn't
             compound their attempts (retry-layer amplification).
+        single_dispatch: When True, send the message once. A prompt-busy or
+            transient error, a model fallback, and a timed-out continuation
+            raise instead of dispatching another message, and so does a turn
+            that ends with any stop reason but a normal end of turn
+            (``classify_stop_reason``) or with a completion Kiro Crew
+            synthesized (``synthetic_completion``, ``tool_interrupted``). False
+            (default) keeps the retry and continuation behavior for existing
+            callers.
+        prompt_gate: Optional synchronous check passed to ``provider.stream``.
+            The provider calls it under its write lock immediately before the
+            prompt frame is written. Whatever it raises propagates unchanged.
         max_turns: Optional cap on tool-call iterations per prompt. When reached,
             the event loop breaks and returns whatever text has been collected.
             None (default) means no limit.
@@ -483,14 +498,15 @@ async def stream_and_collect(
         attempt_stats_before = _billing_stats(provider)
         try:
             message = continuation or _active_line.current()
+            gated: dict[str, Any] = {} if prompt_gate is None else {"prompt_gate": prompt_gate}
             if agent_started and not continuation:
                 # The turn the engine started on its own: read, nothing sent.
                 started: Any = provider
                 events = started.stream_unsolicited()
             elif allow_image:
-                events = provider.stream(message)
+                events = provider.stream(message, **gated)
             else:
-                events = provider.stream(message, allow_image=False)
+                events = provider.stream(message, allow_image=False, **gated)
             async for event in events:
                 if continuing:
                     # Past a completion the continuation follows: the rest of
@@ -682,6 +698,16 @@ async def stream_and_collect(
                         else ""
                     )
                     if follow_up:
+                        if single_dispatch:
+                            error = AcpTimeoutError(
+                                _join_continued(continued_text, result_text),
+                                message=(
+                                    "ACP prompt timed out: a tool call did not finish and "
+                                    "this turn sends only one message"
+                                ),
+                            )
+                            error.transient = False
+                            raise error
                         # A call's own silence timer ended this prompt: its
                         # completion is not the turn's. Once the stream has run
                         # out, the same session is told the call timed out.
@@ -699,6 +725,22 @@ async def stream_and_collect(
                     )
                     if unfinished is not None:
                         raise unfinished
+                    stop = str(getattr(event, "stop_reason", "") or "")
+                    # Kiro Crew made this completion up for a turn that went silent or
+                    # was interrupted; its ``end_turn`` is not the model's.
+                    synthesized = bool(
+                        getattr(event, "synthetic_completion", False)
+                        or getattr(event, "tool_interrupted", False)
+                    )
+                    if single_dispatch and (
+                        synthesized or classify_stop_reason(stop).name != STOP_CLASS_SUCCEEDED
+                    ):
+                        # A turn cut short leaves partial text that reads as an answer.
+                        raise AcpError(
+                            "the backend ended the turn before it finished "
+                            f"({'synthesized' if synthesized else stop})",
+                            transient=False,
+                        )
                     break
             settle_echo_hold()
             if continuing:
@@ -719,6 +761,9 @@ async def stream_and_collect(
                 from kiro_crew.session_background import mark_context_overflowed
 
                 mark_context_overflowed(provider)
+            if single_dispatch:
+                setattr(exc, TOOL_ACTIVITY_ATTR, _turn_tool_activity)
+                raise
             # See is_prompt_busy for why this is structural rather than a
             # substring test. Both arms below (cancel+retry and
             # PromptBusyExhaustedError) hang off it, and the unattended callers

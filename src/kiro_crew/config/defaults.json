@@ -64,7 +64,8 @@
     "@kirocrew-mate/save_goal_report",
     "@kirocrew-mate/save_notes",
     "@kirocrew-mate/memory_list",
-    "@kirocrew-mate/propose_memory_changes"
+    "@kirocrew-mate/propose_memory_changes",
+    "@kirocrew-mate/restyle_as_owner"
   ],
   "resources": [
     "file://.kiro/steering/**/*.md"

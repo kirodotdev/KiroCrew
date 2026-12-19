@@ -409,6 +409,12 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/member/self/memory/list",
         _deferred("member_memory_self", "api_member_self_memory_list"),
     )
+    # A draft in the Bot's owner's writing style (``restyle_as_owner``), MCP-only
+    # under the same strict prefix.
+    app.router.add_post(
+        "/api/member/self/writing-style/restyle",
+        _deferred("member_restyle", "api_member_self_restyle"),
+    )
     # The crewmate's capability catalog (``find_capabilities``), MCP-only under
     # the same strict prefix.
     app.router.add_post(

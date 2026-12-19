@@ -988,18 +988,20 @@ class TestBackgroundTurnRefusesATooledLiteSpec:
         warm = self._Sessions(self._provider(), new=False)
         with pytest.raises(RuntimeError, match="not acquired"):
             asyncio.run(self._run(warm))
-        assert warm.calls == ["reset", "reset", "get_or_create", "reset", "release"]
-        assert warm.reset_keys == ["_bg", "_consolidate", "_bg"]
+        assert warm.calls == ["reset", "reset", "reset", "get_or_create", "reset", "release"]
+        assert warm.reset_keys == ["_bg", "_consolidate", "_writing_style", "_bg"]
         assert json.loads(path.read_text()) == template
         sessions = self._Sessions(self._provider(), new=True)
         assert asyncio.run(self._run(sessions)) is True
         assert "reset" not in sessions.calls
 
-    @pytest.mark.parametrize("turn_key", ["_bg", "_consolidate", "memory-consolidation:x"])
-    def test_a_rewrite_resets_both_background_sessions(self, monkeypatch, turn_key: str) -> None:
-        """``_bg`` and ``_consolidate`` outlive a turn and can start without the
-        pre-spawn read, so a rewrite made during any turn resets both, then the
-        turn's own refusal resets the turn's session."""
+    @pytest.mark.parametrize(
+        "turn_key", ["_bg", "_consolidate", "_writing_style", "memory-consolidation:x"]
+    )
+    def test_a_rewrite_resets_every_background_session(self, monkeypatch, turn_key: str) -> None:
+        """``_bg``, ``_consolidate`` and ``_writing_style`` outlive a turn and can start
+        without the pre-spawn read, so a rewrite made during any turn resets all three,
+        then the turn's own refusal resets the turn's session."""
         import json
 
         path = self._install_lite(monkeypatch)
@@ -1008,7 +1010,7 @@ class TestBackgroundTurnRefusesATooledLiteSpec:
         sessions = self._Sessions(self._provider(), new=True)
         with pytest.raises(RuntimeError, match="not acquired"):
             asyncio.run(self._run(sessions, session_key=turn_key))
-        assert sessions.reset_keys == ["_bg", "_consolidate", turn_key]
+        assert sessions.reset_keys == ["_bg", "_consolidate", "_writing_style", turn_key]
         assert json.loads(path.read_text()) == spec
 
     def test_a_turn_reading_the_file_while_a_rewrite_resets_is_refused(self, monkeypatch) -> None:
@@ -1101,7 +1103,7 @@ class TestBackgroundTurnRefusesATooledLiteSpec:
             return [*seen, llm_helpers._lite_rewrites["running"]]
 
         assert asyncio.run(asyncio.wait_for(main(), FALLBACK_TIMEOUT_SECS)) == [1, 0]
-        assert sessions.reset_keys == ["_bg", "_consolidate"]
+        assert sessions.reset_keys == ["_bg", "_consolidate", "_writing_style"]
         assert json.loads(path.read_text()) == spec
 
     def test_a_hung_reset_does_not_hold_the_rewrite(self, monkeypatch) -> None:

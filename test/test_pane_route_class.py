@@ -70,6 +70,11 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),
+        # A Bot's writing style is the machine owner's own text, read and saved on the
+        # machine running the gateway only (handlers/members_writing_style.py).
+        ("GET", "/api/members/{slug}/writing-style"),
+        ("PUT", "/api/members/{slug}/writing-style"),
+        ("DELETE", "/api/members/{slug}/writing-style"),
     }
 )
 

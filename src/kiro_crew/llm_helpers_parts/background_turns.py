@@ -726,7 +726,8 @@ async def repair_lite_spec(sessions: Any) -> None:
 async def _rewrite_lite_spec(sessions: Any) -> None:
     """Repair the ``kirocrew-lite`` spec, then reset the sessions that may have loaded the old one.
 
-    ``_bg`` and ``_consolidate`` outlive a turn and can start without the pre-spawn read
+    ``_bg``, ``_consolidate`` and ``_writing_style`` outlive a turn and can start without the
+    pre-spawn read
     (``_ensure_background``, the next conversation a turn opens), so either may still run
     on the old file; a turn running on one ends. Each reset is bounded, and one that
     raises or times out leaves its provider in ``_lite_resets_failed``
@@ -735,14 +736,20 @@ async def _rewrite_lite_spec(sessions: Any) -> None:
     cancelled meanwhile must not close it early. Raises nothing but a cancellation.
     """
     from kiro_crew.agent import repair_lite_agent_spec, reset_after_spec_repair
-    from kiro_crew.session import BACKGROUND_KEY, CONSOLIDATE_KEY  # circular import
+    from kiro_crew.session import (  # circular import
+        BACKGROUND_KEY,
+        CONSOLIDATE_KEY,
+        WRITING_STYLE_KEY,
+    )
 
     try:
         if await asyncio.to_thread(repair_lite_agent_spec):
             # Fixed keys: an ``_ensure_background`` start in flight is not yet in
             # ``session_keys()``, and the reset of ``_bg`` must still move its generation.
             await reset_after_spec_repair(
-                sessions, (BACKGROUND_KEY, CONSOLIDATE_KEY), _lite_resets_failed
+                sessions,
+                (BACKGROUND_KEY, CONSOLIDATE_KEY, WRITING_STYLE_KEY),
+                _lite_resets_failed,
             )
     finally:
         _lite_rewrites["running"] -= 1

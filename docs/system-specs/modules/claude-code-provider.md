@@ -2433,6 +2433,20 @@ turn). Not covered: a live chat tightened to incognito or temporary while its cl
 session runs, which keeps the envelope it started with until its next `session/new`.
 Contract tests: `test_claude_auto_memory_envelope.py`.
 
+### The writing style rewrite
+
+The rewrite of a Bot's draft in its owner's writing style (`member_writing_style_turn`,
+key `WRITING_STYLE_KEY`) sends the owner's profile and example lines in its prompt.
+Its session is temporary, so it gets the envelope above, and it also gets
+`persistSession: false` in `_meta.claudeCode.options`. claude-agent-acp spreads those
+options into the Agent SDK's query options (verified on 0.115.0, the release the
+Real Adapter Contract lane pins), and with it off the SDK writes no transcript under
+`<config dir>/projects/`. Crew's docs tell an agent to read past sessions there
+(`coming-from-claude-code.md`), and a transcript would stay there until the gateway
+deleted it by id, or for good after a crash. Nothing resumes the session: each
+rewrite starts a fresh conversation. Contract test:
+`test_claude_auto_memory_envelope.py::test_the_writing_style_rewrite_keeps_no_transcript`.
+
 ### `/clear` is answered by the dashboard
 
 A dashboard `/clear` on a claude session never reaches the adapter: claude is in

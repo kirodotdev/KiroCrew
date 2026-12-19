@@ -173,6 +173,9 @@ _USER_TURN_OPERATIONS = frozenset(
         "cards.propose",
         "member.update_self",
         "member.propose_self",
+        # ``restyle_as_owner`` (handlers.member_restyle): the owner's writing style
+        # reaches only a turn the owner sent, and never a Bot's own wake.
+        "member.restyle",
         # ``request_server`` (handlers.template_server_request): a card in front of
         # the person, so only their own turn raises it -- never a patrol or a wake.
         "cards.request_server",

@@ -374,6 +374,26 @@ export interface MemberGoals {
   }
 }
 
+/** What the owner saves as a Bot's writing style (`PUT /api/members/{slug}/writing-style`). */
+export interface WritingStyleDraft {
+  enabled: boolean
+  profile: string
+  examples: string[]
+}
+
+/** A Bot's writing style as the machine owner reads it. `shared` says the Crew is
+ *  shared, where the switch cannot be turned on. */
+export interface MemberWritingStyle extends WritingStyleDraft {
+  slug: string
+  shared: boolean
+  limits: {
+    profile_max_chars: number
+    examples_max: number
+    example_min_chars: number
+    example_max_chars: number
+  }
+}
+
 /** The periods the Usage card offers, in days (1 is today). */
 export type UsagePeriod = 1 | 7 | 30
 
@@ -743,6 +763,17 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       put('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind), body).then(j) as Promise<BotChannelsRead>,
     removeBotChannel: (slug: string, kind: string, member: string) =>
       del('/api/members/' + encodeURIComponent(slug) + '/channels/' + encodeURIComponent(kind) + '?member=' + encodeURIComponent(member)).then(j) as Promise<BotChannelsRead>,
+    // A Bot's writing style (the machine owner only). `member` is the exact Bot name.
+    memberWritingStyle: (slug: string, member: string) =>
+      fetch(
+        '/api/members/' + encodeURIComponent(slug) + '/writing-style?member=' + encodeURIComponent(member),
+      ).then(j) as Promise<MemberWritingStyle>,
+    saveMemberWritingStyle: (slug: string, member: string, value: WritingStyleDraft) =>
+      put('/api/members/' + encodeURIComponent(slug) + '/writing-style', { member, ...value }).then(j) as Promise<{ ok: boolean }>,
+    deleteMemberWritingStyle: (slug: string, member: string) =>
+      del(
+        '/api/members/' + encodeURIComponent(slug) + '/writing-style?member=' + encodeURIComponent(member),
+      ).then(j) as Promise<{ ok: boolean; removed: boolean }>,
     // A crewmate's goals (the Goals tab). Every write is an owner action and
     // answers the whole record; `member` is the exact crew name (slugs are lossy).
     // With the Crew API data preview on, the record and its goal and key-result writes
