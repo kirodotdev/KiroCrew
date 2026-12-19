@@ -373,8 +373,11 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
                 return
               }
               // An Enter that commits an IME candidate is the IME's, not a pick.
-              if (e.key === 'Enter') { if (ime.claimEnter(e)) pick(matches[sel]); return }
-              if (e.key === 'Tab') { if (ime.claimKey(e)) { e.preventDefault(); pick(matches[sel]) } return }
+              // The list can shrink under the highlight (a Bot removed meanwhile):
+              // the pick is always a current option.
+              const current = matches[Math.min(sel, matches.length - 1)]
+              if (e.key === 'Enter') { if (ime.claimEnter(e)) pick(current); return }
+              if (e.key === 'Tab') { if (ime.claimKey(e)) { e.preventDefault(); pick(current) } return }
               if (e.key === 'Escape') { ime.reset(); setQuery(null); return }
             }
             // Nor a send: an IME commit Enter would post a half-typed message.

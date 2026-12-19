@@ -129,6 +129,26 @@ describe('Bot messaging channel pane', () => {
     expect(chips[0].previousSibling?.textContent).toBe('ping@momo then ')
   })
 
+  it('a mention list that shrinks under its highlight still completes a current Bot', async () => {
+    const two = { me: 'owner', users: { owner: { name: 'Owner', kind: 'person' as const }, momo: { name: 'Momo Helper', kind: 'bot' as const }, mona: { name: 'Mona', kind: 'bot' as const } } }
+    vi.spyOn(botMessagingApi, 'listUsers').mockResolvedValue(two)
+    const both = { ...TEAM, members: ['owner', 'momo', 'mona'] }
+    const conv = vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([both])
+    let live: () => void = () => {}
+    vi.spyOn(botMessagingApi, 'subscribe').mockImplementation(cb => { live = cb; return () => {} })
+    renderPane()
+    await screen.findByText('hi')
+    const box = await typeInBox('@mo')
+    await within(await screen.findByTestId('bot-messaging-autocomplete')).findByText('Mona')
+    fireEvent.keyDown(box, { key: 'ArrowDown' })
+    // The highlighted Bot leaves the channel in another tab.
+    conv.mockResolvedValue([{ ...TEAM, members: ['owner', 'momo'] }])
+    await act(async () => { live() })
+    await waitFor(() => expect(within(screen.getByTestId('bot-messaging-autocomplete')).queryByText('Mona')).toBeNull())
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(box.value).toBe('@momo ')
+  })
+
   it('a picked mention leaves the caret right after it', async () => {
     renderPane()
     await screen.findByText('hi')
