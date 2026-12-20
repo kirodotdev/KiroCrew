@@ -1,8 +1,9 @@
-"""The runtime fabric's rows of ``test_spawn_backend_guards._POSITIONS``.
+"""The runtime fabric's rows of ``test_spawn_backend_positions._POSITIONS``.
 
 Every call site of a backend or session primitive in a module only this branch adds,
-with its disposition. Kept out of main's test file, which is at the line cap; the
-values are that file's ``READER``, ``INTERNAL`` and ``CHECKED`` strings.
+with its disposition. Kept in a module of its own, so main's test file differs from
+main by one line; the values are that file's ``READER``, ``INTERNAL`` and ``CHECKED``
+strings.
 """
 
 from __future__ import annotations
