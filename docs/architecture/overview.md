@@ -41,9 +41,11 @@ stored `"kiro"` maps to KAS (`KIRO_SELECTION_BACKEND`), the file is never
 rewritten, and the dashboard says once that Kiro CLI is removed. Both the unset choice and a
 stored `"kiro"` start KAS only while KAS is selectable: when deployment policy
 denies KAS and leaves another harness selectable, both land on the first of
-those in sorted order (`_fallback_backend`). When the policy denies every
-harness, KAS stays listed but refuses every spawn
-(`policy_denies_every_harness`), so no session starts. The authoritative backend inventory and capability matrix are in
+those in sorted order (`_fallback_backend`). Outside an LTS build, when the
+policy denies every harness, KAS stays listed but refuses every spawn
+(`policy_denies_every_harness`), so no session starts. An LTS build keeps KAS
+undeniable (`floor_is_deniable`): a policy that denies `kas` there does not stop
+KAS sessions. The authoritative backend inventory and capability matrix are in
 [`../system-specs/modules/providers.md`](../system-specs/modules/providers.md).
 
 | Capability | kiro-cli alone | With Kiro Crew |
