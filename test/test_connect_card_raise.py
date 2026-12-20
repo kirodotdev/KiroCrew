@@ -101,21 +101,56 @@ async def test_the_gateway_admits_exactly_the_turns_the_card_route_admits(
     assert (raise_mod.dashboard_user_turn_slot(state, sk) is not None) == route_admits
 
 
+_GRANT = {"grantPresent": True, "fingerprint": "f1", "needs_auth": True}
+
+
+def _card(status="pending", before=None):
+    return {
+        "id": "c1",
+        "status": status,
+        "params": {"slug": "slack"},
+        "before": dict(_GRANT if before is None else before),
+    }
+
+
 class _Store:
-    def __init__(self, open_card=None):
+    def __init__(self, open_card=None, *, save_fails=False):
         self.open_card = open_card
+        self.save_fails = save_fails
+        self.flushes = 0
 
     def open_duplicate(self, slot_key, kind, params):
         return self.open_card
 
+    async def flush(self, *, strict=False):
+        from kiro_crew.dashboard.change_cards import CardError
 
-def _raise_env(monkeypatch, store, *, slugs=("slack",), refuse=None, gate=None):
+        self.flushes += 1
+        if self.save_fails:
+            raise CardError(503, "checkpoint_failed", "the change card could not be saved")
+
+
+def _raise_env(
+    monkeypatch, store, *, slugs=("slack",), refuse=None, gate=None, now=None, expired=None
+):
     import kiro_crew.connections.registry as registry
     import kiro_crew.dashboard.change_cards as change_cards
+    import kiro_crew.dashboard.handlers.change_cards as routes
     import kiro_crew.dashboard.handlers.change_cards_propose as propose_mod
 
     monkeypatch.setattr(registry, "get_visible_providers", lambda: [{"slug": s} for s in slugs])
     monkeypatch.setattr(change_cards, "card_store_for", lambda state: store)
+
+    async def _read_state(kind, params, evidence, *, state=None, app=None):
+        return dict(_GRANT if now is None else now)
+
+    async def _expire(state, slot_key, kind, params):
+        if expired is not None:
+            expired.append(params)
+        store.open_card = None
+
+    monkeypatch.setattr(change_cards, "read_state", _read_state)
+    monkeypatch.setattr(routes, "_expire_made", _expire)
     proposed = []
 
     async def _propose(state, slot_key, sk, *, kind, params, reason, app=None, claim=None):
@@ -124,7 +159,7 @@ def _raise_env(monkeypatch, store, *, slugs=("slack",), refuse=None, gate=None):
         if gate is not None:
             await gate(proposed)
         proposed.append((slot_key, sk, kind, params, reason))
-        store.open_card = {"id": "c1"}
+        store.open_card = _card()
         return {}
 
     monkeypatch.setattr(propose_mod, "propose_in_slot", _propose)
@@ -158,9 +193,48 @@ async def test_a_call_with_no_saved_sign_in_says_so_on_the_card(monkeypatch):
 @pytest.mark.asyncio
 async def test_a_second_refusal_while_the_card_waits_proposes_nothing(monkeypatch):
     state = _state(monkeypatch, _slot())
-    proposed = _raise_env(monkeypatch, _Store(open_card={"id": "c1"}))
+    store = _Store(open_card=_card())
+    proposed = _raise_env(monkeypatch, store)
     assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert proposed == [] and store.flushes == 1
+
+
+@pytest.mark.asyncio
+async def test_a_card_previewed_before_the_grant_changed_is_replaced(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    expired = []
+    store = _Store(open_card=_card(before={"grantPresent": False, "fingerprint": None}))
+    proposed = _raise_env(monkeypatch, store, expired=expired)
+    assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert expired == [{"slug": "slack"}] and len(proposed) == 1
+
+
+@pytest.mark.asyncio
+async def test_only_needs_auth_changing_keeps_the_waiting_card(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    expired = []
+    store = _Store(open_card=_card(before={**_GRANT, "needs_auth": False}))
+    proposed = _raise_env(monkeypatch, store, expired=expired)
+    assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert expired == [] and proposed == []
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_card_that_cannot_be_saved_is_not_reported_as_shown(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    proposed = _raise_env(monkeypatch, _Store(open_card=_card(), save_fails=True))
+    assert not await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
     assert proposed == []
+
+
+@pytest.mark.asyncio
+async def test_a_card_being_applied_counts_as_shown(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    expired = []
+    store = _Store(open_card=_card(status="applying", before={"grantPresent": False}))
+    proposed = _raise_env(monkeypatch, store, expired=expired)
+    assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert expired == [] and proposed == []
 
 
 @pytest.mark.asyncio
@@ -188,8 +262,33 @@ async def test_the_agent_s_own_card_landing_first_still_counts_as_shown(monkeypa
     from kiro_crew.dashboard.change_cards import CardError
 
     state = _state(monkeypatch, _slot())
-    _raise_env(monkeypatch, _Store(), refuse=CardError(409, "duplicate_card", "same card"))
+    store = _Store()
+    _raise_env(monkeypatch, store, refuse=CardError(409, "duplicate_card", "same card"))
+    store.open_duplicate = _appears_after_first_look()
     assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert store.flushes == 1
+
+
+@pytest.mark.asyncio
+async def test_the_agent_s_card_failing_to_save_is_not_reported_as_shown(monkeypatch):
+    from kiro_crew.dashboard.change_cards import CardError
+
+    state = _state(monkeypatch, _slot())
+    store = _Store(save_fails=True)
+    _raise_env(monkeypatch, store, refuse=CardError(409, "duplicate_card", "same card"))
+    store.open_duplicate = _appears_after_first_look()
+    assert not await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+
+
+def _appears_after_first_look():
+    """An ``open_duplicate`` that finds nothing, then the agent's card inserted meanwhile."""
+    looks = []
+
+    def _open(slot_key, kind, params):
+        looks.append(1)
+        return None if len(looks) == 1 else _card()
+
+    return _open
 
 
 @pytest.mark.asyncio

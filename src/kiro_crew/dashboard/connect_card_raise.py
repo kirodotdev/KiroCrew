@@ -108,6 +108,43 @@ def dashboard_user_turn_slot(state: Any, session_key: str) -> str | None:
     return slot_key
 
 
+async def _waiting_card_is_usable(
+    state: Any,
+    app: Any,
+    store: Any,
+    slot_key: str,
+    params: dict[str, Any],
+    *,
+    retire: bool = True,
+) -> bool:
+    """Whether a Connect card already waiting in *slot_key* is one the person can use.
+
+    A pending card previewed before the grant changed would only fail Apply with
+    ``changed_since_preview``: with *retire* it is expired so the caller proposes a
+    fresh one, and either way it does not count. A card another proposal has
+    inserted but not yet saved counts once this store write makes it durable; a
+    failed write raises, so nothing is reported as shown.
+    """
+    from kiro_crew import change_card_catalog as catalog
+    from kiro_crew.dashboard import change_cards as cards
+    from kiro_crew.dashboard.handlers import change_cards as routes
+
+    kind = catalog.KIND_CONNECTION_CONNECT
+    same = store.open_duplicate(slot_key, kind, params)
+    if same is None:
+        return False
+    if same["status"] == cards.STATUS_PENDING and not same.get("inflight"):
+        current = await cards.read_state(kind, same["params"], [], state=state, app=app)
+        if cards.canonical(cards.comparable_state(kind, current)) != cards.canonical(
+            cards.comparable_state(kind, same["before"])
+        ):
+            if retire:
+                await routes._expire_made(state, slot_key, kind, same["params"])
+            return False
+    await store.flush(strict=True)
+    return store.open_duplicate(slot_key, kind, params) is not None
+
+
 async def raise_connect_card(app: Any, session_key: str, slug: str, *, dead: bool = True) -> bool:
     """Put the Connect card for *slug* in *session_key*'s chat; whether one is there now.
 
@@ -133,23 +170,29 @@ async def raise_connect_card(app: Any, session_key: str, slug: str, *, dead: boo
             # One open card per chat and provider: a second refusal does nothing,
             # not even redraw the waiting card at the end of the chat.
             store = card_store_for(state)
-            if store.open_duplicate(slot_key, catalog.KIND_CONNECTION_CONNECT, params):
+            if await _waiting_card_is_usable(state, app, store, slot_key, params):
                 return True
             reason = (_REASON_DEAD if dead else _REASON_ABSENT).format(slug=slug)
-            await propose_in_slot(
-                state,
-                slot_key,
-                session_key,
-                kind=catalog.KIND_CONNECTION_CONNECT,
-                params=params,
-                reason=reason,
-                app=app,
-            )
+            try:
+                await propose_in_slot(
+                    state,
+                    slot_key,
+                    session_key,
+                    kind=catalog.KIND_CONNECTION_CONNECT,
+                    params=params,
+                    reason=reason,
+                    app=app,
+                )
+            except CardError as exc:
+                if exc.code != "duplicate_card":
+                    raise
+                # The agent's own proposal for the same provider landed first,
+                # or a stale card could not be retired: judge that card instead.
+                return await _waiting_card_is_usable(
+                    state, app, store, slot_key, params, retire=False
+                )
         return True
     except (CardError, catalog.CardCatalogError) as exc:
-        # The agent's own proposal for the same provider landed first.
-        if getattr(exc, "code", "") == "duplicate_card":
-            return True
         logger.info("connect card for %s not raised: %s", slug, getattr(exc, "code", exc))
         return False
     except Exception:  # noqa: BLE001 -- the refusal is answered whatever happens here
