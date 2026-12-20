@@ -221,15 +221,15 @@ def test_every_element_is_marked_reserved_names_included():
         assert {"name": session_confinement.PER_CHAT_ENV, "value": "1"} in env, name
 
 
-def test_codex_admits_the_marked_stub_element():
-    from kiro_crew.providers.mirrors import codex
+def test_the_stub_shape_check_admits_the_marked_stub_element():
+    from kiro_crew.providers.mirrors.crew_stubs import is_stub_for
 
     marked = _stub_element("tok", per_chat=True, name="kirocrew-core")
 
-    assert codex._is_stub_for(marked, "kirocrew-core", "tok")
+    assert is_stub_for(marked, "kirocrew-core", "tok")
     # Anything else beside the token still fails the shape check.
     odd = {**marked, "env": [*marked["env"][:1], {"name": "OTHER", "value": "1"}]}
-    assert not codex._is_stub_for(odd, "kirocrew-core", "tok")
+    assert not is_stub_for(odd, "kirocrew-core", "tok")
 
 
 def _env_from_element(monkeypatch, element: dict) -> None:

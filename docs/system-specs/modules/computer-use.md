@@ -8632,14 +8632,15 @@ not the gateway, so its owner never starts: it shows no running state and starts
 nothing, and its `call` and `apps` are refused while the key is on (see "The start a
 call makes"). Beside a desktop session, and off Linux, the line and the key are absent.
 
-That seam does not model the MCP gateway's broker stub. Codex is the one backend
-whose projection is measured to admit the stub for this server
-(`is_session_bound_crew_stub`); the single-binary harnesses withhold it as well. So
-on codex the line names two remedies (route `kirocrew-computer` in MCP Management
-and restart, or use the Kiro CLI backend), and it is absent once the running gateway
-routes the server: `gateway_routed_names()`, the saved routing and a stub in the
-overlay built at the gateway's start, the answer the MCP tab gives. On every other
-backend the line names only the Kiro CLI backend, routed or not. The projection's
+That seam does not model the MCP gateway's broker stub. Codex and the single-binary
+harnesses (opencode, goose, copilot, deepseek, strands, antigravity) admit the stub
+for this server (`providers/mirrors/crew_stubs.py`, `is_session_bound_crew_stub`).
+So on those backends the line names two remedies (route `kirocrew-computer` in MCP
+Management and restart, or use the Kiro CLI backend), and it is absent once the
+running gateway routes the server: `gateway_routed_names()`, the saved routing and
+a stub in the overlay built at the gateway's start, the answer the MCP tab gives. On
+every other backend (mimocode, for one) the line names only the Kiro CLI backend,
+routed or not. The projection's
 own withhold warnings are silenced for this one question: no session runs in it.
 
 ### `call` is a harness, not an eleventh tool

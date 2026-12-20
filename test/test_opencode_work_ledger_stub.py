@@ -1,9 +1,9 @@
-"""Single-binary harnesses admit the gateway's work-ledger broker stub, and only that stub.
+"""Single-binary harnesses admit the gateway's broker stub for three Crew servers only.
 
-The work ledger is one of Crew's identity-bound servers, so the projection opencode,
-goose, copilot, deepseek and strands share withholds it. The gateway's broker stub for
-it is the one form that works on this transport: the rewriter authored its launch and
-the stub token names this session.
+The work ledger, Computer Use and the guide are Crew's identity-bound servers, so the
+projection opencode, goose, copilot, deepseek, strands and antigravity share withholds
+them. The gateway's broker stub for each is the one form that works on this transport:
+the rewriter authored its launch and the stub token names this session.
 These tests pin both sides. The exact stub shape bound to this session's token is
 mounted; every look-alike, an unbound or foreign stub, and every other
 identity-bound server stays withheld.
@@ -20,12 +20,14 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import mcp_work
+from kiro_crew import mcp_computer, mcp_guide_tool_list, mcp_work
 from kiro_crew.acp import session_mcp
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args
 from kiro_crew.mcp_gateway.session_servers import attach_stub_session_token
+from kiro_crew.providers.mirrors import opencode as opencode_mirror
+from kiro_crew.providers.mirrors.antigravity import antigravity_projection
 from kiro_crew.providers.mirrors.copilot import copilot_projection
 from kiro_crew.providers.mirrors.deepseek import deepseek_projection
 from kiro_crew.providers.mirrors.goose import goose_projection
@@ -35,6 +37,9 @@ from kiro_crew.providers.mirrors.strands import strands_projection
 
 _TOKEN = "session-token-a"
 _WORK = mcp_work.SERVER_NAME
+_COMPUTER = mcp_computer.SERVER_NAME
+_GUIDE = mcp_guide_tool_list.SERVER_NAME
+_ADMITTED = frozenset({_WORK, _COMPUTER, _GUIDE})
 
 
 @pytest.fixture
@@ -185,31 +190,38 @@ def test_work_ledger_stub_keeps_the_spec_restrictions(agents_dir, entry, tools):
     assert _WORK not in _mounted([_stub()])
 
 
-def test_a_switched_off_tool_is_denied_on_the_stub_or_the_stub_is_withheld(agents_dir):
+_SWITCHED_OFF = [(_WORK, "work_report"), (_COMPUTER, "computer_click")]
+
+
+@pytest.mark.parametrize("server,tool", _SWITCHED_OFF, ids=[s for s, _t in _SWITCHED_OFF])
+def test_a_switched_off_tool_is_denied_on_the_stub_or_the_stub_is_withheld(
+    agents_dir, server, tool
+):
     """opencode keeps a narrowed server mounted only while its deny rule is in force."""
-    entry = {"command": "/opt/kirocrew", "disabledTools": ["work_report"]}
-    _write_spec(agents_dir, servers={_WORK: entry}, tools=[f"@{_WORK}"])
-    rule = opencode_tool_id(_WORK, "work_report")
-    projection = _project([_stub()])
-    assert _WORK in {e["name"] for e in projection.params["mcpServers"]}
+    entry = {"command": "/opt/kirocrew", "disabledTools": [tool]}
+    _write_spec(agents_dir, servers={server: entry}, tools=[f"@{server}"])
+    rule = opencode_tool_id(server, tool)
+    projection = _project([_stub(server)])
+    assert server in {e["name"] for e in projection.params["mcpServers"]}
     assert rule in projection.harness_deny_rules
     # The rule is not in force on this session: the stub is withheld whole.
-    assert _WORK not in _mounted([_stub()], denies_in_force=())
+    assert server not in _mounted([_stub(server)], denies_in_force=())
 
 
 def test_every_other_identity_bound_stub_stays_withheld(agents_dir):
-    others = sorted(identity_bound_crew_servers() - {_WORK})
+    others = sorted(identity_bound_crew_servers() - _ADMITTED)
     assert others
-    _grant(agents_dir, _WORK, *others)
-    stubs = [_stub(_WORK)]
+    _grant(agents_dir, _WORK, _COMPUTER, *others)
+    stubs = [_stub(_WORK), _stub(_COMPUTER)]
     for name in others:
         stubs.append(_stub(name))
-        # The work-ledger shape under another name is no admission either.
-        renamed = _stub(_WORK)
-        renamed["name"] = name
-        stubs.append(renamed)
+        # An admitted server's shape under another name is no admission either.
+        for admitted in (_WORK, _COMPUTER):
+            renamed = _stub(admitted)
+            renamed["name"] = name
+            stubs.append(renamed)
     mounted = _mounted(stubs)
-    assert _WORK in mounted
+    assert {_WORK, _COMPUTER} <= set(mounted)
     assert not set(others) & set(mounted)
 
 
@@ -219,23 +231,26 @@ _WHOLE_SERVER_HARNESSES = {
     "copilot": copilot_projection,
     "deepseek": deepseek_projection,
     "strands": strands_projection,
+    "antigravity": antigravity_projection,
 }
 
 
 @pytest.mark.parametrize(
     "project", list(_WHOLE_SERVER_HARNESSES.values()), ids=list(_WHOLE_SERVER_HARNESSES)
 )
-def test_every_single_binary_harness_admits_only_the_work_ledger_stub(agents_dir, project):
-    others = sorted(identity_bound_crew_servers() - {_WORK})
-    _grant(agents_dir, _WORK, *others)
-    stub = _stub()
-    mounted = _mounted([stub, *(_stub(name) for name in others)], project=project)
-    assert mounted.get(_WORK) == stub
+def test_every_single_binary_harness_admits_only_the_three_crew_stubs(agents_dir, project):
+    others = sorted(identity_bound_crew_servers() - _ADMITTED)
+    _grant(agents_dir, *_ADMITTED, *others)
+    admitted = [_stub(name) for name in sorted(_ADMITTED)]
+    mounted = _mounted([*admitted, *(_stub(name) for name in others)], project=project)
+    for stub in admitted:
+        assert mounted.get(stub["name"]) == stub
     assert not set(others) & set(mounted)
-    # No per-tool deny channel here, so a narrowed work-ledger server is withheld whole.
-    entry = {"command": "/opt/kirocrew", "disabledTools": ["work_report"]}
-    _write_spec(agents_dir, servers={_WORK: entry}, tools=[f"@{_WORK}"])
-    assert _WORK not in _mounted([_stub()], project=project)
+    # No per-tool deny channel here, so a narrowed server is withheld whole.
+    for server, tool in _SWITCHED_OFF:
+        entry = {"command": "/opt/kirocrew", "disabledTools": [tool]}
+        _write_spec(agents_dir, servers={server: entry}, tools=[f"@{server}"])
+        assert server not in _mounted([_stub(server)], project=project)
 
 
 _EVERY_HARNESS = {"opencode": opencode_projection, **_WHOLE_SERVER_HARNESSES}
@@ -256,3 +271,51 @@ def test_a_confined_sessions_stub_with_the_per_chat_mark_is_mounted(agents_dir, 
         forged = _stub()
         forged["env"] = [*forged["env"], extra]
         assert _WORK not in _mounted([forged], project=project)
+
+
+def test_the_admitted_names_are_each_servers_own():
+    assert opencode_mirror._ADMITTED_STUB_SERVERS == {_COMPUTER, _GUIDE}
+
+
+@pytest.mark.parametrize("server", [_COMPUTER, _GUIDE])
+def test_a_session_bound_computer_or_guide_stub_is_mounted(agents_dir, server):
+    _grant(agents_dir, server)
+    stub = _stub(server)
+    mounted = _mounted([stub])
+    assert mounted.get(server) == stub
+    assert [p["name"] for p in mounted[server]["env"]] == [STUB_SESSION_TOKEN_ENV]
+
+
+@pytest.mark.parametrize("server", [_COMPUTER, _GUIDE])
+def test_a_spec_described_computer_or_guide_entry_stays_withheld(agents_dir, server):
+    _grant(agents_dir, server)
+    assert server not in _mounted([])
+
+
+def _computer_with(**over) -> dict:
+    stub = _stub(_COMPUTER)
+    stub.update(over)
+    return stub
+
+
+_COMPUTER_LOOK_ALIKES = {
+    "registers another server": _computer_with(args=_stub_args(_GUIDE)),
+    "registers the work ledger": _computer_with(args=_stub_args(_WORK)),
+    "token for another session": _stub(_COMPUTER, token="session-token-b"),
+    "extra env pair": _computer_with(
+        env=[dict(_TOKEN_PAIR), {"name": "KIROCREW_SESSION_KEY", "value": "x"}]
+    ),
+    "unbound, no token": _computer_with(env=[]),
+    "not the stub module": _computer_with(
+        args=["-m", "kiro_crew.mcp_computer", "--server", _COMPUTER]
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "stub", list(_COMPUTER_LOOK_ALIKES.values()), ids=list(_COMPUTER_LOOK_ALIKES)
+)
+def test_a_computer_look_alike_is_withheld(agents_dir, stub):
+    _grant(agents_dir, _COMPUTER)
+    assert _COMPUTER in _mounted([_stub(_COMPUTER)])
+    assert _COMPUTER not in _mounted([stub])

@@ -2595,17 +2595,21 @@ no agent socket, credential-bearing host readers need the broker route: configur
 `kirocrew-work`. Global Codex MCP entries
 are not a substitute for this session mount.
 
-### Single-binary work-ledger stub mount
+### Single-binary Crew stub mount
 
 The opencode, goose, copilot, deepseek, strands and antigravity mirrors place their array
 through the shared `place_single_binary_array` (`providers/mirrors/opencode.py`),
 which withholds every identity-bound Crew server, from both the spec-described
-half of the array and the pooled broker stubs. The work ledger (`kirocrew-work`)
-is admitted only as the gateway's broker stub, and only in its exact shape: a
-stdio element running the broker stub module under one `--server kirocrew-work`,
-whose `env` is exactly one stub-token pair equal to this session's nonempty
-token. It still passes the `tools` allowlist and `disabled`. A switched-off tool
-keeps the stub mounted on opencode only while its deny rule is in force; goose,
-copilot, deepseek, strands and antigravity withhold a narrowed server whole, the stub
-included. A spec-described work-ledger entry, an unbound or foreign stub, and
-every other identity-bound server stay withheld.
+half of the array and the pooled broker stubs. The work ledger (`kirocrew-work`),
+Computer Use (`kirocrew-computer`) and the guide (`kirocrew-guide`) are admitted
+only as the gateway's broker stub, and only in its exact shape
+(`is_session_bound_single_binary_stub`, which calls the shape check codex uses,
+`providers/mirrors/crew_stubs.py`): a stdio element running the broker stub module
+under one `--server <name>`, whose `env` is exactly one stub-token pair equal to
+this session's nonempty token. It still passes the `tools` allowlist and `disabled`.
+A switched-off tool keeps the stub mounted on opencode only while its deny rule is
+in force; goose, copilot, deepseek, strands and antigravity withhold a narrowed
+server whole, the stub included. A spec-described entry for one of these servers,
+an unbound or foreign stub, and every other identity-bound server (`kirocrew-mate`
+included) stay withheld. So a user of these harnesses gets Computer Use and the
+guide by listing them in `mcp_gateway.stub_servers`.

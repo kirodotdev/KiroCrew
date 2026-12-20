@@ -12,7 +12,9 @@ import pytest
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
+    ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
+    ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
 )
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
@@ -245,11 +247,23 @@ class TestDoctorCommand:
             # Saved but not yet restarted: the overlay holds no stub, so no session has it.
             ("codex", "saved", [(ACP_BACKEND_CODEX,)], _ROUTE_OR_KIRO.format("codex")),
             ("codex", "served", [], None),
-            ("opencode", "served", [(ACP_BACKEND_OPENCODE,)], _KIRO_ONLY.format("opencode")),
+            ("opencode", None, [(ACP_BACKEND_OPENCODE,)], _ROUTE_OR_KIRO.format("opencode")),
+            ("opencode", "served", [], None),
+            ("goose", None, [(ACP_BACKEND_GOOSE,)], _ROUTE_OR_KIRO.format("goose")),
+            ("mimocode", "served", [(ACP_BACKEND_MIMOCODE,)], _KIRO_ONLY.format("mimocode")),
             # A stored "kiro" (the removed Kiro CLI harness) runs on KAS.
             ("kiro", None, [(ACP_BACKEND_KAS,)], None),
         ],
-        ids=["codex", "codex-saved", "codex-served", "opencode-served", "kiro-runs-on-kas"],
+        ids=[
+            "codex",
+            "codex-saved",
+            "codex-served",
+            "opencode",
+            "opencode-served",
+            "goose",
+            "mimocode-served",
+            "kiro-runs-on-kas",
+        ],
     )
     def test_a_backend_whose_projection_drops_the_server_is_named_with_the_remedy(
         self, home, enabled, monkeypatch, capsys, backend, routing, asked_for, line

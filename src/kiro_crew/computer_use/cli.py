@@ -70,7 +70,16 @@ import sys
 from typing import Any, Mapping
 
 from kiro_crew.agent_files import AGENT_FILENAME
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX, POLICY_ID_BY_BACKEND
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_ANTIGRAVITY,
+    ACP_BACKEND_CODEX,
+    ACP_BACKEND_COPILOT,
+    ACP_BACKEND_DEEPSEEK,
+    ACP_BACKEND_GOOSE,
+    ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
+    POLICY_ID_BY_BACKEND,
+)
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.computer_use import enable_state, service, tools
 from kiro_crew.computer_use.backend import platform_id_for_current_os
@@ -122,11 +131,21 @@ _CLI_SESSION_KEY = "cli_chat"
 _COMPUTER_SERVER = "kirocrew-computer"
 _DEFAULT_AGENT = AGENT_FILENAME.removesuffix(".json")
 
-# The backend where routing ``kirocrew-computer`` through the MCP gateway is a
-# measured remedy: its projection admits the gateway's broker stub for this server
-# (``providers.mirrors.codex.is_session_bound_crew_stub``), where the single-binary
-# harnesses withhold that stub as well.
-_ROUTABLE_BACKEND = ACP_BACKEND_CODEX
+# The backends where routing ``kirocrew-computer`` through the MCP gateway is a
+# remedy: their projection admits the gateway's broker stub for this server
+# (``providers.mirrors.crew_stubs.is_session_bound_crew_stub``), codex directly and
+# the single-binary harnesses through ``opencode.place_single_binary_array``.
+_ROUTABLE_BACKENDS: frozenset[str] = frozenset(
+    {
+        ACP_BACKEND_CODEX,
+        ACP_BACKEND_OPENCODE,
+        ACP_BACKEND_GOOSE,
+        ACP_BACKEND_COPILOT,
+        ACP_BACKEND_DEEPSEEK,
+        ACP_BACKEND_STRANDS,
+        ACP_BACKEND_ANTIGRAVITY,
+    }
+)
 
 # The report key ``doctor`` adds when the configured chat backend will not load the
 # computer-use tools. Absent when it will, so a healthy report is unchanged.
@@ -306,7 +325,7 @@ def _cmd_doctor(*, as_json: bool) -> None:
     if withheld_on:
         remedy = (
             f"Route {_COMPUTER_SERVER} in MCP Management and restart, or use the Kiro CLI backend."
-            if withheld_on == POLICY_ID_BY_BACKEND[_ROUTABLE_BACKEND]
+            if withheld_on in {POLICY_ID_BY_BACKEND[b] for b in _ROUTABLE_BACKENDS}
             else "Use the Kiro CLI backend."
         )
         print(f"Chat backend:  {withheld_on} chats do not load these tools. {remedy}")
@@ -453,7 +472,7 @@ def _backend_withholding_tools() -> str | None:
     Read from the backend's own projection of the default agent spec, through the
     seam ``kirocrew doctor`` reads for its ``mcp tool refs`` rows: the backend is
     named when ``@kirocrew-computer`` resolves to no server there. That seam does
-    not model the MCP gateway's broker stub, so on :data:`_ROUTABLE_BACKEND` a
+    not model the MCP gateway's broker stub, so on :data:`_ROUTABLE_BACKENDS` a
     server the running gateway routes (:func:`kiro_crew.agent.gateway_routed_names`:
     the saved routing AND a stub in the overlay built at its start) answers
     ``None``. ``None`` when the tools load, and on any failure: this line is
@@ -467,7 +486,7 @@ def _backend_withholding_tools() -> str | None:
     logging.disable(logging.WARNING)
     try:
         backend = KiroCrewConfig.load().agent.acp_backend
-        if backend == _ROUTABLE_BACKEND:
+        if backend in _ROUTABLE_BACKENDS:
             # Function-local: at module level this would load the spec writer
             # (``kiro_crew.agent``) into every ``kirocrew computer`` verb.
             from kiro_crew.agent import gateway_routed_names
