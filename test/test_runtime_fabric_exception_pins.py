@@ -11,6 +11,9 @@ that read main's source (S6, S15 and the constants an exception reads) read the 
 tree holds (``rf_switch_guards_merge.main_in_tree``: CI's first parent, else the newer
 of the merge-base with main and the main merged in), never the pin, and skip naming
 why where it cannot be named.
+
+Every written exception has one row, with what pins it, in
+``test/runtime_fabric_off_exceptions.tsv``.
 """
 
 from __future__ import annotations

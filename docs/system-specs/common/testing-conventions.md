@@ -3597,6 +3597,18 @@ without `-p`, both with `=1` in the environment, and pins both sides: without `-
 floor still clears the switch; with it every other function fixture keeps its setup and
 teardown order.
 
+A test that fails with the switch on because the behaviour it pins differs on by design
+has one line in `test/runtime_fabric_on_differs.tsv`: its node id, the row of
+`test/runtime_fabric_on_rows.tsv` that says what differs and why, a class and a reason.
+`test/runtime_fabric_off_exceptions.tsv` lists what differs with the switch off, each with
+what pins it. No line may name a `NEVER_LEDGER` file (`scripts/ci_runtime_fabric_on_lane.py`):
+the sandbox and app ceiling pins, `test_denied_commands_security.py`, the harness-parity
+pins and `test_mcp_tool_modules_stateless.py`. A red in one of them is a defect to fix,
+never a line. `test/test_runtime_fabric_on_ledger.py` checks the three files' shape and
+needs no run with the switch on; whether each ledgered test still runs, and still fails
+on, is the switch-on lane's check, so a test main renames does not turn a pull request
+red.
+
 ### Running on a machine with little RAM
 
 **The Linux/Windows budget reserves 5 GiB per worker; the Linux wide-run
