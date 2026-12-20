@@ -7,9 +7,12 @@ its tokens the engine opens a mid-session sign-in (``_kiro/openExternalUrl`` wit
 ``serverName``, ``oauthCompletion: 'notification'``) that names no session. Main's rule
 (``kas_mcp_lazy_sign_in.lone_holder``) refuses it because more than one session holds
 the server, so the chat that needs it gets no card and its tool call fails. These tests
-pin that, switch on, the link goes to the one holder whose turn is running when every
-lease on the engine is one person's, that every other shape keeps main's refusal, and
-that with the switch off nothing changes.
+pin that, switch on, the link goes to a holder whose turn is running when every lease
+on the engine is one person's (the chat a dashboard shows first, else the oldest running
+turn; a re-sent link of one flow stays with the session it first went to), that the
+shapes the placement does not prove one person keep main's refusal, that main's unseen
+session and child session refusals are lifted there, and that with the switch off
+nothing changes.
 """
 
 from __future__ import annotations
@@ -64,6 +67,28 @@ def _turn_running(runtime: AcpRuntime, session_id: str, req_id: int) -> None:
     runtime._prompt_request_ids.add(req_id)
 
 
+def _turn_answered(runtime: AcpRuntime, req_id: int) -> None:
+    """The engine answered the prompt *req_id*: its session's turn ended."""
+    runtime._routed_requests.pop(req_id, None)
+    runtime._prompt_request_ids.discard(req_id)
+
+
+def _dashboard_chat(runtime: AcpRuntime, session_id: str) -> list[JsonRpcMessage]:
+    """*session_id* is shown in a dashboard chat: its turn admission installed the
+    session's consent hook (``_watch_mcp_consent_between_turns``). The hook draws
+    a link only while no turn reads the queue, as the provider's does."""
+    drawn: list[JsonRpcMessage] = []
+
+    def hook(frame: JsonRpcMessage) -> bool:
+        if runtime.session_prompt_unanswered(session_id):
+            return False
+        drawn.append(frame)
+        return True
+
+    runtime.set_mcp_consent_hook(session_id, hook)
+    return drawn
+
+
 def _key(person: str = "alice") -> ChatRuntimeKey:
     return ChatRuntimeKey.build(
         work_dir=None,
@@ -106,9 +131,9 @@ def _answers(runtime: AcpRuntime, monkeypatch) -> list[tuple]:
     return answers
 
 
-def _lazy(flow: str = "flow-1") -> dict:
+def _lazy(flow: str = "flow-1", url: str = _URL) -> dict:
     return {
-        "url": _URL,
+        "url": url,
         "serverName": "remote",
         "oauthCompletion": "notification",
         "oauthFlowId": flow,
@@ -249,17 +274,12 @@ async def test_an_engine_not_placed_by_sharing_keeps_mains_refusal(runtime_fabri
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("running", [(), ("s1", "s2")], ids=["no-turn-runs", "both-turns-run"])
-async def test_no_single_running_holder_keeps_mains_refusal(
-    runtime_fabric_on, monkeypatch, running
-):
-    """No turn runs (a view's call between turns) or two do: which one met the 401 is unknown."""
+async def test_no_running_holder_keeps_mains_refusal(runtime_fabric_on, monkeypatch):
+    """No turn runs (a view's call between turns): no holder is known to need the link."""
     _shared_crew(monkeypatch, False)
     runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]))
     key = _key()
     await _place(monkeypatch, runtime, (key, "dashboard:chat-1"), (key, "dashboard:chat-2"))
-    for req_id, session_id in enumerate(running, start=41):
-        _turn_running(runtime, session_id, req_id)
     replies = _answers(runtime, monkeypatch)
 
     await runtime._answer_open_external_url(5, _lazy())
@@ -269,19 +289,255 @@ async def test_no_single_running_holder_keeps_mains_refusal(
 
 
 @pytest.mark.asyncio
-async def test_a_running_session_whose_servers_are_unknown_keeps_mains_refusal(
+async def test_of_two_running_holders_the_oldest_turn_gets_the_link(runtime_fabric_on, monkeypatch):
+    """A conductor's workers, all one person's, run at once: the link is not refused.
+
+    No dashboard chat shows either session, so the turn the engine was sent first
+    gets it, whatever order the sessions registered in, and the same state picks the
+    same session every time. Two flows (two folders' connections of the server) both
+    go there, each marked to replace the card shown before it."""
+    _shared_crew(monkeypatch, False)
+    runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]), ("s3", ["remote"]))
+    key = _key()
+    await _place(
+        monkeypatch,
+        runtime,
+        (key, "work:item-1"),
+        (key, "work:item-2"),
+        (key, "work:item-3"),
+    )
+    _turn_running(runtime, "s3", 43)
+    _turn_running(runtime, "s2", 41)
+    _turn_running(runtime, "s1", 42)
+    replies = _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, _lazy("flow-1"))
+    await runtime._answer_open_external_url(6, _lazy("flow-2"))
+
+    assert replies == [("result", 5, {"success": True}), ("result", 6, {"success": True})]
+    shown = _frames(runtime, "s2")
+    assert [f.params["sessionId"] for f in shown] == ["s2", "s2"]
+    assert [f.params.get("replacesLink") for f in shown] == [True, True]
+    assert _frames(runtime, "s1") == [] and _frames(runtime, "s3") == []
+
+
+@pytest.mark.asyncio
+async def test_of_two_running_holders_the_dashboard_chat_gets_the_link(
     runtime_fabric_on, monkeypatch
 ):
-    """A second running turn on a session with no report may be the one that met the 401."""
+    """A person's chat and that chat's worker both run: the card goes where it is seen."""
     _shared_crew(monkeypatch, False)
-    runtime = await _two_chats_one_running(monkeypatch)
-    runtime._session_queues["s3"] = asyncio.Queue()
-    _turn_running(runtime, "s3", 42)
+    runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]))
+    key = _key()
+    await _place(monkeypatch, runtime, (key, "work:item-1"), (key, "dashboard:chat-2"))
+    _turn_running(runtime, "s1", 41)
+    _turn_running(runtime, "s2", 42)
+    _dashboard_chat(runtime, "s2")
     replies = _answers(runtime, monkeypatch)
 
     await runtime._answer_open_external_url(5, _lazy())
 
-    assert [kind for kind, _id, _msg in replies] == ["error"]
+    assert replies == [("result", 5, {"success": True})]
+    assert [f.params["sessionId"] for f in _frames(runtime, "s2")] == ["s2"]
+    assert _frames(runtime, "s1") == []
+
+
+@pytest.mark.asyncio
+async def test_a_running_session_whose_servers_are_unknown_is_not_picked(
+    runtime_fabric_on, monkeypatch
+):
+    """A running turn on a session with no report is the same person's: the holder whose
+    report has the server gets the link, even though that turn started later."""
+    _shared_crew(monkeypatch, False)
+    runtime = await _two_chats_one_running(monkeypatch)
+    runtime._session_queues["s3"] = asyncio.Queue()
+    _turn_running(runtime, "s3", 40)
+    replies = _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, _lazy())
+
+    assert replies == [("result", 5, {"success": True})]
+    assert [f.params["sessionId"] for f in _frames(runtime, "s2")] == ["s2"]
+    assert _frames(runtime, "s1") == [] and _frames(runtime, "s3") == []
+
+
+@pytest.mark.asyncio
+async def test_a_lone_running_session_that_may_hold_the_server_keeps_mains_refusal(
+    runtime_fabric_on, monkeypatch
+):
+    """Only a session whose report has not heard from the host runs: it is not shown to
+    hold the server, and the idle holder's turn did not meet the 401."""
+    _shared_crew(monkeypatch, False)
+    runtime = _runtime(("s1", ["remote"]))
+    runtime._session_queues["s2"] = asyncio.Queue()
+    runtime._open_mcp_report("s2", [{"name": "remote"}])
+    key = _key()
+    await _place(monkeypatch, runtime, (key, "dashboard:chat-1"), (key, "dashboard:chat-2"))
+    _turn_running(runtime, "s2", 41)
+    assert runtime._mcp_reports()["s2"].server_claim("remote") == "maybe"
+    replies = _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, _lazy())
+
+    assert replies == [("error", 5, _TWO_HOLD)]
+    assert _frames(runtime, "s1") == [] and _frames(runtime, "s2") == []
+
+
+@pytest.mark.asyncio
+async def test_a_registration_lease_beside_a_sharing_lease_keeps_mains_refusal(
+    runtime_fabric_on, monkeypatch
+):
+    """One lease names a person, another only the runtime: the second proves no scope."""
+    _shared_crew(monkeypatch, False)
+    runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]))
+    await _place(monkeypatch, runtime, (_key(), "dashboard:chat-1"), (runtime, "dashboard:chat-2"))
+    _turn_running(runtime, "s2", 41)
+    replies = _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, _lazy())
+
+    assert replies == [("error", 5, _TWO_HOLD)]
+    assert _frames(runtime, "s1") == [] and _frames(runtime, "s2") == []
+
+
+@pytest.mark.asyncio
+async def test_a_trust_scope_that_names_no_person_keeps_mains_refusal(
+    runtime_fabric_on, monkeypatch
+):
+    """Every lease shares one scope, but that scope's person is empty."""
+    _shared_crew(monkeypatch, False)
+    runtime = await _two_chats_one_running(monkeypatch, _key(""))
+    replies = _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, _lazy())
+
+    assert replies == [("error", 5, _TWO_HOLD)]
+    assert _frames(runtime, "s1") == [] and _frames(runtime, "s2") == []
+
+
+_UNSEEN = "a session this runtime cannot see may hold that MCP server"
+_CHILD = "another session's child session may hold that MCP server"
+
+
+def _unseen_or_child(runtime: AcpRuntime, shape: str) -> str:
+    """Make main's rule refuse a lone holder for *shape*; returns main's words."""
+    if shape == "unseen":
+        runtime._session_inits_in_flight = 1
+        return _UNSEEN
+    runtime._announced_children = {"child-1": "s1"}
+    return _CHILD
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["unseen", "child"])
+async def test_one_person_lifts_mains_unseen_and_child_session_refusals(
+    runtime_fabric_on, monkeypatch, shape
+):
+    """s2 alone holds the server, but main refuses it because a session it cannot see
+    (a start in flight) or a child of another session might hold it too. On an engine
+    every lease of which is one person's, those sessions are that person's, so the
+    running holder gets the link; with no running holder main's words stay."""
+    _shared_crew(monkeypatch, False)
+    runtime = _runtime(("s1", ["other"]), ("s2", ["remote"]))
+    key = _key()
+    await _place(monkeypatch, runtime, (key, "dashboard:chat-1"), (key, "dashboard:chat-2"))
+    words = _unseen_or_child(runtime, shape)
+    replies = _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, _lazy("flow-idle"))
+    _turn_running(runtime, "s2", 41)
+    await runtime._answer_open_external_url(6, _lazy("flow-running"))
+
+    assert replies == [("error", 5, words), ("result", 6, {"success": True})]
+    assert [f.params["sessionId"] for f in _frames(runtime, "s2")] == ["s2"]
+    assert _frames(runtime, "s1") == []
+
+
+@pytest.mark.asyncio
+async def test_a_re_sent_link_stays_with_the_session_it_first_went_to(
+    runtime_fabric_on, monkeypatch
+):
+    """The engine re-sends flow-1's link after s2's turn ended and s1's began: it
+    replaces s2's card instead of opening a second one in s1, whose card could not
+    finish the sign-in s2's started. Once s2 has left, the flow is picked again."""
+    _shared_crew(monkeypatch, False)
+    runtime = await _two_chats_one_running(monkeypatch)
+    replies = _answers(runtime, monkeypatch)
+    await runtime._answer_open_external_url(5, _lazy())
+    assert [f.params["sessionId"] for f in _frames(runtime, "s2")] == ["s2"]
+    _turn_answered(runtime, 41)
+    _turn_running(runtime, "s1", 42)
+    second = _URL.replace("lazy-1", "lazy-2")
+
+    await runtime._answer_open_external_url(6, _lazy(url=second))
+
+    [frame] = _frames(runtime, "s2")
+    assert frame.params == {
+        "sessionId": "s2",
+        "serverName": "remote",
+        "oauthUrl": second,
+        REPLACES_LINK: True,
+    }
+    assert _frames(runtime, "s1") == []
+
+    runtime.unregister_session("s2")
+    # A new session registered under the same id is not the one the link went to.
+    runtime._session_queues["s2"] = asyncio.Queue()
+    runtime._open_mcp_report("s2", [{"name": "remote"}])
+    runtime._fold_mcp_frame(
+        "s2",
+        JsonRpcMessage(
+            method=METHOD_KAS_MCP_STATUS,
+            params={"sessionId": "s2", "servers": [{"name": "remote", "status": "connected"}]},
+        ),
+    )
+    third = _URL.replace("lazy-1", "lazy-3")
+    await runtime._answer_open_external_url(7, _lazy(url=third))
+
+    assert replies == [("result", n, {"success": True}) for n in (5, 6, 7)]
+    [moved] = _frames(runtime, "s1")
+    assert moved.params["sessionId"] == "s1" and moved.params["oauthUrl"] == third
+    assert _frames(runtime, "s2") == []
+
+
+@pytest.mark.asyncio
+async def test_a_re_sent_link_once_a_second_person_leases_the_engine_is_refused(
+    runtime_fabric_on, monkeypatch
+):
+    """The flow's session still lives, but the leases now name two people."""
+    _shared_crew(monkeypatch, True)
+    runtime = await _two_chats_one_running(monkeypatch)
+    replies = _answers(runtime, monkeypatch)
+    await runtime._answer_open_external_url(5, _lazy())
+    assert len(_frames(runtime, "s2")) == 1
+    await _place(
+        monkeypatch,
+        runtime,
+        (_key("alice"), "dashboard:chat-1"),
+        (_key("bob"), "dashboard:chat-2"),
+    )
+
+    await runtime._answer_open_external_url(6, _lazy(url=_URL.replace("lazy-1", "lazy-2")))
+
+    assert replies == [("result", 5, {"success": True}), ("error", 6, _TWO_HOLD)]
+    assert _frames(runtime, "s1") == [] and _frames(runtime, "s2") == []
+
+
+@pytest.mark.asyncio
+async def test_a_name_the_report_would_cut_keeps_mains_refusal(runtime_fabric_on, monkeypatch):
+    """A name at the report's cap may match another server's cut name: as main, refused."""
+    _shared_crew(monkeypatch, False)
+    at_cap = "r" * 128
+    runtime = _runtime(("s1", ["remote"]), ("s2", [at_cap + "-other"]))
+    key = _key()
+    await _place(monkeypatch, runtime, (key, "dashboard:chat-1"), (key, "dashboard:chat-2"))
+    _turn_running(runtime, "s2", 41)
+    assert runtime._mcp_reports()["s2"].server_claim(at_cap) == "held"
+    replies = _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, {**_lazy(), "serverName": at_cap})
+
+    assert replies == [("error", 5, "the MCP server name is not a plain name")]
     assert _frames(runtime, "s1") == [] and _frames(runtime, "s2") == []
 
 
@@ -350,4 +606,25 @@ async def test_off_two_holders_on_one_person_engine_are_refused_as_on_main(monke
     await runtime._answer_open_external_url(5, _lazy())
 
     assert replies == [("error", 5, _TWO_HOLD)]
+    assert _frames(runtime, "s1") == [] and _frames(runtime, "s2") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["unseen", "child"])
+async def test_off_the_unseen_and_child_session_refusals_stand_as_on_main(monkeypatch, shape):
+    """Off, the running lone holder is still refused with main's words."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    assert runtime_fabric_on() is False
+    _shared_crew(monkeypatch, False)
+    runtime = _runtime(("s1", ["other"]), ("s2", ["remote"]))
+    await _place(monkeypatch, runtime, (_key(), "dashboard:chat-1"), (_key(), "dashboard:chat-2"))
+    words = _unseen_or_child(runtime, shape)
+    _turn_running(runtime, "s2", 41)
+    replies = _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, _lazy())
+
+    assert replies == [("error", 5, words)]
     assert _frames(runtime, "s1") == [] and _frames(runtime, "s2") == []
