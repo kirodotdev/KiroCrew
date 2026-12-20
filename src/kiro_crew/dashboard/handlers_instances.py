@@ -505,7 +505,7 @@ async def api_instances_update(request: web.Request) -> web.Response:
                 "error": (
                     (
                         "The current tunnel could not be closed. Press Disconnect on this crew,"
-                        " then press Save changes again."
+                        " then try again."
                     )
                 ),
                 "code": "tunnel_teardown_failed",
