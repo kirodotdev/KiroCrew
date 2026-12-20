@@ -7,7 +7,8 @@
   is left to the stall wake after the quiet window, on the patrol's interval; the
   "not resumed" rule names worker recovery as its subject.
 - resource-protection.md, row ``macOS memory (none)``: what the fabric lifts on macOS
-  where chats share engines, and the agent budget's width there.
+  where chats share engines, the agent budget's width there per machine size, and
+  what bounds a fast batch there with no CPU class.
 
 Each test reads the number from the code, so a changed constant fails here and names
 the paragraph to update.
@@ -20,6 +21,7 @@ from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
 _SPECS = _ROOT / "docs" / "system-specs" / "modules"
+_RESOURCE_PROTECTION = _ROOT / "docs" / "architecture" / "resource-protection.md"
 
 
 def _text(path: Path) -> str:
@@ -72,15 +74,19 @@ def test_learn_cron_dashboard_leaves_a_plain_stop_to_the_stall_wake() -> None:
 
 def test_resource_protection_names_the_macos_lifts_and_the_budget_width() -> None:
     from kiro_crew.agent_budget import machine_slots
+    from kiro_crew.dashboard.work_dispatch_batch import BATCH_START_WIDTH
 
-    path = _ROOT / "docs" / "architecture" / "resource-protection.md"
     rows = [
         line
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for line in _RESOURCE_PROTECTION.read_text(encoding="utf-8").splitlines()
         if line.startswith("| macOS memory (none) |")
     ]
     assert len(rows) == 1
     hint = "update resource-protection.md, row `macOS memory (none)`"
     assert "`agent_budget.machine_slots`" in rows[0], hint
+    assert f"{machine_slots(8 * 1024)} turns on 8 GiB" in rows[0], hint
+    assert f"{machine_slots(16 * 1024)} turns on 16 GiB" in rows[0], hint
     assert f"{machine_slots(48 * 1024)} turns on 48 GiB" in rows[0], hint
     assert "kernel memory-pressure hold" in rows[0], hint
+    assert "no background `CPUWeight`" in rows[0], hint
+    assert f"`work_dispatch_batch.BATCH_START_WIDTH` ({BATCH_START_WIDTH})" in rows[0], hint

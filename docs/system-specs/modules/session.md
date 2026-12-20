@@ -8380,7 +8380,9 @@ process of its own. The free reading sees each such session's memory at the next
 reading. On macOS the available reading is not used on any backend, lifted
 `limits_off.HOST_MEMORY` or not, since it read a Mac with memory to spare as nearly
 full (a Claude or Codex gateway's background work was held near 4 at a time) and
-counts a running session's pages as available; the width there is `machine_slots`,
+counts a running session's pages as available; the width there is `machine_slots`
+(per machine size, and what else bounds a batch there with no CPU class:
+[resource-protection](../../architecture/resource-protection.md), row `macOS memory (none)`),
 and main's own guards on such a gateway still read it. Linux and Windows readings size it on every backend. A reading that
 could not be taken (`agent_budget.NOT_READ`: no probe on the platform, a failed
 read, a reader that raised) is not a low one: while `HOST_MEMORY` is lifted the
