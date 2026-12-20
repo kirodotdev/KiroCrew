@@ -8925,6 +8925,7 @@
       "no_recently_closed_session": "Yakın zamanda kapatılmış oturum yok.",
       "notifications_panel": "Bildirimler paneli (metin alanları dışında)",
       "open_agent_monitor": "Ajan izleyicisini aç (alt ajanlar)",
+      "move_running_commands_to_background": "Çalışan komutları arka plana taşı",
       "open_settings": "Ayarları aç",
       "open_shortcuts_help": "Kısayol yardımını aç",
       "outdent_list_line": "Liste satırının girintisini azalt",
@@ -12613,7 +12614,12 @@
         "move_to_background": "Arka plana taşı",
         "move_ended": "Taşınamadan bitti",
         "move_not_movable": "Bu çağrı arka plana taşınamaz",
-        "move_failed": "Arka plana taşınamadı"
+        "move_failed": "Arka plana taşınamadı",
+        "move_all_moved": "Çalışan komutlar arka plana taşındı.",
+        "move_all_partial": "Çalışan komutların bazıları arka plana taşındı, bazıları taşınamadı.",
+        "move_all_none": "Arka plana taşınabilecek çalışan komut yok.",
+        "move_all_failed": "Çalışan komutlar arka plana taşınamadı.",
+        "panel_keys_tip": "X, odaktaki görevi durdurur. Shift+X tüm görevleri durdurur."
       }
     },
     "chatPage": {
@@ -14187,6 +14193,10 @@
         "kas_background_jobs": "Kiro Agent arka plan işleri",
         "kas_background_jobs_desc": "Kendi Kiro Agent sohbetlerinizde uzun bir komut arka plana geçer ve sohbet sürer. Bittiğinde ajan sonucu okur ve yanıt verir.",
         "kas_background_jobs_cost": "Biten her iş bir tur başlatır ve kredi harcar.",
+        "kas_auto_background": "Uzun komutları otomatik olarak arka plana taşı",
+        "kas_auto_background_desc": "Kapalı: her uzun komut sen taşıyana kadar kendi turunda kalır. Değişiklikten sonra başlayan veya sürdürülen sohbetler için geçerlidir.",
+        "kas_auto_background_load_failed": "Bu anahtar yüklenemedi.",
+        "kas_auto_background_save_failed": "Anahtar kaydedilemedi. Yeniden dene.",
         "open_artifact_deploy": "Artifact Deploy'u aç",
         "open_webhooks": "Webhooks'u aç",
         "pod_host_sign_in": "Dev Fleet test makinelerinin bu bilgisayardaki girişi kullanmasına izin ver",

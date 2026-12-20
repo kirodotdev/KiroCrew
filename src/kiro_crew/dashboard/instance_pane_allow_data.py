@@ -627,6 +627,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/slots/{slot}/approve-for-me"),
         ("POST", "/api/chat/slots/{slot}/auto-mode"),
         ("POST", "/api/chat/slots/{slot}/autocompact"),
+        ("POST", "/api/chat/slots/{slot}/background-tasks/cancel-all"),
         ("POST", "/api/chat/slots/{slot}/background-tasks/move"),
         ("POST", "/api/chat/slots/{slot}/background-tasks/{task_id}/cancel"),
         ("POST", "/api/chat/slots/{slot}/context"),

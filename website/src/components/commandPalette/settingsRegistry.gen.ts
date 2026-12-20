@@ -3096,6 +3096,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "decisions.nudge_wake.llm_model"
   },
   {
+    "id": "developer.move-long-commands-to-the-background-automatically",
+    "label": "Move long commands to the background automatically",
+    "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
+    "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "agent.kas_auto_background"
+  },
+  {
     "id": "developer.pause-agent-work-until-your-usage-limit-resets",
     "label": "Pause agent work until your usage limit resets",
     "labelKey": "pages.developer.featurePreviewsTab.usage_limit_pause",

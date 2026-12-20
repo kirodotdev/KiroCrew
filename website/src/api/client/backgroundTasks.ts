@@ -1,6 +1,6 @@
 /**
  * A chat's background tasks (`/api/chat/slots/{slot}/background-tasks`): the
- * list, Stop, Move to background and the output read. The live updates ride the
+ * list, Stop, Stop all, Move to background and the output read. The live updates ride the
  * dashboard WebSocket (`background_task_update`, `background_tasks_reset`,
  * `background_wake_state`, and `background_wake_turn` / `background_wake_turn_end`
  * when a turn the agent starts for a task begins and ends); `pages/chat/backgroundTasks/backgroundTasksData.ts`
@@ -71,6 +71,11 @@ export function createBackgroundTasksEndpoints({ get, post, j }: ClientTransport
       get(base(slot), undefined, signal).then(j),
     backgroundTaskCancel: (slot: string, taskId: string): Promise<unknown> =>
       post(base(slot) + '/' + encodeURIComponent(taskId) + '/cancel', {}).then(j),
+    /** Every running task of the chat, in one engine call (`all: true`); with
+     *  *wake*, also the turn the agent started for a finished task, when that is
+     *  the turn running (checked by the gateway, which never escalates it). */
+    backgroundTaskCancelAll: (slot: string, wake = false): Promise<unknown> =>
+      post(base(slot) + '/cancel-all', wake ? { wake: true } : {}).then(j),
     backgroundTaskMove: (slot: string, toolCallId: string): Promise<{ outcome?: MoveToBackgroundOutcome; task_id?: string | null }> =>
       post(base(slot) + '/move', { tool_call_id: toolCallId }).then(j),
     backgroundTaskOutput: (slot: string, taskId: string, lines = 100, signal?: AbortSignal): Promise<unknown> =>

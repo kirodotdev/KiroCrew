@@ -8900,6 +8900,7 @@
       "next_prompt": "Próximo prompt desta conversa (fora dos campos de texto)",
       "notifications_panel": "Painel de notificações (fora dos campos de texto)",
       "open_agent_monitor": "Abrir o monitor de agentes (subagentes)",
+      "move_running_commands_to_background": "Mover os comandos em execução para o segundo plano",
       "open_settings": "Abrir as configurações",
       "open_shortcuts_help": "Abrir a ajuda de atalhos",
       "previous_agent": "Agente anterior",
@@ -12119,7 +12120,12 @@
         "move_to_background": "Mover para segundo plano",
         "move_ended": "Terminou antes de poder ser movida",
         "move_not_movable": "Esta chamada não pode ir para segundo plano",
-        "move_failed": "Não foi possível mover para segundo plano"
+        "move_failed": "Não foi possível mover para segundo plano",
+        "move_all_moved": "Os comandos em execução foram para o segundo plano.",
+        "move_all_partial": "Alguns comandos em execução foram para o segundo plano; outros não.",
+        "move_all_none": "Nenhum comando em execução pode ir para o segundo plano.",
+        "move_all_failed": "Não foi possível mover os comandos em execução para o segundo plano.",
+        "panel_keys_tip": "X interrompe a tarefa que tem o foco. Shift+X interrompe todas as tarefas."
       }
     },
     "chatPage": {
@@ -13751,6 +13757,10 @@
         "kas_background_jobs": "Tarefas em segundo plano do Kiro Agent",
         "kas_background_jobs_desc": "Nos seus próprios chats do Kiro Agent, um comando longo vai para segundo plano e o chat continua. Quando termina, o agente lê o resultado e responde.",
         "kas_background_jobs_cost": "Cada tarefa que termina inicia um turno, que usa créditos.",
+        "kas_auto_background": "Mover comandos longos para segundo plano automaticamente",
+        "kas_auto_background_desc": "Desativado: cada comando longo fica no seu turno até você movê-lo. Vale para chats iniciados ou retomados depois da mudança.",
+        "kas_auto_background_load_failed": "Não foi possível carregar este interruptor.",
+        "kas_auto_background_save_failed": "Não foi possível salvar o interruptor. Tente de novo.",
         "chat_runtime_sharing_harness_desc": "Ativado: novos chats neste harness compartilham um programa em segundo plano. Desativado: cada chat roda o seu.",
         "conductor_worker_guidance": "Orientações para workers em chats de conductor",
         "conductor_worker_guidance_desc": "Um chat de conductor segue o conductor.md em {{rulesGlobal}} (por padrão) ou {{rulesProject}} do espaço de trabalho, e pode dar a um worker notas de {{global}} (por padrão) ou {{project}} do espaço de trabalho, escolhidas por tarefa pela descrição. Os arquivos só acrescentam notas, nunca ferramentas nem acessos.",

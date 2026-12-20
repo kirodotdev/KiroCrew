@@ -93,6 +93,28 @@ KAS_WORKFLOWS_HELP = (
 )
 
 
+#: ``agent.agent_started_turns`` help text, kept here for the same line budget.
+AGENT_STARTED_TURNS_HELP = (
+    "Show a reply the agent starts on its own between your messages, such "
+    "as Claude Code answering when a background command finishes, as its "
+    "own message in the dashboard chat, with its tool calls and "
+    "permission prompts. Only the claude backend starts such turns. Set "
+    "false to turn it off: that reply then shows under your next message. "
+    "Applies from the next turn."
+)
+
+#: ``agent.kas_auto_background``'s label and help, kept here for the same line budget.
+KAS_AUTO_BACKGROUND_META = _meta(
+    "Move long commands to the background automatically",
+    "While the kas_background_jobs feature preview is on, a long command in a "
+    "Kiro Agent chat moves to the background on its own after a while, and "
+    "the chat goes on. Set false to keep each command in its turn until you "
+    "move it (the tool row's Move to background, or the shortcut). A cron "
+    "run or a sub-agent keeps moving them. Applies to chats started or "
+    "resumed after the change. No effect while the preview is off.",
+)
+
+
 #: ``agent.codex_external_sandbox`` help text, kept here for the same line budget.
 CODEX_EXTERNAL_SANDBOX_HELP = (
     "When true, a codex chat whose codex-acp offers the external-sandbox mode "

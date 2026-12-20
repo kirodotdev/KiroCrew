@@ -5077,6 +5077,7 @@
       "next_prompt": "Next prompt in this chat (outside text fields)",
       "notifications_panel": "Notifications panel (outside text fields)",
       "open_agent_monitor": "Open agent monitor (subagents)",
+      "move_running_commands_to_background": "Move running commands to the background",
       "open_settings": "Open settings",
       "open_shortcuts_help": "Open shortcuts help",
       "previous_agent": "Previous agent",
@@ -6916,7 +6917,12 @@
         "move_to_background": "Move to background",
         "move_ended": "It ended before it could move",
         "move_not_movable": "This call can't move to the background",
-        "move_failed": "Couldn't move it to the background"
+        "move_failed": "Couldn't move it to the background",
+        "move_all_moved": "Running commands moved to the background.",
+        "move_all_partial": "Some running commands moved to the background; others could not.",
+        "move_all_none": "No running command can move to the background.",
+        "move_all_failed": "Couldn't move the running commands to the background.",
+        "panel_keys_tip": "X stops the task that has focus. Shift+X stops all tasks."
       }
     },
     "chatPage": {
@@ -11612,6 +11618,10 @@
         "kas_background_jobs": "Kiro Agent background jobs",
         "kas_background_jobs_desc": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
         "kas_background_jobs_cost": "Each job that ends starts a turn, which uses credits.",
+        "kas_auto_background": "Move long commands to the background automatically",
+        "kas_auto_background_desc": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
+        "kas_auto_background_load_failed": "Couldn't load this switch.",
+        "kas_auto_background_save_failed": "Couldn't save the switch. Try again.",
         "conductor_worker_guidance": "Worker guidance for conductor chats",
         "conductor_worker_guidance_desc": "A conductor chat follows conductor.md from {{rulesGlobal}} (by default) or the workspace's {{rulesProject}}, and can hand a worker notes from {{global}} (by default) or the workspace's {{project}}, picked per task by description. Files only add notes, never tools or access.",
         "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work"
