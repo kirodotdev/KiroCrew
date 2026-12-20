@@ -28,7 +28,7 @@ PATCH allowlist, and `GET /api/config/schema` together
 this deployment cannot select to the Kiro harness. This boundary is load-bearing:
 `AcpProvider` rejects unknown harnesses, so normalization prevents a persisted or
 hand-edited value from becoming a startup failure.
-`TestConfigRoundTrip.test_unselectable_explicit_values_degrade_to_the_kiro_floor` exercises
+`TestConfigRoundTrip.test_unselectable_explicit_values_degrade_to_the_kas_floor` exercises
 that path, and `test_harness_parity.test_unselectable_backend_degrades_to_default`
 asserts the outcome against the live registry rather than a hardcoded verdict —
 which is why `claude` *survives* that gate instead of degrading.
@@ -103,9 +103,11 @@ A probe that itself fails reads `UNKNOWN`, never `MISSING`.
 Both operator-facing surfaces read that one verdict:
 
 - `kirocrew doctor` prints Claude Code's row — present, absent with the missing
-  components named, or uncheckable. When `agent.acp_backend` or
-  `agent.member_acp_backend` selects `claude`, a missing component is a ❌ row and
-  an issue (doctor exits 1), because every session on that role fails to spawn.
+  components named, or uncheckable. When a configured role selects `claude`
+  (`crewmate_harness.configured_harness_choices`: `agent.acp_backend`,
+  `agent.member_acp_backend`, a Bot's pin or an enabled failover member), a missing
+  component is a ❌ row and an issue (doctor exits 1), because every session on
+  that role fails to spawn.
   Otherwise it is an optional backend and never a hard failure; kiro-cli is the
   floor. An uncheckable probe is never an issue. Covered by
   `test/test_doctor_claude_backend.py`. Codex has a `codex-acp:` row with the
@@ -1689,7 +1691,18 @@ servers inline (`claude_project_settings_gate.carry_held_rules`, the one merge t
 envelope uses too), or is refused on an adapter below the floor
 (`acp.claude_aux_settings.aux_claude_settings`, run inside `hold_session_params`'s
 Claude arm, so the Kiro construction path gains no step, H13); a
-request that already names `settingSources` is left as it is.
+request that already names `settingSources` is left as it is. When the held file is a seed
+Claude Code saved again (`client_claude_session._holds_crew_seed_claude_code_resaved`)
+and the adapter reports a release below 0.114.0, which puts settings on the command line,
+settings past one spawn's argument limit go without that seed's copy of Crew's
+write-protected asks, then, if still past the budget, its credential-path asks, with the
+chat session's one warning naming the last set dropped
+(`claude_aux_settings._without_resaved_seed_asks`, through the chat path's own
+`client_claude_file_asks._fit_inline_own_file_asks`), so Crew's own rules no longer take the
+request to `E2BIG`. A seed the hold could not read safely (`restrictions_unread`, or one
+that links to a sensitive path) is not read again for that check, so nothing is dropped.
+An ask another held file carries stays; on 0.114.0 and newer, or from
+a caller with no handshake version, every rule rides as before.
 Only a session that holds a file needs the session options for it, so an adapter below
 `CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION` refuses only that session
 (`_claude_session_needs_options`); a folder with no such file, or an approved one, starts

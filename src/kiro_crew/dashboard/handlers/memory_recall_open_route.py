@@ -35,6 +35,13 @@ async def open_response(
 ) -> web.Response:
     """Answer ``open`` from the caller's store *name*, opened through *store_for*."""
     record_id = request.query.get("id", "").strip()
+    if len(record_id) <= MAX_MEMORY_ID:
+        from kiro_crew.memory_verdicts import split_version
+
+        # The id as a recall line prints it, ``[memory:<id>@<version>]``, names the memory.
+        record_id = split_version(record_id)[0]
+        if record_id.startswith("[memory:") and record_id.endswith("]"):
+            record_id = record_id[len("[memory:") : -1].strip()
     if not record_id or len(record_id) > MAX_MEMORY_ID:
         return web.json_response(
             {"error": "open needs the id of one memory.", "code": "invalid_memory_id"},

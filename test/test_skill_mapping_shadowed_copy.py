@@ -170,7 +170,7 @@ def test_the_disabled_app_filter_keeps_a_confined_row_confined(tmp_path, opened,
 
 
 def test_a_shadowed_mapped_copy_does_not_trigger_the_winning_copy(tmp_path, opened):
-    from kiro_crew.context_assembly.turn_message import _mapped_trigger_keys
+    from kiro_crew.context_assembly.turn_message_skills import _mapped_trigger_keys
 
     winner = tmp_path / "upstream" / "skills"
     loser = tmp_path / "consumer" / "skills"

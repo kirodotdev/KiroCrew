@@ -4,7 +4,8 @@ The run marker's writer and self-clear, the signal handlers, the bounded cleanup
 every service, and the final exit.
 
 Orchestrator fields read: ``_adaptive_controller``, ``_app_update_task``, ``_auto_migrate_task``,
-``_channel_handles``, ``_channel_restart_tasks``, ``_console_script_repair_task``,
+``_background_tasks``, ``_channel_handles``, ``_channel_restart_tasks``,
+``_console_script_repair_task``,
 ``_dashboard_port``, ``_dashboard_runner``, ``_feature_video_task``, ``_force_exit_claimed``,
 ``_handler_tasks``,
 ``_inbound_replay_task``, ``_marker_clear_pending``, ``_marker_write_task``,
@@ -361,12 +362,13 @@ async def _stop_services_and_sessions(
 ) -> None:
     """The teardown ``_shutdown`` runs once AutoNudge has drained.
 
-    Cancelled handlers first, then cron and heartbeat, the MCP broker, the
-    session, channel and dashboard closes, one bounded wait for Owner approval
-    records still being written, then the subagent store and memory
-    startup those closes release and the unwinding dashboard turns. Only then is
-    the closed AutoNudge service withdrawn from its process-wide singleton, and
-    last comes one prune of this home's unused skill views. ``eager_spawns`` are the
+    Cancelled handlers first, then cron and heartbeat, then the session, channel
+    and dashboard closes with the MCP broker stop started beside them, one bounded
+    wait for Owner approval records still being written, then the subagent store
+    and memory startup those closes release and the unwinding dashboard turns. Only
+    then is the closed AutoNudge service withdrawn from its process-wide singleton,
+    then comes one prune of this home's unused skill views, and last the wait for
+    the broker stop. ``eager_spawns`` are the
     speculative session starts ``_shutdown`` stopped before its first await;
     they are awaited here with the session closes.
     """
@@ -415,12 +417,17 @@ async def _stop_services_and_sessions(
     await stop_auto_events(self)
 
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
-    # spawned with start_new_session (and no PR_SET_PDEATHSIG), so on a
-    # clean Kiro Crew exit it and its pooled MCP subprocesses would
-    # otherwise leak orphaned until the next start's flock adoption. The
-    # post-bind auto-share task goes first: a broker start it is inside would
-    # otherwise land after this stop.
-    await self._stop_mcp_broker_for_exit()
+    # spawned with start_new_session (and no PR_SET_PDEATHSIG), so it and its
+    # pooled MCP subprocesses would otherwise outlive a clean Kiro Crew exit.
+    # The stop has a bound of its own, longer than the whole graceful budget, so
+    # it runs beside the closes below and is awaited last, instead of spending
+    # their share first. Its first step cancels the post-bind auto-share task: a
+    # broker start that task is inside would otherwise land after this stop.
+    broker_stop = asyncio.create_task(
+        self._stop_mcp_broker_for_exit(), name="gateway-exit-mcp-broker-stop"
+    )
+    self._background_tasks.add(broker_stop)
+    broker_stop.add_done_callback(self._background_tasks.discard)
 
     # Kill all ACP processes and close connections
     cleanup_tasks: list = []
@@ -509,16 +516,19 @@ async def _stop_services_and_sessions(
     # both withdraw the singleton only after the same teardown boundary.
     if self.autonudge_svc:
         self.autonudge_svc._unpublish()
-    # Last, as it is best-effort: a runtime whose kill completed released its
-    # skill views, but each release prunes on a daemon thread that the hard exit
-    # can cut, and a data home stopped and then deleted has no next boot to drain
-    # them. One more prune, awaited and bounded by the projection's own lock
-    # ceiling. Skipped in test mode like the boot drain, so the offline E2E gate
-    # never touches the real agents directory.
+    # Last before the broker wait, as it is best-effort: a runtime whose kill
+    # completed released its skill views, but each release prunes on a daemon
+    # thread that the hard exit can cut, and a data home stopped and then deleted
+    # has no next boot to drain them. One more prune, awaited and bounded by the
+    # projection's own lock ceiling. Skipped in test mode like the boot drain, so
+    # the offline E2E gate never touches the real agents directory.
     if not getattr(self, "_test_mode", False):
         from kiro_crew.agent_sdk.drivers import acp as acp_driver
 
         await asyncio.to_thread(acp_driver.prune_skill_view_aliases_at_stop)
+    # Shielded: a deadline cut ends this teardown, not the broker stop, which goes
+    # on through the exit's own tail.
+    await asyncio.shield(broker_stop)
 
 
 def _write_marker_worker(self: GatewayOrchestrator, run_marker: Any, port: int) -> None:
@@ -781,15 +791,15 @@ async def _shutdown_and_exit(
 
     # Exit status for the os._exit below. 0 for an operator stop (SIGTERM,
     # `systemctl stop`, Ctrl-C) so a restart-on-failure supervisor leaves
-    # the gateway down as asked. Non-zero when the stale-asset watchdog is
-    # what set the event: that shutdown exists ONLY to be restarted, and
-    # a supervisor with `Restart=on-failure` semantics never relaunches an
-    # exit 0, and an older unit file may lack `Restart=always`, leaving
-    # the gateway down. The watchdog has already
-    # returned (True on the vanish path) by the time it sets the event, so
-    # its task result is the signal; see shutdown_exit_code.
+    # the gateway down as asked. Non-zero when one of the self-initiated
+    # shutdowns below set the event: that shutdown exists ONLY to be
+    # restarted, and a supervisor with `Restart=on-failure` semantics never
+    # relaunches an exit 0, and an older unit file may lack `Restart=always`,
+    # leaving the gateway down.
+    # The first term, the stale-asset watchdog's, is 0 in every state: that
+    # watchdog never sets the event (see shutdown_exit_code).
     #
-    # The listener guard is the other self-initiated shutdown: it set the
+    # The listener guard is one self-initiated shutdown: it set the
     # event because the TCP listener died and could not be rebound, so the
     # process was alive but unreachable. That state must never be an
     # exit 0 either -- the supervisor has to relaunch it.
@@ -800,13 +810,13 @@ async def _shutdown_and_exit(
     # and reading only the primary would turn that escalation into an exit 0
     # the supervisor does not relaunch.
     #
-    # The persistence watchdog is a third self-initiated shutdown: it set
+    # The persistence watchdog is a second self-initiated shutdown: it set
     # the event because the data home stopped persisting after a healthy
     # boot (a seccomp filter inherited from a torn-down sandbox turning
     # file opens into ENOSYS). That cannot be cured in-process, so it must
     # exit non-zero too for the supervisor to relaunch a fresh process.
     #
-    # A refused bind address is a fourth: the policy refuses the address
+    # A refused bind address is a third: the policy refuses the address
     # the gateway listens on and the in-app restart could not run, so a relaunch is
     # what binds the address the policy permits.
     exit_code = (

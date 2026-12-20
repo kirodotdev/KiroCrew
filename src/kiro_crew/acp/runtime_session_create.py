@@ -51,7 +51,7 @@ from kiro_crew.acp._dispatch import (
 )
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
-from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on
+from kiro_crew.acp.kas_background_jobs import auto_background_on, jobs_settings, kas_jobs_on
 from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
@@ -171,21 +171,31 @@ def _add_start_phase(phases: dict[str, float] | None, name: str, started: float)
     """Add the time since *started* (``time.monotonic``) to ``phases[name]``, in ms.
 
     *phases* is the provider start's map, one ``kirocrew.session.startup.duration``
-    point per entry; ``None`` times nothing.
+    point per entry, or a step map merged into it later; ``None`` times nothing.
     """
     if phases is not None:
         phases[name] = phases.get(name, 0.0) + (time.monotonic() - started) * 1000.0
 
 
+def _merge_start_phases(phases: dict[str, float] | None, steps: dict[str, float]) -> None:
+    """Add each of *steps* (ms) to its entry of *phases*; ``None`` times nothing."""
+    if phases is not None:
+        for name, ms in steps.items():
+            phases[name] = phases.get(name, 0.0) + ms
+
+
 def _log_mcp_settle_times(runtime: AcpRuntime, session_id: str, sent_at: float) -> None:
     """Log, once the session is ready, how long its MCP servers took to report.
 
-    One INFO line, when a server reported or a declared one has not yet: the time
-    from the ``session/new`` request (*sent_at*, ``time.monotonic``) to the ready
-    session, how many servers reported, how many declared ones are still starting
-    (they report after this line), and the five slowest, each to the frame that
-    first reported it up or failed (``McpSessionReport.settled_at``). Like the
-    start's other structured lines it names no session.
+    One INFO line, when a server finished initializing (up or failed) or a declared
+    one is still starting (``McpSessionReport.still_starting``): the time from the
+    ``session/new`` request, or a resume's ``session/load`` or ``session/resume``
+    (*sent_at*, ``time.monotonic``), to the ready session; ``servers=``, how many
+    servers finished initializing, up or failed (``McpSessionReport.settled_at``);
+    how many declared ones are still starting (they may settle after this line);
+    and the five slowest, each to the frame that first reported it up or failed. A
+    server that only asked for sign-in is not counted, and on its own does not cause
+    the line. Like the start's other structured lines it names no session.
     """
     report = runtime._mcp_reports().get(session_id)
     if report is None:
@@ -362,7 +372,11 @@ async def create_session(
     request), ``.gate_wait`` (the start gate above), ``.rpc`` (the request and its
     answer), ``.mode`` (activating the agent) and ``.mcp_ready`` (the MCP readiness
     wait). Each step after composing is added in a ``finally``, so a start that fails
-    keeps the steps it entered.
+    keeps the steps it entered. The steps inside ``compose`` are added with it:
+    ``session_new.compose.mcp`` builds the MCP server array, ``.agents`` the
+    per-session agent payload, and ``.steering``, on a Bot's session only, reads the
+    documents its context records;
+    ``.agents`` and ``.steering`` are near zero on Kiro CLI, which does that work at spawn.
     """
     if memory_mode not in {"persistent", "incognito", "temporary"}:
         raise ValueError("Invalid session memory mode")
@@ -433,6 +447,8 @@ async def create_session(
     # A KAS session's stub names, set beside its one overlay lookup.
     worker_stubs: frozenset[str] | None = None
     member_withheld = False
+    compose_steps: dict[str, float] = {}
+    compose_mcp_t0 = time.monotonic()
     if member_session_key:
         # circular import: members' module graph is heavy; resolved at call
         # time like the projection seams below.
@@ -580,6 +596,7 @@ async def create_session(
             session_work_dir=session_work_dir,
             stub_token=stub_token,
         )
+    _add_start_phase(compose_steps, "session_new.compose.mcp", compose_mcp_t0)
     mirror_used = mirrored is not None
     if mirror_used:
         # Once, on the array as it will be sent: the member entries above replace
@@ -601,6 +618,7 @@ async def create_session(
     # Adapter-only seam: _kas_custom_agents returns None on the kiro backend,
     # so the kiro construction path gains no conditional, no new required
     # argument, and no new failure mode (harness-parity H13).
+    compose_agents_t0 = time.monotonic()
     kas_extras = await self._kas_custom_agents(
         active_agent,
         # The GRANT follows the same answer the mount does. This widening adds
@@ -616,6 +634,7 @@ async def create_session(
         session_cwd=session_work_dir,
         **({} if worker_stubs is None else {"worker_stub_names": worker_stubs}),
     )
+    _add_start_phase(compose_steps, "session_new.compose.agents", compose_agents_t0)
     kas_agents = kas_extras.custom_agents
     # The generation the wire payload was built from, or None when this host takes its
     # agent at spawn time. Consumed by the activation bracket below.
@@ -744,7 +763,9 @@ async def create_session(
     if workflow_setting is not None:
         params = with_client_meta_settings(params, workflow_setting)
     if self._harness.client_meta_settings:
-        params = with_client_meta_settings(params, jobs_settings(kas_jobs))
+        # The Auto background switch, read at this start like the jobs setting itself.
+        auto = await asyncio.to_thread(auto_background_on, session_key or "") if kas_jobs else True
+        params = with_client_meta_settings(params, jobs_settings(kas_jobs, auto_move=auto))
     # The host's last word on the request and on the agent it activates
     # (harness-parity H13): every served host returns both unchanged, except
     # that KAS names the customAgents batch's first entry, the session's own
@@ -779,6 +800,7 @@ async def create_session(
 
     projected_sources: dict[str, str] = {}
     if self._member_context if member_context is None else member_context:
+        compose_steering_t0 = time.monotonic()
         from kiro_crew.member_essential_context import (
             global_always_steering_documents,
             projected_resource_documents,
@@ -804,12 +826,14 @@ async def create_session(
                     projected_sources.update(
                         await asyncio.to_thread(workspace_native_documents, str(session_work_dir))
                     )
+        _add_start_phase(compose_steps, "session_new.compose.steering", compose_steering_t0)
 
     budget = await self._session_start_budget()
     # KAS itself holds session/new while a server the array asks it to wait for
     # connects; only that request's own timeout grows by it.
     session_new_budget = budget + waited_start_secs(params)
     _add_start_phase(phases, "session_new.compose", compose_t0)
+    _merge_start_phases(phases, compose_steps)
     gate_t0 = time.monotonic()
     # The init scope opens BEFORE the admission gate, not after: the gate's
     # queue is unbounded in practice, and ``has_active_or_initializing_

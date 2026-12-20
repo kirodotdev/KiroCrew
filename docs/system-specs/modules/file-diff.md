@@ -325,10 +325,16 @@ current file's download.
 (`engine.deadline_secs`). A request whose sides go through a credential pass earns
 5 s per MiB instead: the pass and the wide-text check read every byte of both
 sides, about 2.4 s per MiB measured on a 10 MiB log, so at 1 s per MiB such a text
-diff answered `timeout` from about 8 MiB. A byte view (`hex`) under a pass keeps
-1 s per MiB once its sides are staged: its pass costs more per MiB than either
-allowance (it times out from about 1 to 2 MiB, #54410), so the larger one would
-only hold one of the two workers five times as long. The first deadline is sized from the working file; each
+diff answered `timeout` from about 8 MiB. A pass over the sides' raw bytes (a
+`hex` dump, a `media` side's check) earns 75 s per MiB once its sides are staged,
+while that stays under 600 s (to about 7.9 MiB): each side is read in every wide
+reading it may hold, 46 to 49 s per MiB of the larger side for two sides of a
+shared library (with a dump's byte pass, its UTF-8 read-back and the dump's text
+pass) and 22 s for two sides of an image, so a hex diff answered `timeout` from
+about 1 to 2 MiB and a 4 MiB image did too. Past about 7.9 MiB the diff keeps the
+allowance it has without (1 s per MiB for `hex`, 5 s for `media`) rather than
+hold one of the two workers for the whole cap on a pass the cap may not cover.
+The first deadline is sized from the working file; each
 side's staging reads its own size first (the blob's `cat-file -s`, the working
 file's or the stored snapshot's `fstat`) and copies under the deadline that size
 earns (`sides._widen`), so a large base is not cut short by a small working copy.
@@ -370,8 +376,17 @@ afresh. A view in a hidden tab stops asking (`PagedFileDiff`'s `autoLineByLine`,
 nor runs ahead of the visible one. Two views of one file share one query and one poll,
 so the poll asks while any mounted view of that query is on screen
 (`fileDiffQueries.useFileDiffSummary` counts them), not on the word of the view that
-started it. A running job is never stopped. `engine.submit` checks a kept
-job's cache entry on disk, so the routes call it on a worker thread. A failed job
+started it. A running job is stopped only when no request has asked for it in
+`_ABANDONED_SECS` while a job someone still asks for waits for a worker
+(`engine._stop_if_abandoned`, which drops the waiting jobs nobody asks for first).
+It stops at its next scan step (each step of `engine._raw_windows` or of a PDF's
+text check, each call of the credential pass in `engine._texts`), leaves the table
+first so a viewer that comes back starts afresh, and ends with an answer nobody
+reads. So a Hex scan in a hidden tab, which may run for minutes, gives up its
+worker to an open view at its first scan step 15 s after its tab stopped asking; a
+PDF's text extraction has no step and is bounded by the deadline alone.
+`engine.submit` checks a kept job's cache entry on disk, so the routes call it on
+a worker thread. A failed job
 (`status` `error` or `not_git`) is kept until one request has answered with it, so
 a failure that ends between two polls reaches the next poll; the request after
 that, the viewer's retry, computes again. A file that keeps changing gets a new
@@ -433,10 +448,11 @@ so for an audience that needs the pass `engine._vet_byte_side` first runs
 `platform.context.wide_content_is_flagged` over each 1 MiB step of each side
 (the overlap rule below), and a flagged side answers `reason: "unsupported"` with `reason_detail`
 `wide_credential_detected`. A UTF-8 credential with a multi-byte character inside
-it (an invisible joiner in a key name) reads as other characters there too: each
-step that is not plain ASCII is put through the byte pass and read back as UTF-8,
-and anything the pass still masks in that reading refuses the side the same way
-(`engine._utf8_left_after_byte_pass`).
+it (an invisible joiner in a key name) reads as other characters there too: the
+byte pass's output, the bytes the dump is drawn from, is read back as UTF-8 a step
+at a time (each step that is not plain ASCII), and anything the pass masks in that
+reading refuses the side the same way (`engine._utf8_left_after_byte_pass`). So
+each side goes through the byte pass once.
 
 A view that copies the source's characters (`text` for any kind, a CSV's `cells`,
 a JSON file's `pretty`) reads each side as UTF-8. The kind comes from one side's
@@ -633,10 +649,10 @@ stream) ends the walk, so such a package under no telling name is an `archive`.
 |---|---|
 | `text` | The source's text with universal newlines. A byte that is not UTF-8 is kept as itself (`safe_open.KEEP_BYTES`): it passes the normalizer and the credential pass as a lone surrogate and is written back as that byte, so git compares the source's own bytes and two sides that differ only there (a Latin-1 file) show the change. The hunk and line responses show such a byte as its own escape (`\xe9`) and double a run of literal backslashes that leads into what would read as such an escape (`\xHH`, or a byte that is drawn as one), so two different bytes, and a byte and the text of its escape, read as different texts (any other backslash is left as it is). The policy is one per diff: when either side's text holds such a byte (`index.holds_non_utf8`, recorded as `escapes` in `meta.json`), every hunk segment and every lines page doubles such runs, so a byte in one hunk and the text of its escape in another still read apart. This page format is `engine.ENGINE_VERSION` "4" and later, part of the content key, so an id of the earlier format is never rebuilt into it; an entry whose meta names no `escapes` decides per piece, and the summary carries no inline pair for a side that holds one. `cells` of a CSV does the same. The views that parse the source (`pretty`, a notebook's `cells`) decode with replacement |
 | `pretty` | Structured text re-indented (JSON, JSONL, minified one-liners) |
-| `cells` | A notebook as one block per cell; a CSV, or a sheet as CSV per worksheet, with one record per line. Both workbooks are read as cells with their types (`_write_sheets`), and a text cell that could be read as something else is written with a leading `'` (Excel's own text mark): text that prints like a number, `True`/`False`, a date, a time of day, a duration or an error value, text that starts with `=` or `'` or holds ` =`, and empty text. So the number `42` becoming the text `"42"`, a formula (cached or never cached) becoming its own text, and an error (`#N/A`, `#SPILL!`) becoming its name are changed cells; a real error cell, typed `e`, stays plain. A formula follows its cached value (`42 =SUM(A2)`), an array formula carries its range (`{A1:A3}`) and a data-table formula its attributes (`=TABLE(...)`), a duration is written `[48:00:00]` so it differs from a time of day, and the pattern is linear in a cell's length (a 32,767-digit cell is matched in milliseconds). An explicit empty text (a null-valued inline string) is written `'`, and an absent cell is written empty. A date cell of the values workbook is read as its serial and dated with the reader's (openpyxl's) own conversion (`_serial_dates`), because the reader dates serial 60, Excel's fictitious 1900-02-29, as the 1900-02-28 of serial 59 (Python has no such day): serial 60 is written `1900-02-29`, every other date, time and duration as the reader dates it. Two time serials less than a millisecond apart still read as one cell, since the conversion rounds to the millisecond |
+| `cells` | A notebook as one block per cell, a markdown cell's `attachments` as one `[attachment "name": mime, crc XXXXXXXX]` line per payload after its source (the name is a JSON string, put through the audience's pass before it is quoted when quoting changes it; the CRC is the one an output payload carries (`_payload_digest`, MIME type read as its media type in lower case, parameters such as `; charset=utf-8` ignored): all whitespace removed only for an image that is not SVG, which is base64, so re-wrapping an image is no change while a space in a text, SVG or JSON string is a change (re-wrapping a PDF or audio payload shows as a change), and the JSON serialization of a payload under a JSON MIME type or of any other value, a native JSON object or array; each row is written as it is made, under the output cap and the deadline); each text of a notebook block (a source, a stream, a traceback, a plain-text payload) is written with one newline added after it, so a text gaining a final newline reads as one more empty line (`_cell_block`); a CSV, or a sheet as CSV per worksheet, with one record per line. Both workbooks are read as cells with their types (`_write_sheets`), and a text cell that could be read as something else is written with a leading `'` (Excel's own text mark): text that prints like a number, `True`/`False`, a date, a time of day, a duration or an error value, text that starts with `=` or `'` or holds ` =`, and empty text. So the number `42` becoming the text `"42"`, a formula (cached or never cached) becoming its own text, and an error (`#N/A`, `#SPILL!`) becoming its name are changed cells; a real error cell, typed `e`, stays plain. A formula follows its cached value (`42 =SUM(A2)`), an array formula carries its range (`{A1:A3}`) and a data-table formula its attributes (`=TABLE(...)`), a duration is written `[48:00:00]` so it differs from a time of day, and the pattern is linear in a cell's length (a 32,767-digit cell is matched in milliseconds). An explicit empty text (a null-valued inline string) is written `'`, and an absent cell is written empty. A date cell of the values workbook is read as its serial and dated with the reader's (openpyxl's) own conversion (`_serial_dates`), because the reader dates serial 60, Excel's fictitious 1900-02-29, as the 1900-02-28 of serial 59 (Python has no such day): serial 60 is written `1900-02-29`, every other date, time and duration as the reader dates it. Two time serials less than a millisecond apart still read as one cell, since the conversion rounds to the millisecond |
 | `cells_outputs` | `cells` plus each notebook cell's outputs; a payload that is not plain text is one `[mime, N bytes, crc XXXXXXXX]` line, so an edit that keeps the size still shows; an error output shows its traceback, and an nbformat 3 output lists every payload key it holds |
 | `extracted` | The text a PDF or an Office document carries |
-| `listing` | An archive's entries, one per line, sorted: name, size, the CRC-32 of a regular member's bytes (a tar member is hashed as the walk reads past it, so a same-size edit shows; a sparse tar member has `-` and its extents are not compared, its holes being far larger than the archive), the type and Unix mode, and a symbolic or hard link's target (`-> target`, masked and escaped as a name, charged to the names budget). The owner and group of a tar member are not listed |
+| `listing` | An archive's entries, one per line, sorted by path (stably: entries with the same path, a directory and a file included, and spelled `./x`, `x/`, `a//b` or `a/./b` alike (`_path_key`; a `..` component is kept as written), keep the archive's order, so swapping them is a change): name, size, the CRC-32 of a regular member's bytes (a tar member is hashed as the walk reads past it, so a same-size edit shows; a sparse tar member has `-` and its extents are not compared, its holes being far larger than the archive), the type and Unix mode, and a symbolic or hard link's target (`-> target`, masked and escaped as a name, charged to the names budget). The owner and group of a tar member are not listed |
 | `hex` | A hex dump, 16 bytes per line |
 | `media` | None: the viewer compares the raw sides, served by `/api/file-diff/blob` |
 
@@ -701,7 +717,7 @@ the same escaper; its `### Sheet: <name>` lines do not.
 ## The cache
 
 `$KIROCREW_HOME/file-diff-cache/<diff_id>/`, owner-only (0700), a top-level data-home leaf masked in every agent sandbox (`sandbox_leaves._CREW_HIDDEN_LEAVES`) so a same-UID agent cannot swap a staged side for a link the unsandboxed gateway then writes through or serves. `diff_id` is the
-SHA-256 of the engine version, each side's existence and SHA-256, the base kind, the
+SHA-256 of the engine version (`engine.ENGINE_VERSION`, bumped whenever the engine or a normalizer writes a different text, so an entry an older build wrote is never reused; `6` since the notebook and listing changes), each side's existence and SHA-256, the base kind, the
 kind, the view, the audience mode, for a redacted mode its rule set, and for a
 `media` view the file's name, which `/blob` answers with (`engine.content_key`); only a 64-hex id is ever turned into a path. An entry holds
 `summary.json`, `meta.json` (the audience mode, the rule set and the file's name), `patch`, `hunks.bin`, `old.txt` / `new.txt` with their

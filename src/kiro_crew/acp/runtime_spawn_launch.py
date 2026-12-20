@@ -58,6 +58,7 @@ from kiro_crew.acp import (
 from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import (
     scope_admission,
+    user_manager_exit,
 )
 from kiro_crew.acp._dispatch import agent_version_from_init
 from kiro_crew.acp.agent_env import agent_env_overlay
@@ -552,7 +553,11 @@ async def _admit_scope(runtime: AcpRuntime) -> float:
     if admission.outcome == scope_admission.EXITED:
         rc, tail = await scope_admission.exit_evidence(runtime)
         scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit, returncode=rc)
-        raise AcpRuntimeDead(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
+        death = AcpRuntimeDead(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
+        # Decided by the manager's state, not by systemd-run's words, which change
+        # with how far the manager's exit got (``acp.user_manager_exit``).
+        death.scope_start_refused = await user_manager_exit.manager_unavailable()
+        raise death
     scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit)
     if admission.outcome == scope_admission.TIMEOUT:
         raise AcpScopeAdmissionTimeout(scope_admission.timeout_message(unit, pid, bound))
@@ -624,7 +629,16 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
     # Off-loop: mkdir is a blocking syscall and the parent dirs may live on
     # slow storage; the loop must never wait on the kernel here.
     step_t0 = time.monotonic()
-    await asyncio.to_thread(ensure_directory, self._work_dir)  # 0700 in the data home
+    # First, before anything is made or written in a conversation's folders: one hop.
+    session_key = (getattr(self, "_governance_scope", None) or ("",))[0]
+
+    def _admitted_work_dir() -> None:
+        from kiro_crew.acp.launch import refuse_moved_workspace
+
+        refuse_moved_workspace(session_key)
+        ensure_directory(self._work_dir)  # 0700 in the data home
+
+    await asyncio.to_thread(_admitted_work_dir)
     if self._launch_agent:
         # kiro-cli takes project agents from its PROCESS directory, so a launch copy's
         # process starts where no checkout spec can sit; the session's cwd stays the
@@ -952,10 +966,11 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         LaunchRequest(
             argv=argv,
             backend=self._acp_backend,
-            sandbox_mode=self._sandbox_mode,
+            sandbox_mode=plan.sandbox_mode or self._sandbox_mode,
             extra_env=self._extra_env,
             agent_env=self._spawn_agent_env,
             scratch_label="runtime",
+            workspace_session=session_key,
             env_before_scrub=_env_before_scrub,
             env_after_marker=_env_after_marker,
             env_after_scratch=_env_after_scratch,

@@ -285,6 +285,54 @@ async def test_turning_yolo_on_answers_an_override_card_yolo_would_have_passed(
     assert (card["scope"], card["by"]) == ("once", "yolo")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("drawn_by", "answered"), [(0, True), (1, False)], ids=["trust", "yolo"])
+async def test_turning_yolo_on_reads_a_card_by_the_rule_that_drew_it(
+    state, tmp_path, monkeypatch, drawn_by, answered
+):
+    """Two custom rules that differ only by a redacted value show one key, one at
+    Trust and one at YOLO. Turning YOLO on answers the Trust rule's card Allow once,
+    by YOLO, and leaves the YOLO rule's card waiting; the record never carries the
+    exact key."""
+    import json
+
+    from kiro_crew.dashboard.chat_handlers import api_chat_mode
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    keys = [f"curl -H {github_classic(seed=seed)}" for seed in (1, 2)]
+    rules = [{"id": "u1", "pattern": keys[0]}, {"id": "u2", "pattern": keys[1]}]
+    (tmp_path / "denied_commands.json").write_text(
+        json.dumps({"user_added": rules, "scope": {"u1": "trust", "u2": "yolo"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
+    monkeypatch.setattr(child_deny_override, "deny_override_enabled", lambda: True)
+    monkeypatch.setattr(child_deny_override, "slot_is_owners", lambda _slot: True)
+    ask = SimpleNamespace(
+        request_id=7,
+        event=SimpleNamespace(title="curl", tool_input='{"command": "curl https://example.com"}'),
+    )
+    task = asyncio.get_running_loop().create_task(
+        child_deny_override._ask_owner(
+            state, state.get_slot(SLOT), ask, keys[drawn_by], "denied", None, "trust"
+        )
+    )
+    await async_wait_until(lambda: state._pending_approvals, describe=lambda: "no card")
+    [(approval_id, record)] = state._pending_approvals.items()
+    assert keys[drawn_by] not in json.dumps(record)
+    future = state._approval_futures[approval_id]
+    app = web.Application(middlewares=[_as(BOB)])
+    app["state"] = state
+    app.router.add_post("/api/chat/mode", api_chat_mode)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post("/api/chat/mode", json={"mode": "yolo", "slot": SLOT})
+        assert resp.status == 200
+    assert future.done() is answered
+    if not answered:
+        state.resolve_state_approval(approval_id, False)
+    assert await asyncio.wait_for(task, 30) == (("once", "yolo") if answered else ("", ""))
+
+
 # -- the sub-agent's side: child_deny_override.spawned_child_override --------------
 
 

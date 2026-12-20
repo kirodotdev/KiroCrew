@@ -280,7 +280,17 @@ async def _session_work_dir(self: AcpClient) -> str:
     boundary cannot drift; only the error type is this front end's. Fails the
     session rather than falling back to the bind-time spelling; see the runtime's
     method for the residual limit a string cannot close.
+
+    A conversation bound to a working directory is checked again here, right
+    before its cwd goes out, so a folder put at that name during ``initialize``
+    never receives the session (``launch.refuse_moved_workspace``).
     """
+    from kiro_crew import session_mounts
+
+    if session_mounts.confined(self._session_key):
+        from kiro_crew.acp.launch import refuse_moved_workspace
+
+        await asyncio.to_thread(refuse_moved_workspace, self._session_key)
     if self._bound_workspace_fd is None:
         return self._spawn_work_dir
     try:

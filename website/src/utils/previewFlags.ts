@@ -124,6 +124,16 @@ export const PREVIEW_MCP_EVENTS = `${PREVIEW_FLAG_PREFIX}mcp-events`
 export const PREVIEW_SLACK_V2 = `${PREVIEW_FLAG_PREFIX}slack-v2`
 
 /**
+ * Bot messaging: channels in the Bot list where the owner and Bots talk
+ * (`channel_host/bot_messaging.py`). The gateway reads
+ * `dashboard.feature_previews.bot_messaging` to start the chat server and its event
+ * delivery (at start; it needs no other preview, {@link PREVIEW_MCP_EVENTS} included),
+ * answer its `/v1/crew/bot-messaging` routes and grant its tools; the Bot page reads this
+ * key to show the Channels section. Default OFF.
+ */
+export const PREVIEW_BOT_MESSAGING = `${PREVIEW_FLAG_PREFIX}bot-messaging`
+
+/**
  * Previews that work only while each preview they name is on. The person turns
  * the prerequisite on; nothing turns it on for them, and a dependent whose
  * prerequisite is off keeps its saved value but is off (its switch is disabled
@@ -339,6 +349,17 @@ export const PREVIEW_USAGE_LIMIT_WINDOWS = `${PREVIEW_FLAG_PREFIX}usage-limit-wi
 export const PREVIEW_USAGE_LIMIT_PAUSE = `${PREVIEW_FLAG_PREFIX}usage-limit-pause`
 
 /**
+ * Background compaction (KAS): on KAS dashboard chats (not cron chats) the
+ * conversation summary is written in the background before the context fills up,
+ * and the chat moves to a fresh session between two turns; Crew's own threshold
+ * compaction does not run on those chats. Server-only: the gateway reads
+ * `dashboard.feature_previews.background_compaction` through
+ * `edition_locks.preview_on("background_compaction")`. Default OFF, and OFF is
+ * compaction as before.
+ */
+export const PREVIEW_BACKGROUND_COMPACTION = `${PREVIEW_FLAG_PREFIX}background-compaction`
+
+/**
  * Worker guidance for conductor chats (rfc-conductor-worker-profiles.md v0): named
  * text files under `~/.kiro/crew/workers/` and `<workspace>/.kiro/crew/workers/`
  * that a conductor hands one kind of worker, and `conductor.md` rules after the
@@ -424,6 +445,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_SESSION_ENVIRONMENTS,
   PREVIEW_EXPLORE,
   PREVIEW_CREW_OAUTH,
+  PREVIEW_BOT_MESSAGING,
   PREVIEW_DASHBOARD_STALE_FIELDS,
   PREVIEW_SESSION_HARNESS,
   PREVIEW_DASHBOARD_STALE_WAKE,
@@ -445,6 +467,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_USAGE_LIMIT_WINDOWS,
   PREVIEW_CREW_API_DATA,
   PREVIEW_USAGE_LIMIT_PAUSE,
+  PREVIEW_BACKGROUND_COMPACTION,
 ]
 
 /**

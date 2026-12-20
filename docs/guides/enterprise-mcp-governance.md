@@ -528,12 +528,6 @@ every few seconds for up to four minutes.
 
 What this does not cover:
 
-- a kiro-cli whose engine is older than 0.66.117. kiro-cli 2.34 relays engine
-  0.66.62, which ignores the session-level marker, so it keeps the limitation
-  tracked as [kirodotdev/Kiro#12231](https://github.com/kirodotdev/Kiro/issues/12231).
-  kiro-cli 3.6.2 and 3.7.1 unpack engines 0.66.127-hotfix.1 and 0.66.145, which
-  read it: their sessions are marked, and the site finds the engine below
-  kiro-cli;
 - a second gateway on the same machine, or a port another program holds: only
   the gateway that holds the port marks its sessions, and the other one's start
   without Kiro Crew's servers, as before;

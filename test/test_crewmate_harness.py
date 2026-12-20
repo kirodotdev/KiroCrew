@@ -30,7 +30,7 @@ from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 
 MEMBER_ID = "atlas-0123456789ab"
 DM_KEY = f"dashboard:member-{MEMBER_ID}"
-SELECTABLE = {"", "kas", "claude"}
+SELECTABLE = {"kas", "claude"}
 
 
 @pytest.fixture(autouse=True)
@@ -77,11 +77,11 @@ class TestSelectionGate:
         pin = _startable("claude")
         assert select_provider_backend(DM_KEY, "kas", "kas", crew_backend=pin) == "claude"
 
-    def test_kiro_is_a_real_pin(self):
+    def test_a_kiro_pin_runs_on_kas(self):
         from kiro_crew.members import select_provider_backend
 
         pin = _startable("kiro")
-        assert select_provider_backend(DM_KEY, "kas", "kas", crew_backend=pin) == ""
+        assert select_provider_backend(DM_KEY, "kas", "claude", crew_backend=pin) == "kas"
 
     def test_an_explicit_override_still_wins(self):
         from kiro_crew.members import select_provider_backend
@@ -138,7 +138,7 @@ class TestThePreGateCheck:
 
         cfg = _cfg("claude")
         assert crewmate_backend_pin(cfg, DM_KEY).backend == "claude"
-        _floor_monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"", "kas"}))
+        _floor_monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"kas"}))
         with pytest.raises(CrewmateHarnessUnavailable):
             crewmate_backend_pin(cfg, DM_KEY)
 
@@ -162,7 +162,7 @@ class TestThePreGateCheck:
             member_id=MEMBER_ID, kiro_agent="atlas", acp_backend=stored
         )
         # "claude" was selectable when it was saved and has since dropped out.
-        _floor_monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"", "kas"}))
+        _floor_monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"kas"}))
         gate_calls: list[object] = []
         monkeypatch.setattr(
             members, "select_provider_backend", lambda *a, **k: gate_calls.append(a)
@@ -193,11 +193,12 @@ class TestExplicitBackendBeforePinCheck:
             monkeypatch.setattr(members, "_CREWMATE_WORKER_SLOTS", set())
             monkeypatch.setattr(members, "_CREWMATE_WORKER_MEMBERS", {})
             members.note_crewmate_worker_session(key, MEMBER_ID)
-        _floor_monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"", "kas"}))
+        _floor_monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"kas"}))
         monkeypatch.setattr(acp, "build_acp_provider", lambda **kwargs: kwargs)
         factory = cfg.create_provider_factory()
         result = factory(session_key=key, agent="atlas", backend_override=override)
-        assert result["acp_backend"] == override
+        # The removed Kiro CLI id ("") runs on KAS.
+        assert result["acp_backend"] == "kas"
         with pytest.raises(CrewmateHarnessUnavailable):
             factory(session_key=key, agent="atlas")
 
@@ -213,7 +214,7 @@ class TestExplicitBackendBeforePinCheck:
         cfg.agents["atlas"] = KiroCrewAgentConfig(
             member_id=MEMBER_ID, kiro_agent="atlas", acp_backend="claude"
         )
-        _floor_monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"", "kas"}))
+        _floor_monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"kas"}))
         seen: list[str | None] = []
 
         def resolve(config, crew, *, app_name, backend):
@@ -224,7 +225,7 @@ class TestExplicitBackendBeforePinCheck:
         assert _session_model(cfg, "atlas", session_key=DM_KEY, backend_override=override) == (
             "saved-model"
         )
-        assert seen == [override]
+        assert seen == ["kas"]
         # The default-model resolver fails soft, but never resolves a model on
         # another harness when the selecting pin cannot start. The factory refuses.
         seen.clear()
@@ -330,55 +331,33 @@ class TestPinnedEntitlementBackend:
 
 class TestAKiroPinOnAV3KiroCli:
     """A stored ``kiro`` pin reads as a stored ``agent.acp_backend`` does: KAS once
-    the host's kiro-cli is confirmed to offer v3, off the KAS bundle route
-    (the decision record ``docs/decisions/*-a-kiro-cli-choice-runs-on-kas.md``)."""
+    the host's kiro-cli is confirmed to offer v3, whatever a saved
+    ``agent.kas_bundle`` says (the decision record
+    ``docs/decisions/*-a-kiro-cli-choice-runs-on-kas.md``)."""
 
     def test_confirmed_v3_runs_the_dm_and_the_worker_on_kas(self):
-        from kiro_crew.agent_sdk import backends
         from kiro_crew.crewmate_harness import crewmate_backend_pin
         from kiro_crew.mate_worker import crewmate_worker_backend
         from kiro_crew.members import select_provider_backend
 
-        backends.confirm_kiro_cli_offers_kas()
         pin = crewmate_backend_pin(_cfg("kiro"), DM_KEY)
         assert pin is not None and pin.backend == "kas"
         assert pin.stored == "kiro"
         assert select_provider_backend(DM_KEY, "kas", "kas", crew_backend=pin) == "kas"
         assert crewmate_worker_backend(_cfg("kiro"), "atlas") == "kas"
 
-    def test_an_unconfirmed_kiro_cli_keeps_the_kiro_cli_launch(self):
+    @pytest.mark.parametrize("saved", [False, True], ids=["saved-off", "saved-on"])
+    def test_a_saved_kas_bundle_changes_nothing(self, saved):
         from kiro_crew.crewmate_harness import crewmate_backend_pin
         from kiro_crew.mate_worker import crewmate_worker_backend
 
-        pin = crewmate_backend_pin(_cfg("kiro"), DM_KEY)
-        assert pin is not None and pin.backend == ""
-        assert crewmate_worker_backend(_cfg("kiro"), "atlas") == ""
-
-    def test_the_kas_bundle_route_keeps_the_kiro_cli_launch(self):
-        from kiro_crew.agent_sdk import backends
-        from kiro_crew.crewmate_harness import crewmate_backend_pin
-        from kiro_crew.mate_worker import crewmate_worker_backend
-
-        backends.confirm_kiro_cli_offers_kas()
-        pin = crewmate_backend_pin(_cfg("kiro", kas_bundle=True), DM_KEY)
-        assert pin is not None and pin.backend == ""
-        assert crewmate_worker_backend(_cfg("kiro", kas_bundle=True), "atlas") == ""
-
-    def test_kas_not_selectable_keeps_the_kiro_cli_launch(self, _floor_monkeypatch):
-        from kiro_crew.agent_sdk import backends
-        from kiro_crew.crewmate_harness import crewmate_backend_pin
-
-        _floor_monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({""}))
-        backends.confirm_kiro_cli_offers_kas()
-        pin = crewmate_backend_pin(_cfg("kiro"), DM_KEY)
-        assert pin is not None and pin.backend == ""
+        pin = crewmate_backend_pin(_cfg("kiro", kas_bundle=saved), DM_KEY)
+        assert pin is not None and pin.backend == "kas"
+        assert crewmate_worker_backend(_cfg("kiro", kas_bundle=saved), "atlas") == "kas"
 
     def test_the_catalog_names_the_harness_that_runs(self):
-        from kiro_crew.agent_sdk import backends
         from kiro_crew.dashboard.handlers import agent_catalog
 
-        assert agent_catalog._session_backend(_cfg("kiro"), DM_KEY) == "kiro"
-        backends.confirm_kiro_cli_offers_kas()
         assert agent_catalog._session_backend(_cfg("kiro"), DM_KEY) == "kas"
 
 
@@ -386,17 +365,15 @@ class TestDispatchBlock:
     def test_the_operating_block_follows_the_pin(self, monkeypatch):
         from kiro_crew import context
 
-        # kiro-cli cannot mount the dispatch tools; KAS can.
+        # KAS mounts the dispatch tools, and a "kiro" pin runs on KAS.
         assert context._member_backend_can_dispatch(_cfg("", "kas"), "atlas") is True
-        assert context._member_backend_can_dispatch(_cfg("kiro", "kas"), "atlas") is False
+        assert context._member_backend_can_dispatch(_cfg("kiro", "kas"), "atlas") is True
 
     def test_a_kiro_pin_on_v3_dispatches_like_an_inherited_kiro(self):
         """On a confirmed v3 kiro-cli a pinned ``kiro`` runs on KAS, as an unpinned
         crewmate inheriting a stored ``kiro`` member route does, so both get the block."""
         from kiro_crew import context
-        from kiro_crew.agent_sdk import backends
 
-        backends.confirm_kiro_cli_offers_kas()
         # The loader reads a stored ``kiro`` member route as KAS.
         inherited = context._member_backend_can_dispatch(_cfg("", "kas"), "atlas")
         assert context._member_backend_can_dispatch(_cfg("kiro", "kas"), "atlas") is inherited
@@ -991,6 +968,44 @@ class TestAHarnessChangeReloadsTheLiveChat:
         assert KiroCrewConfig.load().agents["atlas"].approval_mode == "normal"
         self._untouched(chat, before)
 
+    @pytest.mark.asyncio
+    async def test_a_masked_starter_refuses_before_the_chat_is_torn_down(self, chat, monkeypatch):
+        """Another process saves a starter the API would mask after the handler
+        read; the Owner route's starters list is refused before the live chat is
+        reloaded."""
+        from kiro_crew.dashboard import chat_handlers
+        from kiro_crew.dashboard.handlers.update_request_keys import REQ_REFUSE_MASKED_STARTERS
+
+        masked = "Use " + github_classic(seed=21)
+        real_key = chat_handlers.effective_session_key
+        wrote: list[bool] = []
+
+        def cli_write_then_key(slot):
+            if not wrote:
+                wrote.append(True)
+                other = KiroCrewConfig.load()
+                other.agents["atlas"].starters = ["Plan my day", masked]
+                other.save()
+            return real_key(slot)
+
+        @web.middleware
+        async def arm(request, handler):
+            request[REQ_REFUSE_MASKED_STARTERS] = True
+            return await handler(request)
+
+        chat.app.middlewares.append(arm)
+        monkeypatch.setattr(chat_handlers, "effective_session_key", cli_write_then_key)
+        before = [dict(m) for m in chat.slot.messages]
+        status, data = await self._put(chat.app, {"acp_backend": "claude", "starters": ["Next"]})
+
+        assert status == 409, data
+        assert data["code"] == "starters_masked"
+        assert wrote == [True]
+        chat.state.sessions.reset.assert_not_awaited()
+        assert chat.order == []
+        assert KiroCrewConfig.load().agents["atlas"].starters == ["Plan my day", masked]
+        self._untouched(chat, before)
+
     @pytest.mark.parametrize("bound", [False, True])
     @pytest.mark.asyncio
     async def test_with_no_live_chat_it_is_a_plain_save(self, chat, bound):
@@ -1207,12 +1222,10 @@ class TestReadPath:
 
     @pytest.mark.asyncio
     async def test_a_kiro_pin_on_v3_reads_as_stored_and_runs_on_kas(self, seeded):
-        from kiro_crew.agent_sdk import backends
 
         cfg = KiroCrewConfig.load()
         cfg.agents[seeded].acp_backend = "kiro"
         cfg.save()
-        backends.confirm_kiro_cli_offers_kas()
         async with TestClient(TestServer(_app())) as client:
             body = await (
                 await client.get("/api/agents/resolved-model", params={"agent": seeded})
@@ -1514,8 +1527,8 @@ class TestModelsRoute:
         "installed, bundle, asked, expected",
         [
             ("claude", True, "kas", ("kas", True)),
-            ("kas", True, "kiro", ("", False)),
-            ("kas", False, "kas", ("kas", False)),
+            ("kas", True, "kiro", ("kas", True)),
+            ("kas", False, "kas", ("kas", True)),
             ("kas", True, "claude", ("claude", False)),
         ],
     )
@@ -1707,7 +1720,7 @@ class TestCrewmateHarnesses:
         from kiro_crew.crewmate_harness import crewmate_harnesses
 
         # opencode/goose dispatch but have no member-spec capture; strands neither.
-        selectable = {"", "kas", "claude", "codex", "opencode", "goose", "strands"}
+        selectable = {"kas", "claude", "codex", "opencode", "goose", "strands"}
         monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset(selectable))
         assert crewmate_harnesses(_cfg()) == ["claude", "codex", "kas"]
 
@@ -1717,7 +1730,7 @@ class TestCrewmateHarnesses:
         from kiro_crew.crewmate_harness import crewmate_harnesses, harness_pin_rejected
 
         monkeypatch.setattr(
-            backends, "selectable_backends", lambda: frozenset({"", "kas", "claude", "deepseek"})
+            backends, "selectable_backends", lambda: frozenset({"kas", "claude", "deepseek"})
         )
         assert crewmate_harnesses(_cfg()) == ["claude", "kas"]
         assert harness_pin_rejected("deepseek", _cfg()) is not None
@@ -1730,7 +1743,7 @@ class TestCrewmateHarnesses:
         from kiro_crew.crewmate_harness import crewmate_harnesses, harness_pin_rejected
 
         monkeypatch.setattr(
-            backends, "selectable_backends", lambda: frozenset({"", "kas", "claude", "pi"})
+            backends, "selectable_backends", lambda: frozenset({"kas", "claude", "pi"})
         )
         # A host whose sandbox can confine pi, like the save test below.
         monkeypatch.setattr(sandbox, "credential_mask_applies", lambda _mode: True)
@@ -1747,7 +1760,7 @@ class TestCrewmateHarnesses:
         from kiro_crew.agent_sdk import backends
         from kiro_crew.crewmate_harness import crewmate_harnesses
 
-        monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"", "kas"}))
+        monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"kas"}))
         assert crewmate_harnesses(_cfg()) == ["kas"]
 
     def test_a_governance_lock_removes_the_harness(self, monkeypatch):
@@ -1766,22 +1779,20 @@ class TestCrewmateHarnesses:
         assert "claude" not in offered and "codex" not in offered
         assert "kas" in offered
 
-    def test_a_kiro_pin_is_offered_only_where_it_runs_on_kas(self):
-        from kiro_crew.agent_sdk import backends
+    def test_a_kiro_pin_is_never_offered(self):
         from kiro_crew.crewmate_harness import crewmate_harnesses
 
+        # The Kiro CLI harness is removed: a Bot is pinned to KAS, never to "kiro".
         assert "kiro" not in crewmate_harnesses(_cfg())
-        backends.confirm_kiro_cli_offers_kas()
-        assert "kiro" in crewmate_harnesses(_cfg())
-        # The KAS bundle route keeps the kiro-cli launch, which is not capable.
         assert "kiro" not in crewmate_harnesses(_cfg(kas_bundle=True))
+        assert "kas" in crewmate_harnesses(_cfg())
 
     def test_worker_limits_name_their_harnesses(self, monkeypatch):
         from kiro_crew.agent_sdk import backends
         from kiro_crew.crewmate_harness import worker_harnesses
 
         monkeypatch.setattr(
-            backends, "selectable_backends", lambda: frozenset({"", "kas", "claude", "codex"})
+            backends, "selectable_backends", lambda: frozenset({"kas", "claude", "codex"})
         )
         assert worker_harnesses(_cfg()) == sorted(
             b for b in ("kas", "claude", "codex") if b in backends.ACP_BACKENDS_MATE_WORKER_KIT
@@ -1797,9 +1808,7 @@ class TestCrewmateHarnesses:
             worker_harnesses,
         )
 
-        monkeypatch.setattr(
-            backends, "selectable_backends", lambda: frozenset({"", "kas", "claude"})
-        )
+        monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"kas", "claude"}))
         monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
         monkeypatch.setattr(lts_boot, "_kas_refusal", ("KAS failed", "fix it"))
         cfg = _cfg()
@@ -1812,14 +1821,10 @@ class TestCrewmateHarnesses:
 
     def test_a_kiro_pin_on_kas_has_kas_worker_limits(self):
         """A worker checks its runtime, so a Kiro CLI pin that starts on KAS has KAS's kit."""
-        from kiro_crew.agent_sdk import backends
         from kiro_crew.crewmate_harness import worker_harnesses
 
         assert "kiro" not in worker_harnesses(_cfg())
-        backends.confirm_kiro_cli_offers_kas()
-        assert "kiro" in worker_harnesses(_cfg())
-        # The KAS bundle route keeps the kiro-cli launch: no worker kit there.
-        assert "kiro" not in worker_harnesses(_cfg(kas_bundle=True))
+        assert "kas" in worker_harnesses(_cfg())
 
     def test_the_save_accepts_exactly_the_offered_list(self, monkeypatch):
         from kiro_crew import sandbox
@@ -1827,7 +1832,7 @@ class TestCrewmateHarnesses:
         from kiro_crew.crewmate_harness import crewmate_harnesses, harness_pin_rejected
 
         monkeypatch.setattr(
-            backends, "selectable_backends", lambda: frozenset({"", "kas", "codex", "opencode"})
+            backends, "selectable_backends", lambda: frozenset({"kas", "codex", "opencode"})
         )
         # A host whose sandbox can confine codex; the refusing host is the next test.
         monkeypatch.setattr(sandbox, "credential_mask_applies", lambda _mode: True)
@@ -1845,9 +1850,7 @@ class TestCrewmateHarnesses:
         from kiro_crew.agent_sdk.tool_gate import sandbox_floor_refusal
         from kiro_crew.crewmate_harness import harness_pin_rejected
 
-        monkeypatch.setattr(
-            backends, "selectable_backends", lambda: frozenset({"", "kas", "codex"})
-        )
+        monkeypatch.setattr(backends, "selectable_backends", lambda: frozenset({"kas", "codex"}))
         monkeypatch.setattr(sandbox, "credential_mask_applies", lambda _mode: False)
         cfg = _cfg()
         assert harness_pin_rejected("codex", cfg) == sandbox_floor_refusal("codex", "auto")
@@ -1861,7 +1864,7 @@ class TestSaveRefusesAnUncapableHarness:
         from kiro_crew.agent_sdk import backends
 
         monkeypatch.setattr(
-            backends, "selectable_backends", lambda: frozenset({"", "kas", "claude", "opencode"})
+            backends, "selectable_backends", lambda: frozenset({"kas", "claude", "opencode"})
         )
         async with TestClient(TestServer(_app())) as client:
             resp = await client.put(f"/api/agents/{seeded}", json={"acp_backend": bad})

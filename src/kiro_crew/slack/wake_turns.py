@@ -1,7 +1,7 @@
 """The turn Kiro Agent (KAS) starts in a native Slack thread when a background job ends.
 
 With the ``kas_background_jobs`` Feature Preview on, a native Slack thread's KAS
-session (``slack:<thread ts>``, ``agent_sdk.background_tasks.native_slack_gets_jobs``)
+session (``slack:<thread ts>``, ``agent_sdk.background_tasks.CHAT_SLACK_THREAD``)
 starts with background jobs on. A long call then moves to a job, and when the job
 ends KAS starts a turn of its own on the session. A dashboard chat reads that turn
 on its slot (``dashboard.chat_turn.agent_started``); a native thread has no slot, so
@@ -151,7 +151,9 @@ def watch(
         from kiro_crew.agent_sdk import background_tasks as bt
         from kiro_crew.agent_sdk import watch_agent_turns
 
-        if not bt.native_slack_gets_jobs(session_key, agent or ""):
+        # The session's start read the whole gate (``chat_gets_jobs``); a native thread's
+        # kind is all this reads again, without the blocking binding read.
+        if bt.chat_kind(session_key, agent or "") != bt.CHAT_SLACK_THREAD:
             return False
         session_id, backend = bt.provider_session(client)
         if backend != bt.BACKEND_KAS or not session_id or not bt.provider_jobs_on(client):

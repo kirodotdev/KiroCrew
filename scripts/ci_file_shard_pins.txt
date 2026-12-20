@@ -3333,9 +3333,6 @@
 7 test/test_decisions_strip_end_to_end.py
 2 test/test_decisions_strip_rides_message.py
 6 test/test_decisions_tool_args_scope.py
-5 test/test_decisions_tool_risk.py
-8 test/test_decisions_tool_risk_card.py
-1 test/test_decisions_tool_risk_end_to_end.py
 8 test/test_decisions_unclipped_scan.py
 4 test/test_decompose_yaml.py
 2 test/test_deepseek_shared_runtime.py
@@ -3612,7 +3609,6 @@
 8 test/test_docker_base_image_contract.py
 8 test/test_docker_entrypoint.py
 8 test/test_docker_kas_bundle.py
-7 test/test_docker_kiro_cli_pin.py
 1 test/test_docker_wheel_layer_contract.py
 8 test/test_docs_acp_compaction_capture_guide.py
 7 test/test_docs_connections_paths.py
@@ -4551,21 +4547,17 @@
 2 test/test_kas_auth_whoami.py
 8 test/test_kas_auto_approve.py
 6 test/test_kas_bot_chat.py
-2 test/test_kas_build_default_route.py
 8 test/test_kas_builder_id_profile_arn.py
 1 test/test_kas_bundle.py
 7 test/test_kas_bundle_api.py
 2 test/test_kas_bundle_endpoints.py
 2 test/test_kas_bundle_hooks_parity.py
 7 test/test_kas_bundle_malloc_arena_env.py
-8 test/test_kas_bundle_nightly_default.py
 8 test/test_kas_bundle_publish.py
 1 test/test_kas_bundle_readiness_gate.py
 2 test/test_kas_bundle_route_predicate.py
 2 test/test_kas_bundle_system_ca_env.py
 3 test/test_kas_child_audit_title.py
-5 test/test_kas_cli_floor.py
-8 test/test_kas_cli_floor_saved_pick.py
 5 test/test_kas_cli_settings.py
 5 test/test_kas_client_origin_floor.py
 5 test/test_kas_client_secret.py
@@ -4692,7 +4684,6 @@
 8 test/test_kas_reopen_parking.py
 3 test/test_kas_reproject_unattended_claims.py
 6 test/test_kas_route.py
-4 test/test_kas_route_sharing_preview.py
 7 test/test_kas_runs_here.py
 3 test/test_kas_sandbox_rule_web_entries.py
 2 test/test_kas_scoped_shell_ask.py
@@ -4708,7 +4699,6 @@
 8 test/test_kas_sign_in_registry_cases.py
 8 test/test_kas_skill_scope.py
 2 test/test_kas_spawn.py
-8 test/test_kas_spawn_chat_sibling.py
 3 test/test_kas_spec_builtin_grant.py
 4 test/test_kas_spec_carry.py
 7 test/test_kas_spec_denies.py
@@ -5920,7 +5910,6 @@
 8 test/test_native_allow_stores.py
 4 test/test_native_card_interrupted.py
 1 test/test_native_child_stream_redaction.py
-8 test/test_native_clear_keeps_transcript.py
 6 test/test_native_crew_auto_approve_backends.py
 7 test/test_native_machine.py
 6 test/test_native_question_card_lifecycle.py
@@ -8964,7 +8953,6 @@
 5 test/test_vault_read_audit.py
 5 test/test_vault_read_audit_floor.py
 2 test/test_vault_rotate_by.py
-8 test/test_vc_runtime_pin.py
 3 test/test_vector_commit_failures.py
 7 test/test_vector_memory.py
 3 test/test_vector_memory_bulk_pacing.py

@@ -44,7 +44,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import batch_guard
 from kiro_crew.acp import managed_agent_shadow as managed_shadow_mod
 from kiro_crew.acp import project_agent_commands as project_commands_mod
-from kiro_crew.acp import runtime_process_tree, scope_admission
+from kiro_crew.acp import runtime_process_tree, scope_admission, user_manager_exit
 from kiro_crew.acp._dispatch import agent_version_from_init
 from kiro_crew.acp.client_native_children import client_capabilities_for
 from kiro_crew.acp.client_spawn_env import (
@@ -72,7 +72,7 @@ from kiro_crew.acp.install_removed import (
     is_own_install_removed,
     restart_available,
 )
-from kiro_crew.acp.launch import LaunchRequest, launch
+from kiro_crew.acp.launch import LaunchRequest, launch, refuse_moved_workspace
 from kiro_crew.acp.launch_child_stop import admitted_until_resume
 from kiro_crew.acp.no_model_provider import AcpNoModelProvider
 from kiro_crew.acp.pi_mcp_registration import verify_registration
@@ -546,7 +546,7 @@ async def _spawn(self: AcpClient) -> None:
         LaunchRequest(
             argv=plan.argv,
             backend=self.backend,
-            sandbox_mode=self._sandbox_mode,
+            sandbox_mode=plan.sandbox_mode or self._sandbox_mode,
             extra_env=self._extra_env,
             scratch_label=self._session_key or "session",
             env_before_scrub=_env_before_scrub,
@@ -558,6 +558,7 @@ async def _spawn(self: AcpClient) -> None:
             extra_expose_files=plan.extra_expose_files,
             wrap_child=plan.wrap_child,
             internal_sandbox=self.backend in ACP_BACKENDS_INTERNAL_SANDBOX,
+            workspace_session=self._session_key,
             pod_home_remap=self.backend in ACP_BACKENDS_POD_HOME_REMAP,
             identity=SpawnIdentity(session_key=self._session_key or ""),
         ),
@@ -873,7 +874,9 @@ async def _admit_scope(self: AcpClient) -> float:
         scope_admission.log_stage(
             admission, bound_s=bound, pid=pid, unit=unit, returncode=rc, log=logger
         )
-        raise AcpProcessDied(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
+        death = AcpProcessDied(scope_admission.died_message(unit, pid, rc, tail, admission.reads))
+        death.scope_start_refused = await user_manager_exit.manager_unavailable()
+        raise death
     scope_admission.log_stage(admission, bound_s=bound, pid=pid, unit=unit, log=logger)
     if admission.outcome == scope_admission.TIMEOUT:
         raise AcpScopeNotAdmitted(scope_admission.timeout_message(unit, pid, bound))
@@ -1363,6 +1366,14 @@ async def _initialize_session(self: AcpClient, *, new_session_only: bool = False
     await self._judge_activated_model()
 
 
+def _make_work_dir(client: AcpClient) -> None:
+    """Make *client*'s work dir, after the check that a conversation's folders are still
+    the ones its turn admitted (``launch.refuse_moved_workspace``), so a removed one is
+    never made again. Blocking."""
+    refuse_moved_workspace(getattr(client, "_session_key", None))
+    ensure_directory(client._work_dir)  # 0700 only when it is in the data home
+
+
 async def ensure_ready(self: AcpClient) -> None:
     """Ensure process is spawned and session is initialized.
 
@@ -1401,7 +1412,7 @@ async def ensure_ready(self: AcpClient) -> None:
         finally:
             self._reset_state()
     if not self._work_dir_ready:
-        await asyncio.to_thread(ensure_directory, self._work_dir)
+        await asyncio.to_thread(_make_work_dir, self)
         self._work_dir_ready = True
     if self._process and self._process.returncode is None and self._session_id:
         if getattr(self, "_activated_model", ""):
@@ -1537,9 +1548,16 @@ async def ensure_ready(self: AcpClient) -> None:
                     ) from exc
                 if attempt == 0:
                     logger.warning("ACP init failed (%s), retrying with fresh process...", exc)
+                    # The handshake rewords the admission death and keeps it as cause.
+                    refused = any(
+                        getattr(e, "scope_start_refused", False) for e in (exc, exc.__cause__)
+                    )
                     await self._cleanup_failed_live_spawn()
                     self._reset_state()
-                    if isinstance(exc, OSError):
+                    if refused:
+                        # The user manager was exiting: retry once it is over.
+                        await user_manager_exit.settle()
+                    elif isinstance(exc, OSError):
                         await asyncio.sleep(_ACP_RESPAWN_BACKOFF_S)
                 elif isinstance(getattr(exc, SPAWN_BLOCKED_BINARY_ATTR, None), str):
                     # ``launch`` marked a Windows policy refusal (AppLocker, EDR,
@@ -1602,6 +1620,13 @@ async def ensure_ready(self: AcpClient) -> None:
                     if _hint and isinstance(exc, AcpError) and exc.args:
                         if not isinstance(exc, AcpAuthRequired):
                             exc.args = (f"{_hint}\n\nDetails: {exc.args[0]}", *exc.args[1:])
+                    if exc.args and any(
+                        getattr(e, "scope_start_refused", False) for e in (exc, exc.__cause__)
+                    ):
+                        # The retry was refused too: name the fix, as the runtime does.
+                        from kiro_crew.sandbox_cgroup import _CGROUP_LINGER_REMEDY
+
+                        exc.args = (f"{exc.args[0]}; {_CGROUP_LINGER_REMEDY}", *exc.args[1:])
                     raise
     except asyncio.CancelledError as exc:
         # Stop, a closed chat or a reset is "cancelled", a caller's expired

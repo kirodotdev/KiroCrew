@@ -3100,9 +3100,6 @@
 0.189 test/test_decisions_strip_end_to_end.py
 0.993 test/test_decisions_strip_rides_message.py
 1.285 test/test_decisions_tool_args_scope.py
-1.622 test/test_decisions_tool_risk.py
-7.024 test/test_decisions_tool_risk_card.py
-1.349 test/test_decisions_tool_risk_end_to_end.py
 0.087 test/test_decisions_unclipped_scan.py
 0.771 test/test_decompose_yaml.py
 9.753 test/test_deepseek_shared_runtime.py
@@ -3344,7 +3341,6 @@
 1.358 test/test_doc_parser_pptx_order.py
 0.011 test/test_docker_entrypoint.py
 0.299 test/test_docker_kas_bundle.py
-0.150 test/test_docker_kiro_cli_pin.py
 0.232 test/test_docker_wheel_layer_contract.py
 5.724 test/test_docs_acp_compaction_capture_guide.py
 5.015 test/test_docs_connections_paths.py
@@ -4223,20 +4219,16 @@
 0.316 test/test_kas_auth_whoami.py
 0.876 test/test_kas_auto_approve.py
 0.058 test/test_kas_bot_chat.py
-0.776 test/test_kas_build_default_route.py
 0.229 test/test_kas_builder_id_profile_arn.py
 0.077 test/test_kas_bundle.py
 1.027 test/test_kas_bundle_api.py
 0.822 test/test_kas_bundle_endpoints.py
 0.203 test/test_kas_bundle_hooks_parity.py
-1.213 test/test_kas_bundle_nightly_default.py
 0.020 test/test_kas_bundle_publish.py
 1.847 test/test_kas_bundle_readiness_gate.py
 0.057 test/test_kas_bundle_route_predicate.py
 0.140 test/test_kas_bundle_system_ca_env.py
 0.267 test/test_kas_child_audit_title.py
-1.817 test/test_kas_cli_floor.py
-0.720 test/test_kas_cli_floor_saved_pick.py
 2.869 test/test_kas_cli_settings.py
 0.400 test/test_kas_client_secret.py
 0.906 test/test_kas_compaction_keeps_answer.py
@@ -4353,7 +4345,6 @@
 6.656 test/test_kas_reopen_parking.py
 0.346 test/test_kas_reproject_unattended_claims.py
 2.090 test/test_kas_route.py
-0.731 test/test_kas_route_sharing_preview.py
 0.525 test/test_kas_runs_here.py
 13.375 test/test_kas_sandbox_rule_web_entries.py
 0.009 test/test_kas_session_start_queue.py
@@ -4367,7 +4358,6 @@
 6.871 test/test_kas_sign_in_registry_cases.py
 27.307 test/test_kas_skill_scope.py
 0.995 test/test_kas_spawn.py
-0.424 test/test_kas_spawn_chat_sibling.py
 3.371 test/test_kas_spec_builtin_grant.py
 0.778 test/test_kas_spec_carry.py
 5.241 test/test_kas_spec_denies.py
@@ -5476,7 +5466,6 @@
 5.324 test/test_name_grant_windows.py
 0.042 test/test_native_allow_stores.py
 1.815 test/test_native_card_interrupted.py
-2.296 test/test_native_clear_keeps_transcript.py
 8.329 test/test_native_crew_auto_approve_backends.py
 0.318 test/test_native_machine.py
 1.637 test/test_native_question_card_lifecycle.py
@@ -8306,7 +8295,6 @@
 0.118 test/test_vapid_keys_unreadable.py
 1.860 test/test_vault_read_audit.py
 0.027 test/test_vault_read_audit_floor.py
-0.345 test/test_vc_runtime_pin.py
 8.710 test/test_vector_commit_failures.py
 10.080 test/test_vector_memory.py
 1.106 test/test_vector_memory_bulk_pacing.py

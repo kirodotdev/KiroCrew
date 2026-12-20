@@ -1,6 +1,6 @@
-"""The knowledge pool's own tool-less KAS runtime, for a ``kas`` pick chats do not run.
+"""The knowledge pool's own tool-less KAS runtime, for a KAS selection chats do not run.
 
-A ``knowledge.extraction_backend`` of ``"kas"`` runs on the gateway's background
+A pool selection that resolves to KAS runs on the gateway's background
 runtime when that runtime runs KAS (:class:`~kiro_crew.knowledge.llm_pool_session.SessionWorker`).
 Anywhere else the pool starts one KAS process of its own (:class:`PoolKasRuntime`),
 and each chunk is one ``run_bg_oneliner`` there (:class:`RuntimeWorker`), so every
@@ -197,12 +197,10 @@ class PoolKasRuntime:
     async def _spawn(self, start_priority: StartPriority) -> Any:
         """Start the process, through the gates every KAS spawn passes."""
         from kiro_crew.agent_sdk.drivers.acp import new_runtime
-        from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
         from kiro_crew.kiro_prerequisite import pre_spawn_identity, stamp_spawn_identity
         from kiro_crew.lts_boot import refuse_unstartable_kas
         from kiro_crew.session_background import BACKGROUND_RSS_FALLBACK_MB
 
-        await await_kas_floor_verdict()
         try:
             refuse_unstartable_kas()
         except Exception as exc:
@@ -215,8 +213,7 @@ class PoolKasRuntime:
             # The background runtime's tree ceiling; the runtime's own default is
             # under a fresh KAS tree.
             max_rss_mb=float(BACKGROUND_RSS_FALLBACK_MB),
-            # The pick takes the place of agent.acp_backend in KAS's route rules, as
-            # a Bot's pin does (``kas_route.automatic_switch_allowed``).
+            # The pick takes the place of agent.acp_backend, as a Bot's pin does.
             harness_pin=ACP_BACKEND_KAS,
         )
         reader = getattr(self.manager, "spawn_identity_reader", None)
@@ -301,7 +298,8 @@ def kas_worker(pool: Any, sessions: Any, backend: str) -> _pool.Worker:
     """The worker for a backend the pool cannot spawn a client for (KAS).
 
     The background runtime when it runs *backend*; otherwise the pool's own
-    process, which ``_get_acp_backend`` answers KAS for only on an explicit pick.
+    process, which ``_get_acp_backend`` answers KAS for in the gateway whatever
+    selected it (``extraction_backend.own_runtime_runs``).
     """
     if _pool._session_path_serves(backend, sessions):
         return SessionWorker(

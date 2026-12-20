@@ -75,6 +75,7 @@ import { createChatOrganizationEndpoints } from './client/chatOrganization'
 import { createNotificationsEndpoints } from './client/notifications'
 import { createSubagentsEndpoints } from './client/subagents'
 import { createBackgroundTasksEndpoints } from './client/backgroundTasks'
+import { createRunBackgroundJobsEndpoints } from './client/runBackgroundJobs'
 import { createApprovalsEndpoints } from './client/approvals'
 import { createTaskRunnerEndpoints } from './client/taskRunner'
 import { createWorkflowsEndpoints } from './client/workflows'
@@ -1305,6 +1306,14 @@ const SLOT_ENVIRONMENT_NOT_OWNER: BenignDenial = { status: 403, code: 'owner_onl
 const jSlotEnvironment = (r: Response) => parseJson(r, SLOT_ENVIRONMENT_NOT_OWNER)
 
 /**
+ * `GET /api/spawn/{id}/background-jobs` (and the cron list's twin) answering `owner_only`
+ * to a teammate who can see a running run but may not stop it. The list reads it on mount and then
+ * hides itself, so journaling it would file one error report per card. Any other failure
+ * of the list, and every refusal of its Stop, journals normally.
+ */
+const jRunBackgroundJobs = (r: Response) => parseJson(r, SLOT_ENVIRONMENT_NOT_OWNER)
+
+/**
  * The fifth: `GET /api/shared-crew/preview` answering `owner_only` to a caller that is not
  * the dashboard owner. Settings > Developer > Feature Previews reads it on every visit and
  * hides the card on that refusal, so journaling it would file one error report per visit
@@ -1714,6 +1723,7 @@ const transport: ClientTransport = {
   jfetch,
   jCrewBoard,
   jSlotEnvironment,
+  jRunBackgroundJobs,
   jSharedCrewPreview,
   jMembers,
   jApps,
@@ -1760,6 +1770,7 @@ const chatOrganization = createChatOrganizationEndpoints(transport)
 const notifications = createNotificationsEndpoints(transport)
 const subagents = createSubagentsEndpoints(transport)
 const backgroundTasks = createBackgroundTasksEndpoints(transport)
+const runBackgroundJobs = createRunBackgroundJobsEndpoints(transport)
 const approvals = createApprovalsEndpoints(transport)
 const taskRunner = createTaskRunnerEndpoints(transport)
 const workflows = createWorkflowsEndpoints(transport)
@@ -1878,6 +1889,7 @@ export const api = {
   ...chat.composerAutocomplete,
   ...subagents.spawned,
   ...backgroundTasks.backgroundTasks,
+  ...runBackgroundJobs.runBackgroundJobs,
   ...approvals.requests,
   ...system.logs,
   ...taskRunner.runs,

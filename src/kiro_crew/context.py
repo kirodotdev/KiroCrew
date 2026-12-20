@@ -18,7 +18,8 @@ and steering), ``member`` (member identity and the V2 essentials envelope),
 ``turn`` (follow-up turn additions and the user's own turn text) and
 ``output_contract`` (the critical rules and the UI-language steer). The builder's
 methods are composed from ``session_start`` (``build_session_context``),
-``turn_message`` (``build_message``), ``agent_spec`` (the agent prompt, its templates
+``turn_message`` (``build_message``, with its triggered skills in
+``turn_message_skills``), ``agent_spec`` (the agent prompt, its templates
 and the agent-spec reads), ``delivery_records`` (what each session was already sent)
 and ``member_gates`` (the member desk and dispatch gates and the member entry
 points). Their names stay importable from here, and the names callers rebind on
@@ -89,6 +90,7 @@ from kiro_crew.context_assembly import store_admission as _store_admission  # no
 from kiro_crew.context_assembly import tool_names as _tool_names  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import turn as _turn  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import turn_message as _turn_message  # noqa: F401 - loaded eagerly
+from kiro_crew.context_assembly import turn_message_skills as _turn_message_skills  # noqa: F401
 from kiro_crew.context_assembly import worker_mcp as _worker_mcp  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly.agent_spec import (  # noqa: F401
     _load_steering_resources,
@@ -1446,12 +1448,38 @@ def build_session_replay(
     return replay.translate(_MULTIBYTE_TABLE)
 
 
+def background_compaction_text(rows: list[dict]) -> str:
+    """*rows* as replay text, credential-redacted, for a background compaction.
+
+    Lives here, beside the replay it mirrors, so the output seam stays in this
+    registered sink (``dashboard/background_compaction_rows.py`` reads the rows).
+    """
+    text = "\n\n".join(f"{m['role'].title()}: {m.get('content', '')}" for m in rows)
+    with redaction_seams.output_seam(redaction_seams.ACP_PROMPT):
+        text, _ = redact_credentials(text)
+    return text.translate(_MULTIBYTE_TABLE)
+
+
+def seed_prompt_text(text: str) -> str:
+    """*text* for a seeded session start (a summary, a ledger snapshot), redacted.
+
+    A model-written summary or an agent-written ledger may repeat a credential or a
+    signed URL, so it gets the same URL and credential passes as the tool pointers
+    before a prompt carries it.
+    """
+    text, _ = redact_exfiltration_urls(text)
+    with redaction_seams.output_seam(redaction_seams.ACP_PROMPT):
+        text, _ = redact_credentials(text)
+    return text
+
+
 def build_tool_pointers(conversation_log: "ConversationLog | None", session_key: str) -> str:
     """The tool-result pointer list a context-cap trim's seed carries, redacted, or ``""``.
 
     Read through the guarded derivation seam with each key's rotated archive, so an id
     listed before a rotation stays fetchable, and a private or busy transcript lists
-    nothing; see ``context_assembly.replay.tool_pointer_text``.
+    nothing; see ``context_assembly.replay.tool_pointer_text``. Only rows after the
+    last ``/clear`` are listed: a call the person cleared away is not named again.
     """
     from kiro_crew.history import TranscriptBusy, TranscriptWithheld
 
@@ -1461,6 +1489,10 @@ def build_tool_pointers(conversation_log: "ConversationLog | None", session_key:
         rows, _keys = conversation_log.derive_messages_chained_full_with_keys(session_key)
     except (TranscriptBusy, TranscriptWithheld):
         return ""
+    for i in range(len(rows) - 1, -1, -1):
+        if is_clear_command_row(rows[i]):
+            rows = rows[i + 1 :]
+            break
     text = _replay.tool_pointer_text(rows, session_key)
     if not text:
         return ""

@@ -1,8 +1,8 @@
 """Where nothing runs kiro-cli (KAS on Crew's own engine), no reader spawns it.
 
 ``crewmate_harness.kiro_cli_outside_installation`` is the one rule: the default
-harness is KAS with ``agent.kas_bundle`` on and no other configured choice or open
-chat runs kiro-cli. Each reader that would spawn an installed kiro-cli to
+harness is KAS (whatever a saved ``agent.kas_bundle`` says) and no other configured
+choice or open chat runs kiro-cli. Each reader that would spawn an installed kiro-cli to
 describe the installation is driven here with a kiro-cli present and its spawn
 recorded: the readiness probe, its Update action, ``kirocrew doctor``'s sign-in
 row, the diagnostics bundle's version line, the sign-in card's account name and the
@@ -72,32 +72,33 @@ def _cfg(agent: dict[str, Any], pins: dict[str, str] | None = None) -> SimpleNam
     ("agent", "pins", "expected"),
     [
         (_BUNDLE, None, True),
-        # The relay, and the automatic bundle route the relay can come back from.
-        ({"acp_backend": "kas"}, None, False),
-        ({"acp_backend": "kas", "kas_bundle": False}, None, False),
-        # Another default harness: this rule is about KAS on Crew's engine only.
-        ({"acp_backend": "claude", "kas_bundle": True}, None, False),
-        ({"acp_backend": "kiro", "kas_bundle": True}, None, False),
-        # A Bot pin or a failover member on Kiro CLI still runs kiro-cli.
-        (_BUNDLE, {"nova": "kiro"}, False),
-        ({**_BUNDLE, "acp_failover": {"enabled": True, "chain": ["kiro"]}}, None, False),
+        # A saved ``kas_bundle`` is ignored: every KAS spawn runs Crew's own engine.
+        ({"acp_backend": "kas"}, None, True),
+        ({"acp_backend": "kas", "kas_bundle": False}, None, True),
+        # Another main harness runs no kiro-cli either, beside KAS crewmates or not.
+        ({"acp_backend": "claude", "kas_bundle": True}, None, True),
+        ({"acp_backend": "claude", "member_acp_backend": "kas"}, None, True),
+        # A stored "kiro" runs on KAS, as a Bot pin or a failover member does.
+        ({"acp_backend": "kiro", "kas_bundle": True}, None, True),
+        (_BUNDLE, {"nova": "kiro"}, True),
+        ({**_BUNDLE, "acp_failover": {"enabled": True, "chain": ["kiro"]}}, None, True),
         (_BUNDLE, {"nova": "kas"}, True),
     ],
 )
 def test_the_rule(_floor_monkeypatch, agent, pins, expected) -> None:
     from kiro_crew.crewmate_harness import kiro_cli_outside_installation
 
-    _floor_monkeypatch.setattr(registry, "_baseline", {"", "kas", "claude"})
-    _floor_monkeypatch.setattr(registry, "_selectable", {"", "kas", "claude"})
+    _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "claude"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude"})
     assert kiro_cli_outside_installation(_cfg(agent, pins)) is expected
 
 
-def test_a_chat_created_on_kiro_cli_keeps_the_readers(_floor_monkeypatch) -> None:
+def test_a_chat_created_with_a_kiro_pick_runs_no_kiro_cli(_floor_monkeypatch) -> None:
     from kiro_crew.crewmate_harness import kiro_cli_outside_installation
     from kiro_crew.members_parts import member_sessions
 
     _floor_monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {"web:a": "kiro"})
-    assert kiro_cli_outside_installation(_cfg(_BUNDLE)) is False
+    assert kiro_cli_outside_installation(_cfg(_BUNDLE)) is True
 
 
 def test_a_kiro_cli_session_this_process_started_keeps_the_readers() -> None:
@@ -190,6 +191,23 @@ async def test_the_readiness_probe_spawns_no_kiro_cli(tmp_path, bundle) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_readiness_probe_spawns_no_kiro_cli_on_a_claude_main(
+    _floor_monkeypatch, tmp_path
+) -> None:
+    """A Claude main beside KAS crewmates runs no kiro-cli, so warm-up asks none."""
+    _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "claude"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude"})
+    _write_config({"acp_backend": "claude", "member_acp_backend": "kas"})
+    calls: list[list[str]] = []
+    service = _service(tmp_path, calls)
+
+    status = await service.snapshot(force=True)
+
+    assert calls == []
+    assert status["installed"] is False
+
+
+@pytest.mark.asyncio
 async def test_a_live_inherited_kiro_cli_chat_keeps_the_probe(tmp_path, bundle) -> None:
     """The turn gate of a live Kiro CLI chat with no pick reads this probe."""
     from kiro_crew.crewmate_harness import note_kiro_cli_session_started
@@ -205,26 +223,44 @@ async def test_a_live_inherited_kiro_cli_chat_keeps_the_probe(tmp_path, bundle) 
 
 
 @pytest.mark.asyncio
-async def test_first_run_still_describes_the_kiro_cli_choice(tmp_path, bundle) -> None:
-    """The first-run chooser offers Kiro CLI, so its real state is read there."""
+async def test_first_run_spawns_no_kiro_cli_either(tmp_path, bundle) -> None:
+    """No selectable harness runs kiro-cli, so first run neither probes an old copy
+    nor reports it, and the snapshot names the engine-only state instead."""
     calls: list[list[str]] = []
     service = _service(tmp_path, calls, established=False)
 
     status = await service.snapshot(force=True)
 
-    assert ["--version"] in calls
-    assert status["installed"] is True
+    assert calls == []
+    assert status["installed"] is False
+    assert status["kiro_cli_unused"] is True
+    assert status["kas_bundle_route"] is True
+    assert "kiro_cli_offered" not in status
 
 
 @pytest.mark.asyncio
-async def test_the_relay_still_probes_kiro_cli(tmp_path) -> None:
-    _write_config({"acp_backend": "kas"})
+async def test_first_run_on_another_harness_reports_no_kiro_cli_either(tmp_path) -> None:
+    _write_config({"acp_backend": "claude"})
+    calls: list[list[str]] = []
+    service = _service(tmp_path, calls, established=False)
+
+    status = await service.snapshot(force=True)
+
+    assert calls == []
+    assert status["kiro_cli_unused"] is True
+    assert status["kas_bundle_route"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_saved_kas_bundle_off_spawns_no_kiro_cli(tmp_path) -> None:
+    # KAS never runs kiro-cli's relay, so a saved ``kas_bundle: false`` changes nothing.
+    _write_config({"acp_backend": "kas", "kas_bundle": False})
     calls: list[list[str]] = []
     service = _service(tmp_path, calls)
 
     await service.snapshot(force=True)
 
-    assert ["--version"] in calls
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -278,6 +314,41 @@ def test_doctor_asks_no_kiro_cli_whoami(_floor_monkeypatch, capsys, bundle, inst
     assert f"kiro auth:   ⏭  kiro-cli's own sign-in; {row}" in out
 
 
+def test_doctor_reads_kas_sign_in_from_the_vault_on_a_claude_main(
+    _floor_monkeypatch, capsys
+) -> None:
+    """KAS crewmates run Crew's own engine: the KAS row never asks kiro-cli."""
+    from kiro_crew import cli_doctor
+
+    _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "claude"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude"})
+    _write_config({"acp_backend": "claude", "member_acp_backend": "kas"})
+    asked: list[str] = []
+
+    def signed_in() -> bool:
+        asked.append("whoami")
+        return True
+
+    _floor_monkeypatch.setattr(cli_doctor, "_kiro_cli_signed_in", signed_in)
+    _floor_monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda: False)
+    _floor_monkeypatch.setattr("kiro_crew.auth.bridge.describe_vault_identity", lambda: None)
+    _floor_monkeypatch.setattr(
+        "kiro_crew.auth.bridge.api_key_sign_in_applies", lambda environ: False
+    )
+    _floor_monkeypatch.setattr("kiro_crew.acp_backends.selectable_backend_values", lambda: ["kas"])
+    _floor_monkeypatch.setattr(
+        "kiro_crew.kiro_cli.resolve_kiro_cli", lambda: "/opt/kiro/bin/kiro-cli"
+    )
+    _floor_monkeypatch.setattr(cli_doctor, "resolve_kiro_cli", lambda: "/opt/kiro/bin/kiro-cli")
+
+    cli_doctor._doctor_agent_auth()
+
+    out = capsys.readouterr().out
+    assert asked == []
+    assert "kas auth:    ⏹ Kiro Crew vault; not signed in" in out
+    assert "relay" not in out
+
+
 # ── the diagnostics bundle's version line ───────────────────────────────────
 
 
@@ -296,6 +367,83 @@ def test_diagnostics_runs_no_kiro_cli_version(_floor_monkeypatch, tmp_path, bund
 
     assert ran == []
     assert "not run" in line and "kas_engine" in line
+
+
+def test_diagnostics_runs_no_kiro_cli_version_on_a_claude_main_with_kas_crewmates(
+    _floor_monkeypatch, tmp_path
+) -> None:
+    """The main harness is not KAS, yet no role runs kiro-cli: still not spawned."""
+    from kiro_crew import diagnostics
+
+    _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "claude"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude"})
+    _write_config({"acp_backend": "claude", "member_acp_backend": "kas"})
+    binary = tmp_path / "kiro-cli"
+    _make_executable(binary)
+    _floor_monkeypatch.setattr(diagnostics, "pin_kiro_cli", lambda: (str(binary), False))
+    _floor_monkeypatch.setattr(
+        diagnostics.subprocess, "run", lambda *a, **k: pytest.fail("spawned kiro-cli")
+    )
+
+    assert diagnostics._kiro_cli_version() == (
+        "installed, not run (nothing here runs kiro-cli; see kas_engine)"
+    )
+
+
+def test_a_claude_main_runs_no_kiro_cli_once_this_process_started_one_it_does() -> None:
+    from kiro_crew.crewmate_harness import (
+        kiro_cli_outside_installation,
+        note_kiro_cli_session_started,
+    )
+
+    cfg = _cfg({"acp_backend": "claude", "member_acp_backend": "kas"})
+    assert kiro_cli_outside_installation(cfg) is True
+    note_kiro_cli_session_started()
+    assert kiro_cli_outside_installation(cfg) is False
+
+
+def test_doctor_reports_the_engine_kas_crewmates_need_on_a_claude_main(
+    _floor_monkeypatch, capsys
+) -> None:
+    """A Claude main beside KAS crewmates still gets the KAS engine section."""
+    from kiro_crew import cli_doctor
+    from kiro_crew.agent_sdk import kas_bundle
+
+    _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "claude"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude"})
+    _write_config({"acp_backend": "claude", "member_acp_backend": "kas"})
+    _floor_monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: None)
+    issues: list[str] = []
+
+    cli_doctor._doctor_kas(issues)
+
+    out = capsys.readouterr().out
+    assert "bundle:      ❌" in out
+    assert issues and "KAS engine" in issues[0]
+
+
+def test_diagnostics_names_the_engine_kas_crewmates_run_on_a_claude_main(
+    _floor_monkeypatch,
+) -> None:
+    from kiro_crew import diagnostics
+    from kiro_crew.agent_sdk import kas_bundle
+
+    _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "claude"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude"})
+    _write_config({"acp_backend": "claude", "member_acp_backend": "kas"})
+    _floor_monkeypatch.setattr(kas_bundle, "installed_engine_label", lambda: None)
+
+    assert diagnostics._kas_engine_version().startswith("not installed (release pins KAS ")
+
+
+def test_diagnostics_says_not_selected_when_no_role_runs_kas(_floor_monkeypatch) -> None:
+    from kiro_crew import diagnostics
+
+    _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "claude"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude"})
+    _write_config({"acp_backend": "claude", "member_acp_backend": "claude"})
+
+    assert diagnostics._kas_engine_version() == "not selected"
 
 
 # ── the registry marker's account type ─────────────────────────────────────

@@ -27,6 +27,7 @@ latched value can be arbitrarily stale. That splits the callers in two:
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -179,16 +180,14 @@ async def kiro_verified_ready(
     return await service.verified_ready(max_age_secs=max_age_secs)
 
 
-def _kas_bundle_turn_sync(session_key: str | None, config: object = None) -> bool:
-    """True when the turn on *session_key* runs on Crew's installed KAS engine bundle,
-    or on a relay that Crew's sign-in alone starts.
+def _kas_bundle_turn_sync(
+    session_key: str | None, config: object = None, *, install_ok: bool = False
+) -> bool:
+    """True when the turn on *session_key* runs on Crew's installed KAS engine.
 
-    The bundle route spawns no kiro-cli at all (``acp/harness/kas.py``
-    ``KasHarness.resolve_spawn``): the engine is the bundle's Node build and its
-    credential is Crew's own sign-in, never kiro-cli's store. The harness takes
-    that route when it is KAS and either ``agent.kas_bundle`` is on or kiro-cli's
-    relay cannot run here, so the conditions are the same three, read per
-    session:
+    Every KAS spawn runs Crew's own engine (``acp/kas_route.py``), with its
+    credential from Crew's own sign-in, never kiro-cli's store. So the conditions
+    are two, read per session (:func:`_kas_turn_sync`):
 
     * the session's own backend is KAS, through ``select_provider_backend``, the
       gate the provider factory uses, with the same inputs: the harness the
@@ -198,56 +197,14 @@ def _kas_bundle_turn_sync(session_key: str | None, config: object = None) -> boo
       write; it selects only when no applied one is given). A member thread runs on
       ``agent.member_acp_backend``, so the default backend alone does not name
       the harness its rerun will start on (``None`` is a new or unknown slot,
-      which takes the default). ``kas_bundle.kas_bundle_route()`` is not used:
-      it asks about the default backend only, and so refuses a member thread
-      on KAS under a non-KAS default;
-    * the bundle route: ``kas_bundle.kas_spawn_takes_bundle`` (``agent.kas_bundle``
-      on, or ``kas_route()`` choosing the bundle because the relay cannot run,
-      rule 2 judged on the session's Bot pin as the spawn judges it). The flag is
-      a fresh read of ``config.json``, since the harness reads it from disk at
-      spawn (``_bundle_route_selected``); the pin is the applied configuration's,
-      which the provider factory hands to the spawn;
-    * an engine is installed, since a bundle spawn with nothing installed refuses.
-
-    Off the bundle, the relay passes only when ``kas_route()`` marks it
-    ``crew_auth``: the vault holds an identity and the spawn enters through
-    ``kiro-cli-chat``, skipping the launcher's own sign-in check. A launcher
-    relay, a Kiro CLI pin and ``KIROCREW_KIRO_BIN`` keep the kiro-cli gate.
+      which takes the default);
+    * an engine is installed, since a spawn with nothing installed installs first
+      and may refuse. *install_ok* (a turn that cuts no history) also accepts an
+      engine this host can install, which that spawn then installs.
 
     Blocking (config reads and a stat of the engine record); never raises.
     """
-    try:
-        from kiro_crew.agent_sdk import kas_bundle
-        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-        from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.crewmate_harness import route_pin
-        from kiro_crew.dashboard.chat_handlers import configured_backend_for_session
-        from kiro_crew.members import session_backend_pick
-
-        on_disk = KiroCrewConfig.load()
-        if config is None:
-            config = on_disk
-        # The slot handlers' own selection. A pin this gateway cannot start raises
-        # here, and the except below then keeps the kiro-cli gate.
-        backend = configured_backend_for_session(session_key, config)
-        if backend == ACP_BACKEND_KAS:
-            pick = session_backend_pick(session_key)
-            # The route rule the harness applies: the flag, or the automatic
-            # switch when kiro-cli's relay cannot run here (``kas_route``), with
-            # rule 2 judged on the session's own Bot pin as the spawn judges it.
-            # The pin comes from the applied config, as the provider factory hands
-            # it to the spawn; only the flag is read off disk.
-            pin = route_pin(config, session_key, pick)
-            # ``kas_spawn_takes_bundle`` inlined, so the relay's route is read once.
-            if not getattr(on_disk.agent, "kas_bundle", False):
-                route = kas_bundle.kas_route(pin)
-                if not route.bundle:
-                    return route.crew_auth is True
-            return kas_bundle.installed_bundle() is not None  # type: ignore[misc]
-        return False
-    except Exception as exc:  # noqa: BLE001 - an unreadable answer keeps the kiro-cli gate
-        logger.debug("Kiro readiness: KAS bundle route probe failed (%s)", type(exc).__name__)
-        return False
+    return _kas_turn_sync(session_key, config, install_ok=install_ok)
 
 
 def _workload_active() -> bool:
@@ -256,61 +213,83 @@ def _workload_active() -> bool:
     return workload_identity.active()
 
 
-def _kas_turn_sync(session_key: str | None, config: object = None) -> bool:
+def _kas_turn_sync(
+    session_key: str | None, config: object = None, *, install_ok: bool = False
+) -> bool:
     """True when the turn on *session_key* starts on the KAS harness and can start.
 
-    The backend and the route are chosen as :func:`_kas_bundle_turn_sync` chooses
-    them. The relay route needs nothing more here; the bundle route also needs an
-    installed engine, as there. Blocking (config reads and a stat); never raises,
-    and an unreadable answer is False.
+    The backend is the slot handlers' own selection; the engine must be installed,
+    or, with *install_ok*, installable here (the spawn installs it).
+    Blocking (config reads and a stat); never raises, and an unreadable answer is
+    False.
     """
     try:
         from kiro_crew.agent_sdk import kas_bundle
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
         from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.crewmate_harness import route_pin
         from kiro_crew.dashboard.chat_handlers import configured_backend_for_session
-        from kiro_crew.members import session_backend_pick
 
-        on_disk = KiroCrewConfig.load()
         if config is None:
-            config = on_disk
+            config = KiroCrewConfig.load()
+        # A pin this gateway cannot start raises here; the except answers False.
         if configured_backend_for_session(session_key, config) == ACP_BACKEND_KAS:
-            pick = session_backend_pick(session_key)
-            if not kas_bundle.kas_spawn_takes_bundle(
-                on_disk.agent, route_pin(config, session_key, pick)
-            ):
+            if kas_bundle.installed_bundle() is not None:  # type: ignore[misc]
                 return True
-            return kas_bundle.installed_bundle() is not None  # type: ignore[misc]
+            if install_ok:
+                from kiro_crew.agent_sdk.backend_install import _engine_installable_here
+
+                return _engine_installable_here()
         return False
-    except Exception as exc:  # noqa: BLE001 - an unreadable answer keeps the kiro-cli gate
+    except Exception as exc:  # noqa: BLE001 - an unreadable answer is not a KAS turn
         logger.debug("Kiro readiness: KAS route probe failed (%s)", type(exc).__name__)
         return False
 
 
-def _kas_cold_turn_takes_bundle_sync(session_key: str | None, config: object = None) -> bool:
-    """True when a cold start of the KAS turn on *session_key* takes the engine bundle.
+def _pin_unavailable_sync(session_key: str | None, config: object = None) -> str:
+    """The refusal a cold start of *session_key* would get for its Bot's harness pin.
 
-    Only the bundle hands the engine ``KIRO_API_KEY`` (``acp/harness/kas.py``): a
-    Crew-owned relay signs in from the vault whatever ``agent.kas_api_key_first``
-    says, as :func:`kiro_crew.acp.kas_route.crew_sign_in_lapsed` also reads it. The
-    route is :func:`_kas_turn_sync`'s: ``kas_spawn_takes_bundle`` on the on-disk
-    flag and the session's own Bot pin from the applied *config*. Blocking (config
-    reads); never raises, and an unreadable answer is False, which needs the vault.
+    ``configured_backend_for_session`` raises ``CrewmateHarnessUnavailable`` for a
+    pin this gateway cannot start; that text, which names the pin, is the answer.
+    ``""`` when the pin can start or no pin applies. Blocking (config reads);
+    never raises (any other failure is ``""``, which leaves the old gate).
     """
     try:
-        from kiro_crew.agent_sdk import kas_bundle
         from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.crewmate_harness import route_pin
-        from kiro_crew.members import session_backend_pick
+        from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+        from kiro_crew.dashboard.chat_handlers import configured_backend_for_session
 
-        on_disk = KiroCrewConfig.load()
+        cfg = config if config is not None else KiroCrewConfig.load()
+        try:
+            configured_backend_for_session(session_key, cfg)
+        except CrewmateHarnessUnavailable as exc:
+            return str(exc)
+        return ""
+    except Exception as exc:  # noqa: BLE001 - the allocation still refuses
+        logger.debug("Kiro readiness: pin probe failed (%s)", type(exc).__name__)
+        return ""
+
+
+def _floor_denied_turn_sync(session_key: str | None, config: object = None) -> bool:
+    """True when the turn on *session_key* starts on KAS and a policy denies every harness.
+
+    :func:`~kiro_crew.agent_sdk.backends.floor_denied_by_policy` is set at boot, so
+    no KAS process of this gateway predates it: the configured selection names the
+    turn. Blocking (config reads); never raises, and an unreadable answer is False,
+    which leaves the spawn's own refusal to answer.
+    """
+    try:
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, floor_denied_by_policy
+
+        if not floor_denied_by_policy():
+            return False
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.dashboard.chat_handlers import configured_backend_for_session
+
         if config is None:
-            config = on_disk
-        pin = route_pin(config, session_key, session_backend_pick(session_key))
-        return bool(kas_bundle.kas_spawn_takes_bundle(on_disk.agent, pin))
-    except Exception as exc:  # noqa: BLE001 - an unreadable route needs the vault
-        logger.debug("Kiro readiness: KAS cold route probe failed (%s)", type(exc).__name__)
+            config = KiroCrewConfig.load()
+        return configured_backend_for_session(session_key, config) == ACP_BACKEND_KAS
+    except Exception as exc:  # noqa: BLE001 - the spawn still refuses
+        logger.debug("Kiro readiness: floor-denied probe failed (%s)", type(exc).__name__)
         return False
 
 
@@ -462,12 +441,10 @@ def live_turn_route(state: object, session_key: str | None) -> bool | None:
             # On a workload host every KAS runtime, relay included, asks Crew for
             # its token, which is the Crew's JWT-SVID (``kiro_crew.workload_identity``).
             return True
-        # A relay spawned with ``host_auth`` asks Crew's vault for its credential, not
-        # kiro-cli; one entered through kiro-cli's launcher started on kiro-cli's sign-in.
-        route = getattr(runtime, "kas_spawn_route", None)
-        crew_served = getattr(runtime, "_kas_engine_bundle", False) is True or (
-            getattr(runtime, "_kas_host_auth", False) is True
-            and getattr(route, "reason", "") != "kiro_cli_launcher"  # REASON_KIRO_CLI_LAUNCHER
+        # Crew's own engine asks Crew for its credential, never kiro-cli.
+        crew_served = (
+            getattr(runtime, "_kas_engine_bundle", False) is True
+            or getattr(runtime, "_kas_host_auth", False) is True
         )
         return on_kas and crew_served
     except Exception as exc:  # noqa: BLE001 - an unreadable live session keeps the gate
@@ -505,8 +482,7 @@ async def kas_crew_signin_ready(
     so a destructive rerun is still refused before history is rewritten -- unless
     the engine signs in with ``KIRO_API_KEY`` instead (``agent.kas_api_key_sign_in``).
     A cold start reads that from the setting
-    (:func:`kiro_crew.auth.bridge.api_key_sign_in_applies`), on the bundle route
-    only (:func:`_kas_cold_turn_takes_bundle_sync`); a live process the turn
+    (:func:`kiro_crew.auth.bridge.api_key_sign_in_applies`); a live process the turn
     keeps from its own launch, *live_keyed* (:func:`live_key_sign_in`; ``None`` for
     one of either owner the turn replaces), which also binds a live process a rerun
     may keep (*live_route* ``None``): ``False`` there needs the vault. Fresh on every
@@ -524,11 +500,13 @@ async def kas_crew_signin_ready(
         # On a workload host every KAS route asks Crew for the token, relay
         # included, and Crew answers with the Crew's JWT-SVID, never the vault.
         # A turn on any other harness, live or cold, keeps the kiro-cli gate.
-        if live_route is None and not await asyncio.to_thread(_kas_turn_sync, session_key, config):
+        if live_route is None and not await asyncio.to_thread(
+            functools.partial(_kas_turn_sync, session_key, config, install_ok=not fresh)
+        ):
             return False
         return await asyncio.to_thread(workload_identity.ready)
     if live_route is None and not await asyncio.to_thread(
-        _kas_bundle_turn_sync, session_key, config
+        functools.partial(_kas_bundle_turn_sync, session_key, config, install_ok=not fresh)
     ):
         return False
     try:
@@ -541,11 +519,9 @@ async def kas_crew_signin_ready(
             # A live process signs in as its launch planned, whatever the setting is now.
             keyed = live_keyed is True
         else:
-            # Only a bundle spawn takes the key: with agent.kas_api_key_first on, a
-            # Crew-owned relay still signs in from the vault, so it must resolve.
-            keyed = await asyncio.to_thread(
-                api_key_sign_in_applies, os.environ
-            ) and await asyncio.to_thread(_kas_cold_turn_takes_bundle_sync, session_key, config)
+            # Every KAS spawn runs Crew's own engine, which signs in with the key
+            # whenever the setting applies, agent.kas_api_key_first included.
+            keyed = await asyncio.to_thread(api_key_sign_in_applies, os.environ)
         if keyed:
             # The engine signs in with KIRO_API_KEY itself.
             return True
@@ -646,8 +622,7 @@ def _machine_turn_verdict_sync(
     A turn that only reuses a live process is judged by the machine settings that
     process was started with (*live_machine*), whatever the configuration says now.
     Any other KAS turn is judged as ``KasHarness.resolve_spawn`` would start it:
-    refused off ``agent.kas_bundle`` (read from ``config.json``, as the spawn reads it)
-    or when the token file or cell is unusable; else ready, with no vault and no
+    refused when the token file or cell is unusable; else ready, with no vault and no
     kiro-cli asked. Blocking; never raises.
     """
     from kiro_crew.agent_sdk import kas_machine
@@ -663,25 +638,8 @@ def _machine_turn_verdict_sync(
             session_key, live_route, config, live_backend, may_replace
         ):
             return None
-        refusal = (
-            kas_machine.spawn_refusal(machine)
-            if _spawn_selects_bundle()
-            else kas_machine.RELAY_REFUSAL
-        )
+        refusal = kas_machine.spawn_refusal(machine)
     return (KAS_TURN_REFUSED, refusal) if refusal else (KAS_TURN_READY, "")
-
-
-def _spawn_selects_bundle() -> bool:
-    """``agent.kas_bundle`` through the reader ``KasHarness.resolve_spawn`` uses, so the
-    gate and the spawn cannot drift. Blocking; never raises (unreadable is False, which
-    refuses a machine turn and cuts no history)."""
-    try:
-        from kiro_crew.agent_sdk.kas_machine import spawn_selects_bundle
-
-        return spawn_selects_bundle()
-    except Exception:  # noqa: BLE001 - unknown refuses the turn, never cuts history
-        logger.debug("Kiro readiness: kas_bundle unreadable", exc_info=True)
-        return False
 
 
 def _machine_configured() -> bool:
@@ -724,6 +682,19 @@ async def kas_turn_verdict(
     backend and settings do not name the turn. *fresh* goes to
     :func:`kas_crew_signin_ready`. Never raises.
     """
+    # A policy that denies every harness leaves KAS listed but refuses its spawn: say
+    # so here, before a rerun cuts any history for a turn that cannot start.
+    if await asyncio.to_thread(_floor_denied_turn_sync, session_key, config):
+        from kiro_crew.agent_sdk.backends import FLOOR_DENIED_REFUSAL
+
+        return KAS_TURN_REFUSED, FLOOR_DENIED_REFUSAL
+    # A Bot pin this gateway cannot start (a migrated "kiro" pin on a denied KAS,
+    # say): the replacement turn would be refused at allocation, so refuse it here,
+    # before a rerun cuts history, instead of asking kiro-cli's sign-in about it.
+    if live_route is None or may_replace:
+        unavailable = await asyncio.to_thread(_pin_unavailable_sync, session_key, config)
+        if unavailable:
+            return KAS_TURN_REFUSED, unavailable
     # Asked whatever the live process is: a live relay session (``live_route`` False)
     # can still be replaced by a rerun's new spawn, which refuses this sign-in.
     registered = await asyncio.to_thread(_stored_sign_in_registered)
@@ -746,6 +717,21 @@ async def kas_turn_verdict(
                 may_replace,
                 None if dead else live_machine,
             )
+            if (
+                verdict is not None
+                and verdict[0] == KAS_TURN_READY
+                and (route is None or may_replace)
+            ):
+                # A machine credential cannot start an engine this turn cannot have.
+                missing = await asyncio.to_thread(
+                    functools.partial(_kas_engine_refusal_sync, rewrites_history=fresh)
+                )
+                if missing:
+                    on_kas: bool = await asyncio.to_thread(
+                        _turn_on_kas_sync, session_key, route, config, may_replace
+                    )
+                    if on_kas:
+                        return KAS_TURN_REFUSED, missing
             if verdict is not None:
                 return verdict
     pod_refusal: list[str] = []
@@ -762,7 +748,156 @@ async def kas_turn_verdict(
         # A pod's bundle turn on its host's lent sign-in: the host refused, and
         # the engine asks nothing else, so kiro-cli's sign-in must not pass it.
         return KAS_TURN_REFUSED, pod_refusal[0]
+    # A live process on another harness answers False above without reading the
+    # vault. When the rerun may replace it, the replacement is a cold spawn, so
+    # its sign-in is judged as a cold start's.
+    replacement_signed_in = (
+        live_route is False
+        and may_replace
+        and await kas_crew_signin_ready(session_key, None, config=config, fresh=fresh)
+    )
+    refusal = await asyncio.to_thread(
+        functools.partial(
+            _kas_turn_refusal_sync,
+            session_key,
+            live_route,
+            config,
+            may_replace=may_replace,
+            rewrites_history=fresh,
+            signed_in=replacement_signed_in,
+        )
+    )
+    if refusal:
+        # The turn runs on KAS, which reads no kiro-cli sign-in, so the kiro-cli gate
+        # must not admit it: refuse before a rerun cuts any history.
+        return KAS_TURN_REFUSED, refusal
+    if replacement_signed_in and not _live_process_reads_kiro_cli_sign_in(live_backend):
+        # The replacement KAS spawn can start, and the process the rerun may keep
+        # runs a harness that reads no kiro-cli sign-in: the kiro-cli gate answers
+        # neither of them.
+        return KAS_TURN_READY, ""
     return KAS_TURN_NOT_KAS_ROUTE, ""
+
+
+def _live_process_reads_kiro_cli_sign_in(live_backend: str | None) -> bool:
+    """Whether a live process on *live_backend* signs in through kiro-cli.
+
+    The Kiro CLI harness does, and a process whose harness this cannot read
+    (``None``) keeps the kiro-cli gate too. Positive: the Kiro CLI identity,
+    never the absence of another harness."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+
+    return live_backend is None or live_backend == ACP_BACKEND_KIRO
+
+
+#: A rerun that would cut history while no engine is installed yet. A plain new
+#: message installs it (the spawn does), so the rerun can follow.
+KAS_ENGINE_NOT_INSTALLED_RERUN = (
+    "Kiro Crew's KAS engine is not installed yet, so this would cut the chat's history "
+    "before anything could answer. Send a new message to install the engine, then try "
+    "again."
+)
+
+
+def _turn_on_kas_sync(
+    session_key: str | None,
+    live_route: bool | None,
+    config: object,
+    may_replace: bool = False,
+) -> bool:
+    """Whether the turn on *session_key* runs on KAS: its live process does
+    (*live_route* True), or the configured selection is KAS and the turn starts a
+    process: cold (``None``), or *may_replace*, whose replacement spawn takes the
+    configured harness whatever the live process runs. Blocking; never raises (an
+    unreadable answer is False)."""
+    if live_route is True:
+        return True
+    if live_route is not None and not may_replace:
+        return False
+    try:
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.dashboard.chat_handlers import configured_backend_for_session
+
+        cfg = config if config is not None else KiroCrewConfig.load()
+        return configured_backend_for_session(session_key, cfg) == ACP_BACKEND_KAS
+    except Exception as exc:  # noqa: BLE001 - an unreadable answer is not a KAS turn
+        logger.debug("Kiro readiness: KAS turn probe failed (%s)", type(exc).__name__)
+        return False
+
+
+def _kas_engine_refusal_sync(*, rewrites_history: bool) -> str:
+    """Why a KAS turn that starts a process cannot have an engine, or ``""``.
+
+    An installed engine answers ``""``. With none, the cause the install itself
+    would give comes first: a version override that only a manual install lays
+    down (``unpinned_selection_message``), then a host that cannot run the engine
+    (``host_unsupported_reason``, or no published build for its platform). A
+    supported host gets ``""`` for a turn that cuts no history (its spawn installs
+    the engine) and :data:`KAS_ENGINE_NOT_INSTALLED_RERUN` for one that rewrites
+    history, which must not cut it before an install that may still fail.
+    Blocking; never raises.
+    """
+    try:
+        from kiro_crew.agent_sdk import kas_bundle
+        from kiro_crew.agent_sdk.backend_install import _engine_installable_here
+        from kiro_crew.agent_sdk.kas_bundle import (
+            host_unsupported_message,
+            unpinned_selection_message,
+        )
+
+        if kas_bundle.installed_bundle() is not None:  # type: ignore[misc]
+            return ""
+        selected, pin = kas_bundle.pinned_version(), kas_bundle.host_pin_version()
+        if selected != pin:
+            return unpinned_selection_message(selected, pin)
+        host = kas_bundle.host_unsupported_reason()
+        if host:
+            return host
+        if not _engine_installable_here():
+            return host_unsupported_message("there is no engine build for this computer")
+        return KAS_ENGINE_NOT_INSTALLED_RERUN if rewrites_history else ""
+    except Exception as exc:  # noqa: BLE001 - the spawn still refuses
+        logger.debug("Kiro readiness: KAS engine probe failed (%s)", type(exc).__name__)
+        return ""
+
+
+def _kas_turn_refusal_sync(
+    session_key: str | None,
+    live_route: bool | None,
+    config: object,
+    *,
+    may_replace: bool,
+    rewrites_history: bool,
+    signed_in: bool = False,
+) -> str:
+    """The refusal for a turn on KAS that Crew's own engine and sign-in cannot serve.
+
+    Asked after :func:`kas_crew_signin_ready` said no. ``""`` for a turn on another
+    harness, which the kiro-cli gate still decides. On KAS the kiro-cli gate never
+    answers, since KAS reads no kiro-cli sign-in: the cause is the engine when the
+    turn may start a process (cold, or *may_replace*) and has none
+    (:func:`_kas_engine_refusal_sync`), else Crew's sign-in. *signed_in* is the
+    replacement spawn's own sign-in verdict for a live non-KAS process the rerun
+    may replace: with it, only the engine can refuse, and the live process's own
+    gate decides the rest. Blocking; never raises.
+    """
+    if not _turn_on_kas_sync(session_key, live_route, config, may_replace):
+        return ""
+    if live_route is None or may_replace:
+        engine = _kas_engine_refusal_sync(rewrites_history=rewrites_history)
+        if engine:
+            return engine
+    if signed_in:
+        return ""
+    try:
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+        from kiro_crew.agent_sdk.host_auth import signed_out_message
+
+        return signed_out_message(ACP_BACKEND_KAS)
+    except Exception as exc:  # noqa: BLE001 - an unreadable answer keeps the old gate
+        logger.debug("Kiro readiness: KAS sign-in text failed (%s)", type(exc).__name__)
+        return ""
 
 
 async def workload_turns_ready() -> bool:
@@ -1058,10 +1193,12 @@ async def reject_if_kiro_unverified(
     cold start.
 
     *rewrites_history* is False only for a turn that cuts no persisted history
-    (``/v1/chat/completions``, ``/v1/responses``): a pod's borrowed host sign-in
+    (``/v1/chat/completions``, ``/v1/responses``, and regenerate, which keeps the
+    previous reply until a replacement succeeds): its spawn installs a missing
+    engine instead of a refusal here, and a pod's borrowed host sign-in
     may then be answered from a recent lend, so a turn per request does not spend
-    the host's rate budget the engine's own token requests need. A destructive
-    rerun keeps the default and asks the host fresh before its mutation.
+    the host's rate budget the engine's own token requests need. Edit-resend
+    and rewind keep the default and ask the host fresh before their mutation.
     """
 
     state = request.app.get("state")

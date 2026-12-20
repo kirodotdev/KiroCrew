@@ -728,6 +728,14 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 | `last_id` | string or null | no |  |
 | `has_more` | boolean | yes |  |
 
+## ConversationWorkspace
+
+The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `workdir` | string | yes | An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`). |
+
 ## CreateArtifactRequest
 
 The `webapp` and `dashboard` kinds are not open to third parties.
@@ -762,6 +770,7 @@ Create a helper Bot. The prompt and tools come from a template in the manifest t
 |---|---|---|---|
 | `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
 | `items` | array of any | no | Initial items are not accepted (they would put a conversation that never happened into history). |
+| `crew` | [ConversationWorkspace](schemas.md#conversationworkspace) | no |  |
 
 ## CreateEntryGrantRequest
 
@@ -795,7 +804,7 @@ Dashboard bell only; the panel always labels it "from \<app name>" and the app c
 
 ## CreateResponseRequest
 
-Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
+Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1096,6 +1105,7 @@ The app's view of its own grant: which scopes it has, which Bots it may use, its
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `workspace_roots` | array of string | no | The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `\<workspace root>/apps/\<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed). |
 | `id` | string | yes |  |
 | `object` | `grant` | yes |  |
 | `client_id` | string | yes |  |
@@ -1119,9 +1129,9 @@ Type: `active`, `throttled`, `paused`, `revoked`.
 
 ## IncompleteReason
 
-Open enum.
+Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema.
 
-Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`.
+Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`.
 
 ## InputContentPart
 
@@ -1433,6 +1443,91 @@ The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/v
 | `slug` | string | yes |  |
 | `versions` | array of integer | yes |  |
 
+## OwnerBotAvatarStaged
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | boolean | yes |  |
+| `staged` | boolean | yes |  |
+| `token` | string | no |  |
+
+## OwnerBotAvatarUpload
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `file` | string (binary) | yes |  |
+
+## OwnerBotConfig
+
+One Bot's row of the roster (GET /api/members). A value that reads like a credential is shown masked.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `slug` | string | yes |  |
+| `kiro_agent` | string | no |  |
+| `model` | string | no |  |
+| `reasoning_effort` | string | no |  |
+| `worker_model` | string | no |  |
+| `worker_reasoning_effort` | string | no |  |
+| `max_workers` | integer | no |  |
+| `worker_conducts` | boolean | no |  |
+| `autocompact_pct` | number | no |  |
+| `approval_mode` | string | no |  |
+| `workspace` | string | no |  |
+| `memory_store` | string | no |  |
+| `display_name` | string | no |  |
+| `description` | string | no |  |
+| `acp_backend` | string | no | The harness the Bot's chats start on; empty follows the default. Not in the roster row. |
+| `session_color` | string | no | Not in the roster row. |
+| `source` | string | no | The Bot's stored source, the value PATCH writes, not the roster row's display category. |
+| `starters` | array of string | no | The prompts the Bot's empty chat offers. Left out when starters_masked is true. |
+| `starters_masked` | boolean | no | Present and true when a stored starter is masked, so starters is left out and PATCH refuses a starters list (409 starters_masked). |
+
+## OwnerBotConfigSaved
+
+The answer of PUT /api/agents/{name}.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | boolean | yes |  |
+| `name` | string | yes |  |
+| `memory_store` | string | no |  |
+| `warnings` | array of string | no |  |
+| `starters` | array of string | no | The starters saved, when the body carried a starters list. |
+| `starters_left_out` | array of object | no | Each starter value left out or cut, when the body carried a starters list. |
+
+## OwnerBotConfigUpdate
+
+The fields to change (PUT /api/agents/{name}); a field left out keeps its value. Any other field is 400 invalid_request.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `display_name` | string | no |  |
+| `description` | string | no |  |
+| `starters` | array of string | no |  |
+| `triggers` | string | no |  |
+| `source` | string | no |  |
+| `avatar` | object | no | The face; {} resets it to the one made from the name, and null is 400 invalid_request. To put a picture staged by POST .../avatar in place: {"kind": "image", "promote": true, "token": \<the upload's token>}. |
+| `model` | string | no | A model id; an empty string follows the default, and null is 400 invalid_request. |
+| `reasoning_effort` | string | no |  |
+| `worker_model` | string | no |  |
+| `worker_reasoning_effort` | string | no |  |
+| `max_workers` | integer | no |  |
+| `worker_conducts` | boolean | no |  |
+| `acp_backend` | string | no |  |
+| `autocompact_pct` | number | no |  |
+| `workspace` | string | no | A workspace name; a blank one is 400 invalid_request. |
+| `kiro_agent` | string | no |  |
+| `expected_kiro_agent` | string | no | The template the caller last read; 409 stale_binding when it changed since. Only with kiro_agent as the one other field. |
+| `approval_mode` | `normal`, `trust_reads`, `trust` | no |  |
+| `expected_approval_mode` | string | no | The mode the caller last read; 409 approval_mode_conflict when it changed since. Only beside approval_mode. |
+| `session_color` | string | no |  |
+| `starred` | boolean | no |  |
+| `star_order` | integer | no |  |
+| `dashboard_card_send` | boolean | no |  |
+| `show_sessions_in_list` | boolean | no |  |
+
 ## OwnerBotGoals
 
 A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
@@ -1452,6 +1547,12 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `dropped_characters` | array of string | no |  |
 | `spend` | object or null | no |  |
 | `limits` | object | yes |  |
+
+## OwnerBotRemoved
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | boolean | yes |  |
 
 ## OwnerCard
 

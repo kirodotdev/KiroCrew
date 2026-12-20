@@ -16,6 +16,8 @@ import { cn } from '../../lib/utils'
 import { rosterPopulation, rosterShows, type MemberSignals } from './rosterFilter'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import CrewmateImportDialog from './CrewmateImportDialog'
+import { SwitcherChannelRows } from './botMessaging/BotMessagingRosterChannels'
+import { closeOpenChannel, useOpenChannel } from './botMessaging/useBotMessaging'
 
 /** Bottom fade for the list while rows sit below the fold, the vertical cue
  *  `MORE_BELOW_MASK` paints on the model and skill lists. Taller than that one:
@@ -158,6 +160,8 @@ export default function CrewmateSwitcher({
   className?: string
 }) {
   const { t } = useTranslation()
+  // bot messaging (dev flag): while a channel is open, no Bot row is the open one.
+  const channelOpen = useOpenChannel()
   const [open, setOpen] = useState(false)
   const [importing, setImporting] = useState(false)
   const [query, setQuery] = useState('')
@@ -321,13 +325,15 @@ export default function CrewmateSwitcher({
           aria-label={t('pages.membersPage.title')}
           data-testid="crewmate-switcher-listbox"
         >
+          {/* bot messaging (dev builds only): channels above the Bots. */}
+          <SwitcherChannelRows onPicked={() => { setOpen(false); setQuery('') }} />
           {shown.length === 0 ? (
             <div className="px-3 py-5 text-center text-[13px] text-muted" data-testid="crewmate-switcher-empty">
               {t('pages.membersPage.no_crewmate_match')}
             </div>
           ) : (
             shown.map((m) => {
-              const on = m.name === activeName
+              const on = !channelOpen && m.name === activeName
               const s = signals(m)
               return (
                 // The star is the row button's SIBLING (a button cannot hold a
@@ -340,6 +346,7 @@ export default function CrewmateSwitcher({
                   onClick={() => {
                     setOpen(false)
                     setQuery('')
+                    closeOpenChannel()
                     if (!on) onPick(m.name)
                   }}
                   className={cn(

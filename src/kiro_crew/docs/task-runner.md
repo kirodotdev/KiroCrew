@@ -19,15 +19,16 @@ they run. The page has no spec-path field; a spec path is accepted by
 `kirocrew run`, the `task_run` tool, the `task run` keyword below and
 `POST /api/taskrunner`.
 
-### Switching it off
+### Switching it on and off
 
-It is on unless you turn it off with the **Show Task Runner** switch in
-**Settings > Display > Sidebar**. Off, its row leaves the left rail and Search
-Everywhere, and the gateway refuses new starts from the page, the agent tool,
-the chat keyword and a saved plan workflow; `kirocrew run` on the host does not
-read the switch. Work already under way carries
-on, and the page still opens from a link or **Alt+P** / **Option+P**. If you
-switched Task Runner off as a Library app in an earlier version, it stays off.
+Task Runner starts off on a new install. After an upgrade it stays as it was. Turn it on with the **Show Task
+Runner** switch in **Settings > Display > Sidebar** (or
+`kirocrew config set taskrunner.enabled true`). Off, its row leaves the left rail
+and Search Everywhere, and the gateway refuses new starts from the page, the agent
+tool, the chat keyword and a saved plan workflow with a message that says where to
+turn it on; `kirocrew run` on the host does not read the switch. Work already
+under way carries on, and the page still opens from a link or **Alt+P** /
+**Option+P**.
 
 ### Via Slack
 

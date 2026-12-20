@@ -45,7 +45,7 @@ import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAge
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
-import { installRemovedCanRestart, isKasSignedOut, resolveGatewayNotice } from './gatewayNotice'
+import { installRemovedCanRestart, isKasSignedOut, resolveGatewayNotice, toolLimitsOpensHarnessSetting } from './gatewayNotice'
 import { selectErrorRuns } from './errorRuns'
 import CrewDispatchNoticeCard from './CrewDispatchNoticeCard'
 import CrewPausedNoticeCard from './CrewPausedNoticeCard'
@@ -409,6 +409,28 @@ function installRemovedIsNewest(messages: readonly ChatMessage[]): boolean {
   return isInstallRemoved(messages[idx])
 }
 
+/** True when *m* is a start refused because the agent harness cannot apply
+ *  the bot's tool limits (`capability_tool_limits_unsupported`), by its notice
+ *  token or, on a row from before the token, by its wire prefix. Until the
+ *  harness changes every start is refused the same way, so the remedy is the
+ *  row's own step, never Resume. */
+function isToolLimitsRefusal(m: ChatMessage): boolean {
+  const notice = (m.meta as { notice?: unknown } | undefined)?.notice
+  if (notice !== undefined) return notice === 'capability_tool_limits_unsupported'
+  return typeof m.content === 'string' && m.content.startsWith('capability_tool_limits_unsupported:')
+}
+
+/** True when the newest error row is a tool-limits refusal and nothing after
+ *  it opens a new turn: the composer's Resume would repeat it. */
+function toolLimitsRefusalIsNewest(messages: readonly ChatMessage[]): boolean {
+  const idx = lastErrorIndex(messages)
+  if (idx < 0) return false
+  for (let j = idx + 1; j < messages.length; j++) {
+    if (followsUpError(messages, idx, j)) return false
+  }
+  return isToolLimitsRefusal(messages[idx])
+}
+
 /** True when the newest error row is one of the ones above: its card has
  *  withheld Resume (a retry replays the rejection) and names a remedy of its
  *  own, so the composer must not urge the press beneath it either. The one
@@ -420,7 +442,7 @@ export function newestErrorOwnsRecovery(messages: readonly ChatMessage[]): boole
   return featureRequestRefusalIsNewest(messages) || sessionStartRepeatIsNewest(messages)
     || contextOverflowIsNewest(messages) || imageRepairIsNewest(messages) || appAgentRefusalIsNewest(messages)
     || capabilityRefusalIsNewest(messages) || hostSandboxIsNewest(messages)
-    || installRemovedIsNewest(messages)
+    || installRemovedIsNewest(messages) || toolLimitsRefusalIsNewest(messages)
 }
 
 /** True when the newest error row is a sign-in error (`auth_required`, or
@@ -887,11 +909,17 @@ export function createTranscriptRenderers(
         const runs = selectErrorRuns(ctx.messages)
         if (runs.folded.has(m)) return null
         const attempts = runs.attemptsByLead.get(m)
+        // A tool-limits row from before `meta.member` names no bot. In a bot's
+        // own chat it is that bot's row, so its copy and button follow that
+        // bot's settings, as a row that names the bot does.
+        const toolLimitsRow = isToolLimitsRefusal(m) && crewmate && !(m.meta as { member?: unknown } | undefined)?.member
+          ? { ...m, meta: { ...m.meta, member: crewmate.name } }
+          : m
         // A gateway status row draws localized copy keyed on its notice token.
         // A transient-5xx retry the gateway is already running is routine
         // status, not a failure: a soft NoticeCard. Every other family keeps the
         // red ErrorCard, with the localized text.
-        const transient = resolveGatewayNotice(m, ctx.messages, ctx.index)
+        const transient = resolveGatewayNotice(toolLimitsRow, ctx.messages, ctx.index)
         if (transient?.card === 'notice') {
           return ctx.row(<NoticeCard content={transient.text} tone={transient.tone} />)
         }
@@ -923,6 +951,20 @@ export function createTranscriptRenderers(
         const shadowPath = shadowRel && typeof shadowMeta?.project === 'string' ? joinProjectRelative(shadowRel, shadowMeta.project) : null
         const openShadowFile = shadowPath && shadowPath !== shadowRel && o.onFileOpen
           ? () => o.onFileOpen!(shadowPath)
+          : undefined
+        // A bot whose limits its harness cannot apply: the fix is picking an agent
+        // harness that can, in that bot's settings, or, for any other chat, in
+        // Settings → Agent Harness, where its next new chat starts.
+        const toolLimitsMeta = toolLimitsRow.meta as { notice?: unknown; member?: unknown } | undefined
+        // Until the harness changes, Resume would be refused the same way; the
+        // row's own step (pick a harness, or start a new chat) is the remedy.
+        const toolLimitsRefusal = isToolLimitsRefusal(m)
+        const toolLimitsMember = toolLimitsRefusal ? String(toolLimitsMeta?.member ?? '') : ''
+        const toolLimitsFix: CapabilityFix | undefined = toolLimitsMember
+          ? 'profile'
+          : toolLimitsRefusal && toolLimitsOpensHarnessSetting(toolLimitsRow) ? 'harness' : undefined
+        const openToolLimits = toolLimitsFix && o.onOpenCapabilities
+          ? () => o.onOpenCapabilities!(toolLimitsMember, toolLimitsFix)
           : undefined
         // The form is offered on the seeded turn's own refusal and nowhere else:
         // a #4198 refused-send row in the same slot carries no kind (the send
@@ -966,7 +1008,7 @@ export function createTranscriptRenderers(
         // again, or the same spent allowance, or the same start that already
         // failed twice, or the same model the backend refused).
         const onContinue =
-          !pickModelFix && (!withholdContinue || (!!o.kiroSignedIn && latestSignedOut)) && !overflow && !featureRequestFormUrl && !sessionStartRepeat && !refusal && !installRemoved && !isAppAgentRefused(m) && o.onContinue && o.continuable && o.interrupted && newest
+          !pickModelFix && (!withholdContinue || (!!o.kiroSignedIn && latestSignedOut)) && !overflow && !featureRequestFormUrl && !sessionStartRepeat && !refusal && !toolLimitsRefusal && !installRemoved && !isAppAgentRefused(m) && o.onContinue && o.continuable && o.interrupted && newest
             ? o.onContinue
             : undefined
         // Signed in since this row: Resume, with the kept sign-in button,
@@ -984,7 +1026,7 @@ export function createTranscriptRenderers(
                 ? i18nT('pages.chat.errorCard.retry_kas_signed_in')
                 : transient?.card === 'error' ? transient.resumeText : undefined
             }
-            meta={m.meta}
+            meta={toolLimitsRow.meta}
             onContinue={onContinue}
             sessionStartRepeat={sessionStartRepeat}
             onRestartGateway={sessionStartRepeat || installRemovedRestart ? o.onRestartGateway : undefined}
@@ -1013,6 +1055,7 @@ export function createTranscriptRenderers(
             onOpenFile={openShadowFile}
             onSwitchProject={projectSwitch ? o.onSwitchProject : undefined}
             onOpenProjectPicker={projectSwitch ? o.onOpenProjectPicker : undefined}
+            onOpenToolLimits={openToolLimits}
             onOpenTurnLimit={isTurnTimeout(m) ? o.onOpenTurnLimit : undefined}
             turnLimitSlot={isTurnTimeout(m) ? o.slot : undefined}
             onFreshSession={

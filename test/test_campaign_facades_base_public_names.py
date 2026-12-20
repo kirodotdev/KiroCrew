@@ -120,7 +120,7 @@ _MOVE_DIGESTS: dict[str, str] = dict(row.split() for row in """
 
     kiro_crew.sandbox                                           c9e1858832fcd0e4
 
-    kiro_crew.slack.gateway                                     8beaf77ec5835169
+    kiro_crew.slack.gateway                                     c6e7bffac9bb7328
     """.splitlines() if row.strip())
 
 #: Reads the rebound map from stdin, not argv: one argv string holding every facade's map

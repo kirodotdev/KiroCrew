@@ -117,7 +117,7 @@ async def _resolve_restart_target(
                 # drain keeps every session answerable and leaves the operator a
                 # repair-then-relaunch they can actually perform. The pruned tree
                 # took the bundle too, so a deferred restart into an applied update
-                # does not hold the watchdog's exit.
+                # does not hold back the watchdog's restart notice.
                 if not probe:
                     update_ownership.clear_restart_deferral()
                 return (
@@ -189,7 +189,7 @@ async def _restart_gateway(
 
     Owns a missing bundle while it runs (``update_ownership``): after an apply,
     or after an installer run from a terminal, the stale-asset watchdog must not
-    shut the gateway down in the middle of this teardown.
+    post its restart notice for a gap this restart is about to close.
     """
     if state._gateway_restart_in_progress:
         logger.info("Gateway restart already in progress; coalescing duplicate request")
@@ -588,7 +588,7 @@ async def api_update_apply(request: web.Request) -> web.Response:
     # The desktop app owns its own update feed and apply (this gateway often cannot
     # see the release at all), so a gateway it hosts records the version it names.
     if named_version and update_boot_apply.hosted_by_desktop():
-        armed = await asyncio.to_thread(update_next_start.arm, named_version)
+        armed = await asyncio.to_thread(update_next_start.arm, named_version, by="desktop")
         state.push_refresh("update_available")
         return web.json_response(
             {"ok": True, "armed": True, "version": armed.armed_version}, status=202
@@ -637,7 +637,9 @@ async def api_update_apply(request: web.Request) -> web.Response:
         )
     behind = _update_info.get("commits_behind")
     armed = await asyncio.to_thread(
-        lambda: update_next_start.arm(version, behind=behind if isinstance(behind, int) else 0)
+        lambda: update_next_start.arm(
+            version, behind=behind if isinstance(behind, int) else 0, by="dashboard"
+        )
     )
     state.push_refresh("update_available")
     return web.json_response(

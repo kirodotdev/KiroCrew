@@ -898,7 +898,7 @@ exception: a nested start that shares its parent's runtime is checked with its
 own price at 0 (*Memory waits* below), so it can take the host to
 the floor less its shared price (the floor gives way by one shared start, not
 by a fan-out). The floor is not
-above `resource_critical_gb` (both 2.0 at defaults, and posture counts equal as
+above the critical line (the floor is 2.0 and the line at least 2.0 at defaults, and posture counts equal as
 critical), so a host admission has filled to the floor reads `critical`: cron
 defers its firings and the adaptive controller cuts and pauses the MCP spawn
 gate (never the subagent cap, [adaptive-concurrency.md](adaptive-concurrency.md))
@@ -5564,9 +5564,12 @@ Blocking wait semantics:
 - Returns a newline-separated list of per-agent JSON results (`status`: `completed`; `stopped`, with a `note` in the completion event's words, for a run that was stopped: not a finished result, or a whole answer when the stop landed as it finished; or `error` for a run that finished badly), followed when they apply by the `still_running` envelope, the `queued` record of members not yet started, a `resume_pending` note, an `unknown_acceptance` record of the members whose `POST /api/spawn` failed in transport (`transport_error`: the gateway may have accepted them, so they are never listed as `spawn_errors`; with no confirmed member the call says `acceptance status is unknown`, as `spawn_run` does) and a `spawn_errors` record, all redacted for credentials, inside URLs too. A failed child's result entry
 carries its retained transcript in a `text` field, summarized past
 `COMPLETION_KEEP_DEFAULT_CHARS` to the same disk-path pointer a completed child's
-result uses.
+result uses. When the reply would pass `MAX_RESPONSE_LEN`, the cut falls in the
+member results (`…[response truncated]`) and the closing records follow it whole
+(`_SubAgentsStep._fit_reply`), within the same cap: a member past the cut is not marked
+collected, and the records reach the caller nowhere else.
 - **The result is held until the parent holds its slot again.** A `subagent:<id>` parent yielded its lane slot for this wait (W3); once every child is settled the tool long-polls `GET /api/spawn/{parent}/resume?wait_secs=8` (`_ResumeHold.probe`, one probe per deferred step) until `granted` — each request is held server-side on the grant event, so there is no grant interval — bounded by the same `max_wait` deadline. `known=False` (finished run, other incarnation, legacy gateway error payload) and a chat-turn parent release the hold at once. If the deadline passes while the slot is still ungranted, the children's results are still returned, followed by `{"status": "resume_pending", "parent": id, "note": ...}`.
-- **The wait expiring is a fact about the call, not about the children.** When the wait ends with sub-agents unsettled (`max_wait` passed, or a member's last read failed and it is `unread`), the result ends with ONE envelope `{"status": "still_running", "task_ids": [...], "states": {id: "running" | "waiting_permission" | "waiting_to_resume" | "unread"}, "waited_secs": N, "query": "spawn_status/spawn_list", "note": ...}`, where `waited_secs` is how long this call waited, at most `max_wait`. Members accepted but not started are not in it: they are reported in the separate `{"status": "queued", "agents": {id: reason}}` record described above. Those children are NOT cancelled, NOT marked failed or timed out, NOT marked collected (so their completion events still inject), and keep their own execution budget (`subagent_timeout_secs`); the tool's own SEL outcome is `partial` with a `still_running` count (the audited wrapper writes its generic `completed` row for the invocation as well), while the reply reports which children remain unfinished. Settled siblings' results are still returned inline in the same reply.
+- **The wait expiring is a fact about the call, not about the children.** When the wait ends with sub-agents unsettled (`max_wait` passed, or a member's last read failed and it is `unread`), the result ends with ONE envelope `{"status": "still_running", "task_ids": [...], "states": {id: "running" | "waiting_permission" | "waiting_to_resume" | "unread"}, "waited_secs": N, "query": "spawn_status/spawn_list", "note": ...}`, where `waited_secs` is how long this call waited, at most `max_wait`. Members accepted but not started are not in it: they are reported in the separate `{"status": "queued", "agents": {id: reason}}` record described above. Those children are NOT cancelled, NOT marked failed or timed out, NOT marked collected (so their completion events still inject), and keep their own execution budget (`subagent_timeout_secs`); the tool's own SEL outcome is `partial` with a `still_running` count (the audited wrapper writes its generic `completed` row for the invocation as well), while the reply reports which children remain unfinished. Settled siblings' results are still returned inline in the same reply. A `subagent:` parent gets no completion event (its children's completions ring the bell only), so for it the `still_running` and `queued` notes and the abandon reply say instead that those messages will not reach it and to read a listed run with `spawn_status`; a reply cut for it ends with a `{"status": "past_the_cut", "task_ids": [...]}` record naming the members whose results did not fit, which are not marked collected.
 
 Difference from `spawn_run`: `spawn_run` returns immediately and delivers
 results later via completion-event injection; `spawn_sub_agents` blocks and
@@ -6515,7 +6518,7 @@ Decision + lifecycle:
   `acp.kas_subagent_sharing.runtime_hosts_subagents` of the parent's own
   process: its handshake advertised `sessionCapabilities.close`
   (`AcpRuntime.can_release`), the engine recorded at its spawn
-  (`bundle_engine_version` or `relay_engine_version`) is at or above
+  (`bundle_engine_version`) is at or above
   `KAS_CHAT_SHARING_MIN_ENGINE`, it was not spawned in KAS machine mode nor under
   a looser `agent.sandbox` tier than a fresh start gets (`sandbox_tier_tightened`), and the
   parent's provider holds no chat-sharing lease on it. Each term reads fields

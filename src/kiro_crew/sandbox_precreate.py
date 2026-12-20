@@ -241,6 +241,11 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # Without this entry the seal skips the directory on every install that has not
     # installed an app yet, and a sandboxed shell could create it and plant a checkout.
     "app-sources",
+    # The channel host's state. Every reader finds a file by name, so an empty directory
+    # is "no server ran yet", exactly as an absent one, and the bind is live, so the
+    # key files and state a later host start writes are seen. Without this entry a
+    # sandboxed shell could create it before the preview's first start and plant state.
+    "channel-host",
 )
 #: Read-only directory leaves whose NAME must remain the mounted name. A resolving
 #: symlink is unsafe here: the mount follows its target and leaves the lexical name
@@ -275,6 +280,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "seed-provenance",
     "config-provenance",
     "app-sources",
+    "channel-host",
 )
 assert set(_CREW_NOFOLLOW_READONLY_DIR_LEAVES) <= set(_CREW_PRECREATE_READONLY_DIR_LEAVES)
 #: Read-only FILE leaves whose NAME must remain the sealed name, for the same reason
@@ -424,6 +430,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
     "app-sources": (
         "sealed app source checkouts",
         "the agent could rewrite the code an installed app runs on its next start",
+    ),
+    "channel-host": (
+        "sealed channel host state",
+        "the agent could plant a message a channel server delivers to a bot's chat",
     ),
 }
 assert set(_DELEGATED_OVERLAP_LEAF_REASONS) == set(_CREW_NOFOLLOW_READONLY_FILE_LEAVES) | set(

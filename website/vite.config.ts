@@ -1080,6 +1080,16 @@ export default defineConfig({
         main: fileURLToPath(new URL('./index.html', import.meta.url)),
         ...appWindowEntries(),
       },
+      // rolldown's "avoid redundant chunk loads" pass moves a lazy page's small
+      // shared modules into a bigger chunk the page then has to load whole. Once the
+      // Knowledge graph drew with the Memory graph's parts, it put optimisticRemoval,
+      // telemetryRange and useReturnCount into the Overview chunk, so the lazy
+      // Knowledge, Telemetry and Memory graph pages each pulled ~800 KB more, and it
+      // re-cut the excalidraw and office chunks over their budgets. With it off,
+      // main's build has the same 901 chunks and every lazy page the same size;
+      // `mergeCommonChunks` stays on. Turning off all chunkOptimization
+      // instead puts first-load-3 at 1.27 MB, over its budget.
+      experimental: { chunkOptimization: { avoidRedundantChunkLoads: false } },
       output: {
         // Split the heaviest eager vendor libraries out of the ~6MB main
         // `index` chunk into named, long-term-cacheable vendor chunks. This

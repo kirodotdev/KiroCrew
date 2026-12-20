@@ -268,7 +268,9 @@ def install_acquire_identity_check(
     on one side, or an API key that differs on a child that receives the key. Such a
     process forces another sweep, which retires it once idle. A busy companion or
     background runtime forces that sweep only once it is idle, because the sweep cannot
-    retire it before then. The holder guard covers
+    retire it before then, unless it was handed a Kiro API key replaced since and both
+    its spawn-time and the live readings include the key: the sweep parks that one while
+    busy. The holder guard covers
     both sharing paths and is consulted after their store reads. The recorded-result path
     also consults it before that read. The stamp check still flags a session stamped for
     another account and displaces such a runtime, without a sweep.

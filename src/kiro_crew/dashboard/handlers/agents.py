@@ -248,11 +248,14 @@ from kiro_crew.dashboard.agent_admin.crew_removal import (  # noqa: F401
     _reclaim_deleted_member_page_offer,
     _remove_goal_check_ins,
     _remove_member_leftovers,
+    _revoke_bot_messaging_keys,
     api_kirocrew_agent_delete,
 )
 from kiro_crew.dashboard.agent_admin.crew_update import (  # noqa: F401
     _apply_member_approval_to_live_thread,
     _effort_inputs,
+    _starters_masked,
+    _starters_masked_response,
     api_kirocrew_agent_update,
 )
 from kiro_crew.dashboard.agent_admin.default_agent import (  # noqa: F401
@@ -1762,6 +1765,10 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
 
 
 _config_lock = LoopBoundLock()
+
+#: Seconds a Bot's removal waits for each worker it closed to finish its close cleanup
+#: before the worktree step (``_close_member_thread_workers``).
+_CLOSED_WORKER_CLEANUP_WAIT_SECS = 10.0
 
 
 def _get_config_lock() -> LoopBoundLock:

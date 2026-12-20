@@ -3653,8 +3653,7 @@ PR-time proof only, no publishing.
   engine handed to it (`KIROCREW_BUNDLED_KAS_DIR` read off the gateway child,
   and the installed `kirocrew kas status` reporting `(built into the app)` from
   that root; `BUNDLE_KAS=0` skips the KAS part with a logged line), and refuses
-  a tree that carries a bundled kiro-cli the build was not asked for
-  (`BUNDLE_KIRO_CLI=1` turns the bundled assertions on instead).
+  a tree that carries a kiro-cli, which the app never ships.
   `build-desktop.yml` in the release lane runs the same script.
 - **`build-windows-installer`** assembles the real python-build-standalone backend
   payload, builds and silently installs the NSIS artifact, then runs the installed
@@ -6861,7 +6860,21 @@ branch of this repository whose text holds that login's grant line. A
 malformed, mismatched or unbacked marker is refused: it is never read as the
 person's own record. Presence is detected loosely (any case or spacing, inline,
 or only the visible line), so a near-miss is refused rather than passed as a
-person's record; the visible line must sit outside any HTML comment. A comment
+person's record; the visible line must sit outside any HTML comment. Markdown
+code is taken out first, by one function both the accept and the near-miss
+reads use, so a person who quotes the syntax in code is neither accepted as an
+agent nor refused. Only the plainest Markdown is read: a body holding a
+character outside printable ASCII, a lone carriage return, a backslash, any `<`
+that does not open an HTML comment, a line indented by a tab or four spaces, or
+a fence run that does not start its line is read whole. Otherwise two shapes are
+code: a fence opened at column 0, at the start of the body or after a blank
+line and closed by a matching column-0 fence (a body with any other fence line,
+or an HTML comment outside such a span that runs past its line, is read whole;
+a `<!--` inside a span is code, as GitHub shows it); and an inline span
+that is the only pair of backtick runs in its paragraph, bounded by spaces,
+plain punctuation or the line's ends, with none of `<`, `>`, `[`, `]`, `|`,
+`://` or `www.` elsewhere in that paragraph. Anything else is kept as text, so a
+misread refuses a quoted marker, as before, rather than hiding a real one. A comment
 with nothing of the kind is a person's own record and is judged exactly as
 before. Lines may end in CRLF.
 
@@ -6880,9 +6893,36 @@ of `OVERRIDE_MARKER_RE` and `OVERRIDE_CLASS_RE` reads it unchanged, and adds:
 Its heading is `## Agent sign-off recorded`. Each same-repo lane's resolve step
 reads line 3 into a `by` output, so its note reads "Agent sign-off on behalf of
 @login" instead of "Human judgment by @login". The `human override accepted`
-verdict token stays, because other steps match on it. Fork lanes are unchanged:
+verdict token stays, because other steps match on it. The Opus and GPT footers
+name the record too ("an agent sign-off under a standing grant" or "an
+authorized human decision"), and so does the handler's notice when a lane cannot
+be re-run ("Agent sign-off recorded, but ..."). Fork lanes are unchanged:
 no agent sign-off is recorded on a fork pull request. `pr_status.py` still
 reports the record as `OVERRIDDEN by @<login>`.
+
+**Runs from before the rollout.** A re-run repeats a run at its own workflow
+revision, and GitHub cannot start a fresh `pull_request` or
+`pull_request_target` run for the handler. A run created before
+`SIGNOFF_SINCE` in `agent_signoff.py` (when agent sign-off reached the default
+branch) counts as old, and so does a run whose `created_at` cannot be read.
+When the handler re-runs an old lane run for an agent sign-off, the lane still
+passes on line 1 of the record, but its note says "Human judgment", so the
+handler posts one notice saying so; after a push, a sign-off for the fresh runs
+names the new head.
+When the author's Sensitive Change comment carries a well-formed marker (a
+malformed one is named by the fresh run instead) and the newest
+check run is old, the comment workflow still re-runs it, so the check reflects
+the comment as it now reads, and then fails, telling the author to edit the PR
+title or body to start a fresh run, or to push and post the record again for
+the new head (the old checkout has no grant
+entries, so its re-run refuses a valid grant for the wrong reason). The same
+guidance follows a re-run GitHub refuses (a run past its re-run window). The
+override handler names the push for an old lane run it could not re-run, and
+leaves that lane out of its manual re-run notice. Nothing in the guidance
+can stop the re-run: `agent_signoff.py` is read only after it, and a failed
+load only drops the guidance. A
+review is never judged for a marker there. A pull request into a branch cut before the
+rollout runs that branch's workflows and is judged as before.
 
 **Sensitive Change.** The author's template comment may carry the marker. The
 checker reads the grant entry from its own default-branch checkout

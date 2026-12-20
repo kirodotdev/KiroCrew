@@ -468,6 +468,66 @@ def _page_tools_on() -> bool:
         return False
 
 
+_RETRO_REVIEW = (
+    "Then review how you worked since your last reminder, from two sources: your "
+    "work ledger, and this thread's own history, which goes back past what you "
+    "remember. Read the history with search_chat_history, then get_chat_session with "
+    "the session_key it returns, not from memory; when the history cannot be read, "
+    "or reading it would need an approval nobody is there to give, review from the "
+    "ledger alone. Look for five mistakes: an item that sat stale, or with a report "
+    "you had not answered, before you acted, and for how long; a quiet turn that "
+    "showed text in this thread; a ruling you sent that replaced an earlier one by "
+    "mistake; an ask or a message to someone else that carried a wrong line, link "
+    "or name; and something you told the user that was wrong, checked against the "
+    "ledger, the pull request or the code. "
+)
+#: The lesson step of :func:`daily_retro` when the chat mounts ``learn_add``.
+RETRO_LEARN = (
+    "For each real mistake, save one lesson with learn_add: what to do and what to "
+    "avoid. When you find none, save nothing. "
+)
+#: The lesson step of :func:`daily_retro` when the chat has no ``learn_add``: the
+#: lesson goes in the reminder's one message, where the user can keep it.
+RETRO_LIST = (
+    "You have no tool here that saves a lesson, so put each real mistake's lesson "
+    "in your one message in this thread: what to do and what to avoid. "
+)
+_RETRO_TAIL = (
+    "Write no text while you review: a review that finds nothing the user "
+    "should know adds no text. A mistake that reached the user is one of the "
+    "things your one message in this thread covers: say what was wrong and what "
+    "is true."
+)
+
+
+def daily_retro(learn: bool) -> str:
+    """The daily review of how a ledger-keeping crewmate worked since its last reminder.
+
+    Its own chat history is a source beside the ledger: it reaches past the context
+    window, so it holds the rulings and promises the crewmate has forgotten.
+    *learn* says the chat mounts ``learn_add``
+    (``member_mate_tools.member_has_learn_tool``): the review then saves each lesson
+    with it (:data:`RETRO_LEARN`), and otherwise lists them in its message
+    (:data:`RETRO_LIST`).
+    """
+    return _RETRO_REVIEW + (RETRO_LEARN if learn else RETRO_LIST) + _RETRO_TAIL
+
+
+def open_item_count(slot_key: str) -> int | None:
+    """How many items on thread *slot_key*'s own work ledger are still open.
+
+    The number the daily review starts from (:func:`daily_retro`). A thread that
+    owns no ledger has none open, and the store skips an item file it cannot
+    read. ``None`` only when the store itself raises; the prompt then states no
+    count. Read through the board's own reader
+    (:func:`~kiro_crew.dashboard.handlers.work_ledger_board.open_item_count`), as
+    :func:`finished_tasks` reads the closed items. Blocking file IO.
+    """
+    from kiro_crew.dashboard.handlers import work_ledger_board
+
+    return work_ledger_board.open_item_count(slot_key)
+
+
 def reminder_prompt(
     rec: dict[str, Any],
     cadence: str = member_goals.CADENCE_DAILY,
@@ -475,6 +535,9 @@ def reminder_prompt(
     finished: list[dict[str, str]] | None = None,
     dashboard: str = "",
     page_tools: bool = True,
+    retro: bool = False,
+    open_items: int | None = None,
+    learn: bool = True,
 ) -> str:
     """The hidden turn's text for *cadence*, built from the current goal record.
 
@@ -484,6 +547,12 @@ def reminder_prompt(
     (``members.crew_panel_enabled``): only then does the daily prompt send its
     status to the Dashboard page (:data:`DAILY_PAGE_REVIEW`); without the page tools
     the readings lead its chat message, as there is no page to put them on.
+    *retro* says the crewmate's chat mounts the work ledger
+    (``member_mate_tools.member_has_ledger_tools``): only then does the daily prompt
+    carry :func:`daily_retro`, the review of how the crewmate worked, before it goes
+    on with its next task. *open_items* is :func:`open_item_count`, stated beside
+    the review when it is a number. *learn* is ``member_has_learn_tool``: whether
+    the review saves its lessons with ``learn_add`` or lists them.
     """
     block = member_goals.progress_block(rec)
     done = _finished_lines(finished or [])
@@ -493,6 +562,17 @@ def reminder_prompt(
             "Take a fresh reading of each key result and record it with "
             "key_result_progress (on the kirocrew-mate server); a reading can be a "
             "number or a short note. "
+            + (
+                (
+                    f"Open items on your work ledger right now: {open_items}. "
+                    if open_items is not None
+                    else ""
+                )
+                + daily_retro(learn)
+                + " "
+                if retro
+                else ""
+            )
             + (
                 "Where things stand toward each goal belongs on your Dashboard page, "
                 "not in a chat message. "
@@ -557,6 +637,14 @@ _HEARTBEAT_WORKERS_V2 = (
 #: The same hand-off for a crewmate whose chat mounts the work ledger
 #: (``member_mate_tools.member_has_ledger_tools``): every task it hands off is an item.
 _HEARTBEAT_WORKERS_LEDGER = (
+    "First read your whole open work ledger (work_ledger_read with state=open and "
+    "compact=true, then each id in omitted_items by item_id). For every stale item "
+    "and every blocked, question or done report you have not answered (a row that "
+    "reads awaits_person: true waits on a person, so leave it), read its pull "
+    "request when it has one and the worker's last lines (when you can); for a "
+    "stale item also your own past turns about it (search_chat_history) when you "
+    "have that tool, skipped when it would need an approval nobody is there to "
+    "give. Then rule on it or close it in this wake. "
     "Long or heavy work belongs to your worker, not this thread: track it as an "
     "item in your work ledger, open the worker with session_create, bind it to "
     "the item, then give it a self-contained brief with session_send, so this "
@@ -587,6 +675,17 @@ _HEARTBEAT_NEW_MILESTONES = "new milestones proposed with set_key_results, "
 _HEARTBEAT_MILESTONES_WAITING = (
     "A milestones card you proposed already waits on the user, so this wake "
     "proposes no new milestones. "
+)
+
+
+#: The heartbeat's silent end, said before the wake's own work. With a work ledger
+#: the open items count too: a quiet goals block is no reason to skip a stale item.
+_HEARTBEAT_QUIET_END = (
+    "When nothing above can move forward, call nothing_to_do at once, with no text before it.\n\n"
+)
+_HEARTBEAT_QUIET_END_LEDGER = (
+    "When nothing above and no open item in your work ledger can move forward, call "
+    "nothing_to_do at once, with no text before it.\n\n"
 )
 
 
@@ -655,8 +754,7 @@ def heartbeat_prompt(
         + _PREAMBLE
         + f"{member_goals.progress_block(rec)}\n\n"
         + (f"{stale} {HEARTBEAT_STALE_COUNTS}\n\n" if stale else "")
-        + "When nothing above can move forward, call nothing_to_do at once, with no "
-        "text before it.\n\n"
+        + (_HEARTBEAT_QUIET_END_LEDGER if ledger and has_session_tools else _HEARTBEAT_QUIET_END)
         + f"This is your heartbeat, a wake every {every}{active_hours_line(rec)} that lets you keep your "
         "work moving while the user is away. Look at your goals and milestones "
         "above and at the open items in your work ledger, then move forward "
@@ -835,6 +933,9 @@ async def fire(state: Any, job: Any) -> str:
     finished: list[dict[str, str]] = []
     dashboard = ""
     page_tools = True
+    retro = False
+    learn = True
+    open_items: int | None = None
     if cadence == member_goals.CADENCE_DAILY:
         from kiro_crew.member_mate_tools import member_has_mate_tools
 
@@ -846,6 +947,14 @@ async def fire(state: Any, job: Any) -> str:
         stale = await asyncio.to_thread(stale_line_for, slug, member)
         dashboard = "\n\n".join(part for part in (dashboard, stale) if part)
         page_tools = await asyncio.to_thread(_page_tools_on)
+        from kiro_crew.member_mate_tools import member_has_ledger_tools
+
+        retro = await asyncio.to_thread(member_has_ledger_tools, member)
+        if retro:
+            from kiro_crew.member_mate_tools import member_has_learn_tool
+
+            open_items = await asyncio.to_thread(open_item_count, slot_key)
+            learn = await asyncio.to_thread(member_has_learn_tool, member)
         # The binding read ran off the loop: a turn may have started meanwhile.
         again, skip = _idle_thread(state, slot_key, member)
         if skip:
@@ -862,7 +971,16 @@ async def fire(state: Any, job: Any) -> str:
         if again is not slot:
             return "skipped: the Bot's thread is not open"
     if cadence == member_goals.CADENCE_HEARTBEAT:
-        has_tools = await asyncio.to_thread(member_has_session_tools, member)
+        from kiro_crew.dashboard.mate_thread_wakes import dispatch_mounted
+
+        # The live session's own mount answer wins, as for the operating-mode
+        # block; the configured one decides only when the session reported none.
+        mounted = dispatch_mounted(state, slot)
+        has_tools = (
+            mounted
+            if mounted is not None
+            else await asyncio.to_thread(member_has_session_tools, member)
+        )
         from kiro_crew.member_mate_tools import member_has_ledger_tools
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
@@ -888,7 +1006,14 @@ async def fire(state: Any, job: Any) -> str:
         )
     else:
         prompt = reminder_prompt(
-            rec, cadence, finished=finished, dashboard=dashboard, page_tools=page_tools
+            rec,
+            cadence,
+            finished=finished,
+            dashboard=dashboard,
+            page_tools=page_tools,
+            retro=retro,
+            open_items=open_items,
+            learn=learn,
         )
     # No tab opened this turn, so only the configured language is known; it
     # replaces the preamble's language sentence (mate_welcome.with_language).
@@ -911,6 +1036,7 @@ async def fire(state: Any, job: Any) -> str:
         human_seen=False,
         mirror_reply_only=cadence == member_goals.CADENCE_HEARTBEAT,
         sound_automation=True,
+        goal_checkin=True,
     )
     return "started"
 

@@ -43,7 +43,7 @@ from kiro_crew.acp import (
 )
 from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_modes
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
-from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on
+from kiro_crew.acp.kas_background_jobs import auto_background_on, jobs_settings, kas_jobs_on
 from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_host_auth import sign_in_refused
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
@@ -69,7 +69,11 @@ from kiro_crew.acp.mcp_start_wait import (
 )
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
-from kiro_crew.acp.runtime_session_create import _add_start_phase
+from kiro_crew.acp.runtime_session_create import (
+    _add_start_phase,
+    _log_mcp_settle_times,
+    _merge_start_phases,
+)
 from kiro_crew.acp.runtime_session_setup import (
     _disable_check_scope,
     _drop_withdrawn_stubs,
@@ -207,6 +211,9 @@ async def load_session(
     ``phases`` takes this load's steps as ``create_session`` takes its own, inside
     the provider's ``session_load``: ``session_load.compose``, ``.rpc``, ``.mode`` and
     ``.mcp_ready``. A load has no start gate, and the park above is in none of them.
+    The steps inside ``compose`` are added with it: ``session_load.compose.mcp`` builds
+    the MCP server array and, on Kiro Agent only, ``.agents`` the agent payload; a load
+    reads no steering.
 
     ``before_send`` is the live MCP re-inject's hook
     (:mod:`~kiro_crew.acp.session_provider_mcp_reinject`): awaited once the request
@@ -336,6 +343,8 @@ async def load_session(
     # A KAS session's stub names, set beside its one overlay lookup.
     worker_stubs: frozenset[str] | None = None
     member_withheld = False
+    compose_steps: dict[str, float] = {}
+    compose_mcp_t0 = time.monotonic()
     if member_session_key:
         # circular import: members' module graph is heavy; resolved at call
         # time, same as create_session().
@@ -455,6 +464,7 @@ async def load_session(
             session_work_dir=session_work_dir,
             stub_token=stub_token,
         )
+    _add_start_phase(compose_steps, "session_load.compose.mcp", compose_mcp_t0)
     mirror_used = mirrored is not None
     if mirror_used:
         # Once, on the array as it will be sent: the member entries above replace
@@ -535,6 +545,7 @@ async def load_session(
             # Read once, before the agent batch and the session head are rendered:
             # their contract follows the value this load states (``contract_jobs_on``).
             kas_jobs = await kas_jobs_on(self, session_key or "", active_agent)
+        compose_agents_t0 = time.monotonic()
         kas_extras = await self._kas_custom_agents(
             active_agent,
             # The grant follows the withhold here too -- see create_session().
@@ -544,6 +555,7 @@ async def load_session(
             session_cwd=session_work_dir,
             **({} if worker_stubs is None else {"worker_stub_names": worker_stubs}),
         )
+        _add_start_phase(compose_steps, "session_load.compose.agents", compose_agents_t0)
         kas_agents = kas_extras.custom_agents
         helper_parent = getattr(kas_extras, "shipped_helper_parent", "")
         payload_snapshot = kas_extras.derived_spec_snapshot
@@ -642,7 +654,12 @@ async def load_session(
             # Background jobs, stated on or off on every KAS load: KAS keeps a value
             # it saved when a load states none (see create_session). The queue below
             # follows what the request stated.
-            load_params = with_client_meta_settings(load_params, jobs_settings(kas_jobs))
+            auto = (
+                await asyncio.to_thread(auto_background_on, session_key or "") if kas_jobs else True
+            )
+            load_params = with_client_meta_settings(
+                load_params, jobs_settings(kas_jobs, auto_move=auto)
+            )
         # The same last word session/new gets, asked before the steps below that
         # read what it returned.
         load_params, agent = self._harness.session_request(
@@ -718,6 +735,7 @@ async def load_session(
             raise McpProjectionUnchanged([*launch_snapshots, *crew_bridged], prereg_clients)
     budget = await self._session_start_budget()
     _add_start_phase(phases, "session_load.compose", compose_t0)
+    _merge_start_phases(phases, compose_steps)
     if parking is not None:
         await self._park_in_start_agent(resume_sid, parking, budget)
     # Before the request, as on session/new, and after the park, whose release
@@ -1137,6 +1155,8 @@ async def load_session(
             await asyncio.shield(self.evict_session(resume_sid))
             raise
 
+    # The MCP start summary a new session writes, timed from the restore request.
+    _log_mcp_settle_times(self, resume_sid, rpc_t0)
     logger.info("Resumed session %s on runtime PID %d", resume_sid, self._pid or 0)
     return handle
 

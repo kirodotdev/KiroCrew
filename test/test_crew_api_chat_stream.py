@@ -1622,6 +1622,10 @@ TURN_STARTS = {
     ("dashboard/chat_turn/slash_commands.py", "_turn_slash_gate"): "a command's turn: opens",
     ("dashboard/crew_api_bot_wake.py", "_run_turn"): "Bot wake: opens",
     ("dashboard/crew_api_responses.py", "_run"): "a /v1/responses turn's chat: not listed",
+    (
+        "dashboard/crew_api_responses.py",
+        "_start_nudge",
+    ): "a json_schema retry in that chat: not listed",
     ("dashboard/crew_api_schedule_runs.py", "_turn"): "a schedule run's chat: not listed",
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): "task run: opens",
     ("dashboard/mate_welcome.py", "dispatch_hidden_turn"): "welcome turn: opens",

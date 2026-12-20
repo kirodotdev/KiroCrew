@@ -377,13 +377,43 @@ def _skill_view(
     return view, search
 
 
+def unattended_view(spec: dict[str, Any]) -> dict[str, Any]:
+    """*spec* without the MCP servers Kiro Crew wrote into it, and the ``tools`` refs to them.
+
+    An entry carrying Kiro Crew's authorship marker (``mcp_provenance.is_marked``) was
+    written into the app's registered file by Kiro Crew, or an edition extending it, and
+    not declared by the app. An unattended task runs only what the app declared, so its
+    agent neither runs nor is judged by such an entry. Every other field is *spec*'s own.
+    """
+    from kiro_crew.apps.agent_turn_limits import _server_ref
+    from kiro_crew.mcp_provenance import is_marked
+
+    servers = spec.get("mcpServers")
+    if not isinstance(servers, dict):
+        return spec
+    marked = {name for name, entry in servers.items() if is_marked(entry)}
+    if not marked:
+        return spec
+    out = {**spec, "mcpServers": {n: e for n, e in servers.items() if n not in marked}}
+    tools = spec.get("tools")
+    if isinstance(tools, list):
+        out["tools"] = [
+            tool
+            for tool in tools
+            if not isinstance(tool, str) or (_server_ref(tool) or ("",))[0] not in marked
+        ]
+    return out
+
+
 def _declared_tools_only(view: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
-    """*view* without the MCP tools and servers the skill view added to *source*.
+    """*view* without the MCP tools and servers the app did not declare in *source*.
 
     An unattended task's agent runs only what the app declared: a tool the gateway adds
     (``@kirocrew-core/skill_search`` and its server) is one more call nobody chose, so
-    its copy leaves it out, and the agent gets no skill search.
+    its copy leaves it out, and the agent gets no skill search. A server Kiro Crew wrote
+    into *source* itself is not the app's declaration either (:func:`unattended_view`).
     """
+    source = unattended_view(source)
     declared = source.get("tools")
     declared_tools = set(declared) if isinstance(declared, list) else set()
     servers = source.get("mcpServers")
@@ -395,7 +425,6 @@ def _declared_tools_only(view: dict[str, Any], source: dict[str, Any]) -> dict[s
             tool
             for tool in tools
             if not (isinstance(tool, str) and tool.startswith("@") and tool not in declared_tools)
-            or tool.startswith("@builtin")
         ]
     view_servers = view.get("mcpServers")
     if isinstance(view_servers, dict):
@@ -695,17 +724,20 @@ def claimed_launch_refusal(app_name: str, provider: object, launch: str) -> str 
 
 # ── KAS: the projection bound to the registered file ────────────────────────
 
-#: Session key -> (app, agent) of the app's own agent the session runs as. The gateway
-#: sets it before an admitted app-owned turn claims its session, and removes it before
-#: any other turn of the key claims one (a slot switched to another agent, or a new
-#: slot created under a deleted one's name), so only an app-owned turn's session is
-#: ever bound. Read by the KAS projection (``acp.harness.kas``). Process-local, like
-#: the sessions it binds. Read under :data:`_KAS_BINDING_LOCK`.
-_KAS_BINDINGS: dict[str, tuple[str, str]] = {}
+#: Session key -> (app, agent, unattended): the app's own agent the session runs as, and
+#: whether an unattended task runs it. The gateway sets it before an admitted app-owned
+#: turn claims its session, and removes it before any other turn of the key claims one
+#: (a slot switched to another agent, or a new slot created under a deleted one's
+#: name), so only an app-owned turn's session is ever bound. Read by the KAS projection
+#: (``acp.harness.kas``) and, for an unattended task, by :func:`unattended_session_stubs`.
+#: Process-local, like the sessions it binds. Read under :data:`_KAS_BINDING_LOCK`.
+_KAS_BINDINGS: dict[str, tuple[str, str, bool]] = {}
 _KAS_BINDING_LOCK = threading.Lock()
 
 
-def bind_session_app_agent(session_key: str, app_name: str, agent: str) -> None:
+def bind_session_app_agent(
+    session_key: str, app_name: str, agent: str, *, unattended: bool = False
+) -> None:
     """Bind *session_key*'s agent *agent* to *app_name*'s registered spec.
 
     KAS takes no agent name: Crew reads the spec it sends. A name the user level
@@ -713,12 +745,13 @@ def bind_session_app_agent(session_key: str, app_name: str, agent: str) -> None:
     stops declaring -- the app switched off between the turn's check and the session
     start -- would fall back to the checkout. A bound session's projection reads the
     registered file by its path instead, and refuses when it is gone
-    (:func:`read_bound_app_spec`).
+    (:func:`read_bound_app_spec`). An *unattended* task's session reads the view that
+    task is judged by (:func:`unattended_view`).
     """
     if not (session_key and app_name and agent):
         return
     with _KAS_BINDING_LOCK:
-        _KAS_BINDINGS[session_key] = (app_name, agent)
+        _KAS_BINDINGS[session_key] = (app_name, agent, unattended)
 
 
 def unbind_session_app_agent(session_key: str) -> None:
@@ -735,13 +768,20 @@ def session_is_app_bound(session_key: str) -> bool:
         return bool(session_key) and session_key in _KAS_BINDINGS
 
 
-def read_bound_app_spec(session_key: str, agent: str) -> dict[str, Any] | None:
+def read_bound_app_spec(
+    session_key: str, agent: str, *, at_spawn: bool = False
+) -> dict[str, Any] | None:
     """The registered spec *session_key*'s *agent* is bound to, or ``None`` when unbound.
 
     Read by its path through the screened, hardened reader and proven to declare
     *agent*, never looked up by name. Raises :class:`AppAgentLaunchError` when the
     bound file is missing, unverifiable or declares another agent: the session must
     not start rather than run a checkout's same-named spec. Does filesystem I/O.
+    An unattended task's binding reads the spec's :func:`unattended_view`, the one its
+    task is judged by. *at_spawn* asks for the spec the session starts from: an attended
+    binding's with its template's spawn-time additions merged
+    (``template_mcp_additions.merge_at_spawn``), an unattended one's with none, since
+    its judgment never reads them.
     """
     if not (session_key and agent):
         return None
@@ -751,5 +791,40 @@ def read_bound_app_spec(session_key: str, agent: str) -> dict[str, Any] | None:
         return None
     from kiro_crew.apps import bridges
 
-    app_name, _ = bound
-    return _read_registered_spec(app_name, agent, bridges._kiro_agents_dir())
+    app_name, _, unattended = bound
+    spec = _read_registered_spec(app_name, agent, bridges._kiro_agents_dir())
+    if unattended:
+        return unattended_view(spec)
+    if at_spawn:
+        from kiro_crew.template_mcp_additions import merge_at_spawn
+
+        return merge_at_spawn(agent, spec)
+    return spec
+
+
+def unattended_session_stubs(
+    session_key: str, stubs: list[dict[str, Any]], launch_spec: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
+    """*stubs* without the broker stubs of servers *session_key*'s unattended task does not run.
+
+    A stub in ``session/new`` or ``session/load`` mounts its server whatever the spec holds, so a
+    session an unattended task's binding holds keeps only the stubs of servers
+    :func:`unattended_view` holds in the ``mcpServers`` of the spec the session runs: *launch_spec*,
+    the launch copy kiro-cli runs, when one is given, else the bound registered spec. A stub of a
+    server the view holds is kept as it is, refusing or not, as in every other session. Every other
+    session's *stubs* are returned as they are. Reading the registered spec raises
+    :class:`AppAgentLaunchError` as :func:`read_bound_app_spec` does, so the session does not start.
+    """
+    with _KAS_BINDING_LOCK:
+        bound = _KAS_BINDINGS.get(session_key)
+    if not (stubs and bound and bound[2]):
+        return stubs
+    spec = launch_spec
+    if spec is None:
+        from kiro_crew.apps import bridges
+
+        spec = _read_registered_spec(bound[0], bound[1], bridges._kiro_agents_dir())
+    servers = unattended_view(spec).get("mcpServers")
+    if not isinstance(servers, dict):
+        return []
+    return [stub for stub in stubs if stub.get("name") in servers]

@@ -554,6 +554,7 @@
             "origin_not_dashboard",
             "other",
             "session_environment",
+            "session_workspace",
             "sharing_disabled"
           ]
         },
@@ -963,6 +964,9 @@
             "nudge.wake",
             "other",
             "skills.select",
+            "voice.addressed"
+          ],
+          "deprecated_values": [
             "tool.risk"
           ]
         },

@@ -40,6 +40,8 @@ const OFF = {
   memoryText: false,
   // And the wake-evidence scope.
   nudgeEvidence: false,
+  // And what is heard near the desktop agent.
+  desktopText: false,
   browser: false,
   browserImages: false,
   // And the prior-conversation ceiling reads 0, which is the least that can leave.
@@ -71,6 +73,8 @@ describe('readConsent', () => {
         // Nor the evidence a waiting loop is watching, which comes from OTHER
         // sessions and so is not covered by any yes about this one.
         nudgeEvidence: false,
+        // Nor what is heard near the desktop agent, which can be other people.
+        desktopText: false,
         browser: false,
         browserImages: false,
         // Nor does it consent to prior turns: an unmentioned ceiling is 0.
@@ -98,10 +102,17 @@ describe('readConsent', () => {
     expect(readConsent({ ...base, nudge_evidence: true }).compaction).toBe(false)
     expect(readConsent({ ...base, compaction: true }).nudgeEvidence).toBe(false)
     expect(readConsent({ ...base, tool_args: true }).nudgeEvidence).toBe(false)
+    // What is heard near the desktop agent reads on the same strict terms, and no
+    // other scope's yes stands for it.
+    expect(readConsent({ ...base, desktop_text: true }).desktopText).toBe(true)
+    expect(readConsent({ ...base, desktop_text: true }).nudgeEvidence).toBe(false)
+    expect(readConsent({ ...base, memory_text: true }).desktopText).toBe(false)
+    expect(readConsent({ ...base, compaction: true }).desktopText).toBe(false)
     for (const sloppy of [undefined, false, 'true', 1, 0, null, [], {}]) {
       expect(readConsent({ ...base, tool_args: sloppy }).toolArgs).toBe(false)
       expect(readConsent({ ...base, memory_text: sloppy }).memoryText).toBe(false)
       expect(readConsent({ ...base, nudge_evidence: sloppy }).nudgeEvidence).toBe(false)
+      expect(readConsent({ ...base, desktop_text: sloppy }).desktopText).toBe(false)
     }
   })
 
@@ -175,6 +186,7 @@ describe('readDecisions', () => {
         compaction: false,
         memoryText: false,
         nudgeEvidence: false,
+        desktopText: false,
         browser: false,
         browserImages: false,
         // Absent from this payload, so the ceiling reads as 0 — the shipped
@@ -190,8 +202,8 @@ describe('readDecisions', () => {
 
   it('reads the whole-transcript scope as an exact true, and never off the narrower one', () => {
     // The widest of the three categories, so the same exactness applies -- and
-    // `tool_args` must NOT grant it: that scope was reviewed as the arguments of the
-    // one call about to run, not as everything the session has run.
+    // `tool_args` must NOT grant it: that scope was reviewed as one tool-call argument,
+    // not as everything the session has run.
     const base = { enabled: true, configured_endpoint: ENDPOINT, permits: true }
     expect(readConsent({ ...base, compaction: true }).compaction).toBe(true)
     expect(readConsent({ ...base, tool_args: true }).compaction).toBe(false)
@@ -289,12 +301,12 @@ describe('readPoints', () => {
         enabled: true,
         points: [
           { id: 'skills.select', needs_scope: null, status: 'active' },
-          { id: 'tool.risk', needs_scope: 'tool_args', status: 'needs_scope' },
+          { id: 'compaction.keep', needs_scope: 'compaction', status: 'needs_scope' },
         ],
       }),
     ).toEqual([
       { id: 'skills.select', lane: null, needsScope: null, status: 'active' },
-      { id: 'tool.risk', lane: null, needsScope: 'tool_args', status: 'needs_scope' },
+      { id: 'compaction.keep', lane: null, needsScope: 'compaction', status: 'needs_scope' },
     ])
   })
 

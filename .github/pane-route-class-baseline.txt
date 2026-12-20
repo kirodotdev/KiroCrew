@@ -40,6 +40,9 @@ DELETE /api/projects/{id}
 DELETE /api/workflows/kas/recipes
 DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
+DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
+DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}
+DELETE /v1/crew/owner/bots/{slug}
 DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}
 DELETE /v1/crew/owner/grants/{grant_id}
@@ -290,6 +293,10 @@ GET /v1/crew/artifacts/{artifact_id}
 GET /v1/crew/artifacts/{artifact_id}/comments
 GET /v1/crew/artifacts/{artifact_id}/versions
 GET /v1/crew/approvals/{approval_id}
+GET /v1/crew/bot-messaging/conversations
+GET /v1/crew/bot-messaging/conversations/{conversation_id}/messages
+GET /v1/crew/bot-messaging/status
+GET /v1/crew/bot-messaging/users
 GET /v1/crew/bots
 GET /v1/crew/bots/{bot_id}/goals
 GET /v1/crew/bots/{bot_id}/reports
@@ -320,6 +327,7 @@ PATCH /api/knowledge/sources/{id}
 PATCH /api/memory/provider/items/{id}
 PATCH /api/security/soft-confirm-allows
 PATCH /v1/crew/artifacts/{artifact_id}
+PATCH /v1/crew/owner/bots/{slug}
 PATCH /v1/crew/owner/grants/{grant_id}
 PATCH /v1/crew/schedules/{schedule_id}
 POST /api/agent-ask/open
@@ -451,6 +459,7 @@ POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
 POST /api/chat/slots/{slot}/terminal-run
 POST /api/chat/work-items/pull
+POST /api/computer-use/desktop-agent/addressed
 POST /api/computer-use/desktop-agent/ask
 POST /api/computer-use/desktop-agent/panel-input
 POST /api/computer-use/desktop-agent/pause
@@ -465,6 +474,7 @@ POST /api/connected-computers/devices/{device_id}/remove
 POST /api/connected-computers/devices/{device_id}/revoke
 POST /api/connected-computers/local/off
 POST /api/connection-proxy
+POST /api/crew-api/turn-result
 POST /api/crons/tools
 POST /api/delete-message
 POST /api/deploy/destroy
@@ -478,6 +488,7 @@ POST /api/guide/agent/observe
 POST /api/guide/agent/start
 POST /api/hooks/agent
 POST /api/instances/{id}/crew-turn
+POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document
 POST /api/knowledge/import
 POST /api/knowledge/ingest
@@ -517,6 +528,7 @@ POST /api/members/{slug}/import-files
 POST /api/members/{slug}/wake
 POST /api/memory/migrate
 POST /api/memory/promote
+POST /api/memory/rate
 POST /api/memory/provider/bench/evalsets
 POST /api/memory/provider/bench/runs
 POST /api/memory/provider/bench/runs/{id}/resume
@@ -625,12 +637,16 @@ POST /v1/conversations/{conversation_id}
 POST /v1/crew/approvals/{approval_id}/decision
 POST /v1/crew/artifacts
 POST /v1/crew/artifacts/{artifact_id}/comments
+POST /v1/crew/bot-messaging/channels
+POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages
+POST /v1/crew/bot-messaging/conversations/{conversation_id}/read
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
 POST /v1/crew/memory/recall
 POST /v1/crew/notifications
 POST /v1/crew/owner/approvals/{approval_id}/decision
+POST /v1/crew/owner/bots/{slug}/avatar
 POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore
 POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
 POST /v1/crew/owner/cards/{card_id}/decision
@@ -673,5 +689,8 @@ PUT /api/members/{slug}/rules
 PUT /api/memory/provider
 PUT /api/projects/{id}
 PUT /api/workflows/definitions/{workflow_ref}/apps
+PUT /v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen
+PUT /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
+PUT /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}
 PUT /v1/crew/owner/bots/{slug}/goals/key-results
 PUT /v1/crew/owner/bots/{slug}/goals/long-term

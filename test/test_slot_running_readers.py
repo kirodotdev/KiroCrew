@@ -284,8 +284,11 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # running turn -> it reports unavailable and the embed hands the
                 # answer back.
                 ("handlers/slot_question.py", "api_chat_slot_question_steer"),
+                # Stop all stops the agent's turn as the chat's Stop does: a slot
+                # with no reserved or running turn has nothing to stop.
+                ("handlers/background_tasks.py", "_stop_wake"),
                 ("handlers/members_thread_turns.py", "api_member_fresh_start"),
-                ("handlers/members_thread.py", "api_member_thread"),
+                ("handlers/members_thread.py", "open_member_thread"),
                 ("handlers/members_roster.py", "_build_roster"),
                 # The session-side delivery entry point: idle queues and drains,
                 # a reserved slot gets the queue or a steer.
@@ -431,6 +434,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         ("openai_compat.py", "api_completions"),
         # One request's turn, started as the dashboard send starts one.
         ("crew_api_responses.py", "_run"),
+        # A json_schema turn's one retry on the same session, started as _run starts it.
+        ("crew_api_responses.py", "_start_nudge"),
         # One schedule run's turn, started as a POST /v1/responses turn is.
         ("crew_api_schedule_runs.py", "_turn"),
         # One wake's turn, started as a grant's POST /v1/responses turn is.

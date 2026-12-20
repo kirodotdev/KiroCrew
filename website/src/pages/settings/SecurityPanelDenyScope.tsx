@@ -161,14 +161,23 @@ export function SetAllRules({ dc, busy, onApply }: { dc: DeniedCommandsData | un
   const movable = rules.filter(hasMovableStop)
   // The server moves only the rules that are on; a rule left off stays off. Off turns them all off.
   const targeted = target === 'off' ? movable : movable.filter(r => r.scope !== 'off')
-  // The server raises each rule to the policy's lowest stop for it.
-  const moves = targeted.filter(r => r.scope !== atLeast(target, r.scope_min))
+  // The stop each rule shows after Apply, as the server reads it back (a rule that
+  // shares a pattern shows the strictest of them); an older gateway sends none, so
+  // the pick raised to the rule's own minimum stands in.
+  const after = (r: DeniedCommandRule | DeniedUserRule): DenyScopeStop | undefined =>
+    r.scope_after?.[target] ?? (targeted.includes(r) ? atLeast(target, r.scope_min) : r.scope)
+  const moves = rules.filter(r => after(r) !== r.scope)
+  // Apply stays open at zero: a rule's own stop can move while a stricter rule with
+  // its pattern keeps the row where it is, and the snapshot does not show own stops.
   const changed = moves.length
-  // Rules the policy holds above the pick, grouped by the stop they go to instead.
+  // Rules the policy holds above the pick, grouped by the stop they show instead:
+  // only a stop the policy's minimum for a rule with this pattern explains, so a
+  // line never names the policy for a stop it did not set.
   const held = new Map<DenyScopeStop, number>()
   for (const r of moves) {
-    const to = atLeast(target, r.scope_min)
-    if (to !== target) held.set(to, (held.get(to) ?? 0) + 1)
+    const to = after(r)
+    const byPolicy = rules.some(o => o.pattern === r.pattern && o.scope_min === to)
+    if (to && to !== target && byPolicy) held.set(to, (held.get(to) ?? 0) + 1)
   }
   const close = () => { setOpen(false); setAck(false); setPicked(false); setTarget(DEFAULT_DENY_STOP) }
   const apply = () => { onApply(target); close() }
@@ -187,7 +196,7 @@ export function SetAllRules({ dc, busy, onApply }: { dc: DeniedCommandsData | un
         footer={
           <>
             <Btn onClick={close}>{i18nT('pages.settings.securityPanel.cancel')}</Btn>
-            <Btn danger={target === 'off'} primary={target !== 'off'} disabled={busy || !picked || changed === 0 || (target === 'off' && !ack)} onClick={apply}>
+            <Btn danger={target === 'off'} primary={target !== 'off'} disabled={busy || !picked || (target === 'off' && !ack)} onClick={apply}>
               {i18nT('pages.settings.securityPanel.denyScope.apply_all', { stop: stopLabel(target) })}
             </Btn>
           </>

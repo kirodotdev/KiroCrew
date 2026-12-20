@@ -107,7 +107,7 @@ Tool permission prompt (same keys as kiro-cli chat):
         dest="continue_chat",
         action="store_true",
         help="Reopen the newest terminal chat started in this directory with the same --agent, "
-        "on KAS or Kiro CLI. Exits 1, starting no new chat, when it cannot be restored "
+        "on KAS. Exits 1, starting no new chat, when it cannot be restored "
         "(unless --or-new)",
     )
     earlier.add_argument(

@@ -87,7 +87,8 @@ import { FACE_FLIGHT_EASE, FACE_FLIGHT_SECS, MembersPageProfileCard, useMembersP
 import { MembersPageRosterColumn, useMembersPageRosterView } from './MembersPageRoster'
 import { MembersPageSidePanel, useMembersPageSidePanel } from './MembersPageSidePanel'
 import { MembersPageThreadColumn, useMembersPageThread, useMembersPageThreadView } from './MembersPageThread'
-import { requestedMateProfileTab, wantsMateSessions } from '../../lib/crewMode'
+import { HiddenWhileChannelOpen } from './botMessaging/BotMessagingColumn'
+import { requestedMateProfileTab, requestedMateSetting, wantsMateSessions } from '../../lib/crewMode'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import { MEMBER_PARAM, ROSTER_DRAWER_UNCOVERED_PX, type GoneNotice, type PostCreateFailure, type ProfileCardOpen } from './membersPageModel'
 import { useMembersPageCrewEditor } from './useMembersPageCrewEditor'
@@ -498,14 +499,15 @@ export default function MembersPage() {
   const openMateSessions = wantsMateSessions(location.state)
   const requestedTab = requestedMateProfileTab(location.state)
   const mateTab = PROFILE_TABS.find(tab => tab === requestedTab) ?? 'sessions'
+  const mateSetting = requestedMateSetting(location.state)
   const mateLeaveGranted = (location.state as { leaveGranted?: boolean } | null)?.leaveGranted === true
   const { openProfile } = profileCard
   useEffect(() => {
     if (!openMateSessions || !urlMember || activeName !== urlMember) return
     navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null })
-    if (mateLeaveGranted || !schedAtStakeRef.current()) { openProfile(mateTab); return }
-    void schedGuardRef.current().then(ok => { if (ok) openProfile(mateTab) })
-  }, [openMateSessions, mateTab, mateLeaveGranted, urlMember, activeName, openProfile, navigate, location.pathname, location.search, schedAtStakeRef, schedGuardRef])
+    if (mateLeaveGranted || !schedAtStakeRef.current()) { openProfile(mateTab, mateSetting); return }
+    void schedGuardRef.current().then(ok => { if (ok) openProfile(mateTab, mateSetting) })
+  }, [openMateSessions, mateTab, mateSetting, mateLeaveGranted, urlMember, activeName, openProfile, navigate, location.pathname, location.search, schedAtStakeRef, schedGuardRef])
   const drawers = useMembersPageDrawers({
     teamsRead, layout, navigate, location, activeName, createOpen, navigationType, active,
   })
@@ -975,11 +977,13 @@ export default function MembersPage() {
           // The pause routes and their read are the owner's, as Import is.
           pauseOpen={!importHeld}
         />
-        <MembersPageSidePanel
-          layout={layout} profileCard={profileCard} drawers={drawers} rosterView={rosterView} thread={thread}
-          sidePanel={sidePanel} profileFlight={profileFlight} navigation={navigation} activeName={activeName}
-          active={active} activeSlug={activeSlug} activeMemberName={activeMemberName}
-        />
+        <HiddenWhileChannelOpen>
+          <MembersPageSidePanel
+            layout={layout} profileCard={profileCard} drawers={drawers} rosterView={rosterView} thread={thread}
+            sidePanel={sidePanel} profileFlight={profileFlight} navigation={navigation} activeName={activeName}
+            active={active} activeSlug={activeSlug} activeMemberName={activeMemberName}
+          />
+        </HiddenWhileChannelOpen>
       </>)}
       </div>
       {/* Edit team (create is hidden for the phase). A saved team opens its

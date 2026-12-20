@@ -69,7 +69,8 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
         if not isinstance(result, dict) or not isinstance(result.get("context"), str):
             error = result.get("error") if isinstance(result, dict) else None
             return f"Error: {error or 'memory recall failed'}\n{took}"
-        return f"{result['context']}\n{took}"
+        # ``ids`` names the store rows a mode listed; notebook entries are not among them.
+        return f"{result['context']}\n{took}{_hint_line(session, bool(result.get('ids')))}"
     filters, warning = parse_filters(args)
     if filters is not None:
         params.update(filters.describe())
@@ -78,6 +79,10 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
         # A field of the document, so the reply stays one JSON value and the
         # field is counted against the reply's size like the rest of it.
         result["took_seconds"] = round(seconds, 1)
+        if _rateable(result) and _hint_shown(session):
+            from kiro_crew.memory_verdicts import RATE_HINT
+
+            result["rate_hint"] = RATE_HINT
     text = recall_json(
         result, ensure_ascii=False, context_cap=3000, mcp_envelope=True, model_facing=True
     )
@@ -86,6 +91,76 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
 
 TOOK = "Took {:.1f} s."
 _monotonic = time.monotonic
+
+
+def _hint_shown(session: str) -> bool:
+    """Whether this session's recall replies carry the rating hint.
+
+    Half of all sessions do (``memory_verdicts.show_hint``), and none whose
+    ``capabilities.memory_writes`` refuses ``memory_rate``: the gate the tool asks
+    first, read here without an audit record, since nothing was refused.
+    shortcut: the gateway's own write gates (an incognito or temporary session,
+    memory writes off in config, an agent's task profile) are not readable here,
+    so such a session still gets the hint and its rating is refused; carry a flag
+    on the recall reply if measure 1 shows those refusals in numbers.
+    """
+    from kiro_crew.memory_verdicts import show_hint
+
+    return show_hint(session) and _writes_permitted(session)
+
+
+def _writes_permitted(session: str) -> bool:
+    """Whether governance lets *session* write memory, as ``memory_rate`` asks it."""
+    from kiro_crew.platform.context import PlatformCompositionError
+
+    try:
+        from kiro_crew.platform.governance_profiles import governance_permits
+
+        decision = governance_permits(
+            "capabilities.memory_writes",
+            "",
+            session_key=session,
+            app=mcp_core._governance_app(),
+            log_warning=False,
+        )
+    except PlatformCompositionError:
+        return False
+    except Exception:
+        # The tool's own ask degrades to permitted on the same failure.
+        return True
+    return bool(getattr(decision, "permitted", True))
+
+
+def _hint_line(session: str, rateable: bool) -> str:
+    """The rating hint as a line after ``Took``, or ``""`` (RFC section 3)."""
+    from kiro_crew.memory_verdicts import RATE_HINT
+
+    return f"\n{RATE_HINT}" if rateable and _hint_shown(session) else ""
+
+
+def _rateable(result: dict[str, Any]) -> bool:
+    """Whether an auto-mode answer holds a fact or episode row of a Crew store.
+
+    Notebook rows (``markdown:<path>``) and a provider's rows (``provider``) cannot
+    be rated; lessons in ``lessons_context`` carry no id.
+    shortcut: read before the reply is bounded, so a reply whose bounding drops
+    every Crew row still carries the hint; read it from the bounded reply if that
+    ever shows up in the measures.
+    """
+    retrieval = result.get("retrieval")
+    if not isinstance(retrieval, dict):
+        return False
+    for group in ("facts", "episodes"):
+        for row in retrieval.get(group) or ():
+            ident = row.get("id") if isinstance(row, dict) else None
+            if (
+                isinstance(ident, str)
+                and ident
+                and not ident.startswith("markdown:")
+                and not row.get("provider")
+            ):
+                return True
+    return False
 
 
 def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
@@ -104,8 +179,10 @@ def _memory_open(args: dict[str, Any]) -> str:
     if not isinstance(record_id, str) or not record_id.strip():
         record_id = args.get("query")
     if isinstance(record_id, str):
-        # The id as a reply prints it, ``[memory:<id>]``, names the same memory.
-        record_id = record_id.strip().removeprefix("[memory:").removesuffix("]")
+        # The id as a reply prints it, ``[memory:<id>@<version>]``, names the same memory.
+        from kiro_crew.memory_verdicts import split_version
+
+        record_id = split_version(record_id)[0].removeprefix("[memory:").removesuffix("]")
     if not isinstance(record_id, str) or not record_id.strip() or len(record_id) > 512:
         return "Error: open needs the id of one memory, as shown in [memory:<id>]"
     if _filtered(args):
@@ -115,8 +192,11 @@ def _memory_open(args: dict[str, Any]) -> str:
     )
     if not session:
         return refusal
+    from kiro_crew.memory_recall_open_render import MEMORY_OPEN
+
     result, seconds = _timed_recall({"mode": "open", "id": record_id.strip()}, session)
-    return f"{render_open(result)}\n{TOOK.format(seconds)}"
+    text = render_open(result)
+    return f"{text}\n{TOOK.format(seconds)}{_hint_line(session, MEMORY_OPEN in text)}"
 
 
 # Leaked tool-call markup leaves tags like ``</rule></invoke>`` at the ends of an
@@ -332,14 +412,30 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
         # cannot read out is a rule nobody can restore -- the row is a tombstone, so
         # this text is the last copy anything can reach.
         shown = "".join(f"\n  - {s}" for s in dropped)
+        # The route sets ``restore_needs_owner`` when this save was not the owner's:
+        # a re-add on such a turn is refused too, so only a turn the user typed
+        # restores one. Either way this rule's own row goes first, through the
+        # Memory page's Delete, which names one row: learn_remove matches a
+        # substring and would also take a longer lesson that contains this rule.
+        restore = (
+            "and a re-add on a turn the user did not type is refused, so only the "
+            "owner can restore one: they delete this rule's own row on the Memory "
+            "page (that Delete removes only that row), then ask for that one in a "
+            "message they type."
+            if d.get("restore_needs_owner") is True
+            else "so restoring one exactly takes the user deleting this rule's own "
+            "row on the Memory page first (that Delete removes only that row; "
+            "learn_remove matches a substring and can take other lessons too), and "
+            "then a re-add of that one; wording that shares few significant words "
+            "with it can coexist."
+        )
         lost = (
             f"\n\nWARNING -- saving this REMOVED {len(dropped)} stored "
             f"lesson{'s' if len(dropped) != 1 else ''} whose wording this rule "
             f"contains or overlaps:{shown}\n"
             "Those are no longer in effect and will not appear in learn_list. Tell the "
             "user which ones were dropped. A verbatim re-add is DECLINED while this "
-            "rule is stored, so restoring one exactly means removing this rule first; "
-            "wording that shares few significant words with it can coexist."
+            f"rule is stored, {restore}"
         )
     lost += _swept_warning(d)
     if outcome == "refused":
@@ -364,6 +460,27 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
                 "agent.role_models.<role>, not in learned memory."
                 f"{lost}"
             )
+        # The store kept the write as a review proposal: wording is not the problem,
+        # so name the proposal and who can act on it instead of suggesting a rewrite.
+        proposal = d.get("proposal_id")
+        if isinstance(proposal, int):
+            if d.get("proposal_restores") is True:
+                return (
+                    f"Lesson was NOT saved{scope_note}: it matches a lesson that was "
+                    "removed earlier, and only the owner can restore a removed lesson. "
+                    f"The memory store kept this write as review proposal {proposal} "
+                    "instead, so the correction is not in effect. Tell the user the "
+                    "lesson was removed earlier and only the owner can bring it back: "
+                    "the owner asks for it in a message they type, and learn_add on "
+                    "that turn restores it."
+                    f"{lost}"
+                )
+            return (
+                f"Lesson was NOT saved{scope_note}: only the owner can change this "
+                f"stored lesson, so the memory store kept the change as review proposal "
+                f"{proposal}. Tell the user they can accept it on the Memory page."
+                f"{lost}"
+            )
         return (
             f"Lesson was NOT saved{scope_note}: the memory store refused this "
             f"value{detail}. Nothing was stored, so the correction is not in effect. "
@@ -385,7 +502,10 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
         winner_line = ""
         if winner:
             winner_where = f" (applies only in {selector})" if selector else ""
-            winner_line = f"\nThe stored lesson that covers it{winner_where}: {winner}"
+            # A keyword match can say the opposite of the submission: name that
+            # winner as the lesson kept, never as one that covers it.
+            kept = "was kept" if reason == "higher_authority_overlap" else "covers it"
+            winner_line = f"\nThe stored lesson that {kept}{winner_where}: {winner}"
         # ``rule`` is the SUBMITTED text, not the stored lesson that claimed the
         # write. The old wording put it directly after "an existing stored lesson
         # already covers it", which reads as a quote OF that stored lesson -- so a
@@ -393,18 +513,23 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
         # not name what it lost to, leaving a blind ``learn_remove`` on a guessed
         # substring as the only recovery. Say which text this is, and name the
         # replace path for a submission that was meant to CORRECT a stale lesson.
-        if reason == "semantic_similarity":
-            # This reason means the stored near-duplicate OUTRANKS the write
+        if reason in ("semantic_similarity", "higher_authority_overlap"):
+            # These reasons mean the stored match OUTRANKS the write
             # (the user's own lesson, or a higher-confidence imported one).
             # Do NOT coach the remove-and-re-add path here: an automated
             # caller following it would delete the row the store just
             # protected and replace it with lower-authority guidance.
+            if reason == "semantic_similarity":
+                match = "a near-identical lesson with higher authority"
+                claim = "already covers it"
+            else:
+                match = "an overlapping lesson with higher authority"
+                claim = "was kept"
             return (
-                f"Lesson was NOT saved{detail}: a near-identical lesson with "
-                f"higher authority (set by the user, or imported at higher "
-                f"confidence) already covers it, and that stored lesson stays "
-                f"in effect. The text below is what was DROPPED -- it is NOT the "
-                f"stored lesson: {rule}{winner_line}\n"
+                f"Lesson was NOT saved{detail}: {match} (set by the user, or "
+                f"imported at higher confidence) {claim}, and that stored lesson "
+                f"stays in effect. The text below is what was DROPPED -- it is NOT "
+                f"the stored lesson: {rule}{winner_line}\n"
                 "Only the user can replace their own lesson; do not remove it on "
                 "their behalf."
                 f"{lost}"
@@ -1071,8 +1196,42 @@ def pinned_memory(name: str, args: dict[str, Any]) -> str:
     return _pin_answer(op, mcp_core._post("/api/pinned-memory", payload, session_key=sk))
 
 
+def memory_rate(name: str, args: dict[str, Any]) -> str:
+    """One verdict on one memory the agent used (RFC rfc-recall-reinforces, section 2).
+
+    A rating is a memory write: refused, storing nothing, wherever ``learn_add`` is.
+    """
+    sk, err = mcp_core.require_strict_session_key(
+        "Error: memory_rate requires an established session"
+    )
+    if err:
+        return err
+    gov = mcp_core._vet_memory_writes_governance(sk, "memory_rate")
+    if gov:
+        return f"Error: {gov}"
+    body = {k: args[k] for k in ("id", "verdict", "replaced_by") if isinstance(args.get(k), str)}
+    d = mcp_core._post("/api/memory/rate", body, session_key=sk)
+    if not isinstance(d, dict):
+        return "Error: the gateway did not answer."
+    if d.get("error"):
+        if d.get("transport_error"):
+            return (
+                f"Error: {d['error']}. The rating may still have been written; do not "
+                "send it again today."
+            )
+        return f"Error: {d['error']}"
+    outcome = d.get("outcome")
+    if not isinstance(outcome, str) or not outcome:
+        return "Error: the gateway did not say what happened."
+    pointer = d.get("replaced_by")
+    if isinstance(pointer, str) and pointer:
+        return f"{outcome}; replaced_by: {pointer}"
+    return outcome
+
+
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
     "memory_recall": memory_recall,
+    "memory_rate": memory_rate,
     "learn_add": learn_add,
     "learn_list": learn_list,
     "learn_remove": learn_remove,
