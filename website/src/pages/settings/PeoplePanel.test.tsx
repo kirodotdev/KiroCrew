@@ -141,7 +141,7 @@ describe('PeoplePanel', () => {
     mount()
     expect(await screen.findByTestId('people-unnamed')).toBeInTheDocument()
     expect(screen.getByText('People cannot be named on this machine')).toBeInTheDocument()
-    expect(screen.getByText(/this operating system cannot prove who each one is/)).toBeInTheDocument()
+    expect(screen.getByText(/This operating system does not report who they are/)).toBeInTheDocument()
     expect(screen.queryByTestId('people-unavailable')).toBeNull()
   })
 
