@@ -18630,7 +18630,7 @@
         "connect_error_invalid_auth": "Slack が保存されたトークンを拒否しました（invalid_auth）。以下のトークンを置き換えてから、「再接続」をクリックしてください。",
         "connect_error_tokens_missing": "Bot トークンまたはアプリレベルトークンがありません。以下で両方を追加してから、「再接続」をクリックしてください。",
         "connect_error_owner_id_missing": "オーナーの Slack メンバー ID がありません。下に追加してから、「再接続」をクリックしてください。",
-        "connect_error_enterprise_validation_failed": "Slack は、このワークスペースが「許可されたエンタープライズ org」に含まれていることを確認できませんでした。リストにワークスペース ID（Enterprise Grid の場合は組織 ID）があることを確認し、「Slack 設定を保存」をクリックしてから、「再接続」をクリックしてください。",
+        "connect_error_enterprise_validation_failed": "この Slack ワークスペースは許可されたエンタープライズ org に含まれていないため、Slack はオフのままです。",
         "connect_error_denied_by_policy": "このマシンのチャネルポリシーで Slack が許可されていません。",
         "connect_error_owner_change_needs_restart": "保存された所有者 Slack メンバー ID は、このゲートウェイが使っているものではありません。所有者を変更するには、ゲートウェイを再起動してください。",
         "connect_error_workspace_switch_needs_restart": "これらのトークンは、このゲートウェイが接続していたものとは別の Slack ワークスペースのものか、ワークスペースを確認できませんでした。ワークスペースを切り替えるには、ゲートウェイを再起動してください。",

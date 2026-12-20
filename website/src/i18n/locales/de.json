@@ -19096,7 +19096,7 @@
         "connect_error_invalid_auth": "Slack hat die gespeicherten Tokens abgelehnt (invalid_auth). Ersetze sie unten und klicke dann auf „Neu verbinden“.",
         "connect_error_tokens_missing": "Das Bot-Token oder das App-Level-Token fehlt. Füge unten beide hinzu und klicke dann auf „Neu verbinden“.",
         "connect_error_owner_id_missing": "Die Slack-Mitglieds-ID des Eigentümers fehlt. Füge sie unten hinzu und klicke dann auf „Neu verbinden“.",
-        "connect_error_enterprise_validation_failed": "Slack konnte nicht bestätigen, dass dieser Workspace unter „Erlaubte Enterprise-Organisationen“ steht. Prüfe, ob die Liste seine Workspace-ID enthält (bei Enterprise Grid seine Organisations-ID), klicke auf „Slack-Einstellungen speichern“ und dann auf „Neu verbinden“.",
+        "connect_error_enterprise_validation_failed": "Dieser Slack-Workspace gehört zu keiner erlaubten Enterprise-Organisation, daher bleibt Slack aus.",
         "connect_error_denied_by_policy": "Eine Kanal-Richtlinie auf diesem Rechner erlaubt Slack nicht.",
         "connect_error_owner_change_needs_restart": "Die gespeicherte Slack-Mitglieds-ID des Eigentümers ist nicht die, die dieses Gateway verwendet. Starte das Gateway neu, um den Eigentümer zu ändern.",
         "connect_error_workspace_switch_needs_restart": "Diese Tokens gehören zu einem anderen Slack-Workspace als dem, mit dem dieses Gateway verbunden war, oder dieser Workspace ließ sich nicht bestätigen. Starte das Gateway neu, um den Workspace zu wechseln.",

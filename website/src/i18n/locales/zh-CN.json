@@ -18630,7 +18630,7 @@
         "connect_error_invalid_auth": "Slack 拒绝了已存储的令牌（invalid_auth）。请在下方替换它们，然后点击“重新连接”。",
         "connect_error_tokens_missing": "缺少 Bot 令牌或应用级令牌。在下方添加两者，然后点击“重新连接”。",
         "connect_error_owner_id_missing": "缺少所有者的 Slack 成员 ID。在下方添加，然后点击“重新连接”。",
-        "connect_error_enterprise_validation_failed": "Slack 无法确认此工作区在“允许的企业组织”中。检查列表中是否有它的工作区 ID（Enterprise Grid 上则为组织 ID），点击“保存 Slack 设置”，然后点击“重新连接”。",
+        "connect_error_enterprise_validation_failed": "此 Slack 工作区不在允许的企业组织中，因此 Slack 保持关闭。",
         "connect_error_denied_by_policy": "此机器上的频道策略不允许 Slack。",
         "connect_error_owner_change_needs_restart": "已保存的所有者 Slack 成员 ID 不是此网关使用的 ID。重启网关以更改所有者。",
         "connect_error_workspace_switch_needs_restart": "这些令牌属于另一个 Slack 工作区，而不是此网关之前连接的工作区，或者无法确认该工作区。重启网关以切换工作区。",

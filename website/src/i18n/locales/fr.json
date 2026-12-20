@@ -19562,7 +19562,7 @@
         "connect_error_invalid_auth": "Slack a rejeté les jetons stockés (invalid_auth). Remplace-les ci-dessous, puis clique sur Reconnecter.",
         "connect_error_tokens_missing": "Le jeton du bot ou le jeton de niveau application manque. Ajoute les deux ci-dessous, puis clique sur Reconnecter.",
         "connect_error_owner_id_missing": "L’ID de membre Slack du propriétaire manque. Ajoute-le ci-dessous, puis clique sur Reconnecter.",
-        "connect_error_enterprise_validation_failed": "Slack n’a pas pu confirmer que cet espace de travail figure dans Organisations Enterprise autorisées. Vérifie que la liste contient son ID d’espace de travail, ou son ID d’organisation sur Enterprise Grid, clique sur Enregistrer les paramètres Slack, puis sur Reconnecter.",
+        "connect_error_enterprise_validation_failed": "Cet espace de travail Slack ne fait pas partie des organisations Enterprise autorisées, donc Slack reste désactivé.",
         "connect_error_denied_by_policy": "Une stratégie de canaux sur cette machine n’autorise pas Slack.",
         "connect_error_owner_change_needs_restart": "L’ID de membre Slack du propriétaire enregistré n’est pas celui qu’utilise cette passerelle. Redémarre la passerelle pour changer de propriétaire.",
         "connect_error_workspace_switch_needs_restart": "Ces jetons appartiennent à un autre espace de travail Slack que celui auquel cette passerelle était connectée, ou cet espace de travail n’a pas pu être confirmé. Redémarre la passerelle pour changer d’espace de travail.",
