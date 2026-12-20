@@ -582,6 +582,24 @@ def _claim_with_one_retry(
     return claim_or_retry
 
 
+async def _codex_folder_held(
+    self: RunEventCoordinator, host: str | None, info: SubagentInfo
+) -> bool:
+    """Whether a run planned on a Codex *host* works in a folder whose Codex project
+    config is held (``project_config_gate.folder_hold``); a failed read says held."""
+    from kiro_crew.acp.types import ACP_BACKEND_CODEX
+    from kiro_crew.agent_sdk import project_config_gate as gate
+
+    # The folder the shared session would open in (``_create_shared_session_impl``).
+    cwd = info.cwd or str(getattr(self._manager._sessions, "_pool_cwd", ""))
+    if host != ACP_BACKEND_CODEX or not cwd:
+        return False
+    try:
+        return await asyncio.to_thread(gate.folder_hold, cwd, ACP_BACKEND_CODEX) is not None
+    except Exception:  # noqa: BLE001 - fail closed: the dedicated start holds the folder
+        return True
+
+
 async def _start_session(
     self: RunEventCoordinator,
     info: SubagentInfo,
@@ -598,6 +616,13 @@ async def _start_session(
     # asked for; ``run_turn`` judges the session that came back once more.
     from kiro_crew import subagent_backend_guards as guards
 
+    if use_session_sharing and await _codex_folder_held(
+        self, guards.planned_host_backend(self, info), info
+    ):
+        # The parent's Codex process holds only its own folder's project config, so a
+        # held folder's run takes its own process, whose start holds that folder's.
+        _sa.logger.info("Subagent %s: a held Codex folder, using a dedicated process", info.id)
+        use_session_sharing = False
     if use_session_sharing:
         from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout as _StartTimeout
         from kiro_crew.agent_sdk.drivers.acp_vocab import (

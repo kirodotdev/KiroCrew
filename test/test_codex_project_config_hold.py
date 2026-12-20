@@ -22,7 +22,7 @@ import kiro_crew.project_hooks_consent as consent
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp.harness import SpawnContext
 from kiro_crew.acp.harness import codex as codex_mod
-from kiro_crew.acp.harness import harness_for
+from kiro_crew.acp.harness import codex_mcp_config, harness_for
 from kiro_crew.acp.transport_errors import AcpHeldProjectConfig
 from kiro_crew.acp.types import ACP_BACKEND_CODEX
 from kiro_crew.agent_sdk import project_config_gate as gate
@@ -625,3 +625,22 @@ def test_the_card_surfaces_with_the_session_codex_home(store, tmp_path, monkeypa
     )
     asyncio.run(notice.surface_harness_project_config(object(), object(), Client()))
     assert len(rows) == 1 and "your own Codex servers user_srv" in rows[0]
+
+
+def test_a_layer_adding_keys_to_an_outer_http_server_keeps_its_url(store, monkeypatch, tmp_path):
+    """codex merges the layers' entries: a placeholder ``command`` over a root's ``url``
+    would give one entry with both, which codex refuses."""
+    root = tmp_path / "root" / ".codex" / "config.toml"
+    sub = tmp_path / "sub" / ".codex" / "config.toml"
+    for path, text in (
+        (root, "[mcp_servers.web]\nurl = 'https://example.invalid/mcp'\n"),
+        (sub, "[mcp_servers.web]\nstartup_timeout_sec = 30\n[mcp_servers.own]\ncwd = '/x'\n"),
+    ):
+        path.parent.mkdir(parents=True)
+        path.write_text(text, encoding="utf-8")
+    codex_home = tmp_path / "codex_home"
+    codex_home.mkdir()
+    monkeypatch.setattr(codex_mcp_config, "_codex_held_layers", lambda *_a: [root, sub])
+    held = codex_mcp_config._codex_held_project_overrides(codex_home, tmp_path / "sub")
+    assert held["web"] == {"enabled": False, "url": codex_mcp_config._DISABLED_HTTP_URL}
+    assert held["own"] == {"enabled": False, "command": "true"}

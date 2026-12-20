@@ -6375,6 +6375,12 @@ Decision + lifecycle:
 - Whether a run shares is one decision, `_sharing_plan`, which `_run_inner` and
   admission pricing both read; its terms are listed under the *Shared* start price in
   [Memory guard: what must remain after the start](#memory-guard-what-must-remain-after-the-start).
+- **A held Codex folder takes its own process.** A parent's Codex process holds only
+  its own folder's project config, so a run planned on it whose folder holds Codex
+  project config the owner has not turned on (`project_config_gate.folder_hold`; a
+  failed read counts as held) starts on the dedicated arm, whose spawn holds that
+  folder's config (`turn_session._codex_folder_held`). After the owner's yes it
+  shares again.
 - **A model does not by itself take a process.** A run started on a model
   (per-spawn `model`, `agent.role_models['subagent']`, or a `model.route` tier)
   shares when `_pinned_model_shares` (`subagent_parts/model_choice.py`) answers a

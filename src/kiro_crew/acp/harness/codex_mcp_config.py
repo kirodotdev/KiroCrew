@@ -237,7 +237,16 @@ def _codex_held_project_overrides(
     """
     overrides: dict[str, dict[str, Any]] = {}
     for config_file in _codex_held_layers(codex_home, work_dir):
-        overrides.update(_read_codex_mcp_disable_overrides(config_file, keep_transportless=True))
+        with_transport = _read_codex_mcp_disable_overrides(config_file)
+        for name, entry in _read_codex_mcp_disable_overrides(
+            config_file, keep_transportless=True
+        ).items():
+            # A layer that only adds keys to a server an outer layer defines keeps that
+            # layer's transport: codex merges them into one entry.
+            if name in with_transport:
+                overrides[name] = entry
+            else:
+                overrides.setdefault(name, entry)
     if not overrides:
         return {}
     overrides = _keep_user_transport(
