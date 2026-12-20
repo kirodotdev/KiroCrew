@@ -634,8 +634,20 @@ def _source_owned_diverged(existing: dict, info: McpServerInfo) -> bool:
     kiro-global and provider scopes but left in place by the ``dict.update``
     merge the kirocrew scope uses. Firing on a retired key would therefore offer
     a sync that repeats on every poll for a server declared in that scope alone.
+
+    ``disabled`` is compared as the mute it means, not verbatim: the rebuild
+    writes a server no scope mutes WITHOUT the key, which is the same answer as
+    the ``false`` a source may spell out (Kiro's documented ``mcp.json`` shape
+    does, for every server).
     """
-    return any(existing.get(key) != value for key, value in info.source_owned.items())
+    return any(
+        (
+            mcp_entry_is_muted(existing) != mcp_entry_is_muted({key: value})
+            if key == "disabled"
+            else existing.get(key) != value
+        )
+        for key, value in info.source_owned.items()
+    )
 
 
 def discover_servers_to_sync() -> list[McpServerInfo]:
