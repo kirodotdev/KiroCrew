@@ -512,6 +512,13 @@ every wheel apply checks the pin again under the update lock before downloading
   available version on stdout when an update is available, and exits non-zero
   when up to date; exit 0 with empty output is a failed check. `apply_command`
   exits 0 on success; non-zero means the apply failed and the install is intact.
+  What a command says is logged redacted, then cut. A check that exits
+  non-zero, or exits 0 with no version, and wrote to stderr logs the first 300
+  characters of it at INFO, on every such check. An apply that succeeds logs
+  the last 300 characters of its stdout at INFO, or only that its stdout
+  reached the 64 KiB the gateway keeps.
+  An apply that exits non-zero logs the first 500 characters of its stderr at
+  ERROR.
   One run may take `_APPLY_TIMEOUT_SECS` (600 s), its exit included: a command
   still running past it, even one that redirects its own output, is stopped and
   the apply reported failed.
