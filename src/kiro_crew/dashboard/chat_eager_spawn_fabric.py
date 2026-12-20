@@ -3,7 +3,9 @@ loaded only with the switch on. It lives outside ``chat_turn``: that package imp
 each of its modules when the runner composes.
 
 With the switch off a pre-warm past main's cap is skipped and one under it takes a
-permit of main's ``asyncio.Semaphore`` (``chat_runner._eager_spawn_sem``).
+permit of main's ``asyncio.Semaphore`` (``chat_runner._eager_spawn_sem``). With it on a
+person's own ``/clear`` respawn also sets ``focus_resume``, beside the focus-driven
+resume prefetch, so that start waits here ahead of the queued BACKGROUND pre-warms.
 """
 
 from __future__ import annotations
