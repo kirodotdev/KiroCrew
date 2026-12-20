@@ -33,11 +33,12 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, Final
 from urllib.parse import quote
 
 from kiro_crew import mcp_panel_snapshot
 from kiro_crew.dashboard_templates.instance import AUTHORED_PAGE_REFUSAL
+from kiro_crew.dashboard_templates.manifest import MAX_FIELDS as MAX_TEMPLATE_FIELDS
 from kiro_crew.mcp_core_parts.gateway import _get, _post
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
 from kiro_crew.mcp_panel_tool_list import (  # noqa: F401 - served as this module's own
@@ -216,7 +217,20 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # fourth key impossible to pass through from here. The gateway refuses one
         # too; this is the half that cannot send it.
         page: dict[str, Any] = {}
+        # A key counts as SENT when it is present, null included: the save route
+        # asks `in`, so a null second page key is refused here exactly as there.
+        if "view" in args and "view_file" in args:
+            return "Error: send the page as `view` or as `view_file`, not both"
+        if "view_file" in args:
+            view_file = args["view_file"]
+            # The page by path: the gateway reads it through its own file gate, so
+            # only the string travels from here.
+            if not isinstance(view_file, str) or not view_file.strip():
+                return "Error: `view_file` must be an absolute path to the page's HTML file"
+            page["view_file"] = view_file
         for key in ("model", "view", "theme"):
+            if key == "view" and "view_file" in page:
+                continue
             part = args.get(key)
             if part is None and key == "theme":
                 # Omitted, or dropped by the client as an empty object: the default look.
@@ -228,9 +242,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 )
             page[key] = part
         # Optional fourth: forwarded only when sent, so a save without it keeps the
-        # stored widgets exactly as it did before widgets existed.
-        widgets = args.get("widgets")
-        if widgets is not None:
+        # stored widgets exactly as it did before widgets existed. A null is not
+        # sent: an MCP client fills an unset optional argument with it.
+        if (widgets := args.get("widgets")) is not None:
             from kiro_crew.widgets_preview import mcp_refusal
 
             # Behind the `widgets` feature preview: refused before the gateway is
@@ -682,7 +696,13 @@ def _render_preview(preview: dict[str, Any]) -> str:
         f"{str(preview.get('title') or '')!r}."
     )
     if isinstance(fields, list) and fields:
-        lines.append(f"It shows: {', '.join(str(f) for f in fields)}.")
+        left_out = preview.get("left_out_count")
+        more = (
+            f", and {left_out} more fields not loaded"
+            if isinstance(left_out, int) and left_out > 0
+            else ""
+        )
+        lines.append(f"It shows: {', '.join(str(f) for f in fields)}{more}.")
     lines.append("")
     lines.append(
         f"dashboard_apply with template_id `{preview.get('template_id')}` puts it live. "
@@ -690,6 +710,10 @@ def _render_preview(preview: dict[str, Any]) -> str:
         "re-read your [DASHBOARD] block before calling dashboard_apply."
     )
     return "\n".join(lines)
+
+
+#: How many unknown requested names one reply echoes back.
+_NAMES_ECHOED: Final[int] = 20
 
 
 def _only_named(payload: dict[str, Any], names: list[str]) -> tuple[dict[str, Any], str]:
@@ -711,11 +735,51 @@ def _only_named(payload: dict[str, Any], names: list[str]) -> tuple[dict[str, An
             and (row.get("field") in wanted or row.get("use_instead") in wanted)
         ],
     }
-    unknown = [name for name in names if name not in on_page]
+    # A requested name the template leaves out is answered on the left-out line.
+    left_out = payload.get("left_out")
+    held = set(left_out) if isinstance(left_out, list) else set()
+    cut["left_out"] = [name for name in dict.fromkeys(names) if name in held]
+    cut["left_out_filtered"] = True
+    unknown = [n for n in dict.fromkeys(names) if n not in on_page and n not in held]
     if not unknown:
         return cut, ""
-    missing = ", ".join(f"`{name}`" for name in unknown)
-    return cut, f"Not a field on your page: {missing}. Its fields are: {', '.join(on_page)}."
+    missing = ", ".join(f"`{name[:64]}`" for name in unknown[:_NAMES_ECHOED])
+    if len(unknown) > _NAMES_ECHOED:
+        missing += f" and {len(unknown) - _NAMES_ECHOED} more"
+    line = f"Not a field on your page: {missing}. Its fields are: {', '.join(on_page)}."
+    count = payload.get("left_out_count")
+    if isinstance(count, int) and isinstance(left_out, list) and count > len(left_out):
+        # The route names only a sample of the left-out fields, so a name past it
+        # cannot be told apart from one the template never declared.
+        line += (
+            f" This template also leaves out {count} fields past the "
+            f"{MAX_TEMPLATE_FIELDS}-field limit and names only {len(left_out)}, so "
+            "such a name may be one of them; either way it is not loaded and a write "
+            "to it is refused."
+        )
+    return cut, line
+
+
+def _left_out_line(payload: dict[str, Any]) -> str:
+    """The fields past the template's ceiling: not loaded, so a write to one is refused.
+
+    The count is exact and the names are the route's bounded sample; after a
+    *names* filter (:func:`_only_named`) only the requested ones are listed.
+    """
+    left_out = payload.get("left_out")
+    count = payload.get("left_out_count")
+    if not isinstance(left_out, list) or not left_out:
+        return ""
+    if not isinstance(count, int) or isinstance(count, bool) or count < len(left_out):
+        count = len(left_out)
+    shown = ", ".join(f"`{n}`" for n in left_out)
+    more = count - len(left_out)
+    if more and not payload.get("left_out_filtered"):
+        shown += f" and {more} more"
+    return (
+        f"Left out ({count} past the {MAX_TEMPLATE_FIELDS}-field limit; not loaded, "
+        f"their cells stay empty): {shown}"
+    )
 
 
 def _render_fields(payload: dict[str, Any], names: list[str] | None = None) -> str:
@@ -749,6 +813,13 @@ def _render_fields(payload: dict[str, Any], names: list[str] | None = None) -> s
         )
         if unknown_line:
             lines.append(unknown_line)
+        # The roster and the left-out line come before any value: a reply cut at the
+        # response limit keeps every name the agent may write and the overflow note.
+        roster = [str(r.get("field")) for r in payload.get("fields") or [] if isinstance(r, dict)]
+        if roster:
+            lines.append(f"Field names ({len(roster)}): {', '.join(roster)}")
+        if left_out_line := _left_out_line(payload):
+            lines.append(left_out_line)
         note = payload.get("upkeep_note")
         if isinstance(note, str) and note:
             lines.append(note)
