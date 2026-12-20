@@ -1477,6 +1477,28 @@ symlink or a copy, never a hard link. Only a REGULAR FILE can carry a second har
 `link(2)` refuses a directory — so every directory leaf is outside this decision by shape
 rather than by judgement.
 
+The gateway's own readers sit outside every mask, so the dashboard file API carries the
+same rule on the descriptor it opened. `_open_checked_file`, the open prefix every
+dashboard file endpoint shares, asks `sandbox.credential_alias_refused()` whether the
+opened file is another name of a file the name check refuses, and refuses a yes as a
+sensitive path. The comparison runs only when the file may have another name: two links
+at the fstat, or the opened path gone, replaced or at two links when looked up again
+(which catches an alias unlinked between the open and the fstat). A single-link file still
+at its path costs one `lstat`. The refused files come from the read gate itself,
+`security.read_gate_disk_targets()`: `_SENSITIVE_HOME_DIRS` and the installed apps'
+credential-mask rows under every root the gate anchors them (both home spellings,
+`KIROCREW_HOME`, the adapter and kiro-cli overrides, each WSL Windows profile,
+`KIROCREW_OS_HOME`), the machine token file, and the keystone artifact parents, plus the
+spawn-time leaves. So `.local_secret`, `security_policy.json`, `~/.npmrc`, `~/.kube/config`
+and any later entry are covered with no second list, and a parity test fails when the
+gate anchors a target this list lacks. A file target matches by inode (a symlinked leaf
+such as a dotfile-managed `.env` by its referent), a directory target (`~/.ssh`, `~/.aws`,
+an app's mask directory) is walked completely, and an artifact parent's `.tmp` / `.lock`
+children are compared. Every doubt refuses: an unreadable source list, a target that
+exists but cannot be stat'ed, a directory that cannot be listed. An ordinary hard-linked
+project file shares no inode with a target and is still served. Pinned by
+`test/test_dashboard_file_read_hardlinked_credential.py`.
+
 Nothing here is silent, and that is part of the decision rather than an accident: a
 tolerated leaf is VISITED and logged, because excluding it from the walk would reproduce on
 the credential leaf exactly the silence the pass exists to end. The warnings are emitted by

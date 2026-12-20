@@ -1,0 +1,2 @@
++56
+read_gate_disk_targets returns the read gate's targets in on-disk case (static rows and app credential-mask rows under every root the gate anchors, the machine token, keystone artifact parents) so the dashboard file reader can recognise a refused file under a hard-link name. Built from the gate's own sources and the shared anchoring helper; no gate decision changes. Exported through the security facade tables.
