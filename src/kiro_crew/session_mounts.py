@@ -206,7 +206,9 @@ def _refuse_engine_config(workdir: str, roots: Sequence[str]) -> None:
     """Refuse a working directory when it, or a folder between it and the grant root
     that holds it (the root included), holds an engine's own settings: the App can
     write all of those folders."""
-    root = next((r for r in roots if workdir == r or _within(workdir, r)), workdir)
+    # The outermost root that holds it, whatever order the roots were given in.
+    holding = [r for r in roots if workdir == r or _within(workdir, r)]
+    root = min(holding, key=len) if holding else workdir
     folder = workdir
     while True:
         found = _kiro_config_entry(folder)
@@ -281,16 +283,20 @@ def recheck(workspace: SessionWorkspace, roots: Sequence[str]) -> SessionWorkspa
     """*workspace* admitted again for one turn, with its working directory pinned now.
     Blocking.
 
-    Refuses a kept *workspace* that its grant would not give now: its roots must still
-    be among *roots*, the folders the grant gives today, and the working directory must
-    still pass :func:`check_workspace`.
+    Refuses a kept *workspace* that its grant would not give now: a kept root that
+    holds its working directory must still be among *roots*, the folders the grant
+    gives today, and the working directory must still pass :func:`check_workspace`
+    against the kept roots still given, the same set it was admitted with less any
+    the grant dropped. A dropped root that does not hold the working directory
+    changes nothing for this conversation.
     """
     now = set(checked_roots(roots)) if roots else set()
-    if not set(workspace.roots) <= now:
+    still = [r for r in workspace.roots if r in now]
+    if not any(_within(workspace.workdir, r) for r in still):
         raise _refuse(
             "workspace_not_granted", "this grant does not give the conversation's folder now"
         )
-    return check_workspace(workspace.workdir, workspace.roots)
+    return check_workspace(workspace.workdir, still)
 
 
 # --- the registry ------------------------------------------------------------------
