@@ -1683,15 +1683,18 @@ front-matter hooks when it is used and runs them with no prompt, a `PreToolUse` 
 before a call Crew then refuses. So each folder from the work dir up to the repository
 root whose `.claude/skills/*/SKILL.md` or `.claude/commands/**/*.md` declares a top-level
 `hooks` key (any quoting or case, a `<<` merge key, or a top-level line the reader cannot
-place as a plain `key:`) gets one held row, `<folder>/.claude/skills`, covered by that
-folder's own `on`. The yes is bound to every such file's path and whole front matter
+place as a plain `key:`; a top-level `- item` after a key is that key's list) gets one
+held row, `<folder>/.claude/skills`, covered by that folder's own `on`. The row shows
+each file's lines that set hooks (`claude_skill_hooks.hook_lines`). The yes is bound to every such file's path and whole front matter
 (consent name `skills`, `project_hooks_consent.CLAUDE_SKILL_HOOKS`, stored under its own
 record key `claude_skill_hook_fingerprints` so a Crew without skill holds, which refuses an
 unknown name in `claude_settings_fingerprints`, still reads every folder's yes): an edited or added hook file asks
 again, a body edit does not. A folder whose skills and commands set no `hooks` holds
 nothing and loads as before; `allowed-tools` and `` !`cmd` `` lines need no hold, since
 Crew's flag-tier `ask` rules outrank them outside `auto` mode. A folder past
-`claude_skill_hooks.MAX_FILES` command files is held with no digest. Skills Claude Code
+`claude_skill_hooks.MAX_FILES` skill and command files, or past `_MAX_KEPT` characters of
+hook front matter, or with a hook front matter that does not close within the first
+MiB, is held with no digest, so no yes covers it. Skills Claude Code
 finds in `.claude/skills` folders below the work dir, the first time it reads a file
 there, are not scanned.
 

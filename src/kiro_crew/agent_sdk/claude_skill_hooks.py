@@ -13,7 +13,7 @@ folder, bound to :func:`scan`'s digest, lets them load. A skill or command witho
 Frontmatter is read without a YAML parser: a top-level key line spelled ``hooks``
 (any quoting or case), a merge key ``<<``, or a top-level line this reader cannot
 place as a plain ``key:`` counts as declaring hooks, so a spelling it does not know
-is held rather than trusted.
+is held rather than trusted. A top-level ``- item`` after a key is that key's list.
 """
 
 from __future__ import annotations
@@ -33,10 +33,13 @@ SKILL_HOOKS_NAME = "skills"
 #: Bytes read from each file. Frontmatter sits at the top; one that does not close
 #: within this is held.
 _MAX_READ = 1024 * 1024
-#: Command files scanned per folder. Past it the folder is held with no digest, so
-#: no yes covers it. shortcut: no real repository ships this many; raise it if one
-#: ever does.
+#: Skill and command files scanned per folder. Past it the folder is held with no
+#: digest, so no yes covers it. shortcut: no real repository ships this many; raise
+#: it if one ever does.
 MAX_FILES = 10000
+#: Characters of hook-declaring front matter kept per folder, in total. Past it the
+#: folder is held with no digest, as past :data:`MAX_FILES`.
+_MAX_KEPT = 4 * 1024 * 1024
 
 _KEY = re.compile(r"""(?:"([^"\\]*)"|'([^']*)'|([^\s:#'"?{\[\]}!&*%|>@`,-][^#]*?))[ ]*:(?:[ ]|$)""")
 _FENCE = "---"
@@ -50,7 +53,9 @@ class SkillHooks:
 
     #: ``(path under .claude, frontmatter text)`` for each, sorted.
     files: tuple[tuple[str, str], ...]
-    #: More command files than :data:`MAX_FILES`: no yes can cover the folder.
+    #: The scan could not read every file whole (more than :data:`MAX_FILES`, more
+    #: than :data:`_MAX_KEPT` kept, or a front matter that does not close within
+    #: :data:`_MAX_READ`): no yes can cover the folder.
     cut: bool = False
 
     @property
@@ -99,25 +104,40 @@ def frontmatter(raw: bytes) -> str | None:
     return _UNCLOSED if len(raw) > _MAX_READ else None
 
 
-def declares_hooks(text: str) -> bool:
-    """Whether frontmatter *text* sets a top-level ``hooks`` key, or may (see module)."""
+def hook_lines(text: str) -> str:
+    """The lines of frontmatter *text* that set ``hooks``, or may (see module), with
+    their values; ``""`` when none do. The card shows these, not the whole text."""
     if text == _UNCLOSED:
-        return True
+        return text
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     if not lines:
-        return False
+        return ""
     indent = len(lines[0]) - len(lines[0].lstrip(" "))
+    kept: list[str] = []
+    taking = have_key = False
     for line in lines:
         lead = len(line) - len(line.lstrip(" "))
-        if lead > indent:
-            continue  # a value's own lines
+        item = line[lead:] == "-" or line[lead:].startswith("- ")
+        if lead > indent or (lead == indent and have_key and item):
+            # A value's own lines, or an indentless list under the key before.
+            if taking:
+                kept.append(line)
+            continue
         match = _KEY.match(line, lead) if lead == indent else None
         if match is None:
-            return True
-        key = next(g for g in match.groups() if g is not None).strip().lower()
-        if key in ("hooks", "<<"):
-            return True
-    return False
+            taking = True
+        else:
+            have_key = True
+            key = next(g for g in match.groups() if g is not None).strip().lower()
+            taking = key in ("hooks", "<<")
+        if taking:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def declares_hooks(text: str) -> bool:
+    """Whether frontmatter *text* sets a top-level ``hooks`` key, or may (see module)."""
+    return bool(hook_lines(text))
 
 
 def _sensitive(path: Path) -> bool:
@@ -134,11 +154,16 @@ def _candidates(claude: Path) -> tuple[list[Path], bool]:
     found: list[Path] = []
     skills = claude / "skills"
     try:
-        found.extend(sorted(p / "SKILL.md" for p in skills.iterdir() if p.is_dir()))
+        for entry in skills.iterdir():
+            if entry.is_dir():
+                found.append(entry / "SKILL.md")
+                if len(found) > MAX_FILES:
+                    return [], True
     except OSError:
         pass
+    found.sort()
     seen: set[str] = set()
-    count = 0
+    count = len(found)
     # Followed like Claude Code follows them; each real folder is read once.
     for root, dirs, names in os.walk(claude / "commands", followlinks=True):
         real = os.path.realpath(root)
@@ -169,6 +194,7 @@ def scan(folder: Path) -> SkillHooks | None:
         return None
     paths, cut = _candidates(claude)
     files: list[tuple[str, str]] = []
+    kept = 0
     for path in paths:
         # A link to a protected file is never read; Crew's sandbox keeps it from
         # Claude Code too.
@@ -176,8 +202,13 @@ def scan(folder: Path) -> SkillHooks | None:
             continue
         raw = _head(path)
         text = frontmatter(raw) if raw is not None else None
-        if text is not None and declares_hooks(text):
-            files.append((path.relative_to(claude).as_posix(), text))
+        if text is None or not declares_hooks(text):
+            continue
+        kept += len(text)
+        if text == _UNCLOSED or kept > _MAX_KEPT:
+            # Not read whole, so no digest can stand for it: held, and no yes covers it.
+            return SkillHooks((), True)
+        files.append((path.relative_to(claude).as_posix(), text))
     if not files and not cut:
         return None
     return SkillHooks(tuple(sorted(files)), cut)

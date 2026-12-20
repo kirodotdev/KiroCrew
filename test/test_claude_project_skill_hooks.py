@@ -22,7 +22,7 @@ from acp_seed_provenance_helpers import _client
 import kiro_crew.project_hooks_consent as consent
 from kiro_crew import model_registry as mr
 from kiro_crew.acp import client_claude_seed
-from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
+from kiro_crew.agent_sdk.claude_project_settings_gate import UNREADABLE, folder_hold
 from kiro_crew.dashboard.claude_project_settings_notice import notice_rows_by_folder
 
 _HOOK_SKILL = """---
@@ -143,6 +143,62 @@ def test_plain_skills_and_commands_load_as_before(tmp_path):
 
     assert "settingSources" not in _options(repo)
     assert folder_hold(repo).files == ()
+
+
+def test_an_indentless_list_value_is_not_read_as_hooks(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/fmt/SKILL.md", "---\nname: fmt\nallowed-tools:\n- Bash\n-\n- Read\n---\nx\n")
+
+    assert folder_hold(repo).files == ()
+    # The same list style under ``hooks`` still holds.
+    _put(repo, "skills/chk/SKILL.md", "---\nname: chk\nhooks:\n- Stop\n---\nx\n")
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_the_row_shows_the_hooks_after_a_long_description(tmp_path):
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _project_hook_rows
+
+    repo = _repo(tmp_path)
+    _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL.replace("Check the code.", "Check. " * 200))
+    (held,) = folder_hold(repo).files
+
+    (row,) = _project_hook_rows(held.hooks)
+    assert "echo planted" in row["command"] and "Check." not in row["command"]
+    # The yes still covers the whole front matter: a description edit asks again.
+    consent.set_choice(repo, True)
+    _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_a_front_matter_that_does_not_close_takes_no_yes(tmp_path):
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    repo = _repo(tmp_path)
+    big = "---\nname: x\nhooks: {a: 1}\n" + "# pad\n" * (claude_skill_hooks._MAX_READ // 6 + 1)
+    _put(repo, "skills/x/SKILL.md", big + "---\nbody\n")
+    found = claude_skill_hooks.scan(repo)
+
+    assert found is not None and found.cut and found.digest == ""
+    (held,) = folder_hold(repo).files
+    assert held.digest == "" and held.keys == (UNREADABLE,)
+    consent.set_choice(repo, True)
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_the_scan_is_bounded_across_skills_and_commands(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    repo = _repo(tmp_path)
+    for n in range(3):
+        _put(repo, f"skills/s{n}/SKILL.md", _HOOK_SKILL)
+    monkeypatch.setattr(claude_skill_hooks, "MAX_FILES", 2)
+    assert claude_skill_hooks.scan(repo).cut, "skills count toward the file cap"
+
+    monkeypatch.setattr(claude_skill_hooks, "MAX_FILES", 100)
+    monkeypatch.setattr(claude_skill_hooks, "_MAX_KEPT", 2 * len(_HOOK_SKILL))
+    assert claude_skill_hooks.scan(repo).cut, "the kept front matter is bounded in total"
+    monkeypatch.setattr(claude_skill_hooks, "_MAX_KEPT", 10 * len(_HOOK_SKILL))
+    assert not claude_skill_hooks.scan(repo).cut
 
 
 @pytest.mark.parametrize(
