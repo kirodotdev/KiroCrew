@@ -92,7 +92,7 @@ What this RFC does not add or change:
 
 The repository owner decided the following points. This RFC designs within them. None of them reverses a recorded decision.
 
-1. **No approval gate or countdown in the first release.** The panel shows each action, an always-visible Stop, and the `tool.risk` note as a badge (a note only).
+1. **No approval gate or countdown in the first release.** The panel shows each action and an always-visible Stop. The `tool.risk` badge first listed here went away when the owner removed that decision point on 2026-12-19, because Approve for me already judges each call.
 2. **The default shortcut** is not Control+Space, Command+Space or Option+Space. It avoids the app's own reservations, and the person can change it at setup.
 3. **One dedicated desktop chat per owner.** It is a normal session on the operator's ACP harness and agent, with model "auto", and it shows in History. Follow-ups continue it; New starts a fresh one.
 4. **A per-person screenshot switch, off by default.** While it is off, only accessibility text leaves the Mac, both on the ACP path and to the decision model, and the panel shows a list of actions instead of a picture.
@@ -198,7 +198,7 @@ The panel loads a compact single-chat route from the dashboard SPA, next to the 
 
 Command+D switches between voice and typing, matching the letter that the layout types. Enter sends. An Esc pressed inside the panel while nothing is running hides the panel.
 
-The step feed shows one row per action, for example "Press 3 in Calculator". Rows come from the desktop chat's tool-call stream (Plan) or from `desktop_agent_step` frames (Realtime). In a trusting session, a step that carries a `tool.risk` note shows a "Risky" badge, with the note in an InfoTip. The badge never blocks anything. With the screenshot switch off, the feed is the whole display.
+The step feed shows one row per action, for example "Press 3 in Calculator". Rows come from the desktop chat's tool-call stream (Plan) or from `desktop_agent_step` frames (Realtime). With the screenshot switch off, the feed is the whole display.
 
 UI copy follows `website/AUTOSDE.yaml` `ui-copy-shows-not-describes` and the 2026-12-13 setup copy record: short imperative labels, with descriptions only in InfoTips.
 

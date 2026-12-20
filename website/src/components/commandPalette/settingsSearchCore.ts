@@ -85,6 +85,14 @@ export interface SettingEntryScore {
 export const DECISIONS_SETTING_ID = 'developer.decisions'
 
 /**
+ * The sub-agent task switch on the Decisions card's model-routing panel (the `tool_args`
+ * scope; the id keeps the label it was first indexed under). Drawn only while
+ * `decisions.model_route_derive` is on, so its entry is offered only then.
+ */
+export const SUB_AGENT_TASKS_SETTING_ID =
+  'developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls'
+
+/**
  * Every registry id the Decisions card owns, the main toggle included.
  *
  * The card is one governed unit: `capabilities.decisions` withdraws every control on it,
@@ -105,7 +113,7 @@ export const DECISIONS_SETTING_IDS: ReadonlySet<string> = new Set([
   // The per-point consent switches. Declared in `settingsManual` because the card draws
   // them from one component labelled by scope, so the extractor cannot see them -- but
   // they are the card's rows and the fleet ceiling withdraws them with it.
-  'developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls',
+  SUB_AGENT_TASKS_SETTING_ID,
   'developer.also-send-the-conversation-and-tool-call-inputs-so-jev-can-score-compaction',
   'developer.also-send-snippets-of-recalled-memories-so-jev-can-drop-the-ones-that-do-not-help',
   // The judge provider and model selects in `DecisionsPointPanel.tsx`, the card's
@@ -242,6 +250,13 @@ export interface SettingsSearchGovernance {
    * withhold it, as on main.
    */
   cursorMotionShown?: boolean
+  /**
+   * Whether `decisions.model_route_derive` is on, from the `['kirocrewConfig']` read:
+   * the Decisions card draws the sub-agent task switch only while it is. A config-only
+   * opt-in the dashboard does not advertise, so, as with `channelsOn`, the entry is
+   * offered only once the read SUCCEEDED and said `true`.
+   */
+  modelRouteDeriveOn?: boolean
 }
 
 /**
@@ -298,6 +313,10 @@ export function settingEntryOffered(
   if (entry.id === TERMINAL_CTRL_COPY_PASTE_SETTING_ID) return !isMac
   if (entry.id === SHOW_CURSOR_MOTION_SETTING_ID) return governance.cursorMotionShown !== false
   if (entry.configKey === SLACK_TOOLS_SWITCH_KEY) return governance.slackToolsShown !== false
+  // A Decisions row too, so the ceiling below still withdraws it.
+  if (entry.id === SUB_AGENT_TASKS_SETTING_ID) {
+    return governance.modelRouteDeriveOn === true && governance.decisionsEnabled
+  }
   if (!DECISIONS_SETTING_IDS.has(entry.id)) return true
   return governance.decisionsEnabled
 }

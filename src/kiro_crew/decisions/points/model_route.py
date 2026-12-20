@@ -1029,9 +1029,8 @@ async def routed_spawn_model(
         rate_of=rate_of,
         # The task is a TOOL-CALL ARGUMENT (the agent wrote it into ``spawn_run``),
         # not text the owner typed, so it may leave the machine only under the
-        # keystone's ``tool_args`` scope -- the consent ``tool.risk`` rides for the
-        # same category -- checked by the gate against the very keystone read that
-        # authorizes the endpoint.
+        # keystone's ``tool_args`` scope, checked by the gate against the very
+        # keystone read that authorizes the endpoint.
         scopes=SPAWN_SCOPES,
     )
     if not routed:
