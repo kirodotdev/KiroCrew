@@ -298,6 +298,20 @@ def test_prefix_on_an_argument_meets_text_that_starts_with_the_value(monkeypatch
     assert lt.trigger_matches(home, ("fs_write",), {"path": os.path.expanduser("~/.ssh/config")})
 
 
+@pytest.mark.parametrize(
+    "path, met",
+    [
+        ("reports/Q1; draft/notes.md", True),
+        ("reports/Q1 & draft/notes.md", False),
+        ("reports/Q1 draft/notes.md", False),
+    ],
+)
+def test_a_value_of_several_commands_meets_an_argument_only_as_written(path, met) -> None:
+    value = "reports/Q1; draft/notes.md"
+    t = lt.parse_trigger({"tool": "fs_write", "arg": "path", "value": value, "match": "prefix"})
+    assert lt.trigger_matches(t, ("fs_write",), {"path": path}) is met
+
+
 def test_a_prefix_pattern_of_several_commands_meets_them_in_a_row() -> None:
     raw = {"tool": "shell", "command": "git add -A && git commit", "match": "prefix"}
     t = lt.parse_trigger(raw)
