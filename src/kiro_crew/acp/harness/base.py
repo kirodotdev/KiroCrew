@@ -212,6 +212,7 @@ class ProcessSession(Protocol):
     _pi_steer_channel: Any
     _unasked_shell_tripwire: bool
     _copilot_mcp_config_path: str
+    _opencode_launch_stamps: dict[str, str]
     _launch_mcp_servers: list[Any] | None
     _mcp_launch_left_out: tuple[Any, ...]
     _mcp_relaunch_pending: bool

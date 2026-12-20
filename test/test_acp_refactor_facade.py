@@ -1401,7 +1401,7 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         for owner, readback in (
             ("kiro_crew.acp.harness.pi", "_verify_pi_gate"),
             ("kiro_crew.acp.harness.deepseek", "_verify_deepseek_gate"),
-            ("kiro_crew.acp.harness.opencode", "_verify_opencode_routing"),
+            ("kiro_crew.acp.harness.opencode", "_opencode_readback_env"),
             # The version gate's probe builds its child's env by the SAME
             # bindings, so the probe's answer describes the environment the
             # read-back and the spawn actually run under.
@@ -1434,6 +1434,7 @@ def test_an_owner_reads_a_facade_only_for_the_listed_seams() -> None:
 #: for the trusted ``pgrep`` lookup, not for the platform test.
 _SPLIT_FROM: dict[tuple[str, str], str] = {
     ("kiro_crew.acp.runtime_process_tree", "walk_observes_descendants"): "_direct_children",
+    ("kiro_crew.acp.harness.opencode", "_opencode_readback_env"): "_verify_opencode_routing",
 }
 
 

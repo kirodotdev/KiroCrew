@@ -10,7 +10,7 @@ children run in :mod:`kiro_crew.acp.harness.opencode`, which hands their stdout 
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -138,6 +138,94 @@ def opencode_v2_routing_document(
     if crew_servers or ambient_mcp:
         merged["mcp"] = {**ambient_mcp, **{k: dict(v) for k, v in crew_servers.items()}}
     return merged, ""
+
+
+@dataclass
+class OpencodeV2Mounts:
+    """Crew's session array as inline v2 config entries."""
+
+    servers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    launches: dict[str, dict[str, Any]] = field(default_factory=dict)
+    names: dict[str, str] = field(default_factory=dict)
+    kept: list[dict[str, Any]] = field(default_factory=list)
+    withheld: list[tuple[str, str]] = field(default_factory=list)
+
+
+def _pairs(raw: Any) -> dict[str, str] | None:
+    if raw is None:
+        return {}
+    if not isinstance(raw, list):
+        return None
+    out: dict[str, str] = {}
+    for pair in raw:
+        if not isinstance(pair, dict) or not isinstance(pair.get("name"), str):
+            return None
+        out[pair["name"]] = str(pair.get("value", ""))
+    return out
+
+
+def opencode_v2_mounts(
+    elements: Collection[Mapping[str, Any]], *, python: str, new_id: Callable[[], str]
+) -> OpencodeV2Mounts:
+    """Turn the session's ``mcpServers`` elements into inline entries with ``codemode: false``.
+
+    A stdio element becomes a launcher entry whose argv carries only a stamp id from
+    *new_id*; its real command and environment go in ``launches`` for the stamp, and
+    ``names`` maps the id back to the server. Every other element is withheld: a
+    remote server's direct mount is not measured on 2.x, and the inline document
+    reaches the harness's shell tool, so it has nowhere private for a URL token.
+    """
+    from kiro_crew.opencode_mcp_launch import MODULE
+
+    out = OpencodeV2Mounts()
+    for element in elements:
+        name = element.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        if name in out.servers:
+            out.withheld.append((name, "another server of this session has the same name"))
+            continue
+        kind = element.get("type")
+        if isinstance(element.get("command"), str) and kind in (None, "stdio"):
+            env = _pairs(element.get("env"))
+            args = element.get("args") or []
+            if env is None or not isinstance(args, list):
+                out.withheld.append((name, "its element is malformed"))
+                continue
+            stamp_id = str(new_id())
+            out.servers[name] = {
+                "type": "local",
+                "command": [python, "-m", MODULE, stamp_id],
+                "codemode": False,
+            }
+            out.launches[stamp_id] = {"argv": [element["command"], *map(str, args)], "env": env}
+            out.names[stamp_id] = name
+        elif kind == "http":
+            out.withheld.append((name, "remote servers are not measured on opencode 2.x"))
+            continue
+        else:
+            out.withheld.append((name, f"opencode 2.x does not mount a {kind or 'stdio'} server"))
+            continue
+        out.kept.append(dict(element))
+    return out
+
+
+def crew_only_native_mounts_refusal(
+    native: Collection[str], kind: str, bin_env_var: str
+) -> tuple[str, str]:
+    """The refusal of a Bot chat, conductor or sub-agent while opencode mounts *native*.
+
+    Those chats run only Crew's servers. On 1.x the operator's are switched off and
+    read back; on 2.x that switch-off is not measured, so the launch refuses.
+    """
+    names = ", ".join(map(repr, native))
+    return (
+        f"opencode 2.x mounts {names} from its own config beside Kiro Crew's servers for a "
+        f"{kind}, which runs only Kiro Crew's, and switching them off is not measured on 2.x",
+        f"Remove {names} from your opencode config (the global or project opencode.json, or "
+        f"OPENCODE_CONFIG_CONTENT), or set {bin_env_var} to an opencode 1.x binary, then "
+        "start a new session.",
+    )
 
 
 def parse_opencode_v2_json(stdout: str) -> Any:

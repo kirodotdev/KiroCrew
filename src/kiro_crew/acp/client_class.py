@@ -381,6 +381,9 @@ class AcpClient:
         # The launch MCP config file this spawn wrote, removed once the session
         # exists (``acp.harness.copilot``, ``acp.harness.strands``).
         self._copilot_mcp_config_path = ""
+        # The opencode 2.x launch stamps this spawn wrote, by server name, until each
+        # is claimed or removed (``acp.client_opencode_session``).
+        self._opencode_launch_stamps: dict[str, str] = {}
         # Length of the notification buffer when the routing write answered: the
         # config reports below it were superseded by that answer.
         self._routing_answer_floor = 0
@@ -1169,6 +1172,9 @@ class AcpClient:
         """The servers this backend's own session MCP array carries ahead of the shared
         entries (``_adapter_session_mcp_servers``): none here."""
         return []
+
+    async def _settle_harness_launches(self) -> None:
+        """Settle the one-use launch files a started session's servers read: none here."""
 
     def _harness_session_meta(self, mcp_servers: list[Any]) -> dict[str, Any] | None:
         """The ``_meta`` envelope a ``session/new`` or restore sends with *mcp_servers*,

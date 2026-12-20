@@ -112,16 +112,17 @@ GOOSE_TOOL_IDS_BY_KIRO_TOOL: dict[str, tuple[str, ...]] = {
     "use_subagent": ("delegate",),
 }
 
-#: kiro-cli tool name -> the opencode tools that do the same job.
+#: kiro-cli tool name -> the opencode tools that do the same job. ``shell`` and
+#: ``subagent`` are the 2.x names of ``bash`` and ``task``.
 OPENCODE_TOOL_IDS_BY_KIRO_TOOL: dict[str, tuple[str, ...]] = {
-    "execute_bash": ("bash",),
+    "execute_bash": ("bash", "shell"),
     "fs_read": ("read", "list"),
     "fs_write": ("write", "edit", "apply_patch", "patch", "multiedit"),
     "grep": ("grep",),
     "glob": ("glob",),
     "web_fetch": ("webfetch",),
     "web_search": ("websearch",),
-    "use_subagent": ("task",),
+    "use_subagent": ("task", "subagent"),
 }
 
 #: kiro-cli tool name -> the Strands harness built-ins that do the same job

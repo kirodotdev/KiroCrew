@@ -75,6 +75,7 @@ from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway.claim import RekeyHandoff, forget_agent_binding, schedule_claim
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
+from kiro_crew.opencode_mcp_launch import claim_marker, failure_marker
 from kiro_crew.sandbox import (
     BoundWorkspaceMismatch,
     release_bound_agent_workspace,
@@ -742,6 +743,17 @@ def _reset_state(self: AcpClient) -> None:
             os.remove(copilot_config)
         except OSError:
             pass
+    # The opencode 2.x launch stamps no server claimed, their claim files, and the
+    # failure markers of those that could not run: a stamp carries a server's
+    # environment, so all three go with the process.
+    stamps = getattr(self, "_opencode_launch_stamps", None) or {}
+    self._opencode_launch_stamps = {}
+    for stamp in stamps.values():
+        for path in (stamp, claim_marker(stamp), failure_marker(stamp)):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
     # A backend that seeds a per-session settings file drops its in-memory claim
     # here; the disk half went with ``_discard_settings_seed`` before this ran.
     self._reset_settings_seed_state()
