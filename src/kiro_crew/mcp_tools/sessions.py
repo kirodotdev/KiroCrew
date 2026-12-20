@@ -694,7 +694,7 @@ def _listing_reply(heading: str, rows: list[tuple[Any, str]], budget: int | None
         if len(name) <= cap:
             return name
         # Redacted whole first: a cut through a credential leaves a fragment that
-        # redaction no longer recognizes.
+        # redaction does not recognize.
         name = mcp_core._redact_history_output(name)
         return name if len(name) <= cap else name[:kept] + _TITLE_CUT
 
