@@ -28,6 +28,9 @@ from kiro_crew.skills_script_refs import marker_for, reconcile_script_references
         ("1. execute ./scripts/check_env.py", "check_env.py"),
         ("1. ./scripts/rotate.sh --dry-run", "rotate.sh"),
         ("1. Collect the logs (./scripts/collect_logs.py) first", "collect_logs.py"),
+        ("1. Run **`./scripts/check_env.py`** first", "check_env.py"),
+        ("1. Run *./scripts/check_env.py* first", "check_env.py"),
+        ("1. Run __`./scripts/rotate.sh`__ now", "rotate.sh"),
     ],
 )
 def test_dot_slash_scripts_citation_is_marked(line, name):
@@ -47,6 +50,7 @@ def test_dot_slash_scripts_citation_of_a_shipped_script_is_unchanged():
         "1. python3 ../scripts/collect_logs.py",
         "1. see src/./scripts/collect_logs.py",
         "1. see src/scripts/foo.py",
+        "1. see foo_./scripts/collect_logs.py",
         "1. see https://example.com/./scripts/collect_logs.py",
         "1. Open https://example.com/view?path=./scripts/collect_logs.py for the docs",
         "1. Open https://example.com/view?path=(./scripts/collect_logs.py) for the docs",

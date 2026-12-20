@@ -13,7 +13,8 @@ anyone to run it:
 - ``scripts/<name>.py`` / ``scripts/<name>.sh`` not inside a longer path, the
   layout every auto-skill ships its scripts under, and ``./scripts/<name>``
   where it starts a word (at the line start or after a space, a quote, a
-  backtick or an opening bracket, with nothing else before it in its word);
+  backtick, an opening bracket or Markdown emphasis (``*``, ``_``), with
+  nothing else before it in its word);
 - an interpreter invocation of a bare name: ``python3 <name>.py``,
   ``bash <name>.sh`` (flags between the two allowed);
 - ``./<name>.py`` / ``./<name>.sh``;
@@ -42,7 +43,7 @@ from kiro_crew.skills_auto_model import _PENDING_DOCUMENT_MAX_BYTES
 _NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:py|sh)(?![\w-]|\.\w)"
 
 _REFERENCE_PATTERNS = (
-    re.compile(rf"(?:(?<![\w./-])|(?<![^\s`'\"(\[<])\./)scripts/({_NAME})"),
+    re.compile(rf"(?:(?<![\w./-])|(?<![^\s`'\"(\[<*_])\./)scripts/({_NAME})"),
     re.compile(rf"(?<![\w./-])(?:python3?|bash|sh|zsh)\s+(?:-{{1,2}}[\w-]+\s+)*({_NAME})"),
     re.compile(rf"(?<![\w./-])\./({_NAME})"),
     re.compile(rf"(?i)\b(?:run|execute|invoke)\s+`?({_NAME})"),
@@ -117,11 +118,12 @@ def _cited_names(line: str) -> list[str]:
     for pattern in _REFERENCE_PATTERNS:
         for match in pattern.finditer(line):
             # ``./scripts/`` is a citation only where its word starts there,
-            # behind nothing but opening quotes, backticks or brackets; inside
+            # behind nothing but opening quotes, backticks, brackets or Markdown
+            # emphasis (``**`./scripts/x.py`**``); inside
             # a longer token (a URL, ``?path=(./scripts/x.py)``) it is not.
             before = line[: match.start()]
             token = "" if not before or before[-1].isspace() else before.split()[-1]
-            if match.group(0).startswith("./scripts/") and token.strip("`'\"([<"):
+            if match.group(0).startswith("./scripts/") and token.strip("`'\"([<*_"):
                 continue
             name = match.group(1)
             if name not in names:
