@@ -126,8 +126,8 @@ def source_at(
             if (repo / rel).is_file():
                 return (repo / rel).read_text(encoding="utf-8"), pkg, rel
             continue
-        listed = gm._git(repo, "ls-tree", "--name-only", rev, "--", rel)
-        if listed.returncode or rel not in listed.stdout.splitlines():
+        listed = gm._git(repo, "ls-tree", "-z", "--name-only", rev, "--", rel)
+        if listed.returncode or rel not in listed.stdout.split("\0"):
             continue
         shown = gm._git(repo, "show", f"{rev}:{rel}")
         if shown.returncode == 0:
