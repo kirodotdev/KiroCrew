@@ -6789,7 +6789,7 @@
       "install_teaser": "휴대폰에서 사용하기",
       "install_teaser_hint": "Tailscale 필요",
       "no_peers": "아직 이 Tailscale 네트워크에 참여한 다른 기기가 없습니다. 휴대폰에 Tailscale을 설치하고 같은 계정으로 로그인하세요.",
-      "peers_offline": "다른 기기들이 이 네트워크에 참여했지만 지금 온라인인 기기는 없습니다. 하나가 연결되면 주소가 로드됩니다.",
+      "peers_offline": "다른 기기가 이 네트워크에 참여했지만 지금은 모두 오프라인이므로, 하나가 연결될 때까지 주소가 열리지 않습니다.",
       "automatic_https": "이 tailnet에 HTTPS가 활성화되면 Tailscale이 비공개 인증서를 자동으로 만들고 갱신합니다.",
       "setting_up": "휴대폰 액세스를 설정하는 중…",
       "setup_action": "설정하고 QR 표시",

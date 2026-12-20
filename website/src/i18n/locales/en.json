@@ -3243,7 +3243,7 @@
       "install_teaser": "Use this on your phone",
       "install_teaser_hint": "needs Tailscale",
       "no_peers": "No other device has joined this Tailscale network yet. Install Tailscale on your phone and sign in with the same account.",
-      "peers_offline": "Your other devices joined this network, but none is online right now. The address loads once one connects."
+      "peers_offline": "Your other devices have joined this network but none is online right now, so the address will not load until one connects."
     },
     "filePathMenu": {
       "copy_failed": "Couldn’t copy the path",

@@ -46,6 +46,7 @@
   "components.modelEffortDropdown.harness_models_failed",
   "components.notifications.crewmateNoteFace.roster_load_failed",
   "components.notifications.notificationDetailPanel.could_not_load_the_whole_result_button_sends_the_cut_text",
+  "components.tailnetMobile.peers_offline",
   "pages.chatSidebar.remote_instances_list_unavailable",
   "pages.chatSidebar.sort_update_failed_detail",
   "pages.chatSteering.switch_error_session_changed",

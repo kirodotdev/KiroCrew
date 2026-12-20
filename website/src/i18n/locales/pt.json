@@ -7023,7 +7023,7 @@
       "install_teaser": "Usar isto no telefone",
       "install_teaser_hint": "requer Tailscale",
       "no_peers": "Nenhum outro dispositivo entrou nesta rede Tailscale ainda. Instale o Tailscale no seu celular e entre com a mesma conta.",
-      "peers_offline": "Seus outros dispositivos entraram nesta rede, mas nenhum está online agora. O endereço carrega assim que um se conectar.",
+      "peers_offline": "Seus outros dispositivos entraram nesta rede, mas nenhum está online agora, portanto o endereço não vai carregar até que um se conecte.",
       "automatic_https": "Depois que o HTTPS for ativado para esta tailnet, o Tailscale criará e renovará automaticamente o certificado privado.",
       "setting_up": "Configurando o acesso pelo telefone…",
       "setup_action": "Configurar e mostrar QR",

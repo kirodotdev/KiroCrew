@@ -7900,7 +7900,7 @@
       "open_dns_admin": "Tailscale DNS ayarlarını aç",
       "open_https_admin": "Tailscale HTTPS ayarlarını aç",
       "open_machines_admin": "Tailscale makinelerini aç",
-      "peers_offline": "Diğer cihazlarınız bu ağa katıldı, ancak şu anda hiçbiri çevrimiçi değil. Biri bağlandığında adres yüklenir.",
+      "peers_offline": "Diğer cihazlarınız bu ağa katıldı ancak şu anda hiçbiri çevrimiçi değil; biri bağlanana kadar adres yüklenmez.",
       "pinned_body": "Yöneticinizin güvenlik ilkesi tailnet erişimini kapalı olarak sabitliyor. Bu panoyu özel bir ağda yayımlamanız gerekiyorsa yöneticinize danışın.",
       "pinned_title": "İlke tarafından engellendi",
       "policy_off_body": "Tailnet ilke gereği kapalı. Bu panoyu özel bir ağda yayımlamanız gerekiyorsa yöneticinize danışın.",

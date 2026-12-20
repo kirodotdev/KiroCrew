@@ -6906,7 +6906,7 @@
       "install_teaser": "Auf dem Telefon nutzen",
       "install_teaser_hint": "benötigt Tailscale",
       "no_peers": "Noch kein anderes Gerät ist diesem Tailscale-Netzwerk beigetreten. Installiere Tailscale auf deinem Telefon und melde dich mit demselben Konto an.",
-      "peers_offline": "Deine anderen Geräte sind diesem Netzwerk beigetreten, aber keines ist gerade online. Die Adresse lädt, sobald eines sich verbindet.",
+      "peers_offline": "Deine anderen Geräte sind diesem Netzwerk beigetreten, aber keines ist gerade online, daher lädt die Adresse erst, wenn eines verbunden ist.",
       "automatic_https": "Nachdem HTTPS für dieses Tailnet aktiviert wurde, erstellt und erneuert Tailscale das private Zertifikat automatisch.",
       "setting_up": "Telefonzugriff wird eingerichtet…",
       "setup_action": "Einrichten & QR-Code anzeigen",
