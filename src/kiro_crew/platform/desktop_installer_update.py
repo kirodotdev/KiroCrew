@@ -955,12 +955,13 @@ try {
   # Then every other process still running from the install directory (a CLI
   # shell, a worker the gateway left), within the same bound: Windows will not
   # replace an executable or DLL that is still loaded, and a silent installer
-  # that skips one leaves a tree of two versions behind.
+  # that skips one leaves a tree of two versions behind. A blocker is named by
+  # its image and pid, never its command line, which can carry a secret.
   $prefix = $InstallDir.TrimEnd('\') + '\'
   while ($true) {
     $busy = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })
     if ($busy.Count -eq 0) { break }
-    if ((Get-Date) -gt $deadline) { throw "process $(($busy | ForEach-Object { $_.ProcessId }) -join ',') still runs from the install directory" }
+    if ((Get-Date) -gt $deadline) { throw "process $(($busy | ForEach-Object { '{0} (pid {1})' -f $_.Name, $_.ProcessId }) -join ', ') still runs from the install directory" }
     Start-Sleep -Seconds 2
   }
   # The installer that runs is a COPY in a fresh directory whose ACL admits only
