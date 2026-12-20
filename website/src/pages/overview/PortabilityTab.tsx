@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
+import { Link } from 'react-router-dom'
 import { Download, Upload, FileArchive, AlertCircle, CheckCircle, Loader2 } from 'lucide-react'
 import { Card, CardTitle } from '../../components/ui'
 import SimpleSelect from '../../components/SimpleSelect'
@@ -32,6 +33,8 @@ interface ImportResult {
   errors: string[]
   /** What the import did with the archive's chats (`chatImportLines`); absent when it carried none. */
   chats?: string[]
+  /** The archive's MCP server list was skipped (`mcp_server_list_skipped`). */
+  mcpSkipped?: boolean
 }
 
 /** Non-empty strings only; anything else a stored record holds is dropped. */
@@ -44,9 +47,9 @@ export function readCarriedImportResult(): ImportResult | null {
   try {
     const raw: unknown = JSON.parse(sessionStorage.getItem(IMPORT_RESULT_KEY) ?? 'null')
     if (!raw || typeof raw !== 'object') return null
-    const { msg, warnings, errors, chats } = raw as { msg?: unknown; warnings?: unknown; errors?: unknown; chats?: unknown }
+    const { msg, warnings, errors, chats, mcpSkipped } = raw as { msg?: unknown; warnings?: unknown; errors?: unknown; chats?: unknown; mcpSkipped?: unknown }
     if (typeof msg !== 'string' || !msg) return null
-    return { msg, warnings: storedStrings(warnings), errors: storedStrings(errors), chats: storedStrings(chats) }
+    return { msg, warnings: storedStrings(warnings), errors: storedStrings(errors), chats: storedStrings(chats), mcpSkipped: mcpSkipped === true }
   } catch {
     return null
   }
@@ -323,6 +326,9 @@ export function chatImportLines(summary: Record<string, unknown>): string[] {
   return lines
 }
 
+/** Where MCP servers are added (`shell/routes` sends `/mcp` here). */
+const MCP_SERVERS_PATH = '/capabilities?tab=mcp-servers'
+
 /** A status line for a warning the call still succeeded through. */
 function WarnLine({ msg, testId }: { msg: string; testId: string }) {
   if (!msg) return null
@@ -346,6 +352,7 @@ export default function PortabilityTab() {
   const [exportAppsWarning, setExportAppsWarning] = useState('')
   const [exportChatsSkipped, setExportChatsSkipped] = useState('')
   const [importWarnings, setImportWarnings] = useState<string[]>(carried?.warnings ?? [])
+  const [importMcpSkipped, setImportMcpSkipped] = useState(carried?.mcpSkipped === true)
   const [importErrors, setImportErrors] = useState<string[]>(carried?.errors ?? [])
   const [preview, setPreview] = useState<Manifest | null>(null)
   const [previewError, setPreviewError] = useState('')
@@ -443,6 +450,7 @@ export default function PortabilityTab() {
     setPickedTemplates([])
     setImportStatus({ type: 'idle', msg: '' })
     setImportWarnings([])
+    setImportMcpSkipped(false)
     setImportErrors([])
     setChatLines([])
     if (!file) return
@@ -482,6 +490,7 @@ export default function PortabilityTab() {
 
     setImportStatus({ type: 'loading', msg: i18nT('pages.overview.portabilityTab.importing') })
     setImportWarnings([])
+    setImportMcpSkipped(false)
     setImportErrors([])
     setChatLines([])
     const fd = new FormData()
@@ -561,9 +570,7 @@ export default function PortabilityTab() {
         if (summary.config_documents_kept === true) {
           warnings.push(i18nT('pages.overview.portabilityTab.import_config_documents_kept'))
         }
-        if (summary.mcp_server_list_skipped === true) {
-          warnings.push(i18nT('pages.overview.portabilityTab.import_mcp_server_list_skipped'))
-        }
+        const mcpSkipped = summary.mcp_server_list_skipped === true
         const keptSecurity = keptSecuritySettings(summary.security_settings_kept)
         if (keptSecurity.length) {
           warnings.push(i18nT('pages.overview.portabilityTab.import_security_settings_kept', {
@@ -574,6 +581,7 @@ export default function PortabilityTab() {
         const msg = i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count: importedItemCount(summary.items) })
         const chats = [...templateLines, ...chatImportLines(summary)]
         setImportWarnings(warnings)
+        setImportMcpSkipped(mcpSkipped)
         setImportErrors(errors)
         setChatLines(chats)
         setImportStatus({ type: 'ok', msg })
@@ -591,7 +599,7 @@ export default function PortabilityTab() {
           // Said before the reload, so the page does not just blink: the full
           // result is re-shown from sessionStorage once the next load mounts.
           setImportStatus({ type: 'ok', msg: i18nT('pages.overview.portabilityTab.import_reloading_display_settings') })
-          carryImportResult({ msg, warnings, errors, ...(chats.length ? { chats } : {}) })
+          carryImportResult({ msg, warnings, errors, ...(chats.length ? { chats } : {}), ...(mcpSkipped ? { mcpSkipped } : {}) })
           window.location.reload()
         }
       } else {
@@ -917,8 +925,19 @@ export default function PortabilityTab() {
             ))}
           </div>
         )}
-        {importWarnings.length > 0 && (
+        {(importWarnings.length > 0 || importMcpSkipped) && (
           <div className="flex flex-col items-start">
+            {importMcpSkipped && (
+              <div role="status" data-testid="portability-import-warning" className="mt-3 text-[12px] inline-flex items-start gap-1 text-warn">
+                <AlertCircle size={12} className="mt-0.5 shrink-0" />
+                <span>
+                  {i18nT('pages.overview.portabilityTab.import_mcp_server_list_skipped')}{' '}
+                  <Link to={MCP_SERVERS_PATH} className="underline hover:text-accent transition-colors">
+                    {i18nT('pages.overview.portabilityTab.import_mcp_server_list_open')}
+                  </Link>
+                </span>
+              </div>
+            )}
             {importWarnings.map((w, i) => <WarnLine key={i} msg={w} testId="portability-import-warning" />)}
           </div>
         )}

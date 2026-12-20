@@ -1990,8 +1990,8 @@ outsider can do AND the owner sets it back in one step; the rest of the document
 imports as it is. Both sides are judged on what the product LOADS from them: each
 side's two documents are merged and repaired by the read stage's own
 `loader_pipeline.normalize_read_document` and built by `build_config` (hooks through
-`HooksConfig.from_dict`), in memory, with the build's sticky degraded-section set put
-back afterwards. So legacy sections and spellings (`wechat`, `yolo`), defaults,
+`HooksConfig.from_dict`), in memory, with a degraded-section record of its own
+(`build_config_with_record`), so the process-wide one is never read or extended. So legacy sections and spellings (`wechat`, `yolo`), defaults,
 platform defaults (`unsandboxed_exec_platform_default()`) and value coercion read
 exactly as at load, and a value the loader drops reads as the loader reads it. A
 credential is compared on the raw documents, since the build may fill it from the
@@ -2004,9 +2004,9 @@ the loader reads, and the archive side is loaded again; a key still looser gets 
 install's loaded value written into the layer the loader reads last
 (`config.local.json` when installed). When four passes do not settle it
 (`archive_security_holdback.Unsettled`), or when this install's own config cannot be
-read, the archive's config documents are not installed at all: this install's are
-staged back as the loader reads them (the endorsed copy where the sandbox seals the
-file, so a pending edit is not installed), the summary says
+read, the archive's config documents are not installed at all: their staged copies
+are removed, so the swap skips them and this install's files stay exactly as they are
+on disk (pending edits included; nothing reads them), the summary says
 `config (kept as it is: <reason>)`, names every held key the archive set and sets
 `config_documents_kept`, which the dashboard shows as its own warning line
 (`import_config_documents_kept`). A Replace compares and swaps under the config write
@@ -2378,7 +2378,7 @@ runs three stages in `config/loader_pipeline.py`, each callable on its own:
 | Stage | Does | Never does |
 |---|---|---|
 | `read_config_document() -> ConfigDocument` | Draws the load-order ticket, takes one fingerprint stat pass of both files, and serves the cache entry that fingerprint names or reads, merges, repairs, validates, clamps and caches the document (a security clamp that fires records a SEL event; a repair that drops the `agents` value or an agents entry sets `agents_repaired`, which marks `agents` degraded for that load only and rides the cache entry, so a crewmate it drops does not read as deleted and a fixed file stops deferring the live appliers). Reports superseded defaults, and on a disk read decides which ones are adoptable and whether the legacy `skills.lazy_load` rewrite is due. | Raise for a missing, unreadable or malformed file, or write a config file. |
-| `build_config(doc, config_cls=KiroCrewConfig) -> KiroCrewConfig` | Reads `doc` and the process-wide sticky set of degraded-section observations, and extends that set. Extracts and degrades every section, runs the section builders, assembles the config and captures unknown sections and keys from the base view. Applies the fail-closed overrides for what it finds degraded itself or the sticky set records: Temporary memory mode for a degraded dashboard section or file, and publish denial for a malformed narrowing. An unloaded document (neither file read) gives the field defaults plus the seeded default crew, with the project-skills off-switch an unreadable file leaves. | Any filesystem I/O, a read-stage repair (the agent off-switch coercion, validation, the security clamp), or the write-back. |
+| `build_config(doc, config_cls=KiroCrewConfig) -> KiroCrewConfig` | Reads `doc` and the degraded-section record (`resolution.degraded_record()`: the process-wide sticky set, or the set `build_config_with_record(doc, observed)` installs for its call, per context, which an import's comparison uses so an archive never marks the running process), and extends it. Extracts and degrades every section, runs the section builders, assembles the config and captures unknown sections and keys from the base view. Applies the fail-closed overrides for what it finds degraded itself or the sticky set records: Temporary memory mode for a degraded dashboard section or file, and publish denial for a malformed narrowing. An unloaded document (neither file read) gives the field defaults plus the seeded default crew, with the project-skills off-switch an unreadable file leaves. | Any filesystem I/O, a read-stage repair (the agent off-switch coercion, validation, the security clamp), or the write-back. |
 | `persist_write_back(cfg, doc)` | Returns at once for an unloaded document. Otherwise decides the pending migrations, seeds the default crew and `default_agent` into `cfg`, writes the delta under the lock, moves `cfg` to each confirmed adoption, records the `connections_ui` marker, and drops the cache when an adoption did not land. | Write after a load that degraded a section, create `config.json` (a home with only `config.local.json` keeps a crew the load seeds in memory), or raise. |
 
 A `ConfigDocument` carries what the read tells the later stages: the ticket, the

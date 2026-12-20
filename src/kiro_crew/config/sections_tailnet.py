@@ -9,7 +9,7 @@ import logging
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta, _safe_bool, _safe_dict, _safe_int
-from kiro_crew.config.resolution import _OBSERVED_DEGRADED_SECTIONS, DEGRADED_TAILSCALE
+from kiro_crew.config.resolution import DEGRADED_TAILSCALE
 from kiro_crew.config.sections_defaults import SectionReader
 
 logger = logging.getLogger("kiro_crew.config.loader")
@@ -183,7 +183,9 @@ def _tailscale_config_from(
         # it, which is the absent-versus-malformed line this whole fix turns on.
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
-        _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
+        from kiro_crew.config.resolution import degraded_record
+
+        degraded_record().add(DEGRADED_TAILSCALE)
         _warn_agent_field_once(
             "config: 'dashboard.tailscale' is not a JSON object (got %s) — the "
             "tailnet login allowlist is unknown, so tailnet peers are DENIED "
@@ -210,7 +212,9 @@ def _tailscale_config_from(
         # to enable was garbled but whose list of who to admit was not.
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
-        _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
+        from kiro_crew.config.resolution import degraded_record
+
+        degraded_record().add(DEGRADED_TAILSCALE)
         _warn_agent_field_once(
             "config: 'dashboard.tailscale.trust_identity' is not a boolean (got "
             "%s) — it is the switch for the tailnet login allowlist, so the "
@@ -241,7 +245,9 @@ def _tailscale_config_from(
         # trust_identity was lost in the same edit would say nothing at all.
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
-        _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
+        from kiro_crew.config.resolution import degraded_record
+
+        degraded_record().add(DEGRADED_TAILSCALE)
         _warn_agent_field_once(
             "config: 'dashboard.tailscale.allowed_logins' is not a list (got "
             "%s) — the tailnet login allowlist is unknown, so tailnet peers "
@@ -272,7 +278,9 @@ def _tailscale_config_from(
         # outage in the middle of a config repair.
         if degraded is not None:
             degraded.add(DEGRADED_TAILSCALE)
-        _OBSERVED_DEGRADED_SECTIONS.add(DEGRADED_TAILSCALE)
+        from kiro_crew.config.resolution import degraded_record
+
+        degraded_record().add(DEGRADED_TAILSCALE)
         _warn_agent_field_once(
             "config: 'dashboard.tailscale.allowed_logins' carries entr(y/ies) "
             "that are not non-empty strings — the tailnet login allowlist is "

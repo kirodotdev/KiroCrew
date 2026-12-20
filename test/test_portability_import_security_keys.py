@@ -801,3 +801,73 @@ def test_a_kept_config_is_flagged_for_the_page(tmp_path):
     assert (mc / "config.json").read_text() == "not json"
     assert summary["config_documents_kept"] is True
     assert "security_settings_kept" not in summary
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_keeping_config_whole_never_reads_or_rewrites_this_installs_files(tmp_path):
+    """An overlay this install cannot read keeps both documents: nothing re-reads it (the
+    import does not fail), and the base, edited on disk, stays byte for byte."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    base = '{"agent": {"sandbox": "strict", "model": "edited-on-disk"}}'
+    (mc / "config.json").write_text(base)
+    overlay = mc / "config.local.json"
+    overlay.write_text('{"agent": {}}')
+    overlay.chmod(0)
+    if os.access(overlay, os.R_OK):
+        pytest.skip("this user reads any file (root)")
+    archive = {
+        "config.json": {"agent": {"sandbox": "off"}},
+        "config.local.json": {"agent": {"model": "m"}},
+    }
+    try:
+        summary = _import(mc, _zip(tmp_path / "a.zip", archive), "replace")
+    finally:
+        overlay.chmod(0o600)
+
+    assert (mc / "config.json").read_text() == base
+    assert overlay.read_text() == '{"agent": {}}'
+    assert summary["config_documents_kept"] is True
+
+
+class _RecordingSet(set):
+    """A set that remembers every ``add``."""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*args)
+        self.added: list[str] = []
+
+    def add(self, item: str) -> None:
+        self.added.append(item)
+        super().add(item)
+
+
+def test_the_comparison_build_never_touches_the_process_degraded_record(monkeypatch):
+    """An archive's malformed sections are recorded in the comparison's own set, never
+    in the one a concurrent live load or publish request reads."""
+    from kiro_crew.config import loader_pipeline, resolution, sections_tailnet
+
+    shared = _RecordingSet()
+    for module in (resolution, loader_pipeline, sections_tailnet):
+        if hasattr(module, "_OBSERVED_DEGRADED_SECTIONS"):
+            monkeypatch.setattr(module, "_OBSERVED_DEGRADED_SECTIONS", shared)
+
+    holdback._load({"publish": {"allowed_destinations": [1]}, "dashboard": []}, {})
+
+    assert shared.added == []
+
+
+def test_the_comparison_build_does_not_read_the_process_degraded_record(monkeypatch):
+    """A degradation this gateway recorded (its dashboard) must not shape the archive's
+    loaded values."""
+    from kiro_crew.config import loader_pipeline, resolution
+
+    shared = {"dashboard"}
+    for module in (resolution, loader_pipeline):
+        if hasattr(module, "_OBSERVED_DEGRADED_SECTIONS"):
+            monkeypatch.setattr(module, "_OBSERVED_DEGRADED_SECTIONS", shared)
+
+    cfg, _hooks = holdback._load({"dashboard": {"default_memory_mode": "persistent"}}, {})
+
+    assert cfg.dashboard.default_memory_mode == "persistent"
+    assert shared == {"dashboard"}

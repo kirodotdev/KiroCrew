@@ -194,37 +194,34 @@ def _load(base: dict, overlay: dict) -> tuple[Any, Any]:
     """The config and hooks config the product would load from *base* and *overlay*.
 
     In memory: the documents are copied, merged and repaired the way a disk read does,
-    then built. The build's process-wide degraded-section observations are put back
-    afterwards, so judging an archive leaves the running gateway's state as it was.
+    then built with a degraded-section record of its own, so judging an archive never
+    touches the running gateway's.
     """
-    from kiro_crew.config import resolution
     from kiro_crew.config.loader_pipeline import (
         ConfigDocument,
-        build_config,
+        build_config_with_record,
         normalize_read_document,
     )
     from kiro_crew.hook_runtime.hook_types import HooksConfig
 
     base, overlay = copy.deepcopy(base), copy.deepcopy(overlay)
     data = _deep_merge(base, overlay) if overlay else base
-    observed = set(resolution._OBSERVED_DEGRADED_SECTIONS)
-    try:
-        repaired = normalize_read_document(data)
-        cfg = build_config(
-            ConfigDocument(
-                ticket=0,
-                path=Path(_JSON),
-                data=data,
-                loaded=bool(base or overlay),
-                content_digest=None,
-                overlay=overlay,
-                overlay_keys=frozenset(overlay),
-                agents_repaired=repaired,
-            )
-        )
-    finally:
-        resolution._OBSERVED_DEGRADED_SECTIONS.clear()
-        resolution._OBSERVED_DEGRADED_SECTIONS.update(observed)
+    repaired = normalize_read_document(data)
+    cfg = build_config_with_record(
+        ConfigDocument(
+            ticket=0,
+            path=Path(_JSON),
+            data=data,
+            loaded=bool(base or overlay),
+            content_digest=None,
+            overlay=overlay,
+            overlay_keys=frozenset(overlay),
+            agents_repaired=repaired,
+        ),
+        # Its own record: an archive's malformed section must not mark the running
+        # gateway degraded, nor read what the gateway has recorded.
+        set(),
+    )
     hooks_raw = cfg.hooks if isinstance(cfg.hooks, dict) else {}
     return cfg, HooksConfig.from_dict(hooks_raw)
 

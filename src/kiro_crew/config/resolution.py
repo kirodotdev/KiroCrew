@@ -7,6 +7,7 @@ validation modules.
 
 from __future__ import annotations
 
+import contextvars
 import difflib
 import hashlib
 import logging
@@ -806,6 +807,20 @@ def tailnet_effective_allowed_logins(
 #: the same ceremony every other boot-time config decision already requires.
 _OBSERVED_DEGRADED_SECTIONS: set[str] = set()
 
+#: A build that judges a document this process does not run (an import's comparison)
+#: records into, and reads from, its own set instead (``build_config(observed=...)``),
+#: so it never adds to or reads the process-wide record. Per context, so a live load
+#: on another thread keeps the shared one.
+_DEGRADED_RECORD: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
+    "kiro_crew_degraded_record", default=None
+)
+
+
+def degraded_record() -> set[str]:
+    """The set a build records degraded sections in: its own, else the process-wide one."""
+    own = _DEGRADED_RECORD.get()
+    return _OBSERVED_DEGRADED_SECTIONS if own is None else own
+
 
 def observed_degraded_sections() -> frozenset[str]:
     """Every degradation this process has observed, read-only (see above).
@@ -865,7 +880,7 @@ def _coerced_section(data: dict, key: str, degraded: set[str]) -> dict:
     if isinstance(value, dict):
         return value
     degraded.add(key)
-    _OBSERVED_DEGRADED_SECTIONS.add(key)
+    degraded_record().add(key)
     # Once per disk read of the config files: ``load()`` runs this on every call.
     from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
 

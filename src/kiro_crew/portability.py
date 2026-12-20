@@ -429,7 +429,7 @@ def _hold_back_security_settings(
     if reason:
         # Nothing this install's own value is known for, or could be kept, is installed:
         # its config documents stay as they are, byte for byte.
-        _keep_live_config_documents(snap, mc, installed)
+        _keep_live_config_documents(snap, installed)
         held = [k for k in holdback.HELD_KEYS if holdback.sets_key(installed.values(), k)]
         summary["items"].append(f"config (kept as it is: {reason})")
         summary["config_documents_kept"] = True
@@ -444,36 +444,16 @@ def _hold_back_security_settings(
     summary["security_settings_kept"] = held
 
 
-def _keep_live_config_documents(snap: Path, mc: Path, names: Iterable[str]) -> None:
-    """Stage this install's own copy of each config document in *names* over the
-    archive's, so a Replace installs it back unchanged; one this install lacks is not
-    staged at all."""
-    from kiro_crew.config import loosening_provenance
-    from kiro_crew.config.loader_document import _config_text_bytes
+def _keep_live_config_documents(snap: Path, names: Iterable[str]) -> None:
+    """Unstage the archive's copy of each config document in *names*.
 
+    A Replace skips a core file the staging does not hold (``snapshot_restore``), so
+    this install's files stay exactly as they are on disk, pending edits included,
+    and nothing here reads them: an unreadable one cannot fail the import."""
     for name in names:
-        live = mc / name
         staged = snap / name
         if os.path.lexists(staged):
             staged.unlink()
-        if not live.is_file() or live.is_symlink():
-            continue
-        # The bytes the loader reads: where the sandbox seals the file, the endorsed
-        # copy, so a pending edit on disk is not installed (and endorsed) by the import.
-        leaf = loosening_provenance.leaf_for(live)
-        try:
-            content = (
-                _config_text_bytes(live)
-                if leaf is None
-                else loosening_provenance.reconciled_bytes(leaf, live, _config_text_bytes)
-            )
-        except (OSError, UnicodeDecodeError):
-            content = None
-        # A file with no readable or endorsed copy is kept as it is on disk: an
-        # unstaged document would be cleared by the swap.
-        atomic_write(
-            staged, live.read_bytes() if content is None else content, restrict_to_owner=True
-        )
 
 
 #: What a Merge says about a settings document it left alone. Replace is the path

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 
 import PortabilityTab, { IMPORT_RESULT_KEY, KEPT_SECURITY_SETTINGS_CAP, agentsFolderHeader, chatImportLines, importedItemCount, keptSecuritySettings, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
 import { __resetUiPrefsSyncForTests, resumeUiPrefsSync } from '../../lib/uiPrefs'
@@ -327,7 +328,7 @@ describe('PortabilityTab restoring browser settings', () => {
         ? { ok: true, manifest: { version: 1, created_at: 't', hostname: 'h', user: 'u', contents: {} } }
         : { ok: true, summary },
     ), { status: 200 })))
-    const view = render(<PortabilityTab />)
+    const view = render(<MemoryRouter><PortabilityTab /></MemoryRouter>)
     const input = screen.getByLabelText(/choose import file/i) as HTMLInputElement
     fireEvent.change(input, { target: { files: [new File(['PK'], 'e.zip')] } })
     const importButton = screen.getByRole('button', { name: /^import$/i })
@@ -341,7 +342,7 @@ describe('PortabilityTab restoring browser settings', () => {
   function remount(view: ReturnType<typeof render>) {
     view.unmount()
     vi.unstubAllGlobals()
-    render(<PortabilityTab />)
+    render(<MemoryRouter><PortabilityTab /></MemoryRouter>)
   }
 
   function carried(): { msg: string; warnings: string[]; errors?: string[] } | null {
@@ -526,8 +527,11 @@ describe('PortabilityTab restoring browser settings', () => {
     })
     const lines = await screen.findAllByTestId('portability-import-warning')
     expect(lines.map((line) => line.textContent)).toEqual([
-      "This install kept its own MCP server list; the archive's list was not imported. Add servers on the MCP Servers page.",
+      "This install kept its own MCP server list; the archive's list was not imported. Add servers",
     ])
+    // The next step is a link to the MCP Servers page, not its name.
+    expect(within(lines[0]).getByRole('link', { name: 'Add servers' }).getAttribute('href'))
+      .toBe('/capabilities?tab=mcp-servers')
     expect(screen.getByText(/Import complete \(1 item\)\./)).toBeTruthy()
   })
 })

@@ -91,7 +91,6 @@ from kiro_crew.config.migration import (
 from kiro_crew.config.paths import config_dir
 from kiro_crew.config.resolution import (
     _KNOWN_CONFIG_SECTIONS,
-    _OBSERVED_DEGRADED_SECTIONS,
     CONFIG_RESERVED_TOP_KEYS,
     DEGRADED_WHOLE_CONFIG,
     _coerced_section,
@@ -946,6 +945,8 @@ def build_config(
     *config_cls* is the class to build; ``KiroCrewConfig._load_resolved`` passes its
     own ``cls``, so a load never builds whatever class a rebound module global names.
     """
+    # The process-wide record, or the build's own (:func:`build_config_with_record`).
+    _observed = _resolution.degraded_record()
     data = doc.data
     base_shadow = doc.base_shadow
     if not doc.loaded:
@@ -960,7 +961,7 @@ def build_config(
         # security gate: "the operator configured nothing" versus "we
         # could not read what they configured". Carry the observation
         # through so the caller can tell them apart.
-        cfg = config_cls(_degraded_sections=frozenset(_OBSERVED_DEGRADED_SECTIONS))
+        cfg = config_cls(_degraded_sections=frozenset(_observed))
         cfg._read_degraded_sections = frozenset()
         # An absent key, so an edition's ``default_stt()`` applies here too.
         cfg.stt.provider = _sections.default_stt_provider()
@@ -973,10 +974,7 @@ def build_config(
         setattr(cfg.agent, KIRO_CLI_PICK_STORED_ATTR, False)
         cfg._base_unreadable = doc.base_unreadable
         cfg._overlay_unreadable = doc.overlay_unreadable
-        if (
-            DEGRADED_WHOLE_CONFIG in _OBSERVED_DEGRADED_SECTIONS
-            or "dashboard" in _OBSERVED_DEGRADED_SECTIONS
-        ):
+        if DEGRADED_WHOLE_CONFIG in _observed or "dashboard" in _observed:
             cfg.dashboard.default_memory_mode = "temporary"
         cfg.skills.project_skills_enabled = (
             _sections.SectionReader(SkillsConfig, data.get("skills", {})).get(
@@ -1032,7 +1030,7 @@ def build_config(
     _dests_raw = _sections.SectionReader(PublishConfig, publish_data).get("allowed_destinations")
     if not isinstance(_dests_raw, list):
         _degraded.add("publish")
-        _OBSERVED_DEGRADED_SECTIONS.add("publish")
+        _observed.add("publish")
         _sections._warn_agent_field_once(
             "config: 'publish.allowed_destinations' is not a list (got %s) "
             "— treating the publish section as degraded; publishing is "
@@ -1042,7 +1040,7 @@ def build_config(
         _dests_raw = []
     elif any(not (isinstance(_d, str) and _d) for _d in _dests_raw):
         _degraded.add("publish")
-        _OBSERVED_DEGRADED_SECTIONS.add("publish")
+        _observed.add("publish")
         _sections._warn_agent_field_once(
             "config: 'publish.allowed_destinations' carries entr(y/ies) "
             "that are not non-empty strings — treating the publish section "
@@ -1064,11 +1062,7 @@ def build_config(
     # file was unreadable, the missing value may have been a privacy choice
     # we could not recover, so new chats must fail closed to Temporary until
     # the operator fixes the file and restarts the gateway.
-    if (
-        "dashboard" in _degraded
-        or "dashboard" in _OBSERVED_DEGRADED_SECTIONS
-        or DEGRADED_WHOLE_CONFIG in _OBSERVED_DEGRADED_SECTIONS
-    ):
+    if "dashboard" in _degraded or "dashboard" in _observed or DEGRADED_WHOLE_CONFIG in _observed:
         dashboard_data["default_memory_mode"] = "temporary"
     stt_data = _coerced_section(data, "stt", _degraded)
     computer_use_data = _coerced_section(data, "computer_use", _degraded)
@@ -1440,7 +1434,7 @@ def build_config(
         ),
         connections_ui=top.read("connections_ui", _safe_bool),
         app_updates=app_updates,
-        _degraded_sections=frozenset(_degraded | _OBSERVED_DEGRADED_SECTIONS),
+        _degraded_sections=frozenset(_degraded | _observed),
         timezone=top.get("timezone"),
         snapshot_dir=top.get("snapshot_dir"),
         registries=[
@@ -1511,6 +1505,20 @@ def build_config(
         cfg.agent.sandbox_allow_unsandboxed_exec = False
     cfg._read_degraded_sections = frozenset(_degraded)
     return cfg
+
+
+def build_config_with_record(doc: ConfigDocument, observed: set[str]) -> KiroCrewConfig:
+    """:func:`build_config` with *observed* as its degraded-section record.
+
+    The build reads and extends *observed* instead of the process-wide record, so a
+    document this process does not run (an import's comparison) neither marks the
+    running gateway degraded nor reads what it has recorded.
+    """
+    token = _resolution._DEGRADED_RECORD.set(observed)
+    try:
+        return build_config(doc)
+    finally:
+        _resolution._DEGRADED_RECORD.reset(token)
 
 
 def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
