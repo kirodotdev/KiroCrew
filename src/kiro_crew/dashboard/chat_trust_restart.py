@@ -53,7 +53,7 @@ import os
 import stat
 import threading
 import weakref
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -675,6 +675,19 @@ def note_mode_pick(state: Any, slot: Any) -> None:
                             writer.written = frozenset()
             else:
                 kept_grants.remove_record(kept_grants.CHATS_RECORD)
+        else:
+            # A chat still waiting on its turned-off report is in the record only
+            # until the report is done; a pick that reaches it now replaces it.
+            writer = getattr(state, _WRITER_ATTR, None)
+            if isinstance(writer, _Writer) and writer.pending:
+                session = None if slot is None else _session_of(slot)
+                with writer.commit:
+                    left = frozenset(
+                        p for p in writer.pending if session is not None and p.session != session
+                    )
+                    if left != writer.pending:
+                        writer.pending = left
+                        writer.gen += 1
     except Exception:
         logger.debug("Could not record an approval-mode pick", exc_info=True)
 
@@ -941,11 +954,12 @@ async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
     except Exception:
         logger.warning("Could not restore the kept chat approval modes", exc_info=True)
     finally:
-        # Resolved: from here the live modes alone are what the record holds.
-        writer = getattr(state, _WRITER_ATTR, None)
-        if isinstance(writer, _Writer):
-            with writer.commit:
-                writer.pending = frozenset()
+        # Resolved: from here the live modes are what the record holds, plus each
+        # chat that lost its mode until its report is done, so a restart during the
+        # report leaves the next boot that chat to report again.
+        # Report-only (``keep`` off): the restore already refused to give these
+        # chats their mode back, so a later boot reports them and restores none.
+        _set_pending(state, frozenset(replace(entry, keep=False) for entry, _ in lost))
         setattr(state, _RESTORED_ATTR, True)
     if not lost:
         return
@@ -959,7 +973,22 @@ async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
             task.add_done_callback(tasks.discard)
         setattr(state, _REPORT_ATTR, task)
     except Exception:
+        _set_pending(state, frozenset())
         logger.warning("Could not start the restart-ended approval mode report", exc_info=True)
+
+
+def _set_pending(state: Any, entries: frozenset[HeldMode]) -> None:
+    """Make *entries* the record's unresolved kept entries, and write it. Never raises."""
+    writer = getattr(state, _WRITER_ATTR, None)
+    if not isinstance(writer, _Writer):
+        return
+    with writer.commit:
+        if writer.pending == entries:
+            return
+        writer.pending = entries
+        # A write that sampled the old entries must not commit over the new ones.
+        writer.gen += 1
+    note_trust_changed()
 
 
 def report_task(state: Any) -> "asyncio.Task[None] | None":
@@ -1021,6 +1050,21 @@ async def _restore(state: Any, held: tuple[HeldMode, ...]) -> list[tuple[HeldMod
 
 
 async def _report_lost(state: Any, lost: list[tuple[HeldMode, Any]]) -> None:
+    """Report *lost*, then drop it from the record's unresolved entries.
+
+    A stop that cancels the report leaves the entries in, so the record the stop
+    saves still holds them and the next boot reports those chats.
+    """
+    try:
+        await _write_reports(state, lost)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.warning("Could not report the restart-ended approval modes", exc_info=True)
+    _set_pending(state, frozenset())
+
+
+async def _write_reports(state: Any, lost: list[tuple[HeldMode, Any]]) -> None:
     """Tell the owner which chats a restart turned out of their mode. Never raises.
 
     A chat is still owed when it is the same live slot, does not hold the mode again,

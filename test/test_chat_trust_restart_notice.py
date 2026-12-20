@@ -1107,3 +1107,110 @@ class TestManyChats:
             assert note["slot"] != loaded[0].key
         finally:
             await _settle(after)
+
+    @staticmethod
+    async def _restarted_mid_report(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, permit_again: bool, pick_all: bool
+    ):
+        """One chat lost Trust; a restart lands while its report waits on the window."""
+        from kiro_crew.dashboard import state as dashboard_state
+
+        release = asyncio.Event()
+        real_load = dashboard_state.load_window_off_loop
+
+        async def _slow_window(slot):
+            await release.wait()
+            await real_load(slot)
+
+        monkeypatch.setattr(dashboard_state, "load_window_off_loop", _slow_window)
+        after, keys, boot = await _many_chats_rebooted(tmp_path, monkeypatch, 1, deny=True)
+        await await_until(boot, what="dashboard restore")
+        report = chat_trust_restart.report_task(after)
+        assert report is not None
+        if pick_all:
+            # The owner picks a mode on All chats while the report still waits.
+            chat_trust_restart.note_mode_pick(after, None)
+        # The stop cancels the report, then the restart's save runs.
+        report.cancel()
+        await asyncio.gather(report, return_exceptions=True)
+        release.set()
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, after)
+        monkeypatch.setattr(dashboard_state, "load_window_off_loop", real_load)
+        if permit_again:
+            monkeypatch.setattr(
+                "kiro_crew.approval_mode_policy.session_mode_permitted", lambda mode: True
+            )
+        _new_process()
+        again = _make_state(tmp_path / "sessions")
+        await await_until(
+            asyncio.ensure_future(srv._restore_dashboard_sessions(again, _cfg())),
+            what="dashboard restore",
+        )
+        return again, keys[0]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("permit_again", [False, True])
+    async def test_a_restart_during_the_report_leaves_the_next_boot_to_report_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, permit_again: bool
+    ) -> None:
+        again, key = await self._restarted_mid_report(
+            tmp_path, monkeypatch, permit_again=permit_again, pick_all=False
+        )
+        second = chat_trust_restart.report_task(again)
+        assert second is not None
+        try:
+            await await_until(second, what="restart report")
+            # Reported, never restored: the boot before had already refused it.
+            assert again.get_slot(key)._trust is not True
+            rows = [
+                m
+                for m in again.get_slot(key).messages
+                if m.get("meta", {}).get("kind") == chat_trust_restart.ROW_KIND
+            ]
+            assert len(rows) == 1
+            assert len(_restart_notes(again)) == 1
+        finally:
+            await _settle(again)
+
+    @pytest.mark.asyncio
+    async def test_a_pick_during_the_report_drops_the_chat_from_the_next_boot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        again, key = await self._restarted_mid_report(
+            tmp_path, monkeypatch, permit_again=True, pick_all=True
+        )
+        try:
+            assert chat_trust_restart.report_task(again) is None
+            assert again.get_slot(key)._trust is not True
+        finally:
+            await _settle(again)
+
+    @pytest.mark.asyncio
+    async def test_a_restart_after_the_report_reports_nothing_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        after, keys, boot = await _many_chats_rebooted(tmp_path, monkeypatch, 1, deny=True)
+        await await_until(boot, what="dashboard restore")
+        report = chat_trust_restart.report_task(after)
+        assert report is not None
+        await await_until(report, what="restart report")
+        await _settle(after)
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, after)
+        _new_process()
+        again = _make_state(tmp_path / "sessions")
+        await await_until(
+            asyncio.ensure_future(srv._restore_dashboard_sessions(again, _cfg())),
+            what="dashboard restore",
+        )
+        try:
+            # The note and row of the boot before load back; nothing new is written.
+            assert chat_trust_restart.report_task(again) is None
+            assert len(_restart_notes(again)) == 1
+            rows = [
+                m
+                for m in again.get_slot(keys[0]).messages
+                if m.get("meta", {}).get("kind") == chat_trust_restart.ROW_KIND
+            ]
+            assert len(rows) == 1
+        finally:
+            await _settle(again)

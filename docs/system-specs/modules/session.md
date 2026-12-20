@@ -869,7 +869,11 @@ posted after the rows and names only chats whose row landed and that still lack
 the mode when it is posted. The rows and the note
 are written by a task the restore starts and does not await (`report_task`), so the
 boot, and the session list it completes, never waits on a chat's window read; the
-modes themselves are given back before the restore returns. An
+modes themselves are given back before the restore returns. Until that task is
+done, each chat it reports stays in the record, marked report-only (`keep` off), so a
+restart during the report leaves the next boot to report that chat and restore none;
+a stop that cancels the task keeps them, a mode pick that reaches the chat (or All
+chats) drops it, and the task's end drops the rest. An
 unsigned `chat_trust_held.json` an earlier release left at the data-home root is read
 once for that notice and deleted. A chat whose tools still run
 unasked with nobody acting is owed no notice. An app-owned chat (`_app`) is never
