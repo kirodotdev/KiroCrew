@@ -927,9 +927,9 @@ loop): a traversal, a missing file or a UNC/laundered link answers
 
 Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
 literal `true` turns it on), so a new install shows no Task Runner. An upgraded
-install keeps the state it had: the gateway's start, on a daemon thread begun right
-after its first config load (`taskrunner_switch.settle_in_background`), so the boot
-never waits on it, stores `taskrunner.enabled` once in `config.json` when the file
+install keeps the state it had: the gateway, off the event loop once the dashboard
+socket is bound (after `KIROCREW_READY`, in `gateway_runtime/service_boot.py`), so the
+boot never waits on it, stores `taskrunner.enabled` once in `config.json` when the file
 holds no bool (`taskrunner_switch.settle_task_runner_default`). That load writes the
 marker below only on a home that has none, so it never changes an earlier build's. The proof
 of an earlier build is a `connections_ui_migrated.json` marker without the
@@ -940,7 +940,10 @@ holds it, else `true` (those builds read any value but a literal `false` as on);
 new home stores `false`; a missing `config.json` is left to the default document the
 start writes, which holds `false`. No config load and no CLI command writes it, a
 stored bool, a malformed section and an unreadable file are never touched (the load reports the file), and a contended lock is not waited on (the next start
-settles it). Shortcut: a home no 0.7+ build loaded cleanly reads as new. Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
+settles it). The write leaves the `meta` stamp as it is, since pending migrations
+read the old version. A non-bool `taskrunner.enabled` in `config.local.json` is read
+as unset, so `config.json`'s value shows through: only a literal `true` turns Task
+Runner on, and the overlay file is not rewritten. Shortcut: a home no 0.7+ build loaded cleanly reads as new. Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
 Settings > Display > Sidebar): `POST /api/taskrunner` answers 409 `app_disabled`
 ("Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start
 tasks.") before any inline spec is written. The code is still `app_disabled`, the

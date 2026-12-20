@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_dir
-from kiro_crew.config.loader import KiroCrewConfig, config_path
+from kiro_crew.config.loader import KiroCrewConfig, config_local_path, config_path
 from kiro_crew.config.migration import CONNECTIONS_UI_MIGRATION_MARKER, NEW_HOME_MARKER_FIELD
 from kiro_crew.taskrunner_switch import (
     TASK_RUNNER_OFF_MESSAGE,
@@ -156,32 +156,41 @@ def test_an_upgraded_empty_config_keeps_task_runner_on() -> None:
     assert _stored() == {"enabled": True}
 
 
-def test_the_start_settles_beside_the_boot_and_logs_a_failure(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    import threading
-
-    from kiro_crew import taskrunner_switch
-
-    ran_on: list[str] = []
-
-    def boom() -> None:
-        ran_on.append(threading.current_thread().name)
-        raise RuntimeError("boom")
-
-    monkeypatch.setattr(taskrunner_switch, "settle_task_runner_default", boom)
-    thread = taskrunner_switch.settle_in_background()
-    thread.join(timeout=10)
-    assert ran_on and ran_on[0] != threading.current_thread().name
-    assert thread.daemon
-    assert "Could not store the Task Runner switch" in caplog.text
+def test_the_settle_keeps_the_version_stamp() -> None:
+    # A degraded load may still have migrations pending on the old stamp.
+    _write(OLD, earlier_build=True)
+    settle_task_runner_default()
+    data = json.loads(config_path().read_text(encoding="utf-8"))
+    assert data["taskrunner"] == {"enabled": True}
+    assert data["meta"] == OLD["meta"]
 
 
-def test_the_gateway_start_does_not_await_the_settle() -> None:
+def test_the_gateway_settles_only_after_the_socket_binds() -> None:
     import inspect
 
     from kiro_crew import cli_server
+    from kiro_crew.slack.gateway_runtime import service_boot
 
-    source = inspect.getsource(cli_server._gateway)
-    assert "settle_task_runner_default" not in source
-    assert source.index("settle_in_background()") > source.index("KiroCrewConfig.load()")
+    assert "settle" not in inspect.getsource(cli_server._gateway)
+    source = inspect.getsource(service_boot)
+    assert source.index("settle_task_runner_default") > source.index('print(f"KIROCREW_READY:')
+
+
+@pytest.mark.parametrize("value", [None, "yes", 1, "false"])
+@pytest.mark.parametrize("base", [True, False])
+def test_a_non_bool_overlay_value_leaves_the_base_value(value: object, base: bool) -> None:
+    # Only a literal true turns it on; a non-bool in config.local.json is unset.
+    _write({"taskrunner": {"enabled": base}}, earlier_build=True)
+    config_local_path().write_text(
+        json.dumps({"taskrunner": {"enabled": value, "max_parallel_steps": 3}}), encoding="utf-8"
+    )
+    cfg = KiroCrewConfig.load()
+    assert cfg.taskrunner.enabled is base
+    assert cfg.taskrunner.max_parallel_steps == 3
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_bool_overlay_value_still_wins(value: bool) -> None:
+    _write({"taskrunner": {"enabled": not value}}, earlier_build=True)
+    config_local_path().write_text(json.dumps({"taskrunner": {"enabled": value}}), encoding="utf-8")
+    assert KiroCrewConfig.load().taskrunner.enabled is value

@@ -252,12 +252,6 @@ async def _gateway(
         print(f"👻 Created default config: {config_path()}")
 
     cfg = KiroCrewConfig.load()
-    # Store the Task Runner switch once (an upgraded install keeps its state, a new
-    # one starts off), on a daemon thread so the boot never waits on it. Imported
-    # here: this module's import list is a frozen facade inventory.
-    from kiro_crew.taskrunner_switch import settle_in_background
-
-    settle_in_background()
     # Local recording is on by default; the start says so in one stderr line,
     # once per notice version. On a daemon thread, so it neither runs on
     # the loop nor holds the boot back. Imported here: this module's import list

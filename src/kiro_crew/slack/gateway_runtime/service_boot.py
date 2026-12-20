@@ -1344,6 +1344,21 @@ async def run(self: GatewayOrchestrator) -> None:
         self._background_tasks.add(_owner_task)
         _owner_task.add_done_callback(self._background_tasks.discard)
 
+        # Store the Task Runner switch once (an upgraded install keeps its state, a
+        # new one starts off). Past KIROCREW_READY (no-new-work-on-gateway-boot-path),
+        # off-loop, fire-and-forget: a failure is logged and the next start retries.
+        from kiro_crew.taskrunner_switch import settle_task_runner_default
+
+        async def _settle_task_runner() -> None:
+            try:
+                await asyncio.to_thread(settle_task_runner_default)
+            except Exception:  # a migration must never break boot
+                logger.warning("Could not store the Task Runner switch", exc_info=True)
+
+        _settle_task = asyncio.create_task(_settle_task_runner())
+        self._background_tasks.add(_settle_task)
+        _settle_task.add_done_callback(self._background_tasks.discard)
+
         # A config file that does not parse is run on defaults: say so in the
         # terminal and the bell, naming the file, the line and the fix. Imported
         # here like the warnings above: this module's functions run on the
