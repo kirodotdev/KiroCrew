@@ -3825,8 +3825,8 @@ under `(allow default)`, never an edition-resolved or user-writable executable.
 Native Windows has no sandbox backend: `detect_backend()` answers `none`,
 `credential_mask_applies` answers False and `wrap_argv` is unchanged, so every
 cron, hook, app backend and MCP probe keeps the Windows default described above.
-Three enforced harnesses are masked there by a narrower mechanism, so they can
-start: Codex, OpenCode and Copilot CLI, the keys of
+Four enforced harnesses are masked there by a narrower mechanism, so they can
+start: Codex, OpenCode, Copilot CLI and Strands, the keys of
 `tool_gate.WINDOWS_MASK_STATE_FOLDERS`. Membership is a claim that the harness was
 driven live under the mask on a Windows host; an enforced harness that is not
 listed keeps the refusal.
@@ -3851,7 +3851,7 @@ stdlib-only and does four things:
    the credential mask (`adapter_hidden_credential_dirs`) gets "Medium, no read
    up, no write up, no execute up", on the folder and on every entry below it. A
    file this harness is granted on every platform (`~/.ssh/known_hosts` for all
-   three, `~/.aws/config` for Codex alone, the spawn's own hand-off files) gets
+   four, `~/.aws/config` for Codex alone, the spawn's own hand-off files) gets
    "Medium, no write up". Which files are exposed is
    read from the plans of every live masked spawn in the run folder
    (`exposed_by_plans`), so one session does not hide another's hand-off file;

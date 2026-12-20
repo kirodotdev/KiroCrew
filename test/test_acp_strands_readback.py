@@ -51,6 +51,17 @@ def test_a_successful_or_missing_session_new_answer_quotes_nothing() -> None:
     assert readback.session_new_error(b"", _SESSION_ID) == ""
 
 
+def test_a_marker_module_is_the_same_file_whatever_its_case(monkeypatch) -> None:
+    """The plugin reports __file__'s on-disk case; the sealed path is normcased."""
+    monkeypatch.setattr(strands_mod.pi_mod, "_same_file_spelling", lambda path: path.lower())
+    marker = {"module": "/Sealed/Agent.py", "plugin": strands_mod.STRANDS_GATE_NAME}
+    assert strands_mod._same_file_marker(marker) == {
+        "module": "/sealed/agent.py",
+        "plugin": strands_mod.STRANDS_GATE_NAME,
+    }
+    assert strands_mod._same_file_marker(None) is None
+
+
 def test_an_error_carrying_a_credential_is_withheld() -> None:
     stdout = _answer(_SESSION_ID, {"message": f"bad key {github_classic()}"})
 

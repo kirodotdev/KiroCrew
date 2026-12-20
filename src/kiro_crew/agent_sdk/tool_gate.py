@@ -605,6 +605,11 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
         {"env": "XDG_CACHE_HOME", "home": [".cache"], "leaf": "opencode"},
         {"env": "XDG_CONFIG_HOME", "home": [".config"], "leaf": "opencode"},
     ),
+    # Node's os.homedir() on Windows reads USERPROFILE; the CLI keeps its
+    # internal state and cache under ~/.strands/cli and its user config at
+    # ~/.strands/cli.toml. Kiro Crew's KIROCREW_STRANDS_STATE_DIR sits under the
+    # same root. A Low-integrity Strands CLI has to write there to start.
+    ACP_BACKEND_STRANDS: ({"env": "USERPROFILE", "home": None, "leaf": ".strands"},),
 }
 
 

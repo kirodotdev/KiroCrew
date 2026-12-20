@@ -1071,6 +1071,18 @@ def _read_marker(marker_path: str) -> object:
         return None
 
 
+def _same_file_marker(marker: object) -> object:
+    """The marker with its module path in the same spelling as the sealed file.
+
+    Strands reports ``os.path.realpath(__file__)`` with the on-disk case, while
+    the sealed path was folded with :func:`os.path.normcase`. Compare the file,
+    not the spelling, on an OS whose paths are case-insensitive.
+    """
+    if isinstance(marker, dict) and isinstance(marker.get("module"), str):
+        return {**marker, "module": pi_mod._same_file_spelling(marker["module"])}
+    return marker
+
+
 def _readback_requests(cwd: str) -> list[dict[str, Any]]:
     """The handshake and one ``session/new`` the read-back sends."""
     return [
@@ -1219,7 +1231,7 @@ def _verify_strands_gate(
             exited, _READBACK_TIMEOUT_S, stdout, stderr, _READBACK_SESSION_ID
         )
         return issue, remedy
-    marker = _read_marker(marker_path)
+    marker = _same_file_marker(_read_marker(marker_path))
     issue = acp_tool_gate.gate_marker_issue(
         ACP_BACKEND_STRANDS,
         marker,
@@ -1420,6 +1432,7 @@ class StrandsLaunch(ProcessAdapter):
                 if session._copilot_mcp_config_path
                 else expose
             ),
+            wrap_child=functools.partial(launch_mod.wrap_harness_session, ACP_BACKEND_STRANDS),
         )
 
     async def _prove_gate(
@@ -1468,7 +1481,10 @@ class StrandsLaunch(ProcessAdapter):
             env[_ENV_PROJECT_SHA256] = self._project_pin
         cleanup: str | None = None
         try:
-            probe_argv, cleanup = await wrap_argv_async(
+            project = str(session._spawn_work_dir or "")
+            probe_argv, cleanup = await launch_mod.wrap_harness_child(
+                wrap_argv_async,
+                self.backend,
                 argv,
                 mode=ctx.sandbox_mode,
                 strip_python_env=True,
@@ -1476,6 +1492,9 @@ class StrandsLaunch(ProcessAdapter):
                 extra_private_dirs=(str(probe_dir),),
                 extra_expose_files=expose,
                 _prepare=wrap_argv,
+                write=tuple(p for p in (project, str(probe_dir)) if p),
+                grant=(str(probe_dir),),
+                project=project,
             )
             issue, remedy = await asyncio.to_thread(
                 functools.partial(

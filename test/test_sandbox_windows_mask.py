@@ -1,6 +1,6 @@
-"""The Windows harness mask: Codex, OpenCode and Copilot CLI behind a credential mask.
+"""The Windows harness mask: Codex, OpenCode, Copilot CLI and Strands behind a credential mask.
 
-Native Windows has no sandbox backend, so an enforced harness was refused there. Three
+Native Windows has no sandbox backend, so an enforced harness was refused there. Four
 harnesses now start through ``kiro_crew.sandbox_windows_launcher``: a standard user at
 Low integrity, with the credential mask labelled unreadable from below Medium. These
 tests pin the launcher's plan and label rules, the predicate every surface reads, the
@@ -42,6 +42,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KIRO,
     ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
 )
 from kiro_crew.mcp_gateway import session_confinement
 from kiro_crew.testing.links import make_dir_link
@@ -64,8 +65,10 @@ def _host(monkeypatch: pytest.MonkeyPatch, *, windows: bool, verdict: str | None
 # ── Which harnesses, and the predicate every surface reads ──
 
 
-def test_the_three_harnesses_are_the_ones_driven_live() -> None:
-    assert MASKED == sorted([ACP_BACKEND_CODEX, ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE])
+def test_the_four_harnesses_are_the_ones_driven_live() -> None:
+    assert MASKED == sorted(
+        [ACP_BACKEND_CODEX, ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE, ACP_BACKEND_STRANDS]
+    )
     assert all(gate.is_enforced(backend) for backend in MASKED)
 
 
@@ -166,7 +169,7 @@ def test_the_program_folder_is_left_unlabelled(tmp_path) -> None:
 def test_other_state_is_every_masked_harness_but_this_one() -> None:
     other = gate.windows_mask_other_state(ACP_BACKEND_CODEX)
     assert not any(recipe in other for recipe in gate.WINDOWS_MASK_STATE_FOLDERS[ACP_BACKEND_CODEX])
-    for backend in (ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE):
+    for backend in (ACP_BACKEND_COPILOT, ACP_BACKEND_OPENCODE, ACP_BACKEND_STRANDS):
         assert all(recipe in other for recipe in gate.WINDOWS_MASK_STATE_FOLDERS[backend])
 
 
@@ -527,6 +530,14 @@ def test_state_folders_follow_the_harness_own_variables(tmp_path) -> None:
         moved,
         os.path.join(home, ".local", "share", "opencode"),
         os.path.join(home, ".cache", "opencode"),
+    ]
+
+
+def test_strands_state_is_the_strands_home(tmp_path) -> None:
+    home = str(tmp_path / "home")
+    recipes = gate.WINDOWS_MASK_STATE_FOLDERS[ACP_BACKEND_STRANDS]
+    assert launcher.state_folders(recipes, {"USERPROFILE": home}, home) == [
+        os.path.join(home, ".strands")
     ]
 
 
