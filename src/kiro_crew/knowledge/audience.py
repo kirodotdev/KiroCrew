@@ -618,7 +618,7 @@ def scoped_bundle(
     relations and state rows; the hidden sources go; a kept item a hidden source
     owns is re-owned by a readable holder the bundle carries, so the bundle
     still imports; an entity stays only when a carried mention names it, and
-    keeps its own text only when no hidden document mentions it.
+    keeps its own text, with its writer audiences, only when *scope* may read it.
     """
     if not scope:
         return bundle
@@ -651,6 +651,15 @@ def scoped_bundle(
         for e in bundle.get("entities", [])
         if e.get("id") in named
     ]
+    if "entity_text_writers" in bundle:
+        # Writer audiences only of entities whose text this export keeps: they
+        # are what any later restore reads that text by.
+        kept_text = {
+            e.get("id") for e in out["entities"] if clean.get(e.get("id")) or not scope.boundary
+        }
+        out["entity_text_writers"] = [
+            w for w in bundle["entity_text_writers"] if w.get("entity_id") in kept_text
+        ]
     out["relations"] = [
         r
         for r in bundle.get("relations", [])

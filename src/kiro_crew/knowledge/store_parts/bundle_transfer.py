@@ -21,8 +21,13 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from kiro_crew import _sqlite_compat
-from kiro_crew.knowledge.audience import normalize_audience, outside_reserved_space
-from kiro_crew.knowledge.store_parts.entity_graph import index_entity_aliases, record_text_writer
+from kiro_crew.knowledge.audience import (
+    UNKNOWN_WRITER,
+    _has_text_writers,
+    normalize_audience,
+    outside_reserved_space,
+)
+from kiro_crew.knowledge.store_parts.entity_graph import index_entity_aliases
 from kiro_crew.knowledge.store_parts.item_ownership import _DOC_STATE_KEY_COL
 from kiro_crew.knowledge.store_parts.source_rows import (
     _ACCOUNT_BOUND_SOURCE_TYPE,
@@ -188,6 +193,47 @@ def _bundle_item_group(value: object) -> list[str]:
 BUNDLE_STATE_KEY_COL: dict[str, str] = dict(_DOC_STATE_KEY_COL)
 
 
+def _text_writer_rows(db, entity_ids: set[str] | None = None) -> list[dict]:
+    """The ``entity_text_writers`` rows of *entity_ids* (every entity when None).
+
+    They travel with the entities: a restore cannot tell from the mentions it
+    carries whose documents wrote an entity's text (knowledge/audience.py).
+    """
+    if not _has_text_writers(db):
+        return []
+    rows = db.execute(
+        "SELECT entity_id, audience FROM entity_text_writers ORDER BY entity_id, audience"
+    ).fetchall()
+    return [
+        {"entity_id": r[0], "audience": r[1]}
+        for r in rows
+        if entity_ids is None or r[0] in entity_ids
+    ]
+
+
+def _bundle_text_writers(bundle: dict) -> dict[str, set[str]]:
+    """The writer audiences a bundle records per entity id.
+
+    A bundle is untrusted input: an audience that is not text this store can
+    bind reads as :data:`UNKNOWN_WRITER`, which no bot or app may read.
+    """
+    out: dict[str, set[str]] = {}
+    rows = bundle.get("entity_text_writers")
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get("entity_id"), str):
+            continue
+        value = row.get("audience")
+        writer = UNKNOWN_WRITER
+        if isinstance(value, str):
+            try:
+                value.encode("utf-8")
+                writer = value if value == UNKNOWN_WRITER else normalize_audience(value) or ""
+            except UnicodeEncodeError:
+                pass
+        out.setdefault(row["entity_id"], set()).add(writer)
+    return out
+
+
 def export_item(self: KnowledgeStore, item_id) -> dict:
     item = self.get_item(item_id)
     if not item:
@@ -245,6 +291,7 @@ def export_item(self: KnowledgeStore, item_id) -> dict:
         "relations": relations,
         "source_locations": locations,
         "mentions": mentions,
+        "entity_text_writers": _text_writer_rows(self.db, entity_id_set),
     }
 
 
@@ -369,6 +416,7 @@ def export_all(self: KnowledgeStore, namespace: str | None = None) -> dict:
         ],
         "source_locations": source_locations,
         "mentions": mentions,
+        "entity_text_writers": _text_writer_rows(self.db),
         # Ownership travels with the content. These rows are what make an
         # imported item manageable at all.
         **state_tables,
@@ -641,6 +689,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
         # authority to replace or delete it.
         inserted_items: set[str] = set()
         inserted_entities: set[str] = set()
+        entities_with_text: set[str] = set()
         bundle_entity_refs: set[str] = set()
         live_entity_refs: set[str] = set()
         # An account-bound source holds no items: it is queried live and
@@ -755,8 +804,11 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             if cursor.rowcount > 0:
                 entities_created += 1
                 inserted_entities.add(ent["id"])
+                aliases = json.loads(aliases_text)
+                if ent.get("description") or aliases:
+                    entities_with_text.add(ent["id"])
                 # Same transaction as the row, like every alias writer.
-                index_entity_aliases(self.db, ent["id"], json.loads(aliases_text))
+                index_entity_aliases(self.db, ent["id"], aliases)
         # Every row below points at an item by foreign key, so one naming an item
         # this import withheld has nothing to attach to. Skipping such a row keeps
         # the rest of an otherwise valid bundle: leaving it in makes the constraint
@@ -826,13 +878,19 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                 "VALUES (?, ?, ?, ?)",
                 (m["item_id"], m["entity_id"], m.get("context"), m.get("created_at", now)),
             )
-        # An entity this import made carries text the bundle's documents wrote:
-        # the ones that mention it are its writers (knowledge/audience.py).
+        # An entity this import made gets the writer audiences its bundle recorded
+        # (knowledge/audience.py). Text with no record, from a bundle made before
+        # the record travelled, is read by the owner alone: never by Global.
+        bundle_writers = _bundle_text_writers(bundle)
         for entity_id in sorted(inserted_entities):
-            for row in self.db.execute(
-                "SELECT item_id FROM mentions WHERE entity_id = ?", (entity_id,)
-            ).fetchall():
-                record_text_writer(self.db, entity_id, row[0])
+            writers = bundle_writers.get(entity_id, set())
+            if not writers and entity_id in entities_with_text:
+                writers = {UNKNOWN_WRITER}
+            for writer in sorted(writers):
+                self.db.execute(
+                    "INSERT OR IGNORE INTO entity_text_writers (entity_id, audience) VALUES (?, ?)",
+                    (entity_id, writer),
+                )
         state_rows_imported, dropped_state_rows = self._import_bundle_state(
             bundle, source_id_map, inserted_items, now
         )

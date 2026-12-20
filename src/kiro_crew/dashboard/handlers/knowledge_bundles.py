@@ -41,6 +41,7 @@ _BUNDLE_LIST_FIELDS = (
     "sources",
     "source_locations",
     "mentions",
+    "entity_text_writers",
     *BUNDLE_STATE_KEY_COL,
 )
 # The fields import_bundle's redaction loops pass to _redact(); each has to be

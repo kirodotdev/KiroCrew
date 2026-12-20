@@ -251,3 +251,156 @@ def test_an_imported_bot_documents_text_stays_hidden_after_its_source_goes(tmp_p
     finally:
         target._close_all_for_tests()
         origin._close_all_for_tests()
+
+
+def _restore(tmp_path, bundle) -> KnowledgeStore:
+    target = KnowledgeStore(str(tmp_path / "restored.db"))
+    target.import_bundle(bundle)
+    return target
+
+
+@pytest.mark.parametrize("kind", ["full", "namespace", "single item"])
+def test_a_restored_owner_backup_keeps_bot_written_text_hidden(tmp_path, kind):
+    """The bot's document wrote the text and is gone; only a Global mention is left."""
+    origin, ids, items = _library(tmp_path, "member-a")
+    _remove_writer(origin, ids, items, "item")
+    bundle = {
+        "full": origin.export_all,
+        "namespace": lambda: origin.export_all(namespace="default"),
+        "single item": lambda: origin.export_item(items["global"]),
+    }[kind]()
+    target = _restore(tmp_path, bundle)
+    try:
+        entity = target.find_entity("Driftwood")
+        assert entity["description"] == SECRETS[0]
+        assert target.find_entity(SECRETS[1])["id"] == entity["id"]
+        assert audience.visible_entities(target.db, APP) == {entity["id"]: False}
+        assert audience.visible_entities(target.db, BOT_A) == {entity["id"]: True}
+        assert target.find_entity(SECRETS[1], scope=APP) is None
+    finally:
+        target._close_all_for_tests()
+        origin._close_all_for_tests()
+
+
+@pytest.mark.parametrize("writers", ["absent", "audience not text"])
+def test_a_bundle_without_writer_audiences_restores_text_for_the_owner_only(tmp_path, writers):
+    """A bundle made before writer audiences travelled, even of a Global-only library."""
+    origin, _ids, _items = _library(tmp_path, None)
+    bundle = origin.export_all()
+    if writers == "absent":
+        bundle.pop("entity_text_writers", None)
+    else:
+        bundle["entity_text_writers"] = [
+            {**w, "audience": None} for w in bundle.get("entity_text_writers", [])
+        ]
+    target = _restore(tmp_path, bundle)
+    try:
+        entity = target.find_entity("Driftwood")
+        assert entity["description"] == SECRETS[0]
+        assert audience.visible_entities(target.db, APP) == {entity["id"]: False}
+        assert audience.visible_entities(target.db, BOT_A) == {entity["id"]: False}
+        assert target.find_entity(SECRETS[1])["id"] == entity["id"]
+    finally:
+        target._close_all_for_tests()
+        origin._close_all_for_tests()
+
+
+def test_a_scoped_export_carries_only_writer_audiences_its_reader_may_read(tmp_path):
+    origin, _ids, _items = _library(tmp_path, "member-a")
+    try:
+        full = origin.export_all()
+        eid = origin.find_entity("Driftwood")["id"]
+        assert full["entity_text_writers"] == [{"entity_id": eid, "audience": "member-a"}]
+        # The app reads the name only: no text, and no writer audience with it.
+        as_app = audience.scoped_bundle(origin.db, full, APP)
+        assert as_app["entities"][0]["description"] is None
+        assert as_app["entity_text_writers"] == []
+        # Bot A reads its own text, and the bundle says whose it is.
+        as_bot = audience.scoped_bundle(origin.db, full, BOT_A)
+        assert as_bot["entity_text_writers"] == full["entity_text_writers"]
+        target = _restore(tmp_path, as_bot)
+        try:
+            assert audience.visible_entities(target.db, APP) == {eid: False}
+            assert audience.visible_entities(target.db, BOT_A) == {eid: True}
+        finally:
+            target._close_all_for_tests()
+    finally:
+        origin._close_all_for_tests()
+
+
+def test_a_bundle_whose_writer_audiences_are_not_a_list_is_refused():
+    from kiro_crew.dashboard.handlers.knowledge_bundles import _validate_knowledge_bundle
+
+    assert _validate_knowledge_bundle({"entity_text_writers": "member-a"}) == (
+        "'entity_text_writers' must be a list"
+    )
+
+
+def test_writer_audiences_go_with_a_pruned_entity(tmp_path):
+    """A later entity of the same name starts with no writer of the old text."""
+    store, ids, items = _library(tmp_path, "member-a")
+    try:
+        store.delete_items_batch([items["writer"], items["global"]])
+        assert store.db.execute("SELECT COUNT(*) FROM entities").fetchone()[0] == 0
+        assert store.db.execute("SELECT COUNT(*) FROM entity_text_writers").fetchone()[0] == 0
+        new_item = store.add_item("g note", "another note", "chunk", ids["global"])
+        store.db.commit()
+        _ingest(store, new_item, {"name": "Driftwood", "type": "thing", "description": "open"})
+        entity = store.find_entity("Driftwood")
+        assert audience.visible_entities(store.db, APP) == {entity["id"]: True}
+    finally:
+        store._close_all_for_tests()
+
+
+def test_a_split_entity_merge_carries_the_merged_entitys_writers(tmp_path):
+    from kiro_crew.knowledge.entity_resolution import merge_split_entities
+
+    store = KnowledgeStore(str(tmp_path / "knowledge.db"))
+    try:
+        g = store.add_source("Global docs", "local_folder", "/g")
+        a = store.add_source("A docs", "local_folder", "/a", audience="member-a")
+        g_item = store.add_item("g note", "the g note", "chunk", g)
+        a_item = store.add_item("a note", "the a note", "chunk", a)
+        keep = store.add_entity("Moscow", "place", aliases=["Москва"], item_id=g_item)
+        target = store.add_entity("Москва", "place", description=SECRETS[0], item_id=a_item)
+        store.add_mention(g_item, keep)
+        store.add_mention(a_item, target)
+        store.db.commit()
+        assert merge_split_entities(store) == 1
+        store.delete_source_cascade(a)
+        assert SECRETS[0] in store.find_entity("Moscow")["description"]
+        assert audience.visible_entities(store.db, APP) == {keep: False}
+        assert audience.visible_entities(store.db, BOT_A) == {keep: True}
+    finally:
+        store._close_all_for_tests()
+
+
+def test_a_dedup_collapse_keeps_the_writer_audience_of_the_collapsed_copy(tmp_path):
+    from kiro_crew.knowledge.dedup import dedup_sweep
+
+    store = KnowledgeStore(str(tmp_path / "knowledge.db"))
+    try:
+        g = store.add_source("Global docs", "local_folder", "/g")
+        upload = store.add_source("Doc.md", "local_file", "upload://Doc.md", audience="member-a")
+        folder = store.add_source("A docs", "local_folder", "/a", audience="member-a")
+        g_item = store.add_item("g note", "the g note", "chunk", g)
+        loser = store.add_item("Doc.md", "body", "document", upload, content_hash="H1")
+        winner = store.add_item("Doc.md", "body", "document", folder, content_hash="H1")
+        stamp = "2026-01-01T00:00:00"
+        store.db.execute("UPDATE items SET created_at = ?, updated_at = ?", (stamp, stamp))
+        store.db.execute(
+            "INSERT INTO folder_file_state (source_id, file_path, content_hash, mtime, "
+            "item_ids, last_seen, status) VALUES (?, '/a/Doc.md', 'b', 1000.0, ?, ?, 'done')",
+            (folder, f'["{winner}"]', stamp),
+        )
+        store.db.commit()
+        _ingest(store, loser, {"name": "Driftwood", "type": "thing", "description": SECRETS[0]})
+        _ingest(store, g_item, {"name": "Driftwood", "type": "thing"})
+        assert [r["reason"] for r in dedup_sweep(store, apply=True)] == ["exact"]
+        assert store.get_item(loser) is None
+        entity = store.find_entity("Driftwood")
+        assert entity["description"] == SECRETS[0]
+        assert audience.visible_entities(store.db, APP) == {entity["id"]: False}
+        assert audience.visible_entities(store.db, BOT_A) == {entity["id"]: True}
+    finally:
+        store._close_all_for_tests()
