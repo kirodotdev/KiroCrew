@@ -376,21 +376,85 @@ def readable_holders(
     return out
 
 
+def _has_text_writers(db: sqlite3.Connection) -> bool:
+    """Whether the library records entity text writers (a read-only old one may not)."""
+    return (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entity_text_writers'"
+        ).fetchone()
+        is not None
+    )
+
+
+def _unreadable_writer_sql(scope: Scope) -> tuple[str, list[Any]]:
+    """True for an ``entity_text_writers w`` row whose document *scope* may not read.
+
+    A writer no longer stored counts as unreadable: its row is kept on delete
+    only when some reader could not read it (:func:`retire_text_writers`).
+    """
+    hidden, params = hidden_item_sql("wi", scope)
+    return (
+        f"NOT EXISTS (SELECT 1 FROM items wi WHERE wi.id = w.item_id AND NOT {hidden})",
+        params,
+    )
+
+
+def entity_text_sql(db: sqlite3.Connection, scope: Scope) -> tuple[str, list[Any]]:
+    """Whether *scope* may read every document that wrote entity ``e``'s own text.
+
+    The one rule for an entity's description and aliases, beside "no hidden
+    document mentions it": an entity row is shared, and the document that wrote
+    its text may be another bot's, still stored or since deleted. Entities with
+    no recorded writer (imported before this table, or legacy) pass. The owner
+    reads everything.
+    """
+    if not scope.boundary or not _has_text_writers(db):
+        return "1", []
+    cond, params = _unreadable_writer_sql(scope)
+    return (
+        f"NOT EXISTS (SELECT 1 FROM entity_text_writers w WHERE w.entity_id = e.id AND {cond})",
+        params,
+    )
+
+
+def retire_text_writers(db: sqlite3.Connection, item_ids: list[str]) -> None:
+    """Forget the text writers among *item_ids* that every reader may read; keep the rest.
+
+    Call before the items' rows go, while their holders are still stored. A
+    deleted writer only some readers could see keeps its row, so the text it
+    wrote stays hidden from the others (:func:`entity_text_sql`); a Global one
+    is forgotten, so what Global readers see does not change.
+    """
+    hidden, params = hidden_item_sql("i", scope_for(GLOBAL_ONLY))
+    for start in range(0, len(item_ids), _ID_CHUNK):
+        chunk = item_ids[start : start + _ID_CHUNK]
+        marks = ",".join("?" * len(chunk))
+        db.execute(
+            f"DELETE FROM entity_text_writers WHERE item_id IN ("  # noqa: S608
+            f"SELECT i.id FROM items i WHERE i.id IN ({marks}) AND NOT {hidden})",
+            [*chunk, *params],
+        )
+
+
 def visible_entities(db: sqlite3.Connection, scope: Scope) -> dict[str, bool]:
     """Entities *scope* may see, each with whether its own text is readable too.
 
     An entity is a name read out of a document, so one known only from hidden
     documents is hidden with them. An entity row is shared: a hidden document
     may have written its description and aliases first. So when any hidden
-    document mentions the entity, only its name and type are readable (False).
+    document mentions the entity, or *scope* may not read every document that
+    wrote its text (:func:`entity_text_sql`), only its name and type are
+    readable (False).
     """
     cond, params = hidden_item_sql("i", scope)
+    text, text_params = entity_text_sql(db, scope)
     rows = db.execute(
-        f"SELECT m.entity_id, MAX(NOT {cond}), MAX({cond}) FROM mentions m "  # noqa: S608
+        f"SELECT m.entity_id, MAX(NOT {cond}), MAX({cond}), "  # noqa: S608
+        f"(SELECT {text} FROM entities e WHERE e.id = m.entity_id) FROM mentions m "
         "JOIN items i ON i.id = m.item_id GROUP BY m.entity_id",
-        [*params, *params],
+        [*params, *params, *text_params],
     ).fetchall()
-    return {row[0]: not row[2] for row in rows if row[1]}
+    return {row[0]: not row[2] and bool(row[3]) for row in rows if row[1]}
 
 
 def visible_entity_ids(db: sqlite3.Connection, scope: Scope) -> set[str]:

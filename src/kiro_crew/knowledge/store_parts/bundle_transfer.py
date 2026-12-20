@@ -826,6 +826,14 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
                 "VALUES (?, ?, ?, ?)",
                 (m["item_id"], m["entity_id"], m.get("context"), m.get("created_at", now)),
             )
+        # An entity this import made carries text the bundle's documents wrote:
+        # the ones that mention it are its writers (knowledge/audience.py).
+        for entity_id in sorted(inserted_entities):
+            self.db.execute(
+                "INSERT OR IGNORE INTO entity_text_writers (entity_id, item_id) "
+                "SELECT entity_id, item_id FROM mentions WHERE entity_id = ?",
+                (entity_id,),
+            )
         state_rows_imported, dropped_state_rows = self._import_bundle_state(
             bundle, source_id_map, inserted_items, now
         )

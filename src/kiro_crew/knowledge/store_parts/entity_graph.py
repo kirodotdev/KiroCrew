@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from kiro_crew import _sqlite_compat
-from kiro_crew.knowledge.audience import EVERYTHING, Scope, entity_mention_sql
+from kiro_crew.knowledge.audience import EVERYTHING, Scope, entity_mention_sql, entity_text_sql
 
 if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
@@ -298,7 +298,22 @@ def reload_graph(self: KnowledgeStore) -> None:
     self.mark_graph_stale()
 
 
-def add_entity(self: KnowledgeStore, name, entity_type, description=None, aliases=None) -> str:
+def record_text_writer(db, entity_id: str, item_id: str | None) -> None:
+    """Record that document *item_id* wrote entity *entity_id*'s description or aliases.
+
+    ``knowledge/audience.py`` shows that text to a bot or an app only when it may
+    read every writer. Called in the same transaction as the text it records.
+    """
+    if item_id:
+        db.execute(
+            "INSERT OR IGNORE INTO entity_text_writers (entity_id, item_id) VALUES (?, ?)",
+            (entity_id, item_id),
+        )
+
+
+def add_entity(
+    self: KnowledgeStore, name, entity_type, description=None, aliases=None, item_id=None
+) -> str:
     eid = str(uuid4())
     now = datetime.now().isoformat()
     # The entity row and its alias rows land together or not at all: an entity
@@ -312,6 +327,8 @@ def add_entity(self: KnowledgeStore, name, entity_type, description=None, aliase
             (eid, name, entity_type, description, json.dumps(aliases or []), now, now),
         )
         index_entity_aliases(self.db, eid, aliases or [], replace=False)
+        if description or aliases:
+            record_text_writer(self.db, eid, item_id)
     except BaseException:
         # On a full disk or an I/O error SQLite may have ended the transaction
         # itself, and the savepoint with it: undoing it then would raise "no such
@@ -357,7 +374,9 @@ def _stored_aliases(entity_id: str, text: object) -> list[str]:
     return parsed
 
 
-def add_entity_aliases(self: KnowledgeStore, entity_id: str, new_aliases: list[str]) -> None:
+def add_entity_aliases(
+    self: KnowledgeStore, entity_id: str, new_aliases: list[str], item_id: str | None = None
+) -> None:
     """Add alias spellings to an existing entity, in one write transaction.
 
     Callers (ingestion's ``_store_entities``) pass a list already stripped,
@@ -419,6 +438,7 @@ def add_entity_aliases(self: KnowledgeStore, entity_id: str, new_aliases: list[s
                 (json.dumps(persisted + accepted), datetime.now().isoformat(), entity_id),
             )
             index_entity_aliases(self.db, entity_id, persisted + accepted)
+            record_text_writer(self.db, entity_id, item_id)
         self.db.execute("COMMIT")
     except BaseException:
         _sqlite_compat.rollback_if_open(self.db)
@@ -451,7 +471,13 @@ def find_entity(self: KnowledgeStore, name, *, scope: Scope = EVERYTHING):
         visible, mention_params = entity_mention_sql(scope, alias=alias)
         # The uncorrelated branch skips mention reads when no source is hidden.
         # Keep it in the lookup statement so a new private source cannot race it.
-        return f" AND (NOT EXISTS ({hidden}) OR ({visible}))", [*source_params, *mention_params]
+        gated = f" AND (NOT EXISTS ({hidden}) OR ({visible}))"
+        if not alias:
+            return gated, [*source_params, *mention_params]
+        # An alias is the entity's own text: outside the branch above, since its
+        # writer may be a deleted source's document when no source is hidden now.
+        text, text_params = entity_text_sql(self.db, scope)
+        return f"{gated} AND {text}", [*source_params, *mention_params, *text_params]
 
     fields = "e.id, e.name, e.entity_type" if scope.boundary else "e.*"
     condition, params = gate()
@@ -655,6 +681,12 @@ def merge_entities(self: KnowledgeStore, keep_id, merge_id):
         )
         self.db.execute(
             "UPDATE mentions SET entity_id = ? WHERE entity_id = ?", (keep_id, merge_id)
+        )
+        # The kept row now carries the merged row's description: its writers too.
+        self.db.execute(
+            "INSERT OR IGNORE INTO entity_text_writers (entity_id, item_id) "
+            "SELECT ?, item_id FROM entity_text_writers WHERE entity_id = ?",
+            (keep_id, merge_id),
         )
         self.db.execute("DELETE FROM entities WHERE id = ?", (merge_id,))
         self.db.execute("COMMIT")

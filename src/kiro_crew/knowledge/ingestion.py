@@ -1675,6 +1675,7 @@ class IngestionPipeline:
                     self.store, name, ent.get('type') or 'concept', aliases,
                     aliases_complete=aliases_complete,
                     description=ent.get('description'),
+                    item_id=item_id,
                 )
 
             if existing:
@@ -1704,7 +1705,7 @@ class IngestionPipeline:
                     # and skipped so that alias enrichment never causes the
                     # containing document to be rolled back or deleted.
                     try:
-                        self.store.add_entity_aliases(eid, enrich_aliases)
+                        self.store.add_entity_aliases(eid, enrich_aliases, item_id)
                     except Exception as exc:  # noqa: BLE001
                         # The id and the type only: the name and the message
                         # carry document text (the message can echo aliases).

@@ -1,0 +1,160 @@
+"""An entity's description and aliases reach a reader only from documents it may read.
+
+An entity row is shared: bot A's document may write its description and aliases,
+and a Global document may later mention the same name. Once A's document is gone
+(its source removed, or the item deleted) only the Global mention is left, and
+nothing but ``entity_text_writers`` remembers who wrote the text. Each test reads
+one path class (page reads, alias lookup, export) and fails without that record.
+"""
+
+from __future__ import annotations
+
+from unittest.mock import MagicMock
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from test_knowledge_audience import _page_app
+
+from kiro_crew.knowledge import audience
+from kiro_crew.knowledge.ingestion import IngestionPipeline
+from kiro_crew.knowledge.readers import FileReader
+from kiro_crew.knowledge.store import KnowledgeStore
+
+SECRETS = ("Asecretdesc", "Asecretalias")
+APP = audience.scope_for(audience.GLOBAL_ONLY)
+
+
+def _ingest(store, item_id, entity: dict) -> None:
+    pipeline = IngestionPipeline(
+        store=store, extractor=MagicMock(), chunker=MagicMock(), reader=FileReader(), embedder=None
+    )
+    pipeline._store_entities({"entities": [entity]}, item_id)
+
+
+def _library(tmp_path, writer_audience: str | None) -> tuple[KnowledgeStore, dict, dict]:
+    """A writer document (for *writer_audience*) names Driftwood first; a Global one later."""
+    store = KnowledgeStore(str(tmp_path / "knowledge.db"))
+    ids = {
+        "global": store.add_source("Global docs", "local_folder", "/g"),
+        "writer": store.add_source("Writer docs", "local_folder", "/w", audience=writer_audience),
+    }
+    items = {k: store.add_item(f"{k} note", f"the {k} note", "chunk", s) for k, s in ids.items()}
+    store.db.commit()
+    _ingest(
+        store,
+        items["writer"],
+        {"name": "Driftwood", "type": "thing", "description": SECRETS[0], "aliases": [SECRETS[1]]},
+    )
+    _ingest(store, items["global"], {"name": "Driftwood", "type": "thing"})
+    return store, ids, items
+
+
+def _remove_writer(store, ids, items, how: str) -> None:
+    if how == "source":
+        store.delete_source_cascade(ids["writer"])
+    else:
+        store.delete_item(items["writer"])
+
+
+@pytest.fixture(params=["source", "item"], ids=["writer source removed", "writer item deleted"])
+def bot_writer_gone(request, tmp_path):
+    store, ids, items = _library(tmp_path, "member-a")
+    _remove_writer(store, ids, items, request.param)
+    yield store, items
+    store._close_all_for_tests()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["entity list", "document detail"])
+async def test_page_reads_drop_text_a_removed_bot_document_wrote(bot_writer_gone, route):
+    store, items = bot_writer_gone
+    path = {
+        "entity list": "/api/knowledge/entities?q=Drift",
+        "document detail": f"/api/knowledge/items/{items['global']}",
+    }[route]
+    app = _page_app(store, {"app": "notes", "user": "notes"})
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get(path)
+        body = await resp.text()
+    assert resp.status == 200 and "Driftwood" in body, body
+    assert not any(s in body for s in SECRETS), body
+    # The owner still reads the text.
+    row = store.db.execute("SELECT description FROM entities WHERE name = 'Driftwood'").fetchone()
+    assert row[0] == SECRETS[0]
+
+
+def test_alias_lookup_skips_an_alias_a_removed_bot_document_wrote(bot_writer_gone):
+    store, _ = bot_writer_gone
+    assert store.find_entity(SECRETS[1], scope=APP) is None
+    assert store.find_entity("Driftwood", scope=APP)["name"] == "Driftwood"
+    assert store.find_entity(SECRETS[1])["name"] == "Driftwood"
+
+
+@pytest.mark.asyncio
+async def test_export_drops_text_a_removed_bot_document_wrote(bot_writer_gone):
+    store, _ = bot_writer_gone
+    app = _page_app(store, {"app": "notes", "user": "notes"})
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/api/knowledge/export")
+        body = await resp.text()
+    assert resp.status == 200 and "Driftwood" in body
+    assert not any(s in body for s in SECRETS), body
+
+
+@pytest.mark.parametrize("how", ["source", "item"])
+def test_text_a_removed_global_document_wrote_stays_readable(tmp_path, how):
+    store, ids, items = _library(tmp_path, None)
+    try:
+        _remove_writer(store, ids, items, how)
+        clean = audience.visible_entities(store.db, APP)
+        assert list(clean.values()) == [True]
+        assert store.find_entity(SECRETS[1], scope=APP)["name"] == "Driftwood"
+    finally:
+        store._close_all_for_tests()
+
+
+def test_a_library_from_before_the_writer_table_upgrades_and_reads_as_before(tmp_path):
+    """Old rows have no writer: the owner reads all, others by today's mention rule."""
+    path = str(tmp_path / "old.db")
+    store = KnowledgeStore(path)
+    g = store.add_source("Global docs", "local_folder", "/g")
+    a = store.add_source("A docs", "local_folder", "/a", audience="member-a")
+    g_item = store.add_item("g note", "the g note", "chunk", g)
+    a_item = store.add_item("a note", "the a note", "chunk", a)
+    shared = store.add_entity("Shared", "thing", description="Sdesc", aliases=["Salias"])
+    open_ = store.add_entity("Open", "thing", description="Odesc", aliases=["Oalias"])
+    store.add_mention(g_item, shared)
+    store.add_mention(a_item, shared)
+    store.add_mention(g_item, open_)
+    # The schema before this change: no writer table, trigger or index.
+    store.db.executescript(
+        "DROP TRIGGER entity_text_writers_del; DROP INDEX idx_entity_text_writers_item; "
+        "DROP TABLE entity_text_writers;"
+    )
+    counts = {
+        t: store.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: S608
+        for t in ("items", "entities", "mentions", "entity_aliases")
+    }
+    store._close_all_for_tests()
+
+    store = KnowledgeStore(path)
+    try:
+        assert store.db.execute("SELECT COUNT(*) FROM entity_text_writers").fetchone()[0] == 0
+        for t, n in counts.items():
+            assert store.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] == n  # noqa: S608
+        rows = store.db.execute("SELECT name, description, aliases FROM entities").fetchall()
+        assert {tuple(r) for r in rows} == {
+            ("Shared", "Sdesc", '["Salias"]'),
+            ("Open", "Odesc", '["Oalias"]'),
+        }
+        # Owner: everything, aliases included.
+        assert store.find_entity("Salias")["id"] == shared
+        assert store.find_entity("Oalias")["id"] == open_
+        # Global reader: text only where no hidden document mentions the entity.
+        assert audience.visible_entities(store.db, APP) == {shared: False, open_: True}
+        assert store.find_entity("Oalias", scope=APP)["id"] == open_
+        assert store.find_entity("Salias", scope=APP) is None
+        bot_a = audience.scope_for(audience.for_member("member-a"))
+        assert audience.visible_entities(store.db, bot_a) == {shared: True, open_: True}
+    finally:
+        store._close_all_for_tests()

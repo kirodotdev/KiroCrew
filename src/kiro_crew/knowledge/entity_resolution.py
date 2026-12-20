@@ -136,6 +136,7 @@ def resolve_or_add_entity(
     *,
     aliases_complete: bool = True,
     description: str | None = None,
+    item_id: str | None = None,
 ) -> tuple[dict | None, int, str | None]:
     """Resolve again under the writer lock, then add the entity if still absent.
 
@@ -162,6 +163,7 @@ def resolve_or_add_entity(
             entity_type=entity_type,
             description=description,
             aliases=aliases or None,
+            item_id=item_id,
         )
         return None, 0, new_id
     except BaseException:
