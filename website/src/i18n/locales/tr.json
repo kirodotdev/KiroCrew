@@ -8667,6 +8667,7 @@
       "list_failed": "Bu çalıştırmanın arka plan görevleri okunamadı",
       "scope_note": "Stop yalnızca o görevi bitirir. Çalıştırma sürer.",
       "stop_failed_named": "{{name}} durdurulamadı",
+      "stop_unknown_named": "{{name}} durdu mu anlaşılamadı",
       "stop_unconfirmed": "Durduruluyor… henüz onaylanmadı"
     }
   },
@@ -8925,6 +8926,7 @@
       "no_recently_closed_session": "Yakın zamanda kapatılmış oturum yok.",
       "notifications_panel": "Bildirimler paneli (metin alanları dışında)",
       "open_agent_monitor": "Ajan izleyicisini aç (alt ajanlar)",
+      "move_running_commands_to_background": "Çalışan komutları arka plana taşı",
       "open_settings": "Ayarları aç",
       "open_shortcuts_help": "Kısayol yardımını aç",
       "outdent_list_line": "Liste satırının girintisini azalt",
@@ -12604,7 +12606,12 @@
         "move_to_background": "Arka plana taşı",
         "move_ended": "Taşınamadan bitti",
         "move_not_movable": "Bu çağrı arka plana taşınamaz",
-        "move_failed": "Arka plana taşınamadı"
+        "move_failed": "Arka plana taşınamadı",
+        "move_all_moved": "Çalışan komutlar arka plana taşındı.",
+        "move_all_partial": "Çalışan komutların bazıları arka plana taşındı, bazıları taşınamadı.",
+        "move_all_none": "Arka plana taşınabilecek çalışan komut yok.",
+        "move_all_failed": "Çalışan komutlar arka plana taşınamadı.",
+        "panel_keys_tip": "X, odaktaki görevi durdurur. Shift+X tüm görevleri durdurur."
       }
     },
     "chatPage": {
@@ -14176,6 +14183,10 @@
         "kas_background_jobs": "Kiro Agent arka plan işleri",
         "kas_background_jobs_desc": "Kendi Kiro Agent sohbetlerinizde uzun bir komut arka plana geçer ve sohbet sürer. Bittiğinde ajan sonucu okur ve yanıt verir.",
         "kas_background_jobs_cost": "Biten her iş bir tur başlatır ve kredi harcar.",
+        "kas_auto_background": "Uzun komutları otomatik olarak arka plana taşı",
+        "kas_auto_background_desc": "Kapalı: her uzun komut sen taşıyana kadar kendi turunda kalır. Değişiklikten sonra başlayan veya sürdürülen sohbetler için geçerlidir.",
+        "kas_auto_background_load_failed": "Bu anahtar yüklenemedi.",
+        "kas_auto_background_save_failed": "Anahtar kaydedilemedi. Yeniden dene.",
         "open_artifact_deploy": "Artifact Deploy'u aç",
         "open_webhooks": "Webhooks'u aç",
         "pod_host_sign_in": "Dev Fleet test makinelerinin bu bilgisayardaki girişi kullanmasına izin ver",
@@ -14893,14 +14904,13 @@
         "ingest_documents_to_build_the_entity_graph": "Varlık grafiğini oluşturmak için belgeleri içe alın",
         "load_failed": "Bilgi grafiği yüklenemedi",
         "load_failed_unknown": "Okuma, bir neden belirtilmeden başarısız oldu.",
+        "canvas_unavailable": "Bu tarayıcı grafiği çizemiyor. Liste görünümü belgelerini bulmaya devam eder.",
+        "sources_load_failed": "Kaynak adları yüklenemedi",
         "loading_graph": "Grafik yükleniyor…",
         "no_graph_data_yet": "Henüz grafik verisi yok",
         "nodes_count_one": "{{count}} düğüm",
         "nodes_count_other": "{{count}} düğüm",
-        "pause_physics": "Duraklat",
-        "recenter": "Yeniden ortala",
-        "retry": "Yeniden dene",
-        "start_physics": "Fizik"
+        "retry": "Yeniden dene"
       },
       "settings": {
         "auto_add_desc": "Ajanın normal çalışma sırasında okuduğu belgeleri Bilgi Kitaplığı'na eklemesine izin verin.",

@@ -809,12 +809,16 @@ async def get_entity_items(request: web.Request) -> web.Response:
     store = _store(request)
     name = request.match_info["name"]
     scope = await caller_scope(request)
-    rows = await asyncio.to_thread(_entity_items_rows, store, name, scope)
-    items = [store._serialize_item(r) for r in rows]
-    if scope:
+
+    def read() -> list[dict]:
+        items = [store._serialize_item(r) for r in _entity_items_rows(store, name, scope)]
         # The query already left hidden items out; this rewrites each citation.
-        items = await asyncio.to_thread(lambda: audience.scoped_item_rows(store.db, items, scope))
-    return web.json_response(items)
+        items = audience.scoped_item_rows(store.db, items, scope)
+        # Each with its file (``_file_path``), so the graph's list names the document by it.
+        _attach_file_paths(store, items, scope=scope)
+        return items
+
+    return web.json_response(await asyncio.to_thread(read))
 
 
 def _entity_items_rows(store, name: str, scope: audience.Scope = audience.EVERYTHING) -> list:

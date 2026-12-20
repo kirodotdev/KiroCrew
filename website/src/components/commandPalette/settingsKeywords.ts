@@ -310,6 +310,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.kiro-agent-background-jobs': ['kas background jobs', 'background jobs', 'long commands in background', 'run in background', 'job ends wakes chat'],
   'developer.kiro-agent-sub-agents': ['kas sub-agents', 'kas subagents', 'engine sub-agents', 'in-engine subagents'],
   'developer.usage-limit-windows': ['5-hour limit', 'weekly limit', 'usage window', 'credit limit reset'],
+  'developer.move-long-commands-to-the-background-automatically': ['auto background', 'background long commands', 'keep commands in the turn', 'auto move to background'],
   'developer.pause-agent-work-until-your-usage-limit-resets': ['5-hour limit', 'usage limit pause', 'pause crons at limit', 'resume after reset'],
   'developer.summarize-long-kiro-agent-chats-ahead-of-time': ['background compaction', 'compact in background', 'context full', 'auto compact', 'summarize conversation'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],

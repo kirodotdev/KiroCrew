@@ -8526,6 +8526,7 @@
       "list_failed": "この実行のバックグラウンドタスクを読み込めませんでした",
       "scope_note": "Stop はそのタスクだけを止めます。実行は続きます。",
       "stop_failed_named": "{{name}} を停止できませんでした",
+      "stop_unknown_named": "{{name}} が停止したか確認できませんでした",
       "stop_unconfirmed": "停止中… まだ確認されていません"
     }
   },
@@ -8578,6 +8579,7 @@
       "next_prompt": "このチャットの次のプロンプト（テキスト入力欄の外で）",
       "notifications_panel": "通知パネル（テキスト入力欄の外で）",
       "open_agent_monitor": "エージェントモニターを開く（サブエージェント）",
+      "move_running_commands_to_background": "実行中のコマンドをバックグラウンドへ移す",
       "open_settings": "設定を開く",
       "open_shortcuts_help": "ショートカットヘルプを開く",
       "previous_agent": "前のエージェント",
@@ -11586,7 +11588,12 @@
         "move_to_background": "バックグラウンドへ移動",
         "move_ended": "移動する前に終了しました",
         "move_not_movable": "この呼び出しはバックグラウンドへ移動できません",
-        "move_failed": "バックグラウンドへ移動できませんでした"
+        "move_failed": "バックグラウンドへ移動できませんでした",
+        "move_all_moved": "実行中のコマンドをバックグラウンドへ移しました。",
+        "move_all_partial": "実行中のコマンドの一部はバックグラウンドへ移りましたが、移せなかったものもあります。",
+        "move_all_none": "バックグラウンドに移せる実行中のコマンドはありません。",
+        "move_all_failed": "実行中のコマンドをバックグラウンドへ移せませんでした。",
+        "panel_keys_tip": "X でフォーカスのあるタスクを停止します。Shift+X ですべてのタスクを停止します。"
       }
     },
     "chatPage": {
@@ -13066,6 +13073,10 @@
         "kas_background_jobs": "Kiro Agent のバックグラウンドジョブ",
         "kas_background_jobs_desc": "自分の Kiro Agent チャットでは、長いコマンドがバックグラウンドに移り、チャットは続きます。終わるとエージェントが結果を読んで返信します。",
         "kas_background_jobs_cost": "ジョブが終わるたびにターンが始まり、クレジットを使います。",
+        "kas_auto_background": "長いコマンドを自動でバックグラウンドに移す",
+        "kas_auto_background_desc": "オフにすると、あなたが移すまで各長いコマンドはそのターンに残ります。変更後に開始または再開したチャットに適用されます。",
+        "kas_auto_background_load_failed": "このスイッチを読み込めませんでした。",
+        "kas_auto_background_save_failed": "スイッチを保存できませんでした。もう一度お試しください。",
         "chat_runtime_sharing_harness_desc": "オンのときは、このハーネスの新しいチャットが 1 つのバックグラウンドプログラムを共有します。オフのときは、チャットごとに別のプログラムを動かします。",
         "conductor_worker_guidance": "conductor チャットのワーカーガイダンス",
         "conductor_worker_guidance_desc": "conductor チャットは {{rulesGlobal}}（既定）またはワークスペースの {{rulesProject}} にある conductor.md に従い、{{global}}（既定）またはワークスペースの {{project}} のメモを、説明を見てタスクごとに選んでワーカーに渡せます。ファイルはメモを足すだけで、ツールやアクセスは与えません。",
@@ -13749,12 +13760,11 @@
         "no_graph_data_yet": "グラフデータがまだありません",
         "all_sources": "すべてのソース",
         "filter_by_source": "ソースでフィルター",
-        "recenter": "中央に戻す",
-        "start_physics": "物理演算",
-        "pause_physics": "一時停止",
         "graph_region_label": "ナレッジエンティティグラフ",
         "load_failed": "ナレッジグラフを読み込めませんでした",
         "load_failed_unknown": "理由が示されないまま読み込みに失敗しました。",
+        "canvas_unavailable": "このブラウザーではグラフを描画できません。「リストビュー」では引き続きドキュメントを探せます。",
+        "sources_load_failed": "ソース名を読み込めませんでした",
         "retry": "再試行",
         "nodes_count_other": "{{count}} ノード",
         "edges_count_other": "{{count}} エッジ",

@@ -8848,6 +8848,7 @@
       "list_failed": "Impossibile leggere le attività in background di questa esecuzione",
       "scope_note": "Stop termina solo quell’attività. L’esecuzione continua.",
       "stop_failed_named": "Impossibile fermare {{name}}",
+      "stop_unknown_named": "Non è chiaro se {{name}} si sia fermato",
       "stop_unconfirmed": "Arresto in corso… non ancora confermato"
     }
   },
@@ -8900,6 +8901,7 @@
       "next_prompt": "Prompt successivo di questa chat (fuori dai campi di testo)",
       "notifications_panel": "Pannello delle notifiche (fuori dai campi di testo)",
       "open_agent_monitor": "Apri il monitor degli agenti (subagenti)",
+      "move_running_commands_to_background": "Sposta i comandi in esecuzione in background",
       "open_settings": "Apri le impostazioni",
       "open_shortcuts_help": "Apri la guida alle scorciatoie",
       "previous_agent": "Agente precedente",
@@ -12108,7 +12110,12 @@
         "move_to_background": "Sposta in background",
         "move_ended": "È terminata prima di potersi spostare",
         "move_not_movable": "Questa chiamata non può passare in background",
-        "move_failed": "Impossibile spostare in background"
+        "move_failed": "Impossibile spostare in background",
+        "move_all_moved": "I comandi in esecuzione sono passati in background.",
+        "move_all_partial": "Alcuni comandi in esecuzione sono passati in background; altri no.",
+        "move_all_none": "Nessun comando in esecuzione può passare in background.",
+        "move_all_failed": "Impossibile spostare i comandi in esecuzione in background.",
+        "panel_keys_tip": "X interrompe l'attività con il focus. Maiusc+X interrompe tutte le attività."
       }
     },
     "chatPage": {
@@ -13738,6 +13745,10 @@
         "kas_background_jobs": "Processi in background di Kiro Agent",
         "kas_background_jobs_desc": "Nelle tue chat di Kiro Agent, un comando lungo passa in background e la chat continua. Quando finisce, l’agente legge il risultato e risponde.",
         "kas_background_jobs_cost": "Ogni processo che finisce avvia un turno, che consuma crediti.",
+        "kas_auto_background": "Sposta automaticamente i comandi lunghi in background",
+        "kas_auto_background_desc": "Disattivato: ogni comando lungo resta nel suo turno finché non lo sposti tu. Vale per le chat avviate o riprese dopo la modifica.",
+        "kas_auto_background_load_failed": "Impossibile caricare questo interruttore.",
+        "kas_auto_background_save_failed": "Impossibile salvare l’interruttore. Riprova.",
         "chat_runtime_sharing_harness_desc": "Attivo: le nuove chat su questo harness condividono un programma in background. Disattivo: ogni chat esegue il proprio.",
         "conductor_worker_guidance": "Indicazioni per i worker nelle chat conductor",
         "conductor_worker_guidance_desc": "Una chat conductor segue conductor.md in {{rulesGlobal}} (per impostazione predefinita) o {{rulesProject}} del workspace, e può dare a un worker note da {{global}} (per impostazione predefinita) o {{project}} del workspace, scelte per attività in base alla descrizione. I file aggiungono solo note, mai strumenti o accessi.",
@@ -14437,12 +14448,11 @@
         "no_graph_data_yet": "Ancora nessun dato del grafo",
         "all_sources": "Tutte le fonti",
         "filter_by_source": "Filtra per fonte",
-        "recenter": "Ricentra",
-        "start_physics": "Fisica",
-        "pause_physics": "Pausa",
         "graph_region_label": "Grafo delle entità di conoscenza",
         "load_failed": "Impossibile caricare il grafo della conoscenza",
         "load_failed_unknown": "La lettura non è riuscita senza indicare un motivo.",
+        "canvas_unavailable": "Questo browser non riesce a disegnare il grafo. La vista a elenco trova ancora i tuoi documenti.",
+        "sources_load_failed": "Impossibile caricare i nomi delle fonti",
         "retry": "Riprova",
         "nodes_count_one": "{{count}} nodo",
         "nodes_count_many": "{{count}} nodi",

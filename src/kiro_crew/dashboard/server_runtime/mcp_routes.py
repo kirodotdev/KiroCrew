@@ -343,6 +343,10 @@ def _register_mcp_routes(app: web.Application) -> None:
         _deferred("background_tasks", "api_background_task_move"),
     )
     app.router.add_post(
+        "/api/chat/slots/{slot}/background-tasks/cancel-all",
+        _deferred("background_tasks", "api_background_task_cancel_all"),
+    )
+    app.router.add_post(
         "/api/chat/slots/{slot}/background-tasks/{task_id}/cancel",
         _deferred("background_tasks", "api_background_task_cancel"),
     )
