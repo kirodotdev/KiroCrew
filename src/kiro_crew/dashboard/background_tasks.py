@@ -16,7 +16,9 @@ adapters). This module ties it to chat slots:
 * :func:`wake_allowed` counts the turns KAS starts on a chat: past
   :data:`WAKE_CAP` in :data:`WAKE_WINDOW_SECS` the chat's next wakes are stopped and
   the chat says so. :data:`GATEWAY_WAKE_CAP` bounds them across every chat of the
-  gateway the same way, since workers' wake turns run with nobody watching.
+  gateway the same way, since workers' wake turns run with nobody watching. A native
+  Slack thread's wake turns count on the same caps (:func:`thread_wake_past_cap`,
+  :func:`count_thread_wake`).
 
 While the ``kas_background_jobs`` Feature Preview is off no frame is sent and no
 session starts with jobs, so there is nothing to hold or stop. A job that already runs
@@ -120,6 +122,7 @@ def _registry(state: Any) -> dict[str, Any]:
             "paused_until": {},
             "announced": {},
             "gateway_wakes": deque(),
+            "thread_wakes": {},
         }
         state._background_tasks_registry = reg
     return reg
@@ -1197,37 +1200,79 @@ def wake_turn_ended(state: Any, slot_key: str) -> None:
         logger.debug("background tasks: wake turn end not sent", exc_info=True)
 
 
+def _past_cap(
+    reg: dict[str, Any], wakes: deque[float], *, count: bool
+) -> tuple[bool, float] | None:
+    """None while *wakes* and the gateway are both under their caps; *count* then counts one.
+
+    Otherwise ``(gateway, ends)``: whether :data:`GATEWAY_WAKE_CAP` is the cap reached, and
+    the monotonic time enough of the wakes counted so far have left its window for it to be
+    under the cap again.
+    """
+    now = time.monotonic()
+    gateway: deque[float] = reg.setdefault("gateway_wakes", deque())
+    for window in (wakes, gateway):
+        while window and now - window[0] > WAKE_WINDOW_SECS:
+            window.popleft()
+    if len(wakes) >= WAKE_CAP:
+        return False, wakes[len(wakes) - WAKE_CAP] + WAKE_WINDOW_SECS
+    if len(gateway) >= GATEWAY_WAKE_CAP:
+        return True, gateway[len(gateway) - GATEWAY_WAKE_CAP] + WAKE_WINDOW_SECS
+    if count:
+        wakes.append(now)
+        gateway.append(now)
+    return None
+
+
 def wake_allowed(state: Any, slot_key: str) -> bool:
     """Count one wake turn on *slot_key*; False when it is past the cap (then stop it).
 
     The first wake past the chat's cap pauses waking for the rest of the window, writes
     one notice row and sends ``background_wake_state``. A wake past
     :data:`GATEWAY_WAKE_CAP`, counted over every chat, pauses this chat the same way
-    until the gateway's oldest counted wake leaves the window.
+    until the wakes counted so far leave the gateway's window under that cap.
     """
     if wake_paused_until(state, slot_key) is not None:
         return False
-    now = time.monotonic()
     reg = _registry(state)
-    wakes: deque[float] = reg["wakes"].setdefault(slot_key, deque())
-    gateway: deque[float] = reg.setdefault("gateway_wakes", deque())
-    for window in (wakes, gateway):
-        while window and now - window[0] > WAKE_WINDOW_SECS:
-            window.popleft()
-    if len(wakes) >= WAKE_CAP:
-        full, cap, notice = wakes, WAKE_CAP, _WAKE_NOTICE
-    elif len(gateway) >= GATEWAY_WAKE_CAP:
-        full, cap, notice = gateway, GATEWAY_WAKE_CAP, _GATEWAY_WAKE_NOTICE
-    else:
-        wakes.append(now)
-        gateway.append(now)
+    past = _past_cap(reg, reg["wakes"].setdefault(slot_key, deque()), count=True)
+    if past is None:
         return True
-    resume_in = WAKE_WINDOW_SECS - (now - full[0])
-    until_iso = _now_iso(resume_in)
-    reg["paused_until"][slot_key] = (now + resume_in, until_iso)
+    gateway, ends = past
+    cap, notice = (GATEWAY_WAKE_CAP, _GATEWAY_WAKE_NOTICE) if gateway else (WAKE_CAP, _WAKE_NOTICE)
+    until_iso = _now_iso(ends - time.monotonic())
+    reg["paused_until"][slot_key] = (ends, until_iso)
     _broadcast(state, WS_WAKE_STATE, {"slot": slot_key, "wake_paused_until": until_iso})
     _notice(state, slot_key, notice.format(cap=cap, until=until_iso))
     return False
+
+
+def thread_wake_past_cap(state: Any, session_key: str) -> tuple[bool, float] | None:
+    """:func:`wake_allowed`'s check for a native Slack thread's wake turn, as :func:`_past_cap`.
+
+    Checked per thread under *session_key* and against :data:`GATEWAY_WAKE_CAP` with every
+    chat's wakes; it counts nothing (:func:`count_thread_wake` does). The pause and its
+    notice are the caller's (``slack.wake_turns``). A thread with no wake left in the
+    window is forgotten.
+    """
+    reg = _registry(state)
+    threads: dict[str, deque[float]] = reg.setdefault("thread_wakes", {})
+    now = time.monotonic()
+    for key in [k for k, w in threads.items() if not w or now - w[-1] > WAKE_WINDOW_SECS]:
+        del threads[key]
+    return _past_cap(reg, threads.setdefault(session_key, deque()), count=False)
+
+
+def count_thread_wake(state: Any, session_key: str) -> None:
+    """Count a thread's wake turn that passed :func:`thread_wake_past_cap` and now runs.
+
+    No second check: a wake admitted just before another chat filled the gateway cap
+    still runs and counts past it, and the thread's next wake is refused and says so.
+    """
+    reg = _registry(state)
+    now = time.monotonic()
+    reg.setdefault("thread_wakes", {}).setdefault(session_key, deque()).append(now)
+    reg.setdefault("gateway_wakes", deque()).append(now)
 
 
 __all__ = [
@@ -1242,6 +1287,7 @@ __all__ = [
     "WAKE_DECLINE_REASON",
     "bot_wake_session",
     "cancel_job",
+    "count_thread_wake",
     "crew_stop",
     "is_bot_slot",
     "is_kas_wake_slot",
@@ -1251,6 +1297,7 @@ __all__ = [
     "tell_linked_thread",
     "on_timed_grant_expired",
     "slot_session",
+    "thread_wake_past_cap",
     "uninstall",
     "wake_allowed",
     "wake_paused_until",
