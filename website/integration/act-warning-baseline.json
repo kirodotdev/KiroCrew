@@ -1,5 +1,4 @@
 [
-  "src/pages/members/MembersPage.newCrewmate.test.tsx",
   "src/pages/settings/decisionsCard.test.tsx",
   "src/test/ArtifactsPageCoverage.test.tsx",
   "src/test/ChatInput.approval.test.tsx",
