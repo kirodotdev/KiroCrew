@@ -1,0 +1,1359 @@
+"""KAS background jobs in a Bot's own thread: who gets them, and the wake turn that asks nobody.
+
+A Bot's ``member-<slug>`` thread gets jobs as a plain chat does
+(``kas_background_jobs.is_bot_thread``). Other people write there, and only a typed
+message names who may answer a turn's cards, so a turn a job's end starts there takes
+no Trust or YOLO and declines each card it would raise
+(``dashboard.background_tasks.wake_asks_nobody``). Design record:
+``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from dashboard_approval_helpers import (
+    _complete_event,
+    _context_builder,
+    _make_slot,
+    _make_state,
+    _patch_stats,
+    _permission_event,
+)
+
+from kiro_crew.acp import kas_background_jobs as jobs
+from kiro_crew.agent_sdk import background_tasks as bt
+from kiro_crew.context_assembly import sections
+from kiro_crew.dashboard import background_tasks as dash_bt
+from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard.chat import _run_chat
+from kiro_crew.dashboard.chat_utils import HOST_DECLINE_CAUSE_META_KEY
+from kiro_crew.hooks import ToolHookResult
+from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+from kiro_crew.testing.wait import async_wait_until, await_until
+
+_CAPS = {"_meta": {"kiro": {"extensionMethods": list(bt.JOB_CLIENT_METHODS)}}}
+_THREAD = "dashboard:member-alice"
+_PRIVATE_THREAD = "dashboard_member-alice.memory-alice-g2"
+_APP_TURN = "dashboard:member-alice.memory-alice-g2.app-planner"
+#: ``deny_notice.DENY_CAUSE_BOT_WAKE_NO_ASKER``, spelled out so this file reads on main.
+_CAUSE = "bot_wake_no_asker"
+#: ``mate_worker.MATE_CONDUCTOR_AGENT``: a Bot's own thread runs on it.
+_BOT_AGENT = "kirocrew-mate-conductor"
+
+
+@pytest.fixture
+def _jobs_on(monkeypatch):
+    """The preview and agent-started turns on, as a person turns them on."""
+    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: True)
+    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+
+
+# ── which Bot sessions get jobs ──
+
+
+@pytest.mark.parametrize("key", [_THREAD, _PRIVATE_THREAD])
+def test_a_bots_own_thread_gets_jobs(_jobs_on, key):
+    assert jobs.session_gets_jobs(key, _BOT_AGENT, _CAPS) is True
+    # The job list and the cold start read the same answer.
+    assert bt.chat_gets_jobs(key, _BOT_AGENT) is True
+    assert bt.jobs_need_cold_start(key, _BOT_AGENT) is True
+
+
+@pytest.mark.parametrize(
+    "key,agent",
+    [
+        # An app's turn for a Bot is never a slot, so nothing would read its wake.
+        (_APP_TURN, _BOT_AGENT),
+        # A Bot still on another agent, whose spec may start sub-agents.
+        (_THREAD, "alice"),
+        (_THREAD, "kirocrew"),
+        # A Bot's worker, and a dispatched worker on a member-shaped key.
+        (_THREAD, "kirocrew-mate-worker"),
+        (_THREAD, "kirocrew-worker"),
+        # Only the owner-minted dashboard namespace.
+        ("slack:member-alice", _BOT_AGENT),
+        ("cron:member-alice", _BOT_AGENT),
+        # A Bot thread with no agent is unknown.
+        (_THREAD, ""),
+    ],
+)
+def test_no_other_bot_session_gets_jobs(_jobs_on, key, agent):
+    assert jobs.is_bot_thread(key, agent) is False
+    assert jobs.session_gets_jobs(key, agent, _CAPS) is False
+
+
+def test_with_the_preview_off_a_bots_thread_starts_as_on_main(monkeypatch):
+    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: False)
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
+    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
+    assert jobs.session_gets_jobs(_THREAD, _BOT_AGENT, _CAPS) is False
+    assert bt.jobs_need_cold_start(_THREAD, _BOT_AGENT) is False
+    # The start states the setting off in main's bytes.
+    assert json.dumps(jobs.jobs_settings(False), sort_keys=True) == (
+        '{"universalBackgroundTool": {"enabled": false}}'
+    )
+    # And its operating contract keeps main's words.
+    bt.record_session_jobs(_THREAD, False)
+    from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
+
+    assert bt.contract_jobs_on(PROVIDER_LABEL_KAS, _THREAD) is False
+    prompt = f"{sections.RUNTIME_PROCESS_RULE}\n{sections.WAIT_UNTIL_PID_SENTENCE}"
+    assert sections.background_jobs_section(prompt) != prompt  # what jobs-on would change
+    assert sections.names_background_jobs_rules(prompt) is True
+
+
+# ── the wake rule ──
+
+
+def _bot_slot(**extra):
+    return SimpleNamespace(key="member-alice", linked_session_key="", mode="member", **extra)
+
+
+def test_a_wake_in_a_bots_chat_takes_no_trust_even_when_only_the_owner_wrote(monkeypatch):
+    import kiro_crew.shared_crew.preview as shared
+
+    monkeypatch.setattr(shared, "preview_enabled", lambda: False)
+    plain = SimpleNamespace(key="chat-1", linked_session_key="", _others_wrote=False)
+    assert dash_bt.wake_follows_chat_mode(plain) is True
+    assert dash_bt.wake_follows_chat_mode(_bot_slot(_others_wrote=False)) is False
+
+
+def test_only_a_wake_turn_in_a_bots_chat_asks_nobody():
+    wake, typed = SimpleNamespace(_kas_wake=True), SimpleNamespace(_kas_wake=False)
+    assert dash_bt.wake_asks_nobody(wake, _bot_slot()) is True
+    assert dash_bt.wake_asks_nobody(typed, _bot_slot()) is False
+    plain = SimpleNamespace(key="chat-1", linked_session_key="", mode="")
+    assert dash_bt.wake_asks_nobody(wake, plain) is False
+    # An app's turn for a Bot, or a slot whose key cannot be read, asks nobody either.
+    app_turn = SimpleNamespace(key="member-a.memory-a-g2.app-x", linked_session_key="", mode="")
+    assert dash_bt.wake_asks_nobody(wake, app_turn) is True
+    assert dash_bt.wake_asks_nobody(wake, SimpleNamespace()) is True
+
+
+# ── one real turn on a Bot's thread ──
+
+
+def _text(text: str) -> LLMEvent:
+    return LLMEvent(kind=EVENT_TEXT_CHUNK, text=text)
+
+
+def _async_events(events, on_event=None):
+    async def _gen(*_a, **_kw):
+        for event in events:
+            if on_event is not None:
+                on_event()
+            yield event
+
+    return _gen()
+
+
+def _bot_thread(tmp_path, hook: ToolHookResult, *, agent_turn: bool = True):
+    """A linked Bot thread on a KAS session that started with jobs on.
+
+    *agent_turn* makes the session hold one turn its agent started.
+    """
+    state, client = _make_state(tmp_path, context_builder=_context_builder(hook))
+    # No agent: the turn resolves the default binding, so no Bot record is needed.
+    # What decides here is the thread's key (``background_tasks.is_bot_slot``).
+    slot = _make_slot("member-alice")
+    slot._slack_linked = True
+    slot._slack_channel = "C123"
+    slot._slack_thread_ts = "111.222"
+    state.slack_client = AsyncMock()
+    state.slack_client.post_message = AsyncMock(return_value="333.444")
+    state.sessions.get_slack_link = MagicMock(return_value=("111.222", "C123"))
+    state.sessions.get_slack_paused = MagicMock(return_value=False)
+    client.context_usage_pct = MagicMock(return_value=0.0)
+    client.last_prompt_stats = None
+    if agent_turn:
+        client._client = client
+        client.agent_turn_pending = MagicMock(return_value=True)
+    return state, client, slot
+
+
+def _kas_jobs_session(monkeypatch):
+    monkeypatch.setattr(bt, "provider_session", lambda _client: ("sid-bot", bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+
+
+async def _answer_when_asked(slot, outcome: str, seen: list[str], request_id: str = "req-1"):
+    """Answer the card with *outcome* the moment it waits, as a person's click would.
+
+    Records each answer in *seen*. Polls until cancelled; the test cancels it and
+    awaits it once the turn has ended.
+    """
+
+    def _waiting() -> bool:
+        # A bool, not the future: a predicate's awaitable is awaited.
+        fut = slot._approval_futures.get(request_id)
+        return fut is not None and not fut.done()
+
+    while True:
+        await async_wait_until(_waiting, describe=lambda: f"card {request_id} waits")
+        slot._approval_futures[request_id].set_result(outcome)
+        seen.append(outcome)
+
+
+async def _stop(task: asyncio.Task) -> None:
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
+async def _run(state, slot, *, agent_started: bool) -> None:
+    kwargs = (
+        {
+            "_agent_started": True,
+            "_turn_actor": chat_runner.AGENT_STARTED_ACTOR,
+            "_synthetic_payload": True,
+        }
+        if agent_started
+        else {}
+    )
+    await _run_chat(state, slot, "" if agent_started else "run the build", **kwargs)
+    if slot.task:
+        await slot.task
+
+
+@pytest.mark.asyncio
+async def test_a_card_in_a_bots_wake_turn_is_declined_and_both_chats_are_told(
+    tmp_path, monkeypatch, _jobs_on
+):
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow())
+    _kas_jobs_session(monkeypatch)
+    # What a deny-rule override in this turn reads (``deny_override.turn_follows_chat_mode``).
+    mode_opener: list[bool] = []
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_text("The build finished."), _permission_event(title="git push"), _complete_event()],
+            on_event=lambda: mode_opener.append(slot._turn_mode_opener),
+        )
+    )
+    linked_card = AsyncMock(return_value="999.000")
+    monkeypatch.setattr(chat_runner, "post_linked_approval", linked_card)
+    # The owner is right there: an owner's click must not answer a member's work.
+    clicked: list[str] = []
+    answerer = asyncio.get_running_loop().create_task(_answer_when_asked(slot, "approved", clicked))
+    order: list[str] = []
+    client.reject_tool.side_effect = lambda *a, **kw: order.append("reject")
+    posted_slack = state.slack_client.post_message
+
+    async def _post(*args, **kwargs):
+        if args[1:2] == (dash_bt.WAKE_DECLINE_NOTICE,):
+            order.append("notice")
+        return await posted_slack(*args, **kwargs)
+
+    state.slack_client.post_message = _post
+    # Every slots update the turn pushes: does any card still wait for an answer then?
+    waiting_on_push: list[bool] = []
+    state.push_slots_update = MagicMock(
+        side_effect=lambda *a, **kw: waiting_on_push.append(
+            any(not f.done() for f in slot._approval_futures.values())
+        )
+    )
+
+    assert bt.chat_gets_jobs(_THREAD, _BOT_AGENT) is True
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel") as mock_sel:
+        await _run(state, slot, agent_started=True)
+    await _stop(answerer)
+
+    # Nothing was ever pending for a person to answer, and nothing was approved.
+    assert clicked == []
+    # No YOLO or Trust answers a deny-rule override here either.
+    assert mode_opener and not any(mode_opener)
+    # No slots update ever showed the chat as needing an approval.
+    assert waiting_on_push and not any(waiting_on_push)
+    client.approve_tool.assert_not_called()
+    client.reject_tool.assert_called()
+    assert client.reject_tool.call_args.args[0] == "req-1"
+    linked_card.assert_not_called()
+    [card] = [m for m in slot.messages if m.get("role") == "permission"]
+    assert json.loads(card["cls"])["resolved"] == "rejected"
+    [row] = [m for m in slot.messages if m.get("role") == "error"]
+    assert row["content"] == dash_bt.WAKE_DECLINE_NOTICE
+    assert row["meta"][HOST_DECLINE_CAUSE_META_KEY] == _CAUSE
+    posted = [c.args for c in posted_slack.await_args_list]
+    assert ("C123", dash_bt.WAKE_DECLINE_NOTICE, "111.222") in posted
+    # The thread is told only once the rejection is on the wire.
+    assert order == ["reject", "notice"]
+    decisions = [
+        c.kwargs
+        for c in mock_sel.return_value.log_tool_invocation.call_args_list
+        if c.kwargs.get("request_id") == "req-1"
+    ]
+    assert [(d["outcome"], d["metadata"]["reason"]) for d in decisions] == [("rejected", _CAUSE)]
+
+
+@pytest.mark.asyncio
+async def test_an_mcp_elicitation_in_a_bots_wake_turn_is_declined_unasked(tmp_path, monkeypatch):
+    state, _client, slot = _bot_thread(tmp_path, ToolHookResult.allow())
+    audited: list[dict] = []
+    fake_sel = MagicMock()
+    fake_sel.log_tool_invocation.side_effect = lambda **kw: audited.append(kw)
+    monkeypatch.setattr(chat_runner, "sel", lambda: fake_sel)
+    answer = AsyncMock()
+    turn = SimpleNamespace(
+        _kas_wake=True,
+        client=SimpleNamespace(answer_elicitation=answer),
+        session_key=_THREAD,
+        slot=slot,
+        state=state,
+        _seen_tool_identity={},
+    )
+    event = SimpleNamespace(
+        request_id="rid-1",
+        tool_call_id="tool-1",
+        title="",
+        elicitation={"mode": "form", "message": "Deploy now?", "fields": []},
+    )
+
+    # No card waits: on a turn that asked someone, this would wait for an answer.
+    await await_until(
+        asyncio.ensure_future(chat_runner._on_elicitation_request(turn, event)),
+        what="the elicitation's answer",
+    )
+
+    answer.assert_awaited_once_with("rid-1", "decline", None, person=False)
+    assert "rid-1" not in slot._approval_futures
+    assert not any(m.get("role") == "elicitation" for m in slot.messages)
+    assert [m["content"] for m in slot.messages if m.get("role") == "error"] == [
+        dash_bt.WAKE_DECLINE_NOTICE
+    ]
+    posted = [c.args for c in state.slack_client.post_message.await_args_list]
+    assert ("C123", dash_bt.WAKE_DECLINE_NOTICE, "111.222") in posted
+    assert [(r["outcome"], r["metadata"]["reason"]) for r in audited] == [("decline", _CAUSE)]
+
+
+@pytest.mark.asyncio
+async def test_a_call_the_bot_runs_without_a_card_still_runs_in_its_wake_turn(
+    tmp_path, monkeypatch, _jobs_on
+):
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.auto_approve())
+    _kas_jobs_session(monkeypatch)
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_text("Reading the log."), _permission_event(title="read log"), _complete_event()]
+        )
+    )
+
+    assert bt.chat_gets_jobs(_THREAD, _BOT_AGENT) is True
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await _run(state, slot, agent_started=True)
+
+    client.approve_tool.assert_called_once()
+    client.reject_tool.assert_not_called()
+    assert not any(m.get("content") == dash_bt.WAKE_DECLINE_NOTICE for m in slot.messages)
+    posted = [c.args for c in state.slack_client.post_message.await_args_list]
+    assert all(args[1] != dash_bt.WAKE_DECLINE_NOTICE for args in posted)
+
+
+@pytest.mark.asyncio
+async def test_a_typed_turn_in_a_bots_thread_with_jobs_still_asks_its_card(
+    tmp_path, monkeypatch, _jobs_on
+):
+    # A job starts only from a call that passed the thread's own approval: with jobs
+    # on, a typed turn's card still asks and waits, and its refusal runs nothing.
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow(), agent_turn=False)
+    _kas_jobs_session(monkeypatch)
+    client.stream = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [
+                _permission_event(title="make build"),
+                _text("The build was not run."),
+                _complete_event(),
+            ]
+        )
+    )
+
+    async def _member_refuses(*_args, future, **_kwargs):
+        # The thread's person answers the card it was sent: a refusal.
+        future.set_result("rejected")
+        return "999.000"
+
+    linked_card = AsyncMock(side_effect=_member_refuses)
+    monkeypatch.setattr(chat_runner, "post_linked_approval", linked_card)
+
+    assert jobs.session_gets_jobs(_THREAD, _BOT_AGENT, _CAPS) is True
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(_run(state, slot, agent_started=False), timeout=60)
+
+    # The card went to the thread and waited for its answer, which refused the call.
+    linked_card.assert_awaited_once()
+    client.approve_tool.assert_not_called()
+    client.reject_tool.assert_called()
+    assert not any(m.get("content") == dash_bt.WAKE_DECLINE_NOTICE for m in slot.messages)
+
+
+def _queue_wake(session_id: str) -> None:
+    """KAS ended a job on *session_id* and started its wake turn, which no turn took yet."""
+    bt.STORE.upsert(session_id, bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+    bt.STORE.note_wake_notification(session_id, "job-1")
+    assert bt.STORE.note_wake_start(session_id) is True
+
+
+def test_a_typed_turn_marks_the_wakes_already_taken(monkeypatch):
+    sid = "sid-mark"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    try:
+        _queue_wake(sid)
+        bt.STORE.take_wake(sid)  # an earlier wake turn read it
+        turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        dash_bt.note_typed_turn(turn, _bot_slot(), object())
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is False
+        # A wake KAS starts before this prompt reaches it is this turn's to read.
+        _queue_wake(sid)
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is True
+        # A plain chat's typed turn is never marked.
+        plain_turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        plain = SimpleNamespace(key="chat-1", linked_session_key="", mode="")
+        dash_bt.note_typed_turn(plain_turn, plain, object())
+        assert plain_turn._kas_wake_mark is None
+    finally:
+        bt.STORE.forget(sid)
+
+
+def _session_frame(kind: str, **kiro) -> SimpleNamespace:
+    """A KAS ``session/update`` frame: a turn boundary, or an agent message chunk."""
+    if kind in ("turn_start", "turn_end"):
+        update = {"sessionUpdate": "session_info_update", "_meta": {"kiro": {"kind": kind, **kiro}}}
+    else:
+        update = {"sessionUpdate": kind, "_meta": {"kiro": kiro}}
+    return SimpleNamespace(method="session/update", id=None, params={"update": update})
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_a_wake_that_ended_before_a_typed_turn_is_not_its_to_read(monkeypatch, pending):
+    # Agent-started turns are off (or nothing marked the wake for a hand-off): the
+    # wake ran and ended between turns, so the pre-turn drain discards all of its
+    # frames. The typed turn reads none of it and asks as usual; handed a pending
+    # agent turn, or with the wake still open, it still asks nobody.
+    sid = "sid-ended"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    client = SimpleNamespace(agent_turn_pending=lambda: pending)
+    reason = {"agentInitiated": True, "agentInitiatedReason": "job-end-wake"}
+    try:
+        _queue_wake(sid)
+        jobs.observe_frame(sid, _session_frame("agent_message_chunk", **reason))
+        jobs.observe_frame(sid, _session_frame("turn_end", stopReason="end_turn"))
+        turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        slot = _bot_slot()
+        dash_bt.note_typed_turn(turn, slot, client)
+        assert dash_bt.wake_asks_nobody(turn, slot) is pending
+        assert dash_bt.slot_asks_nobody(slot) is pending
+        # A check-in KAS starts after the mark may reach the turn's stream.
+        jobs.observe_frame(sid, _session_frame("agent_message_chunk", agentInitiated=True))
+        assert dash_bt.wake_asks_nobody(turn, slot) is True
+        # One still open when the turn starts may too, even once it ends.
+        later = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        dash_bt.note_typed_turn(later, slot, client)
+        jobs.observe_frame(sid, _session_frame("turn_end"))
+        assert dash_bt.wake_asks_nobody(later, slot) is True
+    finally:
+        bt.STORE.forget(sid)
+
+
+def test_a_session_deny_override_waives_nothing_in_a_turn_that_asks_nobody(monkeypatch):
+    # The owner's session override of a deny rule is a grant: a Bot's job turn, or
+    # a typed turn that reads one, gets the (declined) override card instead.
+    from kiro_crew.dashboard import deny_override
+
+    monkeypatch.setattr(deny_override, "slot_may_override", lambda _slot, _event: True)
+    slot = _make_slot("member-alice")
+    slot._deny_waivers = {"rule-key"}
+    slot._turn_kas_wake_sid = ""
+    assert deny_override.slot_deny_waivers(slot, object()) == frozenset({"rule-key"})
+    slot._turn_kas_wake_sid = "sid-bot"
+    assert deny_override.slot_deny_waivers(slot, object()) == frozenset()
+    slot._turn_kas_wake_sid = ""
+    slot._kas_typed_mark = ("", (-1, 0))  # a typed turn that read a wake
+    assert deny_override.slot_deny_waivers(slot, object()) == frozenset()
+
+
+def test_a_wake_notice_says_nothing_about_how_the_job_ended():
+    # The same notice serves a job's end and a check-in on a job still running.
+    assert "ended" not in dash_bt.WAKE_DECLINE_NOTICE
+    assert "send a new message" in dash_bt.WAKE_DECLINE_NOTICE
+
+
+@pytest.mark.asyncio
+async def test_a_typed_turn_that_reads_a_queued_wake_asks_nobody(tmp_path, monkeypatch, _jobs_on):
+    # A member's message waited for the slot while KAS started a job's wake; the typed
+    # turn's stream reads that wake's call, so its card must not go to the member.
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow(), agent_turn=False)
+    _kas_jobs_session(monkeypatch)
+    _queue_wake("sid-bot")
+    client.stream = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_permission_event(title="git push"), _text("Done."), _complete_event()]
+        )
+    )
+    linked_card = AsyncMock(return_value="999.000")
+    monkeypatch.setattr(chat_runner, "post_linked_approval", linked_card)
+    try:
+        with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+            await asyncio.wait_for(_run(state, slot, agent_started=False), timeout=60)
+    finally:
+        bt.STORE.forget("sid-bot")
+
+    linked_card.assert_not_called()
+    client.approve_tool.assert_not_called()
+    client.reject_tool.assert_called()
+    assert [m["content"] for m in slot.messages if m.get("role") == "error"] == [
+        dash_bt.WAKE_DECLINE_NOTICE
+    ]
+
+
+def test_no_grant_answers_an_override_or_confirm_ask_in_a_bots_wake(monkeypatch):
+    # YOLO would answer a deny-rule override card or a confirm-only ask on the
+    # owner's own turn (grant_answers); a turn that asks nobody gets neither.
+    from kiro_crew.dashboard import grant_answers
+
+    monkeypatch.setattr(grant_answers, "slot_is_owners", lambda _slot: True)
+    monkeypatch.setattr(grant_answers, "turn_follows_chat_mode", lambda _slot: True)
+    monkeypatch.setattr(grant_answers, "turn_is_owners", lambda _slot: True)
+    state = SimpleNamespace(is_yolo_active=lambda: True, yolo_reaches=lambda *_a, **_k: True)
+    typed = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+    wake = SimpleNamespace(_kas_wake=True, _kas_wake_mark=None)
+    slot = _bot_slot()
+    assert grant_answers.grant_answering(state, slot, typed, chat_mode=True) == "yolo"
+    assert grant_answers.grant_answering(state, slot, wake, chat_mode=True) == ""
+    assert grant_answers.override_answered_by(state, slot, wake, "rule-key", object()) == ""
+    # A rule whose scope stops at Normal: the chat's YOLO answers its card on the owner's
+    # turn, never on one that asks nobody (``deny_rule_mode``).
+    from kiro_crew.security import deny_scope
+
+    monkeypatch.setattr(grant_answers, "_chat_mode", lambda *_a: grant_answers.ANSWERED_BY_YOLO)
+    normal = deny_scope.STOP_NORMAL
+    assert grant_answers.deny_rule_mode(state, slot, typed) == grant_answers.ANSWERED_BY_YOLO
+    assert grant_answers.deny_rule_mode(state, slot, wake) == normal
+    assert grant_answers.override_answered_by(state, slot, typed, "k", object(), stop=normal)
+    assert grant_answers.override_answered_by(state, slot, wake, "k", object(), stop=normal) == ""
+
+
+@pytest.mark.asyncio
+async def test_a_deny_rule_override_in_a_bots_wake_is_a_host_decline(
+    tmp_path, monkeypatch, _jobs_on
+):
+    # A rule refused the wake's call and offers its override card: nobody may click
+    # it, so the model hears the wake decline (naming the rule), not a policy block.
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.deny("blocked by rule R1"))
+    _kas_jobs_session(monkeypatch)
+    from kiro_crew.dashboard import deny_override
+
+    # The rule is unlocked and the chat may override it (``override_offer_key``).
+    monkeypatch.setattr(deny_override, "slot_may_override", lambda *_a: True)
+    monkeypatch.setattr(deny_override, "unlocked_deny_key", lambda *_a: "rule-r1")
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_permission_event(title="rm -rf build"), _text("Stopped."), _complete_event()]
+        )
+    )
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel") as mock_sel:
+        await asyncio.wait_for(_run(state, slot, agent_started=True), timeout=60)
+
+    client.approve_tool.assert_not_called()
+    client.reject_tool.assert_called()
+    reasons = [
+        c.kwargs["metadata"].get("reason")
+        for c in mock_sel.return_value.log_tool_invocation.call_args_list
+        if c.kwargs.get("request_id") == "req-1" and c.kwargs.get("metadata")
+    ]
+    assert _CAUSE in reasons
+    assert [m["content"] for m in slot.messages if m.get("role") == "error"] == [
+        dash_bt.WAKE_DECLINE_NOTICE
+    ]
+    refused = [m["content"] for m in slot.messages if m.get("role") == "tool"]
+    assert any("a rule also refused it: blocked by rule R1" in row for row in refused)
+
+
+def test_a_bots_wake_lends_no_grant_to_its_sub_agents_calls(monkeypatch):
+    from kiro_crew.dashboard.chat_turn import tool_approval
+
+    tracker = {"s1": {"done": False}}
+    wake = SimpleNamespace(_kas_wake=True, _kas_wake_mark=None)
+    slot = _bot_slot(_trust=True)
+    monkeypatch.setattr(chat_runner, "_slot_is_trusted", lambda _slot: True)
+
+    def state(hook: bool):
+        hooks = SimpleNamespace(auto_approve_subagent_tools=hook)
+        return SimpleNamespace(
+            context_builder=SimpleNamespace(hooks=hooks),
+            is_yolo_active=lambda: True,
+            yolo_reaches=lambda *_a, **_k: True,
+        )
+
+    decide = chat_runner._native_crew_should_auto_approve
+    assert decide is not None and tool_approval is not None
+    # Trust and YOLO approve a sub-agent's call on a typed turn, never in the wake.
+    assert decide(tracker, state(False), slot) is True
+    assert decide(tracker, state(False), slot, wake) is False
+    # The operator's own sub-agent switch still holds.
+    assert decide(tracker, state(True), slot, wake) is True
+    # A plain chat's job wake, even one off the chat's mode, keeps main's answer for
+    # its sub-agents' calls.
+    monkeypatch.setattr(dash_bt, "wake_follows_chat_mode", lambda _slot: False)
+    plain = SimpleNamespace(key="chat-1", linked_session_key="", mode="", _trust=True)
+    assert decide(tracker, state(False), plain, wake) is True
+
+
+@pytest.mark.asyncio
+async def test_yolo_lifts_no_soft_confirm_in_a_bots_wake(tmp_path, monkeypatch, _jobs_on):
+    # Under YOLO an irreversible command skips its soft confirm on the owner's turn;
+    # in a Bot's wake the confirm stays, so the call reaches the card and is declined.
+    from kiro_crew import person_ask
+
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.auto_approve())
+    _kas_jobs_session(monkeypatch)
+    state.is_yolo_active = lambda: True
+    state.yolo_reaches = lambda *_a, **_k: True
+    asked: list[bool] = []
+    real = person_ask.needs_person
+
+    async def _needs_person(event, *, soft_confirm):
+        asked.append(soft_confirm)
+        return await real(event, soft_confirm=soft_confirm)
+
+    monkeypatch.setattr(person_ask, "needs_person", _needs_person)
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_permission_event(title="read log"), _text("Done."), _complete_event()]
+        )
+    )
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(_run(state, slot, agent_started=True), timeout=60)
+
+    assert asked == [True]
+
+
+@pytest.mark.asyncio
+async def test_trust_reads_approves_nothing_in_a_bots_wake(tmp_path, monkeypatch, _jobs_on):
+    # Trust reads is the owner's grant too: a read-only command in a Bot's wake
+    # reaches its card and is declined, and no session it starts inherits it.
+    from kiro_crew.dashboard.approval_inheritance import inherit_posture
+    from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST
+
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow())
+    _kas_jobs_session(monkeypatch)
+    slot._trust_reads = True
+    read = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        title="Running: ls -la",
+        tool_kind="execute",
+        tool_input=json.dumps({"command": "ls -la"}),
+        request_id="req-1",
+        is_shell=True,
+    )
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events([read, _text("Done."), _complete_event()])
+    )
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(_run(state, slot, agent_started=True), timeout=60)
+
+    client.approve_tool.assert_not_called()
+    client.reject_tool.assert_called()
+    # Nor does the gate get it, which would prove a first-party MCP read by it.
+    gate_reads = [
+        c.kwargs.get("trust_reads") for c in state.context_builder.hooks.on_tool_call.call_args_list
+    ]
+    assert gate_reads and not any(gate_reads)
+    # A session the wake starts inherits no Trust reads; one started once it ended does.
+    bot = _make_slot("member-alice")
+    bot._trust_reads = True
+    bot._turn_kas_wake_sid = "sid-bot"
+    bot._turn_admission_reserved = True  # the wake runs
+    child = SimpleNamespace()
+    inherit_posture(child, bot)
+    assert child._trust_reads is False
+    bot._turn_admission_reserved = False
+    inherit_posture(child, bot)
+    assert child._trust_reads is True
+
+
+@pytest.mark.asyncio
+async def test_trust_reads_still_reaches_a_plain_chats_job_wake(tmp_path, monkeypatch, _jobs_on):
+    # Only a Bot's wake asks nobody: a plain chat's wake that does not follow the
+    # chat's mode drops Trust and YOLO, as on main, and keeps Trust reads.
+    from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST
+
+    monkeypatch.setattr(dash_bt, "wake_follows_chat_mode", lambda _slot: False)
+    monkeypatch.setattr(dash_bt, "is_kas_wake_slot", lambda *_a: True, raising=False)
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow())
+    plain = _make_slot("chat-1")
+    state._slots = {"chat-1": plain}
+    plain._trust_reads = True
+    _kas_jobs_session(monkeypatch)
+    read = LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        title="Running: ls -la",
+        tool_kind="execute",
+        tool_input=json.dumps({"command": "ls -la"}),
+        request_id="req-1",
+        is_shell=True,
+    )
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events([read, _text("Done."), _complete_event()])
+    )
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(_run(state, plain, agent_started=True), timeout=60)
+
+    client.approve_tool.assert_called_once()
+
+
+def test_trust_and_yolo_never_reach_a_bots_job_turn_from_the_slot_alone():
+    # The checks that see no turn (the browser's card, a host-scoped grant, a
+    # sub-agent's call) read the slot: a Bot slot in a job's turn grants nothing.
+    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+    from kiro_crew.dashboard.state_parts import dashboard_services
+
+    def slot_of(key: str, wake_sid: str):
+        slot = _make_slot(key, trust=True)
+        slot._turn_kas_wake_sid = wake_sid
+        slot._turn_admission_reserved = True  # its turn runs
+        return slot
+
+    bot_wake = slot_of("member-alice", "sid-bot")
+    assert chat_runner._slot_is_trusted(bot_wake) is False
+    assert dashboard_services.yolo_reaches(SimpleNamespace(), bot_wake) is False
+    assert dash_bt.slot_asks_nobody(bot_wake) is True
+    # Once the wake ended, the idle slot's standing mode reaches as the owner set it:
+    # the wake rule is off for an idle slot, so YOLO reads as on any other chat.
+    bot_wake._turn_admission_reserved = False
+    assert running_asks_nobody(bot_wake) is False
+    # A Bot's typed turn, and a plain chat's job turn, keep their grants.
+    assert chat_runner._slot_is_trusted(slot_of("member-alice", "")) is True
+    assert chat_runner._slot_is_trusted(slot_of("chat-1", "sid-plain")) is True
+    assert dash_bt.slot_asks_nobody(slot_of("chat-1", "sid-plain")) is False
+
+
+@pytest.mark.asyncio
+async def test_a_bots_wake_opens_no_question_card():
+    # ask_question and the browser's own cards open through one door: in a Bot's
+    # job turn it opens nothing, as when no client is there to answer.
+    from kiro_crew.dashboard.state_parts import dashboard_services
+
+    slot = _make_slot("member-alice")
+    slot._turn_kas_wake_sid = "sid-bot"
+    owner = SimpleNamespace(_slots={"member-alice": slot})
+    opened = await dashboard_services.open_agent_ask(
+        owner, "a" * 32, "member-alice", "dashboard:member-alice", [{"question": "Go?"}]
+    )
+    assert opened == 0
+
+
+@pytest.mark.asyncio
+async def test_a_question_from_a_wake_waiting_on_the_session_opens_no_card(monkeypatch):
+    # A typed turn's open cleared its mark and a job's wake already waits on the
+    # session: the engine's question reaches the gateway before the turn marks it.
+    from kiro_crew.dashboard.state_parts import dashboard_services
+
+    _kas_jobs_session(monkeypatch)
+    slot = _make_slot("member-alice")
+    slot._turn_kas_wake_sid = ""
+    provider = SimpleNamespace(agent_turn_pending=lambda: True)
+    owner = SimpleNamespace(
+        _slots={"member-alice": slot},
+        sessions=SimpleNamespace(get_provider=lambda _key: provider),
+    )
+    opened = await dashboard_services.open_agent_ask(
+        owner, "b" * 32, "member-alice", "dashboard:member-alice", [{"question": "Go?"}]
+    )
+    assert opened == 0
+
+
+@pytest.mark.parametrize(
+    "session,jobs_on",
+    [
+        (("sid-bot", "claude"), True),  # another backend's own agent turn
+        (("sid-bot", bt.BACKEND_KAS), False),  # a KAS session started with jobs off
+        (("", bt.BACKEND_KAS), True),  # no session yet
+    ],
+)
+def test_only_a_kas_jobs_session_has_a_waiting_wake(monkeypatch, session, jobs_on):
+    # A pending agent turn is a job's wake only on a KAS session that started with
+    # jobs on; any other one keeps its question cards.
+    provider = SimpleNamespace(agent_turn_pending=lambda: True)
+    state = SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda _key: provider))
+    slot = _make_slot("member-alice")
+    monkeypatch.setattr(bt, "provider_session", lambda _client: session)
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: jobs_on)
+    assert dash_bt.wake_waits(state, slot) is False
+    _kas_jobs_session(monkeypatch)
+    assert dash_bt.wake_waits(state, slot) is True
+
+
+@pytest.mark.asyncio
+async def test_a_bots_wake_gets_no_browser_grant_or_quick_ask(monkeypatch):
+    # The browser's grant checks and its quick ask, which opens no question card,
+    # read the same wake test as the permission path.
+    from kiro_crew.dashboard.handlers import browser_ask, browser_card_ask
+    from kiro_crew.dashboard.state_parts import dashboard_services
+
+    _kas_jobs_session(monkeypatch)
+    pending = {"wake": False}
+    provider = SimpleNamespace(agent_turn_pending=lambda: pending["wake"])
+    slot = _make_slot("member-alice", trust=True)
+    slot._turn_admission_reserved = True  # a typed turn runs
+    state = SimpleNamespace(
+        _slots={"member-alice": slot},
+        sessions=SimpleNamespace(get_provider=lambda _key: provider),
+        is_yolo_active=lambda: True,
+        yolo_reaches=lambda s: dashboard_services.yolo_reaches(SimpleNamespace(), s),
+    )
+    assert browser_card_ask.trusts_all_tools(state, _THREAD, "js") is True
+    # A job's wake waits on the session for this turn to read it: nothing marks the
+    # turn yet, and its standing Trust and YOLO must not let the call run.
+    pending["wake"] = True
+    assert browser_card_ask.trusts_all_tools(state, _THREAD, "js") is False
+    assert browser_card_ask.asks_nobody(state, _THREAD) is True
+    # And once the wake turn itself runs.
+    pending["wake"] = False
+    slot._turn_kas_wake_sid = "sid-bot"
+    assert browser_card_ask.asks_nobody(state, _THREAD) is True
+    assert browser_card_ask.trusts_all_tools(state, _THREAD, "js") is False
+    # A site grant still covers its call: a call that needs no card runs as before.
+    from kiro_crew import browser_host_trust
+    from kiro_crew.browser_harness import live_hub, op_classes
+
+    monkeypatch.setattr(op_classes, "host_trust_class", lambda _op, _args: op_classes.CLASS_ACT)
+    monkeypatch.setattr(browser_host_trust, "site_grant_covers", lambda _key, _slot: True)
+    page = SimpleNamespace(url="https://shop.example/cart")
+    monkeypatch.setattr(live_hub, "get_live_hub", lambda: SimpleNamespace(get=lambda _k: page))
+    host = browser_card_ask.site_grant_host(state, _THREAD, "js", {"code": "1"})
+    assert host == browser_host_trust.page_host(page.url) != ""
+    # A request that arrived from the wake keeps it after a typed turn opens.
+    request: dict = {}
+    browser_card_ask.note_arrival(state, _THREAD, request)
+    slot._turn_kas_wake_sid = ""
+    assert browser_card_ask.trusts_all_tools(state, _THREAD, "js") is True
+    assert browser_card_ask.trusts_all_tools(state, _THREAD, "js", request) is False
+    assert browser_card_ask.asks_nobody(state, _THREAD, request) is True
+    args = {"kind": "credentials", "reason": "Sign in to the shop."}
+    refused = await browser_ask.run_ask(MagicMock(), "k", args, asks_nobody=True)
+    assert refused == {"ok": True, "outcome": "refused", "code": "no_asker"}
+
+
+def test_a_bots_wake_trust_reaches_no_sub_agent():
+    from kiro_crew.dashboard.approval_posture import trust_reaches_subagents
+
+    slot = _make_slot("member-alice", trust=True)
+    assert trust_reaches_subagents(slot) is True
+    slot._turn_kas_wake_sid = "sid-bot"
+    slot._turn_admission_reserved = True  # the wake runs
+    assert trust_reaches_subagents(slot) is False
+    # Ended: the owner's standing Trust carries to its sub-agents and peers again.
+    slot._turn_admission_reserved = False
+    assert trust_reaches_subagents(slot) is True
+
+
+@pytest.mark.asyncio
+async def test_a_bots_wake_stores_no_trust_for_its_sub_agents(tmp_path, monkeypatch, _jobs_on):
+    # The session policy a sub-agent inherits is stored at the turn's admission, so
+    # the wake is marked from the turn's open, before that store.
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow())
+    slot._trust = True
+    _kas_jobs_session(monkeypatch)
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events([_text("Done."), _complete_event()])
+    )
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        # As the gateway runs it: the turn is the slot's task.
+        slot.task = asyncio.ensure_future(_run(state, slot, agent_started=True))
+        await asyncio.wait_for(asyncio.shield(slot.task), timeout=60)
+
+    stored = [c.args[1] for c in state.sessions.set_approval_policy.call_args_list]
+    assert stored and all(policy == "" for policy in stored)
+
+
+def test_a_bots_thread_lists_its_jobs_once_its_session_started_with_them(monkeypatch):
+    # The slot names its Bot, not the conductor agent the session runs: the job list
+    # reads the session start's own record.
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.handlers import background_tasks as routes
+
+    slot = _make_slot("member-alice")
+    slot.agent = "alice"
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-ui", bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_engine_has_jobs", lambda _p: True)
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _p: True)
+    key = effective_session_key(slot)
+    bt.record_session_jobs(key, True)
+    assert routes._availability(None, slot, object(), False)[0] is True
+    # The record is bounded and may be dropped: the live session still decides.
+    bt.record_session_jobs(key, False)
+    assert routes._availability(None, slot, object(), False)[0] is True
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _p: False)
+    assert routes._availability(None, slot, object(), False)[0] is False
+
+
+def test_approve_for_me_answers_nothing_in_a_bots_job_turn(monkeypatch):
+    from kiro_crew.dashboard import approve_for_me
+
+    slot = _make_slot("member-alice")
+    monkeypatch.setattr(approve_for_me, "approve_for_me_permitted", lambda: True)
+    monkeypatch.setattr(
+        approve_for_me, "approve_for_me_keys", lambda _s: {"dashboard:member-alice"}
+    )
+    monkeypatch.setattr(approve_for_me, "profile_binds", lambda *_a: False)
+    monkeypatch.setattr(approve_for_me, "offered_on", lambda _slot: True)
+    state = SimpleNamespace(
+        sessions=None, _slots={"member-alice": slot}, is_yolo_active=lambda: False
+    )
+    assert approve_for_me.owner_allows(state, "dashboard:member-alice") is True
+    slot._turn_kas_wake_sid = "sid-bot"
+    slot._turn_admission_reserved = True
+    monkeypatch.setattr(approve_for_me, "turn_is_owners", lambda _slot: True)
+    assert approve_for_me.owner_allows(state, "dashboard:member-alice") is False
+    # The wake ended: the idle picker shows the owner's own choice again.
+    slot._turn_admission_reserved = False
+    assert approve_for_me.owner_allows(state, "dashboard:member-alice") is True
+
+
+def test_a_typed_turn_keeps_asking_nobody_when_its_job_record_is_dropped(monkeypatch):
+    sid = "sid-evict"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    try:
+        _queue_wake(sid)
+        turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        dash_bt.note_typed_turn(turn, _bot_slot(), object())
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is True
+        # Another chat's records push this one out of the bounded store.
+        bt.STORE.forget(sid)
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is True
+    finally:
+        bt.STORE.forget(sid)
+
+
+def test_a_typed_turn_with_no_job_record_yet_asks_as_before(monkeypatch):
+    monkeypatch.setattr(bt, "provider_session", lambda _client: ("sid-none", bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+    dash_bt.note_typed_turn(turn, _bot_slot(), object())
+    assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is False
+
+
+def test_a_typed_turn_keeps_asking_nobody_when_its_job_record_is_made_again(monkeypatch):
+    sid = "sid-remade"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    try:
+        bt.STORE.upsert(sid, bt.BACKEND_KAS, "job-0", status=bt.STATUS_RUNNING)
+        _queue_wake(sid)
+        bt.STORE.take_wake(sid)  # an earlier wake turn read it: the mark counts 1
+        turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        dash_bt.note_typed_turn(turn, _bot_slot(), object())
+        _queue_wake(sid)  # this turn's stream reads it
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is True
+        # The store drops the record, and a job-list read makes it again from 0.
+        bt.STORE.forget(sid)
+        bt.STORE.upsert(sid, bt.BACKEND_KAS, "job-2", status=bt.STATUS_RUNNING)
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is True
+    finally:
+        bt.STORE.forget(sid)
+
+
+def test_a_typed_turns_wake_mark_lives_on_its_slot(monkeypatch):
+    sid = "sid-slot-mark"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    try:
+        slot = _bot_slot()
+        dash_bt.note_typed_turn(
+            SimpleNamespace(_kas_wake=False, _kas_wake_mark=None), slot, object()
+        )
+        _queue_wake(sid)
+        assert dash_bt.slot_asks_nobody(slot) is True
+        # Nothing is kept by key: a new slot under the same key starts clean, and
+        # the mark goes when its slot does.
+        assert dash_bt.slot_asks_nobody(_bot_slot()) is False
+        assert not hasattr(dash_bt, "_TYPED_MARKS")
+    finally:
+        bt.STORE.forget(sid)
+
+
+def test_an_override_eligible_refusal_in_a_bots_wake_keeps_its_declined_card(monkeypatch):
+    from kiro_crew.dashboard import deny_override
+
+    # A Bot's job turn follows no chat mode, so the mode check alone refuses the offer.
+    monkeypatch.setattr(deny_override, "slot_may_override", lambda *_a: False)
+    monkeypatch.setattr(deny_override, "slot_is_owners", lambda _slot: True)
+    monkeypatch.setattr(deny_override, "deny_override_enabled", lambda: True)
+    monkeypatch.setattr(deny_override, "unlocked_deny_key", lambda *_a: "rule-r1")
+    event = SimpleNamespace(is_shell=True, tool_input=json.dumps({"command": "rm -rf /opt/build"}))
+    verdict = SimpleNamespace(tier="deny-rules", reason="blocked by rule R1")
+    wake = _bot_slot(_turn_kas_wake_sid="sid-bot")
+    # Its card is offered so it is born declined with the no-asker notice ...
+    assert deny_override.override_offer_key(verdict, wake, event) == "rule-r1"
+    turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+    assert dash_bt.wake_asks_nobody(turn, wake) is True
+    # ... and a Bot's typed turn is refused as before, with no card.
+    assert deny_override.override_offer_key(verdict, _bot_slot(), event) is None
+
+
+def test_a_typed_turn_with_no_wake_still_asks_when_its_job_record_is_dropped(monkeypatch):
+    sid = "sid-evict-quiet"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    try:
+        _queue_wake(sid)
+        bt.STORE.take_wake(sid)  # an earlier wake turn read it
+        turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        dash_bt.note_typed_turn(turn, _bot_slot(), object())
+        # Another chat's records push this one out: no wake started, so it asks.
+        bt.STORE.forget(sid)
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is False
+        bt.STORE.upsert(sid, bt.BACKEND_KAS, "job-2", status=bt.STATUS_RUNNING)
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is False
+    finally:
+        bt.STORE.forget(sid)
+
+
+@pytest.mark.asyncio
+async def test_two_override_cards_in_a_bots_wake_are_each_declined(tmp_path, monkeypatch, _jobs_on):
+    # A declined override card starts no batch cascade: the second card of the batch
+    # gets its own wake decline and notice, not a bare policy refusal.
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.deny("blocked by rule R1"))
+    _kas_jobs_session(monkeypatch)
+    from kiro_crew.dashboard import deny_override
+
+    monkeypatch.setattr(deny_override, "slot_may_override", lambda *_a: True)
+    monkeypatch.setattr(deny_override, "unlocked_deny_key", lambda *_a: "rule-r1")
+    first, second = _permission_event(title="rm -rf a"), _permission_event(title="rm -rf b")
+    second.request_id = "req-2"
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [first, second, _text("Stopped."), _complete_event()]
+        )
+    )
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel") as mock_sel:
+        await asyncio.wait_for(_run(state, slot, agent_started=True), timeout=60)
+
+    client.approve_tool.assert_not_called()
+    causes = {
+        c.kwargs.get("request_id")
+        for c in mock_sel.return_value.log_tool_invocation.call_args_list
+        if (c.kwargs.get("metadata") or {}).get("reason") == _CAUSE
+    }
+    assert causes == {"req-1", "req-2"}
+    notices = [m for m in slot.messages if m.get("content") == dash_bt.WAKE_DECLINE_NOTICE]
+    assert len(notices) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_plain_card_then_an_override_card_in_a_bots_wake_are_each_declined(
+    tmp_path, monkeypatch, _jobs_on
+):
+    # The first, ordinary card starts no batch cascade either: the override card after
+    # it gets its own wake decline and notice, not only the rule's refusal.
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow())
+    state.context_builder.hooks.on_tool_call.side_effect = [
+        ToolHookResult.allow(),
+        ToolHookResult.deny("blocked by rule R1"),
+    ]
+    _kas_jobs_session(monkeypatch)
+    from kiro_crew.dashboard import deny_override
+
+    monkeypatch.setattr(deny_override, "slot_may_override", lambda *_a: True)
+    monkeypatch.setattr(deny_override, "unlocked_deny_key", lambda *_a: "rule-r1")
+    first, second = _permission_event(title="fs_write"), _permission_event(title="rm -rf b")
+    second.request_id = "req-2"
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [first, second, _text("Stopped."), _complete_event()]
+        )
+    )
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel") as mock_sel:
+        await asyncio.wait_for(_run(state, slot, agent_started=True), timeout=60)
+
+    client.approve_tool.assert_not_called()
+    causes = {
+        c.kwargs.get("request_id")
+        for c in mock_sel.return_value.log_tool_invocation.call_args_list
+        if (c.kwargs.get("metadata") or {}).get("reason") == _CAUSE
+    }
+    assert causes == {"req-1", "req-2"}
+
+
+def test_a_wake_queued_on_the_session_holds_when_its_job_record_was_remade(monkeypatch):
+    sid = "sid-remade-first"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    try:
+        _queue_wake(sid)
+        # The store drops the record while the wake waits, and a job-list read makes it
+        # again from 0 before the typed turn takes its mark.
+        bt.STORE.forget(sid)
+        bt.STORE.upsert(sid, bt.BACKEND_KAS, "job-2", status=bt.STATUS_RUNNING)
+        client = SimpleNamespace(agent_turn_pending=lambda: True)
+        turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        slot = _bot_slot()
+        dash_bt.note_typed_turn(turn, slot, client)
+        # The session still holds the wake for this turn's drain: it asks nobody.
+        assert dash_bt.wake_asks_nobody(turn, slot) is True
+        assert dash_bt.slot_asks_nobody(slot) is True
+        # With nothing waiting on the session, the same typed turn asks as before.
+        idle = SimpleNamespace(agent_turn_pending=lambda: False)
+        typed = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        dash_bt.note_typed_turn(typed, _bot_slot(), idle)
+        assert dash_bt.wake_asks_nobody(typed, _bot_slot()) is False
+    finally:
+        bt.STORE.forget(sid)
+
+
+def test_a_wake_may_follow_a_job_end_until_it_starts():
+    sid = "sid-follow"
+    try:
+        bt.STORE.upsert(sid, bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+        assert bt.STORE.wake_may_follow(sid) is False
+        bt.STORE.upsert(sid, bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+        assert bt.STORE.wake_may_follow(sid) is True
+        bt.STORE.note_wake_notification(sid, "job-1")
+        assert bt.STORE.note_wake_start(sid) is True
+        assert bt.STORE.wake_may_follow(sid) is False
+    finally:
+        bt.STORE.forget(sid)
+
+
+def test_a_wake_on_a_record_made_and_dropped_after_the_mark_still_counts(monkeypatch):
+    sid = "sid-after-mark"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    try:
+        # An older record of the session, with wakes, was dropped before the mark.
+        _queue_wake(sid)
+        bt.STORE.take_wake(sid)
+        bt.STORE.forget(sid)
+        turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        dash_bt.note_typed_turn(turn, _bot_slot(), object())
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is False
+        # A job's wake makes the record again and this turn reads it; the store then
+        # drops the record before any card is judged.
+        _queue_wake(sid)
+        bt.STORE.forget(sid)
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is True
+    finally:
+        bt.STORE.forget(sid)
+
+
+def test_a_typed_turn_that_read_a_wake_keeps_asking_nobody(monkeypatch):
+    sid = "sid-latch"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    try:
+        turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        dash_bt.note_typed_turn(turn, _bot_slot(), object())
+        _queue_wake(sid)
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is True
+        # Whatever happens to the job record after, the turn stays a wake's.
+        bt.STORE._dropped_wakes.clear()
+        bt.STORE.forget(sid)
+        bt.STORE._dropped_wakes.clear()
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is True
+    finally:
+        bt.STORE.forget(sid)
+
+
+def test_a_channel_message_is_held_by_the_owners_trust_in_a_bots_job_turn():
+    from kiro_crew.channel_host import deliver
+
+    wake = _bot_slot(_turn_kas_wake_sid="sid-bot", _trust=True, _trust_scope=None)
+    # The job turn reads Trust as off, but the owner's grant still holds the message.
+    assert chat_runner._slot_is_trusted(wake) is False
+    assert deliver._slot_trusted(wake) is True
+    plain = _bot_slot(_turn_kas_wake_sid="sid-bot", _trust=False, _trust_scope=None)
+    assert deliver._slot_trusted(plain) is False
+
+
+@pytest.mark.asyncio
+async def test_a_typed_turn_opens_with_the_last_turns_wake_mark_cleared(
+    tmp_path, monkeypatch, _jobs_on
+):
+    # The checks a turn's start runs before its own mark (Approve for me while the
+    # session is allocated) never read the last typed turn's.
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow(), agent_turn=False)
+    _kas_jobs_session(monkeypatch)
+    client.stream = MagicMock(
+        side_effect=lambda *a, **kw: _async_events([_text("ok"), _complete_event()])
+    )
+    slot._kas_typed_mark = ("sid-old", (-1, 0))
+    seen: list[object] = []
+    real = dash_bt.note_typed_turn
+
+    def _spy(turn, slot_, client_):
+        seen.append(slot_._kas_typed_mark)
+        real(turn, slot_, client_)
+
+    monkeypatch.setattr(dash_bt, "note_typed_turn", _spy)
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(_run(state, slot, agent_started=False), timeout=60)
+
+    assert seen == [None]
+
+
+@pytest.mark.parametrize("reason_first", [True, False])
+def test_a_check_in_read_by_its_own_turn_leaves_the_next_typed_turn_asking(
+    monkeypatch, reason_first
+):
+    sid = "sid-check-in"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    try:
+        bt.STORE.upsert(sid, bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+        bt.STORE.note_prompt_start(sid)
+        # KAS starts a check-in on the running job: no end notification comes first,
+        # and the chat's turn for it takes it before or after its first chunk.
+        if reason_first:
+            bt.STORE.note_wake_reason(sid, "check_in")
+            bt.STORE.take_wake(sid)
+        else:
+            bt.STORE.take_wake(sid)
+            bt.STORE.note_wake_reason(sid, "check_in")
+        turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        dash_bt.note_typed_turn(turn, _bot_slot(), object())
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is False
+        # A check-in this typed turn reads itself is a wake of its own.
+        bt.STORE.note_prompt_start(sid)
+        bt.STORE.note_wake_reason(sid, "check_in")
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is True
+    finally:
+        bt.STORE.forget(sid)
+
+
+def test_the_promise_only_downgrade_reads_the_grant_a_bots_job_turn_sets_aside():
+    from kiro_crew.dashboard.chat_turn.tool_approval import _slot_is_trusted
+
+    wake = _bot_slot(_turn_kas_wake_sid="sid-bot", _trust=True, _trust_scope=None)
+    assert _slot_is_trusted(wake) is False
+    assert _slot_is_trusted(wake, granted=True) is True
+
+
+def test_a_job_end_notification_waits_for_its_wake_no_longer_than_the_grace():
+    sid = "sid-grace"
+    try:
+        bt.STORE.upsert(sid, bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+        bt.STORE.upsert(sid, bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+        bt.STORE.note_wake_notification(sid, "job-1")
+        assert bt.STORE.wake_may_follow(sid) is True
+        bt.STORE._records[sid].ended_awaiting_wake -= bt.WAKE_GRACE_SECS + 1
+        assert bt.STORE.wake_may_follow(sid) is False
+    finally:
+        bt.STORE.forget(sid)
+
+
+@pytest.mark.parametrize("held", ["paused", "resume_in_flight"])
+@pytest.mark.asyncio
+async def test_a_wake_while_the_bot_is_paused_is_cancelled_and_not_continued(
+    tmp_path, monkeypatch, _floor_monkeypatch, _jobs_on, held
+):
+    from crew_pause_store import isolate_pause_store
+
+    from kiro_crew import crew_pause
+
+    isolate_pause_store(_floor_monkeypatch, tmp_path / "crew-pause.json")
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow())
+    _kas_jobs_session(monkeypatch)
+    monkeypatch.setattr(crew_pause, "slot_is_pause_root", lambda _slot: True)
+    crew_pause.pause(slot.key, [], [slot.key] if held == "resume_in_flight" else [])
+    if held == "resume_in_flight":
+        crew_pause.resume(slot.key)  # its hand-back has not run yet
+    bt.STORE.upsert("sid-bot", bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+    client.cancel = AsyncMock()
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_text("The build finished."), _permission_event(title="git push"), _complete_event()]
+        )
+    )
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(_run(state, slot, agent_started=True), timeout=60)
+
+    # Nothing starts while the Bot is paused: the engine's own wake turn is cancelled.
+    client.cancel.assert_awaited()
+    client.approve_tool.assert_not_called()
+    # The job's record stays, and nothing is owed: Resume does not continue the wake.
+    assert [t.id for t in bt.STORE.tasks("sid-bot")] == ["job-1"]
+    assert slot.key not in ((crew_pause.record(slot.key) or {}).get("owed") or [])
+
+
+@pytest.mark.parametrize("kind", ["resource_wake", "heartbeat", "app_message"])
+@pytest.mark.asyncio
+async def test_a_later_synthetic_turn_after_a_wake_asks_as_usual(
+    tmp_path, monkeypatch, _jobs_on, kind
+):
+    state, client, slot = _bot_thread(tmp_path, ToolHookResult.allow())
+    _kas_jobs_session(monkeypatch)
+    client.stream_unsolicited = MagicMock(
+        side_effect=lambda *a, **kw: _async_events([_text("done"), _complete_event()])
+    )
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(_run(state, slot, agent_started=True), timeout=60)
+    # A later synthetic turn in the same thread, unrelated to the job.
+    client.agent_turn_pending = MagicMock(return_value=False)
+    client.stream = MagicMock(
+        side_effect=lambda *a, **kw: _async_events(
+            [_permission_event(title="make build"), _text("Not run."), _complete_event()]
+        )
+    )
+
+    async def _member_refuses(*_args, future, **_kwargs):
+        future.set_result("rejected")
+        return "999.000"
+
+    linked_card = AsyncMock(side_effect=_member_refuses)
+    monkeypatch.setattr(chat_runner, "post_linked_approval", linked_card)
+    with _patch_stats(), patch("kiro_crew.dashboard.chat_runner.sel"):
+        await asyncio.wait_for(
+            _run_chat(state, slot, f"[{kind}]", _synthetic_payload=True), timeout=60
+        )
+        if slot.task:
+            await slot.task
+    # Its card goes to the thread and waits, as on any turn that is no job's wake.
+    linked_card.assert_awaited_once()
+    assert not any(m.get("content") == dash_bt.WAKE_DECLINE_NOTICE for m in slot.messages[-6:])
+
+
+def test_a_second_check_in_since_the_last_prompt_counts_too(monkeypatch):
+    sid = "sid-second-check-in"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    try:
+        bt.STORE.upsert(sid, bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+        bt.STORE.note_prompt_start(sid)
+        bt.STORE.note_wake_reason(sid, "check_in")
+        bt.STORE.take_wake(sid)  # its own agent-started turn read the first one
+        turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        dash_bt.note_typed_turn(turn, _bot_slot(), object())
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is False
+        # A second check-in's chunk this typed turn reads: it asks nobody.
+        bt.STORE.note_wake_reason(sid, "check_in")
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is True
+    finally:
+        bt.STORE.forget(sid)
+
+
+def test_a_wake_whose_start_the_drain_threw_away_still_counts(monkeypatch):
+    sid = "sid-drained-start"
+    monkeypatch.setattr(bt, "provider_session", lambda _client: (sid, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt, "provider_jobs_on", lambda _client: True)
+    try:
+        bt.STORE.upsert(sid, bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+        bt.STORE.note_wake_notification(sid, "job-1")
+        turn = SimpleNamespace(_kas_wake=False, _kas_wake_mark=None)
+        dash_bt.note_typed_turn(turn, _bot_slot(), object())
+        # The wake's start frame reaches the drain and is thrown away; its chunks and
+        # requests may still reach this turn's stream, so it keeps asking nobody.
+        assert bt.STORE.note_wake_start(sid, object()) is True
+        bt.STORE.note_wake_reason(sid, "job_end")
+        assert dash_bt.wake_asks_nobody(turn, _bot_slot()) is True
+    finally:
+        bt.STORE.forget(sid)

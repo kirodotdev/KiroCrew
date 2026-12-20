@@ -1113,7 +1113,7 @@ async def test_the_mcp_list_serves_each_row_its_caveat(monkeypatch):
     monkeypatch.setattr(mcp_handlers, "_mcp_probe_ts", time.time())
     monkeypatch.setattr(mcp_discovery, "list_servers", lambda: [])
     for name in ("_annotate_quarantine", "_annotate_owner_sign_in", "_annotate_agent_drops"):
-        monkeypatch.setattr(mcp_handlers, name, lambda rows: None)
+        monkeypatch.setattr(mcp_handlers, name, lambda *_args: None)
     app = web.Application()
     app.router.add_get("/api/mcp/probe", mcp_handlers.api_mcp_probe_cached)
     client = TestClient(TestServer(as_owner(app)))

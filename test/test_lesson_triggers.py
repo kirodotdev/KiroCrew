@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 from datetime import datetime, timezone
 
 import pytest
@@ -281,6 +282,45 @@ def test_an_mcp_call_meets_a_tool_trigger_on_its_argument() -> None:
     assert lt.trigger_matches(t, names, {"channel": "#general", "text": "hi"})
     assert not lt.trigger_matches(t, names, {"channel": "#team"})
     assert not lt.trigger_matches(t, ("post_message",), {"channel": "#general"})
+
+
+def test_prefix_on_an_argument_meets_text_that_starts_with_the_value(monkeypatch) -> None:
+    raw = {"tool": "fs_write", "arg": "path", "value": "src/generated/", "match": "prefix"}
+    t = lt.parse_trigger(raw)
+    for path in ("src/generated/models.py", "src/generated/My Report.md", "src/generated/"):
+        assert lt.trigger_matches(t, ("fs_write",), {"path": path}), path
+    assert not lt.trigger_matches(t, ("fs_write",), {"path": "docs/src/generated/models.py"})
+    # The shell reading still holds for an argument: ``~`` expands on both sides. The home
+    # is a POSIX path on every host, since a Windows home's backslashes leave that reading.
+    for var in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(var, "/home/u")
+    home = lt.parse_trigger({**raw, "value": "~/.ssh/config"})
+    assert lt.trigger_matches(home, ("fs_write",), {"path": os.path.expanduser("~/.ssh/config")})
+
+
+def test_a_prefix_pattern_of_several_commands_meets_them_in_a_row() -> None:
+    raw = {"tool": "shell", "command": "git add -A && git commit", "match": "prefix"}
+    t = lt.parse_trigger(raw)
+    wip = 'git add -A && git commit -m "wip"'
+    assert lt.trigger_matches(t, ("execute_bash",), {"command": wip})
+    assert lt.trigger_matches(t, ("execute_bash",), {"command": "cd x && git add -A; git commit"})
+    assert not lt.trigger_matches(t, ("execute_bash",), {"command": "git add -A git commit"})
+    between = "git add -A && git status && git commit"
+    assert not lt.trigger_matches(t, ("execute_bash",), {"command": between})
+
+
+@pytest.mark.parametrize("tool", ["bash", "terminal"])
+def test_a_trigger_on_another_shell_name_meets_any_shell_call(tool) -> None:
+    t = lt.parse_trigger({"tool": tool, "arg": "command", "value": "git push", "match": "prefix"})
+    kas = ltr.trusted_names("git push", tool_identity="execute_bash", harness_tool_id="run_command")
+    assert lt.trigger_matches(t, kas, {"command": "git push origin main"})
+    assert lt.trigger_matches(t, ("execute_bash",), {"command": "cd repo && git push"})
+    assert not lt.trigger_matches(t, ("execute_bash",), {"command": "echo 'git push'"})
+    assert not lt.trigger_matches(t, ("fs_write",), {"command": "git push"})
+    # A shell call's command is read as a shell line whatever the trigger names its tool.
+    for name in (tool, "run_command"):
+        rm = lt.parse_trigger({"tool": name, "arg": "command", "value": "rm", "match": "prefix"})
+        assert not lt.trigger_matches(rm, kas, {"command": "rmdir build"}), name
 
 
 def test_a_model_written_title_is_not_a_name_a_trigger_meets() -> None:

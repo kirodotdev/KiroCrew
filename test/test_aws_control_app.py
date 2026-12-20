@@ -927,12 +927,13 @@ class TestDriveGuards:
         assert _payload(resp)["code"] == "aws_consent_required"
         find.assert_not_called()
 
-    def test_invalid_account_is_a_400_not_a_probe(self):
+    @pytest.mark.parametrize("bad", ["not-an-id", "\u0661" * 12, "\u00b2" * 12])
+    def test_invalid_account_is_a_400_not_a_probe(self, bad):
         handlers = _registered()
         with mock.patch.object(routes_mod, "is_app_enabled", return_value=True):
             resp = asyncio.run(
                 handlers[("GET", "/drive/{account}")](  # type: ignore[operator]
-                    _request("GET", "/drive/not-an-id", match_info={"account": "not-an-id"})
+                    _request("GET", f"/drive/{bad}", match_info={"account": bad})
                 )
             )
         assert resp.status == 400

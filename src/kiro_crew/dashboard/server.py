@@ -91,6 +91,7 @@ from kiro_crew.dashboard.crash_dump_store import (  # noqa: F401
     rotate_dumps,
     sweep_stale_dumps,
 )
+from kiro_crew.dashboard.crew_api_auth import bearer_without_session_cookie  # noqa: F401
 from kiro_crew.dashboard.dist_file_response import DistFileResponse  # noqa: F401
 from kiro_crew.dashboard.handlers.artifacts import (  # noqa: F401
     api_artifact_asset,
@@ -445,6 +446,7 @@ from kiro_crew.dashboard.server_runtime.workflow_startup import (  # noqa: F401
     _install_kas_workflow_hooks,
     _kick_workflow_initialization,
     _register_workflow_lifecycle,
+    workflow_not_ready,
 )
 from kiro_crew.dashboard.slot_ownership import slot_ownership_middleware  # noqa: F401
 from kiro_crew.dashboard.slowloris import (  # noqa: F401
@@ -813,6 +815,10 @@ async def start_dashboard(
     # rebuilt the slot set, a list read here would be missing every tab it has
     # not reached yet.
     state.begin_slot_list_rebuild()
+    from kiro_crew.dashboard.chat_trust_restart import expect_record
+
+    # Likewise: until the restore arms the chats record, a widening pick is refused.
+    expect_record(state)
 
     # --- Pending-skill approval notifications ---
     _register_pending_skill_hooks(state)
@@ -1238,7 +1244,11 @@ async def start_dashboard(
         host_validation_middleware = _make_host_validation_middleware("dashboard_user")
         # Same factory as the headless server's barrier, so the CSRF exemption set is
         # one decision rather than two (see _make_csrf_middleware).
-        csrf_middleware = _make_csrf_middleware("dashboard_user")
+        # The listener holders are the ones token auth gets: on those listeners a
+        # bearer is not what admits the request, so it keeps the Origin check.
+        csrf_middleware = _make_csrf_middleware(
+            "dashboard_user", tailnet_direct=_direct, ssm_gate=_ssm_ref
+        )
         # Audit boundary for refusals raised before sel_audit_middleware runs. Same
         # factory as the headless server's, so the guarantee cannot hold on one
         # entrypoint and not the other (see _make_deny_audit_middleware).

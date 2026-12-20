@@ -991,8 +991,8 @@ async def update_sharing(
 ) -> dict[str, object]:
     """Update visibility + shared-with on an already-published artifact."""
     store = get_default_store()
-    # Offload the ≤25 MiB current.html read + meta write off the event loop.
-    art = await asyncio.to_thread(store.get, slug)
+    # The record alone, off the loop: `get_meta` takes the store's lock and reads meta.json.
+    art = await asyncio.to_thread(store.get_meta, slug)
     if art.publication is None:
         raise NotPublishedError(f"artifact {slug} is not published")
     shared_with = shared_with or []
@@ -1018,8 +1018,20 @@ async def unshare(slug: str) -> dict[str, object]:
     return await update_sharing(slug, visibility="PRIVATE", shared_with=[])
 
 
-async def unpublish(slug: str) -> None:
+async def unpublish(
+    slug: str,
+    *,
+    expect_publication_id: str | None = None,
+    expect_published_at: str | None = None,
+) -> None:
     """Delete from the destination, then clear the local publication block.
+
+    ``expect_publication_id`` / ``expect_published_at`` name the publication the caller
+    confirmed. When given, a different publication under the slug -- the copy
+    was withdrawn and published again since the confirm -- raises
+    ``PublishConflictError`` before the destination is touched, so a stale confirm
+    never deletes a copy the user did not see. ``published_at`` is part of the identity
+    because a destination may reuse the remote id for a new publish.
 
     The destination delete is NOT best-effort: the publication block is the only handle
     to content that may still be served. A failure keeps the block and raises so the
@@ -1036,9 +1048,18 @@ async def unpublish(slug: str) -> None:
     withdraw an expired publication, and the lock is not reentrant.
     """
     store = get_default_store()
-    art = await asyncio.to_thread(store.get, slug)
+    art = await asyncio.to_thread(store.get_meta, slug)
     if art.publication is None:
         raise NotPublishedError(f"artifact {slug} is not published")
+    pub = art.publication
+    if (expect_publication_id is not None and pub.artifact_id != expect_publication_id) or (
+        expect_published_at is not None and pub.published_at != expect_published_at
+    ):
+        raise PublishConflictError(
+            "This artifact was published again since you confirmed Unpublish, so nothing "
+            "was removed. Check the current publication, then unpublish it if you still "
+            "want it gone."
+        )
     provider = _resolve_provider(art.publication.provider)
     # Off the loop: Personal Drive answers this with an STS subprocess that can take
     # up to its 30 s timeout, and every other request waits on this loop meanwhile.

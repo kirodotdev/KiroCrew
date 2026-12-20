@@ -72,6 +72,8 @@ _memory_only: dict[str, dict[str, list[str]]] = {}  # process-cache-ok: reset pe
 #: The members whose Continue is between :func:`continuing` and its outcome.
 #: Changed on the event loop only; :func:`_commit` reads it under ``_lock``.
 _continuing: set[str] = set()
+#: The roots whose Resume all runs now (:func:`resuming_root`).
+_resuming_roots: set[str] = set()
 #: Per root, the stopped members of a record a Resume all dropped, until their
 #: hand-backs finish: a turn its dispatch gate ends meanwhile is still continued
 #: by that Resume. Stored with the records, so a restart does not lose them.
@@ -672,6 +674,23 @@ def slot_is_pause_root(slot: Any) -> bool:
     from kiro_crew import crew_mode
 
     return crew_mode.slot_is_crew_mode_root(slot) or crew_mode.slot_is_mate_thread(slot)
+
+
+def resume_in_flight(slot_key: str) -> bool:
+    """Whether a Resume all of *slot_key*, or one still handing it back, runs now."""
+    if slot_key in _resuming_roots:
+        return True
+    return _loaded_from == _path() and any(slot_key in keys for keys in _resuming.values())
+
+
+@contextmanager
+def resuming_root(root: str) -> Iterator[None]:
+    """Mark *root*'s Resume all as running (:func:`resume_in_flight`). Memory only."""
+    _resuming_roots.add(root)
+    try:
+        yield
+    finally:
+        _resuming_roots.discard(root)
 
 
 def holds_slot(slot: Any) -> bool:

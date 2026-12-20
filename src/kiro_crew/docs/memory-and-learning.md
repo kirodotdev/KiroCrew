@@ -239,7 +239,8 @@ conservatively undercounts readiness by at most one day, avoiding counters that
 mix policy versions. A start exactly at UTC midnight keeps that day.
 
 `memory.inject_lessons_per_turn` adds lessons rather than dropping them, so its
-row reads the other way round. Seen is the follow-up turns it checked and changed
+row reads the other way round. Seen is the turns it checked, a session's first
+message included, and changed
 is the lessons `enforce` would have added. Its miss is a would-add lesson that
 the same session later recalled or re-taught: a lesson `off` held back that the
 session needed. Its control is a hashed sample of the session-start lessons,

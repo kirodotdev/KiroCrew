@@ -328,6 +328,11 @@ so keep a fresh crash home until its logs and sessions are no longer needed.
 Two test doubles show the usage-limit paths with no real account and no spent
 limit. Unset, neither changes anything.
 
+> [!WARNING]
+> Every KAS chat now runs Kiro Crew's own engine, so a pod ignores the
+> `KIROCREW_KIRO_BIN` launcher below for chats and the scripted 402 does not
+> appear. Moving this recipe to a fake KAS engine root is tracked in [#55776](https://github.com/kirodotdev/KiroCrew/issues/55776).
+
 | Variable | The file holds | What changes |
 |---|---|---|
 | `KIROCREW_FAKE_ACP_SCRIPT` | a reply script for the packaged fake ACP backend ([scripted-test-model](../../src/kiro_crew/docs/scripted-test-model.md)) | the first chat turn of each session fails with the script's JSON-RPC `error` object, over the real ACP transport |

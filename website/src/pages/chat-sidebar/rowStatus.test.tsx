@@ -8,7 +8,7 @@ import { RowStatusContext, createRowStatusStore, rowStatusOf, useActiveRowAmong,
 import type { Slot } from './types'
 
 const status = (over: Partial<RowStatus> = {}): RowStatus => ({
-  activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, unread: new Set(), ...over,
+  activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, unread: new Set(), forking: new Set(), ...over,
 })
 const slots: Slot[] = Array.from({ length: 6 }, (_, i) => ({ key: `s${i}` } as Slot))
 
@@ -34,6 +34,29 @@ describe('row status', () => {
     expect(getByTestId('s3').dataset.active).toBe('true')
     expect(getByTestId('s3').dataset.unread).toBe('false')
     expect(renders).toEqual({ s0: 0, s1: 1, s2: 0, s3: 1, s4: 0, s5: 0 })
+  })
+
+  it('re-renders only the row whose fork starts or settles', () => {
+    const store = createRowStatusStore(status({ activeSlot: 's1' }))
+    const renders: Record<string, number> = {}
+    const Row = memo(function Row({ slot }: { slot: Slot }) {
+      renders[slot.key] = (renders[slot.key] ?? 0) + 1
+      const { isForking } = useRowStatus(slot)
+      return <div data-testid={slot.key} data-forking={isForking} />
+    })
+    const { getByTestId } = render(
+      <RowStatusContext.Provider value={store}>{slots.map(s => <Row key={s.key} slot={s} />)}</RowStatusContext.Provider>,
+    )
+    for (const k of Object.keys(renders)) renders[k] = 0
+
+    act(() => { store.set(status({ activeSlot: 's1', forking: new Set(['s4']) })); store.publish() })
+    expect(getByTestId('s4').dataset.forking).toBe('true')
+    expect(getByTestId('s1').dataset.forking).toBe('false')
+    expect(renders).toEqual({ s0: 0, s1: 0, s2: 0, s3: 0, s4: 1, s5: 0 })
+
+    act(() => { store.set(status({ activeSlot: 's1' })); store.publish() })
+    expect(getByTestId('s4').dataset.forking).toBe('false')
+    expect(renders).toEqual({ s0: 0, s1: 0, s2: 0, s3: 0, s4: 2, s5: 0 })
   })
 
   it('withholds the open-row reclick in Split View and after a failed open', () => {

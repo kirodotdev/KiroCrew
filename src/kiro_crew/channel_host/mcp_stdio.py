@@ -94,8 +94,7 @@ def _entry_argv_env(
         # keys after any value set here, so the server could never authenticate.
         # shortcut: such a server gets no shim; revisit with a launcher-side carry.
         raise ChannelServerError("the entry declares a credential the sandbox scrubs")
-    keys = list(declared)
-    declared = dict(zip(keys, expand_spec_args([declared[k] for k in keys])))
+    declared = dict(zip(declared, expand_spec_args(list(declared.values()))))
     inner = {
         k: v
         for k, v in declared.items()
@@ -224,9 +223,10 @@ class McpStdioClient:
     async def _spawn(self) -> None:
         from kiro_crew.sandbox_spawn import sandboxed_spawn_argv, sandboxed_spawn_argv_async
 
-        # Off the loop: a vault reference is resolved from disk.
+        # Off the loop: finding the command may search the PATH.
         argv, env, own, inner = await asyncio.to_thread(_entry_argv_env, self.entry, self.cwd)
-        env_tool = shutil.which("env") if inner else None
+        # Off the loop: a PATH search can stall on a slow mount.
+        env_tool = await asyncio.to_thread(shutil.which, "env") if inner else None
         if inner and env_tool:
             # Set inside the sandbox, after confinement, as the harness sets them.
             argv = [env_tool, *[f"{k}={v}" for k, v in inner.items()], *argv]
@@ -296,7 +296,7 @@ class McpStdioClient:
             await asyncio.gather(task, return_exceptions=True)
         if self._cleanup:
             with contextlib.suppress(OSError):
-                Path(self._cleanup).unlink(missing_ok=True)
+                await asyncio.to_thread(Path(self._cleanup).unlink, missing_ok=True)
             self._cleanup = None
 
     async def __aenter__(self) -> "McpStdioClient":

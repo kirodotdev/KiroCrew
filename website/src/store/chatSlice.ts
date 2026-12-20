@@ -62,7 +62,7 @@ import { sideReducers } from './chat/side'
 import { workflowReducers } from './chat/workflows'
 import { mcpAppReducers } from './chat/mcpApps'
 import { addSlotListCases, evictSlotState } from './chat/slotResidue'
-import { addSlotSwitchCases, switchSlot } from './chat/slotSwitch'
+import { addSlotSwitchCases, liftUnconfirmed, switchSlot } from './chat/slotSwitch'
 import { addSlotRefreshCases, withRefreshRevision } from './chat/slotRefresh'
 import { addLifecycleCases, historyNoticeReducers } from './chat/lifecycle'
 import { crewRootOf } from '../lib/crewMode'
@@ -1074,6 +1074,9 @@ const chatSlice = createSlice({
     setCloseRefused(state, action: PayloadAction<ChatState['closeRefused']>) {
       state.closeRefused = action.payload
     },
+    clearCrewItemsOverlay(state) {
+      delete state.crewItemsOverlay
+    },
     ...runStateReducers,
     ...slotCacheReducers,
     ...composerCardReducers,
@@ -1196,7 +1199,8 @@ const chatSlice = createSlice({
             if (typeof mid === 'string' && mid) loadedMids.add(mid)
           }
           const fresh = merged.filter(m => !loadedMids.has(m.meta?.mid))
-          state.messages = [...fresh, ...view]
+          // An unconfirmed send's client-only rows give way to the saved copy this page brings in.
+          state.messages = [...fresh, ...liftUnconfirmed(view, action.payload.messages, undefined, () => false).rows]
           // Paging older is exactly when a parked block's anchor becomes loaded.
           const parked = (state.thinkingOrphans ??= {})
           const key = safeKey(action.payload.slot)
@@ -1240,21 +1244,24 @@ const chatSlice = createSlice({
           if (typeof mid === 'string' && mid) loadedMids.add(mid)
         }
         const fresh = restored.filter(m => !loadedMids.has(m.meta?.mid))
-        const merged = [...fresh, ...cur]
+        // An unconfirmed send's client-only rows give way to the saved copy this page brings in.
+        const { rows: kept, held } = liftUnconfirmed(cur, messages, undefined, () => false)
+        const merged = [...fresh, ...kept]
         // Paging older is exactly when a parked block's anchor becomes loaded,
         // as on the active walk; without this a split pane showed the restored
         // answer bare until the slot was made active.
         const parked = (state.thinkingOrphans ??= {})
         const seated = reinsertThinkingOrphans(merged, parked[k] ?? [], !hasMore)
         parked[k] = seated.remaining
-        // The bounded length counts leading rows of `merged`, so it shifts with
-        // the prepend AND with every block seated inside that region. Seating
-        // only inserts, keeping every row of `merged` in order, so the region
-        // ends right after its last original row.
+        // The bounded length counts leading rows of `cur`, so it shifts with
+        // the prepend, with each `held` row it counted, AND with every block
+        // seated inside that region. Seating only inserts, keeping every row
+        // of `merged` in order, so the region ends right after its last
+        // original row.
         const boundedLen = state.slotPaneBounded?.[k]
         let seatedBoundedLen: number | undefined
         if (boundedLen !== undefined) {
-          const regionEnd = boundedLen + fresh.length
+          const regionEnd = boundedLen - held.filter(m => cur.indexOf(m) < boundedLen).length + fresh.length
           const original = new Set(merged)
           let seen = 0
           seatedBoundedLen = 0
@@ -1280,11 +1287,11 @@ const chatSlice = createSlice({
 })
 
 export const {
-  setCloseRefused,
-  setActiveSlot, dropActiveSlot, forkOpenStarted, forkOpenSettled, clearSlotState, setPendingInput, stagePendingSend, stageToMainComposer, setAgentSwitchNotice, clearUnresumableResume, clearUndeletableHistory, setQuestionCard, clearQuestionCard, setQuestionDraft, setQuestionNotice, setQuestionRequestInFlight, markQuestionSettled, resolveQuestionCard, setFollowupCard, clearFollowupCard, dismissFollowupItem, setFolderSuggestion, clearFolderSuggestion, ageFolderSuggestion, appendMessage, appendSlotMessage, updateStreamingMessage, finalizeAssistant,
+  setCloseRefused, clearCrewItemsOverlay,
+  setActiveSlot, dropActiveSlot, forkOpenStarted, forkOpenSettled, forkSourceStarted, forkSourceSettled, clearSlotState, setPendingInput, stagePendingSend, stageToMainComposer, setAgentSwitchNotice, clearUnresumableResume, clearUndeletableHistory, setQuestionCard, noteDisplacedQuestion, clearQuestionCard, setQuestionDraft, setQuestionNotice, setQuestionRequestInFlight, markQuestionSettled, resolveQuestionCard, setFollowupCard, clearFollowupCard, dismissFollowupItem, setFolderSuggestion, clearFolderSuggestion, ageFolderSuggestion, appendMessage, appendSlotMessage, updateStreamingMessage, finalizeAssistant,
   removeThinking, confirmOptimisticSend, markSendUnconfirmed, dropUnconfirmedRow, retireRecoveredNotice, recordSendAttempt, resolveOptimisticSteer, removeByApprovalId, retireSwappedRows, resolveApprovalRow, resolveShownApprovalRow, resolveNativeApprovalRows, resolveElicitationRow, clearSlotHydrated, holdHydratedSlotPane, clearPendingPermissions, setSlotRunning, setSlotStopping, settleStopNotRunning, startLocalTurn, startServerTurn, endLocalTurn, syncSlotRunningFromServer, setSlotState, setSlotStatusDetail, setStopPressedAt, clearMessages, clearSlotCache, truncateAfterIndex, replaceMessages, hydrateSlotMessages, sseChatMessage, sseChatMessageUpdate, sseChatMessagePatchByTs, sseThinkingChunk, removeQueuedMessage, appendQueuedMessage, cancelQueuedMessage, editQueuedMessage, reorderQueuedMessages,
   sseContextUsage, setVoicePlaying, setVoicePreparing, setVoicePaused, setVoiceAudio,
-  toggleActivity, openActivityToTab, openActivityPanel, closeActivityPanel, setSidePanelAlwaysOpen, openActivityToTool, clearFocusToolCallId, requestSlotReveal, requestSlotFolderOpen, clearSlotReveal, requestFolderReveal, clearSubagentsForSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentPending, setSubagentApprovalTarget, markSubagentApproving, markSubagentApprovalGone, reconcileSubagentApprovalGone, sseSubagentSpawn, sseSubagentTool, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentQueued, reconcileSubagentQueuedFromSlots,
+  toggleActivity, openActivityToTab, openActivityPanel, closeActivityPanel, setSidePanelAlwaysOpen, openActivityToTool, clearFocusToolCallId, requestSlotReveal, requestSlotFolderOpen, clearSlotReveal, requestFolderReveal, clearSubagentsForSnapshot, subagentReplayDone, subagentReplayTruncated, sseSubagentPending, setSubagentApprovalTarget, markSubagentApproving, markSubagentApprovalGone, reconcileSubagentApprovalGone, sseSubagentSpawn, sseSubagentTool, sseSubagentToolResult, fillSubagentToolCalls, sseSubagentStalled, sseSubagentRetrying, sseSubagentDone, sseSubagentQueued, reconcileSubagentQueuedFromSlots,
   sseSubagentBatchUpdate, sseSubagentBatchChunks, selectSubagent, clearTerminalSubagents,
   setAutomations, sseAutomation, removeAutomation,
   sseSubagentSnapshot, sseToolActivity, sseToolResult, markToolReturned, sseActivityEvent,
@@ -1467,7 +1474,8 @@ export const resyncWaitingSideConversations = createAsyncThunk<void, string | un
   },
 )
 
-export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, normalizeQueueEntries, queueEntryAttachments, queueEntryBanner, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
+export { clampToolOutput, TOOL_OUTPUT_MAX_CHARS, fetchSlotDetail, normalizeQueueEntries, normalizeSlotDetail, queueEntryAttachments, queueEntryBanner, queueEntryKnowledgeEnvelope, queueEntryPastes, queueEntryQuote, type QueueEntryAttachments } from './chat/wire'
+export { CREW_ITEMS_GRACE_MS, crewItemsRows, drawFromItems, getCrewItemsPreviewGeneration } from './chat/crewApiItems'
 export { hydrateQueuedBubbles } from './chat/queue'
 export { deduplicateByMid, endsTrailingToolRun, floorForGen, hasUnidentifiedDurableRow, isDurableRow, raiseChunkSeq, snapshotChunkGen, snapshotChunkSeq, transcriptTsMs } from './chat/transcript'
 export {

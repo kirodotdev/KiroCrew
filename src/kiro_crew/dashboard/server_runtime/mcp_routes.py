@@ -246,6 +246,12 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The ``memory_rate`` tool's gateway leg: strict internal, the caller's own
     # session, gated as a memory write (handlers/memory_rate.py).
     app.router.add_post("/api/memory/rate", _deferred("memory_rate", "api_memory_rate"))
+    # The ``submit_result`` tool's gateway leg: the result of the caller's own
+    # ``json_schema`` turn of ``POST /v1/responses``. Strict internal, attested session.
+    app.router.add_post(
+        "/api/crew-api/turn-result",
+        _deferred("crew_api_turn_result", "api_crew_api_turn_result"),
+    )
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface

@@ -358,6 +358,9 @@ export interface SidebarScope {
   selectRecentPreset: ReturnType<typeof useSessionStatusFilters>['selectRecentPreset']
   commitRecentAmount: ReturnType<typeof useSessionStatusFilters>['commitRecentAmount']
   changeRecentUnit: ReturnType<typeof useSessionStatusFilters>['changeRecentUnit']
+  /** The key of a tab here that reads an Older Sessions hit's transcript and that the
+   *  chat page can show, or null when there is none. */
+  openHitSlot: (hitKey: string) => string | null
 
   // From `useConnected`
   connected: ReturnType<typeof useConnected>

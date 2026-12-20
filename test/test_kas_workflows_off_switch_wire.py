@@ -81,7 +81,13 @@ async def _frames(backend: str, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, 
         return PurePosixPath(_CWD)
 
     async def _fake_kas_agents(
-        agent, *, member_dispatch=False, crew_panel=False, session_key="", session_cwd=None
+        agent,
+        *,
+        member_dispatch=False,
+        crew_panel=False,
+        session_key="",
+        session_cwd=None,
+        worker_stub_names=None,
     ):
         return SessionExtras(custom_agents=_KAS_AGENTS if backend == ACP_BACKEND_KAS else None)
 
@@ -264,7 +270,13 @@ async def _new_and_load(
         return PurePosixPath(_CWD)
 
     async def _fake_kas_agents(
-        agent, *, member_dispatch=False, crew_panel=False, session_key="", session_cwd=None
+        agent,
+        *,
+        member_dispatch=False,
+        crew_panel=False,
+        session_key="",
+        session_cwd=None,
+        worker_stub_names=None,
     ):
         return SessionExtras(custom_agents=[dict(a) for a in _TOOLED_AGENTS])
 

@@ -19,13 +19,13 @@ const f = (parts: readonly string[], finals = parts.length): DictationSpanEvent 
 
 type Action = DictationSpanEvent | { type: 'edit'; value: string; caret?: DictationCaret }
 
-function scenario(start = '', startCaret: DictationCaret | null = null) {
+function scenario(start = '', startCaret: DictationCaret | null = null, keepsSpanOnEdit = false) {
   let state = initialDictationSpanState()
   let value = start
   let caret = startCaret ?? { start: start.length, end: start.length }
   let edited = false
   let marked = false
-  let lastResult = step(state, { type: 'start' }, { value, caret, session: 'slot-a', marked })
+  let lastResult = step(state, { type: 'start', keepsSpanOnEdit }, { value, caret, session: 'slot-a', marked })
   state = lastResult.state
 
   const accept = () => {
@@ -594,6 +594,66 @@ describe('dictation span event sequences', () => {
     expect(s.autoSendAllowed()).toBe(false)
     s.run({ type: 'compositionEnd' })
     expect(s.edited()).toBe(true)
+  })
+})
+
+describe('a capture that keeps its span through an edit beside it', () => {
+  const kept = (start = '') => scenario(start, null, true)
+
+  it('a late final that rewrites the partial replaces it, beside text typed after it', () => {
+    const s = kept()
+    s.run(p(['Here.']))
+    // The caret the field last reported is still at the end of the words.
+    s.edit('Here. please', { start: 5, end: 5 })
+    s.run({ type: 'stop' }, f(['Kuro.']))
+    expect(s.value()).toBe('Kuro. please')
+    expect(s.edited()).toBe(true)
+  })
+
+  it('a hypothesis after the typing rewrites the words in place, and so does the final', () => {
+    const s = kept()
+    s.run(p(['Here']))
+    s.edit('Here please')
+    s.run(p(['Kuro']))
+    expect(s.value()).toBe('Kuro please')
+    s.run(f(['Kuro.']))
+    expect(s.value()).toBe('Kuro. please')
+  })
+
+  it('keeps text typed before the words and still rewrites them', () => {
+    const s = kept('note')
+    s.run(p(['call bob']))
+    expect(s.value()).toBe('note call bob')
+    s.edit('Re: note call bob', { start: 4, end: 4 })
+    s.run({ type: 'stop' }, f(['call Rob']))
+    expect(s.value()).toBe('Re: note call Rob')
+  })
+
+  it('text typed hard against the words stays the person\'s when the final rewrites them', () => {
+    const s = kept()
+    s.run(p(['Here.']))
+    s.edit('Here.please')
+    s.run(f(['Kuro.']))
+    expect(s.value()).toBe('Kuro. please')
+  })
+
+  it('a final held through a composition beside the words replaces them once it commits', () => {
+    const s = kept()
+    s.run(p(['Here.']), { type: 'compositionStart' })
+    s.edit('Here. ぷ')
+    s.run(f(['Kuro.']))
+    expect(s.value()).toBe('Here. ぷ')
+    s.edit('Here. please')
+    s.run({ type: 'compositionEnd' })
+    expect(s.value()).toBe('Kuro. please')
+  })
+
+  it('a fix inside the words makes them the person\'s, and the final lands after them', () => {
+    const s = kept()
+    s.run(p(['call bob']))
+    s.edit('call Bob')
+    s.run(f(['call Rob']))
+    expect(s.value()).toBe('call Bob call Rob')
   })
 })
 

@@ -6,6 +6,7 @@ import ErrorNotice from './ErrorNotice'
 import { api, ApiError } from '../api/client'
 import SessionGridLayout from './SessionGridLayout'
 import ChatPane, { type PaneLeading } from './ChatPane'
+import type { CapabilityFix } from '../pages/chat/ErrorCard'
 import { useSessionGrid, type GridLeaf, type SplitDir } from '../hooks/useSessionGrid'
 import { emitSlotFocused, endSplitPaneFocus } from '../hooks/useWebSocket'
 import PaneDim from './PaneDim'
@@ -22,6 +23,7 @@ import { requestSlotFolderOpen } from '../store/chatSlice'
 import { crewModeView } from '../lib/crewMode'
 import { isSplitChord } from '../hooks/splitChord'
 import { platformShortcut } from '../utils/platform'
+import type { PaneDraftHost } from '../utils/chatPaneDrafts'
 type Slot = {
   key: string
   /** Set on a Crew Mode worker: the root it works for. */
@@ -60,9 +62,11 @@ export default function SessionGridView({
   onFileOpen,
   onFolderOpen,
   onOpenCrewTab,
+  onOpenCapabilities,
   paneDropRef,
   noSignIn,
   carryHostDraft,
+  draftHost,
 }: {
   /** Leave split mode entirely (everything closed, or a lone empty placeholder). */
   onClose: () => void
@@ -93,6 +97,8 @@ export default function SessionGridView({
   /** The host's single Crew Mode dispatch-notice reveal, forwarded to each pane
    *  so a split pane uses the SAME reveal path as the single-chat surface. */
   onOpenCrewTab?: (slot: string) => void
+  /** Every pane's `onOpenCapabilities`: the host's opener for a bot's settings. */
+  onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
   /** Set while mounted to "show `slot` in pane `leafId` and focus it", for the
    *  sessions sidebar's drop on a pane. */
   paneDropRef?: MutableRefObject<((leafId: string, slot: string) => void) | null>
@@ -100,6 +106,8 @@ export default function SessionGridView({
   noSignIn?: boolean
   /** Every pane's `carryHostDraft` (the host page's own drafts). */
   carryHostDraft?: (from: string, next: string) => void
+  /** Every pane's `draftHost` (the host page's own drafts). */
+  draftHost?: PaneDraftHost
 }) {
   const grid = useSessionGrid(seedSlot)
   const { fillLeaf, setFocused } = grid
@@ -227,12 +235,14 @@ export default function SessionGridView({
           // A memory-mode switch's replacement session takes this pane's place.
           onReplaceSession={(slot) => grid.fillLeaf(leaf.id, { slot })}
           carryHostDraft={carryHostDraft}
+          draftHost={draftHost}
           onSessionOpen={(slot) => onCollapse(slot, undefined, undefined, true)}
           openSideChat={openSideChat}
           leading={paneLeading}
           onFileOpen={openFileForPane}
           onFolderOpen={openFolderForPane}
           onOpenCrewTab={onOpenCrewTab}
+          onOpenCapabilities={onOpenCapabilities}
           noSignIn={noSignIn}
         />
       )

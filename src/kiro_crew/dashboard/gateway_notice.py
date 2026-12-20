@@ -51,6 +51,9 @@ GATEWAY_NOTICE_EMPTY_TURN_AFTER_WORK = "empty_turn_after_work"
 GATEWAY_NOTICE_EMPTY_TURN_CONTINUING = "empty_turn_continuing"
 GATEWAY_NOTICE_EMPTY_TURN_CONTINUING_AFTER_WORK = "empty_turn_continuing_after_work"
 GATEWAY_NOTICE_COMPACTION_CONTINUING = "compaction_continuing"
+# A banner-only turn (a leaked provider token-budget status) whose one
+# continuation is unavailable or already spent.
+GATEWAY_NOTICE_PROVIDER_BUDGET_ARTIFACT_GIVE_UP = "provider_budget_artifact_give_up"
 
 # Model-fallback ``notice`` rows.
 GATEWAY_NOTICE_MODEL_ACCESS_FALLBACK = "model_access_fallback"
@@ -176,7 +179,9 @@ GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART = "turn_interrupted_restart"
 GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE = "turn_interrupted_close"
 
 # A capability a member's saved config needs but its backend cannot honour
-# (``turn_failures``). Fixed text; no args.
+# (``turn_failures``). ``notice_args``: ``setting`` (the harness it runs on),
+# ``picked`` (1 when the chat does not follow a bot's setting) and ``harnesses``
+# (a JSON list of the stored ids of the harnesses that can; absent on older rows).
 GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED = "capability_tool_limits_unsupported"
 
 # The KAS signed-out ``error`` row (``kind = auth_required``). Its English is

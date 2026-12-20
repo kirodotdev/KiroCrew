@@ -70,19 +70,3 @@ async def test_a_claude_only_gateway_poll_runs_no_gate_and_no_usage_refresh(
     assert request.app["state"]._background_tasks == set()
     assert resp.status == 200
     assert resp.text is not None and '"available": false' in resp.text
-
-
-@pytest.mark.asyncio
-async def test_a_slot_routed_to_kiro_cli_keeps_the_usage_gate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _config(monkeypatch, agents={"helper": SimpleNamespace(acp_backend="kiro")})
-    gate = AsyncMock(return_value=None)
-    with (
-        patch.object(sessions_mod, "_vault_owns_usage", AsyncMock(return_value=False)),
-        patch.object(sessions_mod, "reject_if_kiro_unverified", gate),
-        patch.object(sessions_mod, "_fetch_usage_bg", AsyncMock()),
-    ):
-        await sessions_mod.api_sessions_usage(_request())
-
-    gate.assert_awaited_once()

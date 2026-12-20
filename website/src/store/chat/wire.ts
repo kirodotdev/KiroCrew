@@ -9,8 +9,10 @@ import { readMessageQuote, type MessageQuote } from '../../chat-core/composer/me
 import { findTokenRanges, readStoredPasteForSend, type PasteBlock } from '../../utils/pasteTokens'
 import { readRelay, type RelaySender } from '../../pages/chat/sessionRelay'
 import type { KnowledgeEnvelopeMark } from '../../utils/knowledgeEnvelope'
+import { secureRandomId } from '../../utils/secureId'
 import { queueEntryAuthor } from '../../api/sharedCrewUi'
 import type { PublicPrincipal } from '../../api/sharedCrew'
+import { CREW_ITEMS_GRACE_MS, crewItemsWithin, startCrewItemsRead, type CrewItemsResult } from './crewApiItems'
 
 const SKIP_ROLES = new Set(['chunk', 'done'])
 export const filterMessages = (msgs: ChatMessage[]) => msgs.filter(m => !SKIP_ROLES.has(m.role))
@@ -207,7 +209,9 @@ export type SlotQueueItem = { sendId?: string; content: string; queueId: string;
  *  "[object Object]" in the chat, which is worse than the field being absent. */
 export const workflowText = (value: unknown): string => (typeof value === 'string' ? value : '')
 
-export async function fetchSlotDetail(key: string, limit?: number) {
+export async function fetchSlotDetail(key: string, limit?: number, opts?: { crewApi?: boolean }): Promise<
+  ReturnType<typeof normalizeSlotDetail> & { readStartedAt: number; crewItems?: CrewItemsResult }
+> {
   // A limit takes the handler's most-recent-N slice. `undefined` is the
   // handler's read-everything shape; none of `refreshSlot`, `switchSlot` and
   // `warmSlotCache` take it -- a window that misses the rows they hold is
@@ -218,8 +222,20 @@ export async function fetchSlotDetail(key: string, limit?: number) {
   // A tool-log entry made after this instant is a call the page may not
   // describe (see `settleToolLogFromRows`).
   const readStartedAt = Date.now()
-  const d = await (limit === undefined ? api.chatSlotDetail(key) : api.chatSlotDetail(key, limit))
-  return { ...normalizeSlotDetail(key, d, limit !== undefined), readStartedAt }
+  // Only switches and active refreshes read items, and only with the preview on.
+  const read = opts?.crewApi ? startCrewItemsRead(key) : null
+  let d: Awaited<ReturnType<typeof api.chatSlotDetail>>
+  try {
+    d = await (limit === undefined ? api.chatSlotDetail(key) : api.chatSlotDetail(key, limit))
+  } catch (err) {
+    read?.abort()
+    throw err
+  }
+  const page = { ...normalizeSlotDetail(key, d, limit !== undefined), readStartedAt }
+  if (!read) return page
+  // Carry items beside the raw page so a history walk can splice raw rows first.
+  const items = await crewItemsWithin(read, CREW_ITEMS_GRACE_MS)
+  return items ? { ...page, crewItems: { items, generation: read.generation } } : page
 }
 
 /** One slot-detail response in the store's shape. Shared by `fetchSlotDetail`
@@ -234,5 +250,5 @@ export function normalizeSlotDetail(key: string, d: Awaited<ReturnType<Response[
  *  payload without the store, so both surfaces see one entry shape. */
 export function normalizeQueueEntries(raw: unknown): SlotQueueItem[] {
   type QueueItem = string | { content: string; id: string; meta?: unknown; editRev?: unknown }
-  return ((Array.isArray(raw) ? raw : []) as QueueItem[]).map((q: QueueItem) => typeof q === 'string' ? { content: q, queueId: crypto.randomUUID(), ts: new Date().toISOString() } : { content: q.content, queueId: q.id, ts: new Date().toISOString(), ...(typeof (q.meta as Record<string, unknown> | undefined)?.kind === 'string' ? { kind: (q.meta as Record<string, unknown>).kind as string } : {}), ...(typeof (q.meta as Record<string, unknown> | undefined)?.appLabel === 'string' ? { appLabel: (q.meta as Record<string, unknown>).appLabel as string } : {}), ...((q.meta as Record<string, unknown> | undefined)?.automationSteer === true ? { automationSteer: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.restored === true ? { restored: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.held === true ? { held: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.written === true ? { written: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.withdrawable === true ? { withdrawable: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.durable === false ? { durable: false as const } : {}), ...queueEntryAttachments(q.meta), ...queueEntryQuote(q.meta), ...queueEntryBanner(q.meta), ...queueEntrySendId(q.meta), ...queueEntryKnowledgeEnvelope(q.meta), ...queueEntryAuthor(q.meta), ...(Number.isInteger(q.editRev) ? { editRev: q.editRev as number } : {}) })
+  return ((Array.isArray(raw) ? raw : []) as QueueItem[]).map((q: QueueItem) => typeof q === 'string' ? { content: q, queueId: secureRandomId(), ts: new Date().toISOString() } : { content: q.content, queueId: q.id, ts: new Date().toISOString(), ...(typeof (q.meta as Record<string, unknown> | undefined)?.kind === 'string' ? { kind: (q.meta as Record<string, unknown>).kind as string } : {}), ...(typeof (q.meta as Record<string, unknown> | undefined)?.appLabel === 'string' ? { appLabel: (q.meta as Record<string, unknown>).appLabel as string } : {}), ...((q.meta as Record<string, unknown> | undefined)?.automationSteer === true ? { automationSteer: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.restored === true ? { restored: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.held === true ? { held: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.written === true ? { written: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.withdrawable === true ? { withdrawable: true as const } : {}), ...((q.meta as Record<string, unknown> | undefined)?.durable === false ? { durable: false as const } : {}), ...queueEntryAttachments(q.meta), ...queueEntryQuote(q.meta), ...queueEntryBanner(q.meta), ...queueEntrySendId(q.meta), ...queueEntryKnowledgeEnvelope(q.meta), ...queueEntryAuthor(q.meta), ...(Number.isInteger(q.editRev) ? { editRev: q.editRev as number } : {}) })
 }

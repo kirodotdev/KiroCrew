@@ -347,8 +347,9 @@ The main SDK exports `useImeGuard` so app-owned inputs reuse the host's IME
 Enter protection. It also exports `activeLocale`, `fmtNumber`, `fmtCurrency`,
 `fmtDate`, `fmtTime`, `fmtDateTime`, `fmtRelative`, `compareText` and
 `useLanguageGeneration`. Subscribe with the hook when a memoized component
-needs to repaint on language changes. Apps own their translation catalogs;
-these helpers share locale selection and formatting, not permission to modify
+needs to repaint on language changes, or when an effect hands a component's
+translated strings on (an imperative model fed from a memo). Apps own their
+translation catalogs; these helpers share locale selection and formatting, not permission to modify
 the dashboard's catalogs.
 
 For chat handoff, `openChat({ message, autoSend: false })` creates an unsent

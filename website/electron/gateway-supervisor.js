@@ -6,14 +6,12 @@ const defaultPath = require("path");
 const defaultHttp = require("http");
 const {
   spawn: defaultSpawn,
-  spawnSync: defaultSpawnSync,
   execFile: defaultExecFile,
   execFileSync: defaultExecFileSync,
 } = require("child_process");
 
 const {
   buildGatewayEnvironment,
-  bundledKiroCliEnvironment,
   bundledKasEnvironment,
   gatewayBytecodeEnvironment,
 } = require("./gateway-env");
@@ -77,6 +75,7 @@ const {
   saveRemoteCrewConfig,
 } = require("./remote-crew-setup");
 const { resolveHome, canonicalHome } = require("./home-dir");
+const { takeNoticeEnvironment, returnNoticeEnvironment } = require("./runtime/update/overnight");
 const {
   isLocalGatewayEnabled,
   setLocalGatewayEnabled,
@@ -353,6 +352,7 @@ function createGatewaySupervisor({
   });
   const {
     holdsHomeGatewayLock,
+    drainingLockHolderPid,
     sameHomeGatewayPid,
     runGatewayStop,
     runPortStop,
@@ -535,8 +535,8 @@ function createGatewaySupervisor({
     app, store, dialog, fs, path, processObj, port: PORT, isWindows: IS_WIN, log: glog, setTimeoutFn,
     quitting, mainWindow, sendStatus, checkBackend, waitForPortFree, probeGatewayPortBinding,
     probeGatewayPortOwner, snapshotGatewayPortPids, psCommand, psPpid, psGroup, unverifiedIncumbent,
-    waitForIncumbentExit, sameHomeGatewayPid, runGatewayStop, runPortStop, probeLockHolderPid, fetchHealthInfo, fetchGatewayReadiness,
-    resolveFamilyConflict, getRunLocalGateway, setGatewayOwnership,
+    waitForIncumbentExit, sameHomeGatewayPid, drainingLockHolderPid, runGatewayStop, runPortStop, probeLockHolderPid,
+    fetchHealthInfo, fetchGatewayReadiness, resolveFamilyConflict, getRunLocalGateway, setGatewayOwnership,
     // It sends only the secret the gateway published for the listener
     // BACKEND_URL dials, never the home-wide `.local_secret`.
     askGatewayIdle: (options) => askGatewayIdle({
@@ -975,11 +975,12 @@ function createGatewaySupervisor({
     const gatewayPath = recoverLaunchdPath(cleanEnv.PATH || "");
 
     // Built per spawn, not at module load: reading the system proxy shells
-    // out (one bounded scutil round-trip), and gateway-env.js skips it
-    // entirely whenever the inherited environment already names any standard
-    // proxy variable. The gateway — not the short-lived `stop`/`gateway-pid`
-    // helpers — is the process whose whole child tree talks to the model
-    // backend, so this is the one spawn that discovers it (issue #19821).
+    // out (one bounded scutil or reg.exe round-trip), and gateway-env.js
+    // skips it entirely whenever the inherited environment already names any
+    // standard proxy variable. The gateway — not the short-lived
+    // `stop`/`gateway-pid` helpers — is the process whose whole child tree
+    // talks to the model backend, so this is the one spawn that discovers it
+    // (issue #19821).
     const discoverGatewayProxyEnv = () =>
       readSystemProxyEnvironment({ execFileSync, platform: processObj.platform });
 
@@ -1034,6 +1035,9 @@ function createGatewaySupervisor({
       ["gateway", "--no-open", "--port", String(PORT)],
       path,
     );
+    // A version last night's restart did not bring in, for this gateway's
+    // one bell entry; only the first gateway after it gets it.
+    const overnightNotice = takeNoticeEnvironment(store);
 
     const child = spawn(spawnBin, spawnArgs, {
       stdio: ["ignore", childOut, IS_WIN ? childErr : childOut],
@@ -1052,18 +1056,9 @@ function createGatewaySupervisor({
         KIROCREW_DESKTOP_GATEWAY: "1",
         // Windows only: where the gateway sends its stdout/stderr (see above).
         ...childLogEnv,
-        // The kiro-cli staged into the app's resources at build time; spread
-        // only when it shipped AND runs on this machine, so an unbundled build,
-        // or a bundled copy this host cannot execute, keeps the user's own
-        // install (see gateway-env.js).
-        ...bundledKiroCliEnvironment(fs, path, processObj.resourcesPath, {
-          platform: processObj.platform,
-          spawnSync: defaultSpawnSync,
-          env: cleanEnv,
-          log: glog,
-        }),
-        // The KAS engine bundle staged beside it (BUNDLE_KAS): spread only when
-        // it shipped. Nothing is run at boot; the route is off by default (see
+        ...overnightNotice,
+        // The KAS engine bundle staged into the app's resources (BUNDLE_KAS):
+        // spread only when it shipped. Nothing is run at boot (see
         // gateway-env.js).
         ...bundledKasEnvironment(fs, path, processObj.resourcesPath, {
           log: glog,
@@ -1161,6 +1156,8 @@ function createGatewaySupervisor({
         resolve(false);
       };
       if (recoverStaleBackend({ spawnErrorCode: error.code || "", giveUp })) return;
+      // A spawn that never ran posted nothing, so the dialog's Retry carries the entry.
+      returnNoticeEnvironment(store, overnightNotice);
       giveUp();
     });
     child.on("exit", (code, signal) => {
@@ -1175,6 +1172,8 @@ function createGatewaySupervisor({
         glog(`${exitMessage} — signed in on the sign-in screen; starting the gateway again`);
         spawnedExecutablePaths = [];
         setOwnedChild(null);
+        // The sign-in screen starts no coordinator, so its bell entry goes to the gateway started next.
+        returnNoticeEnvironment(store, overnightNotice);
         void continueAfterSignIn()
           .catch((error) => glog(`signed in: restart failed: ${error && error.message}`));
         return;

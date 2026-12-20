@@ -21,8 +21,8 @@
 import React, { Suspense, lazy, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
-  ShieldCheck, EyeOff, Terminal, Layers, ExternalLink, Gavel, Gauge, Boxes, BookOpen,
-  Network, GitBranch, Mail, ShieldAlert, KeyRound, Globe, Route, CloudAlert,
+  ShieldCheck, EyeOff, Terminal, Layers, ExternalLink, Gavel, Boxes, BookOpen,
+  Network, GitBranch, Mail, ShieldAlert, KeyRound, Globe, Route, CloudAlert, Rocket,
 } from 'lucide-react'
 import { useAppSelector } from '../../store'
 import { SettingsSubNav } from '../../components/SettingsSubNav'
@@ -30,7 +30,6 @@ import { SettingsSection, SettingsCard } from '../../components/settings'
 import { api, type DeniedCommandsData, type TailnetStatusData } from '../../api/client'
 
 import { i18nT } from '../../i18n/t'
-import { fmtDateFields, fmtTime, toDate } from '../../i18n/format'
 import { CODE_BASE, PostureSection } from './SecurityPanelPosture'
 import { type KirocrewCfgShape, YoloDurationCard } from './SecurityPanelApprovals'
 import { DeniedCommandsSection } from './SecurityPanelDeniedCommands'
@@ -93,7 +92,7 @@ function DocsSection() {
  * tables (137 rules, ~20 governed scopes) get a pane instead of a fold.
  */
 type SecuritySectionKey = 'posture' | 'approvalFlow' | 'approval' | 'rules' | 'soft_confirm' | 'tailnet' | 'apps' | 'registries' | 'redaction' | 'bodyFields' | 'safety' | 'browser' | 'ssh_agent' | 'layers' | 'governance' | 'docs'
-type SecuritySectionGroup = 'status' | 'yours' | 'enforced' | 'reference'
+type SecuritySectionGroup = 'status' | 'yours' | 'enforced' | 'reference' | 'danger'
 
 interface SecuritySectionDef {
   key: SecuritySectionKey
@@ -123,7 +122,6 @@ interface SecuritySectionDef {
 export const SECTION_LABEL_KEY: Record<SecuritySectionKey, string> = {
   posture: 'pages.settings.securityPanel.live_security_posture',
   approvalFlow: 'pages.settings.securityPanel.approvalFlow.title',
-  approval: 'pages.settings.securityPanel.yolo_auto_approve',
   rules: 'pages.settings.securityPanel.denied_commands',
   soft_confirm: 'pages.settings.securityPanel.softConfirm.section_title',
   tailnet: 'pages.settings.securityPanel.tailnet_section',
@@ -137,6 +135,8 @@ export const SECTION_LABEL_KEY: Record<SecuritySectionKey, string> = {
   layers: 'pages.settings.securityPanel.defense_in_depth_architecture',
   governance: 'pages.settings.securityPanel.governance_policy',
   docs: 'pages.settings.securityPanel.documentation',
+  // Last, as on the rail: the Danger zone.
+  approval: 'pages.settings.securityPanel.yolo_auto_approve',
 }
 
 /** Catalog KEY per rail group header. */
@@ -145,6 +145,7 @@ export const SECTION_GROUP_KEY: Record<SecuritySectionGroup, string> = {
   yours: 'pages.settings.securityPanel.section_group_your_settings',
   enforced: 'pages.settings.securityPanel.section_group_enforced',
   reference: 'pages.settings.securityPanel.section_group_reference',
+  danger: 'pages.settings.securityPanel.section_group_danger',
 }
 
 /** Display order. The group of each entry drives the rail's headers, so entries
@@ -152,7 +153,6 @@ export const SECTION_GROUP_KEY: Record<SecuritySectionGroup, string> = {
 const SECURITY_SECTIONS: readonly SecuritySectionDef[] = [
   { key: 'posture', icon: <ShieldCheck size={15} />, group: 'status' },
   { key: 'approvalFlow', icon: <Route size={15} />, group: 'status' },
-  { key: 'approval', icon: <Gauge size={15} />, group: 'yours' },
   { key: 'rules', icon: <Terminal size={15} />, group: 'yours' },
   { key: 'soft_confirm', icon: <CloudAlert size={15} />, group: 'yours' },
   { key: 'tailnet', icon: <Network size={15} />, group: 'yours' },
@@ -166,6 +166,8 @@ const SECURITY_SECTIONS: readonly SecuritySectionDef[] = [
   { key: 'layers', icon: <Layers size={15} />, group: 'enforced' },
   { key: 'governance', icon: <Gavel size={15} />, group: 'enforced' },
   { key: 'docs', icon: <BookOpen size={15} />, group: 'reference' },
+  // YOLO, at the bottom on its own: it approves everything.
+  { key: 'approval', icon: <Rocket size={15} className="text-danger" />, group: 'danger' },
 ]
 
 /** One rail row. `summary` is a live, FACTUAL value (a count, an on/off) — never
@@ -177,32 +179,6 @@ const SECURITY_SECTIONS: readonly SecuritySectionDef[] = [
  *  page, a badge next to the label truncated the longest names to
  *  "Denied Comman…" and "Defense-in-Dept…". Stacking is what lets the rail reuse
  *  each section's real heading instead of inventing shorter rail-only copy. */
-/**
- * An auto-approve expiry sized for the RAIL: "11:40 AM" when it lands today,
- * "Sat, 11:40 AM" once it crosses a day boundary.
- *
- * Two deliberate differences from the card's `fmtTimeNumeric`, both driven by
- * the row being an 11px line that truncates:
- *
- * - Seconds are dropped. A grant that ends at 11:40:00 does not end more
- *   precisely than "11:40" for any decision a reader makes here, so the extra
- *   characters are noise competing with the label for a truncating line.
- * - The weekday is added when the expiry is NOT today, because the offered
- *   durations reach 24 hours. A bare "Until 10:00 AM" on a grant that ends
- *   tomorrow morning reads as a time that has already passed — on this row
- *   that means believing a live grant has expired, which is the one misread
- *   worth spending characters to prevent.
- */
-function fmtRailExpiry(expiry: Date, now: Date = new Date()): string {
-  const sameDay =
-    expiry.getFullYear() === now.getFullYear() &&
-    expiry.getMonth() === now.getMonth() &&
-    expiry.getDate() === now.getDate()
-  return sameDay
-    ? fmtTime(expiry)
-    : fmtDateFields(expiry, { weekday: 'short', hour: 'numeric', minute: '2-digit' })
-}
-
 /** Security tab. `basePath` opts the section sub-nav into path navigation
  *  (`${basePath}/security/<section>`); omitted, the historical ?sub= /
  *  ?section= query behavior is unchanged. Passed by the Settings host. */
@@ -255,25 +231,17 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
 
   const summaryFor = (key: SecuritySectionKey): string | undefined => {
     switch (key) {
-      case 'approval':
-        // An active grant outranks the configured duration: it is the state that
-        // is currently weakening the install, so it is what the rail reports —
-        // WHEN THE GRANT ENDS, not that it exists.
-        if (status?.yolo) {
-          if (status.yolo_until_shutdown) return i18nT('pages.settings.securityPanel.rail_until_restart')
-          // Parse before formatting, and fall back to the bare "active" string
-          // when the timestamp will not parse: "Until —" on a row asserting a
-          // live grant would announce a weakened install while withholding the
-          // one fact that makes the claim actionable.
-          const expiry = toDate(status.yolo_expires_at)
-          return expiry
-            ? i18nT('pages.settings.securityPanel.rail_until_time', { time: fmtRailExpiry(expiry) })
-            : i18nT('pages.settings.securityPanel.rail_active')
-        }
+      case 'approval': {
         // `== null`, NOT `=== undefined`: `dashboard.status` is typed
         // `StatusData | null` and initialises to `null`. An unread state is
         // reported as no summary, never as the reassuring one.
-        return status == null ? undefined : i18nT('pages.settings.securityPanel.interactive')
+        if (status == null) return undefined
+        // An older gateway sends no scope: its `yolo` is the whole-gateway grant.
+        const scope = status.yolo_scope ?? (status.yolo ? 'gateway' : 'off')
+        if (scope === 'gateway') return i18nT('pages.settings.securityPanel.rail_yolo_on_gateway')
+        if (scope === 'chat') return i18nT('pages.settings.securityPanel.rail_yolo_on_chat')
+        return i18nT('pages.settings.securityPanel.rail_yolo_off')
+      }
       case 'rules':
         return dc ? String(dc.builtins.filter(r => r.enabled).length) : undefined
       case 'tailnet':

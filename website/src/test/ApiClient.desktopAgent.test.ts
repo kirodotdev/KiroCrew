@@ -1,6 +1,8 @@
 /**
  * The desktop agent's client calls. `ask` answers a 409 refusal as a value the
  * panel shows, never as a thrown error, and posts the `new` flag the route reads.
+ * The addressee check reads as none once its deadline passes, the request or its
+ * body still out.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, __resetAuthRecoveryStateForTests } from '../api/client'
@@ -75,5 +77,75 @@ describe('api desktop agent run controls', () => {
     await api[method]()
     expect(lastCall()).toMatchObject({ method: 'POST', body: {} })
     expect(lastCall().url).toContain(`/api/computer-use/desktop-agent${suffix}`)
+  })
+})
+
+describe('desktopAgentAddressed', () => {
+  it('sends the utterance and the last line clipped to the size the route accepts', async () => {
+    const { ADDRESSED_TEXT_MAX_CHARS } = await import('../api/client/browserAndComputerUse')
+    fetchMock.mockResolvedValueOnce(res(200, { answer: 'act' }))
+    const long = 'x'.repeat(ADDRESSED_TEXT_MAX_CHARS + 50)
+    expect(await api.desktopAgentAddressed(long, `${long}?`, true)).toBe('act')
+    const { url, body } = lastCall()
+    expect(url).toContain('/api/computer-use/desktop-agent/addressed')
+    expect(body).toEqual({ text: 'x'.repeat(ADDRESSED_TEXT_MAX_CHARS), last_line: 'x'.repeat(ADDRESSED_TEXT_MAX_CHARS), spoke_recently: true })
+  })
+
+  it('never cuts a character in half at the clip', async () => {
+    const { ADDRESSED_TEXT_MAX_CHARS } = await import('../api/client/browserAndComputerUse')
+    fetchMock.mockResolvedValueOnce(res(200, { answer: 'none' }))
+    // A two-unit character straddles the clip.
+    const text = `${'x'.repeat(ADDRESSED_TEXT_MAX_CHARS - 1)}\u{1F600}tail`
+    await api.desktopAgentAddressed(text, '', false)
+    expect(lastCall().body.text).toBe('x'.repeat(ADDRESSED_TEXT_MAX_CHARS - 1))
+  })
+
+  it('sends a short utterance as it is', async () => {
+    fetchMock.mockResolvedValueOnce(res(200, { answer: 'reply' }))
+    expect(await api.desktopAgentAddressed('what time is it', 'Done.', false)).toBe('reply')
+    expect(lastCall().body).toEqual({ text: 'what time is it', last_line: 'Done.', spoke_recently: false })
+  })
+})
+
+describe('desktopAgentAddressed under its deadline', () => {
+  afterEach(() => { vi.useRealTimers() })
+
+  /** A promise that settles only by rejecting when *signal* aborts, as a stalled
+   *  fetch and a stalled body read do. */
+  const abortOnly = <T>(signal?: AbortSignal | null) => new Promise<T>((_resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(signal.reason))
+  })
+
+  it('a request nothing answers is a none at the deadline, and is aborted', async () => {
+    const { ADDRESSED_DEADLINE_MS } = await import('../api/client/browserAndComputerUse')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => abortOnly<Response>(init?.signal))
+    let answer: string | null = null
+    void api.desktopAgentAddressed('open Notes', '', false).then(a => { answer = a })
+    await vi.advanceTimersByTimeAsync(ADDRESSED_DEADLINE_MS - 1)
+    expect(answer).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(answer).toBe('none')
+    expect((fetchMock.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true)
+  })
+
+  it('an answer whose body never arrives is a none at the deadline', async () => {
+    const { ADDRESSED_DEADLINE_MS } = await import('../api/client/browserAndComputerUse')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) =>
+      Promise.resolve({ ...res(200, {}), json: () => abortOnly(init?.signal) } as unknown as Response))
+    let answer: string | null = null
+    void api.desktopAgentAddressed('open Notes', '', false).then(a => { answer = a })
+    await vi.advanceTimersByTimeAsync(ADDRESSED_DEADLINE_MS - 1)
+    expect(answer).toBeNull()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(answer).toBe('none')
+  })
+
+  it('an answer in time is taken at once, and leaves no timer behind', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fetchMock.mockResolvedValueOnce(res(200, { answer: 'act' }))
+    await expect(api.desktopAgentAddressed('open Notes', '', false)).resolves.toBe('act')
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

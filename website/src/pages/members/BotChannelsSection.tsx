@@ -7,8 +7,6 @@ import type { BotChannelConnection, BotChannelSave, BotChannelsRead } from '../.
 import { apiErrorCode } from '../../api/apiError'
 import { Btn, Input, PanelSectionHeader } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
-import StatusNotice from '../../components/StatusNotice'
-import { uiLocationCopies } from '../../guide/liveRegistry'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
@@ -20,6 +18,8 @@ type TFn = ReturnType<typeof useTranslation>['t']
 
 /** A chat user id's shape, as the fields' placeholder: an id, not copy. */
 const ID_EXAMPLE = 'U0123ABC'
+/** A channel id's shape, as its field's placeholder. */
+const CHANNEL_ID_EXAMPLE = 'C0123ABC'
 
 /** The chat apps the page can set up, with the tokens each takes, in row order.
  *  The server's catalog (`kiro_crew/bot_channels.py`) is the authority; a type it
@@ -54,6 +54,7 @@ function saveErrorText(e: unknown, t: TFn): string {
   if (code.endsWith('bot_token')) return t('pages.membersPage.bot_channels_err_bot_token')
   if (code.endsWith('app_token')) return t('pages.membersPage.bot_channels_err_app_token')
   if (code.endsWith('allow_senders')) return t('pages.membersPage.bot_channels_err_senders')
+  if (code.endsWith('allow_conversations')) return t('pages.membersPage.bot_channels_err_conversations')
   return t('pages.membersPage.bot_channels_err_generic')
 }
 
@@ -102,24 +103,6 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
         message={read.isError ? t('pages.membersPage.bot_channels_load_error') : null}
         askAgent
         testId="bot-channels-load-error"
-      />
-      {/* The channel host holds every message for a chat that trusts all tools, and
-          a Bot with no approval mode opens its chat in Trust: say so, and open the
-          Settings page on this card where that mode is changed. */}
-      <StatusNotice
-        message={read.data?.trust_holds_messages
-          ? t('pages.membersPage.bot_channels_trust_holds', { trust: t('components.approvalModePicker.trust_label') })
-          : null}
-        testId="bot-channels-trust-holds"
-        footer={
-          <Btn
-            className="mt-2"
-            onClick={() => uiLocationCopies('members.settings')[0]?.click()}
-            data-testid="bot-channels-open-settings"
-          >
-            {t('pages.membersPage.bot_channels_open_settings')}
-          </Btn>
-        }
       />
       {read.isSuccess && (
         <RowGroup caption={t('pages.membersPage.bot_channels_restart_caption')} testId="bot-channels-group">
@@ -186,6 +169,8 @@ function BotChannelDialog({ slug, member, name, kind, connection, onClose }: {
   const creating = connection === null
   const [tokens, setTokens] = useState<Record<string, string>>({})
   const [senders, setSenders] = useState((connection?.allow_senders ?? []).join(', '))
+  const savedConversations = (connection?.allow_conversations ?? []).join(', ')
+  const [conversations, setConversations] = useState(savedConversations)
   const [confirming, setConfirming] = useState(false)
   const channel = form.label(t)
   const settle = (data: BotChannelsRead) => {
@@ -203,11 +188,21 @@ function BotChannelDialog({ slug, member, name, kind, connection, onClose }: {
   const busy = save.isPending || remove.isPending
   const missingToken = creating && form.tokens.some((f) => !(tokens[f.id] ?? '').trim())
   const canSave = !busy && !missingToken && senderList(senders).length > 0
+  const conversationIds = new Set(senderList(conversations))
+  // Untouched text sends nothing. Edited text is compared with the stored
+  // entries as the host reads them, each trimmed and none split: spacing, order
+  // and separators are not a change, and splitting a two-id entry is one.
+  const savedIds = new Set((connection?.allow_conversations ?? []).map((id) => id.trim()).filter(Boolean))
+  const conversationsChanged = conversations !== savedConversations
+    && (conversationIds.size !== savedIds.size || [...conversationIds].some((id) => !savedIds.has(id)))
   const submit = () => save.mutate({
     member,
     create: creating,
     tokens: Object.fromEntries(Object.entries(tokens).filter(([, v]) => v.trim())),
     allow_senders: senderList(senders),
+    // An edit that leaves the set of ids unchanged sends no list, so the stored
+    // one is kept: a list saved from another tab since this dialog opened survives.
+    ...(creating || conversationsChanged ? { allow_conversations: senderList(conversations) } : {}),
   })
   const error = save.error ?? remove.error
   // Remove asks in this same dialog, as its second step: a second modal over a
@@ -295,6 +290,18 @@ function BotChannelDialog({ slug, member, name, kind, connection, onClose }: {
                 data-testid="bot-channel-allow_senders"
               />
               <span id="bot-channel-senders-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_hint')}</span>
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[13px] text-text">{t('pages.membersPage.bot_channels_conversations')}</span>
+              <Input
+                value={conversations}
+                spellCheck={false}
+                placeholder={CHANNEL_ID_EXAMPLE}
+                aria-describedby="bot-channel-conversations-hint"
+                onChange={(e) => { save.reset(); setConversations(e.target.value) }}
+                data-testid="bot-channel-allow_conversations"
+              />
+              <span id="bot-channel-conversations-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_conversations_hint')}</span>
             </label>
             {/* No hand-off: the tokens typed above live only in this dialog, and
                 the hand-off navigates to /chat and would discard them. */}

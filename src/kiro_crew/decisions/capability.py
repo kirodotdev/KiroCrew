@@ -36,8 +36,12 @@ ANY layer withdraws it — there is no "only a policy counts" carve-out, because
 is a per-request question, not a process-wide startup one.
 
 **Every decision is audited.** The evaluation runs through ``vet_and_audit``, so
-each answer acted on leaves a ``governance_decision`` SEL row, and a ceiling that
-cannot be evaluated is recorded as the denial it produces.
+each answer acted on is on record in a ``governance_decision`` SEL row, and a ceiling
+that cannot be evaluated is recorded as the denial it produces. A check that asks
+about several items at once (:func:`is_decisions_denied` with a provider,
+:func:`targets_denied`) writes them together before it returns
+(:mod:`kiro_crew.decisions.audit_batch`): one row when every item permits, one row
+per item otherwise.
 
 Nothing here imports the config loader, ``aiohttp`` or the session layer at module
 scope, so the package's lazy-import discipline (see ``decisions/__init__.py``)
@@ -48,8 +52,10 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Callable
 
 from kiro_crew import edition
+from kiro_crew.decisions import audit_batch
 from kiro_crew.platform.governance_profiles import (
     governance_answer_generation,
     governance_permits,
@@ -264,6 +270,10 @@ def is_decisions_denied(
 ) -> bool:
     """Return whether the ceiling withdraws the decision seam for *surface_key*.
 
+    On the send path (``gate``, inside ``audit_batch.coalescing``) the rows and the
+    item are written as one SEL row when all permit; every other caller writes one
+    row per item.
+
     *local* adds :data:`DECISIONS_LOCAL_SCOPE` on top of :data:`DECISIONS_SCOPE`
     when a local preset answers; without it only the hosted row is read. Callers derive it from the
     configured provider with :func:`is_local_preset` -- the runtime's attestation --
@@ -309,9 +319,10 @@ def is_decisions_denied(
     without ``enabled``, so a denial on it is an admin's (or a config's) explicit
     pin, or the fail-closed degrade: before ``capabilities.decisions_local`` existed
     that pin withdrew the whole seam, local models included, and an upgrade must not
-    widen it. Both rows are evaluated, never short-circuited: each writes its own
-    ``governance_decision`` row, and which rows appear must not depend on the
-    other row's answer.
+    widen it. Both rows are evaluated, never short-circuited: each is on record in
+    a ``governance_decision`` row (one row for all of this call's items when every
+    one permits), and which items are on record must not depend on the other
+    row's answer.
     """
     if provider is None or provider == PROVIDER_NONE:
         if local:
@@ -324,15 +335,15 @@ def is_decisions_denied(
         return True
     _prime_profiles()
     before = _answer_generation()
-    denied = [_row_denied(surface_key, DECISIONS_SCOPE)]
-    if local:
-        denied.append(_row_denied(surface_key, DECISIONS_LOCAL_SCOPE))
-    denied.append(_row_denied(surface_key, DECISIONS_SCOPE, f"{PROVIDERS_LIST}:{provider}"))
-    if not any(denied) and (before is None or _answer_generation() != before):
-        logger.debug("decisions governance answer moved mid-evaluation; denying the model")
-        _audit_unevaluable(surface_key, DECISIONS_SCOPE)
-        return True
-    return any(denied)
+
+    def _evaluate() -> list[bool]:
+        denied = [_row_denied(surface_key, DECISIONS_SCOPE)]
+        if local:
+            denied.append(_row_denied(surface_key, DECISIONS_LOCAL_SCOPE))
+        denied.append(_row_denied(surface_key, DECISIONS_SCOPE, f"{PROVIDERS_LIST}:{provider}"))
+        return denied
+
+    return _bracketed(surface_key, before, _evaluate, coalesce=audit_batch.enabled(), audit=True)
 
 
 def row_offered(surface_key: str = DASHBOARD_SURFACE_KEY) -> bool:
@@ -493,10 +504,25 @@ def _row_denied(surface_key: str, scope: str, item: str = "", *, audit: bool = T
     to act on an answer.
     """
     try:
-        if not audit:
+        batch = audit_batch.current() if audit else None
+        if not audit or batch is not None:
             decision = governance_permits(
                 scope, item, session_key=surface_key, log_warning=False, fail_closed=True
             )
+            if batch is not None:
+                # The row ``vet_and_audit`` writes, held so a check whose every
+                # item permits writes one row (``decisions.audit_batch``).
+                batch.add(
+                    session_key=surface_key,
+                    agent="kirocrew",
+                    tool_name=AUDIT_TOOL,
+                    scope=scope,
+                    item=item,
+                    outcome="allowed" if getattr(decision, "permitted", False) else "denied",
+                    rule=getattr(decision, "rule", ""),
+                    layer=getattr(decision, "layer", ""),
+                    reason=getattr(decision, "reason", "") or "",
+                )
             return not getattr(decision, "permitted", False)
         decision = vet_and_audit(
             scope,
@@ -528,12 +554,17 @@ def targets_denied(
 ) -> bool:
     """Whether the ceiling's lists refuse this request's point, model or endpoint.
 
+    On the send path (``gate``, inside ``audit_batch.coalescing``) the items are
+    written as one SEL row when all permit; every other caller writes one row per
+    item.
+
     Asks :data:`DECISIONS_SCOPE` for ``points:<point>`` and, when the lane sends a
     *model* to a decision provider at an *endpoint*, ``models:<model>`` and
     ``endpoints:<host>`` for every reading of its host. A ruleset the
     policy does not name permits, so a ceiling without these lists answers exactly
     as before. Every item is evaluated and audited, never short-circuited, so which
-    rows appear does not depend on another item's answer. The one exception is an
+    items are on record does not depend on another item's answer (all-permitted
+    items share one row, :mod:`kiro_crew.decisions.audit_batch`). The one exception is an
     LTS build's lock on Jev's host, refused first with one row of its own.
     Fail-closed, like :func:`is_decisions_denied`. Blocking: call off the event loop.
 
@@ -570,11 +601,44 @@ def targets_denied(
     # the endpoint. Bracketed as in :func:`denied_sides`, failing closed if it moved.
     _prime_profiles()
     before = _answer_generation()
-    denied = [_row_denied(surface_key, DECISIONS_SCOPE, item, audit=audit) for item in items]
-    if not any(denied) and (before is None or _answer_generation() != before):
-        logger.debug("decisions governance answer moved mid-evaluation; denying the request")
-        if audit:
-            _audit_unevaluable(surface_key, DECISIONS_SCOPE)
+    return _bracketed(
+        surface_key,
+        before,
+        lambda: [_row_denied(surface_key, DECISIONS_SCOPE, item, audit=audit) for item in items],
+        coalesce=audit_batch.enabled() and audit,
+        audit=audit,
+    )
+
+
+def _bracketed(
+    surface_key: str,
+    before: int | None,
+    evaluate: "Callable[[], list[bool]]",
+    *,
+    coalesce: bool,
+    audit: bool,
+) -> bool:
+    """Run *evaluate* inside one policy-generation bracket; ``True`` when it denies.
+
+    Fails closed when the governance answer moved between *before* and the
+    closing read. With *coalesce* the rows are collected (``audit_batch``): the
+    closing read runs before they are written, so a moved bracket's denial joins
+    them and every row is written by itself; the generation is read once more
+    after the write, so the write cannot carry a permit past a policy swap.
+    Without it each row is written at once, before the closing read, as
+    ``vet_and_audit`` writes it.
+    """
+    with audit_batch.collect(coalesce):
+        denied = evaluate()
+        moved = not any(denied) and (before is None or _answer_generation() != before)
+        if moved:
+            logger.debug("decisions governance answer moved mid-evaluation; denying")
+            if audit:
+                _audit_unevaluable(surface_key, DECISIONS_SCOPE)
+            return True
+    if coalesce and not any(denied) and _answer_generation() != before:
+        logger.debug("decisions governance answer moved during the audit write; denying")
+        _audit_unevaluable(surface_key, DECISIONS_SCOPE)
         return True
     return any(denied)
 
@@ -586,6 +650,18 @@ def _audit_unevaluable(surface_key: str, scope: str = DECISIONS_SCOPE) -> None:
 
 def _audit_row(surface_key: str, scope: str, outcome: str, reason: str) -> None:
     """Best-effort SEL ``governance_decision`` row this module writes itself. Never raises."""
+    batch = audit_batch.current()
+    if batch is not None:
+        # Held in order with the check's other rows; a denial writes them all.
+        batch.add(
+            session_key=surface_key,
+            tool_name=AUDIT_TOOL,
+            scope=scope,
+            item="",
+            outcome=outcome,
+            reason=reason,
+        )
+        return
     try:
         # Local import is DELIBERATE (matches the other SEL sites): the test suite
         # patches ``kiro_crew.sel.sel``, which a load-time binding would bypass.

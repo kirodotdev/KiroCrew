@@ -883,22 +883,24 @@ def validate_config_data(data: dict) -> dict:
     if isinstance(agent, dict):
         for harness_key in ("acp_backend", "member_acp_backend"):
             if harness_key in agent and not isinstance(agent[harness_key], str):
-                from kiro_crew.acp_backends import (
+                from kiro_crew.agent_sdk.backends import (
                     backend_to_stored,
-                    floor_label,
+                    fallback_backend,
                     governance_floor_backend,
+                    landing_label,
                 )
 
+                # Named by where the loader lands it (``fallback_backend``), so a
+                # policy that denied the floor is not reported as the floor.
                 logger.warning(
-                    "Ignoring agent.%s %r (not a backend id); using the %s floor",
+                    "Ignoring agent.%s %r (not a backend id); using %s",
                     harness_key,
                     agent[harness_key],
-                    floor_label(),
+                    landing_label(fallback_backend()),
                 )
-                # ``agent.acp_backend`` gets a marker, not ``"kiro"``: a stored Kiro
-                # CLI pick can run on KAS (``KIRO_SELECTION_BACKEND``), and this is
-                # the floor for an unusable value, not that pick. The loader reads
-                # the marker as the floor (``_read_backend_choice``).
+                # ``agent.acp_backend`` gets a marker, not a backend id: the loader
+                # reads it as where an unusable choice lands (``_read_backend_choice``),
+                # the floor unless a policy denied it.
                 agent[harness_key] = (
                     MALFORMED_BACKEND_FLOOR
                     if harness_key == "acp_backend"

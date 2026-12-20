@@ -389,7 +389,7 @@ _GRANT_PRESENCE_READ_ID = "connections_premint.oauth_grant_presence"
 
 def _requested_provider(slug: str) -> Provider | None:
     """The registry provider ``slug`` names, or None."""
-    if not slug or len(slug) > 64 or not _SERVER_SLUG_RE.match(slug):
+    if not slug or len(slug) > 64 or not _SERVER_SLUG_RE.fullmatch(slug):
         return None
     provider = get_provider(slug)
     if provider is None or not provider.get("mcp_url"):

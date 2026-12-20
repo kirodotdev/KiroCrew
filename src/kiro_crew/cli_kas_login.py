@@ -201,8 +201,7 @@ def _route(_args: argparse.Namespace) -> int:
     from kiro_crew.agent_sdk.kas_machine import machine_auth_in
 
     # Machine mode (``crew_client`` preview): the engine's token file is the sign-in,
-    # and kiro-cli never owns it. Off the bundle route the spawn refuses
-    # (``machine_route_not_bundle``).
+    # and kiro-cli never owns it.
     machine = machine_auth_in(cfg) is not None
     print(ROUTE_KAS_BUNDLE if machine or agent_owns_sign_in(cfg.agent) else ROUTE_KIRO_CLI)
     return 0

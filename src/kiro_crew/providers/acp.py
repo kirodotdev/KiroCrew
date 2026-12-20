@@ -615,13 +615,6 @@ class AcpProvider(LLMProvider):
         return notice if isinstance(notice, str) else ""
 
     @property
-    def engine_fallback_notice(self) -> str:
-        """The notice that this chat runs on kiro-cli because the build default's
-        first move to Kiro Crew's engine failed, else ``""``. Recorded at the start."""
-        notice = getattr(self._client, "kas_engine_fallback_notice", "")
-        return notice if isinstance(notice, str) else ""
-
-    @property
     def kiro_cli_model_notice(self) -> str:
         """The notice naming kiro-cli's ``chat.defaultModel`` when this KAS session did
         not start on it, else ``""``. Recorded at the cold start."""
@@ -1160,7 +1153,13 @@ class AcpProvider(LLMProvider):
     def native_context_documents(self) -> dict[str, str]:
         if isinstance(self._client, AcpSessionProvider):
             return self._client.native_context_documents
-        return {}
+        # A direct client's own record: the agent prompt its envelope carried, for
+        # the agent the client runs now, so a switched agent keeps its own block.
+        from kiro_crew.acp.claude_spec_prompt import native_prompt_key
+
+        recorded = getattr(self._client, "_harness_native_documents", None) or {}
+        key = native_prompt_key(str(getattr(self._client, "_agent", "") or ""))
+        return {key: recorded[key]} if key in recorded else {}
 
     @property
     def session_head_held(self) -> bool:

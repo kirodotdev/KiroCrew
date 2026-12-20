@@ -56,13 +56,25 @@ def config_denied() -> frozenset[str]:
     return host_denied
 
 
-async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> None:
+async def start_channel_host(
+    orch: Any,
+    permitted: Callable[[str], bool],
+    is_owner: Callable[[str, str, str], bool] = lambda member, user_id, workspace: False,
+) -> None:
     """Start the host as a detached task on *orch*; a no-op when off or already running.
 
     *permitted* is the gateway's ``channels`` governance gate, asked with each
     server's ``channel_type`` (its name when unset), so a policy that denies a
     chat app by name denies every channel server of that app, however many bots
     it runs.
+
+    *is_owner* is asked with that same name, a message's sender id and the workspace
+    the server proved it signed in to ("" when it proved none): whether the id is
+    the Crew owner's own there. The gateway answers from the owner id and the
+    workspace it holds; the default names nobody. It picks the owner's label on the
+    line the model reads, nothing else, and is asked only for a message whose turn
+    already follows the chat's grants: a live one from an id the bot's
+    ``allow_senders`` lists by name.
     """
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():
@@ -79,7 +91,13 @@ async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> Non
     if cfg is None or not started_with_preview:
         return
     from kiro_crew.channel_host.bot_grant import grant_facades, resolve_grants
-    from kiro_crew.channel_host.deliver import deliver_to_session, event_text, stop_session
+    from kiro_crew.channel_host.deliver import (
+        deliver_to_session,
+        event_text,
+        listed_message,
+        owner_message,
+        stop_session,
+    )
     from kiro_crew.channel_host.host import DROPPED, ChannelHost
     from kiro_crew.channel_host.settings import entry_fingerprint, parse_servers
     from kiro_crew.config.paths import data_home
@@ -112,6 +130,43 @@ async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> Non
     from kiro_crew.channel_host.posture_gate import conversation_permitted
 
     members = {s.name: s.policy_member for s in allowed}
+    # Only an entry that names a Bot: the recorded decision covers a Bot's own chat,
+    # so an entry bound to a session key by hand keeps every turn untrusted.
+    listed = {
+        (s.name, b.name): frozenset(b.allow_senders) for s in allowed for b in s.bots if b.crew_bot
+    }
+    # An entry that talks to the chat app itself. One pointed at a loopback stand-in
+    # (no ``CHANNEL_REAL``) hears whatever answers on that port, so it proves nothing.
+    real = {s.name for s in allowed if s.env.get("CHANNEL_REAL") == "1"}
+
+    def proven_listed(server: str, bot: str, event: dict[str, Any]) -> bool:
+        """Whether *event* is proven live from a sender written in *bot*'s allowed list.
+
+        The one answer every reader in here shares: a person's plain message the
+        running server of an entry that talks to the chat app itself vouches for now
+        (:func:`listed_message`), from an id *bot*'s ``allow_senders`` lists by name.
+        The list is the owner's own word on who may use the Bot; a sender heard only
+        through ``*`` is named by nobody.
+        """
+        named = listed.get((server, bot), frozenset())
+        return server in real and listed_message(
+            event, lambda user_id: user_id != "*" and user_id in named
+        )
+
+    def workflows_on() -> bool:
+        """Whether Kiro Workflows can run at all, read per message from the live config.
+
+        A workflow step follows its chat's Trust or YOLO whatever turn started the
+        run, so while the switch is on a chat message is held under either grant.
+        shortcut: holds every chat under a grant, not only one that starts a run;
+        drop it once a run keeps the mark of the turn that started it.
+        """
+        from kiro_crew.config import live
+        from kiro_crew.kas_workflows.engine import kas_workflows_enabled
+
+        return kas_workflows_enabled(live.snapshot() or orch._cfg)
+
+    bots = {(s.name, b.name): b for s in allowed for b in s.bots}
 
     async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
         # Asked per message, as the built-in channels do: a deny added after the
@@ -120,6 +175,10 @@ async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> Non
             logger.info("channel host: %s is denied by the channels policy; held", server)
             return False
         conversation = str(event.get("data", {}).get("conversation_id") or "")
+        # The bot's own conversation list: an event from a conversation it does
+        # not listen in is taken and never delivered, so it starts no turn.
+        if not bots[(server, bot)].listens_in(conversation, members[server]):
+            return DROPPED
         # Asked for an empty id too: a pinned allowlist refuses it, an unpinned
         # leaf lets it through.
         if not await asyncio.to_thread(conversation_permitted, members[server], conversation):
@@ -127,15 +186,35 @@ async def start_channel_host(orch: Any, permitted: Callable[[str], bool]) -> Non
             # the policy's posture does not list: taken, never delivered.
             logger.info("channel host: %s conversation refused by the policy; dropped", server)
             return DROPPED
+        # Such a message starts a turn that follows the chat's grants, as a
+        # dashboard message does; every other message's turn is untrusted.
+        trusted = proven_listed(server, bot, event)
+        # The owner's label on the line the model reads, asked per message: an owner
+        # id set or changed since the start counts. Words only.
+        workspace = str(event.get("data", {}).get("workspace") or "")
+        owner = trusted and owner_message(
+            event, lambda user_id: is_owner(members[server], user_id, workspace)
+        )
         return await deliver_to_session(
-            lambda: orch.dashboard_state, session_key, event_text(server, event)
+            lambda: orch.dashboard_state,
+            session_key,
+            await asyncio.to_thread(
+                event_text, server, event, owner=owner, trusted=trusted, member=members[server]
+            ),
+            trusted=trusted,
+            # An untrusted turn may not start a workflow run under a grant; a turn
+            # that follows the grant itself is not held (``deliver_to_session``).
+            hold_under_grants=workflows_on(),
         )
 
     async def conversation_ok(member: str, conversation: str) -> bool:
         return await asyncio.to_thread(conversation_permitted, member, conversation)
 
-    async def stop(server: str, session_key: str, conversation: str) -> None:
+    async def stop(server: str, bot: str, session_key: str, conversation: str) -> None:
         if not await asyncio.to_thread(permitted, members[server]):
+            return
+        # A Stop checks the receiving bot's own conversation list.
+        if not bots[(server, bot)].listens_in(conversation, members[server]):
             return
         # A Stop from a conversation the posture does not list is dropped, as a
         # message from it is.

@@ -364,7 +364,7 @@ def format_approval_timeout_card(
         "and approve the prompt when it appears"
     )
     if yolo_covers:
-        return f"{head}, or turn on YOLO mode first for an unattended run."
+        return f"{head}, or turn on YOLO in Settings > Security first for an unattended run."
     if rule:
         return (
             f"{head}. YOLO mode does not cover this call: it matched the security "

@@ -33,7 +33,6 @@ import aiohttp
 from kiro_crew.auth.login.control_plane import cps_headers
 from kiro_crew.executor_resolver import executor_connector
 from kiro_crew.executors import relay_viewer_executor
-from kiro_crew.relay_client.connection import env_proxy_for
 from kiro_crew.relay_client.lease import (
     ANSWER_MAX_BYTES,
     CALL_TIMEOUT_SECONDS,
@@ -43,6 +42,7 @@ from kiro_crew.relay_client.lease import (
     refusal_of,
 )
 from kiro_crew.relay_client.protocol import ENDPOINT_ID_RE, crew_url_problem, is_display_name
+from kiro_crew.relay_client.proxy_env import env_proxy_for
 
 logger = logging.getLogger(__name__)
 
