@@ -21,7 +21,7 @@ they run. The page has no spec-path field; a spec path is accepted by
 
 ### Switching it on and off
 
-Task Runner starts off, on a new install and after an upgrade. Turn it on with the **Show Task
+Task Runner starts off on a new install. After an upgrade it stays as it was. Turn it on with the **Show Task
 Runner** switch in **Settings > Display > Sidebar** (or
 `kirocrew config set taskrunner.enabled true`). Off, its row leaves the left rail
 and Search Everywhere, and the gateway refuses new starts from the page, the agent

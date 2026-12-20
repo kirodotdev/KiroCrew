@@ -926,9 +926,19 @@ loop): a traversal, a missing file or a UNC/laundered link answers
 `400 invalid_spec_path`, and a sensitive credential path answers `403 access_denied`.
 
 Task Runner is off by default (`taskrunner.enabled` defaults to `false`, and only a
-literal `true` turns it on), for a new install and an upgraded one alike: an install
-that showed Task Runner shows it again once it is turned on in Settings. No upgrade
-state is kept or detected. Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
+literal `true` turns it on), so a new install shows no Task Runner. An upgraded
+install keeps the state it had: the gateway's start, before its first config load
+and before any agent runs, stores `taskrunner.enabled` once in `config.json` when
+the file holds no bool (`taskrunner_switch.settle_task_runner_default`). The proof
+of an earlier build is a `connections_ui_migrated.json` marker without the
+`taskrunner_new_home` field this build adds when it writes that marker; the marker
+is read only as a regular file, at most 4 KiB, and one it cannot read decides
+nothing. An upgrade stores the old `projects` record's state while the install
+holds it, else `true` (those builds read any value but a literal `false` as on); a
+new home stores `false`; a missing `config.json` is left to the default document the
+start writes, which holds `false`. No config load and no CLI command writes it, a
+stored bool is never touched, and a contended lock is not waited on (the next start
+settles it). Shortcut: a home no 0.7+ build loaded cleanly reads as new. Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
 Settings > Display > Sidebar): `POST /api/taskrunner` answers 409 `app_disabled`
 ("Task Runner is turned off. Turn it on in Settings > Display > Sidebar to start
 tasks.") before any inline spec is written. The code is still `app_disabled`, the

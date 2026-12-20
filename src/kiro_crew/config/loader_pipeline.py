@@ -1739,6 +1739,7 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
                     {
                         "migrated_at": datetime.now(timezone.utc).isoformat(),
                         "stripped_stale_false": MIGRATE_CONNECTIONS_UI in pending,
+                        _migration.NEW_HOME_MARKER_FIELD: True,
                     },
                     indent=2,
                 )

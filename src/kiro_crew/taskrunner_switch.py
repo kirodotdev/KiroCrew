@@ -1,5 +1,9 @@
 """Whether Task Runner may start a new run: the ``taskrunner.enabled`` switch.
 
+The setting defaults off, so a new install shows no Task Runner. An install an
+earlier build used keeps the state it had: the gateway's start stores it once in
+``config.json`` (:func:`settle_task_runner_default`), before any agent runs.
+
 An install that still holds a ``projects`` app record (the built-in app Task Runner
 was) has that record's off state carried into the setting once by the dashboard's
 boot cleanup (:mod:`kiro_crew.apps.builtin_fold`) before the record is retired. Until
@@ -18,6 +22,7 @@ Only new starts read it: a run already going keeps going, and its page stays ope
 from __future__ import annotations
 
 import json
+import logging
 
 #: The built-in app Task Runner was, and the name the ``apps`` allowlist knows it by.
 TASK_RUNNER_FORMER_APP = "projects"
@@ -73,3 +78,84 @@ def _switch_written() -> bool:
         if isinstance(section, dict) and "enabled" in section:
             return True
     return False
+
+
+#: The marker is one small object; a larger file is not one a build wrote.
+_MARKER_MAX_BYTES = 4096
+
+
+def _upgraded() -> bool | None:
+    """Whether an earlier build used this home, or ``None`` when the marker can't tell.
+
+    shortcut: a home no 0.7+ build ever loaded cleanly reads as new; drop this whole
+    upgrade path once no build before this change is in use.
+    """
+    from kiro_crew.bounded_read import bounded_read_regular_file
+    from kiro_crew.config.loader import config_dir
+    from kiro_crew.config.migration import CONNECTIONS_UI_MIGRATION_MARKER, NEW_HOME_MARKER_FIELD
+
+    marker = config_dir() / CONNECTIONS_UI_MIGRATION_MARKER
+    try:
+        # Only a regular file is opened, non-blocking, and only its first bytes read.
+        raw = bounded_read_regular_file(str(marker), _MARKER_MAX_BYTES + 1)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    if len(raw) > _MARKER_MAX_BYTES:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    return NEW_HOME_MARKER_FIELD not in data if isinstance(data, dict) else None
+
+
+def _kept_state() -> bool:
+    """An upgraded install's state: its built-in ``projects`` record's, else on."""
+    from kiro_crew.apps.manager import _read_installed
+
+    try:
+        record = _read_installed(TASK_RUNNER_FORMER_APP, check_consent=False)
+    except (OSError, ValueError):
+        return True
+    if record is None or record.origin != "builtin":
+        return True
+    return bool(record.enabled)
+
+
+def settle_task_runner_default() -> None:
+    """Store ``taskrunner.enabled`` once, at the gateway's start, when ``config.json`` has no bool.
+
+    An upgraded install gets the state it had (those builds shipped it on, and read
+    any value but a literal ``false`` as on); a new one gets ``false``. Runs before any
+    agent, so the answer is in the sealed file before in-sandbox code could touch the
+    marker. Only the gateway calls it: no config load and no CLI command writes this.
+    A lock another writer holds is not waited on, so the start never stalls; the
+    next start settles it. Blocking file IO.
+    """
+    from kiro_crew.config.loader import config_path, update_config_locked
+
+    if not config_path().is_file():
+        return  # the start creates a default config, which holds ``false``
+
+    def _mutate(data: dict) -> dict | None:
+        section = data.get("taskrunner", {})
+        if not data or not isinstance(section, dict):
+            return None  # a malformed section is the owner's to fix, never replaced
+        if isinstance(section.get("enabled"), bool):
+            return None
+        upgraded = _upgraded()
+        if upgraded is None:
+            return None
+        if upgraded:
+            state = True if "enabled" in section else _kept_state()
+        else:
+            state = False
+        data["taskrunner"] = {**section, "enabled": state}
+        return data
+
+    try:
+        update_config_locked(mutate=_mutate, wait_for_lock=False)
+    except (OSError, ValueError) as exc:
+        logging.getLogger(__name__).warning("Could not store the Task Runner switch: %s", exc)
