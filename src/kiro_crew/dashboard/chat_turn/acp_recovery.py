@@ -40,7 +40,7 @@ from kiro_crew.dashboard.chat_utils import (
     payload_for_replay,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
-from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS, retry_wait
+from kiro_crew.dashboard.state import retry_wait
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
@@ -89,6 +89,7 @@ if TYPE_CHECKING:
         _shared_dependency_delay,
         _turn_retry_outcomes,
     )
+    from kiro_crew.dashboard.chat_turn.request_limit_notice import _pending_notice_tail
     from kiro_crew.dashboard.chat_turn.turn_entry import _session_stop_generation, _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_failures import _on_acp_error_card, _on_error
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
@@ -859,6 +860,18 @@ def _throttle_retry_base_delay(exc: BaseException, attempt: int) -> float:
     return delay
 
 
+def _keeps_pending_row(exc: BaseException, in_recovery_window: bool) -> bool:
+    """Whether a re-send keeps the standing pending row instead of adding one more.
+
+    Inside the recovery window one row covers the outage. With the request limit gate
+    active, a per-user throttle keeps one row from its first re-send, because the
+    gate's hold can show that row before Kiro throttles the prompt.
+    """
+    if in_recovery_window:
+        return True
+    return getattr(exc, "user_rate_limit", False) is True and request_limit_gate.active()
+
+
 async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     """A transient error before the first token: retry the turn."""
     _is_synthetic = turn._is_synthetic
@@ -947,16 +960,9 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
         # retry that never happened, and it corrects the row in place.
         # Inside the recovery window one standing notice covers the
         # outage: a retrying row is not repeated when only the replays
-        # of this same turn have been appended since it.
-        _tail: dict = {}
-        for _row in reversed(slot.messages):
-            if (
-                _row.get("role") == "inject"
-                and (_row.get("meta") or {}).get("injectKind") in _TURN_CONTINUING_INJECT_KINDS
-            ):
-                continue
-            _tail = _row
-            break
+        # of this same turn have been appended since it. With the request
+        # limit gate active, a per-user throttle keeps the row from its first
+        # re-send, which can be the row the gate's hold showed.
         # A throttle is an answer, not a dropped connection, so
         # its row says so.
         if _throttled:
@@ -967,9 +973,8 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
         else:
             _notice, _notice_text = TRANSIENT_NOTICE_RETRYING, TRANSIENT_RETRYING_TEXT
         if not (
-            _in_recovery_window
-            and _tail.get("role") == "error"
-            and (_tail.get("meta") or {}).get(TRANSIENT_NOTICE_META_KEY) == _notice
+            _keeps_pending_row(exc, _in_recovery_window)
+            and _pending_notice_tail(slot, _notice) is not None
         ):
             slot.append(
                 "error",

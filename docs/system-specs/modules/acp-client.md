@@ -5833,7 +5833,7 @@ counts every model and every session of one user. `acp/request_limit_gate.py` ho
 gate for the gateway process, installed in `service_boot.run` just past
 `KIROCREW_READY`. With no gate installed, as in the CLI, a tool server or a test, every
 call there holds and records nothing, and a prompt sent before the install is neither
-held nor counted. Its two config keys are read at most once per 5 s.
+held nor counted. Its two config keys are read as the switch read below describes.
 `agent.request_limit_gate` is off by default, and off when the config cannot be read
 (`gate_enabled`), as the accepted RFC `rfc-provider-throttle-queue.md` §4.6 records.
 The rules below apply while it is on.
@@ -5867,15 +5867,18 @@ The rules below apply while it is on.
   `PRIORITY_BACKGROUND`. A typed turn queued in a cool-down is ahead of every other
   waiter when it ends. A waiter whose event loop closed leaves the queue, so it holds
   no waiter behind it.
-- **Switch read.** Admission reads `agent.request_limit_gate` from the config
-  watcher's snapshot (`config.live.snapshot`), an attribute read with no file access
-  on the event loop. Only a process with no watcher reads it through
-  `config.load_memo`, at most once per 5 s.
+- **Switch read.** The gate reads `agent.request_limit_gate` and
+  `agent.request_limit_wait_secs` from the config watcher's snapshot
+  (`config.live.snapshot`), an attribute read with no file access on the event loop.
+  Only a process with no watcher reads them through `config.load_memo`, at most once
+  per 5 s.
 - **Stop.** `AcpSessionProvider.cancel` and `AcpProvider.cancel` end a prompt's wait
   first (`abort_waiting`) and answer `acked`; the stream then ends on a `cancelled`
   completion with nothing sent.
 - **Chat.** A chat turn held 3 s shows the ladder's pending `transient_throttle_retrying`
-  row once (`chat_turn/request_limit_notice.py`). A Stop during the hold ends the turn
+  row once (`chat_turn/request_limit_notice.py`). A per-user re-send keeps that row from
+  the ladder's first retry (`_keeps_pending_row`, `_pending_notice_tail`), so a held
+  turn that Kiro then throttles shows one pending row. A Stop during the hold ends the turn
   with nothing sent, and the turn's `finally` appends the ladder's throttle give-up row,
   as the ladder's own Stop arm does. A turn Kiro throttled before its first
   token keeps re-sending past `TRANSIENT_RETRIES` while
