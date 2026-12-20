@@ -147,7 +147,10 @@ async def start_channel_host(
     default names nobody. It picks the owner's label on the
     line the model reads, nothing else, and is asked only for a message whose turn
     already follows the chat's grants: a live one from an id the bot's
-    ``allow_senders`` lists by name.
+    ``allow_senders`` lists by name. On a Slack entry such a message from anyone
+    the owner check does not name, and whom the owner's records grant nothing
+    (``granted_more``), is answered read-only in a session of its own
+    (:mod:`kiro_crew.channel_host.read_only_turn`), never in the Bot's chat.
     """
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():
@@ -166,6 +169,7 @@ async def start_channel_host(
     # orchestrator, which config_watch cannot today.
     if cfg is None or not started_with_preview:
         return
+    from kiro_crew.channel_host import read_only_turn
     from kiro_crew.channel_host.bot_grant import grant_facades, resolve_grants
     from kiro_crew.channel_host.deliver import (
         deliver_to_session,
@@ -231,6 +235,54 @@ async def start_channel_host(
 
     bots = {(s.name, b.name): b for s in allowed for b in s.bots}
 
+    def owner_id_named(user_id: str, entry_owner: str) -> bool:
+        """Whether *user_id* is the owner's id: the entry's own, or the gateway's.
+
+        By id alone, with no workspace: it only keeps an unproven message's untrusted
+        turn, whose calls still ask the owner, so no proof is needed for it.
+        """
+        from kiro_crew.config.sections_slack import is_slack_user_id
+        from kiro_crew.slack import handler as slack_handler
+        from kiro_crew.slack.shared_access import is_owner_id
+
+        return (is_slack_user_id(entry_owner) and is_owner_id(user_id, entry_owner)) or (
+            slack_handler.is_owner(user_id)
+        )
+
+    def named_guest(server: str, bot: str, event: dict[str, Any]) -> bool:
+        """Whether *event* is a person's message on a Slack entry from an id the bot lists.
+
+        Live or not: a message the server read back after a restart, or one it no
+        longer vouches for, is no proof of a grant, so it never reaches the Bot's chat
+        for a sender the owner granted nothing (its workspace then reads "", which
+        grants nobody).
+        """
+        d = event.get("data") or {}
+        user_id = d.get("user_id")
+        return (
+            members[server] == "slack"
+            and d.get("kind") == "message"
+            and d.get("sender_is_bot") == "false"
+            and isinstance(user_id, str)
+            and user_id != "*"
+            and user_id in listed.get((server, bot), frozenset())
+        )
+
+    def granted_more(member: str, event: dict[str, Any], workspace: str, entry_owner: str) -> bool:
+        """Whether a listed sender who is not the owner may have their turn in the Bot's chat.
+
+        On a Slack entry, only one the owner's records name a Member or give a
+        permission line (``sender_label.recorded_access``); an unreadable record
+        names nobody. Another chat app keeps every listed sender's turn as it was:
+        it has no people record. Blocking.
+        """
+        if member != "slack":
+            return True
+        from kiro_crew.slack.sender_label import recorded_access
+
+        user_id = str(event.get("data", {}).get("user_id") or "")
+        return recorded_access(user_id, workspace, entry_owner=entry_owner)
+
     async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
         # Asked per message, as the built-in channels do: a deny added after the
         # start holds new messages without a restart (the cursor stays put).
@@ -259,18 +311,57 @@ async def start_channel_host(
         owner = trusted and owner_message(
             event, lambda user_id: is_owner(members[server], user_id, workspace, entry_owner)
         )
+        text = await asyncio.to_thread(
+            event_text,
+            server,
+            event,
+            owner=owner,
+            trusted=trusted,
+            member=members[server],
+            entry_owner=entry_owner,
+        )
+        # A named sender's message the host did not prove is no proof of a grant
+        # either, so the records are not read for it. Under the owner's own id it
+        # keeps its untrusted turn of the Bot's chat, whose calls ask the owner.
+        if read_only_turn.owns(server, bot, session_key, str(event["eventId"])) or (
+            named_guest(server, bot, event)
+            and (
+                not owner_id_named(str(event["data"].get("user_id") or ""), entry_owner)
+                if not trusted
+                else not owner
+                and not await asyncio.to_thread(
+                    granted_more, members[server], event, workspace, entry_owner
+                )
+            )
+        ):
+            # A listed Slack sender the owner granted nothing: chat and file reads
+            # only, in a session of its own, never a turn of the Bot's chat.
+            data = event["data"]
+            thread = str(data.get("thread_id") or data.get("message_id") or "")
+
+            async def post(reply: str) -> bool:
+                # Asked again at each post: messaging revoked while the answer was
+                # made refuses it here, as the core send_message tool would.
+                if not await bot_permitted(session_key, members[server]):
+                    return False
+                return await host.reply_as_bot(server, bot, conversation, thread, reply)
+
+            answered = await read_only_turn.deliver(
+                lambda: orch.dashboard_state,
+                session_key,
+                str(event["eventId"]),
+                text,
+                post,
+                server=server,
+                bot=bot,
+            )
+            # Taken, never a turn of the Bot's chat: a Stop that follows it still
+            # reaches the chat's own turn.
+            return DROPPED if answered else False
         return await deliver_to_session(
             lambda: orch.dashboard_state,
             session_key,
-            await asyncio.to_thread(
-                event_text,
-                server,
-                event,
-                owner=owner,
-                trusted=trusted,
-                member=members[server],
-                entry_owner=entry_owner,
-            ),
+            text,
             trusted=trusted,
             # An untrusted turn may not start a workflow run under a grant; a turn
             # that follows the grant itself is not held (``deliver_to_session``).

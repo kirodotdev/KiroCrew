@@ -722,6 +722,30 @@ class ChannelHost:
             proof=lambda: (server.start, server.secret),
         )
 
+    async def reply_as_bot(
+        self, server: str, bot: str, conversation: str, thread_id: str, text: str
+    ) -> bool:
+        """Post *text* in *thread_id* of *conversation* as *bot*, through its own server.
+
+        With the bot's own model key, so the server's every check on a bot's post
+        holds (its posting grant, the conversation policy, the reply-only rule, the
+        redaction). True once the server answered with a posted message.
+        """
+        found = next((s for s in self.servers if s.spec.name == server), None)
+        if found is None or bot not in found.action_keys or not found.ready.is_set():
+            return False
+        try:
+            async with McpHttpClient(found.url, found.action_keys[bot]) as client:
+                out = await client.call_tool(
+                    "reply_in_thread",
+                    {"conversation": conversation, "thread_id": thread_id, "text": text},
+                    timeout=60,
+                )
+        except (ChannelServerError, OSError) as exc:
+            logger.warning("channel host: %s/%s reply not posted (%s)", server, bot, exc)
+            return False
+        return bool(out.get("message_id"))
+
     def _cursor_store(self, server: str) -> CursorStore:
         """One store per server file, shared by its bots' shims, so its lock holds."""
         store = self._cursor_stores.get(server)

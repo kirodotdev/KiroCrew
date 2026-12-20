@@ -20134,7 +20134,7 @@
       "bot_channels_create_app": "{{channel}} アプリを作成",
       "bot_channels_create_app_body": "この Bot の {{channel}} アプリがまだありませんか？必要な設定が入った状態で作成し、ワークスペースにインストールしてから、下に 2 つのトークンをコピーしてください。",
       "bot_channels_title": "チャンネル",
-      "profile_permissions_channels_hint": "{{trust}} では、{{name}} の「誰の話を聞くか」に登録した人からのライブの Slack メッセージは、この Bot のサーバーが確認した場合、確認なしでツールを実行できます。それ以外の Slack メッセージには、この権限は適用されません。",
+      "profile_permissions_channels_hint": "{{trust}} では、送信者の ID が聞く相手に入っていて、送信者があなた、あなたが Member にした人、または権限の行を与えた人であれば、{{name}} へのライブ Slack メッセージはあなたに確認せずにツールを実行できます。リストのほかの人はチャットとファイルの読み取りだけができます。",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "{{channel}} に接続",
       "bot_channels_restart_caption": "変更は {{productName}} の再起動後に反映されます。",

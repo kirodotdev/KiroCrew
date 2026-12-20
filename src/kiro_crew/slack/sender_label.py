@@ -28,11 +28,14 @@ records for a turn's message.
 
 from __future__ import annotations
 
+import logging
 import unicodedata
 from collections.abc import Mapping
 from typing import NamedTuple
 
 from kiro_crew.security.helpers import contains_injection
+
+logger = logging.getLogger(__name__)
 
 #: Row and queue-entry meta key holding the line. Only the Slack route writes it.
 SENDER_META_KEY = "slack_user"
@@ -259,20 +262,64 @@ def role_and_name(user_id: str, workspace: str, *, entry_owner: str = "") -> tup
     every look-up that fails, is a guest with no name. Never ``owner``: the caller's
     own owner test says that.
     """
-    from kiro_crew.config.sections_slack import is_slack_user_id
-    from kiro_crew.slack import enterprise, handler, people
+    from kiro_crew.slack import handler, people
 
     try:
-        expected = enterprise.validated_workspace() or (
-            workspace if is_slack_user_id(entry_owner) else ""
-        )
-        if not isinstance(workspace, str) or not workspace or workspace != expected:
+        if not _record_workspace(workspace, entry_owner):
             return people.ROLE_GUEST, ""
         key = people.person_key(people.CHANNEL_SLACK, user_id)
         person = people.resolve(handler.slack_cfg(), key)
     except Exception:  # noqa: BLE001 - a look-up that fails gives the strict form
         person = None
     return (person.role, person.name) if person else (people.ROLE_GUEST, "")
+
+
+def _record_workspace(workspace: object, entry_owner: str) -> bool:
+    """Whether the people record holds member ids of the proven *workspace*.
+
+    The built-in Slack's own workspace while it is connected; otherwise, for an entry
+    that names the owner (*entry_owner*), the workspace its server proved.
+    """
+    from kiro_crew.config.sections_slack import is_slack_user_id
+    from kiro_crew.slack import enterprise
+
+    expected = enterprise.validated_workspace() or (
+        workspace if is_slack_user_id(entry_owner) else ""
+    )
+    return isinstance(workspace, str) and bool(workspace) and workspace == expected
+
+
+def recorded_access(user_id: str, workspace: str, *, entry_owner: str = "") -> bool:
+    """Whether the owner's records grant *user_id* more than chat and file reads. Blocking.
+
+    For a channel server's message from a listed sender who is not the owner: True
+    when the people record names them a member, or the permission store holds a line
+    for them or for everyone (``permission_store.lines_for``), read in the workspace
+    the server proved as :func:`role_and_name` reads it. False for everyone else and
+    whenever either record cannot be read, so such a sender's turn stays read-only.
+    """
+    from kiro_crew.slack import handler, people, permission_store
+
+    try:
+        if not _record_workspace(workspace, entry_owner):
+            return False
+        cfg = handler.slack_cfg()
+        key = people.person_key(people.CHANNEL_SLACK, user_id)
+        # ``resolve`` reads an unreadable record as a nameless guest; a grant needs
+        # the record itself read.
+        if people.load_record(people.PEOPLE_RELPATH) is None:
+            return False
+        person = people.resolve(cfg, key)
+        if person is None:
+            return False
+        # Both records read, whichever one grants: an unreadable one grants nobody.
+        lines = permission_store.lines_for(cfg, key)
+        if not lines.checkable:
+            return False
+        return person.role == people.ROLE_MEMBER or bool(lines.own or lines.everyone)
+    except Exception:  # noqa: BLE001 - a look-up that fails gives the strict side
+        logger.debug("recorded access could not be read", exc_info=True)
+        return False
 
 
 def label_of(row: object) -> str:

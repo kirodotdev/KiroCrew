@@ -21088,7 +21088,7 @@
       "bot_channels_create_app": "Créer l’app {{channel}}",
       "bot_channels_create_app_body": "Pas encore d’app {{channel}} pour ce Bot ? Crée-la avec les réglages nécessaires déjà remplis, installe-la dans ton espace de travail, puis copie ses deux jetons ci-dessous.",
       "bot_channels_title": "Canaux",
-      "profile_permissions_channels_hint": "Avec {{trust}}, un message Slack en direct des personnes indiquées sous Qui il écoute pour {{name}}, vérifié par le serveur de ce Bot, peut lancer des outils sans te demander. Les autres messages Slack ne suivent pas cette autorisation.",
+      "profile_permissions_channels_hint": "En {{trust}}, un message Slack en direct à {{name}} peut lancer des outils sans te demander quand l’ID de son expéditeur figure dans qui il écoute et que cet expéditeur est toi, une personne que tu as faite Member ou une personne à qui tu as donné des lignes de permission. Les autres personnes de la liste peuvent seulement discuter et lire des fichiers.",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "Connecter {{channel}}",
       "bot_channels_restart_caption": "Les modifications prennent effet au redémarrage de {{productName}}.",

@@ -21088,7 +21088,7 @@
       "bot_channels_create_app": "Crea l'app {{channel}}",
       "bot_channels_create_app_body": "Questo Bot non ha ancora un'app {{channel}}? Creane una con le impostazioni necessarie già compilate, installala nel tuo workspace, poi copia qui sotto i suoi due token.",
       "bot_channels_title": "Canali",
-      "profile_permissions_channels_hint": "Con {{trust}}, un messaggio Slack dal vivo delle persone indicate sotto Chi ascolta per {{name}}, verificato dal server di questo Bot, può eseguire strumenti senza chiedertelo. Gli altri messaggi Slack non seguono questo permesso.",
+      "profile_permissions_channels_hint": "In {{trust}}, un messaggio Slack dal vivo a {{name}} può usare strumenti senza chiederti quando l'ID di chi lo invia è tra chi ascolta e chi lo invia sei tu, qualcuno che hai reso Member o qualcuno a cui hai dato righe di permesso. Chiunque altro nell'elenco può solo chattare e leggere file.",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "Collega {{channel}}",
       "bot_channels_restart_caption": "Le modifiche valgono dopo il riavvio di {{productName}}.",

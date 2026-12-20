@@ -350,7 +350,7 @@ describe('CrewProfileSettings permission', () => {
     expect(p).not.toHaveTextContent('Pick Normal')
   })
 
-  const SLACK_HINT = "On Trust, a live Slack message from the people listed under Who it listens to for oncall, verified by this Bot's server, can run tools without asking you. Other Slack messages do not follow this permission."
+  const SLACK_HINT = "On Trust, a live Slack message to oncall runs tools without asking you when its sender, listed by ID under Who it listens to, is you, a Member, or has permission lines. Others can only chat and read files."
   const connected = { preview: true, channel_types: ['slack'], connections: [{ server: 'slack-oncall', channel_type: 'slack', managed: true, valid: true, allow_senders: ['U0OTHER22'], restart_needed: false }] }
 
   it('says on the permission page that the listed Slack senders get it too, only for a Bot with a channel connection', async () => {

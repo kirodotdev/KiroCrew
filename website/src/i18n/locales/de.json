@@ -20611,7 +20611,7 @@
       "bot_channels_create_app": "{{channel}}-App erstellen",
       "bot_channels_create_app_body": "Noch keine {{channel}}-App für diesen Bot? Erstelle eine mit den nötigen Einstellungen, schon ausgefüllt, installiere sie in deinem Workspace und kopiere dann unten ihre zwei Tokens.",
       "bot_channels_title": "Kanäle",
-      "profile_permissions_channels_hint": "Bei {{trust}} kann eine Live-Slack-Nachricht von den Personen, die unter Wem er zuhört für {{name}} eingetragen sind, Werkzeuge ausführen, ohne dich zu fragen, wenn der Server von diesem Bot sie bestätigt hat. Andere Slack-Nachrichten folgen dieser Berechtigung nicht.",
+      "profile_permissions_channels_hint": "Bei {{trust}} kann eine Live-Slack-Nachricht an {{name}} Tools ausführen, ohne dich zu fragen, wenn die ID des Absenders unter „Wem er zuhört“ steht und der Absender du bist, jemand, den du zum Member gemacht hast, oder jemand, dem du Berechtigungszeilen gegeben hast. Alle anderen auf der Liste können nur chatten und Dateien lesen.",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "{{channel}} verbinden",
       "bot_channels_restart_caption": "Änderungen gelten nach einem Neustart von {{productName}}.",

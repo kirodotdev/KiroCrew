@@ -427,8 +427,10 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   restart resumes from that cursor. When a harness speaks MCP Events the shim is
   the piece to remove; the server interface stays.
 - **Whose message.** In plain words: while the Bot's chat is on Trust or YOLO,
-  anyone on the Bot's allowed senders list can run tools with no approval, as
-  the owner can from the dashboard. In Normal mode a tool still asks, unless an
+  the owner, and anyone on the Bot's allowed senders list the owner made a
+  Member or gave permission lines, can run tools with no approval, as the owner
+  can from the dashboard; every other listed sender can only chat and read files
+  (below). In Normal mode a tool still asks, unless an
   always-allow pattern the owner saved covers it. This departs from draft RFC
   #53085 (its open question 1) by the owner's decision. A Slack message's turn follows the chat's Trust, YOLO and
   always-allow rules when all of this holds: the entry names a Bot (`"bot"`; an
@@ -455,6 +457,63 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   While Kiro Workflows can run (off by default, its switch hidden), an untrusted
   message waits under Trust or YOLO, as it did before; a listed sender's live
   message does not (Delivery, below; #55103, #53194).
+
+  **A listed sender the owner granted nothing** (decision
+  `2026-12-20-a-listed-slack-sender-the-owner-granted-nothing-gets-chat-and-file-reads-only`)
+  gets chat and file reads only. On a Slack entry, a proven listed message that
+  the owner check did not name is a turn of the Bot's chat, as above, only when
+  `sender_label.recorded_access` answers yes: the people record names the
+  sender a Member, or the permission store holds a line for them or for
+  everyone, read in the workspace `role_and_name` reads (the built-in Slack's,
+  else the proven workspace of an entry whose `owner_id` is set). Either record
+  unreadable (a Member's grant too), a failed look-up, no such workspace, or a sender off the shared list
+  answers no. Then the message never reaches the Bot's chat: `boot.deliver`
+  hands its line to `channel_host/read_only_turn.py`, which answers it in a
+  `thread:<slot>:channel-<id>` session of its own, destroyed after the answer and
+  admitted by Shared Crew fair admission under the Bot chat's key
+  (`run_admitted_or_raise`: a refusal, or a Bot paused, closed or busy by the time
+  it is admitted, runs nothing and the message waits for a later try),
+  under the reply-thread posture (`chat_threads._thread_turn_body`): the derived
+  `<agent>--readonly` spec with every static grant emptied
+  (`dashboard/side_readonly_spec.py`), or the harness's own `side_read_only`
+  session on claude, goose and Strands, on the Bot chat's own harness (its pick or
+  crewmate pin, `select_provider_backend`), both under
+  `ToolApprovalPolicy.READ_ONLY` (a call proven read-only runs, every other is
+  refused, with no card); any other harness is not answered there, since it may
+  run a native tool with no permission request. The message is taken only once
+  its answer (or the failure line) is posted (`read_only_turn.deliver`), and
+  taken as no turn of the Bot's chat (`DROPPED`), so a Stop after it still reaches
+  that chat's own turn; until
+  then each try answers not taken, so a gateway stop mid-answer leaves it to be
+  delivered again. A Bot whose chat is paused, closing, not open or running a turn
+  holds it as `deliver_to_session` does (an answer finished after the Bot was
+  paused or closed waits to be posted too), and one Bot answers one such message at a
+  time; answers are kept per receiving server entry, its bot, the Bot and the
+  event, since two Bots of one server, or two entries of one account, see one
+  event id and each entry posts its own answer. An answer the server does not take
+  is posted again, never made again, three posts in all (not while the Bot is
+  held), then the message is taken without it. At most 256 messages are on this
+  path at once (`_HELD_MAX`): past it a new one waits in its source, so nothing the
+  shim can still deliver is forgotten to make room; an entry no try asked about
+  for an hour (its event left the inbox) is forgotten. A message on this path stays on it until the shim takes it
+  (`read_only_turn.owns`), so a grant made meanwhile does not deliver it a second
+  time to the Bot's chat. An unreadable people
+  or permission record grants nobody. A person's message from an id the Bot lists by name that
+  the host did not prove (read back after a restart, no longer vouched for, a
+  stand-in for Slack) is answered here too, with no record read: it is no proof
+  of a grant. Under the owner's own id it keeps its untrusted turn of the Bot's
+  chat instead, as before, whose calls ask the owner. So neither
+  the chat's grants nor a tool the Bot's spec pre-allows reach it, and the
+  Bot's channel tools are not mounted there. The gateway posts the answer text
+  in the message's thread as the bot (`ChannelHost.reply_as_bot`, the server's
+  own `reply_in_thread` under the bot's model key, so its posting, policy and
+  reply-only checks hold), after the active credential policy scrubbed it
+  (`redact_via_context`), cut at 12,000 characters with a line saying so
+  (`CUT_NOTE`), and only while the Bot's messaging and channel
+  governance still allow it, asked again at each post (`bot_permitted`). The
+  answer sees only the message and is not written
+  to the Bot's chat. Another chat app's entry has no people record and keeps
+  every listed sender's turn as before.
 
   In code, `deliver.listed_message` says so: the event is a person's plain
   message (`kind` is `message` and `sender_is_bot` is `false`, both required),
@@ -1039,8 +1098,10 @@ loop, boot wiring, delivery lookups), `test/test_channel_host_trust_delivery.py`
 message delivered under Trust or YOLO, its tool call at the approval card),
 `test/test_channel_host_owner_turn.py` (whose turn a message starts: a listed
 sender's live message under Trust and YOLO, one not proven live, a sender heard
-only through `*`, the look-alikes, the owner's label),
-`test/test_bot_channels.py` (the Bots page
+only through `*`, the look-alikes, the owner's label, a sender granted nothing kept
+off the chat), `test/test_channel_host_read_only_turn.py` (that sender's read-only
+session: no static grant, writes refused, reads run, the answer posted; who
+`recorded_access` grants), `test/test_bot_channels.py` (the Bots page
 catalog, the grant and the routes) and `test/test_channel_host_auto_events.py` (the
 auto events shim: both detections, the decision table, the spec shim's cursor, the
 supervisor); `test/channel_slack/` for the Slack server, and the crate's own

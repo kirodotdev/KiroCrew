@@ -145,6 +145,9 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ("channel.py", "_reacquire_cleared_session", "get_or_create"): OUTSIDE,
     ("channel.py", "_reset_busy_session", "get_or_create"): OUTSIDE,
     ("channel.py", "run_channel_agent", "get_or_create"): OUTSIDE,
+    # A listed Slack sender granted nothing: a read-only session like a reply thread's.
+    ("channel_host/read_only_turn.py", "answer", "get_or_create"): OUTSIDE,
+    ("channel_host/read_only_turn.py", "_bot_backend", "select_provider_backend"): OUTSIDE,
     ("dashboard/chat_threads.py", "_thread_turn_body", "get_or_create"): OUTSIDE,
     (
         "dashboard/chat_turn/eager_spawn.py",

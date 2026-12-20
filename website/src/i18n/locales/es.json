@@ -21088,7 +21088,7 @@
       "bot_channels_create_app": "Crear la app de {{channel}}",
       "bot_channels_create_app_body": "¿Este Bot aún no tiene una app de {{channel}}? Crea una con los ajustes que necesita ya rellenados, instálala en tu espacio de trabajo y copia abajo sus dos tokens.",
       "bot_channels_title": "Canales",
-      "profile_permissions_channels_hint": "Con {{trust}}, un mensaje de Slack en vivo de las personas que pusiste en A quién escucha para {{name}}, verificado por el servidor de este Bot, puede ejecutar herramientas sin preguntarte. Los demás mensajes de Slack no siguen este permiso.",
+      "profile_permissions_channels_hint": "En {{trust}}, un mensaje de Slack en vivo a {{name}} puede usar herramientas sin preguntarte cuando el ID de quien lo envía está en a quién escucha y esa persona eres tú, alguien a quien hiciste Member o alguien a quien diste líneas de permiso. Cualquier otra persona de la lista solo puede chatear y leer archivos.",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "Conectar {{channel}}",
       "bot_channels_restart_caption": "Los cambios se aplican cuando {{productName}} se reinicia.",

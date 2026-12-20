@@ -20134,7 +20134,7 @@
       "bot_channels_create_app": "{{channel}} 앱 만들기",
       "bot_channels_create_app_body": "이 Bot의 {{channel}} 앱이 아직 없나요? 필요한 설정이 미리 채워진 앱을 만들고 워크스페이스에 설치한 다음, 아래에 두 토큰을 복사하세요.",
       "bot_channels_title": "채널",
-      "profile_permissions_channels_hint": "{{trust}}에서는 {{name}}의 누구의 말을 듣는지에 등록한 사람이 보낸 실시간 Slack 메시지가 이 Bot의 서버에서 확인되면 묻지 않고 도구를 실행할 수 있습니다. 그 밖의 Slack 메시지에는 이 권한이 적용되지 않습니다.",
+      "profile_permissions_channels_hint": "{{trust}}에서는 보낸 사람의 ID가 듣는 사람에 있고 보낸 사람이 본인, 본인이 Member로 만든 사람, 또는 권한 줄을 준 사람이면 {{name}}에게 보낸 실시간 Slack 메시지가 묻지 않고 도구를 실행할 수 있습니다. 목록의 다른 사람은 채팅과 파일 읽기만 할 수 있습니다.",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "{{channel}} 연결",
       "bot_channels_restart_caption": "변경 사항은 {{productName}}을(를) 다시 시작한 후 적용됩니다.",

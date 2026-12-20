@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from kiro_crew.channel_host import boot, deliver
+from kiro_crew.channel_host.host import DROPPED
 from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.slack import enterprise, handler, people
 
@@ -102,7 +103,10 @@ def lookups(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
     return seen
 
 
-Sent = list[tuple[str, bool]]
+#: Where a listed sender the owner granted nothing is answered (``read_only_turn``).
+READ_ONLY = "read-only"
+
+Sent = list[tuple[str, bool | str]]
 
 
 @contextlib.asynccontextmanager
@@ -135,6 +139,10 @@ async def _host(
         async def run(self) -> None:
             await release.wait()
 
+        async def reply_as_bot(self, *where_and_text: str) -> bool:
+            REPLIED.append(where_and_text)
+            return True
+
     async def deliver_to_session(get_state: Any, session: str, text: str, **marks: Any) -> bool:
         # Only the text and the proof are read here; the host's other marks pass by.
         sent.append((text, marks["trusted"]))
@@ -146,6 +154,15 @@ async def _host(
         "kiro_crew.channel_host.posture_gate.conversation_permitted", lambda member, conv: True
     )
     monkeypatch.setattr(deliver, "deliver_to_session", deliver_to_session)
+
+    async def read_only(
+        get_state: Any, session: str, event_id: str, text: str, post: Any, **where: str
+    ) -> bool:
+        # A listed sender the owner granted nothing: answered read-only, off the chat.
+        sent.append((text, READ_ONLY))
+        return True
+
+    monkeypatch.setattr("kiro_crew.channel_host.read_only_turn.deliver", read_only)
     # The entry names a Bot: the host proves a listed sender only for a Bot's own chat.
     monkeypatch.setattr(
         "kiro_crew.channel_host.bot_grant._bot_chat_session", lambda cfg, crew_bot: "dashboard:s"
@@ -167,7 +184,7 @@ async def _host(
             },
         }
     }
-    orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=None)
+    orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=object())
     # What the gateway hands the host: Slack's owner id in its own workspace, or the
     # entry's own owner id in the workspace its server proved.
     await boot.start_channel_host(
@@ -178,8 +195,18 @@ async def _host(
         and user == (entry_owner or (OWNER if workspace == WORKSPACE else "")),
     )
     host_deliver = captured[2]
+
+    async def send(event: dict[str, Any]) -> Any:
+        before = len(sent)
+        taken = await host_deliver(SERVER, "momo", "dashboard:s", event)
+        if len(sent) > before and sent[-1][1] == READ_ONLY and taken is not False:
+            # Taken as no turn of the Bot's chat, so a Stop after it is not skipped.
+            assert taken == DROPPED
+            return True
+        return taken
+
     try:
-        yield (lambda event: host_deliver(SERVER, "momo", "dashboard:s", event)), sent
+        yield send, sent
     finally:
         release.set()
         await asyncio.wait_for(orch._channel_host_task, 30)
@@ -194,13 +221,13 @@ async def test_v2_header_names_role_and_name(
         for user in (SAM, ANA, OWNER, ZOE):
             assert await send(_message(user)) is True
     assert sent == [
-        # A listed guest; the owner gave no name.
-        (f"{PROVEN}{HEAD}[role guest] {SAM}{TAIL}", True),
+        # A listed guest; the owner gave no name, and no line: answered read-only.
+        (f"{PROVEN}{HEAD}[role guest] {SAM}{TAIL}", READ_ONLY),
         # A listed member, with the owner's name for them beside Slack's own.
         (f"{PROVEN}{HEAD}[role member, named Ana Lopez by the owner] {ANA}{TAIL}", True),
         (f"[Channel message, owner] {HEAD}[role owner] {OWNER}{TAIL}", True),
         # On the Bot's list only: a guest with no name, whatever an old entry says.
-        (f"{PROVEN}{HEAD}[role guest] {ZOE}{TAIL}", True),
+        (f"{PROVEN}{HEAD}[role guest] {ZOE}{TAIL}", READ_ONLY),
     ]
 
 
@@ -260,7 +287,19 @@ async def test_an_unproven_sender_reads_guest_without_a_record_lookup(
     async with hosted as (send, sent):
         assert await send(event) is True
     trusted = case.get("trusted", False)
-    assert sent == [(f"{PROVEN if trusted else UNPROVEN}{HEAD}[role guest] {ANA}{TAIL}", trusted)]
+    # Proven for the turn but read in no workspace the record holds, or not proven
+    # at all from a sender the Bot names: no grant is found, so the sender is
+    # answered read-only. A sender the Bot does not name keeps the untrusted turn.
+    data = case.get("data", {})
+    named = (
+        case.get("allow", ("named",)) != ("*",)
+        and not case.get("by_session_key")
+        # A person's message: a reaction or an app's post keeps the untrusted turn.
+        and data.get("kind", "message") == "message"
+        and data.get("sender_is_bot", "false") == "false"
+    )
+    where = READ_ONLY if trusted or named else False
+    assert sent == [(f"{PROVEN if trusted else UNPROVEN}{HEAD}[role guest] {ANA}{TAIL}", where)]
     assert lookups == []
 
 
@@ -330,7 +369,8 @@ async def test_the_record_is_read_off_the_event_loop(
     async with _host(monkeypatch, tmp_path) as (send, sent):
         assert await send(_message(ANA)) is True
     assert "[role member, named Ana Lopez by the owner]" in sent[0][0]
-    assert [key for key, _ in lookups] == [_key(ANA)]
+    # Once for the role on the line, once for whether the turn may be the Bot's.
+    assert [key for key, _ in lookups] == [_key(ANA), _key(ANA)]
     assert threading.get_ident() not in [thread for _, thread in lookups]
 
 
@@ -419,10 +459,10 @@ async def test_an_entry_that_names_its_owner_reads_the_record_in_its_own_workspa
         assert await send(_message(ANA, workspace="")) is True
     ana = "[role member, named Ana Lopez by the owner] " if built_in == "none" else "[role guest] "
     assert sent == [
-        (f"{PROVEN}{HEAD}{ana}{ANA}{TAIL}", True),
+        (f"{PROVEN}{HEAD}{ana}{ANA}{TAIL}", True if built_in == "none" else READ_ONLY),
         ("[Channel message, owner] " f"{HEAD}[role owner] U0BOTOWNER{TAIL}", True),
-        (f"{PROVEN}{HEAD}[role guest] {SAM}{TAIL}", True),
-        (f"{PROVEN}{HEAD}[role guest] {ANA}{TAIL}", True),
+        (f"{PROVEN}{HEAD}[role guest] {SAM}{TAIL}", READ_ONLY),
+        (f"{PROVEN}{HEAD}[role guest] {ANA}{TAIL}", READ_ONLY),
     ]
 
 
@@ -438,5 +478,68 @@ async def test_an_entry_with_no_well_formed_owner_id_reads_no_record_off_the_bui
     monkeypatch.setattr(enterprise, "_workspace_connected", False)
     async with _host(monkeypatch, tmp_path, entry_owner=entry_owner) as (send, sent):
         assert await send(_message(ANA, workspace=BOT_WORKSPACE)) is True
-    assert sent == [(f"{PROVEN}{HEAD}[role guest] {ANA}{TAIL}", True)]
+    assert sent == [(f"{PROVEN}{HEAD}[role guest] {ANA}{TAIL}", READ_ONLY)]
     assert lookups == []
+
+
+@pytest.mark.asyncio
+async def test_the_owners_message_not_proven_live_keeps_its_untrusted_turn(
+    shared: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Read back after a restart, the owner's own message is not narrowed: it starts
+    an untrusted turn of the Bot's chat, whose calls ask the owner, as before."""
+    monkeypatch.setattr(handler, "is_owner", lambda user_id: user_id == OWNER)
+    async with _host(monkeypatch, tmp_path) as (send, sent):
+        assert await send(_message(OWNER, live="false")) is True
+        assert await send(_message(SAM, live="false")) is True
+        # No proven workspace (a host that hands no secret): still the owner's id.
+        assert await send(_message(OWNER, live="false", workspace="")) is True
+    assert [where for _, where in sent] == [False, READ_ONLY, False]
+
+
+#: What the running host posted as the bot (``ChannelHost.reply_as_bot``).
+REPLIED: list[tuple[str, ...]] = []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("messaging", [True, False], ids=["allowed", "revoked"])
+async def test_a_read_only_answer_is_posted_only_while_messaging_is_allowed(
+    messaging: bool, shared: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Messaging revoked while Sam's answer was made: the post is refused at the
+    host, before the bot's server is asked."""
+    from kiro_crew.mcp_core_parts import governance
+
+    REPLIED.clear()
+    posted: list[bool] = []
+
+    async def read_only(
+        get_state: Any, session: str, event_id: str, text: str, post: Any, **where: str
+    ) -> bool:
+        posted.append(await post("the answer"))
+        return True
+
+    monkeypatch.setattr(
+        governance, "_vet_messaging_governance", lambda *a: None if messaging else "denied"
+    )
+    monkeypatch.setattr(governance, "_vet_channel_governance", lambda *a: None)
+    async with _host(monkeypatch, tmp_path) as (send, sent):
+        monkeypatch.setattr("kiro_crew.channel_host.read_only_turn.deliver", read_only)
+        assert await send(_message(SAM)) == DROPPED
+    assert posted == [messaging]
+    assert len(REPLIED) == (1 if messaging else 0)
+    REPLIED.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_message_already_on_the_read_only_path_stays_there_after_a_grant(
+    shared: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ana is a Member now, but her message was taken onto the read-only path before:
+    it is not delivered a second time, to the Bot's chat."""
+    monkeypatch.setattr(
+        "kiro_crew.channel_host.read_only_turn.owns", lambda *receiver_and_event: True
+    )
+    async with _host(monkeypatch, tmp_path) as (send, sent):
+        assert await send(_message(ANA)) is True
+    assert [where for _, where in sent] == [READ_ONLY]

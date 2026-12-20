@@ -949,4 +949,12 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "can post with its own key past the facade's scrub, before it is folded and "
         "indented into the turn.",
     ),
+    (
+        "A read-only answer to a listed Slack sender granted nothing",
+        "channel_host/read_only_turn.py",
+        "The answer a Bot's read-only session made for a listed Slack sender the owner "
+        "granted nothing passes the active credential policy's redactor "
+        "(`redact_via_context`) before it is cut and posted in the message's thread "
+        "as the bot, and again on each retried post.",
+    ),
 )

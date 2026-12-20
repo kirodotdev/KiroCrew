@@ -11753,7 +11753,7 @@
       "bot_channels_create_app": "Create the {{channel}} app",
       "bot_channels_create_app_body": "No {{channel}} app for this Bot yet? Create one with the settings it needs already filled in, install it to your workspace, then copy its two tokens below.",
       "bot_channels_title": "Channels",
-      "profile_permissions_channels_hint": "On {{trust}}, a live Slack message from the people listed under Who it listens to for {{name}}, verified by this Bot's server, can run tools without asking you. Other Slack messages do not follow this permission.",
+      "profile_permissions_channels_hint": "On {{trust}}, a live Slack message to {{name}} runs tools without asking you when its sender, listed by ID under Who it listens to, is you, a Member, or has permission lines. Others can only chat and read files.",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "Connect {{channel}}",
       "bot_channels_restart_caption": "Changes take effect after {{productName}} restarts.",

@@ -35,6 +35,7 @@ from chat_runner_coverage_helpers import (
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.channel_host import boot, deliver
+from kiro_crew.channel_host.host import DROPPED
 from kiro_crew.config.loader_config import KiroCrewConfig
 from kiro_crew.dashboard import chat_runner, session_deliver
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
@@ -103,11 +104,15 @@ async def _host_delivery(
     allow_senders: tuple[str, ...] = (OWNER, OTHER, "*"),
     env: dict[str, str] | None = None,
     by_session_key: bool = False,
+    granted: frozenset[str] = frozenset({OWNER, OTHER}),
 ) -> AsyncIterator[Callable[[dict[str, Any]], Any]]:
     """The running host's delivery callback for one Slack bot whose chat is *slot*.
 
     The entry names a Bot whose own chat is *slot*; *by_session_key* binds it to
-    the chat's session key by hand instead.
+    the chat's session key by hand instead. *granted* are the senders the owner's
+    records name a Member or give a permission line (``sender_label.recorded_access``):
+    :data:`OTHER` and :data:`OWNER`'s id by default, so these tests read a granted
+    sender's turn, the owner's id where the gateway does not name it the owner included.
     """
     captured: list[Any] = []
     release = asyncio.Event()
@@ -128,6 +133,10 @@ async def _host_delivery(
         "kiro_crew.channel_host.posture_gate.conversation_permitted", lambda member, conv: True
     )
     monkeypatch.setattr(deliver, "_resolve_slot", resolve)
+    monkeypatch.setattr(
+        "kiro_crew.slack.sender_label.recorded_access",
+        lambda user_id, workspace, entry_owner="": user_id in granted,
+    )
     session = f"dashboard:{slot.key}"
     monkeypatch.setattr(
         "kiro_crew.channel_host.bot_grant._bot_chat_session", lambda cfg, crew_bot: session
@@ -321,6 +330,22 @@ async def test_a_listed_sender_s_turn_gets_no_answer_to_a_deny_rule_override_car
     assert seen == [(False, False, "", "")]
 
 
+def _read_only_answers(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each line the host hands the read-only answer instead of the Bot's chat."""
+    from kiro_crew.channel_host import read_only_turn
+
+    seen: list[str] = []
+
+    async def answered(
+        get_state: Any, session_key: str, event_id: str, text: str, post: Any, **where: str
+    ) -> bool:
+        seen.append(text)
+        return True
+
+    monkeypatch.setattr(read_only_turn, "deliver", answered)
+    return seen
+
+
 #: The same listed sender's message, not proven live.
 _NOT_LIVE = {
     "read back from the server's state file": _message(OTHER, live="false"),
@@ -336,21 +361,23 @@ _NOT_LIVE = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("event", _NOT_LIVE.values(), ids=_NOT_LIVE.keys())
-async def test_an_allowed_sender_s_message_not_proven_live_still_asks(
+async def test_an_allowed_sender_s_message_not_proven_live_is_answered_read_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: dict[str, Any]
 ) -> None:
+    """Not proven, it is no proof of the sender's grant either: it never reaches the
+    Bot's chat, where a tool its spec pre-allows would run with no card."""
+    seen = _read_only_answers(monkeypatch)
     state, client = _runner_state(tmp_path)
     slot = _granting(state, "trust")
     _set_stream(client, [_permission(tool_input=_LS), _complete()])
 
     async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
-        assert await host_deliver(event) is True
-        await _turn_ended(slot)
+        assert await host_deliver(event) == DROPPED
 
     client.approve_tool.assert_not_awaited()
-    assert len(_cards(slot)) == 1
-    user_rows = [m for m in slot.messages if m.get("role") == "user"]
-    assert user_rows[0]["content"].startswith("[Channel message, untrusted] [slack-momo:D1")
+    assert [m for m in slot.messages if m.get("role") == "user"] == []
+    (line,) = seen
+    assert line.startswith("[Channel message, untrusted] [slack-momo:D1")
 
 
 @pytest.mark.asyncio
@@ -468,16 +495,20 @@ _SPOOFS = {
 async def test_a_message_that_only_looks_like_a_listed_sender_s_still_asks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: dict[str, Any]
 ) -> None:
+    """Still asks in the Bot's chat, or, for a person's message from a named sender
+    the host did not prove, is answered read-only off it: never the chat's grants."""
+    seen = _read_only_answers(monkeypatch)
     state, client = _runner_state(tmp_path)
     slot = _granting(state, "trust")
     _set_stream(client, [_permission(tool_input=_LS), _complete()])
 
     async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
-        assert await host_deliver(event) is True
+        taken = await host_deliver(event)
+        assert taken == (DROPPED if seen else True)
         await _turn_ended(slot)
 
     client.approve_tool.assert_not_awaited()
-    assert len(_cards(slot)) == 1
+    assert len(_cards(slot)) + len(seen) == 1
 
 
 @pytest.mark.asyncio
@@ -497,16 +528,20 @@ async def test_a_message_that_only_looks_like_a_listed_sender_s_still_asks(
 async def test_a_live_message_follows_the_grants_only_from_a_named_sender_on_real_slack(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connection: dict[str, Any]
 ) -> None:
+    seen = _read_only_answers(monkeypatch)
     state, client = _runner_state(tmp_path)
     slot = _granting(state, "trust")
     _set_stream(client, [_permission(tool_input=_LS), _complete()])
 
     async with _host_delivery(monkeypatch, tmp_path, state, slot, **connection) as host_deliver:
-        assert await host_deliver(_message(OWNER)) is True
+        taken = await host_deliver(_message(OWNER))
+        assert taken == (DROPPED if seen else True)
         await _turn_ended(slot)
 
     client.approve_tool.assert_not_awaited()
-    assert len(_cards(slot)) == 1
+    # Through ``*``: an untrusted turn that asks. A named id on a stand-in for Slack:
+    # not proven, so answered read-only.
+    assert len(_cards(slot)) + len(seen) == 1
 
 
 #: The owner's own id where the gateway does not name it the owner's.
@@ -628,3 +663,42 @@ class TestQueuedBehindWaitingWork:
     ) -> None:
         meta = await self._queued_meta(monkeypatch, trusted=False)
         assert meta[CARD_ORIGIN_META_KEY] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", ["trust", "yolo"])
+async def test_a_listed_sender_the_owner_granted_nothing_gets_no_turn_in_the_bot_s_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grant: str
+) -> None:
+    """By the owner's decision, a listed sender with no Member role and no permission line
+    gets chat and file reads only. Their message starts no turn of the Bot's chat, so
+    neither the chat's grant nor a tool the spec pre-allows reaches it: it is answered
+    in a read-only session of its own (``read_only_turn``), its answer posted in their
+    thread."""
+    from kiro_crew.channel_host import read_only_turn
+
+    started: list[tuple[str, str]] = []
+
+    async def answered(
+        get_state: Any, session_key: str, event_id: str, text: str, post: Any, **where: str
+    ) -> bool:
+        started.append((session_key, text))
+        return True
+
+    monkeypatch.setattr(read_only_turn, "deliver", answered)
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, grant, monkeypatch)
+    _set_stream(client, [_permission(tool_input=_LS), _complete()])
+
+    hosted = _host_delivery(monkeypatch, tmp_path, state, slot, granted=frozenset())
+    async with hosted as host_deliver:
+        assert await host_deliver(_message(OTHER)) == DROPPED
+        # The owner's own message is unchanged: a turn of the Bot's chat, under its grant.
+        assert await host_deliver(_message(OWNER)) is True
+        await _turn_ended(slot)
+
+    assert [key for key, _ in started] == [f"dashboard:{slot.key}"]
+    assert started[0][1].startswith("[Channel message, allowed sender] [slack-momo:D1")
+    user_rows = [m for m in slot.messages if m.get("role") == "user"]
+    assert len(user_rows) == 1 and user_rows[0]["content"].startswith("[Channel message, owner]")
+    client.approve_tool.assert_awaited_once_with("req-cov-1")

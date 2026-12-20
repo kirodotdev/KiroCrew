@@ -15395,7 +15395,7 @@
       "bot_channels_create_app": "{{channel}} uygulamasını oluştur",
       "bot_channels_create_app_body": "Bu Bot'un henüz bir {{channel}} uygulaması yok mu? Gereken ayarları önceden doldurulmuş bir uygulama oluştur, çalışma alanına yükle, sonra iki belirtecini aşağıya kopyala.",
       "bot_channels_title": "Kanallar",
-      "profile_permissions_channels_hint": "{{trust}} modunda, {{name}} için Kimi dinler altında listelediğin kişilerden gelen ve bu Bot'un sunucusunun doğruladığı canlı bir Slack mesajı sana sormadan araç çalıştırabilir. Diğer Slack mesajları bu izne uymaz.",
+      "profile_permissions_channels_hint": "{{trust}} modunda, {{name}} için canlı bir Slack mesajı, gönderenin kimliği kimi dinlediği listesindeyse ve gönderen sen, Member yaptığın biri ya da izin satırı verdiğin biriyse sana sormadan araç çalıştırabilir. Listedeki diğer herkes yalnızca sohbet edip dosya okuyabilir.",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "{{channel}} bağla",
       "bot_channels_restart_caption": "Değişiklikler {{productName}} yeniden başlayınca geçerli olur.",

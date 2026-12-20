@@ -213,7 +213,10 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   channel server, a message its own server proved live, from a sender whose id is
   written in the Bot's `allow_senders`, starts a turn whose tool calls follow the
   chat's Trust, a live YOLO and the saved always-allow patterns
-  ([2026-12-18](docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md)).
+  ([2026-12-18](docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md)),
+  when it is the owner's or the owner's records make the sender a Member or give
+  them a permission line; any other listed sender gets chat and file reads only
+  ([2026-12-20](docs/decisions/2026-12-20-a-listed-slack-sender-the-owner-granted-nothing-gets-chat-and-file-reads-only.md)).
   Proven live is every message that server read from Slack itself in its current
   run: off the socket, from an envelope Slack sent again, or from Slack's history
   on a backfill; one it read back from its own files is not

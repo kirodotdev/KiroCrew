@@ -23,7 +23,7 @@ import logging
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, NamedTuple
 
 from aiohttp import web
 
@@ -1006,6 +1006,50 @@ def _is_auth_required(exc: BaseException) -> bool:
     return type(exc).__name__ == "AcpAuthRequired"
 
 
+SHAPE_CLAUDE, SHAPE_GOOSE, SHAPE_STRANDS, SHAPE_SPEC = "claude", "goose", "strands", "spec"
+
+
+class ReadOnlyPlan(NamedTuple):
+    """How a session runs read-only on the configured harness."""
+
+    #: The agent the session starts with: the derived ``<agent>--readonly`` spec on
+    #: the spec shape, the agent itself on a harness's own session shape.
+    agent: str | None
+    #: Session options: ``side_read_only`` on a harness's own session shape.
+    options: dict[str, Any]
+    #: :data:`SHAPE_CLAUDE`, :data:`SHAPE_GOOSE`, :data:`SHAPE_STRANDS` or :data:`SHAPE_SPEC`.
+    shape: str
+
+
+async def read_only_plan(
+    backend: str | None, agent: str | None, project: str | None
+) -> ReadOnlyPlan | None:
+    """The read-only session shape for *backend*, or ``None`` when it has none.
+
+    The one place that maps a harness to its read-only confinement, for a reply
+    thread here and for a channel guest's answer (``channel_host.read_only_turn``):
+    claude, goose and Strands through the session shape their client starts for
+    ``side_read_only``, the kiro harnesses through the derived spec, which this
+    publishes. Every session it plans runs under ``ToolApprovalPolicy.READ_ONLY``;
+    a caller given ``None`` decides what a harness with no shape gets. May raise
+    :class:`ReadOnlySpecError`.
+    """
+    if backend is None or backend not in ACP_BACKENDS_SIDE_READONLY:
+        return None
+    if is_claude_backend_name(backend):
+        if not await asyncio.to_thread(claude_adapter_honours_session_options):
+            return None
+        return ReadOnlyPlan(agent, {"side_read_only": True}, SHAPE_CLAUDE)
+    if backend == ACP_BACKEND_GOOSE:
+        if not goose_side_home_supported():
+            return None
+        return ReadOnlyPlan(agent, {"side_read_only": True}, SHAPE_GOOSE)
+    if backend == ACP_BACKEND_STRANDS:
+        return ReadOnlyPlan(agent, {"side_read_only": True}, SHAPE_STRANDS)
+    published = await asyncio.to_thread(publish_readonly_spec, agent or "kirocrew", project)
+    return ReadOnlyPlan(published.name, {}, SHAPE_SPEC)
+
+
 @redaction_seams.in_seam(redaction_seams.CHAT)
 async def _run_thread_turn(
     state: DashboardState,
@@ -1179,27 +1223,14 @@ async def _thread_turn_body(
                 slot.key,
                 exc_info=True,
             )
-        tools_available = backend is not None and backend in ACP_BACKENDS_SIDE_READONLY
-        # The same confinement per harness as a Side Chat turn
-        # (dashboard/handlers/side.py): claude, goose and Strands through the
-        # session shape their client starts for ``side_read_only``, kiro-cli
-        # through the derived spec.
-        claude_thread = tools_available and is_claude_backend_name(backend)
-        if claude_thread and not await asyncio.to_thread(claude_adapter_honours_session_options):
-            tools_available = claude_thread = False
-        if backend == ACP_BACKEND_GOOSE and not goose_side_home_supported():
-            tools_available = False
-        goose_thread = tools_available and backend == ACP_BACKEND_GOOSE
-        strands_thread = tools_available and backend == ACP_BACKEND_STRANDS
-        session_kwargs: dict[str, Any] = {}
-        if claude_thread or goose_thread or strands_thread:
-            agent: str | None = kiro_agent or slot_agent
-            approval_policy = ToolApprovalPolicy.READ_ONLY
-            session_kwargs["side_read_only"] = True
-        elif tools_available:
-            base_agent = kiro_agent or slot_agent or "kirocrew"
-            published = await asyncio.to_thread(publish_readonly_spec, base_agent, project)
-            agent = published.name
+        plan = await read_only_plan(backend, kiro_agent or slot_agent, project)
+        tools_available = plan is not None
+        claude_thread = plan is not None and plan.shape == SHAPE_CLAUDE
+        goose_thread = plan is not None and plan.shape == SHAPE_GOOSE
+        strands_thread = plan is not None and plan.shape == SHAPE_STRANDS
+        session_kwargs: dict[str, Any] = dict(plan.options) if plan is not None else {}
+        if plan is not None:
+            agent: str | None = plan.agent
             approval_policy = ToolApprovalPolicy.READ_ONLY
         else:
             agent = kiro_agent or slot_agent

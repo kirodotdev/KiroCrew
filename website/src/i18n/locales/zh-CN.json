@@ -20134,7 +20134,7 @@
       "bot_channels_create_app": "创建 {{channel}} 应用",
       "bot_channels_create_app_body": "这个 Bot 还没有 {{channel}} 应用？点按钮创建一个，所需设置已经填好。装到你的工作区后，把它的两个令牌复制到下面。",
       "bot_channels_title": "频道",
-      "profile_permissions_channels_hint": "在 {{trust}} 下，“它听谁的消息”里为 {{name}} 列出的人发来实时 Slack 消息，并经此 Bot 服务器验证后，该消息可以直接运行工具，不先问你。其他 Slack 消息不适用这项权限。",
+      "profile_permissions_channels_hint": "在 {{trust}} 下，若发送者按 ID 列在它听谁的消息名单中，且是你、Member 或获得权限行的人，其实时 Slack 消息发给 {{name}} 时可以不经询问就运行工具。名单上的其他人只能聊天和读取文件。",
       "bot_channels_slack": "Slack",
       "bot_channels_connect": "连接 {{channel}}",
       "bot_channels_restart_caption": "更改在 {{productName}} 重启后生效。",
