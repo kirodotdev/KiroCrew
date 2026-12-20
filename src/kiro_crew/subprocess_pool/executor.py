@@ -121,7 +121,6 @@ from concurrent.futures import Executor, Future
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, TypeVar
 
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
@@ -571,6 +570,8 @@ class _Child:
         first killed it -- a child that missed a microsecond-scale budget is wedged
         in the kernel, and its pipe is not known to be in frame.
         """
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
         with self._lock:
             proc = self.proc
             if proc is None or proc.poll() is not None:
@@ -709,6 +710,8 @@ def _read_exactly(
     whose header has arrived, before or after the deadline
     (see ``_ANSWERED_FRAME_DRAIN_SECS``).
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
     chunks: list[bytes] = []
     remaining = count
     fileno = stream.fileno()

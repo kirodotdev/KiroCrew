@@ -30,7 +30,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import platform_compat, turn_timing
+from kiro_crew import platform_compat
 from kiro_crew.acp import mcp_spawn_gate_read as gate_read
 from kiro_crew.acp._dispatch import classify_notification, classify_tool_call
 from kiro_crew.acp.client import _is_safe_oauth_url
@@ -451,6 +451,8 @@ async def wait_mcp_ready(
     own timer counts a sleep on Windows and wakes it early, and the wait then
     goes on for the awake time still left.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     readiness = KasMcpReadiness(
         self._session_id, required, tool_policy, injected, policy_hidden=policy_hidden
     )

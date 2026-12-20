@@ -6,7 +6,6 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import turn_timing
 from kiro_crew.agent_files import ASSISTANT_MEMBER_NAME
 from kiro_crew.context_blocks import (
     PHASE_PER_TURN,
@@ -85,6 +84,8 @@ if TYPE_CHECKING:
 
 async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     """Load a person's recovery context, expand the input's skill mentions and settle the replay before the prompt is built."""
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     slot_ctx_blocks: dict[str, int]
     slot_ctx_omitted: dict[str, dict[str, Any]]
     slot_ctx_receipts: dict[str, dict[str, Any]]

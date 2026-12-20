@@ -1132,6 +1132,46 @@ def test_a_copy_name_id_is_an_artifact_only_with_its_failure_text() -> None:
     assert out["artifact"] == [] and out["new"][0].startswith("test/t.py::e [COPY-NAME")
 
 
+@pytest.fixture(scope="module")
+def held_main(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """The ``src`` tree of the main this tree holds, and a home for a switch-off probe."""
+    held = _main_here()
+    root = tmp_path_factory.mktemp("held-main")
+    g.extract_base(held, root, ["src"])
+    (home := root / "home").mkdir()
+    return root / "src", home
+
+
+def test_a_switch_off_start_loads_only_what_mains_start_loads(
+    held_main: tuple[Path, Path],
+) -> None:
+    """Guard 2 ii against main (``off-start --against-base``): a switch-off interpreter on
+    this tree loads, past ``OFF_START_ENTRIES``, the modules the main it holds loads plus
+    ``OFF_LOAD_ALLOWED`` and nothing else."""
+    main_src, home = held_main
+    loaded = g.off_start_modules(g.SRC, DATA.OFF_START_ENTRIES, home)
+    main = g.off_start_modules(main_src, DATA.OFF_START_ENTRIES, home)
+    found = g.judge_off_start(loaded, g.fabric_predicate(DATA), main, DATA.OFF_LOAD_ALLOWED)
+    assert not found, "\n".join(map(str, found))
+
+
+def test_each_switch_off_process_loads_only_what_mains_loads(
+    held_main: tuple[Path, Path],
+) -> None:
+    """Guard 2 ii per process: each of ``OFF_PROCESS_ENTRIES``, alone in a switch-off
+    interpreter, loads what it loads on the main this tree holds plus ``OFF_LOAD_ALLOWED``.
+    The start entries load most of the package on main, so a module-scope import that a
+    small process (the MCP stub, the STT decoder) gains shows only here."""
+    main_src, home = held_main
+    found = []
+    for entry in DATA.OFF_PROCESS_ENTRIES:
+        loaded = g.off_start_modules(g.SRC, [entry], home)
+        main = g.off_start_modules(main_src, [entry], home)
+        judged = g.judge_off_start(loaded, g.fabric_predicate(DATA), main, DATA.OFF_LOAD_ALLOWED)
+        found += [f"{entry}: {finding}" for finding in judged]
+    assert not found, "\n".join(found)
+
+
 def test_off_the_served_settings_are_mains_plus_the_switchs_key(tmp_path: Path) -> None:
     """S1 live: a switch-off interpreter on this tree serves the settings paths of the main
     it holds plus ``OFF_SETTINGS_EXTRA`` and nothing else (``off-settings``)."""

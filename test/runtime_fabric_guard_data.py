@@ -890,6 +890,38 @@ OFF_START_ENTRIES: tuple[str, ...] = (
     "kiro_crew.dashboard.state",
 )
 
+#: Guard 2 (ii), one process at a time: the modules a Kiro Crew server or child starts
+#: from (a ``python -m`` target, an MCP server the CLI starts). Each loads few modules, so
+#: a new module-scope import shows only when its entry is probed alone.
+OFF_PROCESS_ENTRIES: tuple[str, ...] = (
+    "kiro_crew.dashboard.server",
+    "kiro_crew.acp.runtime_spawn_entry",
+    "kiro_crew.apps.deps_boot",
+    "kiro_crew.channel_host",
+    "kiro_crew.computer_use.permission_probe",
+    "kiro_crew.consolidation_write_child",
+    "kiro_crew.crew_log.slot_backfill_child",
+    "kiro_crew.embeddings_child",
+    "kiro_crew.frontend",
+    "kiro_crew.hook_runtime",
+    "kiro_crew.kas_env_shim",
+    "kiro_crew.managed_env.mint_and_attach",
+    "kiro_crew.mcp_core",
+    "kiro_crew.mcp_cron",
+    "kiro_crew.mcp_dashboard",
+    "kiro_crew.mcp_gateway.gatewayd",
+    "kiro_crew.mcp_gateway.stub",
+    "kiro_crew.mcp_guide",
+    "kiro_crew.mcp_panel",
+    "kiro_crew.mcp_shared",
+    "kiro_crew.mcp_work",
+    "kiro_crew.memory_graph_build_child",
+    "kiro_crew.pdf_extract_child",
+    "kiro_crew.recall_pool",
+    "kiro_crew.sandbox_pin_scan_child",
+    "kiro_crew.stt.decoder",
+)
+
 #: Which lane owns each product file, for the per-lane report (audit rows, M5 sites,
 #: the added-module table). A file with no row reports as ``?``.
 FILE_LANE: dict[str, str] = {

@@ -36,7 +36,7 @@ from copy import copy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
-from kiro_crew import kas_registry_loopback, session_head, turn_timing
+from kiro_crew import kas_registry_loopback, session_head
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_cli_settings,
@@ -370,6 +370,8 @@ async def create_session(
     wait). Each step after composing is added in a ``finally``, so a start that fails
     keeps the steps it entered.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     _t_prep = time.monotonic()
     _prep_window = turn_timing.prep_window_open()
     if memory_mode not in {"persistent", "incognito", "temporary"}:
@@ -1402,6 +1404,8 @@ async def _finish_create_session(
     ``session_new.mode`` and ``.mcp_ready`` steps (:func:`create_session`); an
     adoption passes none.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     _t_register = time.monotonic()
     # Register the session's queue, and its MCP report with it: no await in
     # between, so a frame that reaches the queue has reached the report.

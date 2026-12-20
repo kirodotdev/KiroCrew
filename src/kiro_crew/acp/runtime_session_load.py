@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
-from kiro_crew import kas_registry_loopback, platform_compat, session_head, turn_timing
+from kiro_crew import kas_registry_loopback, session_head
 from kiro_crew.acp import (
     batch_guard,
     kas_approve_for_me,
@@ -1292,6 +1292,8 @@ async def _wait_managed_mcp(
     *,
     focus_resume: bool = False,
 ) -> None:
+    from kiro_crew import platform_compat, turn_timing  # noqa: PLC0415 -- not at import
+
     # *params* carries the batch as sent, so its entry is keyed by the wire id.
     wire_agent = kas_wire_agent_id(agent)
     required = required_managed_servers(params, wire_agent)

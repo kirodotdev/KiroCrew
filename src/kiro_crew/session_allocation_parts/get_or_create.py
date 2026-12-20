@@ -43,7 +43,7 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import agent_scratch, agent_scratch_trees, cold_start_sizing, model_scope
+from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
 from kiro_crew.agent_sdk import background_tasks, kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
@@ -358,6 +358,8 @@ async def _held_start_permit(
     :data:`START_QUEUE_COLD_START` so its watchdog clock pauses while it waits
     here, as it does at the provider's admission and ``session/new`` queues.
     """
+    from kiro_crew import cold_start_sizing  # noqa: PLC0415 -- not at import
+
     sem = self._start_sem
     notify_start_queue(self._deps.logger, on_queued, START_QUEUE_COLD_START)
     started = time.monotonic()

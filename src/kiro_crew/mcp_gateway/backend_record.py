@@ -50,7 +50,6 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from kiro_crew import platform_compat, process_identity
-from kiro_crew.atomic_write import atomic_write
 from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
@@ -217,6 +216,7 @@ async def write_loop(
     asked before a write is answered by it. Each ask left when the loop ends is
     answered ``False``, so no copy start waits on a writer that is gone. *write* is
     the writer's own ``atomic_write``, so a patch of it reaches both modes."""
+    from kiro_crew.atomic_write import atomic_write  # noqa: PLC0415 -- on only
     from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
 
     write = write or atomic_write
