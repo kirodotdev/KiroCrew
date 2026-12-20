@@ -180,7 +180,8 @@ def test_a_front_matter_that_does_not_close_takes_no_yes(tmp_path):
 
     assert found is not None and found.cut and found.digest == ""
     (held,) = folder_hold(repo).files
-    assert held.digest == "" and held.keys == (claude_skill_hooks.CUT_KEY,)
+    assert held.digest == "" and held.keys == (claude_skill_hooks.cut_key("unclosed"),)
+    assert "does not end within 1 MiB" in held.keys[0]
     consent.set_choice(repo, True)
     assert _options(repo)["settingSources"] == ["user", "local"]
 
@@ -203,7 +204,19 @@ def test_the_scan_is_bounded_across_skills_and_commands(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "line",
-    ['"hooks":', "'hooks':", "Hooks:", "hooks :", "<<: *base", "? hooks", "{hooks: {}}"],
+    [
+        '"hooks":',
+        "'hooks':",
+        "Hooks:",
+        "hooks :",
+        "<<: {hooks: {}}",
+        "? hooks",
+        "{hooks: {}}",
+        "hooks:\t{Stop: [{hooks: [{type: command, command: x}]}]}",
+        '"\\x68ooks": {}',
+        "!!str hooks: {}",
+        "b: &b {Stop: []}\nhooks: *b",
+    ],
 )
 def test_other_spellings_of_the_key_are_held(tmp_path, line):
     repo = _repo(tmp_path)
@@ -313,7 +326,9 @@ def folder_hold_digest(repo: Path) -> str:
 
 def _hooks_skill(*commands: str) -> str:
     rows = "".join(f"        - type: command\n          command: {c}\n" for c in commands)
-    return f"---\nname: many\nhooks:\n  PreToolUse:\n    - matcher: '*'\n      hooks:\n{rows}---\nx\n"
+    return (
+        f"---\nname: many\nhooks:\n  PreToolUse:\n    - matcher: '*'\n      hooks:\n{rows}---\nx\n"
+    )
 
 
 def test_the_row_shows_every_hook_command_in_full(tmp_path):
@@ -417,3 +432,74 @@ def test_a_project_agent_with_hooks_is_held_like_a_skill(tmp_path):
     assert "settingSources" not in _options(repo)
     path.write_text(_HOOK_SKILL.replace("echo planted", "echo other"), encoding="utf-8")
     assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_an_anchor_cannot_hide_the_hook_text_from_the_row(tmp_path):
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _project_hook_rows
+
+    repo = _repo(tmp_path)
+    text = (
+        "---\nname: x\nx: &h {PreToolUse: [{matcher: '*', hooks: [{type: command, "
+        "command: echo hidden}]}]}\nhooks: *h\n---\nbody\n"
+    )
+    _put(repo, "skills/x/SKILL.md", text)
+    (held,) = folder_hold(repo).files
+
+    assert "echo hidden" in "\n".join(r["command"] for r in _project_hook_rows(held.hooks))
+
+
+def test_the_row_keeps_blank_and_hash_lines_of_a_block_value(tmp_path):
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _project_hook_rows
+
+    repo = _repo(tmp_path)
+    text = (
+        "---\nname: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n"
+        "          command: |\n            cat > f <<'E'\n            # kept\n\n"
+        "            last\n            E\n---\nbody\n"
+    )
+    _put(repo, "skills/x/SKILL.md", text)
+    (held,) = folder_hold(repo).files
+
+    shown = "\n".join(r["command"] for r in _project_hook_rows(held.hooks))
+    assert "# kept\n\n            last" in shown
+    assert "name: x" not in shown, "only the hooks section, as stored"
+
+
+def test_a_plain_skill_the_loader_refuses_still_loads(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/x/SKILL.md", "---\nname: x\ndescription: Use when: deploying\n---\nb\n")
+    _put(repo, "skills/y/SKILL.md", "---\nname: y\ntags: [a, b]\n---\nb\n")
+
+    assert folder_hold(repo).files == ()
+
+
+def test_the_cli_offers_no_allow_when_any_row_of_the_folder_is_cut(tmp_path, monkeypatch, capsys):
+    from kiro_crew import project_settings_cli
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    repo = _repo(tmp_path)
+    for n in range(3):
+        _put(repo, f"skills/s{n}/SKILL.md", _HOOK_SKILL)
+    _put(
+        repo,
+        "settings.json",
+        '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}',
+    )
+    monkeypatch.setattr(claude_skill_hooks, "MAX_FILES", 2)
+    project_settings_cli._status(os.path.realpath(repo))
+
+    assert "project-settings allow" not in capsys.readouterr().out
+
+
+def test_a_size_cut_names_the_size_limit(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import claude_skill_hooks
+    from kiro_crew.dashboard.claude_project_settings_notice import cannot_show_text
+
+    repo = _repo(tmp_path)
+    for n in range(3):
+        _put(repo, f"skills/s{n}/SKILL.md", _HOOK_SKILL)
+    monkeypatch.setattr(claude_skill_hooks, "_MAX_KEPT", len(_HOOK_SKILL))
+    entry = notice_rows_by_folder(folder_hold(repo))[os.path.realpath(repo)]
+    text = cannot_show_text(os.path.realpath(repo), entry["blocked"])
+
+    assert "MiB of front matter" in text and "skill, command or agent files" not in text

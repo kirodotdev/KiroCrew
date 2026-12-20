@@ -596,7 +596,7 @@ def _held_skill_hooks(work_dir: Path) -> list[HeldFile]:
     Claude Code loads ``.claude/skills`` from each of those folders, so each is
     covered by its own folder's yes (:mod:`kiro_crew.agent_sdk.claude_skill_hooks`).
     """
-    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_KEY, SKILL_HOOKS_NAME, rows, scan
+    from kiro_crew.agent_sdk.claude_skill_hooks import SKILL_HOOKS_NAME, cut_key, rows, scan
 
     root = _git_root(work_dir)
     folders = [work_dir]
@@ -612,7 +612,9 @@ def _held_skill_hooks(work_dir: Path) -> list[HeldFile]:
         # them; the yes still covers the whole front matter. A line too long for a
         # row withholds the card's Turn on; the CLI shows it and can still allow it.
         shown, whole = rows(found.files)
-        keys = (CUT_KEY,) if found.cut else ("hooks",) if whole else ("hooks", UNREADABLE)
+        keys = (
+            (cut_key(found.cut),) if found.cut else ("hooks",) if whole else ("hooks", UNREADABLE)
+        )
         held.append(HeldFile("project", folder, path, keys, shown, (), found.digest))
     return held
 

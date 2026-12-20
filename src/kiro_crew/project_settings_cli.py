@@ -70,6 +70,12 @@ def _shown(value: object) -> str:
     return text.encode("unicode_escape").decode("ascii")
 
 
+def _cut_row(item: Any) -> bool:
+    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_PREFIX
+
+    return any(k.startswith(CUT_PREFIX) for k in item.keys)
+
+
 def _status(folder: str) -> int:
     from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
     from kiro_crew.security import redact_credentials
@@ -87,11 +93,14 @@ def _status(folder: str) -> int:
             print(f"   runs on {_shown(event)}: {_shown(redact_credentials(command)[0])}")
     # Each file is covered by its own folder's yes: a repository root's
     # settings.local.json by the root's, not the sub-folder's.
-    # A skills row whose scan was cut has no digest, so no allow covers it.
-    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_KEY
-
-    for owner in dict.fromkeys(str(item.folder) for item in held if CUT_KEY not in item.keys):
-        print(f"To let them load: kirocrew project-settings allow {_shown(shell_quoted(owner))}")
+    # A folder with a skills row whose scan was cut cannot load its project tier
+    # after an allow either: that row has no digest, so no allow is offered there.
+    cut = {str(item.folder) for item in held if _cut_row(item)}
+    for owner in dict.fromkeys(str(item.folder) for item in held):
+        if owner not in cut:
+            print(
+                f"To let them load: kirocrew project-settings allow {_shown(shell_quoted(owner))}"
+            )
     return 0
 
 
@@ -143,7 +152,7 @@ def _run(args: argparse.Namespace) -> int:
                 owner = project_hooks_consent.folder_key(item.folder) or str(item.folder)
                 fix = (
                     f" (run: kirocrew project-settings allow {_shown(shell_quoted(owner))})"
-                    if owner != key
+                    if owner != key and not _cut_row(item)
                     else ""
                 )
                 keys = ", ".join(_shown(k) for k in item.keys)

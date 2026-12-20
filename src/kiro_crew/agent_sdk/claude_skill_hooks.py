@@ -22,9 +22,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 #: The consent name for a folder's hook-declaring skills and commands
 #: (``project_hooks_consent.CLAUDE_SKILL_HOOKS``), shown as ``<folder>/.claude/skills``.
@@ -46,14 +46,25 @@ MAX_DIRS = 10000
 #: The longest text one card row shows uncut
 #: (``turn_spec_hooks._PROJECT_HOOK_COMMAND_CHARS``; a test keeps them equal).
 ROW_CHARS = 500
-#: The key a held row names when the scan could not check every file
-#: (:attr:`SkillHooks.cut`): no yes can cover it, so no step offers one.
-CUT_KEY = (
-    f"(more than {MAX_FILES} skill, command or agent files or {MAX_DIRS} folders, or a "
-    "front matter that does not end: cannot be approved)"
-)
+#: How every key a cut scan's row names starts (:func:`cut_key`).
+CUT_PREFIX = "(cannot be approved: "
 
-_KEY = re.compile(r"""(?:"([^"\\]*)"|'([^']*)'|([^\s:#'"?{\[\]}!&*%|>@`,-][^#]*?))[ ]*:(?:[ ]|$)""")
+
+def cut_key(reason: str) -> str:
+    """The key a held row names when the scan was cut for *reason*
+    (:attr:`SkillHooks.cut`): no yes can cover it, so no step offers one."""
+    why = {
+        "files": f"more than {MAX_FILES} skill, command or agent files",
+        "dirs": f"more than {MAX_DIRS} folders under commands and agents",
+        "kept": f"more than {_MAX_KEPT // (1024 * 1024)} MiB of front matter in files that set hooks",
+        "unclosed": f"a front matter that does not end within {_MAX_READ // (1024 * 1024)} MiB",
+    }.get(reason, "the files could not all be checked")
+    return f"{CUT_PREFIX}{why})"
+
+
+#: Front matter longer than this is not parsed; it is read as :func:`declares_hooks`
+#: reads one the loader refuses.
+_MAX_PARSE = 64 * 1024
 _FENCE = "---"
 #: Stands in for a frontmatter that does not close within :data:`_MAX_READ`.
 _UNCLOSED = "\0unclosed"
@@ -65,10 +76,9 @@ class SkillHooks:
 
     #: ``(path under .claude, frontmatter text)`` for each, sorted.
     files: tuple[tuple[str, str], ...]
-    #: The scan could not read every file whole (more than :data:`MAX_FILES`, more
-    #: than :data:`_MAX_KEPT` kept, or a front matter that does not close within
-    #: :data:`_MAX_READ`): no yes can cover the folder.
-    cut: bool = False
+    #: Why the scan could not read every file whole (a :func:`cut_key` reason), or
+    #: ``""``: no yes can cover a cut folder.
+    cut: str = ""
 
     @property
     def digest(self) -> str:
@@ -125,39 +135,82 @@ def frontmatter(raw: bytes) -> str | None:
     return _UNCLOSED if len(raw) > _MAX_READ else None
 
 
+def _clean_mapping(text: str) -> tuple[Any, bool]:
+    """``(composed root node, True)`` when *text* parses as YAML with no anchor, alias
+    or explicit tag, else ``(None, False)``. The loader is bounded by
+    :data:`_MAX_PARSE` and the nesting cap."""
+    import yaml  # type: ignore[import-untyped]
+
+    from kiro_crew.yaml_safe import NestingCappedSafeLoader
+
+    if len(text) > _MAX_PARSE:
+        return None, False
+    loader = NestingCappedSafeLoader(text)
+    try:
+        while not loader.check_event(yaml.events.StreamEndEvent):
+            event = loader.get_event()
+            if isinstance(event, yaml.events.AliasEvent) or getattr(event, "anchor", None):
+                return None, False
+            if getattr(event, "tag", None) is not None:
+                return None, False
+    except yaml.YAMLError:
+        return None, False
+    finally:
+        loader.dispose()
+    loader = NestingCappedSafeLoader(text)
+    try:
+        node = loader.get_single_node()
+        if node is not None:
+            loader.construct_document(node)  # merge keys and escapes resolve here
+        return node, True
+    except yaml.YAMLError:
+        return None, False
+    finally:
+        loader.dispose()
+
+
+def _hook_key(key: Any) -> bool:
+    return "hooks" in str(key).lower() or str(key) == "<<"
+
+
 def hook_lines(text: str) -> str:
-    """The lines of frontmatter *text* that set ``hooks``, or may (see module), with
-    their values; ``""`` when none do. The card shows these, not the whole text."""
+    """What the card shows for frontmatter *text*, or ``""`` when it sets no hooks.
+
+    *text* is read with a YAML loader. When it parses with no anchor, alias or
+    explicit tag, it sets hooks when a top-level key reads ``hooks`` in any case (or
+    holds it, or is a ``<<`` merge key), and the card shows those keys' lines as
+    stored. Otherwise (it does not parse, or an anchor could make a short line stand
+    for another) it sets hooks when its raw text holds ``hooks`` in any case or a
+    backslash escape, which could spell it; the card then shows the whole text.
+    """
     if text == _UNCLOSED:
         return text
-    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
-    if not lines:
+    node, clean = _clean_mapping(text)
+    if not clean:
+        return text if "hooks" in text.lower() or "\\" in text else ""
+    import yaml  # type: ignore[import-untyped]
+
+    if not isinstance(node, yaml.MappingNode):
+        # Not a mapping, so it names no settings; held only if it names hooks at all.
+        return text if "hooks" in text.lower() else ""
+    lines = text.split("\n")
+    spans = [
+        (k.start_mark.line, v.end_mark.line if v.end_mark.column else v.end_mark.line - 1)
+        for k, v in node.value
+        if _hook_key(k.value if isinstance(k, yaml.ScalarNode) else k)
+    ]
+    if not spans:
         return ""
-    indent = len(lines[0]) - len(lines[0].lstrip(" "))
+    if node.flow_style:
+        return text
     kept: list[str] = []
-    taking = have_key = False
-    for line in lines:
-        lead = len(line) - len(line.lstrip(" "))
-        item = line[lead:] == "-" or line[lead:].startswith("- ")
-        if lead > indent or (lead == indent and have_key and item):
-            # A value's own lines, or an indentless list under the key before.
-            if taking:
-                kept.append(line)
-            continue
-        match = _KEY.match(line, lead) if lead == indent else None
-        if match is None:
-            taking = True
-        else:
-            have_key = True
-            key = next(g for g in match.groups() if g is not None).strip().lower()
-            taking = key in ("hooks", "<<")
-        if taking:
-            kept.append(line)
+    for start, end in spans:
+        kept.extend(lines[start : max(start, end) + 1])
     return "\n".join(kept)
 
 
 def declares_hooks(text: str) -> bool:
-    """Whether frontmatter *text* sets a top-level ``hooks`` key, or may (see module)."""
+    """Whether frontmatter *text* sets a top-level ``hooks`` key, or may (see :func:`hook_lines`)."""
     return bool(hook_lines(text))
 
 
@@ -177,8 +230,8 @@ def _inside(real: str, bound: str) -> bool:
         return False
 
 
-def _candidates(claude: Path, bound: str) -> tuple[list[Path], bool]:
-    """The skill, command and agent files under *claude*, and whether the scan was cut.
+def _candidates(claude: Path, bound: str) -> tuple[list[Path], str]:
+    """The skill, command and agent files under *claude*, and why the scan was cut (or ``""``).
 
     The command and agent walks follow links like Claude Code does, but only into
     folders inside *bound* (the repository): shortcut: a link out of the repository
@@ -192,7 +245,7 @@ def _candidates(claude: Path, bound: str) -> tuple[list[Path], bool]:
             if entry.is_dir():
                 found.append(entry / "SKILL.md")
                 if len(found) > MAX_FILES:
-                    return [], True
+                    return [], "files"
     except OSError:
         pass
     found.sort()
@@ -207,15 +260,15 @@ def _candidates(claude: Path, bound: str) -> tuple[list[Path], bool]:
                 continue
             seen.add(real)
             if len(seen) > MAX_DIRS:
-                return found, True
+                return found, "dirs"
             dirs.sort()
             for name in sorted(names):
                 if name.endswith(".md"):
                     count += 1
                     if count > MAX_FILES:
-                        return found, True
+                        return found, "files"
                     found.append(Path(root, name))
-    return found, False
+    return found, ""
 
 
 def scan(folder: Path) -> SkillHooks | None:
@@ -234,7 +287,7 @@ def scan(folder: Path) -> SkillHooks | None:
     try:
         bound = os.path.realpath(_git_root(folder) or folder)
     except (OSError, RuntimeError):
-        return SkillHooks((), True)
+        return SkillHooks((), "dirs")
     paths, cut = _candidates(claude, bound)
     files: list[tuple[str, str]] = []
     kept = 0
@@ -250,7 +303,7 @@ def scan(folder: Path) -> SkillHooks | None:
         kept += len(text)
         if text == _UNCLOSED or kept > _MAX_KEPT:
             # Not read whole, so no digest can stand for it: held, and no yes covers it.
-            return SkillHooks((), True)
+            return SkillHooks((), "unclosed" if text == _UNCLOSED else "kept")
         files.append((path.relative_to(claude).as_posix(), text))
     if not files and not cut:
         return None
