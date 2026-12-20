@@ -5367,12 +5367,13 @@ generation moved other than by the delete's own teardown, a turn is running on t
 or a live slot owns it. A session that merely exists is no proof of a successor: a
 channel chat's session outlives its tab. A `dashboard:<channel stem>` entry can be the
 channel chat's older spelling or a dashboard chat of that name; the binding's nonce
-tells them apart, since links are no longer made under the older spelling. With one it
-goes with the dashboard chat's own transcript, without one with the channel chat's. An
-inbound link released this way announces the detach in its channel, as the delete of an
-open chat does. The delete routes await the map's save before they answer; a save that
-fails answers 503 `channel_link_release_unsaved`, stays owed, and is retried by the next
-delete, also of the row already gone. Closing a chat never releases its link.
+tells them apart, since a channel chat's link is made under its channel key only. With
+one it goes with the dashboard chat's own transcript, without one with the channel
+chat's. An inbound link released this way announces the detach in its channel, as the
+delete of an open chat does. The delete routes await the map's save before they answer;
+a save that fails answers 503 `channel_link_release_unsaved`, stays owed, and is retried
+by the next delete, also of the row already gone. Closing a chat never releases its
+link.
 
 Chat pins, work ledgers, and per-session autocompact overrides are preserved.
 They are independent stores that can be claimed by a transcript created or

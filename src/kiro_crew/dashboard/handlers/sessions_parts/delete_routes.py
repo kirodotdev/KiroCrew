@@ -209,21 +209,25 @@ async def _delete_claimed_session(
         # Also unsaved: it reports the removed slot, which the session map does not hold.
         state.push_slots_update()
     if not saved:
-        return web.json_response({"ok": False, **_LINK_RELEASE_UNSAVED}, status=503)
+        return web.json_response(
+            {
+                "ok": False,
+                "error": _LINK_RELEASE_UNSAVED,
+                "code": "channel_link_release_unsaved",
+            },
+            status=503,
+        )
     if ok:
         state.push_refresh("history")
     return web.json_response({"ok": ok})
 
 
-#: The 503 body of a delete whose session-map changes did not reach the disk. The row stays
-#: listed until a retry lands them, so the history refresh is withheld with it.
-_LINK_RELEASE_UNSAVED = {
-    "error": (
-        "The session map could not be saved, so a channel link of the deleted chat may come "
-        "back after a restart. Delete again to retry."
-    ),
-    "code": "channel_link_release_unsaved",
-}
+#: The 503 message of a delete whose session-map changes did not reach the disk. The row
+#: stays listed until a retry lands them, so the history refresh is withheld with it.
+_LINK_RELEASE_UNSAVED = (
+    "The session map could not be saved, so a channel link of the deleted chat may come "
+    "back after a restart. Delete again to retry."
+)
 
 
 async def _session_map_saved(state: DashboardState, context: str) -> bool:
@@ -418,15 +422,28 @@ async def _clear_history_rows(
     )
     # ``ok`` means nothing clearable was left behind: an undeletable row stays on
     # disk exactly as a failed one does, so either one makes the clear partial.
-    counts = {
-        "cleared": count,
-        "skipped": skipped,
-        "failed": failed,
-        "undeletable": undeletable,
-    }
     if not saved:
-        return web.json_response({"ok": False, **_LINK_RELEASE_UNSAVED, **counts}, status=503)
-    return web.json_response({"ok": failed == 0 and not undeletable, **counts})
+        return web.json_response(
+            {
+                "ok": False,
+                "error": _LINK_RELEASE_UNSAVED,
+                "code": "channel_link_release_unsaved",
+                "cleared": count,
+                "skipped": skipped,
+                "failed": failed,
+                "undeletable": undeletable,
+            },
+            status=503,
+        )
+    return web.json_response(
+        {
+            "ok": failed == 0 and not undeletable,
+            "cleared": count,
+            "skipped": skipped,
+            "failed": failed,
+            "undeletable": undeletable,
+        }
+    )
 
 
 #: ``work_ledger_conductor.CODE_WORKER_RELEASE_UNRECORDED``, spelled here so the handlers

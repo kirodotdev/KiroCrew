@@ -471,8 +471,8 @@ def _read_channel_links(
     (``SessionMap._mirror_key``) or the row of a dashboard chat that was given such a
     name. A transcript of the row's own name does not tell them apart: an upgraded
     install can hold the channel chat's old tab copy under it. The binding's nonce does.
-    Links are no longer made under the legacy spelling, so one with a nonce is a
-    dashboard chat's own and goes with that chat's transcript (one exception: a resume
+    A channel chat's link is made under its channel key only, so one with a nonce here is
+    a dashboard chat's own and goes with that chat's transcript (one exception: a resume
     pick that was rolled back re-creates the legacy row it displaced with a nonce). One
     without goes with the channel chat, or with the last transcript of the two.
     """
