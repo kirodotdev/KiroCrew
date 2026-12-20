@@ -424,22 +424,61 @@ def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
         for key in loose:
             if key not in held:
                 held.append(key)
-            for spelling in _SPELLINGS.get(key, (key,)):
+            targets = _write_spellings(key, _deep_merge(*map(copy.deepcopy, sides())))
+            for spelling in targets:
                 path = spelling.split(".")
                 for name, doc in installed.items():
                     if attempt or _get(doc, path) is not _ABSENT:
                         # This install's value from the same file (removed where that
                         # file has none), so a value set only in the overlay, such as
                         # a channel token, is never copied into config.json.
-                        _set(doc, path, _get(live.get(name, {}), path))
+                        _set(doc, path, _live_value(live.get(name, {}), key, spelling))
             if attempt and _KINDS.get(key) != ANY and _get(ours_raw, key.split(".")) is _ABSENT:
                 # Still looser and this install sets no value of its own there: name the
                 # value it loads where it wins (a legacy section, a masked parent, a
                 # default). A value it does set was just written back above.
-                _set(winning, key.split("."), json.loads(_canon(_loaded_value(ours, key))))
+                leaf = key.rsplit(".", 1)[-1]
+                where = next((t for t in targets if t.rsplit(".", 1)[-1] == leaf), key)
+                _set(winning, where.split("."), json.loads(_canon(_loaded_value(ours, key))))
     if loose_keys():
         raise Unsettled([k for k in HELD_KEYS if k in held])
     return [k for k in HELD_KEYS if k in held]
+
+
+def _section(spelling: str) -> str:
+    return spelling.rsplit(".", 1)[0] if "." in spelling else ""
+
+
+def _write_spellings(key: str, archive: dict) -> list[str]:
+    """The spellings of *key* a write-back may set in the archive's documents (merged as
+    *archive*): those in a section the archive already has, else those in the canonical
+    one. A section alias the archive does not use (``wecom`` beside its ``wechat``) is
+    never created, since the loader reads one section whole and a new one would hide
+    every other value the archive set in the section it uses."""
+    spellings = _SPELLINGS.get(key, (key,))
+    present = [
+        s
+        for s in spellings
+        if not _section(s) or isinstance(_get(archive, _section(s).split(".")), dict)
+    ]
+    canonical = _section(spellings[0])
+    return present or [s for s in spellings if _section(s) == canonical]
+
+
+def _live_value(doc: dict, key: str, spelling: str) -> Any:
+    """This install's raw value for *spelling* in one of its files: under that spelling,
+    else under another section's spelling of the same field (``wecom.ws_url`` for
+    ``wechat.ws_url``), canonical first. ``_ABSENT`` when the file sets none."""
+    value = _get(doc, spelling.split("."))
+    if value is not _ABSENT:
+        return value
+    leaf = spelling.rsplit(".", 1)[-1]
+    for other in _SPELLINGS.get(key, (key,)):
+        if other.rsplit(".", 1)[-1] == leaf and _section(other) != _section(spelling):
+            value = _get(doc, other.split("."))
+            if value is not _ABSENT:
+                return value
+    return _ABSENT
 
 
 def sets_key(docs: Any, key: str) -> bool:

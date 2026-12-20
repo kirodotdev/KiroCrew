@@ -2020,7 +2020,9 @@ neither its loaded value nor a direction: any change to or from it keeps this in
 value, and the same value on both sides restores as it is. A held key is
 rewritten in each installed document to this install's raw value from the same file
 (removed where that file sets none, so a value only the overlay sets, such as a channel
-token, is never copied into `config.json`) under each spelling the loader reads, and
+token, is never copied into `config.json`) under each spelling the loader reads in a
+section the archive already uses (`_write_spellings`: a legacy `wechat` archive gets
+`wechat.ws_url`, never a new `wecom` section the loader would read instead), and
 the archive side is loaded again; a key still looser gets this
 install's loaded value written into the layer the loader reads last
 (`config.local.json` when installed). When four passes do not settle it

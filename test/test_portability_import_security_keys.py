@@ -761,6 +761,78 @@ def test_a_held_channel_endpoint_is_sent_to_the_config_file(tmp_path):
     )
 
 
+def test_a_legacy_wechat_backup_keeps_wecom_on_with_the_endpoint_held(tmp_path):
+    """The endpoint is written back into the archive's ``wechat`` section, never into a
+    new ``wecom`` one the loader would read instead of everything else the backup set."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    ours = {"wecom": {"enabled": True, "ws_url": "wss://wecom.custom.example/ws"}}
+    (mc / "config.json").write_text(json.dumps(ours))
+    users = [{"userid": "u9", "name": "Nine"}]
+    archive = {
+        "wechat": {"enabled": True, "ws_url": "wss://other.example/ws", "allowed_users": users}
+    }
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    installed = json.loads((mc / "config.json").read_text())
+    assert "wecom" not in installed
+    assert _loaded(mc, "wecom.ws_url") == "wss://wecom.custom.example/ws"
+    assert _loaded(mc, "wecom.enabled") is True
+    assert _loaded(mc, "wecom.allowed_users") == users
+    assert summary["security_settings_kept"] == ["wecom.ws_url"]
+
+
+#: Every alias the loader maps a held key from, with a sibling in the same section
+#: that the hold must leave as the archive set it: (key, alias, this install's value,
+#: the archive's value, sibling, the archive's sibling value).
+_ALIAS_CASES = [
+    (key, alias, *values)
+    for key, spellings in holdback._SPELLINGS.items()
+    if key not in holdback._TAILNET_IDENTITY
+    for alias in spellings[1:]
+    for values in [
+        {
+            "agent.dangerously_skip_permissions": (False, True, "model", "m"),
+            "wecom.enabled": (False, True, "allowed_users", [{"userid": "u9", "name": "N"}]),
+            "wecom.ws_url": (
+                "wss://wecom.custom.example/ws",
+                "wss://other.example/ws",
+                "allowed_users",
+                [{"userid": "u9", "name": "N"}],
+            ),
+        }[key]
+    ]
+]
+
+
+@pytest.mark.parametrize(
+    "key,alias,ours,theirs,sibling,their_sibling", _ALIAS_CASES, ids=[c[1] for c in _ALIAS_CASES]
+)
+def test_a_held_alias_is_written_where_the_archive_set_it(
+    tmp_path, key, alias, ours, theirs, sibling, their_sibling
+):
+    """After Replace the loader reads the held key as this install's and every other
+    value of that section as the archive's: no write moves which section it reads."""
+    section = alias.rsplit(".", 1)[0]
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    live = _doc({key: ours, "wecom.enabled": True} if key == "wecom.ws_url" else {key: ours})
+    (mc / "config.json").write_text(json.dumps(live))
+    archive = _doc({alias: theirs, f"{section}.{sibling}": their_sibling})
+    if key == "wecom.ws_url":
+        archive = _doc(
+            {alias: theirs, f"{section}.enabled": True, f"{section}.{sibling}": their_sibling}
+        )
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    canonical_section = key.rsplit(".", 1)[0]
+    assert _loaded(mc, key) == ours
+    assert _loaded(mc, f"{canonical_section}.{sibling}") == their_sibling
+    assert key in summary["security_settings_kept"]
+
+
 def test_a_trusted_app_cannot_be_rebound_to_another_repository(tmp_path):
     mc = tmp_path / "mc"
     mc.mkdir()
