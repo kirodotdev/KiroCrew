@@ -47,8 +47,8 @@ def release_session(stub: str, session_keys: Iterable[str]) -> None:
     (a resume) may have claimed before this life's revoke landed.
     """
     from kiro_crew.mcp_gateway import folder_scope_fabric  # noqa: PLC0415
-    from kiro_crew.mcp_gateway import gatewayd as facade  # noqa: PLC0415
     from kiro_crew.mcp_gateway import http_front  # noqa: PLC0415
+    from kiro_crew.mcp_gateway import gatewayd as facade  # noqa: PLC0415
 
     bound = facade._TOKEN_BINDINGS.pop(stub, None)
     facade._AGENT_BINDINGS.pop(stub, None)
