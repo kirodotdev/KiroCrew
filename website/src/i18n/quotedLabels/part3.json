@@ -1,0 +1,10 @@
+[
+  {
+    "message": "pages.developer.kasBundleCard.route_auto_kiro_cli_signed_out",
+    "label": "pages.developer.kasBundleCard.engine_kiro_cli"
+  },
+  {
+    "message": "pages.developer.kasBundleCard.route_auto_no_kiro_cli",
+    "label": "pages.developer.kasBundleCard.engine_kiro_cli"
+  }
+]

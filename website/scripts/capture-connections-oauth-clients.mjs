@@ -170,7 +170,7 @@ async function capture(theme) {
   await page.locator('#connection-asana[data-state="needs-configuration"]').waitFor({ state: 'visible' })
   await configured.scrollIntoViewIfNeeded()
   await configured.getByRole('button', { name: 'GitHub prerequisites' }).click()
-  await page.getByText(/The GitHub consent page names that app\. Approve it to continue/).first()
+  await page.getByText(/GitHub consent page names that app\. Approve it to continue/).first()
     .waitFor({ state: 'visible', timeout: 5000 })
   await shot('4-gallery-configured-with-prerequisite')
   STATUS_ROWS[0].needsClientConfig = true
