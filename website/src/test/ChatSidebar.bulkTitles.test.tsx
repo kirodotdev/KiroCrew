@@ -26,7 +26,11 @@ vi.mock('framer-motion', async () => {
       }
       return React.createElement(tag, { ...clean, ref }, props.children as React.ReactNode)
     })
-  const motion = new Proxy({}, { get: (_t, tag: string) => make(tag) })
+  const cache = new Map<string, unknown>()
+  const motion = new Proxy({}, { get: (_t, tag: string) => {
+    if (!cache.has(tag)) cache.set(tag, make(tag))
+    return cache.get(tag)
+  } })
   return {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
@@ -135,6 +139,7 @@ async function openPanel() {
 
 beforeEach(() => {
   localStorage.clear()
+  mocks.chatSlotsGenerateTitles.mockReset()
   mocks.chatFolders.mockResolvedValue([])
   mocks.chatTags.mockResolvedValue([])
   mocks.tagColumns.mockResolvedValue([])
