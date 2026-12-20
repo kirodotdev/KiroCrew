@@ -65,13 +65,16 @@ class Decision:
 
     ``rule`` and ``layer`` name *why* — used by the audit record (Phase 8) and
     by ``policy explain`` (Phase 10).  ``permitted`` is the only field callers
-    must branch on.
+    must branch on.  ``profile`` names the active profile that was resolved for
+    the query, so a refusal message can name the profile that actually decided
+    without resolving the store a second time.
     """
 
     permitted: bool
     reason: str
     rule: str = ""  # rule1-allow | rule1-deny | rule2-intersect | ordinal | gate | default
     layer: str = ""  # policy | profile | both | default
+    profile: str = ""  # resolved profile's name when a profile was resolved, else ""
     # The governed item this outcome is ABOUT. One gate query can carry several
     # identities for a single call (a prose title plus a trusted tool name plus an
     # MCP reference), so a denial has to say WHICH one it denied or the audit

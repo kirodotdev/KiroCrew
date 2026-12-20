@@ -2941,7 +2941,12 @@ read-your-writes should add it deliberately, with its own tests.
   lists only the name refuses it; an unnamed list permits every
   hook, a refused PreToolUse hook still
   blocks the tool, and a listed hook still meets the shell deny list and the
-  sandbox; `hook_event_governance.hook_refusal`). A hook its names admit is then
+  sandbox; `hook_event_governance.hook_refusal`). `resolve` stamps the resolved
+  profile's name on `Decision.profile`; the event, hooks-list and commands-list
+  refusals name the refusing layer and, when a profile refused, that profile's
+  name, matching `policy explain` for the same session. A fail-closed evaluation
+  failure is reported as fail-closed, not attributed to the security policy. A
+  hook its names admit is then
   asked as `commands:<command>` for the row's inner `commands` list
   (`_command_refusal`): the list names whole command strings, matched by the
   `exact` matcher (`governance_parts.matching._match_exact`), where the item is
@@ -2962,8 +2967,9 @@ read-your-writes should add it deliberately, with its own tests.
   `~` match only as written, any added word, separator, space or newline is
   another command, and `*`, `?` and `[` match themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
   other. `run_script_hook` hands it the command it read once and spawns. The
-  refusal names the hook and `capabilities.script_hooks.scopes.commands`, never
-  the command. Each command decision writes one audit row
+  refusal names the hook, `capabilities.script_hooks.scopes.commands`, and the
+  refusing layer and profile name, never the command. Each command decision writes
+  one audit row
   (`_audit_command_decision`): `commands:<hook name>`, the hook's event, the
   outcome and the rule and layer that decided, never the command, which can
   carry a secret. An unnamed list permits every command, and a hook with no

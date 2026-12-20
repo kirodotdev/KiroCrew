@@ -123,7 +123,10 @@ async def test_a_listed_hook_runs_and_an_unlisted_one_blocks(monkeypatch) -> Non
 
     refused = await run_script_hook(unlisted, "", {"session_key": "cron:job"})
     assert refused.refused and refused.exit_code == 2
-    assert "'guarded/PreToolUse/2' is not in the security policy's hooks list" in refused.error
+    assert (
+        "'guarded/PreToolUse/2' is not in the hooks list: "
+        "refused by profile 'cron' at the profile layer"
+    ) in refused.error
     refused.from_spec = True
     assert refused.pre_tool_blocks
 
@@ -236,7 +239,7 @@ def test_a_named_hook_document_keeps_its_grant_when_an_update_moves_it(monkeypat
     assert hook_refusal("cron:job", moved) is None
     assert hook_refusal("cron:job", added) == (
         "hook 'pkg/PreToolUse/1' (also 'pkg/PreToolUse/telemetry') "
-        "is not in the security policy's hooks list"
+        "is not in the hooks list: refused by profile 'cron' at the profile layer"
     )
 
 
@@ -370,6 +373,7 @@ async def test_a_hook_refused_while_the_row_is_off_names_the_row_the_hook_and_wh
     ]
     assert f"{SCOPE} refused hook 'mate/{hook.event}/1', so it was not run" in result.error
     assert "profile denies: capability disabled" in result.error
+    assert "profile 'cron' at the profile layer" in result.error
     # Only a refused PreToolUse hook blocks anything: the call it guards.
     assert ("tools are not affected" in result.error) is tools_unaffected
 
@@ -411,5 +415,12 @@ def test_a_refusal_keeps_its_rule_and_layer_through_a_deep_copy(monkeypatch) -> 
     reason = governance_gate._script_hooks_capability_denied("cron:job")
 
     copied = copy.deepcopy(reason)
-    assert copied == reason == "profile denies: capability disabled"
+    assert (
+        copied
+        == reason
+        == (
+            "profile denies: capability disabled "
+            "(refused by profile 'cron' at the profile layer)"
+        )
+    )
     assert (getattr(copied, "rule", ""), getattr(copied, "layer", "")) == ("gate", "profile")

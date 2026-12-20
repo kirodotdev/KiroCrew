@@ -652,10 +652,12 @@ of a policy or profile, such as the one bound to scheduled jobs, takes an inner
 
 An agent spec's hook is named `<agent>/<Event>/<n>`, where `n` is the `#n` in
 the name the log gives it (`my-agent spec hook (PreToolUse #2)`). A Hooks-page
-hook is named by its name. The refusal prints the exact name to copy. A hook
+hook is named by its name. The refusal prints the exact name to copy, and says
+which layer refused and, when a profile refused, its name (the same profile and
+layer `kirocrew policy explain` reports for the hook's session). A hook
 the list leaves out is refused, and a refused `preToolUse` hook blocks the
 call. While the row is off, every hook is refused, and the refusal the agent
-reads names the row and the hook; for any event but `preToolUse` it also says
+reads names the row, the hook and any refusing profile; for any event but `preToolUse` it also says
 tools are not affected. With no `hooks` list every hook runs. The list only decides whether a
 hook runs: a listed hook still meets the blocked-commands list and the sandbox,
 as in a chat. The number is the hook's place in the spec, so reordering the
@@ -703,7 +705,8 @@ and `~user` match only as written), and `*`, `?` and `[` are plain
 characters. On Windows `~` is not expanded: write the entry exactly as the
 hook's command is written. A command with anything added (`; other`, a second line, an extra
 space) is another command and is refused, and a refused `preToolUse` hook
-blocks the call. Both lists must let a hook run when both are present. The
+blocks the call. The refusal names the refusing layer and, for a profile, its
+name, never the command. Both lists must let a hook run when both are present. The
 list checks the command, not the program it starts, so list only programs you
 trust, and write the command as the agent file spells it. Use it as an allow
 list: in `deny` mode it refuses only that exact string, and a trailing space

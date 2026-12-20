@@ -217,6 +217,7 @@ def resolve(
     policy_dec = _query_level(policy_control, scope, item)
     if from_baseline:
         policy_dec = replace(policy_dec, reason=f"{_BASELINE_REASON}: {policy_dec.reason}")
+    profile_name = profile.name if profile is not None else ""
     profile_control = profile.get(scope) if profile is not None else None
     if not policy_dec.permitted:
         # Same provenance rule as ``_AndRuleset.permits``: a policy allow-mode
@@ -228,6 +229,7 @@ def resolve(
             f"policy denies: {policy_dec.reason}",
             rule=policy_dec.rule,
             layer="policy",
+            profile=profile_name,
             explicit_deny=policy_dec.explicit_deny
             or (not _below.permitted and _below.explicit_deny),
         )
@@ -239,6 +241,7 @@ def resolve(
             f"profile denies: {(profile and profile.fallback_reason) or profile_dec.reason}",
             rule=profile_dec.rule,
             layer="profile",
+            profile=profile_name,
             explicit_deny=profile_dec.explicit_deny,
         )
 
@@ -251,7 +254,7 @@ def resolve(
             else "profile" if profile_control is not None else "default"
         )
     )
-    return Decision(True, "permitted", rule="rule2-intersect", layer=layer)
+    return Decision(True, "permitted", rule="rule2-intersect", layer=layer, profile=profile_name)
 
 
 def _mcp_title_restates_ref(tool_title: str, mcp_ref: str) -> bool:

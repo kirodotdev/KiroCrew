@@ -75,8 +75,30 @@ def event_refusal(session_key: str, event: str) -> "str | None":
         logger.debug("hook event governance unavailable", exc_info=True)
         return "script_hooks governance unavailable (fail-closed)" if lts else None
     if not getattr(decision, "permitted", False):
-        return PolicyRefusal(f"hook event {event!r} refused by the security policy", decision)
+        layer = str(getattr(decision, "layer", "") or "")
+        if layer == "policy":
+            reason = f"hook event {event!r} refused by the security policy (policy layer)"
+        elif layer == "profile":
+            reason = f"hook event {event!r} refused by {_refusing_layer(decision)}"
+        else:
+            reason = f"hook event {event!r} refused by governance (fail-closed)"
+        return PolicyRefusal(reason, decision)
     return None
+
+
+def _refusing_layer(decision: object) -> str:
+    """The layer that refused, with the profile's name when a profile did.
+
+    Reads the decision resolved for this check, so it names the profile that
+    actually decided (the same profile and layer ``policy explain`` reports).
+    """
+    layer = str(getattr(decision, "layer", "") or "")
+    if layer == "profile":
+        profile = str(getattr(decision, "profile", "") or "")
+        return f"profile {profile!r} at the profile layer" if profile else "the profile layer"
+    if layer == "policy":
+        return "the policy layer"
+    return "the governance layer"
 
 
 def _spec_place(hook: object) -> "tuple[str, int] | None":
@@ -232,9 +254,18 @@ def _name_refusal(
     if binding or not any(getattr(d, "permitted", False) for d in decisions):
         also = f" (also {stable!r})" if stable else ""
         # Who refused: a binding refusal, else the first name's (every name refused).
+        decision = (binding or decisions)[0]
+        layer = str(getattr(decision, "layer", "") or "")
+        where = "the security policy's hooks list" if layer == "policy" else "the hooks list"
+        if layer in ("policy", "profile"):
+            reason = (
+                f"hook {name!r}{also} is not in {where}: " f"refused by {_refusing_layer(decision)}"
+            )
+        else:
+            reason = f"hook {name!r}{also} is not in {where}"
         return PolicyRefusal(
-            f"hook {name!r}{also} is not in the security policy's hooks list",
-            (binding or decisions)[0],
+            reason,
+            decision,
         )
     if command is None:
         command = str(getattr(hook, "command", "") or "")
@@ -296,4 +327,7 @@ def _command_refusal(command: str, name: str, ask: Callable[[str, str], object])
     decision = ask(f"commands:{command}", name)
     if getattr(decision, "permitted", False):
         return None
-    return PolicyRefusal(f"hook {name!r} is not in {COMMANDS_LIST}", decision)
+    reason = f"hook {name!r} is not in {COMMANDS_LIST}"
+    if str(getattr(decision, "layer", "") or "") in ("policy", "profile"):
+        reason = f"{reason}: refused by {_refusing_layer(decision)}"
+    return PolicyRefusal(reason, decision)
