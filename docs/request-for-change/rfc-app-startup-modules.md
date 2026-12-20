@@ -240,8 +240,10 @@ layout. `main.tsx` mounts `App` on every route except `/worlds-popout`, inside t
 and behind `KiroPrerequisiteGate` (through `DashboardBootstrap` in
 `website/src/components/DashboardBootstrap.tsx`), so startup components run on every dashboard route and
 never before the dashboard's prerequisites pass. The host renders nothing in the pop-out
-and embed frames `App` also serves, in an embedded instance pane (`isEmbeddedPane`), or in
-a non-owner session, such as one a Telegram, Teams or Webex allowlist link opens
+and embed frames `App` also serves, or in a non-owner session. An embedded instance pane
+(`isEmbeddedPane`) is the remote crew's full dashboard in a frame, so it mounts what that
+remote gateway admits: the host's own startup modules cannot reach into the frame. A
+non-owner session is one that a Telegram, Teams or Webex allowlist link opens
 (`src/kiro_crew/dashboard/websocket_hub.py`). It reads the installed-app list through
 `useInstalledApps` (`website/src/hooks/panelTabRegistry.ts`) and renders one component per
 admitted app, keyed by name and version:

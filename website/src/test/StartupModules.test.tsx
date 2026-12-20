@@ -257,15 +257,23 @@ describe('StartupModules', () => {
     expect(state.cleanups).toEqual(['ghost'])
   })
 
-  it.each([
-    ['a safe reload', () => { state.safe = true }],
-    ['an embedded instance pane', () => { state.embedded = true }],
-  ])('mounts nothing on %s', async (_label, arrange) => {
-    arrange()
+  it('mounts nothing on a safe reload', async () => {
+    state.safe = true
     state.apps = [app('ghost', {})]
     renderWithProviders(<StartupModules />)
     await settle()
     expect(state.imports).toEqual([])
+  })
+
+  it('mounts admitted apps inside an embedded instance pane, as in a top-level tab', async () => {
+    // A pane is the remote crew's own dashboard in a frame; the host's startup
+    // modules cannot reach into it, so the pane mounts what its gateway admits.
+    state.embedded = true
+    state.apps = [app('ghost', {})]
+    renderWithProviders(<StartupModules />)
+    await settle()
+    expect(state.imports).toEqual(['/apps/ghost/ui/startup.mjs'])
+    expect(screen.getByTestId('startup-ghost')).toBeInTheDocument()
   })
 
   it('asks the leave guard before the failed-app notice link navigates away', async () => {

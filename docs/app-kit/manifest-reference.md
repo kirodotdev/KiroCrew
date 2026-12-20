@@ -641,7 +641,8 @@ all of these hold:
   owner decisions, hidden by the agent sandbox in every mode. The approval command
   refuses to run inside an agent's shell.
 - The request comes from the owner's dashboard. A page loaded with `?safe=1`
-  and an embedded instance pane mount none.
+  mounts none. An embedded instance pane is the remote crew's own dashboard, so it
+  mounts the apps that remote gateway admits, the same as a top-level tab there.
 
 A gateway older than this field drops it, so the app installs and works as a
 page-only app there; one that also requires signatures refuses a signed manifest
