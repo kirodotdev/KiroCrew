@@ -10,7 +10,8 @@ import {
 import { inspectorOn, devLog } from '../../../dev/scrollInspector'
 import { type SelectionEndpoints, restoreEndpointToTranscript, rowEndpoints, nextRetainedRange } from '../../../utils/selectionRetention'
 import { useVirtualChat } from '../../../hooks/virtualizer/useVirtualChat'
-import { slashRefusal, type RefusedPressAction } from './turnActions'
+import { slashRefusal, type RefusedPressAction } from '../refusedPressTitles'
+import type { SlashStage } from '../ChatInput'
 import { rowHeightFeatures, ROW_HEIGHT_PRIOR } from '../../../utils/rowHeightFeatures'
 
 // The walk's gates and tunings live in pagination.ts so the pane transcript's
@@ -588,8 +589,9 @@ export function useTranscriptPaging({
   }, [activeSlot, setPinExpanded, setPinned])
 
   // Stable: setRefusedPress never changes, so the steer callback is not rebuilt.
-  const reportSlashRefusal = useCallback((res: { stage?: 'open' | 'turn' | 'agent' | 'fork'; error?: string }) => {
-    setRefusedPress(slashRefusal(res))
+  // `null` takes the notice down (a /workflow-* command went through).
+  const reportSlashRefusal = useCallback((res: { stage?: SlashStage; error?: string } | null) => {
+    setRefusedPress(res ? slashRefusal(res) : null)
   }, [setRefusedPress])
   return {
     handleLoadEarlier, virt, isAtBottom, visibleDisplayItems, spinnerNearTop, reportSlashRefusal, noteReaderInput,

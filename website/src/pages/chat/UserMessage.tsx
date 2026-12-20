@@ -209,9 +209,17 @@ interface UserMessageProps {
   steerActionRefusal?: SteerRetractRefusalNotice
   /** The take-back request failed before its outcome was known. */
   steerActionRequestFailed?: boolean
+  /** Why Edit & resend is refused for THIS message right now (a Kiro Workflows
+   *  run started from it or after it is still live). Set, the edit control
+   *  stays visible but disabled, with this as its tooltip / menu hint, and no
+   *  gesture opens the editor. */
+  editBlockedReason?: string
+  /** One line shown in the editor beside Send, for what the edit will NOT do
+   *  (a workflow run from this message on has ended: editing does not undo it). */
+  editNote?: string
 }
 
-const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, steerSlot, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed }: UserMessageProps) {
+const UserMessage = memo(function UserMessage({ content, meta, timestamp: timestampProp, timestampTitle, renderContent, canEdit, messageIndex, messageTs, onEditResend, doubleClickToEdit = false, slotKey, slotTitle, editSkillPicker, sessions, onSessionOpen, mode, pinned, onTogglePin, onShowPins, onReplyInThread, slotRunning, showQueuedSend, continuesRun, hideSteerBadge, steerSlot, tone = 'default', editRequest, onEditConsumed, onQuoteMessage, onJumpToQuote, onJumpToQuotedText, onSteerAction, steerActionPending, steerActionRefusal, steerActionRequestFailed, editBlockedReason, editNote }: UserMessageProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // Settings -> Chat -> Show Timestamps, read here so every surface that draws
   // this bubble follows it, as AssistantMessage does.
@@ -410,6 +418,8 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
   const senderTitle = relay && sessions && onSessionOpen ? sessions.get(relay.senderKey) : undefined
   const unseeded = unseededUserText(content, meta)
   const startEdit = useCallback(() => {
+    // Refused for this message (editBlockedReason): no gesture opens the editor.
+    if (editBlockedReason) return
     // Expand any collapsed paste tokens into their original content so the
     // user can actually edit the pasted text. Once edited, the message is
     // resent as plain expanded text — no chip reconstruction. The carried
@@ -421,7 +431,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     setDraft(initial)
     setCodeEdit(draftHasCode(initial))
     setEditing(true)
-  }, [content, meta, carriedQuote])
+  }, [content, meta, carriedQuote, editBlockedReason])
 
   // ⌘↑ / Ctrl+Up edit request: fire on the rising edge only, so a
   // re-render that re-delivers the same seq (or a memo-compare miss elsewhere)
@@ -438,12 +448,16 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
       else codeViewRef.current?.focus()
       onEditConsumed?.()
     } else if (canEdit && onEditResend) {
+      // A refused edit (editBlockedReason) opens nothing but still consumes the request.
       startEdit()
       onEditConsumed?.()
     }
   }, [editRequest, editing, canEdit, onEditResend, onEditConsumed, startEdit])
   const cancel = useCallback(() => setEditing(false), [])
   const submit = useCallback(() => {
+    // A block that arrived while the editor was open (a run started): send
+    // nothing and keep the editor open on the draft.
+    if (editBlockedReason) return
     const trimmed = draft.trim()
     if (!trimmed) { setEditing(false); return }
     // The block the editor hid goes back on the head, so the resent text
@@ -451,7 +465,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     const resend = carriedQuote && content.startsWith(quoteBlock(carriedQuote)) ? prependQuote(trimmed, carriedQuote) : trimmed
     if (onEditResend?.(messageIndex ?? 0, messageTs ?? '', resend) === false) return
     setEditing(false)
-  }, [draft, onEditResend, messageIndex, messageTs, carriedQuote, content])
+  }, [draft, onEditResend, messageIndex, messageTs, carriedQuote, content, editBlockedReason])
 
   const userRef = useRef<HTMLDivElement>(null)
   const { term, caseSensitive } = useSearchHighlight()
@@ -523,7 +537,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
 
   // The gesture is attached only when the user opted in: it takes the
   // double-click that would otherwise select a word in the bubble.
-  const dblClickEdits = !!(canEdit && onEditResend && doubleClickToEdit)
+  const dblClickEdits = !!(canEdit && onEditResend && doubleClickToEdit && !editBlockedReason)
 
   // Declared before the editing early-return so hook order stays stable across
   // the read-only and editing renders.
@@ -695,11 +709,12 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     const editActions = (
       <>
         {/* Send rewinds: say what it costs, beside the button that does it. */}
+        {editNote ? <span className="text-[12px] leading-4 text-muted" data-testid="edit-note">{editNote}</span> : null}
         <span className="text-[12px] leading-4 text-muted">{i18nT('pages.chat.userMessage.edit_replaces_below')}</span>
         <button onClick={cancel} className="px-3 py-1 text-[13px] leading-5 text-muted hover:text-text rounded border border-border hover:bg-bg-hover transition-colors" title={i18nT('pages.chat.userMessage.cancel_esc')}>
           {i18nT('pages.chat.userMessage.cancel')}
         </button>
-        <button onClick={submit} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors" title={sendTitle}>
+        <button onClick={submit} disabled={!!editBlockedReason} className="flex items-center gap-1 px-3 py-1 text-[13px] leading-5 bg-accent text-accent-fg rounded hover:bg-accent/80 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-accent" title={editBlockedReason || sendTitle}>
           <Send size={10} /> {i18nT('pages.chat.userMessage.send')}
         </button>
       </>
@@ -823,7 +838,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     { id: 'copy', label: i18nT('pages.chat.assistantMessage.copy_text'), icon: <Copy size={14} />, onSelect: copyMessage, separatorBefore: quoteOffered },
     ...(canCopyLink ? [{ id: 'copy-link', label: i18nT('pages.chat.userMessage.copy_link_to_message'), icon: <Link2 size={14} />, onSelect: copyLink }] : []),
     ...(canPin ? [{ id: 'pin', label: pinned ? i18nT('pages.chat.userMessage.unpin_message') : i18nT('pages.chat.userMessage.pin_message'), icon: pinned ? <PinOff size={14} /> : <Pin size={14} />, onSelect: () => onTogglePin?.() }] : []),
-    ...(canEditResend && !standIn ? [{ id: 'edit', label: i18nT('pages.chat.userMessage.edit_resend'), icon: <Pencil size={14} />, onSelect: startEdit }] : []),
+    ...(canEditResend && !standIn ? [{ id: 'edit', label: i18nT('pages.chat.userMessage.edit_resend'), icon: <Pencil size={14} />, onSelect: startEdit, ...(editBlockedReason ? { hint: editBlockedReason } : {}) }] : []),
   ] : []
 
   // `outlined`: a Shared Crew teammate wrote this, or it is not known yet whose
@@ -1149,9 +1164,10 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             // `data-message-edit`: dropped while the row is the pinned
             // banner's stand-in, like the pencil on the row without More below.
             data-message-edit=""
-            className="text-muted hover:text-text p-0.5 rounded transition-colors"
+            className="text-muted hover:text-text p-0.5 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             data-testid="edit-message"
-            title={i18nT('pages.chat.userMessage.edit_resend')}
+            disabled={!!editBlockedReason}
+            title={editBlockedReason || i18nT('pages.chat.userMessage.edit_resend')}
             aria-label={i18nT('pages.chat.userMessage.edit_resend')}
           >
             <Pencil size={14} />
@@ -1199,11 +1215,12 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
                 </DropdownMenuItem>
               )}
               {editInMore && (
-                <DropdownMenuItem data-testid="edit-menu-item" onSelect={startEdit}>
+                <DropdownMenuItem data-testid="edit-menu-item" disabled={!!editBlockedReason} title={editBlockedReason} onSelect={startEdit}>
                   {/* Layout and the touch floor live on this span: the primitive owns its own classes (shadcn/no-restyle). */}
                   <span className="flex items-center gap-2 [@media(hover:none)]:min-h-7">
                     <Pencil className="lucide-inline shrink-0" /><span>{i18nT('pages.chat.userMessage.edit_resend')}</span>
                   </span>
+                  {editBlockedReason ? <span className="block text-[11.5px] text-muted whitespace-normal" data-testid="edit-blocked-reason">{editBlockedReason}</span> : null}
                 </DropdownMenuItem>
               )}
               <MessageActionMenuItems actions={appActions} messageRole="user" markdown={quotableContent} anchor={() => userRef.current} />
@@ -1241,8 +1258,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             // no one can see, focus or leave. Edit is offered again once the row
             // scrolls back below the fold.
             data-message-edit=""
-            className="text-muted hover:text-text p-0.5 rounded transition-colors"
-            title={i18nT('pages.chat.userMessage.edit_resend')}
+            className="text-muted hover:text-text p-0.5 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            disabled={!!editBlockedReason}
+            title={editBlockedReason || i18nT('pages.chat.userMessage.edit_resend')}
             aria-label={i18nT('pages.chat.userMessage.edit_resend')}
           >
             <Pencil size={14} />

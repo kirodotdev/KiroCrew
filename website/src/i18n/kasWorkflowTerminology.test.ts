@@ -34,6 +34,11 @@ function enString(path: string): string {
  * cannot creep back.
  */
 const FEATURE_NAME_KEYS = [
+  'apps.workflows.kas.empty_hint',
+  'components.slashCommandMenu.desc_workflow_run',
+  'components.slashCommandMenu.desc_workflow_resume',
+  'components.slashCommandMenu.desc_workflow_status',
+  'components.slashCommandMenu.desc_workflow_cancel',
   'pages.developer.featurePreviewsTab.kas_workflows_desc',
 ] as const
 

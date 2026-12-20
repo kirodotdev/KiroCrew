@@ -16,7 +16,10 @@ import { i18nT } from '../../../i18n/t'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
 import { useKasRunControls, type KasRunControlsOptions } from './KasRunControls'
+import { KasChatDockView } from './KasChatDock'
 import { KasRunCard, KasRunList } from './KasRunView'
+import { extractKasWorkflowId, kasWorkflowToolKind } from './kasChatParts'
+import type { ChatMessage } from '../../../types'
 
 let control: ReturnType<typeof vi.spyOn>
 
@@ -152,6 +155,19 @@ describe("Stop's words", () => {
     expect(within(dialog).getAllByRole('button').map(b => b.textContent?.trim())).toEqual(expect.arrayContaining(['Cancel', 'Stop run']))
     expect(control).not.toHaveBeenCalled()
   })
+
+  it('each row of the open dock has its own Stop run', () => {
+    // Given: two live runs in one chat's dock
+    renderWithProviders(
+      <KasChatDockView runs={[kasRow(), kasRow({ workflowId: 'wf-2', name: 'Docs pass' })]} slotKey="chat-abc" mode="combined" />,
+    )
+    // When: the person opens the dock
+    fireEvent.click(screen.getByTestId('kas-dock-toggle'))
+    // Then: every row carries a Stop that reads "Stop run"
+    const rows = screen.getAllByTestId('kas-dock-row')
+    expect(rows).toHaveLength(2)
+    for (const row of rows) expect(within(row).getByRole('button', { name: 'Stop run' })).toHaveTextContent(/^\s*Stop run$/)
+  })
 })
 
 describe('gap 22 — the run list keeps the chat panel order', () => {
@@ -172,5 +188,19 @@ describe('gap 22 — the run list keeps the chat panel order', () => {
     const titles = Array.from(list.children).map(li => li.textContent ?? '')
     expect(titles[0]).toContain('Live run')
     expect(titles[1]).toContain('Done run')
+  })
+})
+
+describe('gap 26 — an MCP-served lookalike is never drawn as a KAS workflow tool', () => {
+  const tool = (over: Partial<ChatMessage>): ChatMessage => ({ role: 'tool', content: '', cls: '', ...over }) as ChatMessage
+  it('a GitHub-style "Check Workflow" or "Run Workflow" MCP call keeps the generic line', () => {
+    const output = JSON.stringify({ workflowId: 'wf_0123abcd', status: 'running' })
+    expect(kasWorkflowToolKind(tool({ content: '🔧 Check Workflow Status', meta: { mcp_server: 'github' } }))).toBeNull()
+    expect(extractKasWorkflowId(tool({ content: '🔧 Run Workflow', meta: { mcp_server: 'github', output } }))).toBeNull()
+  })
+  it('the same rows with no MCP identity still classify as KAS tools', () => {
+    const output = JSON.stringify({ workflowId: 'wf_0123abcd', status: 'running' })
+    expect(kasWorkflowToolKind(tool({ content: '🔧 Check Workflow Status', meta: {} }))).toBe('inspect')
+    expect(extractKasWorkflowId(tool({ content: '🔧 Run Workflow', meta: { output } }))).toBe('wf_0123abcd')
   })
 })
