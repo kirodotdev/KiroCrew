@@ -42,10 +42,6 @@ _ATTEMPT_PAUSES = (0.5, 1.0)
 _ID_RE = re.compile(r"\[\[ID:([^\]]+)\]\]")
 
 
-def active() -> bool:
-    return bool(os.environ.get(RATE_DIR_ENV, ""))
-
-
 def _num(name: str, default: float) -> float:
     try:
         return float(os.environ.get(name, "") or default)

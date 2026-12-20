@@ -56,4 +56,4 @@ def test_its_frame_is_read_as_the_per_user_limit(rate_dir):
 
 def test_off_without_a_directory(monkeypatch):
     monkeypatch.delenv(rl.RATE_DIR_ENV, raising=False)
-    assert not rl.active() and rl.run_turn("s", "hi") is None
+    assert rl.run_turn("s", "hi") is None
