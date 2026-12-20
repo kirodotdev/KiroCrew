@@ -171,6 +171,16 @@ def _launchd_launcher_restore_allowed() -> bool:
     return not platform_compat.is_bundled_interpreter()
 
 
+def _adopt_app_launch() -> None:
+    try:
+        if svc_macos.adopt_app_launch():
+            svc_macos.restart_into_app_launch()
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "Could not move the launchd live-gateway launcher onto the app: %s", exc
+        )
+
+
 async def _gateway(
     *,
     no_dashboard: bool = False,
@@ -236,15 +246,11 @@ async def _gateway(
     if _should_reconcile_launchd_launcher():
         try:
             svc_macos.ensure_live_program(restore_missing=_launchd_launcher_restore_allowed())
-            # Off the loop thread: the restart runs ``launchctl`` subprocesses.
-            if await asyncio.to_thread(
-                lambda: svc_macos.adopt_app_launch() and svc_macos.restart_into_app_launch()
-            ):
-                return
         except OSError as exc:
             logging.getLogger(__name__).warning(
                 "Could not restore the launchd live-gateway launcher: %s", exc
             )
+        asyncio.get_running_loop().run_in_executor(None, _adopt_app_launch)
 
     # Not deferrable: a save the last run left half done refuses the default save below and
     # feeds the load its unpublished values. Bound: four small files, whatever the profile.

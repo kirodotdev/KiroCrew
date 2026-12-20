@@ -1028,6 +1028,7 @@ class TestGateway:
         monkeypatch.setattr(cli_server, "activate_mise", lambda: [])
         monkeypatch.setattr(cli_server, "ensure_dev_dist_symlink", lambda: tmp_path / "dist")
         monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: False)
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: False)
         cfg_file = tmp_path / "config.json"
         cfg_file.write_text("{}", encoding="utf-8")
         monkeypatch.setattr(cli_server, "config_path", lambda: cfg_file)
@@ -1179,15 +1180,15 @@ class TestGateway:
 
     @pytest.mark.parametrize("restore_allowed", [True, False])
     @pytest.mark.parametrize(
-        ("adopted", "restarted", "expected", "starts"),
+        ("adopted", "restarted", "expected"),
         [
-            (True, True, ["ensure", "adopt", "restart"], False),
-            (True, False, ["ensure", "adopt", "restart"], True),
-            (False, True, ["ensure", "adopt"], True),
+            (True, True, ["ensure", "adopt", "restart"]),
+            (True, False, ["ensure", "adopt", "restart"]),
+            (False, True, ["ensure", "adopt"]),
         ],
     )
     def test_a_launcher_moved_onto_the_app_restarts_the_job(
-        self, gw, monkeypatch, adopted, restarted, expected, starts, restore_allowed
+        self, gw, monkeypatch, adopted, restarted, expected, restore_allowed
     ) -> None:
         captured, _ = gw
         calls: list[str] = []
@@ -1202,7 +1203,49 @@ class TestGateway:
         )
         asyncio.run(cli_server._gateway(no_dashboard=True))
         assert calls == expected
-        assert ("kw" in captured) is starts
+        assert "kw" in captured
+
+    def test_the_gateway_starts_before_the_app_adoption_finishes(self, gw, monkeypatch) -> None:
+        import threading
+
+        from kiro_crew.testing.wait import default_timeout
+
+        captured, _ = gw
+        started = threading.Event()
+        seen: list[bool] = []
+
+        async def _run_gateway(cfg, **kw):
+            captured["kw"] = kw
+            started.set()
+
+        def _adopt() -> bool:
+            seen.append(started.wait(default_timeout()))
+            return False
+
+        monkeypatch.setattr(cli_server, "run_gateway", _run_gateway)
+        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+        monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+
+        asyncio.run(cli_server._gateway(no_dashboard=True))
+
+        assert seen == [True]
+
+    def test_a_failed_app_adoption_is_logged_and_the_gateway_still_starts(
+        self, gw, monkeypatch, caplog
+    ) -> None:
+        captured, _ = gw
+        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+        monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+
+        def boom() -> bool:
+            raise OSError("read-only Application Support")
+
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", boom)
+        with caplog.at_level("WARNING", logger="kiro_crew.cli_server"):
+            asyncio.run(cli_server._gateway(no_dashboard=True))
+        assert any("onto the app" in r.getMessage() for r in caplog.records)
+        assert "kw" in captured
 
 
 # --------------------------------------------------------------------------

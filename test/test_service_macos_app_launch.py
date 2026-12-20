@@ -192,6 +192,12 @@ class TestAppFamily:
 
 
 class TestAdoptAppLaunch:
+    @pytest.fixture(autouse=True)
+    def _launchd_job(self, _floor_monkeypatch):
+        from kiro_crew.service import gateway_identity
+
+        _floor_monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getpid()])
+
     def _launcher(self, monkeypatch, tmp_path, contents: str) -> Path:
         launcher = tmp_path / "live-gateway"
         monkeypatch.setattr(svc, "LIVE_PROGRAM", launcher)
@@ -256,6 +262,43 @@ class TestAdoptAppLaunch:
         assert link.is_symlink()
         assert real.read_text() == contents
 
+    def test_a_gateway_the_job_did_not_start_leaves_the_launcher_alone(self, monkeypatch, tmp_path):
+        from kiro_crew.service import gateway_identity
+
+        _with_app(monkeypatch, tmp_path)
+        other = max(os.getpid(), os.getppid()) + 1
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [other])
+        contents = svc.render_live_program("/opt/kirocrew")
+        launcher = self._launcher(monkeypatch, tmp_path, contents)
+
+        assert svc.adopt_app_launch() is False
+        assert launcher.read_text() == contents
+
+    def test_a_child_of_a_plain_launcher_job_leaves_the_launcher_alone(self, monkeypatch, tmp_path):
+        from kiro_crew.service import gateway_identity
+
+        _with_app(monkeypatch, tmp_path)
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getppid()])
+        contents = svc.render_live_program("/opt/kirocrew")
+        launcher = self._launcher(monkeypatch, tmp_path, contents)
+
+        assert svc.adopt_app_launch() is False
+        assert launcher.read_text() == contents
+
+    def test_the_child_of_the_app_shim_corrects_the_hop(self, monkeypatch, tmp_path):
+        from kiro_crew.service import gateway_identity
+
+        app = _with_app(monkeypatch, tmp_path)
+        monkeypatch.setattr(gateway_identity, "_launchd_pids", lambda: [os.getppid()])
+        launcher = self._launcher(
+            monkeypatch,
+            tmp_path,
+            svc.render_live_program("/opt/kirocrew", app_executable="/old/KiroCrew"),
+        )
+
+        assert svc.adopt_app_launch() is True
+        assert launcher.read_text() == svc.render_live_program("/opt/kirocrew", app_executable=app)
+
     def test_is_a_noop_without_a_launcher(self, monkeypatch, tmp_path):
         _with_app(monkeypatch, tmp_path)
         monkeypatch.setattr(svc, "LIVE_PROGRAM", tmp_path / "absent")
@@ -281,10 +324,10 @@ TRUSTED_LAUNCHCTL = "/bin/launchctl"
 
 class TestRestartIntoAppLaunch:
     @pytest.fixture(autouse=True)
-    def _trusted(self, monkeypatch):
+    def _trusted(self, _floor_monkeypatch):
         from kiro_crew import platform_compat
 
-        monkeypatch.setattr(
+        _floor_monkeypatch.setattr(
             platform_compat,
             "trusted_system_bin",
             lambda name: TRUSTED_LAUNCHCTL if name == "launchctl" else None,
@@ -350,9 +393,16 @@ class TestRestartIntoAppLaunch:
             assert svc.restart_into_app_launch() is False
         assert any("refused the restart" in r.getMessage() for r in caplog.records)
 
+    def test_restarts_when_the_app_shim_is_the_launchd_job(self, monkeypatch):
+        calls = []
+        self._job_pid(monkeypatch, os.getppid())
+        monkeypatch.setattr(svc, "restart", lambda **kw: calls.append(kw) or True)
+        assert svc.restart_into_app_launch() is True
+        assert len(calls) == 1
+
     def test_leaves_a_gateway_the_job_did_not_start(self, monkeypatch):
         calls = []
-        self._job_pid(monkeypatch, os.getpid() + 1)
+        self._job_pid(monkeypatch, max(os.getpid(), os.getppid()) + 1)
         monkeypatch.setattr(svc, "restart", lambda **kw: calls.append(kw) or True)
         assert svc.restart_into_app_launch() is False
         assert calls == []
