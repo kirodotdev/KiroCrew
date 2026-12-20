@@ -49,6 +49,7 @@ ALLOWED_SIBLING_IMPORTS: dict[str, set[str]] = {
     # reusable-definition persistence; shares store path resolution and
     # validates the shipped built-in tier
     "library": {"store", "validate"},
+    "nesting": set(),  # leaf: depth and fan-out caps on nested runs; imports config only
     "context": {"validate"},
     "budget_watch": set(),  # leaf: warn-only estimate of a run's token use, stdlib only
     "authoring_text": set(),  # leaf: fence and cut-off checks on an authored script
@@ -64,6 +65,8 @@ ALLOWED_SIBLING_IMPORTS: dict[str, set[str]] = {
     },
     # run-to-revision update below service: handed the service, never imports it
     "update_from_run": {"library", "validate", "registry"},
+    # nesting reservation steps below service: handed the service, never imports it
+    "service_nesting": {"registry"},
     # service is the gateway-side façade ABOVE runner — composes the engine for the
     # live process (chat tools / app / injection). Top of the stack.
     "service": {
@@ -77,6 +80,8 @@ ALLOWED_SIBLING_IMPORTS: dict[str, set[str]] = {
         "events",
         "update_from_run",
         "authoring_text",
+        "nesting",
+        "service_nesting",
     },
 }
 
