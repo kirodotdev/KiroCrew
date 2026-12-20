@@ -4309,7 +4309,7 @@ jobs:
         if: always()
         shell: /usr/local/bin/ci-shell {0}
         env:
-          MEASURED_CONTRACT_FLOOR: "70"
+          MEASURED_CONTRACT_FLOOR: "71"
           XFAIL_MODULE: "test.test_real_adapter_harness_probe"
         run: |
           python3 - <<'PY'

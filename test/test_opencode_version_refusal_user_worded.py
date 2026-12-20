@@ -58,11 +58,21 @@ def _surfaces_showing(exc: BaseException) -> list[str]:
 @pytest.mark.parametrize(
     ("probe_stdout", "issue", "raw"),
     [
-        ("opencode 2.0.27", "major 2", "2.0.27"),
+        ("opencode 3.0.1", "major 3", "3.0.1"),
+        ("opencode 2.0.27", "below 2.6.5", "2.0.27"),
+        ("opencode 2.8.1", "at or above 2.7.0", "2.8.1"),
+        ("opencode 2.6.5-beta.1", "pre-release", "2.6.5-beta.1"),
         ("0.104.0", "major 0", "0.104.0"),
         ("", "did not report a readable version", None),
     ],
-    ids=["untested-newer-major", "older-major", "unreadable-version"],
+    ids=[
+        "untested-newer-major",
+        "below-the-2x-floor",
+        "past-the-2x-ceiling",
+        "2x-pre-release",
+        "older-major",
+        "unreadable-version",
+    ],
 )
 def test_a_version_refused_start_shows_its_reason_on_every_chat_surface(
     monkeypatch, tmp_path, probe_stdout, issue, raw
@@ -112,7 +122,8 @@ def test_a_version_check_that_did_not_finish_asks_for_a_retry(
     assert exc.transient is False
 
 
-def test_a_refused_release_is_not_kept_for_the_next_start(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("reported", ["opencode 2.0.27", "opencode 3.0.0"])
+def test_a_refused_release_is_not_kept_for_the_next_start(monkeypatch, tmp_path, reported) -> None:
     """The release that the refusal names can lie in another folder, beside this file."""
 
     def _timed_out(argv, **kwargs):
@@ -130,7 +141,7 @@ def test_a_refused_release_is_not_kept_for_the_next_start(monkeypatch, tmp_path)
     _refused(monkeypatch, tmp_path, probe_run=_timed_out)
     assert asyncio.run(resolve(backend))[0] == str(old)  # it says nothing about the file
 
-    _refused(monkeypatch, tmp_path, probe_stdout="opencode 2.0.27")
+    _refused(monkeypatch, tmp_path, probe_stdout=reported)
     # A start while no release is installed finds none, and that miss is not kept.
     found[0] = None
     with pytest.raises(AcpError, match="not found"):
