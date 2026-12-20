@@ -264,6 +264,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         receives_kiro_cli_api_key,
         spawn_identity_of,
         spawn_pid,
+        spawned_on_other_credential,
         spawned_under,
         stamp_spawn_identity,
     )

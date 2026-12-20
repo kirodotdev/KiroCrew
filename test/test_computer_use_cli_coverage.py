@@ -12,7 +12,7 @@ import pytest
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
-    ACP_BACKEND_KIRO,
+    ACP_BACKEND_KAS,
     ACP_BACKEND_OPENCODE,
 )
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
@@ -246,9 +246,10 @@ class TestDoctorCommand:
             ("codex", "saved", [(ACP_BACKEND_CODEX,)], _ROUTE_OR_KIRO.format("codex")),
             ("codex", "served", [], None),
             ("opencode", "served", [(ACP_BACKEND_OPENCODE,)], _KIRO_ONLY.format("opencode")),
-            ("kiro", None, [(ACP_BACKEND_KIRO,)], None),
+            # A stored "kiro" (the removed Kiro CLI harness) runs on KAS.
+            ("kiro", None, [(ACP_BACKEND_KAS,)], None),
         ],
-        ids=["codex", "codex-saved", "codex-served", "opencode-served", "kiro"],
+        ids=["codex", "codex-saved", "codex-served", "opencode-served", "kiro-runs-on-kas"],
     )
     def test_a_backend_whose_projection_drops_the_server_is_named_with_the_remedy(
         self, home, enabled, monkeypatch, capsys, backend, routing, asked_for, line
@@ -269,10 +270,10 @@ class TestDoctorCommand:
         def refs(agent, *, backends=None):
             asked.append(tuple(backends))
             # The seam's answer: codex's and opencode's projections leave the
-            # computer server unresolved, kiro-cli resolves every ref against the
+            # computer server unresolved, KAS resolves every ref against the
             # spec itself. It never models the gateway's stub, routed or not.
             return True, [
-                (b, [] if b == ACP_BACKEND_KIRO else ["@kirocrew-computer"], True) for b in backends
+                (b, [] if b == ACP_BACKEND_KAS else ["@kirocrew-computer"], True) for b in backends
             ]
 
         monkeypatch.setattr(acp_driver, "agent_spec_mcp_refs", refs)

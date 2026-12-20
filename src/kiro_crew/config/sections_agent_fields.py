@@ -155,7 +155,7 @@ KAS_MACHINE_TOKEN_PATH_DEFAULT = ""
 #: DTO stays under its line budget.
 KAS_API_KEY_HELP = {
     "kas_api_key_sign_in": (
-        "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in "
+        "When true, Kiro Crew's own engine signs in "
         "with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the "
         "key set in the gateway's environment or in the data home's .env is "
         "handed to the engine, as kiro-cli's relay is handed it. For hosts that "
@@ -194,8 +194,8 @@ KAS_MACHINE_HELP = {
         "default) asks Kiro Crew, which answers from its Kiro sign-in. 'machine' starts "
         "the engine with --auth=machine: it reads the token file in agent.kas_token_path "
         "itself, and Kiro Crew never opens that file. Machine mode needs the crew_client "
-        "feature preview, agent.kas_bundle true and the cell keys (endpoint, control "
-        "plane endpoint, region); it has no default service."
+        "feature preview and the cell keys (endpoint, control plane endpoint, region); "
+        "it has no default service."
     ),
     "kas_token_path": (
         "Machine mode: absolute path of the token file the engine reads. Kiro Crew only "

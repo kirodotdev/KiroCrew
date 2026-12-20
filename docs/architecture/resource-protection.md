@@ -74,8 +74,9 @@ uses: it prepends the shim via `spawn_shim_argv()` and passes `preexec_fn=None`.
 shim's interpreter is `supervised_tree.supervisor_interpreter()`: on Linux
 `/proc/self/exe`, the program the gateway runs, never a virtual environment's
 `bin/python` or a standard library its `pyvenv.cfg` names, both writable to the
-sandbox; `sys.executable` where there is no `/proc`
-([security](../system-specs/modules/security.md), "On Linux the interpreters a
+sandbox; `sys.executable` where there is no `/proc`, and `sys.executable` with
+its symlinks resolved where `/proc/self/exe` names the dynamic loader that started
+Python ([security](../system-specs/modules/security.md), "On Linux the interpreters a
 sandboxed spawn starts outside the sandbox").
 
 Seven profiles:
@@ -157,6 +158,13 @@ tracks resident size), and a clone that cannot reach `exec` holds it without bou
 carries the claim instead, through `--ctty-fd=`, which brings the loop-side cost to
 **0.5ms**: the interpreter startup it adds is paid by the CHILD after `exec`, not by the
 loop waiting for it.
+
+`--group-anchor-fd=` (`create_subprocess_limited(group_anchor_fd=...)`, passed by script
+hooks only) makes the shim fork, after its session step and before the limits, a process
+that stays in the child's process group until a pipe the caller keeps reads EOF. The
+caller can then still signal the group by its id after the command was reaped
+([memory-skills-hooks](../system-specs/modules/memory-skills-hooks.md)). It is the only
+process the shim leaves running, and it is forked twice, so it is never the command's child.
 
 ### Defaults: one safe blanket limit, three opt-in knobs
 

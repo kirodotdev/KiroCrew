@@ -7,6 +7,7 @@
 
 const path = require("node:path");
 const Module = require("node:module");
+const { EventEmitter } = require("node:events");
 
 const { createShortcutReservations } = require("../shell-shortcut-reservations");
 const { parseRecordedHotkey } = require("../global-hotkey");
@@ -129,7 +130,13 @@ function fakeBrowserWindowClass() {
     showInactive() { this.record("showInactive"); this.visible = true; }
     show() { this.record("show"); this.visible = true; }
     focus() { this.record("focus"); }
-    hide() { this.record("hide"); this.visible = false; }
+    // As Electron does, a window that hides emits `hide`.
+    hide() {
+      this.record("hide");
+      const was = this.visible;
+      this.visible = false;
+      if (was) this.emit("hide");
+    }
     isVisible() { return this.visible; }
     isDestroyed() { return this.destroyed; }
     destroy() {
@@ -300,6 +307,8 @@ function harness({
     dock: { show: () => { dock.push(["dock.show"]); } },
   };
   const inputWatch = watchRealInput({ app, now: () => clock });
+  // Electron's `powerMonitor`: the panel listens for the screen lock on it.
+  const powerMonitor = new EventEmitter();
   const created = (wc) => {
     allContents.push(wc);
     for (const { name, fn } of appListeners) if (name === "web-contents-created") fn({}, wc);
@@ -322,6 +331,7 @@ function harness({
       BrowserWindow: TrackedWindow,
       screen,
       webContents: { getAllWebContents: () => allContents.filter((wc) => !wc.destroyed) },
+      powerMonitor,
       systemPreferences: {
         getMediaAccessStatus: (kind) => {
           if (kind !== "microphone") throw new Error(`asked for ${kind}`);
@@ -385,6 +395,7 @@ function harness({
 
   return {
     agent,
+    powerMonitor,
     handlers,
     listeners,
     lines,

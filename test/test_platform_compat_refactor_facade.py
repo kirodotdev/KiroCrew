@@ -112,7 +112,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         "_TOKEN_USER_CLASS",
         "_process_token_sid",
         "_process_token_sid_unguarded",
+        "_process_token_sids_unguarded",
         "process_owner_sid",
+        "process_owner_sid_and_integrity",
         "_TOKEN_SID_CACHE",
         "current_user_sid",
         "make_owner_only_dir",
@@ -337,7 +339,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.platform_compat_kill": tuple("""
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree
-        kill_process_tree_pinned pin_windows_process_tree _pin_windows_tree_root kill_pid_pinned terminate_pids_pinned kill_pid_async
+        kill_process_tree_pinned pin_windows_process_tree _pin_windows_tree_root kill_pid_pinned
+        _pidfd_signal_pinned terminate_pids_pinned kill_pid_async
         kill_process_tree_async _signal_pinned_pid terminate_popen_tree_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
@@ -492,7 +495,7 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     (_LOCK, "release_lock"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_LOCK, "try_acquire_lock_or_raise"): (_PC, ("IS_POSIX", "fcntl", "msvcrt")),
     (_OWNER, "_process_token_sid"): (_PC, ("IS_POSIX",)),
-    (_OWNER, "_process_token_sid_unguarded"): (
+    (_OWNER, "_process_token_sids_unguarded"): (
         _PC,
         ("_PROCESS_QUERY_LIMITED_INFORMATION", "_TokenUser", "ctypes"),
     ),
@@ -500,6 +503,7 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     (_OWNER, "mkdir_with_user_entry"): (_PC, ("IS_POSIX", "ctypes")),
     (_OWNER, "path_writable_by_current_user"): (_PC, ("IS_POSIX", "_ACCESS_HONOURS_EFFECTIVE_IDS")),
     (_OWNER, "process_owner_sid"): (_PC, ("IS_POSIX",)),
+    (_OWNER, "process_owner_sid_and_integrity"): (_PC, ("IS_POSIX",)),
     (_OWNER, "restrict_dir_to_owner"): (_PC, ("IS_POSIX",)),
     (_OWNER, "restrict_to_owner"): (_PC, ("IS_POSIX",)),
     (_OWNER, "stat_owned_by_current_user"): (_PC, ("IS_POSIX",)),

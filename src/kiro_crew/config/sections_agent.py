@@ -325,27 +325,12 @@ class AgentConfig:
         default=False,
         metadata=_meta(
             "KAS: run Kiro Crew's own engine bundle",
-            "When true, the 'kas' backend spawns the @kiro/agent build that "
-            "'kirocrew kas install' laid down under the data home (engines/kas/) "
-            "with its own Node runtime, instead of reaching the engine through "
-            "kiro-cli's ACP relay. kiro-cli is not needed on this route, and the "
-            "engine takes its credential from Kiro Crew's own sign-in (the "
-            "dashboard's Sign in), never from kiro-cli's store, unless "
-            "agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing "
-            "installed the gateway installs the pinned engine at the first spawn. "
-            "With false, KAS still takes this route when kiro-cli's relay cannot "
-            "run on the host (no kiro-cli, or one that is not signed in). "
-            "When unset, every build (desktop app, wheel, image or source "
-            "checkout) prefers the built-in engine: KAS runs on it once Kiro "
-            "Crew's own sign-in is usable, and a host signed in only to kiro-cli "
-            "keeps kiro-cli until then (acp.kas_build_default). If that first move "
-            "to the engine fails, the chat runs on kiro-cli. A saved value always "
-            "wins, and save() leaves the key off disk until it is set. This "
-            "dataclass default stays false so the committed config-schema snapshot "
-            "is the same for every build.",
-            # The running KAS runtime keeps its process across the switch, so
-            # sessions move routes only once that process is replaced.
-            restart=True,
+            "Deprecated: ignored. KAS always runs Kiro Crew's own engine (the "
+            "@kiro/agent build under the data home's engines/kas/, installed by the "
+            "gateway when it is missing) on Kiro Crew's own sign-in, and never "
+            "kiro-cli. A saved value is still loaded and saved back as written, so "
+            "no config file is rewritten; the gateway logs once that it is ignored.",
+            deprecated=True,
         ),
     )
     kas_api_key_sign_in: bool = field(

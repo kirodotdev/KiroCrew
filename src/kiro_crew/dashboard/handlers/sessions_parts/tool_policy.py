@@ -761,6 +761,12 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
             },
             status=409,
         )
+    # A ``json_schema`` turn of ``POST /v1/responses`` lists the tool its result is
+    # handed in, whatever its agent's policy says (``crew_api_structured_output``).
+    if session_key.startswith("dashboard:"):
+        from kiro_crew.dashboard.crew_api_structured_output import with_result_tool
+
+        policy = with_result_tool(policy, state.get_slot(session_key[len("dashboard:") :]))
     # The caller's own listing, built off the loop like the read above. Asked for
     # by a server, so only an internally authenticated request is answered one.
     listing_body = ""

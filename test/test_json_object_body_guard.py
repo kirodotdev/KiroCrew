@@ -260,6 +260,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
         "MAX_BODY_BYTES",
         _BOUNDED_SIZED_TO_BODY,
     ),
+    # The voice session's addressee check: one utterance, the agent's last line and a
+    # flag, so the same 4 KiB cap.
+    "handlers/computer_use_desktop_agent.py::api_desktop_agent_addressed": (
+        "ADDRESSED_MAX_BODY_BYTES",
+        _BOUNDED_SIZED_TO_BODY,
+    ),
     # An app page's media button: a session key, an action and one number, so the
     # route caps the body at 1 KiB, well under the shared default.
     "handlers/browser_media.py::api_browser_media": ("_MAX_BODY_BYTES", _BOUNDED_EXPLICIT),
@@ -544,6 +550,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/config_pending.py::_resolve": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, one entry of at most 2,000 characters and an id
     "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # one ``submit_result`` call's arguments: a structured result held to
+    # MAX_REPLY_BYTES (1 MiB) of UTF-8, which the tool posts ASCII-escaped
+    "handlers/crew_api_turn_result.py::api_crew_api_turn_result": (
+        "_MAX_BODY_BYTES",
+        _BOUNDED_EXPLICIT,
+    ),
     # an action, a person, a role or one line of at most 200 characters, line numbers
     "handlers/permissions.py::api_slack_permissions": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/mcp.py::api_mcp_toggle": ("<default>", _BOUNDED_CONTROL_FIELDS),

@@ -1264,10 +1264,7 @@ def worker_kit_backend_refusal(
         refusal += inherited_harness_remedy(config, worker_harnesses(config))
     kas_reason = _backends.host_unservable_reason(_backends.ACP_BACKEND_KAS)
     if kas_reason:
-        refusal += (
-            f". KAS cannot run on this host because {kas_reason}: update kiro-cli or "
-            "turn on agent.kas_bundle, then restart Kiro Crew"
-        )
+        refusal += f". KAS cannot run on this host because {kas_reason}"
     return refusal
 
 
@@ -1297,7 +1294,7 @@ def _pinned_worker_remedy(config: KiroCrewConfig, pin: CrewBackendPin, backend: 
     """The fix for a worker its Bot's harness pin *pin* put on *backend*.
 
     Clearing the pin helps only when the member route would carry the worker. A
-    ``kiro`` pin off the KAS bundle route resolves to KAS once kiro-cli is
+    ``kiro`` pin resolves to KAS once kiro-cli is
     confirmed to offer engine v3 (``CrewBackendPin.resolve``), so on the v2 launch
     a kiro-cli update is a fix too, unless policy denies KAS.
     """
@@ -1317,7 +1314,6 @@ def _pinned_worker_remedy(config: KiroCrewConfig, pin: CrewBackendPin, backend: 
     if (
         backend == _backends.ACP_BACKEND_KIRO
         and _backends.backend_from_stored(pin.stored) == _backends.ACP_BACKEND_KIRO
-        and not pin.kas_bundle
         and kas_not_denied
     ):
         remedy += (

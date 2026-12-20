@@ -54,7 +54,12 @@ from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import caller_of, refused
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_reads import _find, _missing, _unreadable, _Unreadable
-from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore, belongs_to
+from kiro_crew.dashboard.crew_api_response_records import (
+    STOP_ASKED,
+    STORE_KEY,
+    ResponseStore,
+    belongs_to,
+)
 from kiro_crew.dashboard.turn_dispatch import native_cancel_ack_timeout_secs
 
 logger = logging.getLogger(__name__)
@@ -79,6 +84,9 @@ async def _cancel(request: web.Request) -> web.Response:
     # owner stops a grant's turn by pausing or revoking the grant, or from the
     # dashboard.
     if running is not None and belongs_to(running, caller.grant):
+        # Read by a turn between its attempts: a ``json_schema`` turn starts no more
+        # attempt once a stop was asked for (``crew_api_responses._answer_turn``).
+        running[STOP_ASKED] = True
         state = request.app["state"]
         slot = running["slot"]
         stream = running["stream"]
@@ -162,6 +170,10 @@ async def _stop_turns_of_grant(
     snapshot), else every one live now."""
     pool = _running(state, store) if entries is None else entries
     running = [entry for entry in pool if belongs_to(entry, grant_id)]
+    # Every turn is marked before any stop is awaited: a turn whose attempt ends while
+    # another's stop runs must not start a retry that admission then refuses.
+    for entry in running:
+        entry[STOP_ASKED] = True
     for entry in running:
         slot = entry["slot"]
         stream = entry["stream"]

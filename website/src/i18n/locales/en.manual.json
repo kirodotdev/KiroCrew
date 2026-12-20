@@ -2405,6 +2405,7 @@
       "other_agents_list_label": "Coding agents",
       "agent_installed": "Installed",
       "agent_not_installed": "Not installed",
+      "agent_policy_denied": "Blocked by policy",
       "agent_restart_needed": "Installed, not active yet",
       "agent_unverified": "Check failed",
       "agent_wrong_version": "Wrong version",
@@ -2693,8 +2694,6 @@
         "skill_set_aside_body": "It did not match the built-in skill \"{{name}}\", so the built-in version took that name. Your copy was moved to {{path}} and is no longer loaded. To use it again, rename that folder to a name no built-in skill uses, without the leading dot.",
         "kas_telemetry_unconfirmed_title": "{{productName}} asked KAS to turn telemetry off",
         "kas_telemetry_unconfirmed_body": "Your kiro-cli telemetry is off, so {{productName}} asked the KAS engine to turn its telemetry off too. KAS does not confirm this, so {{productName}} cannot check that it took effect.",
-        "kiro_cli_on_kas_title": "Kiro CLI now runs on Kiro Agent",
-        "kiro_cli_on_kas_body": "Kiro CLI now runs on Kiro Agent, so new sessions already use it. Open Agent Harness to save Kiro Agent as your setting.",
         "bots_follow_settings_harness_title": "Bots now use {{harness}}",
         "bots_follow_settings_harness_body": "Bots now use the agent picked in Settings → Agent Harness ({{harness}}), not Kiro Agent, unless a bot has its own agent set. A bot's next message starts a new conversation. To keep a bot on Kiro Agent, set Agent harness in its Profile → Settings on the Bots page.",
         "terminal_exited_title": "Terminal exited abnormally",
@@ -4560,6 +4559,16 @@
       "retry": "Retry",
       "retry_failed": "The retry did not start ({{reason}})."
     },
+    "kiroCliRemovedNotice": {
+      "title": "{{productName}} no longer uses Kiro CLI",
+      "engine": "{{productName}} now includes its own Kiro Agent engine, so it no longer needs or uses Kiro CLI.",
+      "setup": "Your setup changes in this version: a saved Kiro CLI choice now runs on Kiro Agent.",
+      "windows": "On Windows, a saved Kiro CLI choice now runs without an OS sandbox, like every Kiro Agent chat there.",
+      "open_settings": "Open Agent Harness",
+      "got_it": "Got it",
+      "dismiss_failed": "Could not save that you read this. Check that {{productName}} is running, then try again.",
+      "retry": "Try again"
+    },
     "kiroSignInNotice": {
       "sign_in_expired": "Sign-in expired.",
       "expired_detail": "Sign in again to resume sessions and agent work.",
@@ -4576,13 +4585,9 @@
     "firstRunHarnessSetup": {
       "aside_headline": "Set up your agent",
       "aside_body": "Sign in to Kiro or bring your harness. Change it later in Settings.",
-      "signed_in": "Signed in",
-      "not_signed_in": "Not signed in",
       "set_up_later": "Set up later",
       "continue": "Continue",
       "back": "Back",
-      "kiro_cli_sign_in_title": "Sign in to Kiro CLI",
-      "kiro_cli_sign_in_body": "Run one of these in a terminal, then press Check sign-in again.",
       "ready_title": "You're all set",
       "one_more_step": "One more step",
       "ready_body": "New chats use {{name}}.",
@@ -4596,8 +4601,8 @@
       "bring_your_harness": "Bring your harness",
       "without_sign_in": "Without a Kiro sign-in you won't get the built-in harness or Kiro models.",
       "sign_in_save_failed": "Couldn't finish setting up. Press {{button}} to try again.",
-      "continue_with_kiro": "Continue with Kiro",
-      "continue_with_kiro_cli": "Continue with Kiro CLI"
+      "signs_in_with_api_key": "Chats sign in with the KIRO_API_KEY set on this gateway.",
+      "continue_with_kiro": "Continue with Kiro"
     },
     "kiroSignInPrompt": {
       "copy_request_id": "Copy request ID",
@@ -11390,6 +11395,7 @@
         "decisions_status_judged_by_small_model": "Judged by the small model",
         "decisions_status_needs_scope": "Needs your OK",
         "decisions_status_off": "Off",
+        "decisions_status_too_slow": "Model too slow",
         "decisions_point_status_sentence": "{{what}} {{status}}",
         "decisions_global": "Shared settings",
         "decisions_api_key_label": "Jev API key",
@@ -11501,6 +11507,11 @@
         "decisions_browser_images": "Also send screenshots of the agent's browser tab",
         "decisions_browser_images_desc": "On by default once a decision model is on; turn it off to keep screenshots on this machine. Sends a screenshot before and after a step to check it, and a screenshot to find a target drawn on a canvas, which the outline cannot see. No screenshot is taken while a password field is on the page or while you have taken over the browser. A System One endpoint, hosted or on your own SageMaker endpoint, accepts screenshots; a local model gets the outline only. On a SageMaker endpoint this starts off: turn it on yourself to send screenshots there.",
         "decisions_browser_images_desc_summary": "Turn this off to keep screenshots on this machine.",
+        "decisions_point_voice_addressed": "Voice: speech meant for {{productName}}",
+        "decisions_what_voice_addressed": "When {{productName}} listens hands-free on the desktop, says whether what it heard was meant for it. When the model is off, slow or unsure, only speech that says its name, or that answers its question right away, is taken.",
+        "decisions_desktop_text": "Also send what {{productName}} hears on the desktop so the decision model can tell whether it was meant for it",
+        "decisions_desktop_text_desc": "Sends what {{productName}} hears, its last line and the front app's name. It may be other people talking.",
+        "decisions_desktop_text_hint": "Speech not meant for it is never kept. When off, only named speech or a quick answer to its question is taken.",
         "decisions_provider_download_note": "The first time, {{productName}} downloads {{size}} of model files and about 1 GB of software, then starts the model for you.",
         "decisions_provider_memory_cost": "While it runs, {{name}} keeps about {{peak}} of memory in use, even between decisions. Other sessions and apps get that much less: when memory runs low, {{productName}} runs fewer subagents at once and other software on this machine can slow down. Pick No model to free it.",
         "decisions_provider_ready": "Downloaded. {{productName}} starts it when you press the button below.",
@@ -11686,7 +11697,7 @@
         "stop_confirm_body": "Agents stop using the key. Turn it on again from Use a Kiro API key.",
         "sign_in_kept": "Your Kiro sign-in is kept but not used.",
         "saved_not_used": "An API key is saved on this machine but not in use.",
-      "sign_in_expired_body": "Chats still use your API key. Sign in again to use your Kiro account.",
+        "sign_in_expired_body": "Chats still use your API key. Sign in again to use your Kiro account.",
         "use_sign_in_instead": "Use my sign-in instead",
         "could_not_change": "Could not change the key"
       },

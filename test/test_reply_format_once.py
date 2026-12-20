@@ -577,7 +577,6 @@ class TestEveryEventThatCanDropTheRules:
 # Written out, not read from the set, so a harness added to either side is a
 # decision somebody made here too.
 COMPACTION_SEEN = {
-    "": True,  # kiro
     "kas": True,
     "codex": True,
     "claude": True,

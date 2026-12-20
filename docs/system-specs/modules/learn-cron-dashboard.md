@@ -455,7 +455,8 @@ counted as lost work. With no running chat it removes an
 earlier file instead, so a record never outlives the restart that wrote it.
 The next dashboard boot, once ready, reads and deletes that file before acting,
 so it tries once and never loops. A file older than 30 minutes belongs to a
-restart that never ran and resumes nothing. Otherwise the boot resumes only those chats through
+restart that never ran and resumes nothing; when it names chats, the boot logs a
+warning with the file's age, the limit and how many chats it named. Otherwise the boot resumes only those chats through
 `chat_resume_all.start_resume_all(only=..., order=...)` with `crew_mode=False`
 (a Crew Mode worker whose conductor is listed resumes too: the button leaves it to
 its conductor, but nothing else wakes a worker a restart cut), dispatching in the record's order (`take_intent_ordered`, then the stop's chats in
@@ -3501,17 +3502,50 @@ specified compatibility change.
   and `update-cli` runs the CLI's in-place self-update (`kiro-cli update`).
   Where nothing runs kiro-cli (KAS on Crew's own engine,
   `crewmate_harness.kiro_cli_outside_installation`; [acp-client.md](acp-client.md)
-  § KAS bundle route) an established install (first-run setup complete) treats
-  an installed kiro-cli as absent: the probe spawns nothing and answers what a
-  host without kiro-cli answers. First run keeps the probe, because the harness
-  chooser offers Kiro CLI. `update-cli` refuses with
-  `KAS_BUNDLE_CLI_UPDATE_REFUSAL` without running it.
+  § KAS bundle route) the probe treats an installed kiro-cli as absent, first
+  run included (no selectable harness runs kiro-cli): it spawns nothing and
+  answers what a host without kiro-cli answers. `update-cli` refuses with
+  `KAS_BUNDLE_CLI_UPDATE_REFUSAL` without running it. In any edition that
+  snapshot carries `kiro_cli_unused: true` and `kas_bundle_route`, the
+  non-owner payload included, and the gate then skips the Update Kiro CLI card
+  (with its probing poll), the kiro-cli probe-error screen and the Get Kiro CLI
+  card: KAS shows the Kiro Agent card below, another harness its own reason.
+  **A policy that denies every harness never reads as finished setup.** Such a
+  policy keeps KAS selectable only as a placeholder whose spawn refuses
+  (`backends.policy_denied_placeholder`, apart from selectability). The
+  prerequisite snapshot (owner, non-owner and the probe-failure fallback) then
+  carries `policy_denies_every_harness: true` with the refusal sentence
+  (`policy_refusal`), the `/api/acp-backends` KAS row
+  carries `policy_denied` and the refusal (`policy_refusal`, verbatim
+  `FLOOR_DENIED_REFUSAL`), and `GET /api/kas-bundle` carries both too. No setup
+  marker is written (`record_independent_backend_setup`), the workload-host ready
+  shortcut does not apply, and first-run setup, the setup gate, Settings > Agent
+  Harness and the onboarding tour's last card show the refusal instead of
+  success. The gate reads it from the status alone, before every other first-run
+  branch (owner or not, harness rows read or not); an established install keeps
+  its dashboard.
+  **An install that used Kiro CLI is told once that Kiro Crew no longer uses it.**
+  The owner's `GET /api/kas-bundle` carries `kiro_cli_removed_notice: true` while
+  `kiro_cli_removed_notice.should_show()` holds: the saved `agent.acp_backend` or
+  `agent.member_acp_backend` is `"kiro"` (read from the documents, before the load
+  maps it to KAS) or a Bot's saved pin is `"kiro"`, so a fresh install never
+  matches, and the data home has no
+  `announced-kiro-cli-removed` marker. A teammate's reply always carries `false`.
+  The dashboard (`KiroCliRemovedNotice`, mounted beside the first-run chapters)
+  shows one dialog, focused on "Got it", once `onboarded` is set with no first-run chapter open; any
+  close calls the machine-owner-only `POST /api/kas-bundle/kiro-cli-notice/dismiss`, which
+  creates the marker with `O_EXCL`; the dialog closes only once that succeeds, and a
+  failed call keeps it open with the error (an `ErrorNotice`) and a retry. It shows only
+  once both first-run flags (`onboarded`, `import_onboarded`) are set and no first-run
+  chapter is open, so a first run, an onboarding replay and the importer opened from
+  Settings keep it hidden until they close; nothing dismisses it for the owner. Nothing here writes a user file other than the marker
+  (`2026-12-18-the-kiro-cli-removal-is-announced-once-per-install.md`).
   **An LTS build never asks for kiro-cli** (RFC crew-lts-edition D4).
   Its snapshot carries `kiro_cli_offered: false` and `kas_bundle_route` (KAS
   configured AND on Crew's own engine, `agent_sdk.kas_bundle.kas_bundle_route`),
   the non-owner payload and the handler's probe-failure fallback included (the
   fallback adds `status_check_failed: true`, because its sandbox and spec facts
-  are unknown); an `oss` snapshot has none of these keys. With
+  are unknown); an `oss` snapshot never carries `kiro_cli_offered`. With
   `kiro_cli_offered: false` the gate (`KiroPrerequisiteGate.tsx`) offers no Kiro
   CLI install or sign-in: the edition-neutral status-error screen (remembered
   for a later load whose status read fails), a non-owner screen
@@ -3666,16 +3700,8 @@ specified compatibility change.
   configuration: the session resolves to KAS through
   `select_provider_backend` (a member thread runs on
   `agent.member_acp_backend`, so the default backend alone does not decide)
-  and the KAS harness would take the bundle route (`agent.kas_bundle` on, or
-  `kas_bundle.kas_route()` switching to the bundle because kiro-cli's relay
-  cannot run here, `kas_bundle.kas_spawn_takes_bundle`) with an engine
-  installed, or the relay `resolve_kas_route` marks `crew_auth` (the vault
-  holds an identity and the spawn enters through `kiro-cli-chat`, skipping the
-  launcher's own sign-in check; never for `KIROCREW_KIRO_BIN` or a Kiro CLI
-  pin). The automatic switch is judged on the session's own crewmate pin
-  (`crewmate_harness.route_pin`, passed through `kas_bundle.kas_route(pin)` to
-  `resolve_kas_route(pin=...)`), as `KasHarness.resolve_spawn` judges
-  `kas_route` rule 2. Either way `KasAuthProvider.current()` must yield a credential
+  and an engine is installed: every KAS spawn runs Kiro Crew's own engine
+  (`acp/kas_route.py`). Then `KasAuthProvider.current()` must yield a credential
   from Crew's sign-in (resolved and, when needed, refreshed; no identity or a
   refused refresh is not ready), unless the engine signs in with `KIRO_API_KEY`
   itself, which is ready: on a cold start when `agent.kas_api_key_sign_in` applies
@@ -4224,7 +4250,31 @@ notice under it says delivery is not confirmed yet, the raising surface's compos
 shows the delivery-warning strip (`useDeliveryWarningStrip`) with the one exit that
 removes the bubble and hands its payload back (Bot panes and isolated sends raise none), and the footer's running indicator stays hidden
 while that bubble is the newest send (`selectTrailingSendUnconfirmed`). A late echo
-or receipt clears the mark.
+or receipt clears the mark. A slot refresh (the row-delivery watchdog's re-read, a
+reconnect, a turn's end) whose page carries the send nowhere (no row, no merged row's
+`sendIds`, no queue entry) keeps that bubble, its page strip and its recovery copy
+(page records only: `liftUnconfirmed` holds it out of the merge, `reinsertUnconfirmed` puts it
+back by `placeAboveUnseen`) while an idle
+page still settles the run state, so Stop gives way to Send. A chat switch keeps it too. A
+background pane's warm read keeps every unconfirmed bubble its page lacks, page record or
+not (the switch back then keeps only those with one), and moves it above rows the pane never
+showed only while the chat has no pending turn, also when its page replaces the cache (a rewind in
+another tab lowered the server's count, or a window walk never reached the cache); before the run settles (a refresh, or another turn's end),
+the pending turn stands and Stop stays. A refresh or switch drops the WARN notice row from the rows its
+page rebuilds (a warm read keeps it under the bubble); the bubble's pending line and the strip stay. Neither
+row counts as a saved row when it sits in the rows kept above a newer page, so the paging cursor still
+reaches the oldest one. A background trim of a cache no pane shows (`boundSlotWindow`) keeps both rows
+ahead of the rows it keeps and out of the cursor's shift. The approval bar does not take the bubble as
+the turn's start (`selectSlotPendingApproval`), so a card above it stays answerable. The bubble then waits for
+a late echo or receipt, a later page or queue that carries the send, or an older page
+from "Load earlier" that carries it, in the chat or a background pane (the send then shows
+once), the strip's exit, or a reload's hand-back. Not yet covered (#53865): a
+warm read while the chat has a pending turn (this send's or a later one's) whose cache
+already holds a later row the page carries (a live frame reached the background cache),
+or whose page replaces the cache, which drops the bubble; a bubble a warm seated first in a short cache, or a trim kept ahead of its rows, which an older page
+loaded later leaves below rows written after it; a refresh that lands
+while the POST is still open, a Stop the gateway answers `not running` before that read, and the
+split view, whose panes draw no page strip.
 Uncorrelated sends, actual queued/steered sends, and in-band/relay streams keep
 their existing event paths.
 

@@ -260,11 +260,15 @@ def scope_move(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     grant = SimpleNamespace(has_grant=lambda: True, deactivate=seen.deactivated.append)
     monkeypatch.setattr(so, "safety_override", lambda: grant)
     monkeypatch.setattr(so, "yolo_policy_permits", lambda: True)
-    monkeypatch.setattr(
-        chat_yolo,
-        "set_available",
-        lambda on, *, reason: seen.available.append((on, reason)) or True,
-    )
+    seen.saved = True
+
+    def _set_available(on, *, reason, saved=None):
+        seen.available.append((on, reason))
+        if saved is not None and not seen.saved:
+            saved.ok = False
+        return True
+
+    monkeypatch.setattr(chat_yolo, "set_available", _set_available)
 
     async def _finish(_state):
         seen.finished += 1
@@ -313,9 +317,9 @@ class TestMovingTheYoloScope:
 
     @pytest.mark.asyncio
     async def test_a_scope_the_disk_did_not_keep_raises_the_not_saved_notice(
-        self, scope_move: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+        self, scope_move: SimpleNamespace
     ) -> None:
-        monkeypatch.setattr(chat_yolo, "last_write_saved", lambda: False)
+        scope_move.saved = False
         notes: list[str] = []
         state = SimpleNamespace(notify=lambda _kind, _title, body: notes.append(body))
         assert await mode_scope.set_yolo_scope(state, "chat") == ""
@@ -328,10 +332,11 @@ class TestMovingTheYoloScope:
         from kiro_crew.dashboard import chat_trust_restart
 
         monkeypatch.setattr(chat_trust_restart, "record_acknowledged", lambda _s: True)
-        monkeypatch.setattr(chat_yolo, "last_write_saved", lambda: False)
         notes: list[str] = []
         state = SimpleNamespace(notify=lambda _kind, _title, body: notes.append(body))
         await mode_scope.record_or_notify(state)
+        assert notes == []
+        await mode_scope.record_or_notify(state, False)
         assert notes == [kept_grants.NOT_SAVED]
 
     def test_a_failed_record_write_is_reported_as_not_saved(
@@ -472,7 +477,7 @@ class TestAChatsOwnYoloPick:
         assert resp.status == 200 and _body(resp)["scope"] == chat_yolo.SCOPE_CHAT
         assert a._mode_own_pick is True
         # The own-pick mark is written before the answer.
-        recorded.assert_awaited_once_with(state)
+        recorded.assert_awaited_once_with(state, True)
         assert chat_pick.swept == [a.key] and chat_pick.rechecked == [{a.key}]
         assert chat_pick.finished == 1
 
@@ -608,14 +613,20 @@ class TestAChatsOwnYoloPick:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         ended: list[str] = []
-        monkeypatch.setattr(chat_yolo, "end_all", lambda *, reason: ended.append(reason) or 0)
+
+        def _end_all(*, reason: str, saved: chat_yolo.Saved) -> int:
+            ended.append(reason)
+            saved.ok = False  # the disk refused this end's write
+            return 0
+
+        monkeypatch.setattr(chat_yolo, "end_all", _end_all)
         recorded = AsyncMock()
         monkeypatch.setattr(mode_scope, "record_or_notify", recorded)
         state = SimpleNamespace()
         assert await mode_scope.after_pick(state, None, owner_set=True) is None
         assert ended == ["picked"]
         # The end is on disk, or said not to be, before the answer.
-        recorded.assert_awaited_once_with(state)
+        recorded.assert_awaited_once_with(state, False)
 
 
 class TestAPickForEveryChatSupersedesTheOldYoloMove:
@@ -823,9 +834,14 @@ class TestANewChatStartsOnApproveForMe:
 def channel(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     import kiro_crew.sel as sel_module
 
-    seen = SimpleNamespace(armed=True, ended=[], live=False, audits=[])
-    monkeypatch.setattr(chat_yolo, "arm", lambda *_a, **_k: seen.armed)
-    monkeypatch.setattr(chat_yolo, "end", lambda key, **_k: seen.ended.append(key))
+    seen = SimpleNamespace(armed=True, ended=[], live=False, audits=[], saved=True)
+
+    def _wrote(saved=None, **_k) -> None:
+        if saved is not None and not seen.saved:
+            saved.ok = False
+
+    monkeypatch.setattr(chat_yolo, "arm", lambda *_a, **k: _wrote(**k) or seen.armed)
+    monkeypatch.setattr(chat_yolo, "end", lambda key, **k: _wrote(**k) or seen.ended.append(key))
     monkeypatch.setattr(chat_yolo, "live", lambda _k: seen.live)
     log = MagicMock()
     log.log_api_access.side_effect = lambda **kw: seen.audits.append(kw["resources"])
@@ -873,8 +889,8 @@ class TestSlackYoloPerChannel:
         reply = await channel_yolo.run(arg, "C1", "U1", "/yolo")
         assert reply.startswith("❌") and "try again" in reply.lower()
         assert "audit" not in reply and kept_grants.NOT_SAVED not in reply
-        # A refused save that dropped the live grant's record says so.
-        monkeypatch.setattr(chat_yolo, "last_write_saved", lambda: False)
+        # A refused save of this arm that dropped the live grant's record says so.
+        channel.saved = False
         assert kept_grants.NOT_SAVED in await channel_yolo.run(arg, "C1", "U1", "/yolo")
 
     @pytest.mark.asyncio
@@ -890,9 +906,9 @@ class TestSlackYoloPerChannel:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("arg", ["on", "off"])
     async def test_a_change_the_disk_did_not_keep_says_so(
-        self, channel: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, arg: str
+        self, channel: SimpleNamespace, arg: str
     ) -> None:
-        monkeypatch.setattr(chat_yolo, "last_write_saved", lambda: False)
+        channel.saved = False
         assert kept_grants.NOT_SAVED in await channel_yolo.run(arg, "C1", "U1", "/yolo")
         # A status read changes nothing, so it says nothing about the disk.
         assert kept_grants.NOT_SAVED not in await channel_yolo.run("", "C1", "U1", "/yolo")

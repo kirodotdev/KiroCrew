@@ -4473,6 +4473,7 @@
       "other_agents_list_label": "কোডিং এজেন্ট",
       "agent_installed": "ইনস্টল করা আছে",
       "agent_not_installed": "ইনস্টল করা নেই",
+      "agent_policy_denied": "নীতি দ্বারা অবরুদ্ধ",
       "agent_restart_needed": "ইনস্টল করা আছে, এখনও সক্রিয় নয়",
       "agent_unverified": "পরীক্ষা ব্যর্থ হয়েছে",
       "agent_wrong_version": "ভুল সংস্করণ",
@@ -4961,8 +4962,6 @@
         "skill_set_aside_body": "এটি বিল্ট-ইন স্কিল \"{{name}}\"-এর সাথে মেলেনি, তাই বিল্ট-ইন সংস্করণটি ওই নাম নিয়েছে। তোমার কপিটি {{path}}-এ সরানো হয়েছে এবং আর লোড হয় না। এটি আবার ব্যবহার করতে, ফোল্ডারটির নাম এমন একটি নামে বদলাও যা কোনো বিল্ট-ইন স্কিল ব্যবহার করে না, আর শুরুর বিন্দুটি বাদ দাও।",
         "kas_telemetry_unconfirmed_title": "{{productName}} KAS-কে টেলিমেট্রি বন্ধ করতে বলেছে",
         "kas_telemetry_unconfirmed_body": "তোমার kiro-cli টেলিমেট্রি বন্ধ আছে, তাই {{productName}} KAS ইঞ্জিনকেও তার টেলিমেট্রি বন্ধ করতে বলেছে। KAS এটি নিশ্চিত করে না, তাই {{productName}} যাচাই করতে পারে না যে এটি কার্যকর হয়েছে কি না।",
-        "kiro_cli_on_kas_title": "Kiro CLI এখন Kiro Agent-এ চলে",
-        "kiro_cli_on_kas_body": "Kiro CLI এখন Kiro Agent-এ চলে, তাই নতুন সেশনগুলো এখনই Kiro Agent ব্যবহার করে। Kiro Agent তোমার সেটিং হিসেবে সংরক্ষণ করতে এজেন্ট হারনেস খোলো।",
         "bots_follow_settings_harness_title": "Bots এখন {{harness}} ব্যবহার করে",
         "bots_follow_settings_harness_body": "Bots এখন সেটিংস → এজেন্ট হারনেস-এ বেছে নেওয়া এজেন্ট ({{harness}}) ব্যবহার করে, Kiro Agent নয়, যদি না কোনো bot-এর নিজের এজেন্ট সেট করা থাকে। কোনো bot-এর পরের মেসেজ থেকে নতুন কথোপকথন শুরু হয়। কোনো bot-কে Kiro Agent-এ রাখতে, Bot পেজে তার প্রোফাইল → সেটিংস-এ এজেন্ট হারনেস সেট করো।",
         "terminal_exited_title": "টার্মিনাল অস্বাভাবিকভাবে বন্ধ হয়েছে",
@@ -7961,6 +7960,16 @@
       "retry": "আবার চেষ্টা করো",
       "retry_failed": "আবার চেষ্টা শুরু হয়নি ({{reason}})।"
     },
+    "kiroCliRemovedNotice": {
+      "title": "{{productName}} আর Kiro CLI ব্যবহার করে না",
+      "engine": "{{productName}}-এ এখন নিজস্ব Kiro Agent ইঞ্জিন আছে, তাই এর আর Kiro CLI দরকার হয় না এবং এটি তা ব্যবহারও করে না।",
+      "setup": "এই সংস্করণে তোমার সেটআপ বদলায়: সংরক্ষিত Kiro CLI পছন্দটি এখন Kiro Agent-এ চলে।",
+      "windows": "Windows-এ সংরক্ষিত Kiro CLI বিকল্প এখন OS sandbox ছাড়া চলে, সেখানে প্রতিটি Kiro Agent চ্যাটের মতো।",
+      "open_settings": "Agent Harness খোলো",
+      "got_it": "বুঝেছি",
+      "dismiss_failed": "তুমি এটি পড়েছ তা সংরক্ষণ করা যায়নি। {{productName}} চলছে কি না দেখে আবার চেষ্টা করো।",
+      "retry": "আবার চেষ্টা করো"
+    },
     "kiroSignInNotice": {
       "sign_in_expired": "সাইন-ইনের মেয়াদ শেষ।",
       "expired_detail": "সেশন আর এজেন্টের কাজ আবার চালু করতে আবার সাইন ইন করো।",
@@ -8493,13 +8502,9 @@
     "firstRunHarnessSetup": {
       "aside_headline": "তোমার এজেন্ট সেট আপ করো",
       "aside_body": "Kiro-তে সাইন ইন করো বা নিজের হারনেস আনো। পরে সেটিংসে বদলাও।",
-      "signed_in": "সাইন ইন করা আছে",
-      "not_signed_in": "সাইন ইন করা নেই",
       "set_up_later": "পরে সেট আপ করো",
       "continue": "চালিয়ে যাও",
       "back": "পিছনে",
-      "kiro_cli_sign_in_title": "Kiro CLI-তে সাইন ইন করো",
-      "kiro_cli_sign_in_body": "টার্মিনালে এর যেকোনো একটা কমান্ড চালাও, তারপর \"সাইন-ইন আবার পরীক্ষা করো\" চাপো।",
       "ready_title": "সব তৈরি",
       "one_more_step": "আর এক ধাপ",
       "ready_body": "নতুন চ্যাট {{name}} ব্যবহার করবে।",
@@ -8513,8 +8518,8 @@
       "bring_your_harness": "নিজের হারনেস আনো",
       "without_sign_in": "Kiro-তে সাইন ইন না করলে বিল্ট-ইন হারনেস আর Kiro মডেল পাবে না।",
       "sign_in_save_failed": "সেটআপ শেষ করা যায়নি। আবার চেষ্টা করতে \"{{button}}\" চাপো।",
-      "continue_with_kiro": "Kiro দিয়ে চালিয়ে যাও",
-      "continue_with_kiro_cli": "Kiro CLI দিয়ে চালিয়ে যাও"
+      "signs_in_with_api_key": "চ্যাটগুলো এই গেটওয়েতে সেট করা KIRO_API_KEY দিয়ে সাইন ইন করে।",
+      "continue_with_kiro": "Kiro দিয়ে চালিয়ে যাও"
     },
     "guideLinkNotice": {
       "unknown": "এই ভার্সনে এই জায়গাটা নেই।",
@@ -13061,9 +13066,7 @@
         "claude_code_description": "Claude Code এই কম্পিউটারে চলে। এটি তোমার Claude সাইন-ইন ব্যবহার করে, তোমার Kiro অ্যাকাউন্ট নয়।",
         "kiro_account_not_signed_in": "সাইন ইন করা নেই",
         "kiro_account_signed_in_as": "{{name}} হিসেবে সাইন ইন করা আছে",
-        "kiro_runs_on_kas": "তোমার Kiro CLI এখন Kiro Agent চালায়, তাই নতুন সেশন ইতিমধ্যে এটি ব্যবহার করে। মিলিয়ে নিতে Kiro Agent সংরক্ষণ করো।",
-        "kiro_runs_on_kas_save": "Kiro Agent আমার সেটিং হিসেবে সংরক্ষণ করো",
-        "kiro_runs_on_kas_saved": "সংরক্ষিত: Kiro Agent।",
+        "kiro_runs_on_kas": "তোমার Kiro CLI এখন Kiro Agent চালায়, তাই নতুন সেশন ইতিমধ্যে এটি ব্যবহার করে।",
         "kiro_runs_on_kas_states": "তোমার সেটিং: {{saved}} · নতুন সেশন ব্যবহার করে: {{running}}",
         "loading_configuration": "কনফিগারেশন লোড হচ্ছে…",
         "mcp_concern_auto_approve": "তোমার এজেন্ট কনফিগ ফাইল যে অটো-অ্যাপ্রুভ নিয়ম ঠিক করে — {{name}} সেগুলো প্রয়োগ করে না",
@@ -13180,6 +13183,7 @@
         "decisions_status_judged_by_small_model": "ছোট মডেল বিচার করেছে",
         "decisions_status_needs_scope": "তোমার সম্মতি দরকার",
         "decisions_status_off": "বন্ধ",
+        "decisions_status_too_slow": "মডেল খুব ধীর",
         "decisions_point_status_sentence": "{{what}} {{status}}",
         "decisions_global": "সবার জন্য সেটিং",
         "decisions_api_key_label": "Jev-এর API কী",
@@ -13295,6 +13299,11 @@
         "decisions_browser_images": "এজেন্টের ব্রাউজার ট্যাবের স্ক্রিনশটও পাঠান",
         "decisions_browser_images_desc": "সিদ্ধান্ত মডেল চালু হলেই ডিফল্টভাবে চালু; স্ক্রিনশট এই মেশিনেই রাখতে এটি বন্ধ করো। কোনো ধাপ যাচাই করতে তার আগে ও পরে একটি করে স্ক্রিনশট পাঠায়, আর ক্যানভাসে আঁকা এমন লক্ষ্য খুঁজতে স্ক্রিনশট পাঠায় যা রূপরেখা দেখতে পায় না। পেজে পাসওয়ার্ডের ঘর থাকলে বা তুমি ব্রাউজার নিজের হাতে নিলে কোনো স্ক্রিনশট নেওয়া হয় না। System One endpoint, হোস্ট করা হোক বা তোমার নিজের SageMaker endpoint-এ, স্ক্রিনশট নেয়; লোকাল মডেল কেবল রূপরেখা পায়। SageMaker endpoint-এ এটি শুরুতে বন্ধ থাকে: সেখানে স্ক্রিনশট পাঠাতে নিজে এটি চালু করো।",
         "decisions_browser_images_desc_summary": "স্ক্রিনশট এই মেশিনেই রাখতে এটি বন্ধ করো।",
+        "decisions_point_voice_addressed": "ভয়েস: {{productName}}-কে বলা কথা",
+        "decisions_what_voice_addressed": "{{productName}} যখন ডেস্কটপে হাত না লাগিয়ে শোনে, তখন বলে যে শোনা কথাটি তার জন্য ছিল কি না। মডেল বন্ধ, ধীর বা অনিশ্চিত হলে কেবল তার নাম বলা কথা বা তার প্রশ্নের সঙ্গে সঙ্গে দেওয়া উত্তরই নেওয়া হয়।",
+        "decisions_desktop_text": "{{productName}} ডেস্কটপে যা শোনে তাও পাঠান, যাতে সিদ্ধান্ত মডেল বুঝতে পারে কথাটি তার জন্য ছিল কি না",
+        "decisions_desktop_text_desc": "{{productName}} হাত না লাগিয়ে শোনার সময় যা শোনে, তার শেষ লাইন এবং সামনের অ্যাপের নাম পাঠায়। এটি অন্য মানুষের কথাও হতে পারে।",
+        "decisions_desktop_text_hint": "যে কথা তার জন্য নয়, তা কখনও রাখা হয় না। বন্ধ থাকলে কেবল তার নাম বলা কথা বা তার প্রশ্নের সঙ্গে সঙ্গে দেওয়া উত্তরই নেওয়া হয়।",
         "decisions_provider_download_note": "প্রথমবার {{productName}} {{size}} মডেল ফাইল আর প্রায় 1 GB সফটওয়্যার ডাউনলোড করে, তারপর তোমার জন্য মডেলটা চালু করে।",
         "decisions_provider_memory_cost": "চলার সময় {{name}} প্রায় {{peak}} মেমরি দখল করে রাখে, সিদ্ধান্তের মাঝখানেও। অন্য সেশন আর অ্যাপ ঠিক ততটাই কম পায়: মেমরি কমে গেলে {{productName}} একসাথে কম সাবএজেন্ট চালায়, আর এই মেশিনের অন্য সফটওয়্যারও ধীর হতে পারে। এটা খালি করতে কোনো মডেল নয় বেছে নাও।",
         "decisions_provider_ready": "ডাউনলোড হয়ে গেছে। নিচের বোতামটা চাপলে {{productName}} এটা চালু করবে।",
@@ -13480,7 +13489,7 @@
         "stop_confirm_body": "এজেন্টরা কীটি ব্যবহার বন্ধ করে। “Kiro API কী ব্যবহার করো” থেকে আবার চালু করো।",
         "sign_in_kept": "তোমার Kiro সাইন-ইন রাখা আছে, কিন্তু ব্যবহার হচ্ছে না।",
         "saved_not_used": "এই মেশিনে একটি API কী সেভ করা আছে, কিন্তু ব্যবহার হচ্ছে না।",
-      "sign_in_expired_body": "চ্যাট এখনো তোমার API কী ব্যবহার করে। তোমার Kiro অ্যাকাউন্ট ব্যবহার করতে আবার সাইন ইন করো।",
+        "sign_in_expired_body": "চ্যাট এখনো তোমার API কী ব্যবহার করে। তোমার Kiro অ্যাকাউন্ট ব্যবহার করতে আবার সাইন ইন করো।",
         "use_sign_in_instead": "এর বদলে আমার সাইন-ইন ব্যবহার করো",
         "could_not_change": "কী বদলানো গেল না"
       },
@@ -23280,7 +23289,13 @@
       "status_done": "সম্পন্ন",
       "step_not_done": "করা হয়নি",
       "step_count": "×{{n}}",
-      "voice_setup": "সেটিংসে ভয়েস ইনপুট সেট আপ করো"
+      "voice_setup": "সেটিংসে ভয়েস ইনপুট সেট আপ করো",
+      "take_heard_words": "“{{words}}” পাঠাও",
+      "not_sent": "পাঠানো হয়নি",
+      "stop_listening": "শোনা বন্ধ করো",
+      "stop_voice": "পড়ে শোনানো থামাও",
+      "listening_ended": "শোনা থেমে গেছে",
+      "status_speaking": "পড়ে শোনানো হচ্ছে"
     },
     "step": {
       "an_app": "একটি অ্যাপ",

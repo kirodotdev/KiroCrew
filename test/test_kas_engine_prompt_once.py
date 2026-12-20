@@ -88,7 +88,6 @@ def _crews_own_engine(monkeypatch, tmp_path, version: str) -> None:
         acp_server=engine / "acp-server.js",
         root=engine,
     )
-    monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(acp_kas_bundle, "installed_bundle", lambda: bundle)
     monkeypatch.setattr(acp_kas_bundle, "engine_roots", lambda: [engine])
     monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv, **_kw: None)

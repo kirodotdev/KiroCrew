@@ -555,9 +555,9 @@ from conftest_resets_kas_auth import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_kas_workflows import _fresh_kas_workflow_state  # noqa: E402,F401
 from conftest_resets_kiro_cli import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_host_unservable_backends,
+    _kas_engine_state_starts_empty,
     _no_kiro_signin_hold,
     _registry_governance_reachability_unknown,
-    _relay_unless_a_test_opens_the_kas_route,
     _tool_deferral_state_starts_empty,
 )
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -626,6 +626,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
     _forget_running_build,
     _reset_restart_pending_holds,
 )
+from conftest_resets_result_tool import _forget_result_tools  # noqa: E402,F401
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_hook_link_warnings,

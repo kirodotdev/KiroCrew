@@ -159,6 +159,13 @@ async def gate_fails_closed(turn: Any) -> bool:
     """
     closed = bool(getattr(turn, "_directive_self_wake", False))
     if not closed:
+        # A ``json_schema`` turn approves its own result call with nobody asked
+        # (``crew_api_structured_output.approve_result_call``), so its gate must not
+        # pass a check it could not run.
+        from kiro_crew.dashboard.crew_api_structured_output import turn_of
+
+        closed = turn_of(turn.slot) is not None
+    if not closed:
         from kiro_crew.dashboard.crew_api_app_turn import grant_of
 
         grant_id = grant_of(turn.slot)
@@ -185,6 +192,19 @@ def _policy_permits() -> bool:
 APPROVED: Final = "approved"
 #: ... when the transport refused the approval it sent (audited here).
 REFUSED: Final = "refused"
+
+
+async def approve_unattended_call(
+    turn: Any, event: Any, person_needed: bool, waivers: Mapping[str, Any]
+) -> str:
+    """The decider's one rung for calls no owner is asked about, answered as
+    :func:`approve_listed_call` answers: first a ``json_schema`` turn's own result call
+    (``crew_api_structured_output.approve_result_call``), then a listed call."""
+    from kiro_crew.dashboard.crew_api_structured_output import approve_result_call
+
+    return await approve_result_call(
+        turn, event, person_needed, waivers
+    ) or await approve_listed_call(turn, event, person_needed, waivers)
 
 
 async def approve_listed_call(

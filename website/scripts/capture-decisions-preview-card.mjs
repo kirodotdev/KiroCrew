@@ -32,6 +32,9 @@
  *   decisions-detail-compaction-needs-ok-light.png
  *                                           the whole-transcript switch, off.
  *   decisions-detail-message-steer-light.png a panel for a point needing no scope.
+ *   decisions-detail-voice-addressed-{light,dark}.png
+ *                                           voice.addressed's panel with its
+ *                                           desktop-speech switch off.
  *   decisions-global-open-light.png          the shared block: address, credential,
  *                                           sampled share and the history ceiling.
  *   decisions-off-light.png                  a keystone reading `enabled: false`.
@@ -101,8 +104,8 @@ const statesEndpoint = (candidates, expected) => {
 }
 
 /**
- * The four points this gateway ships, as the consent GET projects them: the id,
- * the scope its egress needs (only `tool.risk` has one), the SERVER's effective
+ * The points this gateway ships, as the consent GET projects them: the id,
+ * the scope its egress needs (where it has one), the SERVER's effective
  * status, and the config paths the card points at rather than controls.
  *
  * `status` is computed here the way the handler computes it, because the whole
@@ -121,6 +124,7 @@ const POINTS = [
   // reports it active on that provider whatever the keystone says, exactly as
   // `_points` does.
   { id: 'nudge.wake', needs_scope: null, config_keys: [] },
+  { id: 'voice.addressed', needs_scope: 'desktop_text', config_keys: [] },
 ]
 
 // Status is resolved PER SCOPE, as the gateway resolves it: a row says whether ITS
@@ -139,8 +143,8 @@ const JUDGE_POINT = 'nudge.wake'
  */
 const judgeLane = judgeProvider => (judgeProvider === 'jev' ? 'jev' : 'llm')
 
-const pointRows = ({ enabled, permits, toolArgs, compaction, memoryText, judgeProvider }) => {
-  const granted = { tool_args: toolArgs, compaction, memory_text: memoryText }
+const pointRows = ({ enabled, permits, toolArgs, compaction, memoryText, desktopText, judgeProvider }) => {
+  const granted = { tool_args: toolArgs, compaction, memory_text: memoryText, desktop_text: desktopText }
   return POINTS.map(p => {
     if (p.id !== JUDGE_POINT) {
       return {
@@ -180,6 +184,7 @@ const POINT_NAMES = {
   'compaction.keep': 'Which tool calls a compaction would keep',
   'memory.recall': 'Which recalled memories reach the prompt',
   'nudge.wake': 'Quiet check-ins: wake or skip',
+  'voice.addressed': 'Voice: speech meant for Kiro Crew',
 }
 
 const STATUS_WORDS = { active: 'Switched on', needs_scope: 'Needs your OK', off: 'Off' }
@@ -206,6 +211,7 @@ const consentPayload = ({
   permits,
   tool_args = false,
   compaction = false,
+  desktop_text = false,
   history_budget_chars = 0,
   points,
   judgeProvider = 'auto',
@@ -220,6 +226,7 @@ const consentPayload = ({
     // The whole-transcript scope, cleared with the switch exactly as the keystone
     // clears it.
     compaction: enabled ? compaction : false,
+    desktop_text: enabled ? desktop_text : false,
     // The reviewed ceiling, which is what the card draws and writes. Cleared with the
     // switch, exactly as the keystone clears it, so an off frame shows 0.
     history_budget_chars: enabled ? history_budget_chars : 0,
@@ -233,6 +240,7 @@ const consentPayload = ({
           permits: allowed,
           toolArgs: tool_args,
           compaction,
+          desktopText: desktop_text,
           judgeProvider,
         }),
       }),
@@ -265,6 +273,14 @@ const withDecisions = ({
     provider: { endpoint: JEV_ENDPOINT, api_key: 'secret://TYPESAFE_API_KEY' },
   },
 })
+
+/** `GET /api/decisions/provider`: the hosted model the config names, allowed, with
+ *  no local preset and no edition entry. */
+const PROVIDER = {
+  active: 'jev', configured_endpoint: JEV_ENDPOINT, hosted_permitted: true,
+  presets: [], entries: [], loopback: false, local_permitted: true,
+  runtime: { preset: '', state: 'idle', port: 0, bytes_done: 0, bytes_total: 0, error: '' },
+}
 
 /** What `/api/models` advertises, so the tier pickers have a list to draw. */
 const MODELS = [
@@ -305,7 +321,7 @@ async function main() {
       // single column it replaced. The width is chosen so the card frame at 2×
       // stays under 1800px wide, which is what a PR page renders without
       // downscaling.
-      viewport: { width: 1360, height: 1800 },
+      viewport: { width: 1360, height: 2600 },
       deviceScaleFactor: 2, // 12-13px type renders soft at 1x on GitHub
     })
     const page = await context.newPage()
@@ -335,7 +351,7 @@ async function main() {
               // `if` per name, so a scope this build adds is carried here too.
               if (typeof state === 'object') {
                 if ('enabled' in sent) state.enabled = sent.enabled === true
-                for (const scope of ['tool_args', 'compaction']) {
+                for (const scope of ['tool_args', 'compaction', 'desktop_text']) {
                   if (scope in sent) state[scope] = sent[scope] === true
                 }
                 if ('history_budget_chars' in sent) {
@@ -376,6 +392,10 @@ async function main() {
         }
         if (path === '/api/models') {
           await json(route, MODELS)
+          return true
+        }
+        if (path === '/api/decisions/provider') {
+          await json(route, PROVIDER)
           return true
         }
         if (path !== '/api/config/kirocrew') return false
@@ -456,7 +476,7 @@ async function main() {
    * is the state where the panel belongs to no row.
    */
   const requirePointList = async (page, expected) => {
-    const list = page.getByRole('tablist', { name: /what Jev decides/i })
+    const list = page.getByRole('tablist', { name: /what the decision model decides/i })
     await list.waitFor({ state: 'visible', timeout: 10000 })
     const rows = await list.getByRole('tab').all()
     if (rows.length !== expected.length) {
@@ -566,9 +586,9 @@ async function main() {
       await page.keyboard.press('Escape')
       await page.waitForTimeout(150)
     }
-    // The point's identifier is on the panel: it is the string a reader greps the
-    // decision log for.
-    await panel.getByText('model.route', { exact: true }).waitFor({ state: 'visible', timeout: 5000 })
+    // The point's identifier is in the tip beside its name: it is the string a
+    // reader greps the decision log for.
+    await panel.getByTitle('logged as model.route', { exact: true }).waitFor({ state: 'visible', timeout: 5000 })
     await requireFramed(page, panel, "model.route's panel")
     await save(page, 'decisions-detail-model-route-light')
     await page.context().close()
@@ -621,7 +641,7 @@ async function main() {
       .getByText(/switch above does not govern it/i)
       .first()
       .waitFor({ state: 'visible', timeout: 5000 })
-    await panel.getByText('nudge.wake', { exact: true }).waitFor({ state: 'visible', timeout: 5000 })
+    await panel.getByTitle('logged as nudge.wake', { exact: true }).waitFor({ state: 'visible', timeout: 5000 })
     // The chip must NAME the lane here. With the switch off, the generic active word
     // under the list's "while this is on" heading reads as a contradiction and, worse,
     // implies live egress -- which is the one thing this card must never imply
@@ -733,6 +753,34 @@ async function main() {
     await page.context().close()
   }
 
+  /* ── DETAIL: voice.addressed, its desktop-speech switch off, both themes ── */
+  for (const theme of ['light', 'dark']) {
+    const page = await openPage({
+      theme,
+      config: withDecisions(),
+      consent: { enabled: true, tool_args: true, desktop_text: false },
+      secrets: ['TYPESAFE_API_KEY'],
+    })
+    await page.goto(base + '/settings/developer', { waitUntil: 'domcontentloaded' })
+    await settled(page, { enabled: true })
+    await requirePointList(page, ALL_RUNNING)
+    const voice = await openPoint(page, 'Voice: speech meant for Kiro Crew')
+    // Off until the owner turns it on: what is heard on the desktop may be other
+    // people, so this scope is never granted by the main switch alone.
+    const heard = voice.getByRole('switch', { name: /hears on the desktop/i })
+    await heard.waitFor({ state: 'visible', timeout: 5000 })
+    if ((await heard.getAttribute('aria-checked')) !== 'false') {
+      throw new Error('the desktop-speech switch is showing a grant the keystone does not record')
+    }
+    await voice.getByText(/the OK this needs/i).waitFor({ state: 'visible', timeout: 5000 })
+    // What leaves the machine is on the row; what is kept and the off state are in its tip.
+    await voice.getByText(/other people talking/i).first().waitFor({ state: 'visible', timeout: 5000 })
+    await voice.getByTitle(/never kept/i).first().waitFor({ state: 'visible', timeout: 5000 })
+    await requireFramed(page, voice, "voice.addressed's panel, awaiting its OK")
+    await save(page, `decisions-detail-voice-addressed-${theme}`)
+    await page.context().close()
+  }
+
   /* ── DETAIL: compaction.keep, needing its OK and then granted ───────────── */
   {
     // The WIDEST consent this card governs, and the panel a reader has to be able to
@@ -783,8 +831,7 @@ async function main() {
     if ((await panel.getByRole('switch').count()) > 0) {
       throw new Error('a point with no scope of its own is drawing a scope switch')
     }
-    const body = (await panel.textContent()) ?? ''
-    if (!/logged as/i.test(body)) {
+    if ((await panel.getByTitle(/logged as message\.steer/i).count()) === 0) {
       throw new Error("the panel does not name the point as the decision log spells it")
     }
     await requireFramed(page, panel, "message.steer's panel")
@@ -814,8 +861,8 @@ async function main() {
     const card = decisionsCard(page)
     const shown = (await card.textContent()) ?? ''
     // The address is drawn as its own mono value, so the assertion reads those values
-    // and compares them as URLs. `logged as <point id>` is mono too and simply does
-    // not parse, which is why every candidate is offered rather than one guessed.
+    // and compares them as URLs. Every candidate is offered rather than one guessed,
+    // so another mono value on the card does not hide it.
     const mono = await card.locator('span.font-mono').allTextContents()
     if (!statesEndpoint(mono, JEV_ENDPOINT)) {
       throw new Error(
@@ -940,7 +987,7 @@ async function main() {
     await settled(page, { enabled: true })
     const note = page.getByText(/does not list what Jev decides yet/i)
     await note.waitFor({ state: 'visible', timeout: 5000 })
-    if ((await page.getByRole('tablist', { name: /what Jev decides/i }).count()) > 0) {
+    if ((await page.getByRole('tablist', { name: /what the decision model decides/i }).count()) > 0) {
       throw new Error('a list is drawn for a gateway that projected no points')
     }
     // Consent still reads on: the missing projection is about the BUILD, and telling

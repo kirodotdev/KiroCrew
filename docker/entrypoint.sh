@@ -120,10 +120,26 @@ done
 # re-injected (which would leak into /proc/<pid>/environ).
 export _KIROCREW_CREDS_SCRUBBED=1
 export _KIROCREW_LAUNCH_CRED_KEYS
+
+# KIRO_API_KEY reaches Kiro Crew's own engine only with
+# agent.kas_api_key_sign_in on (the image carries no kiro-cli to hand it to).
+# A key the operator passed is their chosen model credential, so a first run
+# seeds the switch with the sandbox posture below; an existing config.json is
+# operator-owned, so it only gets a note naming the setting.
+KAS_KEY_SEED=""
+if [ -f "$ENV_FILE" ] && grep -q '^KIRO_API_KEY=.' "$ENV_FILE" 2>/dev/null; then
+    KAS_KEY_SEED=', "kas_api_key_sign_in": true'
+fi
 # The resolver above has resolved the data home, so $CONFIG is authoritative:
 # present means operator-owned state (never rewrite), absent means genuine
 # first run.
 if [ -f "$CONFIG" ]; then
+    if [ -n "$KAS_KEY_SEED" ] && ! grep -Eq '"kas_api_key_sign_in"[[:space:]]*:[[:space:]]*true' "$CONFIG"; then
+        echo "[entrypoint] Note: to use KIRO_API_KEY, run" \
+             "docker exec <container> kirocrew config set agent.kas_api_key_sign_in true" \
+             "and restart, or run: docker exec -it <container> kirocrew kas login." \
+             "Until then chats ignore the key, because agent.kas_api_key_sign_in is not true in $CONFIG."
+    fi
     if ! grep -q sandbox_allow_unsandboxed_exec "$CONFIG"; then
         echo "[entrypoint] Note: agent.sandbox_allow_unsandboxed_exec is not set in $CONFIG." \
              "If agent commands are refused (no sandbox backend under this runtime's" \
@@ -134,13 +150,12 @@ else
     # Genuine first run (no config.json — fresh container OR empty volume).
     # EVERY branch seeds agent.sandbox="auto": the product default "off"
     # BYPASSES enforcement entirely (wrap_argv returns the raw argv before
-    # the fail-closed guard — "off" defers to kiro-cli's internal sandbox,
-    # which needs the same kernel facilities and cannot help here). Only
+    # the fail-closed guard, so nothing would isolate agent commands). Only
     # mode "auto" routes a missing backend into the audited fail-closed
     # refusal, so "auto" is the floor for all three container postures.
     if python3 -c 'from kiro_crew.sandbox import detect_backend; raise SystemExit(0 if detect_backend() != "none" else 1)' 2>/dev/null; then
         mkdir -p "$ACTIVE_HOME"
-        printf '%s\n' '{"agent": {"sandbox": "auto"}}' > "$CONFIG"
+        printf '{"agent": {"sandbox": "auto"%s}}\n' "$KAS_KEY_SEED" > "$CONFIG"
         echo "[entrypoint] First run: inner sandbox backend available — seeded" \
              "$CONFIG with agent.sandbox=auto so agent subprocesses run" \
              "namespace-isolated from gateway credentials."
@@ -152,7 +167,7 @@ else
         # isolation boundary, but agent subprocesses share the container
         # user and can read gateway-owned files.
         mkdir -p "$ACTIVE_HOME"
-        printf '%s\n' '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": true}}' > "$CONFIG"
+        printf '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": true%s}}\n' "$KAS_KEY_SEED" > "$CONFIG"
         echo "[entrypoint] First run: NO inner sandbox backend under this runtime's" \
              "seccomp policy; KIROCREW_ALLOW_UNSANDBOXED=1 given — seeded $CONFIG" \
              "with sandbox=auto + sandbox_allow_unsandboxed_exec=true. Agent" \
@@ -163,7 +178,7 @@ else
         # sandbox=auto (without the opt-out) makes the exec guard REFUSE
         # agent commands; the gateway and channel bots run fine.
         mkdir -p "$ACTIVE_HOME"
-        printf '%s\n' '{"agent": {"sandbox": "auto"}}' > "$CONFIG"
+        printf '{"agent": {"sandbox": "auto"%s}}\n' "$KAS_KEY_SEED" > "$CONFIG"
         echo "[entrypoint] First run: NO inner sandbox backend under this runtime's" \
              "seccomp policy. Seeded $CONFIG with sandbox=auto: agent command" \
              "execution is DISABLED (fail-closed) until you choose one of:" \
@@ -180,7 +195,15 @@ if [ "${1:-gateway}" = "gateway" ]; then
     echo "[entrypoint] Dashboard login: run  docker exec <container> kirocrew token --ttl 2h"
     echo "[entrypoint] then open the printed link, replacing the host with how you reach"
     echo "[entrypoint] this container (e.g. http://localhost:${PORT}/?token=... with -p ${PORT}:${PORT})."
-    echo "[entrypoint] Chat sessions need a logged-in kiro-cli:  docker exec -it <container> kiro-cli login"
+    # A KIRO_API_KEY with agent.kas_api_key_sign_in on is the operator's chosen
+    # credential, and the engine signs in with it: a sign-in here would replace it
+    # with a stored account, so the sign-in line is printed only without one.
+    if [ -n "$KAS_KEY_SEED" ] && [ -f "$CONFIG" ] \
+        && grep -Eq '"kas_api_key_sign_in"[[:space:]]*:[[:space:]]*true' "$CONFIG"; then
+        echo "[entrypoint] Chat sessions sign in with the KIRO_API_KEY set on this container; no sign-in is needed."
+    else
+        echo "[entrypoint] Chat sessions need Kiro Crew signed in:  docker exec -it <container> kirocrew kas login"
+    fi
 fi
 
 if [ $# -eq 0 ]; then
