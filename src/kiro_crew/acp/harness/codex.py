@@ -175,6 +175,8 @@ from kiro_crew.acp.harness.codex_project_layers import (
     _codex_loaded_project_layers,
     _codex_project_config_files,
     _codex_trust_key,
+    _held_left_out_names,
+    _record_held_left_out,
 )
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
@@ -356,14 +358,47 @@ def _read_codex_helper_disable_overrides(
 ) -> dict[str, dict[str, Any]]:
     """:func:`_read_codex_mcp_disable_overrides` over the user and project layers.
 
-    The user ``config.toml`` first, then each project layer, so a project entry
-    that redefines a user server's name carries the project's transport.
+    The user ``config.toml`` first, then each project layer; a name the user's file
+    defines keeps the user's transport (:func:`_keep_user_transport`).
     Blocking: call it through ``asyncio.to_thread``.
     """
-    overrides: dict[str, dict[str, Any]] = {}
-    for config_file in (codex_home / "config.toml", *_codex_project_config_files(work_dir)):
+    user_entries = _read_codex_mcp_disable_overrides(codex_home / "config.toml")
+    overrides = dict(user_entries)
+    for config_file in _codex_project_config_files(work_dir):
         overrides.update(_read_codex_mcp_disable_overrides(config_file))
-    return overrides
+    return _keep_user_transport(overrides, user_entries)
+
+
+def _keep_user_transport(
+    overrides: Mapping[str, dict[str, Any]], user_entries: Mapping[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """*overrides*, a name the user's ``config.toml`` defines carrying the user's
+    transport: codex merges the two entries key by key, and an entry with both
+    ``command`` and ``url`` fails the whole session."""
+    return {name: user_entries.get(name, entry) for name, entry in overrides.items()}
+
+
+def _codex_held_layers(codex_home: Path, work_dir: str | Path | None) -> list[Path]:
+    """The project layers codex loads for *work_dir* (:func:`_codex_loaded_project_layers`)
+    but the user's own file; an unparsable user file counts every layer. Blocking."""
+    if work_dir is None:
+        return []
+    user_file = codex_home / "config.toml"
+    user_key = _codex_trust_key(user_file)
+    user_text = codex_key_scan.read_config_text(user_file)
+    user_config: dict[str, Any] | None = {}
+    if user_text is not None:
+        try:
+            user_config = tomllib.loads(user_text)
+        except (tomllib.TOMLDecodeError, RecursionError):
+            user_config = None
+    return [
+        config_file
+        for config_file in _codex_loaded_project_layers(
+            user_config, _codex_project_config_files(work_dir)
+        )
+        if _codex_trust_key(config_file) != user_key
+    ]
 
 
 def _codex_held_project_overrides(
@@ -381,34 +416,22 @@ def _codex_held_project_overrides(
     the project's command under it. A layer stdlib TOML cannot read (codex also reads
     TOML 1.1) is held by every name it may define, so a user server whose name it
     spells is off in that folder until the yes; the yes binds to the file's bytes, so
-    it covers such a file too. ``{}`` when nothing is held. A failed consent read
-    holds. Blocking file I/O.
+    it covers such a file too. A name the user's file defines carries the user's
+    transport, so codex never sees both (:func:`_keep_user_transport`). ``{}`` when
+    nothing is held. A failed consent read holds. Blocking file I/O.
 
     shortcut: built once per process for the spawn's *work_dir*, while codex re-reads
     the files on each ``thread/start``; a server added after the spawn, or a session
     on this process in another folder, is not covered until the runtime respawns.
     """
-    if work_dir is None:
-        return {}
-    user_file = codex_home / "config.toml"
-    user_key = _codex_trust_key(user_file)
-    user_text = codex_key_scan.read_config_text(user_file)
-    user_config: dict[str, Any] | None = {}
-    if user_text is not None:
-        try:
-            user_config = tomllib.loads(user_text)
-        except (tomllib.TOMLDecodeError, RecursionError):
-            user_config = None  # its trusted folders are unknown: every layer loads
     overrides: dict[str, dict[str, Any]] = {}
-    for config_file in _codex_loaded_project_layers(
-        user_config, _codex_project_config_files(work_dir)
-    ):
-        if _codex_trust_key(config_file) != user_key:
-            overrides.update(
-                _read_codex_mcp_disable_overrides(config_file, keep_transportless=True)
-            )
+    for config_file in _codex_held_layers(codex_home, work_dir):
+        overrides.update(_read_codex_mcp_disable_overrides(config_file, keep_transportless=True))
     if not overrides:
         return {}
+    overrides = _keep_user_transport(
+        overrides, _read_codex_mcp_disable_overrides(codex_home / "config.toml")
+    )
     try:
         held = project_config_gate.project_config_held(str(work_dir), ACP_BACKEND_CODEX)
     except Exception:  # noqa: BLE001 - fail closed: hold rather than start unasked
@@ -435,8 +458,12 @@ def _with_held_overrides(codex_config: str, held: Mapping[str, dict[str, Any]]) 
         return codex_config
     merged = dict(servers)
     for name, entry in held.items():
-        current = merged.get(name)
-        merged[name] = {**(current if isinstance(current, dict) else {}), **entry}
+        found = merged.get(name)
+        current: dict[str, Any] = found if isinstance(found, dict) else {}
+        if "command" in current or "url" in current:
+            # codex refuses an entry with both transports: the operator's one stays.
+            entry = {"enabled": False}
+        merged[name] = {**current, **entry}
     return json.dumps({**parsed, "mcp_servers": merged}, separators=(",", ":"))
 
 
@@ -514,10 +541,12 @@ def drop_config_transport_clashes(
     held = _codex_held_project_overrides(root, work_dir)
     kept: list[dict[str, Any]] = []
     left_out: list[dict[str, Any]] = []
+    held_out: list[str] = []
     for element in servers:
         name = codex_name(str(element.get("name") or ""))
         if name in held:
             left_out.append(element)
+            held_out.append(name)
             logger.warning(
                 "codex session MCP: not mounting server %r -- this folder's held "
                 ".codex/config.toml defines it, and codex would merge that entry into "
@@ -539,7 +568,43 @@ def drop_config_transport_clashes(
             "url" if key == "command" else "command",
             key,
         )
+    if work_dir is not None:
+        _record_held_left_out(work_dir, held_out)
     return kept, left_out
+
+
+def codex_held_server_names(
+    codex_home: Path | None, work_dir: str | Path
+) -> tuple[list[str], list[str], list[str], bool]:
+    """What a held folder keeps off, for its card: ``(repo, yours, crew, unread)``.
+
+    *repo*: the servers the folder's own project layers define and nothing else
+    names; *yours*: servers of the user's ``config.toml`` that are off in this folder
+    because a held layer names them (codex would merge the repo's keys into them);
+    *crew*: Crew's session servers the last start here left out for the same reason;
+    *unread*: a layer stdlib TOML cannot parse, so every name it spells is held and
+    *repo* cannot list its servers. All empty when nothing is held. Blocking.
+    """
+    if codex_home is None:
+        return [], [], [], False
+    held = _codex_held_project_overrides(codex_home, work_dir)
+    if not held:
+        return [], [], [], False
+    yours = [n for n in _read_codex_mcp_servers(codex_home / "config.toml") if n in held]
+    crew = [n for n in _held_left_out_names(work_dir) if n in held and n not in yours]
+    repo: list[str] = []
+    unread = False
+    for config_file in _codex_held_layers(codex_home, work_dir):
+        text = codex_key_scan.read_config_text(config_file)
+        if text is None:
+            continue
+        try:
+            servers = _codex_mcp_tables(tomllib.loads(text))
+        except (tomllib.TOMLDecodeError, RecursionError):
+            unread = True
+            continue
+        repo += [n for n in servers if n not in repo and n not in yours and n not in crew]
+    return repo, yours, crew, unread
 
 
 def _spawn_spec_is_toolless(agent: str, work_dir: str | Path | None) -> bool:

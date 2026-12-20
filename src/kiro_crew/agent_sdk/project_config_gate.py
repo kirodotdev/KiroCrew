@@ -49,6 +49,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -949,6 +950,9 @@ class HeldHarnessConfig:
     #: the owner's yes binds to the config the card SHOWED, not whatever is on disk when
     #: they click -- an edit in that window re-asks instead of being approved unseen.
     digest: str = ""
+    #: Codex only: the servers this hold keeps off (``codex_held_server_names``):
+    #: ``(repo, yours, crew, unread)``. Empty when unknown or nothing is off.
+    servers_off: tuple[list[str], list[str], list[str], bool] = ([], [], [], False)
 
     def named_paths(self) -> str:
         """The held paths for a one-line notice or log, capped at :data:`_MAX_NAMED`.
@@ -1053,12 +1057,16 @@ def _notice_rows(
     return rows
 
 
-def folder_hold(work_dir: str, backend: str) -> HeldHarnessConfig | None:
+def folder_hold(
+    work_dir: str, backend: str, env_overrides: Mapping[str, str] | None = None
+) -> HeldHarnessConfig | None:
     """The held config of *work_dir* for *backend*, or ``None`` when nothing is held.
 
     ``None`` when the backend is not gated, the folder holds no project config, or the
     owner already consented to its current bytes. Otherwise names the files and the
-    rows the notice shows. Keyed to *work_dir*'s own consent key.
+    rows the notice shows. Keyed to *work_dir*'s own consent key. For Codex it also
+    names the servers kept off (:func:`_codex_servers_off`), read against the
+    ``CODEX_HOME`` *env_overrides* (the session's ``extra_env``) resolves.
     """
     if not is_gated_backend(backend) or not work_dir:
         return None
@@ -1089,7 +1097,55 @@ def folder_hold(work_dir: str, backend: str) -> HeldHarnessConfig | None:
         rows=_notice_rows(paths, gitlinks, backend, work_dir),
         blocked=blocked,
         digest=digest or "",
+        servers_off=(
+            _codex_servers_off(work_dir, env_overrides)
+            if backend == ACP_BACKEND_CODEX
+            else ([], [], [], False)
+        ),
     )
+
+
+def _codex_servers_off(
+    work_dir: str, env_overrides: Mapping[str, str] | None
+) -> tuple[list[str], list[str], list[str], bool]:
+    """``codex_held_server_names`` for the card; all empty when it cannot be read."""
+    from kiro_crew.acp.harness.codex import codex_held_server_names
+    from kiro_crew.agent_sdk.codex_transcripts import codex_home
+
+    try:
+        return codex_held_server_names(codex_home(env_overrides), work_dir)
+    except Exception:  # noqa: BLE001 - the card text is best-effort
+        logger.debug("codex: could not name the held servers", exc_info=True)
+        return [], [], [], False
+
+
+def _listed(names: list[str], limit: int = 8) -> str:
+    shown = ", ".join(names[:limit])
+    return f"{shown} and {len(names) - limit} more" if len(names) > limit else shown
+
+
+def _codex_off_text(hold: HeldHarnessConfig) -> str:
+    """The card's sentence on which servers are off here and what Turn on changes."""
+    repo, yours, crew, unread = hold.servers_off
+    parts: list[str] = []
+    if repo:
+        parts.append(f"this folder's own servers {_listed(repo)}")
+    if unread:
+        parts.append("every name in a file Crew cannot fully read")
+    if yours:
+        parts.append(f"your own Codex servers {_listed(yours)}")
+    if crew:
+        parts.append(f"Crew's servers {_listed(crew)}")
+    if not parts:
+        return ""
+    text = f" Off in this folder until you turn it on: {'; '.join(parts)}."
+    if yours or crew or unread:
+        text += (
+            " A server of yours or Crew's is off here because this folder's file names it "
+            "and would add its own settings to it. Turn on starts this folder's servers "
+            "and brings those back with the folder's settings added."
+        )
+    return text
 
 
 def held_notice_text(hold: HeldHarnessConfig) -> str:
@@ -1108,8 +1164,10 @@ def held_notice_text(hold: HeldHarnessConfig) -> str:
     )
     return (
         f"ℹ This folder's {label} project config is off in this session. {files} {runs} "
-        "without asking you. Open Show commands to read them first, then Turn on to load "
-        "them from your next session."
+        "without asking you."
+        + (_codex_off_text(hold) if hold.backend == ACP_BACKEND_CODEX else "")
+        + " Open Show commands to read them first, then Turn on to load them from your "
+        "next session."
     )
 
 

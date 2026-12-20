@@ -8,7 +8,6 @@ lists every string such a file may use as a key, which over-reaches on purpose.
 
 from __future__ import annotations
 
-import bisect
 import contextlib
 import re
 from collections.abc import Callable
@@ -45,6 +44,7 @@ def read_config_text(
 
 
 #: A token that may be a TOML key starts after one of these (blanks skipped), and is
+#: A token that may be a TOML key starts after one of these (blanks skipped), and is
 #: followed (blanks skipped) by ``=``, ``.`` or ``]``: the only places the grammar
 #: puts a key, in TOML 1.0 and 1.1 alike.
 _KEY_BEFORE = frozenset("\n\r[.{,")
@@ -52,6 +52,11 @@ _KEY_AFTER = re.compile(r"[ \t]*[=.\]]")
 _BARE_TOKEN = re.compile(r"[^\s=.\[\]{},\"'#]+")
 _BASIC_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", "e": "\x1b"}
 _HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
+_TRANSPORTS = frozenset(("command", "url"))
+_ASSIGN_AFTER = re.compile(r"[ \t]*=")
+_INLINE_TABLE_AFTER = re.compile(r"[ \t]*=[ \t]*\{")
+_DOT_AFTER = re.compile(r"[ \t]*\.[ \t]*")
+_HEADER_END_AFTER = re.compile(r"[ \t]*\]")
 
 
 def _key_starts_here(text: str, start: int) -> bool:
@@ -93,18 +98,111 @@ def _basic_string_at(text: str, start: int) -> tuple[str, int] | None:
     return None
 
 
-def key_candidates(text: str) -> dict[str, int]:
-    """Every string a key of *text* may spell, for a file ``tomllib`` cannot read.
+def _string_end(text: str, start: int) -> tuple[int, bool] | None:
+    """``(index after it, one-line?)`` for the string opening at ``text[start]``.
 
-    codex parses TOML 1.1 (inline tables over several lines, ``\\e`` and ``\\xHH``
-    escapes), which stdlib ``tomllib`` refuses, so a server name of such a file is
-    found here without parsing it: each bare token, literal string and basic string
-    that stands where the grammar puts a key (:data:`_KEY_BEFORE`, :data:`_KEY_AFTER`).
-    It over-reaches -- table names, other keys, and text in comments come out too --
-    and that is the point: a name that is not a server only gets a disabled entry.
-    Maps each name to the end of its first occurrence as a key. Linear: a key-start
-    quote always closes any string opened before it.
+    TOML's own lexing: three quotes open a multi-line string, closed by the last three
+    quotes of the first run of three to five; a one-line string ends at its quote and
+    holds no line break; in a basic (double-quoted) string a backslash takes the next
+    character with it. ``None`` when the string does not close that way.
     """
+    quote = text[start]
+    escapes = quote == '"'
+    if text.startswith(quote * 3, start):
+        i = start + 3
+        while i < len(text):
+            if escapes and text[i] == "\\":
+                i += 2
+                continue
+            if text.startswith(quote * 3, i):
+                run = 3
+                while i + run < len(text) and text[i + run] == quote:
+                    run += 1
+                return (i + run, False) if run <= 5 else None
+            i += 1
+        return None
+    i = start + 1
+    while i < len(text):
+        ch = text[i]
+        if ch == quote:
+            return i + 1, True
+        if ch in "\r\n":
+            return None
+        i += 2 if escapes and ch == "\\" else 1
+    return None
+
+
+def _masked(text: str) -> tuple[str, list[tuple[int, int]]] | None:
+    """*text* with each string's inside and each comment blanked (line breaks kept),
+    and the ``(start, end)`` of every one-line string; ``None`` when a string does not
+    close as TOML closes it (:func:`_string_end`).
+
+    Outside strings and comments, a valid TOML file holds a quote or ``#`` only where
+    one opens (no bare key or value contains either), so this one pass finds the same
+    strings and comments codex's own lexer does. A name inside a string value, such as
+    a URL host, or inside a comment is then not read as a key.
+    """
+    out = list(text)
+    strings: list[tuple[int, int]] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "#":
+            end = text.find("\n", i)
+            end = len(text) if end == -1 else end
+            out[i:end] = " " * (end - i)
+            i = end
+        elif ch in "\"'":
+            found = _string_end(text, i)
+            if found is None:
+                return None
+            end, one_line = found
+            quotes = 1 if one_line else 3
+            for j in range(i + quotes, end - quotes):
+                if out[j] not in "\r\n":
+                    out[j] = " "
+            if one_line:
+                strings.append((i, end))
+            i = end
+        else:
+            i += 1
+    return "".join(out), strings
+
+
+def _key_occurrences(text: str) -> tuple[str, list[tuple[str, int, int]]] | None:
+    """The :func:`_masked` text and ``(name, start, end)`` of every key it may spell,
+    in file order; ``None`` when the text does not lex.
+
+    Each bare token, and each one-line string (TOML 1.1 escapes decoded), that stands
+    where the grammar puts a key (:data:`_KEY_BEFORE`, :data:`_KEY_AFTER`) outside
+    string values and comments. Table names and other tables' keys come out too.
+    """
+    lexed = _masked(text)
+    if lexed is None:
+        return None
+    masked, strings = lexed
+    found: list[tuple[str, int, int]] = []
+    for match in _BARE_TOKEN.finditer(masked):
+        if _key_starts_here(masked, match.start()) and _KEY_AFTER.match(masked, match.end()):
+            found.append((match.group(), match.start(), match.end()))
+    for start, end in strings:
+        if not _key_starts_here(masked, start) or not _KEY_AFTER.match(masked, end):
+            continue
+        if text[start] == "'":
+            name = text[start + 1 : end - 1]
+        else:
+            decoded = _basic_string_at(text, start)
+            if decoded is None:
+                continue
+            name = decoded[0]
+        found.append((name, start, end))
+    found.sort(key=lambda key: key[1])
+    return masked, found
+
+
+def _unmasked_candidates(text: str) -> dict[str, int]:
+    """:func:`key_candidates` for a file that does not lex: string values and comments
+    are read as keys too, so nothing a key may spell is missed."""
     found: dict[str, int] = {}
     for match in _BARE_TOKEN.finditer(text):
         if _key_starts_here(text, match.start()) and _KEY_AFTER.match(text, match.end()):
@@ -128,25 +226,124 @@ def key_candidates(text: str) -> dict[str, int]:
     return found
 
 
-_TRANSPORT_KEY = re.compile(r"(?:^|(?<=[\s{,.]))(command|url)[ \t]*=", re.MULTILINE)
+def key_candidates(text: str) -> dict[str, int]:
+    """Every string a key of *text* may spell, for a file ``tomllib`` cannot read.
+
+    codex parses TOML 1.1 (inline tables over several lines, ``\\e`` and ``\\xHH``
+    escapes), which stdlib ``tomllib`` refuses, so a server name of such a file is
+    found here without parsing it (:func:`_key_occurrences`). It over-reaches --
+    table names and other keys come out too -- and that is the point: a name that is
+    not a server only gets a disabled entry. A name only inside a string value or a
+    comment is left out. Maps each name to the end of its first occurrence as a key.
+    """
+    lexed = _key_occurrences(text)
+    if lexed is None:
+        return _unmasked_candidates(text)
+    found: dict[str, int] = {}
+    for name, _start, end in lexed[1]:
+        found.setdefault(name, end)
+    return found
+
+
+def _before(masked: str, start: int) -> tuple[str, bool]:
+    """The last character before *start* that is no blank or line break (``""`` at the
+    text's start), and whether only spaces and tabs stand before *start* on its line."""
+    i = start - 1
+    while i >= 0 and masked[i] in " \t":
+        i -= 1
+    line_start = i < 0 or masked[i] in "\r\n"
+    while i >= 0 and masked[i] in " \t\r\n":
+        i -= 1
+    return (masked[i] if i >= 0 else ""), line_start
+
+
+def _direct_transports(
+    masked: str, keys: list[tuple[str, int, int]]
+) -> tuple[dict[int, str], dict[int, str], dict[int, int]]:
+    """One pass over *masked*: ``(by_brace, by_header, header_of)``.
+
+    *by_brace* maps an inline table's ``{`` index to the first ``command`` / ``url``
+    key of that table itself; *by_header* maps a ``[header]``'s ``[`` index to the
+    first such key on its own lines, outside inline tables; *header_of* maps the index
+    in *keys* of a key written inside a header to that header's ``[`` index. A
+    ``[`` at a line start outside any inline table or array opens a header.
+    """
+    by_brace: dict[int, str] = {}
+    by_header: dict[int, str] = {}
+    header_of: dict[int, int] = {}
+    braces: list[int] = []
+    arrays = 0
+    header = -1
+    header_close = -1
+    k = 0
+    i = 0
+    while i <= len(masked):
+        while k < len(keys) and keys[k][1] == i:
+            name, start, end = keys[k]
+            if start < header_close:
+                header_of[k] = header
+            elif name in _TRANSPORTS and _ASSIGN_AFTER.match(masked, end):
+                before, line_start = _before(masked, start)
+                if braces and before and before in "{,":
+                    by_brace.setdefault(braces[-1], name)
+                elif not braces and not arrays and header >= 0 and line_start:
+                    by_header.setdefault(header, name)
+            k += 1
+        if i == len(masked):
+            break
+        ch = masked[i]
+        if ch == "{":
+            braces.append(i)
+        elif ch == "}" and braces:
+            braces.pop()
+        elif ch == "[" and not braces and not arrays and _before(masked, i)[1]:
+            line_end = masked.find("\n", i)
+            header = i
+            header_close = len(masked) if line_end == -1 else line_end
+        elif ch == "[" and i >= header_close:
+            arrays += 1
+        elif ch == "]" and i >= header_close and arrays:
+            arrays -= 1
+        i += 1
+    return by_brace, by_header, header_of
 
 
 def server_transports(text: str) -> dict[str, str]:
-    """Each :func:`key_candidates` name of *text*, with the transport key it looks to use.
+    """Each :func:`key_candidates` name of *text*, with the transport key it uses.
 
-    ``"url"`` when the first ``command`` / ``url`` key after the name's first
-    occurrence is ``url``, else ``"command"``: codex refuses an entry carrying both,
-    so a disable entry must carry the one the server has.
-
-    shortcut: a layout that sets a server's ``url`` before naming it, or behind
-    another server's ``command``, gets ``"command"``, and codex then refuses the
-    session's config instead of starting the server; parse TOML 1.1 if such files
-    show up.
+    codex refuses an entry carrying both ``command`` and ``url``, so a disable entry
+    must carry the one the server has: the first ``command`` / ``url`` key of the
+    table the name itself names (``name.url =``, ``name = { url = ... }``, or the
+    lines under a ``[... .name]`` header), never one of a table nested in it, at any
+    occurrence of the name. A name with none -- not a server, or one with no
+    transport of its own -- gets ``"command"``, which codex accepts beside ``env``.
+    A file that does not lex gets ``"command"`` for every name; codex refuses it.
     """
-    transports = [(m.start(), m.group(1)) for m in _TRANSPORT_KEY.finditer(text)]
-    starts = [position for position, _kind in transports]
-    found: dict[str, str] = {}
-    for name, end in key_candidates(text).items():
-        index = bisect.bisect_left(starts, end)
-        found[name] = transports[index][1] if index < len(transports) else "command"
-    return found
+    lexed = _key_occurrences(text)
+    if lexed is None:
+        return dict.fromkeys(_unmasked_candidates(text), "command")
+    masked, keys = lexed
+    by_brace, by_header, header_of = _direct_transports(masked, keys)
+    own: dict[str, str | None] = {}
+    for index, (name, _start, end) in enumerate(keys):
+        if own.get(name) is not None:
+            continue
+        transport: str | None = None
+        dot = _DOT_AFTER.match(masked, end)
+        inline = _INLINE_TABLE_AFTER.match(masked, end)
+        if dot:
+            nxt = keys[index + 1] if index + 1 < len(keys) else None
+            if (
+                nxt is not None
+                and nxt[1] == dot.end()
+                and nxt[0] in _TRANSPORTS
+                and index + 1 not in header_of
+                and _ASSIGN_AFTER.match(masked, nxt[2])
+            ):
+                transport = nxt[0]
+        elif inline:
+            transport = by_brace.get(inline.end() - 1)
+        elif index in header_of and _HEADER_END_AFTER.match(masked, end):
+            transport = by_header.get(header_of[index])
+        own[name] = transport
+    return {name: transport or "command" for name, transport in own.items()}

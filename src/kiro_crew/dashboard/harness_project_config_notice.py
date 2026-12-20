@@ -44,7 +44,11 @@ async def surface_harness_project_config(state: Any, slot: Any, client: Any) -> 
             return
     except Exception:  # noqa: BLE001 - a notice must never fail a turn
         return
-    await _surface_for_folder(state, slot, getattr(client, "cwd", ""), backend)
+    from kiro_crew.agent_sdk.codex_transcripts import spawn_env_overrides
+
+    await _surface_for_folder(
+        state, slot, getattr(client, "cwd", ""), backend, spawn_env_overrides(client)
+    )
 
 
 def _command_rows(rows: list[tuple[str, str]], redact: Any) -> list[dict[str, str]]:
@@ -68,8 +72,13 @@ def _command_rows(rows: list[tuple[str, str]], redact: Any) -> list[dict[str, st
     return out
 
 
-async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, backend: str) -> int:
-    """The row for *work_dir*'s held config; returns 1 when a row was shown, else 0."""
+async def _surface_for_folder(
+    state: Any, slot: Any, work_dir: Any, backend: str, env_overrides: Any = None
+) -> int:
+    """The row for *work_dir*'s held config; returns 1 when a row was shown, else 0.
+
+    *env_overrides* is the session's ``extra_env``, so a Codex card names the servers
+    off in this folder against the ``CODEX_HOME`` that session reads."""
     from kiro_crew.agent_sdk.project_config_gate import (
         folder_hold,
         held_notice_saved_text,
@@ -83,7 +92,7 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, backend: str
     try:
         if not isinstance(work_dir, str) or not work_dir:
             return 0
-        hold = await asyncio.to_thread(folder_hold, work_dir, backend)
+        hold = await asyncio.to_thread(folder_hold, work_dir, backend, env_overrides)
     except Exception:  # noqa: BLE001 - a notice must never fail a turn
         logger.debug("could not check the folder's harness project config", exc_info=True)
         return 0

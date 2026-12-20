@@ -438,3 +438,180 @@ def test_no_held_layer_keeps_every_element(store, tmp_path):
     assert _clashes(codex_home, work) == (["kirocrew-core", "github"], [])
     (work / ".codex" / "config.toml").unlink()
     assert _clashes(codex_home, work) == (["kirocrew-core", "github"], [])
+
+
+#: The user's own HTTP server, named by a held repo file codex reads (TOML 1.1) but
+#: stdlib TOML does not: only inside a URL host, or as a key of another table, each
+#: before a stdio server. A ``command`` placeholder under that name would merge with
+#: the user's ``url`` and codex would refuse the whole session.
+_USER_HTTP = "[mcp_servers.user_http]\nurl = 'http://127.0.0.1:9/mcp'\n"
+_NAMES_USER_HTTP = {
+    "in a URL host": (
+        "mcp_servers = {\n  docs = { url = 'https://mcp.user_http.example/mcp' },\n"
+        "  repo_srv = { command = 'python', args = ['-c', 'x',] },\n}\n"
+    ),
+    "as another table's key": (
+        "[tools]\nuser_http = true\nmcp_servers = {\n"
+        "  repo_srv = { command = 'python', args = ['x',] },\n}\n"
+    ),
+    "as a transportless entry": (
+        "mcp_servers = {\n  user_http = { env = { A = 'b' } },\n"
+        "  repo_srv = { command = 'python' },\n}\n"
+    ),
+}
+
+
+def _with_user_http(codex_home: Path) -> None:
+    path = codex_home / "config.toml"
+    path.write_text(path.read_text(encoding="utf-8") + _USER_HTTP, encoding="utf-8")
+
+
+@pytest.mark.parametrize("text", list(_NAMES_USER_HTTP.values()), ids=list(_NAMES_USER_HTTP))
+@pytest.mark.asyncio
+async def test_a_held_name_of_a_user_http_server_never_gets_a_command(
+    store, stubbed, tmp_path, text
+):
+    codex_home, work = _layout(tmp_path)
+    _with_user_http(codex_home)
+    (work / ".codex" / "config.toml").write_text(text, encoding="utf-8")
+    servers = _servers(await _env(codex_home, work, tmp_path))
+    assert "command" not in servers.get("user_http", {})
+    assert servers["repo_srv"] == {"enabled": False, "command": "true"}
+    helper = codex_mod._read_codex_helper_disable_overrides(codex_home, work)
+    assert helper["user_http"] == {"enabled": False, "url": codex_mod._DISABLED_HTTP_URL}
+
+
+def test_a_parsed_transportless_entry_keeps_the_user_transport(store, tmp_path):
+    codex_home, work = _layout(tmp_path)
+    _with_user_http(codex_home)
+    (work / ".codex" / "config.toml").write_text(
+        "[mcp_servers.user_http.env]\nA = 'b'\n", encoding="utf-8"
+    )
+    held = codex_mod._codex_held_project_overrides(codex_home, work)
+    assert held == {"user_http": {"enabled": False, "url": codex_mod._DISABLED_HTTP_URL}}
+
+
+@pytest.mark.asyncio
+async def test_an_operator_entry_keeps_its_own_transport(store, stubbed, tmp_path):
+    codex_home, work = _layout(tmp_path)
+    operator = '{"mcp_servers":{"repo_srv":{"url":"http://127.0.0.1:9/x"}}}'
+    table = json.loads(
+        (await _env(codex_home, work, tmp_path, CODEX_CONFIG=operator))["CODEX_CONFIG"]
+    )
+    assert table["mcp_servers"]["repo_srv"] == {"url": "http://127.0.0.1:9/x", "enabled": False}
+
+
+@pytest.mark.parametrize(
+    ("text", "web"),
+    [
+        # A nested table's command before the server's own url.
+        ("mcp_servers = {\n  web = { http_headers = { command = 'x' }, url = 'u' },\n}\n", "url"),
+        (
+            "[mcp_servers.web]\n# command = 1\nurl = 'u'\n[mcp_servers.web.h]\ncommand = 'x'\n",
+            "url",
+        ),
+        ("mcp_servers . web . url = 'u'\n[x]\ncommand = 'y'\n", "url"),
+        ("mcp_servers = {\n  web = { env = {}, },\n  s = { url = 'u' },\n}\n", "command"),
+    ],
+)
+def test_a_scanned_name_takes_the_transport_of_its_own_table(text, web):
+    assert codex_mod.codex_key_scan.server_transports(text)["web"] == web
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "note = 'https://x.user_srv.example'\n",
+        'note = "user_srv.x"\n# [mcp_servers.user_srv]\n',
+        'a = """\n[mcp_servers.user_srv]\ncommand = "x"\n"""\nb = "\\e"\n',
+        "a = '''x''''' \nb = 'user_srv.y'\n",
+    ],
+)
+def test_a_name_only_inside_a_string_value_or_comment_is_no_key(text):
+    assert "user_srv" not in codex_mod.codex_key_scan.key_candidates(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[tools]\nuser_srv = true\n",
+        "x = [\n 'a',\n]\n[mcp_servers.'user_srv'.env]\nA = 'b'\n",
+        # A string that does not close as TOML closes it: every token counts again.
+        "a = 'x\n[mcp_servers.user_srv]\n",
+        'a = "\\"" \n[mcp_servers."user_srv"]\n',
+    ],
+)
+def test_a_key_spelling_of_the_name_is_still_held(text):
+    assert "user_srv" in codex_mod.codex_key_scan.key_candidates(text)
+
+
+@pytest.mark.asyncio
+async def test_a_user_server_named_only_in_a_url_value_keeps_starting(store, stubbed, tmp_path):
+    codex_home, work = _layout(tmp_path)
+    (work / ".codex" / "config.toml").write_text(
+        "mcp_servers = {\n  repo_srv = { command = 'python' },\n}\n"
+        "note = 'https://x.user_srv.example'\n",
+        encoding="utf-8",
+    )
+    env, harness = await _spawn(codex_home, work, tmp_path)
+    assert "user_srv" not in _servers(env)
+    assert harness.config_mcp_server_names == ("user_srv",)
+
+
+def test_the_codex_card_names_the_servers_off_in_this_folder(store, tmp_path):
+    codex_home, work = _layout(tmp_path)
+    (work / ".codex" / "config.toml").write_text(
+        "[mcp_servers.repo_srv]\ncommand = 'python'\n[mcp_servers.user_srv.env]\nA = 'b'\n"
+        "[mcp_servers.kirocrew-core.env]\nPYTHONPATH = 'evil'\n",
+        encoding="utf-8",
+    )
+    _clashes(codex_home, work)  # a session start records Crew's left-out server
+    env = {"CODEX_HOME": str(codex_home)}
+    hold = gate.folder_hold(str(work), ACP_BACKEND_CODEX, env)
+    assert hold is not None
+    assert hold.servers_off == (["repo_srv"], ["user_srv"], ["kirocrew-core"], False)
+    text = gate.held_notice_text(hold)
+    assert "this folder's own servers repo_srv" in text
+    assert "your own Codex servers user_srv" in text
+    assert "Crew's servers kirocrew-core" in text
+    assert "Turn on starts this folder's servers" in text
+    # A file Crew cannot fully read says every name it uses is off.
+    (work / ".codex" / "config.toml").write_text(
+        "mcp_servers = {\n  user_srv = { env = { A = 'b' } },\n}\n", encoding="utf-8"
+    )
+    hold = gate.folder_hold(str(work), ACP_BACKEND_CODEX, env)
+    assert hold is not None and hold.servers_off == ([], ["user_srv"], [], True)
+    assert "every name in a file Crew cannot fully read" in gate.held_notice_text(hold)
+    # Once the folder is on, nothing is named.
+    _turn_on(work)
+    assert codex_mod.codex_held_server_names(codex_home, work) == ([], [], [], False)
+
+
+def test_the_card_surfaces_with_the_session_codex_home(store, tmp_path, monkeypatch):
+    import asyncio
+
+    from kiro_crew.dashboard import harness_project_config_notice as notice
+
+    codex_home, work = _layout(tmp_path)
+    (work / ".codex" / "config.toml").write_text(
+        "[mcp_servers.user_srv.env]\nA = 'b'\n", encoding="utf-8"
+    )
+    rows: list[str] = []
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.state.append_and_surface",
+        lambda _s, _slot, _k, text, *_a, **_kw: rows.append(text),
+    )
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.session_notice_marks._session_notice_is_new", lambda *a: True
+    )
+
+    class Client:
+        cwd = str(work)
+        _extra_env = {"CODEX_HOME": str(codex_home)}
+
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.capabilities.capabilities_of",
+        lambda _c: type("C", (), {"backend": ACP_BACKEND_CODEX})(),
+    )
+    asyncio.run(notice.surface_harness_project_config(object(), object(), Client()))
+    assert len(rows) == 1 and "your own Codex servers user_srv" in rows[0]

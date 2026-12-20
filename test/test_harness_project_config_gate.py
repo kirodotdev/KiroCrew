@@ -1297,7 +1297,7 @@ def test_a_changed_config_surfaces_a_fresh_notice_card(store, tmp_path, monkeypa
 
     current = {"digest": "a" * 64}
 
-    def fake_hold(_work_dir, _backend):
+    def fake_hold(_work_dir, _backend, _env_overrides=None):
         return g.HeldHarnessConfig(
             folder="/f",
             backend="opencode",

@@ -1,7 +1,8 @@
 """Which project ``.codex/config.toml`` layers codex loads for a session folder.
 
 Pure path logic, no parsing: the folders codex walks (cwd up to the nearest
-``.git``), and which of them its project trust lets load.
+``.git``), and which of them its project trust lets load; and, per folder, the
+names of the Crew servers a held layer kept out of the last session start.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from typing import Any
 
 __all__ = [
     "_codex_loaded_project_layers",
+    "_held_left_out_names",
+    "_record_held_left_out",
     "_codex_main_checkout",
     "_codex_project_config_files",
     "_codex_trust_key",
@@ -113,3 +116,25 @@ def _codex_loaded_project_layers(
             for folder in (config_file.parent.parent, *shared)
         )
     ]
+
+
+#: ``{folder trust key: names}`` of the Crew session servers the last session start in
+#: that folder left out because a held project layer defines them
+#: (``codex.drop_config_transport_clashes``), for the held-folder card to name. Names
+#: only; bounded to :data:`_HELD_LEFT_OUT_MAX` folders, oldest dropped first.
+_HELD_LEFT_OUT: dict[str, tuple[str, ...]] = {}
+_HELD_LEFT_OUT_MAX = 64
+
+
+def _record_held_left_out(work_dir: str | Path, names: list[str]) -> None:
+    key = _codex_trust_key(Path(work_dir))
+    _HELD_LEFT_OUT.pop(key, None)
+    if names:
+        _HELD_LEFT_OUT[key] = tuple(names)
+        while len(_HELD_LEFT_OUT) > _HELD_LEFT_OUT_MAX:
+            _HELD_LEFT_OUT.pop(next(iter(_HELD_LEFT_OUT)))
+
+
+def _held_left_out_names(work_dir: str | Path) -> tuple[str, ...]:
+    """The names :func:`_record_held_left_out` last recorded for *work_dir*."""
+    return _HELD_LEFT_OUT.get(_codex_trust_key(Path(work_dir)), ())
