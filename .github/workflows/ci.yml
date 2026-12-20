@@ -3948,6 +3948,23 @@ jobs:
           rm .harness-bin/goose.tar.bz2
           test -x .harness-bin/goose
 
+      # opencode 2.x ships as release archives, not on npm, so its pin is
+      # test/real_adapters/opencode-v2.json, as goose's is goose.json. The 1.x pin
+      # stays in the lockfile above; the two majors are measured side by side.
+      - name: Fetch the pinned opencode 2.x release
+        working-directory: test/real_adapters
+        run: |
+          set -euo pipefail
+          url="$(python3 -c 'import json; print(json.load(open("opencode-v2.json"))["assets"]["linux-x64"]["url"])')"
+          sha="$(python3 -c 'import json; print(json.load(open("opencode-v2.json"))["assets"]["linux-x64"]["sha256"])')"
+          mkdir -p .harness-bin/opencode-v2
+          curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors \
+            -o .harness-bin/opencode-v2.tar.gz "$url"
+          echo "$sha  .harness-bin/opencode-v2.tar.gz" | sha256sum -c -
+          tar -xzf .harness-bin/opencode-v2.tar.gz -C .harness-bin/opencode-v2
+          rm .harness-bin/opencode-v2.tar.gz
+          test -x .harness-bin/opencode-v2/opencode
+
       # The Strands harness runs a Python project environment of its own. Installed
       # from a hash-locked file (strands-requirements.txt, compiled from
       # strands-requirements.in), so every package in the closure is the one the
@@ -4021,6 +4038,14 @@ jobs:
               f"goose {goose!r} installed, {gate.GOOSE_PIN['version']} pinned"
           )
           print(f"harness probe adapters and goose {goose}: the pins")
+          opencode_v2 = subprocess.run(
+              [str(gate.MANIFEST_DIR / ".harness-bin" / "opencode-v2" / "opencode"), "--version"],
+              check=True, capture_output=True, encoding="utf-8", timeout=120,
+          ).stdout.strip()
+          assert opencode_v2.removeprefix("opencode").strip().removeprefix("v") == (
+              gate.MEASURED_OPENCODE_V2_VERSION
+          ), f"opencode {opencode_v2!r} installed, {gate.MEASURED_OPENCODE_V2_VERSION} pinned"
+          print(f"opencode 2.x {opencode_v2}: the pin")
           PY
 
       - uses: ./.github/actions/run-as-runner
@@ -4043,6 +4068,7 @@ jobs:
           STRANDS_BIN: ${{ github.workspace }}/test/real_adapters/node_modules/.bin/strands
           STRANDS_PROBE_VENV: ${{ github.workspace }}/test/real_adapters/.strands-venv
           GOOSE_BIN: ${{ github.workspace }}/test/real_adapters/.harness-bin/goose
+          OPENCODE_V2_BIN: ${{ github.workspace }}/test/real_adapters/.harness-bin/opencode-v2/opencode
         run: |
           # As in backend-test: the `python` matcher annotates any traceback in the
           # log, including one printed inside a warning, and never matches a pytest
@@ -4056,6 +4082,7 @@ jobs:
             test/test_codex_session_mcp_tool_annotations.py \
             test/test_codex_inner_sandbox_approval.py \
             test/test_opencode_session_mcp.py \
+            test/test_opencode_v2_contract.py \
             test/test_per_tool_mcp_deny_single_binary.py \
             test/test_pi_gate_extension_mcp.py \
             test/test_pi_real_adapter.py \
@@ -4096,7 +4123,7 @@ jobs:
         if: always()
         shell: /usr/local/bin/ci-shell {0}
         env:
-          MEASURED_CONTRACT_FLOOR: "58"
+          MEASURED_CONTRACT_FLOOR: "68"
           XFAIL_MODULE: "test.test_real_adapter_harness_probe"
         run: |
           python3 - <<'PY'
