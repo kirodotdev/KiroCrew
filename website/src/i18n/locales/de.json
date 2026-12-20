@@ -16463,7 +16463,7 @@
       "config_mcp_more_one": "{{count}} weiterer",
       "config_mcp_more_other": "{{count}} weitere",
       "could_not_read_sessions": "Sitzungsauslastung nicht lesbar",
-      "could_not_read_sessions_hint": "Was läuft, ist unbekannt, und das ist nicht dasselbe, wie wenn nichts läuft. Drücke auf „Erneut versuchen“, um es erneut zu lesen.",
+      "could_not_read_sessions_hint": "Was läuft, ist unbekannt, und das ist nicht dasselbe, wie wenn nichts läuft. Drücke auf „Wiederholen“, um es erneut zu lesen.",
       "could_not_refresh": "Aktualisierung nicht möglich – gezeigt werden die zuletzt gelesenen Werte.",
       "cpu_cores": "CPU (Kerne)",
       "cpu_cores_hint": "Prozessorauslastung in CPU-Kernen gemessen, nicht in Prozent. Ein Wert von 1,00 bedeutet, dass ein kompletter Kern ausgelastet ist.",
@@ -16795,7 +16795,7 @@
         "backfill_failed_all_one": "{{count}} Sitzung konnte nicht verschoben werden. Klicke erneut, um es zu wiederholen.",
         "backfill_failed_all_other": "{{count}} Sitzungen konnten nicht verschoben werden. Klicke erneut, um es zu wiederholen.",
         "backfill_folder_gone": "Der Ordner {{folder}} wurde entfernt, während dies lief. Diese Sitzungen waren dort bereits einsortiert. Sie stehen jetzt wieder in der Seitenleiste, außerhalb jedes Ordners, und müssen von Hand verschoben werden.",
-        "backfill_folder_gone_nothing_filed": "Der Ordner {{folder}} wurde während dieses Vorgangs entfernt. Speichere diese Einstellungen, um ihn neu zu erstellen, und drücke dann erneut auf „Vorhandene Sitzungen ablegen“.",
+        "backfill_folder_gone_nothing_filed": "Der Ordner {{folder}} wurde während dieses Vorgangs entfernt. Speichere diese Einstellungen, um ihn neu zu erstellen, und drücke dann erneut auf „Bestehende Sitzungen einsortieren“.",
         "loading_channel_config": "{{channel}}-Konfiguration wird geladen…",
         "cannot_load_channel_config": "{{channel}}-Konfiguration kann nicht geladen werden. Läuft das Gateway?",
         "channel_settings_read_only": "{{channel}}-Einstellungen werden auf dem Rechner verwaltet, auf dem {{productName}} läuft, und sind aus Remote-Sitzungen nur lesbar."
@@ -17320,7 +17320,7 @@
         "default_session_folder_none": "Keiner (ohne Ordner)",
         "default_session_folder_deleted": "Gelöschter Ordner",
         "default_session_folder_save_failed": "Der Standardordner konnte nicht gespeichert werden. Versuche es erneut.",
-        "default_session_folder_load_failed": "Deine Seitenleistenordner konnten nicht geladen werden. Drücke auf „Erneut versuchen“, um sie erneut zu laden."
+        "default_session_folder_load_failed": "Deine Seitenleistenordner konnten nicht geladen werden. Drücke auf „Wiederholen“, um sie erneut zu laden."
       },
       "computerUsePanel": {
         "more_title": "Mehr",

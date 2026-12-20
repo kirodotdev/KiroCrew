@@ -17236,7 +17236,7 @@
         "backfill_failed_all_many": "Não foi possível mover {{count}} sessões. Clique novamente para tentar de novo.",
         "backfill_failed_all_other": "Não foi possível mover {{count}} sessões. Clique novamente para tentar de novo.",
         "backfill_folder_gone": "A pasta {{folder}} foi removida enquanto isto era executado. Estas sessões já tinham sido arquivadas nela. Agora estão de volta na barra lateral, fora de qualquer pasta, e têm de ser movidas à mão.",
-        "backfill_folder_gone_nothing_filed": "A pasta {{folder}} foi removida durante a execução. Salve estas configurações para criá-la novamente e pressione Arquivar sessões existentes de novo.",
+        "backfill_folder_gone_nothing_filed": "A pasta {{folder}} foi removida durante a execução. Salve estas configurações para criá-la novamente e pressione Arquivar as sessões existentes de novo.",
         "loading_channel_config": "Carregando a configuração do {{channel}}…",
         "cannot_load_channel_config": "Não é possível carregar a configuração do {{channel}}. O gateway está em execução?",
         "channel_settings_read_only": "As configurações do {{channel}} são gerenciadas na máquina que executa o {{productName}} e são somente leitura em sessões remotas."

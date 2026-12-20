@@ -16354,7 +16354,7 @@
         "verified_and_saved": "{{channel}} で検証され保存されました。",
         "backfill_failed_all_other": "{{count}} 件のセッションを移動できませんでした。再試行するにはもう一度クリックしてください。",
         "backfill_folder_gone": "{{folder}} フォルダーは実行中に削除されました。これらのセッションはすでにそこへ入れられていました。今はサイドバーのどのフォルダーにも入っていない状態に戻っており、手作業で移動する必要があります。",
-        "backfill_folder_gone_nothing_filed": "実行中に {{folder}} フォルダーが削除されました。これらの設定を保存してフォルダーを作成し直してから、もう一度「既存のセッションを整理」を押してください。",
+        "backfill_folder_gone_nothing_filed": "実行中に {{folder}} フォルダーが削除されました。これらの設定を保存してフォルダーを作成し直してから、もう一度「既存のセッションをフォルダーに入れる」を押してください。",
         "loading_channel_config": "{{channel}} の設定を読み込み中…",
         "cannot_load_channel_config": "{{channel}} の設定を読み込めません。ゲートウェイは実行中ですか？",
         "channel_settings_read_only": "{{channel}} の設定は {{productName}} を実行しているマシンで管理され、リモートセッションからは読み取り専用です。"

@@ -17236,7 +17236,7 @@
         "backfill_failed_all_many": "No se pudieron mover {{count}} sesiones. Haz clic de nuevo para reintentar.",
         "backfill_failed_all_other": "No se pudieron mover {{count}} sesiones. Haz clic de nuevo para reintentar.",
         "backfill_folder_gone": "La carpeta {{folder}} se eliminó mientras esto se ejecutaba. Estas sesiones ya se habían archivado en ella. Ahora están de vuelta en la barra lateral, fuera de cualquier carpeta, y hay que moverlas a mano.",
-        "backfill_folder_gone_nothing_filed": "La carpeta {{folder}} se eliminó mientras esto se ejecutaba. Guarda esta configuración para volver a crearla y luego presiona Archivar sesiones existentes de nuevo.",
+        "backfill_folder_gone_nothing_filed": "La carpeta {{folder}} se eliminó mientras esto se ejecutaba. Guarda esta configuración para volver a crearla y luego presiona Archivar las sesiones existentes de nuevo.",
         "loading_channel_config": "Cargando la configuración de {{channel}}…",
         "cannot_load_channel_config": "No se puede cargar la configuración de {{channel}}. ¿Está el gateway en ejecución?",
         "channel_settings_read_only": "Los ajustes de {{channel}} se gestionan en la máquina que ejecuta {{productName}} y son de solo lectura desde sesiones remotas."

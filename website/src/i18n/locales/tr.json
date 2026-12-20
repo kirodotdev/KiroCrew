@@ -18334,7 +18334,7 @@
         "backfill_failed_all_one": "{{count}} oturum taşınamadı. Yeniden denemek için tekrar tıklayın.",
         "backfill_failed_all_other": "{{count}} oturum taşınamadı. Yeniden denemek için tekrar tıklayın.",
         "backfill_folder_gone": "{{folder}} adlı klasör bu işlem sürerken kaldırıldı. Bu oturumlar o klasöre zaten yerleştirilmişti. Şimdi kenar çubuğunda, herhangi bir klasörün dışında duruyorlar ve elle taşınmaları gerekiyor.",
-        "backfill_folder_gone_nothing_filed": "{{folder}} klasörü bu işlem çalışırken kaldırıldı. Yeniden oluşturmak için bu ayarları kaydedin, ardından Mevcut oturumları dosyala'ya yeniden basın.",
+        "backfill_folder_gone_nothing_filed": "{{folder}} klasörü bu işlem çalışırken kaldırıldı. Yeniden oluşturmak için bu ayarları kaydedin, ardından Mevcut oturumları klasöre yerleştir'e yeniden basın.",
         "backfill_folder_missing": "{{folder}} adlı bir klasör henüz yok. Oluşturmak için bu ayarları kaydedin.",
         "backfill_move_back_one": "{{count}} oturumu elle geri taşıyın.",
         "backfill_move_back_other": "{{count}} oturumu elle geri taşıyın.",

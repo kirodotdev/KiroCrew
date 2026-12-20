@@ -16032,7 +16032,7 @@
       "config_mcp": "자체 설정의 MCP 서버도 시작: {{names}}",
       "config_mcp_more_other": "외 {{count}}개",
       "could_not_read_sessions": "세션 사용량을 읽을 수 없습니다",
-      "could_not_read_sessions_hint": "무엇이 실행 중인지 알 수 없으며, 이는 아무것도 실행되지 않는 것과 다릅니다. ‘다시 시도’를 눌러 다시 읽으세요.",
+      "could_not_read_sessions_hint": "무엇이 실행 중인지 알 수 없으며, 이는 아무것도 실행되지 않는 것과 다릅니다. ‘재시도’를 눌러 다시 읽으세요.",
       "could_not_refresh": "새로 고칠 수 없습니다 — 마지막으로 읽은 값을 표시합니다.",
       "cpu_cores": "CPU(코어)",
       "cpu_cores_hint": "프로세서 사용량을 퍼센트가 아니라 CPU 코어 수로 측정합니다. 1.00은 한 코어가 완전히 포화되었다는 뜻입니다.",
@@ -16354,7 +16354,7 @@
         "verified_and_saved": "{{channel}}에서 확인되어 저장되었습니다.",
         "backfill_failed_all_other": "세션 {{count}}개를 옮기지 못했습니다. 다시 시도하려면 클릭하세요.",
         "backfill_folder_gone": "{{folder}} 폴더가 실행 중에 삭제되었습니다. 이 세션들은 이미 그 안에 정리되어 있었습니다. 지금은 사이드바에서 어느 폴더에도 속하지 않은 상태로 돌아갔으며 직접 옮겨야 합니다.",
-        "backfill_folder_gone_nothing_filed": "실행 중에 {{folder}} 폴더가 제거되었습니다. 이 설정을 저장해 폴더를 다시 만든 뒤 ‘기존 세션 정리’를 다시 누르세요.",
+        "backfill_folder_gone_nothing_filed": "실행 중에 {{folder}} 폴더가 제거되었습니다. 이 설정을 저장해 폴더를 다시 만든 뒤 ‘기존 세션 정리하기’를 다시 누르세요.",
         "loading_channel_config": "{{channel}} 설정을 불러오는 중…",
         "cannot_load_channel_config": "{{channel}} 설정을 불러올 수 없습니다. 게이트웨이가 실행 중인가요?",
         "channel_settings_read_only": "{{channel}} 설정은 {{productName}}을(를) 실행하는 컴퓨터에서 관리되며 원격 세션에서는 읽기 전용입니다."

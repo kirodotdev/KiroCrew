@@ -17236,7 +17236,7 @@
         "backfill_failed_all_many": "{{count}} sessions n'ont pas pu être déplacées. Cliquez à nouveau pour réessayer.",
         "backfill_failed_all_other": "{{count}} sessions n'ont pas pu être déplacées. Cliquez à nouveau pour réessayer.",
         "backfill_folder_gone": "Le dossier {{folder}} a été supprimé pendant l'exécution. Ces sessions y avaient déjà été classées. Elles sont de retour dans la barre latérale, hors de tout dossier, et doivent être déplacées à la main.",
-        "backfill_folder_gone_nothing_filed": "Le dossier {{folder}} a été supprimé pendant l’opération. Enregistre ces paramètres pour le recréer, puis appuie à nouveau sur Ranger les sessions existantes.",
+        "backfill_folder_gone_nothing_filed": "Le dossier {{folder}} a été supprimé pendant l’opération. Enregistre ces paramètres pour le recréer, puis appuie à nouveau sur Classer les sessions existantes.",
         "loading_channel_config": "Chargement de la config {{channel}}…",
         "cannot_load_channel_config": "Impossible de charger la config {{channel}}. La passerelle est-elle démarrée ?",
         "channel_settings_read_only": "Les paramètres {{channel}} sont gérés sur la machine qui exécute {{productName}} et sont en lecture seule depuis les sessions distantes."

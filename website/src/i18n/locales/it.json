@@ -17236,7 +17236,7 @@
         "backfill_failed_all_many": "Non è stato possibile spostare {{count}} sessioni. Fai clic di nuovo per riprovare.",
         "backfill_failed_all_other": "Non è stato possibile spostare {{count}} sessioni. Fai clic di nuovo per riprovare.",
         "backfill_folder_gone": "La cartella {{folder}} è stata rimossa durante l'esecuzione. Queste sessioni erano già state archiviate al suo interno. Ora sono di nuovo nella barra laterale, fuori da ogni cartella, e devono essere spostate a mano.",
-        "backfill_folder_gone_nothing_filed": "La cartella {{folder}} è stata rimossa durante l’operazione. Salva queste impostazioni per ricrearla, poi premi di nuovo Archivia sessioni esistenti.",
+        "backfill_folder_gone_nothing_filed": "La cartella {{folder}} è stata rimossa durante l’operazione. Salva queste impostazioni per ricrearla, poi premi di nuovo Archivia le sessioni esistenti.",
         "loading_channel_config": "Caricamento della configurazione di {{channel}}…",
         "cannot_load_channel_config": "Impossibile caricare la configurazione di {{channel}}. Il gateway è in esecuzione?",
         "channel_settings_read_only": "Le impostazioni di {{channel}} sono gestite sulla macchina su cui è in esecuzione {{productName}} e sono in sola lettura dalle sessioni remote."

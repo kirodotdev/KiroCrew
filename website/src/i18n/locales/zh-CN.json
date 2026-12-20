@@ -16354,7 +16354,7 @@
         "verified_and_saved": "已通过 {{channel}} 验证并保存。",
         "backfill_failed_all_other": "有 {{count}} 个会话无法移动。请再次点击重试。",
         "backfill_folder_gone": "{{folder}} 文件夹在运行期间被删除。这些会话此前已被放入其中。它们现在回到了侧边栏，不在任何文件夹中，需要手动移动。",
-        "backfill_folder_gone_nothing_filed": "运行期间 {{folder}} 文件夹被移除了。保存这些设置以重新创建它，然后再按一次“归档现有会话”。",
+        "backfill_folder_gone_nothing_filed": "运行期间 {{folder}} 文件夹被移除了。保存这些设置以重新创建它，然后再按一次“归档已有会话”。",
         "loading_channel_config": "正在加载 {{channel}} 配置…",
         "cannot_load_channel_config": "无法加载 {{channel}} 配置。网关是否正在运行？",
         "channel_settings_read_only": "{{channel}} 设置在运行 {{productName}} 的机器上管理，远程会话中为只读。"

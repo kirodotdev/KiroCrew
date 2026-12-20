@@ -15021,7 +15021,7 @@
         "consolidate_failed_session_other": "{{count}}টি ব্যর্থ সেশন, প্রথমটি: <session/>",
         "consolidate_failed_reply": "সার্ভারের উত্তর: <reply/>",
         "consolidate_list_failed": "সারসংক্ষেপ করার সেশনগুলোর তালিকা পাওয়া যায়নি",
-        "consolidate_list_failed_summary": "সার্ভার উত্তর দেয়নি। আবার চেষ্টা করতে এখনই সারাংশ করো চাপো।",
+        "consolidate_list_failed_summary": "সার্ভার উত্তর দেয়নি। আবার চেষ্টা করতে “এখনই সারসংক্ষেপ করো” চাপো।",
         "consolidation_idle_hours": "নিষ্ক্রিয়তার পরে সারসংক্ষেপ (ঘণ্টা)",
         "controls_how_conversation_history_is_consolidate": "কথাবার্তার ইতিহাস কীভাবে মেমরিতে সারসংক্ষেপ করা হয় তা নিয়ন্ত্রণ করে।",
         "daily_history": "দৈনিক ইতিহাস",
@@ -16795,7 +16795,7 @@
         "backfill_failed_all_one": "{{count}}টি সেশন সরানো যায়নি। আবার চেষ্টা করতে ক্লিক করো।",
         "backfill_failed_all_other": "{{count}}টি সেশন সরানো যায়নি। আবার চেষ্টা করতে ক্লিক করো।",
         "backfill_folder_gone": "{{folder}} ফোল্ডারটি চলার সময় সরিয়ে ফেলা হয়েছে। এই সেশনগুলো আগেই সেখানে রাখা হয়েছিল। এগুলো এখন আবার সাইডবারে, কোনো ফোল্ডারের বাইরে আছে, আর হাতে সরাতে হবে।",
-        "backfill_folder_gone_nothing_filed": "এটি চলার সময় {{folder}} ফোল্ডার সরানো হয়েছে। এটি আবার তৈরি করতে এই সেটিংস সংরক্ষণ করো, তারপর আবার বিদ্যমান সেশন ফাইল করো চাপো।",
+        "backfill_folder_gone_nothing_filed": "এটি চলার সময় {{folder}} ফোল্ডার সরানো হয়েছে। এটি আবার তৈরি করতে এই সেটিংস সংরক্ষণ করো, তারপর আবার “বিদ্যমান সেশন ফোল্ডারে রাখুন” চাপো।",
         "loading_channel_config": "{{channel}} কনফিগ লোড হচ্ছে…",
         "cannot_load_channel_config": "{{channel}} কনফিগ লোড করা যায়নি। গেটওয়ে চলছে কি?",
         "channel_settings_read_only": "{{channel}} সেটিংস {{productName}} যে মেশিনে চলছে সেখানে পরিচালিত হয় এবং রিমোট সেশন থেকে শুধু-পঠনযোগ্য।"
