@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 
 #: The built-in app Task Runner was, and the name the ``apps`` allowlist knows it by.
 TASK_RUNNER_FORMER_APP = "projects"
@@ -135,8 +136,9 @@ def settle_task_runner_default() -> None:
     the marker only on a home that has none, so an earlier build's is unchanged. The
     meta stamp is left as it is: pending migrations still read the old version. Only the gateway calls it: no config load
     and no CLI command writes this.
-    A lock another writer holds is not waited on, so the start never stalls; the
-    next start settles it. Blocking file IO.
+    A lock another writer holds is tried again a bounded number of times, each try
+    single-shot, so a holder that never lets go cannot park the worker; past that
+    the next start settles it. Blocking file IO, run off the event loop.
     """
     from kiro_crew.config.loader import ConfigReadError, config_path, update_config_locked
 
@@ -159,8 +161,24 @@ def settle_task_runner_default() -> None:
         data["taskrunner"] = {**section, "enabled": state}
         return data
 
-    try:
-        update_config_locked(mutate=_mutate, wait_for_lock=False, stamp_meta=False)
-    except (OSError, ValueError, ConfigReadError) as exc:
-        # An unreadable file is left untouched; the load reports it.
-        logging.getLogger(__name__).warning("Could not store the Task Runner switch: %s", exc)
+    for attempt in range(_LOCK_TRIES):
+        try:
+            update_config_locked(mutate=_mutate, wait_for_lock=False, stamp_meta=False)
+            return
+        except OSError as exc:  # a contended lock, most likely: try again shortly
+            if attempt + 1 == _LOCK_TRIES:
+                _log_unsettled(exc)
+                return
+            time.sleep(_LOCK_RETRY_SECONDS)
+        except (ValueError, ConfigReadError) as exc:
+            _log_unsettled(exc)  # an unreadable file is left untouched; the load reports it
+            return
+
+
+#: How often and how far apart a contended config lock is tried (about 5 s in all).
+_LOCK_TRIES = 10
+_LOCK_RETRY_SECONDS = 0.5
+
+
+def _log_unsettled(exc: Exception) -> None:
+    logging.getLogger(__name__).warning("Could not store the Task Runner switch: %s", exc)

@@ -194,3 +194,45 @@ def test_a_bool_overlay_value_still_wins(value: bool) -> None:
     _write({"taskrunner": {"enabled": not value}}, earlier_build=True)
     config_local_path().write_text(json.dumps({"taskrunner": {"enabled": value}}), encoding="utf-8")
     assert KiroCrewConfig.load().taskrunner.enabled is value
+
+
+def test_a_contended_lock_is_retried_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew import taskrunner_switch
+    from kiro_crew.config import loader
+
+    _write(OLD, earlier_build=True)
+    real = loader.update_config_locked
+    calls: list[bool] = []
+
+    def contended_twice(*args: Any, **kwargs: Any) -> dict:
+        calls.append(kwargs.get("wait_for_lock", True))
+        if len(calls) <= 2:
+            raise OSError("config lock held")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(loader, "update_config_locked", contended_twice)
+    monkeypatch.setattr(taskrunner_switch.time, "sleep", lambda _s: None)
+    settle_task_runner_default()
+    assert _stored() == {"enabled": True}
+    # Each try is single-shot, so a holder that never lets go cannot park the worker.
+    assert calls == [False, False, False]
+
+
+def test_a_lock_held_throughout_gives_up_after_a_bounded_number_of_tries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import taskrunner_switch
+    from kiro_crew.config import loader
+
+    _write(OLD, earlier_build=True)
+    calls: list[int] = []
+
+    def held(*args: Any, **kwargs: Any) -> dict:
+        calls.append(1)
+        raise OSError("config lock held")
+
+    monkeypatch.setattr(loader, "update_config_locked", held)
+    monkeypatch.setattr(taskrunner_switch.time, "sleep", lambda _s: None)
+    settle_task_runner_default()
+    assert "taskrunner" not in json.loads(config_path().read_text(encoding="utf-8"))
+    assert 1 < len(calls) <= 20

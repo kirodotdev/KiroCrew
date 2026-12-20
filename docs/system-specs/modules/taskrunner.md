@@ -939,8 +939,9 @@ nothing. An upgrade stores the old `projects` record's state while the install
 holds it, else `true` (those builds read any value but a literal `false` as on); a
 new home stores `false`; a missing `config.json` is left to the default document the
 start writes, which holds `false`. No config load and no CLI command writes it, a
-stored bool, a malformed section and an unreadable file are never touched (the load reports the file), and a contended lock is not waited on (the next start
-settles it). The write leaves the `meta` stamp as it is, since pending migrations
+stored bool, a malformed section and an unreadable file are never touched (the load reports the file), and a contended lock is tried again,
+single-shot each time, about every 0.5 s for up to 10 tries off the loop (past that
+the next start settles it). The write leaves the `meta` stamp as it is, since pending migrations
 read the old version. A non-bool `taskrunner.enabled` in `config.local.json` is read
 as unset, so `config.json`'s value shows through: only a literal `true` turns Task
 Runner on, and the overlay file is not rewritten. Shortcut: a home no 0.7+ build loaded cleanly reads as new. Starting is refused while Task Runner is turned off (`taskrunner.enabled`,
