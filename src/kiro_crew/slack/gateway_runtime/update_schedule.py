@@ -520,7 +520,7 @@ async def _look_again_tonight(
         # The one line a night stays one line: a look that found the same nothing
         # logs below the default level.
         log = logger.info if outcome == last else logger.warning
-        log("Overnight update (look again): %s", outcome)
+        log("Overnight update (look again): %s", update_overnight.said(outcome))
     return open_end
 
 
@@ -564,7 +564,7 @@ async def _run_update_checks(self: GatewayOrchestrator) -> None:
                 )
                 # One line a night, kept at the default log level: why a night
                 # did or did not bring an update in is what a person asks next.
-                logger.warning("Overnight update: %s", outcome)
+                logger.warning("Overnight update: %s", update_overnight.said(outcome))
                 if not self._update_apply_deferred:
                     started = update_overnight._wall()
                     window_end = await self._look_again_tonight(outcome, window_end)
