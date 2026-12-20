@@ -28,6 +28,10 @@ from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, E
 from kiro_crew.security.paths import UNVERIFIABLE_PATH_PREFIX
 from kiro_crew.testing.links import make_dir_link
 
+#: An eval run's consolidation passes are background helper turns, which are refused
+#: while the host's memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+
 
 class _Scripted:
     """A provider that answers every turn with the next reply from *replies*."""
