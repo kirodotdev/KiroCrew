@@ -59,7 +59,9 @@ def config_denied() -> frozenset[str]:
 async def start_channel_host(
     orch: Any,
     permitted: Callable[[str], bool],
-    is_owner: Callable[[str, str, str], bool] = lambda member, user_id, workspace: False,
+    is_owner: Callable[[str, str, str, str], bool] = (
+        lambda member, user_id, workspace, entry_owner: False
+    ),
 ) -> None:
     """Start the host as a detached task on *orch*; a no-op when off or already running.
 
@@ -68,10 +70,12 @@ async def start_channel_host(
     chat app by name denies every channel server of that app, however many bots
     it runs.
 
-    *is_owner* is asked with that same name, a message's sender id and the workspace
-    the server proved it signed in to ("" when it proved none): whether the id is
-    the Crew owner's own there. The gateway answers from the owner id and the
-    workspace it holds; the default names nobody. It picks the owner's label on the
+    *is_owner* is asked with that same name, a message's sender id, the workspace
+    the server proved it signed in to ("" when it proved none) and the owner id the
+    Bot's own entry holds (``owner_id``, "" when unset): whether the id is the Crew
+    owner's own there. The gateway answers from the owner id and the workspace it
+    holds, or from the entry's own owner id in the workspace the server proved; the
+    default names nobody. It picks the owner's label on the
     line the model reads, nothing else, and is asked only for a message whose turn
     already follows the chat's grants: a live one from an id the bot's
     ``allow_senders`` lists by name.
@@ -192,14 +196,21 @@ async def start_channel_host(
         # The owner's label on the line the model reads, asked per message: an owner
         # id set or changed since the start counts. Words only.
         workspace = str(event.get("data", {}).get("workspace") or "")
+        entry_owner = bots[(server, bot)].owner_id
         owner = trusted and owner_message(
-            event, lambda user_id: is_owner(members[server], user_id, workspace)
+            event, lambda user_id: is_owner(members[server], user_id, workspace, entry_owner)
         )
         return await deliver_to_session(
             lambda: orch.dashboard_state,
             session_key,
             await asyncio.to_thread(
-                event_text, server, event, owner=owner, trusted=trusted, member=members[server]
+                event_text,
+                server,
+                event,
+                owner=owner,
+                trusted=trusted,
+                member=members[server],
+                entry_owner=entry_owner,
             ),
             trusted=trusted,
             # An untrusted turn may not start a workflow run under a grant; a turn
