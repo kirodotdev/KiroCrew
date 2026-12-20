@@ -265,6 +265,7 @@ _MAIN_ROW_KEYS = {
     *work_ledger.WorkItem().to_dict(),
     "orphaned",
     "stale",
+    "awaits_person",
     "acceptance_concrete",
     "unpatrolled",
     "pending_overdue",

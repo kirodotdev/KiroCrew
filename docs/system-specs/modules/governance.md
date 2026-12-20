@@ -512,6 +512,13 @@ every wheel apply checks the pin again under the update lock before downloading
   available version on stdout when an update is available, and exits non-zero
   when up to date; exit 0 with empty output is a failed check. `apply_command`
   exits 0 on success; non-zero means the apply failed and the install is intact.
+  What a command says is logged redacted, then cut. A check that exits
+  non-zero, or exits 0 with no version, and wrote to stderr logs the first 300
+  characters of it at INFO, on every such check. An apply that succeeds logs
+  the last 300 characters of its stdout at INFO, or only that its stdout
+  reached the 64 KiB the gateway keeps.
+  An apply that exits non-zero logs the first 500 characters of its stderr at
+  ERROR.
   One run may take `_APPLY_TIMEOUT_SECS` (600 s), its exit included: a command
   still running past it, even one that redirects its own output, is stopped and
   the apply reported failed.
@@ -3818,6 +3825,15 @@ ban pack installation wholesale. Consulted in `api_themes_install`
 governance-evaluation error (admission chokepoint fails closed) — returns `403`
 and ingests nothing.
 
+**Bot self-apply row.** `capabilities.bot_self_apply` is a `SCOPE_CATALOG`
+capability row of the same data-only shape (`capability_default=True`; off in
+the LTS baseline, `BASELINE_CONTROLS`). It governs a Bot applying its own goal
+or milestone change without the owner's card, which happens only for a Bot its
+owner listed in `agents.<name>.self_apply` and only in one of its own check-in
+turns (`handlers/member_self_apply.py`, crew-mode spec). Consulted through
+`vet_and_audit(fail_closed=True)` before the write and again under the goal
+lock; a denying policy or an evaluation error leaves the card for the owner.
+
 Rationale for the tone-only surface (context, not a reason to leave it
 ungoverned):
 
@@ -4223,7 +4239,7 @@ seam. A policy pins the seam off MACHINE-WIDE with one object -- every surface, 
 **Which models, points and endpoints — three lists.** The row carries inner `models` (`identifier`), `points` (`identifier`) and `endpoints` (`host`) rulesets (RFC [crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md), appendix rows "Decision models", "Decision kinds" and "Decision endpoints"). `decide` asks `capability.targets_denied` once the lane and model are known and after the scrub (`scrub_reason`), so a model id the scrub refuses never reaches the SEL row: `points:<point>` always, and for the Jev lane, the one that sends to a decision provider, `models:<model id>` and `endpoints:<host>` for every reading of the provider endpoint's host (`governance_parts.matching.url_policy_hosts`: the host as the standard library, `urllib3` and `yarl` each read it, plain and with the host part percent-decoded, lower-cased, without a root dot or an IPv6 zone; an IP literal in canonical form; a non-ASCII name only in the forms the clients send (Python's `idna` codec for `urllib`, UTS #46 `xn--` for `urllib3` and `yarl`). A URL with no such reading is asked as `""`, which matches no entry: as for `network.egress`, an allow list is the hard bound, entries name ASCII hosts without a root dot and IPs in canonical form (an exact entry in any other form, or a glob with a character no reading holds, fails the policy load, `archetypes._refuse_unmatchable_host_entries`; an IP glob in a non-canonical numeric spelling is a known gap, #23734), and a deny list refuses the spellings it can name). The judge's LLM lane sends to the session's own model provider through the session runner, which picks the served model itself, so it is asked about its point only; `models` and `endpoints` do not bind it. Each item is evaluated and audited, never short-circuited (a check whose items all permit records them in one row, a denial in one row per item: [decisions](decisions.md), "Every evaluation is on record"); a refusal returns `None` and writes no decision row, like the capability refusal. The lists bind local presets too, as `capabilities.decisions` already does. A policy without these rulesets permits.
 
 ```json
-{"version": 1, "capabilities": {"decisions": {"scopes": {"models": {"mode": "allow", "allow": ["jev-latest"]}, "points": {"mode": "deny", "deny": ["tool.risk"]}}}}}
+{"version": 1, "capabilities": {"decisions": {"scopes": {"models": {"mode": "allow", "allow": ["jev-latest"]}, "points": {"mode": "deny", "deny": ["compaction.keep"]}}}}}
 ```
 
 **Which decision models: the `providers` list.** A fourth inner ruleset, `providers` (`identifier`), is the per-model allow list: every decision model the picker offers has its own entry, by its picker id (`decisions/capability.py::provider_id`: `jev` for the hosted provider, each local preset id (`plumb-4b`, `strands-decider-2b`, `laya`), `sagemaker`; "No model" is never asked). Each is an exact check, never a host parse: `jev` is the configured address equal to the hosted default endpoint, a preset is the address the provider route builds for it, `sagemaker` is the `sagemaker://` scheme. The ids are stable policy ids: they are the ids the picker stores, a policy names them, and renaming one would silently turn an allow or deny into a no-op, so `test_decisions_provider_allowlist.py` pins the list. An endpoint the owner wrote by hand has no id and is not governed by the list (the row's `enabled` off switch and the `endpoints` list still apply to it); an LTS build refuses it outright (below). Every check that reads the row for the CONFIGURED provider asks that provider's entry too, inside the same policy-generation bracket (`capability.is_decisions_denied(provider=...)`): the send path (`gate._consented_for`), the consent and provider writes (`403 decisions_capability_denied`), the consent carry, the SageMaker connection test and the local runtime's resume. So a model the list refuses is neither selectable nor used, whichever writer named it in `config.json`, and the recorded consent stays in place but inert. `GET /api/decisions/provider` reports the per-model answer as `provider_permitted`, and the picker draws a refused model greyed with the administrator's wording. Like `models` and `endpoints` it binds the decision provider only, not the judge's LLM lane. A ceiling without the list permits every model. The row's `enabled` stays the full off switch, for which the card draws a plain notice, about this dashboard only, in place of its controls. Detail: [decisions](decisions.md) section 7.2.

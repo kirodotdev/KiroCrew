@@ -179,7 +179,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         terminal=_tool_terminal,
     )
     if _loop_notice:
-        await _steer_repeat_loop_notice(client, _redact_tool_field(_loop_notice))
+        await _steer_repeat_loop_notice(client, _redact_tool_field(_loop_notice), slot)
     if event.tool_output_credentials and _tcid_identifies:
         # The call's own input (already redacted) names the source;
         # the fingerprints say which credentials it produced. An id

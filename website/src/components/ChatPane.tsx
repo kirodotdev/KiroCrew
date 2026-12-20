@@ -127,6 +127,7 @@ import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
 import { platformShortcut } from '../utils/platform'
 import { showsSubagentWork } from '../pages/chat/sessionLane'
 import { useChatPaneSessionControls } from './ChatPaneSessionControls'
+import { useMoveToBackgroundShortcut } from '../pages/chat/backgroundTasks/moveAllToBackground'
 
 export type { PaneLeading } from './ChatPaneProps'
 // Side Chat runs the same upload flow under a key of its own.
@@ -354,6 +355,9 @@ export default function ChatPane({
   // covers the chat. The pane's steer-not-queue rule
   // (#8852) stays on `canSteer` below until the Send atom exists.
   const composerRef = useRef<ComposerHandle>(null)
+  // In split view the grid's focused pane answers the move-to-background chord:
+  // the main chat's composer, its owner elsewhere, is not mounted there.
+  useMoveToBackgroundShortcut(focused ? slotKey : null)
   const autoSubmitRef = useRef<(() => void) | null>(null)
   const composerVoiceOptions = useMemo<ComposerVoiceOptions>(() => ({
     onAutoSubmit: () => { autoSubmitRef.current?.() },

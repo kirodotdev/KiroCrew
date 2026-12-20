@@ -69,7 +69,10 @@ person's hold ("wait for my next instruction") is not an answer: the conductor
 leaves the ask standing and the item open, records no `decide` and sends the
 worker nothing until the person gives that instruction. A patrol
 cycle reads it with `compact=true`
-(status columns and derived flags only); `item_id`, `state`, `since` and
+(status columns and derived flags only). Among the flags, `awaits_person` is the
+Board's own "needs you" test: the conductor's `ask` still stands (no report and
+no person's `steer` after it) and the worker's turn is not running, so a patrol
+tells an ask it passed to a person from a report nobody answered; `item_id`, `state`, `since` and
 `events` narrow a full read. A compact or `item_id` read carries only the goal's
 first line, at most 200 characters and ending in `…` when cut; a read without
 either carries the whole goal, and `goal_id` / `goal_version` say whether it
@@ -282,9 +285,11 @@ does not, which is what makes a pause cheap: a worker that stops to wait reports
 `progress` and its conductor spends no turn hearing it. A worker turn that ends
 having reported nothing wakes nobody, and neither does a worker's session
 closing. What covers a worker that crashed or went silent is the item's own
-`stale` and `orphaned` flags, read on the conductor's ordinary patrol tick;
-those also cover a worker whose process died with its session still open, which
-no wake ever did.
+`stale` and `orphaned` flags, which the patrol reads, and a `reason=stall`
+wake; those also cover a worker whose process died with its session still open.
+A wake names only the item it is about, so the conductor reads its whole open
+board in every turn it gets, and acts on each stale row and each report it has
+not answered in that turn.
 
 **A report the harness never delivered is not silence.** When a worker's
 `work_report` or `work_brief` call fails before it reaches the ledger (KAS

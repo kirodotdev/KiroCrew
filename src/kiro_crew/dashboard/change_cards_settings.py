@@ -35,6 +35,12 @@ def _config_value(path: str) -> Any:
     from kiro_crew.config.loader import KiroCrewConfig
 
     obj: Any = KiroCrewConfig.load()
+    if path == "memory.pinned_memory":
+        # The runtime's reading, so a half-read config reads off here too: the
+        # cards, find_setting and a PATCH's recorded before value all read it here.
+        from kiro_crew import pinned_memory
+
+        return pinned_memory.effective_mode(obj)
     for segment in path.split("."):
         if isinstance(obj, dict):
             obj = obj.get(segment)
@@ -487,15 +493,16 @@ def non_default_settings() -> list[dict[str, Any]]:
     The defaults are the dataclass defaults (``KiroCrewConfig()``), the same ones
     ``config.json`` falls back to, compared with the loaded configuration.
     """
+    from kiro_crew import pinned_memory
     from kiro_crew.config.loader import KiroCrewConfig
 
+    cfg = KiroCrewConfig.load()
+    live = _jsonable(cfg.to_dict(live=True))
+    if isinstance(live.get("memory"), dict):
+        # The runtime's reading, so a half-read config is not listed as the default.
+        live["memory"]["pinned_memory"] = pinned_memory.effective_mode(cfg)
     pairs: dict[str, tuple[Any, Any]] = {}
-    _flatten_like(
-        _jsonable(KiroCrewConfig().to_dict()),
-        _jsonable(KiroCrewConfig.load().to_dict(live=True)),
-        "",
-        pairs,
-    )
+    _flatten_like(_jsonable(KiroCrewConfig().to_dict()), live, "", pairs)
     registry = _registry_by_config_key()
     rows = []
     for key, (default, current) in pairs.items():

@@ -72,6 +72,9 @@ BASELINE_CONTROLS: Dict[str, Mapping[str, object]] = {
     # when a remote policy turns this on.
     "capabilities.publish": _CAPABILITY_OFF,
     "capabilities.theme_install": _CAPABILITY_OFF,
+    # A Bot applying its own goal and milestones without the owner's card: off in
+    # an LTS build until the organisation's policy opens it.
+    "capabilities.bot_self_apply": _CAPABILITY_OFF,
     "capabilities.telemetry": _CAPABILITY_OFF,
     "capabilities.tailnet_origin": _CAPABILITY_OFF,
     # ``dashboard.urls._BIND_LOCAL``; never queried, since loopback is the floor.

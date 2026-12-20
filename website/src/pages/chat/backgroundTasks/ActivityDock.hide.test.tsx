@@ -11,6 +11,7 @@ vi.mock('../../../api/client', () => ({
   api: {
     backgroundTasks: vi.fn(),
     backgroundTaskCancel: vi.fn().mockResolvedValue({ results: [] }),
+    backgroundTaskCancelAll: vi.fn().mockResolvedValue({ results: [] }),
     stopChatSlot: vi.fn().mockResolvedValue({}),
     spawnList: vi.fn().mockResolvedValue({ agents: [] }),
   },
@@ -59,6 +60,7 @@ describe('ActivityDock hide', () => {
     vi.setSystemTime(new Date('2026-12-16T10:10:00Z'))
     vi.mocked(api.backgroundTasks).mockReset()
     vi.mocked(api.backgroundTaskCancel).mockReset().mockResolvedValue({ results: [] })
+    vi.mocked(api.backgroundTaskCancelAll).mockReset().mockResolvedValue({ results: [] })
     localStorage.clear()
     localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
   })
@@ -283,7 +285,10 @@ describe('ActivityDock hide', () => {
 
   it('keeps each chat\'s Stop failure when the other chat\'s Stop fails too', async () => {
     const fails: ((e: Error) => void)[] = []
-    vi.mocked(api.backgroundTaskCancel).mockImplementation(() => new Promise((_, reject) => { fails.push(reject) }) as never)
+    const failing = () => new Promise((_, reject) => { fails.push(reject) }) as never
+    // Stop all is one cancel-all call; a row's Stop is one task's cancel.
+    vi.mocked(api.backgroundTaskCancelAll).mockImplementation(failing)
+    vi.mocked(api.backgroundTaskCancel).mockImplementation(failing)
     vi.mocked(api.backgroundTasks).mockImplementation(async (slot: string) => list([rec({ slot })], slot))
     const { switchTo } = mount(SLOT)
     await flush()
@@ -301,23 +306,25 @@ describe('ActivityDock hide', () => {
     expect(screen.getByTestId('background-tasks-stop-error')).toBeTruthy()
   })
 
-  it('a Stop all queued offline still stops the tasks it was pressed for', async () => {
+  it('a Stop all pressed offline is sent at once, never held to replay after the reconnect', async () => {
+    // `all: true` replayed later would also stop a task that started after the press.
     vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    vi.mocked(api.backgroundTaskCancelAll).mockRejectedValue(new TypeError('Failed to fetch'))
     const { switchTo } = mount(SLOT)
     await flush()
     act(() => { onlineManager.setOnline(false) })
     try {
       fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
       await flush()
-      expect(api.backgroundTaskCancel).not.toHaveBeenCalled()
-      // The side panel opens on Background tasks: the dock lists no task now.
+      expect(api.backgroundTaskCancelAll).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId('background-tasks-stop-error')).toBeTruthy()
       switchTo(SLOT, false)
       await flush()
     } finally {
       act(() => { onlineManager.setOnline(true) })
     }
     await flush()
-    expect(api.backgroundTaskCancel).toHaveBeenCalledWith(SLOT, 'toolu_1')
+    expect(api.backgroundTaskCancelAll).toHaveBeenCalledTimes(1)
   })
 
   it('is hidden in Focus mode, and shows again when Focus mode ends', async () => {

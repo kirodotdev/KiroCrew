@@ -59,9 +59,8 @@ async def _read_bounded_output(
     Keeps at most :data:`_MAX_CAPTURED_OUTPUT` per stream.
 
     Drains both pipes concurrently so a full pipe buffer cannot deadlock the
-    child, but stops accumulating past the cap and discards the rest. ``apply``
-    passes ``want_stdout=False``: its stdout is installer chatter nobody reads,
-    and only a bounded stderr is kept for the log.
+    child, but stops accumulating past the cap and discards the rest.
+    ``want_stdout=False`` drains stdout without keeping any of it.
     """
 
     async def _drain(stream: asyncio.StreamReader | None, keep: bool) -> bytes:
@@ -378,6 +377,49 @@ _INJECTABLE_LOADER_VARS: tuple[str, ...] = (
 )
 
 
+#: How much of a command's own output one log line carries.
+_LOGGED_OUTPUT_CHARS = 300
+
+
+def _redacted_output(data: bytes) -> str:
+    """*data* decoded, redacted and stripped, still whole: callers cut it after.
+
+    Redaction goes through the CONTEXT, not `security.redact` directly: an
+    update command's output is prime territory for a host-specific credential
+    shape (an internal registry cookie, an SSO token in a fetch URL), and those
+    live in a loaded companion's regexes rather than in the OSS baseline. The
+    `_log_` spelling is the one that cannot raise -- see its docstring.
+
+    Redact BEFORE truncating. Slicing first can cut a credential in half, and
+    half a token does not match the redactors' patterns (an AWS key needs its
+    full 20 chars to match), so the surviving fragment would reach gateway.log
+    and /api/logs verbatim. A cap is for log volume, so it belongs last.
+
+    The log line's own shape pass (``log_redaction.redact_log_shapes``) runs here
+    too, unconditionally and on the whole output: a bare ``Bearer <token>``
+    matches only with its scheme in view, and a cut can keep the value and drop
+    the scheme.
+    """
+    from kiro_crew.log_redaction import redact_log_shapes
+    from kiro_crew.platform.context import redact_log_via_context
+
+    text = redact_log_via_context((data or b"").decode(errors="replace"))
+    return redact_log_shapes(text).strip()
+
+
+def _log_check_reason(returncode: int | None, stderr: bytes) -> None:
+    """Log what a check that offers no update wrote on stderr, if anything.
+
+    Stderr is the command's only way to say why (updates paused, a version
+    withheld, the update service unreachable), and the verdict carries none of
+    it. Logged on every such check, not once per run: checks are hours apart,
+    and a once-only line can rotate out of gateway.log before a person looks.
+    """
+    reason = _redacted_output(stderr)[:_LOGGED_OUTPUT_CHARS]
+    if reason:
+        logger.info("CommandProvider.check: no update (rc=%s): %s", returncode, reason)
+
+
 # ---------------------------------------------------------------------------
 # Command provider (the one operator-supplied implementation)
 # ---------------------------------------------------------------------------
@@ -480,7 +522,7 @@ class CommandProvider:
                 # agent-writable checkout. Operator commands name absolute paths.
                 cwd="/",
             )
-            stdout, _stderr = await _read_bounded_output(proc, timeout=60, want_stdout=True)
+            stdout, stderr = await _read_bounded_output(proc, timeout=60, want_stdout=True)
         except asyncio.CancelledError:
             if proc is not None:
                 await _kill_and_reap(proc)
@@ -497,6 +539,7 @@ class CommandProvider:
 
         if proc.returncode != 0:
             # Non-zero = no update available (not an error)
+            _log_check_reason(proc.returncode, stderr)
             return UpdateCheckResult(available=False)
 
         version = (stdout or b"").decode(errors="replace").strip()
@@ -505,6 +548,7 @@ class CommandProvider:
         # would make apply() run and the gateway restart to the SAME version,
         # forever — an infinite update-restart loop. Fail the check instead.
         if not version:
+            _log_check_reason(0, stderr)
             return UpdateCheckResult(error="check_command produced no version")
         # Sanitize: version should be a short string, no shell metacharacters
         if len(version) > 128:
@@ -553,8 +597,8 @@ class CommandProvider:
                     cwd="/",
                 )
             )
-            _stdout, stderr = await _read_bounded_output(
-                proc, timeout=_APPLY_TIMEOUT_SECS, want_stdout=False
+            stdout, stderr = await _read_bounded_output(
+                proc, timeout=_APPLY_TIMEOUT_SECS, want_stdout=True
             )
         except asyncio.CancelledError:
             if proc is not None:
@@ -575,31 +619,26 @@ class CommandProvider:
             # Redact credentials AND token-bearing URLs before logging stderr,
             # so neither an inline token nor a presigned/token URL enters the
             # persistent ring buffer or the /api/logs dashboard stream.
-            #
-            # Through the CONTEXT, not `security.redact` directly: an installer
-            # error is prime territory for a host-specific credential shape (an
-            # internal registry cookie, an SSO token in a fetch URL), and those
-            # live in a loaded companion's regexes rather than in the OSS
-            # baseline. Reading the baseline here would scan a companion host's
-            # stderr with the weaker pass and log what it missed. The `_log_`
-            # spelling is the one that cannot raise -- see its docstring.
-            from kiro_crew.platform.context import redact_log_via_context
-
-            # Redact BEFORE truncating. Slicing first can cut a credential in
-            # half, and half a token does not match the redactors' patterns
-            # (an AWS key needs its full 20 chars to match), so the surviving
-            # fragment would reach gateway.log and /api/logs verbatim. The
-            # 500-char cap is for log volume, so it belongs last.
-            err_text = redact_log_via_context((stderr or b"").decode(errors="replace"))
-            err_text = err_text[:500]
             logger.error(
                 "CommandProvider.apply: failed (rc=%d): %s",
                 proc.returncode,
-                err_text,
+                _redacted_output(stderr)[:500],
             )
             return False
 
-        logger.info("CommandProvider.apply: succeeded")
+        if len(stdout) >= _MAX_CAPTURED_OUTPUT:
+            # Only the first 64 KiB is kept, so its end may not be the output's
+            # end, and the cap can cut a credential in half where no redactor
+            # matches.
+            logger.info(
+                "CommandProvider.apply: succeeded; its output reached %d KiB and is not logged",
+                _MAX_CAPTURED_OUTPUT // 1024,
+            )
+        elif said := _redacted_output(stdout)[-_LOGGED_OUTPUT_CHARS:]:
+            # The end of an install's output is where it says what it installed.
+            logger.info("CommandProvider.apply: succeeded; its output ends: %s", said)
+        else:
+            logger.info("CommandProvider.apply: succeeded")
         return True
 
 

@@ -11,7 +11,6 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { Activity, AlertCircle, CheckCircle, ChevronRight, EyeOff, FileText, Hand, Loader2, Square } from 'lucide-react'
-import { api } from '../../../api/client'
 import type { BackgroundTask, BackgroundTaskList } from '../../../api/client/backgroundTasks'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { isActiveSubagent, openActivityToTool, selectSlotMessages, selectSlotSubagents, selectSlotTurnRunning } from '../../../store/chatSlice'
@@ -26,7 +25,7 @@ import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import type { ChatMessage } from '../../../types'
 import SubagentProgressBar from '../SubagentProgressBar'
 import { isEndUnknown, isTaskRunning, useBackgroundTasksRead, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
-import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, taskLabel, taskTone, useStopTask, useTick } from './BackgroundTaskParts'
+import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, stopAllTasks, taskLabel, taskTone, useStopTask, useTick } from './BackgroundTaskParts'
 import { pendingWakeApproval, turnIsWake } from './wakeTurns'
 import { useBackgroundTasksPreview } from './preview'
 import { useDockHidden } from './dockHidden'
@@ -93,12 +92,10 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, 
   // one that finished: what the person asked to stop is the background work.
   const client = useBgQueryClient()
   const stopAll = useMutation({
-    mutationFn: async () => {
-      const calls: Promise<unknown>[] = stoppable.map(t => api.backgroundTaskCancel(slot, t.id))
-      if (wakeRunning) calls.push(api.stopChatSlot(slot))
-      const results = await Promise.allSettled(calls)
-      if (results.some(r => r.status === 'rejected')) throw new Error('stop failed')
-    },
+    mutationFn: () => stopAllTasks(slot, wakeRunning),
+    // Sent now or failed now, never held for a reconnect: `all: true` would then
+    // also stop a task that started after the press.
+    networkMode: 'always',
   }, client)
   const newest = tasks.find(t => isTaskRunning(t)) ?? tasks[0]
   const open = () => openBackgroundTasks(dispatch, slot)

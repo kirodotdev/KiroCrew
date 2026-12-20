@@ -621,6 +621,17 @@ custom-rules:
           early (`assert 34 not in {34: [...]}`, run 50338807016). Fire the
           signal only for the subject's own key or id (testing-conventions §
           Leaked async objects).
+      23. A raw `os.killpg` / `os.kill` in a test's reap or teardown, aimed at
+          a process group that may already have exited, that catches only
+          `ProcessLookupError`. Linux answers ESRCH for that group, but macOS
+          answers EPERM (`PermissionError`) when every member left is a zombie
+          (an exited leader not yet reaped), so the teardown errors on macOS
+          alone and only the macOS Nightly sees it (run 50452320893, fixed in
+          #55699). Catch both `ProcessLookupError` and `PermissionError`, and
+          catch a group that really lives on by waiting for its leader to
+          exit under a bounded deadline, never by the kill error
+          (testing-conventions § Rules, the process-group reap rule).
+          `platform_compat_kill._killpg` reads the same EPERM for `src/`.
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits

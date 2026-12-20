@@ -25,8 +25,7 @@
  * tool log marks rejected (a Stop rejects in-flight calls there and nowhere
  * else), a call whose logged output was clamped (the merged details panel
  * lists every member's output and has no seam to mark a clamp in one of
- * them), and a row carrying a tool-risk badge, which only its own row draws.
- * Auto-approved edits carry no approval record and merge.
+ * them). Auto-approved edits carry no approval record and merge.
  *
  * Pure over (messages, toolLog), so the lead and its followers read one answer
  * from the same store slices. A follower's row renders nothing, and the
@@ -37,7 +36,6 @@
  */
 import { createSelector } from '@reduxjs/toolkit'
 import type { ChatMessage, ToolActivity } from '../../types'
-import { readToolRiskRecord, toolRiskFieldOf } from './toolRiskRecord'
 import { extractFilePath } from '../../components/DiffBlock'
 import { presentToolDiff } from './toolDiff'
 import { isReasoningRole } from './groupDisplayItems'
@@ -92,8 +90,6 @@ function editOf(m: ChatMessage, id: string): { id: string; path: string } | null
   if (typeof kind !== 'string' || typeof input !== 'string') return null
   if (meta?.mcp_app === true) return null
   if (presentToolDiff(kind, input)?.mode !== 'card') return null
-  // A risk badge belongs to its own row; a merged lead draws only its own.
-  if (readToolRiskRecord(toolRiskFieldOf(m))) return null
   const path = extractFilePath(input)?.path
   return path ? { id, path } : null
 }

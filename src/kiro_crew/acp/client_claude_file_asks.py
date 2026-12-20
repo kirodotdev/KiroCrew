@@ -163,8 +163,15 @@ def _carry_own_file_asks(
     return settings
 
 
+def _own_ask_sets(client: object) -> tuple[set[str], set[str]]:
+    """``(credential-path, write-protected)``: the ask rules this session built itself."""
+    return set(getattr(client, "_claude_credential_asks", ())), set(
+        getattr(client, "_claude_write_asks", ())
+    )
+
+
 def _fit_inline_own_file_asks(
-    client: ClaudeAcpClient,
+    own: tuple[set[str], set[str]],
     inline: dict[str, Any],
     project_asks: set[str],
     *,
@@ -178,10 +185,10 @@ def _fit_inline_own_file_asks(
     Otherwise, past the command-line budget (*fits*), the write-protected asks go first,
     and the credential-path asks only if the rest still does not fit; one warning names
     the last set dropped. A project file's own rules (*project_asks*) stay, since leaving those
-    out is what the later re-read refuses.
+    out is what the later re-read refuses. *own* is the session's own asks
+    (:func:`_own_ask_sets`), or the sets an auxiliary request builds the same way.
     """
-    credential = set(getattr(client, "_claude_credential_asks", ()))
-    write = set(getattr(client, "_claude_write_asks", ()))
+    credential, write = own
 
     def strip(rules: set[str]) -> None:
         permissions = inline.get("permissions")
@@ -226,6 +233,11 @@ def _note_own_asks_past_budget(
     held_asks = {rule for kind, rule in hold.restrictions if kind == "ask"}
     least = copy.deepcopy(settings)
     _fit_inline_own_file_asks(
-        client, least, held_asks, side=True, fits=fits, log_credential_over=log_credential_over
+        _own_ask_sets(client),
+        least,
+        held_asks,
+        side=True,
+        fits=fits,
+        log_credential_over=log_credential_over,
     )
     client._claude_own_asks_past_budget = not fits(settings) and fits(least)
