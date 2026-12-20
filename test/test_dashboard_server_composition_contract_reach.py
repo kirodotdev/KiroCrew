@@ -791,163 +791,6 @@ _DASHBOARD_BOOT = tuple("""
     _apply_builtin_adoptions
     _register_mcp_routes _deferred _deferred setup_spawn_resume_routes _deferred
     _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
-    _deferred_work_ledger _deferred_work_ledger _deferred _deferred_work_ledger _deferred _deferred _deferred
-    _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred
-    _deferred
-    _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred register_all _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred subprocess_executor subprocess_executor subprocess_executor
-    _register_deploy_routes
-    setup_knowledge_routes setup_weixin_routes setup_feedback_routes
-    setup_secrets_routes setup_whatsapp_routes setup_link_meta_routes bind_address_for
-    _reserve_dashboard_port subprocess_executor init_hooks_system safe_context_call
-    current_context _register_dist_static_routes _dist_file_handler _dist_file_handler
-    _dist_file_handler _dist_file_handler _dist_file_handler discover_app_window_entries
-    register_app_window_paths _install_asset_cache_control_finalizer
-    tailnet_effective_allowed_logins tailnet_identity_unknown degraded_config_files
-    install_relay_ingress build_allowed_origins build_allowed_origins
-    _make_host_validation_middleware _make_csrf_middleware
-    _make_deny_audit_middleware resolve_dashboard_host build_host_canonical_redirect
-    warm_auth_singletons warm_sel_singleton _strict_internal_api_paths
-    make_route_latency_middleware relay_ingress_middleware _relay_origin_middleware
-    _mixed_internal_api_paths safe_context_call current_context token_auth_middleware
-    _insert_lts_gate _register_prevent_sleep_shutdown _register_listener_guard_shutdown
-    _register_stt_hooks _register_own_host_warm _register_config_watch
-    _register_instances_hooks _register_browser_harness_lifecycle _register_connections_warm_lifecycle
-    _register_workflow_lifecycle _register_crewmate_prune_gate _register_change_card_hook
-    _register_unix_socket_cleanup register_agent_site_cleanup build_hardened_runner
-    on_gateway_startup
-    init_hook_reconciler async_safe_context_call current_context register_pre_exec_stop
-    register_pre_exec_stop register_pre_exec_stop
-    _arm_listener_guard _arm_entry_listener_guards _listener_closed_before_arming
-    _kick_crewmate_prune _kick_pinned_order_load _kick_default_app_installs
-    _kick_builtin_adoption_staging _kick_interrupted_update_sweep _kick_app_backend_backstop
-    _start_unix_site
-    _start_secondary_loopback_site subprocess_executor _note_listener_sidecar
-    _reconcile_listener_publication _kick_workflow_initialization
-    _kick_connections_warm_scavenge _kick_tab_index_warm _kick_session_search_index _kick_config_watch
-    _kick_local_decision_model _kick_knowledge_orphan_reclaim _kick_owner_only_sweep
-    _kick_display_verdicts _kick_otel_crew_log_subscriber
-    load_loop_stall_exit_after hosted_by_desktop register_pre_exec_stop
-    _arm_prevent_sleep_poll register_pre_exec_stop register_pre_exec_stop
-    safety_override safety_override safety_override
-    _spawn_watchdog_reasons
-    await_crewmate_prune_settled current_context sel setup_tunnel current_context
-    record_boot_to_ready _dispatch_healthy_boot_marker
-    """.split())
-_DASHBOARD_TEARDOWN = tuple("""
-    unregister_status_delta_sink stop_hook_reconciler
-    on_gateway_shutdown async_safe_context_call current_context _release_sleep_block
-    """.split())
-_DASHBOARD_ELSEWHERE = tuple("""
-    S:_initialize_workflow_service S:_install_kas_workflow_hooks
-    S:_prebuild_memory_after_preparation
-    S:_retake_hops_then_revive S:_revive_intended_instances
-    S:_stt_idle_sweep
-    S:_stt_startup_prewarm S:_sweep_remote_closes T:_apply_startup_yolo T:_claimed_dashboard_slots
-    T:_live_sibling_port T:_register_deploy_skills
-    T:_take_prior_dropped_grant
-    T:_write_instance_credentials T:_write_secret_file T:_write_secret_file
-    T:_write_secret_file T:apply_config_duration T:cleanup_migrated_builtin
-    T:cleanup_migrated_builtin T:cleanup_migrated_builtin T:cleanup_migrated_builtin
-    T:cleanup_migrated_builtin T:cleanup_migrated_builtin T:cleanup_migrated_builtin
-    T:migrate_channel_transcripts T:migrate_existing_crewmates T:newest_dump_with_stacks T:open_dump_file
-    T:prune_synced_crewmates T:record_healthy_boot T:refresh_config_meta_stamp
-    T:refresh_materialized_agents
-    T:register_builtin_apps T:rotate_dumps
-    T:start_enabled_app_backends T:sweep_stale_dumps T:take_dropped_grant
-    T:tighten_data_home T:warm_own_host_names
-    """.split())
-_API_BOOT = tuple("""
-    set_global_hook_store register_skill_read_observer wire_session_subagent_probe
-    install_acquire_identity_check _precompute_telemetry current_context
-    tailnet_effective_allowed_logins
-    tailnet_identity_unknown degraded_config_files build_allowed_origins
-    _make_host_validation_middleware _make_csrf_middleware _make_deny_audit_middleware
-    warm_auth_singletons warm_sel_singleton _strict_internal_api_paths
-    make_route_latency_middleware relay_ingress_middleware
-    _mixed_internal_api_paths safe_context_call current_context token_auth_middleware
-    _insert_lts_gate _register_mcp_routes _deferred _deferred setup_spawn_resume_routes
-    _deferred _deferred _deferred _deferred _deferred
-    _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
-    _deferred_work_ledger _deferred_work_ledger _deferred _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred
-    _deferred
-    _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred _deferred _deferred _deferred _deferred
-    _deferred _register_deploy_routes _register_stt_hooks _register_own_host_warm
-    _register_config_watch _register_prevent_sleep_shutdown
-    _register_listener_guard_shutdown
-    _register_browser_harness_lifecycle _register_connections_warm_lifecycle _register_workflow_lifecycle
-    _register_unix_socket_cleanup register_agent_site_cleanup build_hardened_runner
-    register_pre_exec_stop register_pre_exec_stop bind_address_for _start_site
-    _arm_listener_guard _kick_pinned_order_load _export_bound_port _resolved_bound_port
-    _resolved_bound_port _start_unix_site _resolved_bound_host _start_secondary_loopback_site
-    subprocess_executor _resolved_bound_host _resolved_bound_host _note_listener_sidecar
-    _resolved_bound_host _reconcile_listener_publication _kick_workflow_initialization
-    _kick_connections_warm_scavenge _kick_tab_index_warm _kick_session_search_index _kick_config_watch
-    _kick_local_decision_model _kick_owner_only_sweep _kick_display_verdicts
-    _arm_prevent_sleep_poll
-    register_pre_exec_stop record_boot_to_ready _dispatch_healthy_boot_marker
-    """.split())
-_API_TEARDOWN: tuple[str, ...] = ("_release_sleep_block",)
-_API_ELSEWHERE = tuple("""
-    S:_initialize_workflow_service S:_install_kas_workflow_hooks S:_stt_idle_sweep
-    S:_stt_startup_prewarm
-    T:_live_sibling_port T:_write_instance_credentials T:_write_secret_file
-    T:_write_secret_file T:_write_secret_file T:record_healthy_boot T:tighten_data_home
-    T:warm_own_host_names
-    """.split())
-
-#: The boot chains with the runtime fabric off: MAIN_BASE's ``_DASHBOARD_BOOT`` and
-#: ``_API_BOOT`` (copied from that commit's bytes) with ``_kick_tab_index_warm`` after
-#: ``_kick_connections_warm_scavenge``, the one hook the fabric adds that runs off. Off
-#: it returns at once (``server_runtime.maintenance._kick_tab_index_warm``); the two
-#: route wrappers the tables above add are registered only with the fabric on.
-_DASHBOARD_BOOT_OFF = tuple("""
-    consume_managed_service_launch_environment set_pending_staged_hook
-    set_pending_consumed_hook _register_lesson_change_hook set_lessons_changed_hook
-    set_global_hook_store register_skill_read_observer
-    wire_session_subagent_probe _wire_tunnel_shutdown install_acquire_identity_check
-    _wire_status_delta_sink register_status_delta_sink _precompute_telemetry
-    current_context
-    _apply_builtin_adoptions
-    _register_mcp_routes _deferred _deferred setup_spawn_resume_routes _deferred
-    _deferred _deferred _deferred _deferred _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger _deferred_work_ledger
     _deferred_work_ledger _deferred_work_ledger _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
@@ -999,7 +842,7 @@ _DASHBOARD_BOOT_OFF = tuple("""
     _start_unix_site
     _start_secondary_loopback_site subprocess_executor _note_listener_sidecar
     _reconcile_listener_publication _kick_workflow_initialization
-    _kick_connections_warm_scavenge _kick_tab_index_warm _kick_session_search_index _kick_config_watch
+    _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
     _kick_local_decision_model _kick_knowledge_orphan_reclaim _kick_owner_only_sweep
     _kick_display_verdicts _kick_otel_crew_log_subscriber
     load_loop_stall_exit_after hosted_by_desktop register_pre_exec_stop
@@ -1009,7 +852,30 @@ _DASHBOARD_BOOT_OFF = tuple("""
     await_crewmate_prune_settled current_context sel setup_tunnel current_context
     record_boot_to_ready _dispatch_healthy_boot_marker
     """.split())
-_API_BOOT_OFF = tuple("""
+_DASHBOARD_TEARDOWN = tuple("""
+    unregister_status_delta_sink stop_hook_reconciler
+    on_gateway_shutdown async_safe_context_call current_context _release_sleep_block
+    """.split())
+_DASHBOARD_ELSEWHERE = tuple("""
+    S:_initialize_workflow_service S:_install_kas_workflow_hooks
+    S:_prebuild_memory_after_preparation
+    S:_retake_hops_then_revive S:_revive_intended_instances
+    S:_stt_idle_sweep
+    S:_stt_startup_prewarm S:_sweep_remote_closes T:_apply_startup_yolo T:_claimed_dashboard_slots
+    T:_live_sibling_port T:_register_deploy_skills
+    T:_take_prior_dropped_grant
+    T:_write_instance_credentials T:_write_secret_file T:_write_secret_file
+    T:_write_secret_file T:apply_config_duration T:cleanup_migrated_builtin
+    T:cleanup_migrated_builtin T:cleanup_migrated_builtin T:cleanup_migrated_builtin
+    T:cleanup_migrated_builtin T:cleanup_migrated_builtin T:cleanup_migrated_builtin
+    T:migrate_channel_transcripts T:migrate_existing_crewmates T:newest_dump_with_stacks T:open_dump_file
+    T:prune_synced_crewmates T:record_healthy_boot T:refresh_config_meta_stamp
+    T:refresh_materialized_agents
+    T:register_builtin_apps T:rotate_dumps
+    T:start_enabled_app_backends T:sweep_stale_dumps T:take_dropped_grant
+    T:tighten_data_home T:warm_own_host_names
+    """.split())
+_API_BOOT = tuple("""
     set_global_hook_store register_skill_read_observer wire_session_subagent_probe
     install_acquire_identity_check _precompute_telemetry current_context
     tailnet_effective_allowed_logins
@@ -1052,11 +918,36 @@ _API_BOOT_OFF = tuple("""
     _resolved_bound_port _start_unix_site _resolved_bound_host _start_secondary_loopback_site
     subprocess_executor _resolved_bound_host _resolved_bound_host _note_listener_sidecar
     _resolved_bound_host _reconcile_listener_publication _kick_workflow_initialization
-    _kick_connections_warm_scavenge _kick_tab_index_warm _kick_session_search_index _kick_config_watch
+    _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
     _kick_local_decision_model _kick_owner_only_sweep _kick_display_verdicts
     _arm_prevent_sleep_poll
     register_pre_exec_stop record_boot_to_ready _dispatch_healthy_boot_marker
     """.split())
+_API_TEARDOWN: tuple[str, ...] = ("_release_sleep_block",)
+_API_ELSEWHERE = tuple("""
+    S:_initialize_workflow_service S:_install_kas_workflow_hooks S:_stt_idle_sweep
+    S:_stt_startup_prewarm
+    T:_live_sibling_port T:_write_instance_credentials T:_write_secret_file
+    T:_write_secret_file T:_write_secret_file T:record_healthy_boot T:tighten_data_home
+    T:warm_own_host_names
+    """.split())
+
+#: The boot step the runtime fabric adds that runs with the switch off too, after the step
+#: of main's boot it follows: ``_kick_tab_index_warm``, which returns at once off
+#: (``server_runtime.maintenance._kick_tab_index_warm``). Every other step the fabric adds
+#: is a binder call of one of its routes (:data:`_FABRIC_ROUTES`), made only on. Both are
+#: applied to main's tuples above at test time, so a step main adds there reaches the
+#: expectation of either state with no edit here.
+_FABRIC_BOOT_STEP = ("_kick_connections_warm_scavenge", "_kick_tab_index_warm")
+
+
+def _with_the_fabric_step(boot: tuple[str, ...]) -> tuple[str, ...]:
+    """Main's boot chain *boot* with :data:`_FABRIC_BOOT_STEP` after its anchor."""
+    anchor, step = _FABRIC_BOOT_STEP
+    assert boot.count(anchor) == 1, f"main's boot calls {anchor} {boot.count(anchor)} times"
+    at = boot.index(anchor) + 1
+    return (*boot[:at], step, *boot[at:])
+
 
 #: Done callbacks of tasks the boot creates, whose position depends on when a worker
 #: thread finishes rather than on the boot's own order.
@@ -1110,6 +1001,55 @@ def _install_trace(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             wrapped = functools.wraps(value)(_sync)
         monkeypatch.setattr(server, name, wrapped)
     return trace
+
+
+#: The route binders the MCP route table calls, by server global name: each call binds
+#: one handler without importing its module at boot (``server_runtime.mcp_routes``).
+_BINDERS = ("_deferred", "_deferred_work_ledger", "_deferred_instances")
+
+
+def _record_binds(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the handler each binder call binds, in call order.
+
+    Patched before the boot installs its trace, which then wraps these and records each
+    binder call by name in the same order: the n-th binder name in the trace is the call
+    that bound the n-th handler here."""
+    bound: list[str] = []
+
+    def _recording(real: Any) -> Any:
+        @functools.wraps(real)
+        def _bind(*args: Any, **kwargs: Any) -> Any:
+            bound.append(kwargs.get("handler_name") or args[-1])
+            return real(*args, **kwargs)
+
+        return _bind
+
+    monkeypatch.setattr(server, "_deferred", _recording(server._deferred))
+    monkeypatch.setattr(server, "_deferred_work_ledger", _recording(server._deferred_work_ledger))
+    monkeypatch.setattr(server, "_deferred_instances", _recording(server._deferred_instances))
+    return bound
+
+
+def _without_the_fabric_routes(trace: list[str], bound: list[str]) -> list[str]:
+    """*trace* without the binder call of each of :data:`_FABRIC_ROUTES`, which the boot
+    makes once each, from its own task. Where each route sits in the table is
+    :func:`test_the_mcp_route_table_keeps_its_rows_and_order`'s to pin."""
+    fabric = sorted(row.rsplit(" ", 1)[1] for _, row in _FABRIC_ROUTES)
+    calls = [token for token in trace if token.split(":", 1)[-1] in _BINDERS]
+    assert len(calls) == len(bound), "a binder call reached only one of the trace and the record"
+    handlers = iter(bound)
+    kept: list[str] = []
+    taken: list[tuple[str, str]] = []
+    for token in trace:
+        if token.split(":", 1)[-1] in _BINDERS:
+            handler = next(handlers)
+            if handler in fabric:
+                taken.append((token, handler))
+                continue
+        kept.append(token)
+    assert sorted(handler for _, handler in taken) == fabric, taken
+    assert all(":" not in token for token, _ in taken), taken
+    return kept
 
 
 def _own(trace: list[str]) -> tuple[str, ...]:
@@ -1233,6 +1173,7 @@ async def test_the_dashboard_boot_keeps_its_chain_hooks_and_order(
     # The pinned chain is the Shared Crew preview boot: without the preview the
     # team-config gate and the Shared Crew hooks are not installed at all.
     monkeypatch.setenv("KIROCREW_SHARED_CREW_PREVIEW", "1")
+    bound = _record_binds(monkeypatch)
     runner, state, boot, teardown = await _traced_dashboard(tmp_path, monkeypatch)
     try:
         app = runner.app
@@ -1240,7 +1181,8 @@ async def test_the_dashboard_boot_keeps_its_chain_hooks_and_order(
         token_auth = [mw for mw in app.middlewares if getattr(mw, "_is_token_auth", False)]
         assert [mw.__name__ for mw in token_auth] == ["middleware"]
         assert _server_hooks(app) == _DASHBOARD_HOOKS
-        assert _own(boot) == _DASHBOARD_BOOT
+        mains = _own(_without_the_fabric_routes(boot, bound))
+        assert mains == _with_the_fabric_step(_DASHBOARD_BOOT)
     finally:
         await runner.cleanup()
         await harness._cancel_stray_tasks()
@@ -1258,12 +1200,13 @@ async def test_the_headless_boot_keeps_its_chain_hooks_and_order(
     # The pinned chain is the Shared Crew preview boot: without the preview the
     # team-config gate and the Shared Crew hooks are not installed at all.
     monkeypatch.setenv("KIROCREW_SHARED_CREW_PREVIEW", "1")
+    bound = _record_binds(monkeypatch)
     runner, _state, boot, teardown = await _traced_api(tmp_path, monkeypatch)
     try:
         app = runner.app
         _chain_matches(app, _API_CHAIN)
         assert _server_hooks(app) == _API_HOOKS
-        assert _own(boot) == _API_BOOT
+        assert _own(_without_the_fabric_routes(boot, bound)) == _with_the_fabric_step(_API_BOOT)
     finally:
         await runner.cleanup()
         await harness._cancel_stray_tasks()
@@ -1284,7 +1227,7 @@ async def test_with_the_fabric_off_the_dashboard_boot_is_mains_plus_one_hook(
         app = runner.app
         _chain_matches(app, _DASHBOARD_CHAIN)
         assert _server_hooks(app) == _DASHBOARD_HOOKS
-        assert _own(boot) == _DASHBOARD_BOOT_OFF
+        assert _own(boot) == _with_the_fabric_step(_DASHBOARD_BOOT)
     finally:
         await runner.cleanup()
         await harness._cancel_stray_tasks()
@@ -1306,7 +1249,7 @@ async def test_with_the_fabric_off_the_headless_boot_is_mains_plus_one_hook(
         app = runner.app
         _chain_matches(app, _API_CHAIN)
         assert _server_hooks(app) == _API_HOOKS
-        assert _own(boot) == _API_BOOT_OFF
+        assert _own(boot) == _with_the_fabric_step(_API_BOOT)
     finally:
         await runner.cleanup()
         await harness._cancel_stray_tasks()
@@ -1330,11 +1273,25 @@ def _routes(app: web.Application) -> list[tuple[str, str, str]]:
 #: purpose edits its own row there; a stored count or digest of the whole table would
 #: make every such change rewrite one shared line (see testing-conventions.md
 #: § Merge-safe ratchets and counts).
-_FIXTURES = Path(__file__).resolve().parent / "fixtures"
-#: Main's table, which the gateway mounts with the runtime fabric off.
-_MCP_TABLE_FILE = _FIXTURES / "dashboard_mcp_route_table.txt"
-#: The same table with the fabric on: main's rows plus the fabric's three routes.
-_MCP_TABLE_FILE_ON = _FIXTURES / "dashboard_mcp_route_table_fabric_on.txt"
+_MCP_TABLE_FILE = Path(__file__).resolve().parent / "fixtures" / "dashboard_mcp_route_table.txt"
+#: The runtime fabric's three routes, each after the row of main's table it follows. The
+#: gateway registers them only with the switch on (``mcp_routes._register_mcp_routes``),
+#: so with it on the table is main's file with these added, and a route main adds, moves
+#: or drops in that file reaches the expectation of either state with no edit here.
+_FABRIC_ROUTES = (
+    (
+        "POST /api/work-ledger/record api_work_ledger_record",
+        "POST /api/work-ledger/dispatch api_work_dispatch_batch",
+    ),
+    (
+        "POST /api/work-ledger/report api_work_report",
+        "POST /api/work-ledger/grant-mcp api_work_grant_mcp",
+    ),
+    (
+        "POST /api/agent-ask/open api_agent_ask_open",
+        "POST /api/agent-ask/watch api_agent_ask_watch",
+    ),
+)
 
 
 def _recorded(path: Path) -> list[str]:
@@ -1347,14 +1304,23 @@ def _recorded(path: Path) -> list[str]:
     return rows
 
 
+def _with_the_fabric_routes(rows: list[str]) -> list[str]:
+    """Main's table *rows* with each of :data:`_FABRIC_ROUTES` after its anchor."""
+    out = list(rows)
+    for anchor, row in _FABRIC_ROUTES:
+        assert out.count(anchor) == 1, f"main's table holds {anchor!r} {out.count(anchor)} times"
+        out.insert(out.index(anchor) + 1, row)
+    return out
+
+
 def test_the_mcp_route_table_keeps_its_rows_and_order(runtime_fabric_on: None) -> None:
-    """The whole table with the runtime fabric on: main's rows and its three routes."""
+    """The whole table with the runtime fabric on: main's rows and the fabric's three."""
     app = web.Application()
     server._register_mcp_routes(app)
     rows = [" ".join(row) for row in _routes(app)]
-    assert rows == _recorded(_MCP_TABLE_FILE_ON), (
-        f"the MCP route table changed; if on purpose, write these rows to {_MCP_TABLE_FILE_ON}:\n"
-        + "\n".join(rows)
+    assert rows == _with_the_fabric_routes(_recorded(_MCP_TABLE_FILE)), (
+        f"the MCP route table changed; if on purpose, write main's rows to {_MCP_TABLE_FILE} "
+        "and a fabric route to _FABRIC_ROUTES. The table with the fabric on:\n" + "\n".join(rows)
     )
 
 
@@ -1368,11 +1334,7 @@ def test_with_the_fabric_off_the_mcp_route_table_is_mains(monkeypatch: pytest.Mo
         f"the off MCP route table changed; if on purpose, write these rows to {_MCP_TABLE_FILE}:\n"
         + "\n".join(rows)
     )
-    assert sorted(set(_recorded(_MCP_TABLE_FILE_ON)) - set(rows)) == [
-        "POST /api/agent-ask/watch api_agent_ask_watch",
-        "POST /api/work-ledger/dispatch api_work_dispatch_batch",
-        "POST /api/work-ledger/grant-mcp api_work_grant_mcp",
-    ]
+    assert not {row for _, row in _FABRIC_ROUTES} & set(rows)
 
 
 def test_a_literal_mcp_route_precedes_the_pattern_that_would_swallow_it() -> None:
