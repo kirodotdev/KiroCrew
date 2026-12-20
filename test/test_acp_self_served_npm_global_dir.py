@@ -50,6 +50,9 @@ def start_path(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    # The shims are ``.cmd`` files: a Windows host whose PATHEXT lists only ``.EXE``
+    # would not see them. POSIX lookup ignores PATHEXT.
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
     monkeypatch.setattr(acp_client, "_mise_which", lambda _tool: None)
     monkeypatch.setattr(acp_client, "augmented_path", lambda _path: str(start))
     return start
