@@ -1,0 +1,56 @@
+[
+  {
+    "message": "pages.membersPage.profile_harness_unavailable",
+    "label": "pages.kiroCrewAgentsPage.inherited"
+  },
+  {
+    "message": "pages.overview.memoryBackupsCard.failed",
+    "label": "pages.overview.memoryBackupsCard.back_up_now"
+  },
+  {
+    "message": "pages.overview.memoryTab.consolidate_list_failed_summary",
+    "label": "pages.overview.memoryTab.summarize_now"
+  },
+  {
+    "message": "pages.overview.promptsTab.content_conflict_hint",
+    "label": "pages.overview.promptsTab.cancel",
+    "exempt": [
+      "hi"
+    ]
+  },
+  {
+    "message": "pages.overview.promptsTab.read_only_failed",
+    "label": "pages.overview.promptsTab.retry_read",
+    "exempt": [
+      "hi",
+      "bn"
+    ]
+  },
+  {
+    "message": "pages.sessionsTab.could_not_read_sessions_hint",
+    "label": "pages.sessionsTab.retry",
+    "exempt": [
+      "hi",
+      "bn"
+    ]
+  },
+  {
+    "message": "pages.settings.botChannelPanel.backfill_folder_gone_nothing_filed",
+    "label": "pages.settings.botChannelPanel.backfill_existing",
+    "exempt": [
+      "hi"
+    ]
+  },
+  {
+    "message": "pages.settings.chatPanel.default_session_folder_load_failed",
+    "label": "pages.settings.chatPanel.retry",
+    "exempt": [
+      "hi",
+      "bn"
+    ]
+  },
+  {
+    "message": "pages.settings.defaultMcpGrantsSection.failed_to_load_session_control",
+    "label": "pages.settings.defaultMcpGrantsSection.retry"
+  }
+]

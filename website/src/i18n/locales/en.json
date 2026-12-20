@@ -7941,7 +7941,7 @@
       "footer_task_sessions": "Task sessions",
       "group_agent": "Agent",
       "group_app": "App",
-      "group_app_unavailable": "Sessions do not record which app they belong to yet. This grouping is unavailable.",
+      "group_app_unavailable": "Sessions do not record which app they belong to yet.",
       "group_by": "Group by",
       "group_channel": "Channel",
       "group_none": "None",

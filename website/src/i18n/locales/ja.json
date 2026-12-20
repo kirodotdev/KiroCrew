@@ -16081,7 +16081,7 @@
       "footer_task_sessions": "タスクセッション",
       "group_agent": "エージェント",
       "group_app": "アプリ",
-      "group_app_unavailable": "セッションはまだ所属するアプリを記録していません。このグループ化は利用できません。",
+      "group_app_unavailable": "セッションはまだ所属するアプリを記録していません。",
       "group_by": "グループ化",
       "group_channel": "チャネル",
       "group_none": "なし",

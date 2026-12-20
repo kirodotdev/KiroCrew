@@ -16945,7 +16945,7 @@
       "footer_task_sessions": "Sessions de tâche",
       "group_agent": "Agent",
       "group_app": "Application",
-      "group_app_unavailable": "Les sessions n’enregistrent pas encore à quelle application elles appartiennent. Ce regroupement n’est pas disponible.",
+      "group_app_unavailable": "Les sessions n’enregistrent pas encore à quelle application elles appartiennent.",
       "group_by": "Grouper par",
       "group_channel": "Canal",
       "group_none": "Aucun",

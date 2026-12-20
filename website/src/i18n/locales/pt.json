@@ -16945,7 +16945,7 @@
       "footer_task_sessions": "Sessões de tarefa",
       "group_agent": "Agente",
       "group_app": "Aplicativo",
-      "group_app_unavailable": "As sessões ainda não registram a qual app pertencem. Este agrupamento não está disponível.",
+      "group_app_unavailable": "As sessões ainda não registram a qual app pertencem.",
       "group_by": "Agrupar por",
       "group_channel": "Canal",
       "group_none": "Nenhum",

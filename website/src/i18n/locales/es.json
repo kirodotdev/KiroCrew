@@ -16945,7 +16945,7 @@
       "footer_task_sessions": "Sesiones de tarea",
       "group_agent": "Agente",
       "group_app": "Aplicación",
-      "group_app_unavailable": "Las sesiones aún no registran a qué aplicación pertenecen. Esta agrupación no está disponible.",
+      "group_app_unavailable": "Las sesiones aún no registran a qué aplicación pertenecen.",
       "group_by": "Agrupar por",
       "group_channel": "Canal",
       "group_none": "Ninguno",

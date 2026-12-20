@@ -16081,7 +16081,7 @@
       "footer_task_sessions": "작업 세션",
       "group_agent": "에이전트",
       "group_app": "앱",
-      "group_app_unavailable": "세션은 아직 어떤 앱에 속하는지 기록하지 않습니다. 이 그룹화는 사용할 수 없습니다.",
+      "group_app_unavailable": "세션은 아직 어떤 앱에 속하는지 기록하지 않습니다.",
       "group_by": "그룹화 기준",
       "group_channel": "채널",
       "group_none": "없음",

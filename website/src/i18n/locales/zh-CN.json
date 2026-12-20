@@ -16081,7 +16081,7 @@
       "footer_task_sessions": "任务会话",
       "group_agent": "代理",
       "group_app": "应用",
-      "group_app_unavailable": "会话暂时不会记录所属应用。此分组不可用。",
+      "group_app_unavailable": "会话暂时不会记录所属应用。",
       "group_by": "分组",
       "group_channel": "渠道",
       "group_none": "不分组",

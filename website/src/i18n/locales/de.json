@@ -16513,7 +16513,7 @@
       "footer_task_sessions": "Aufgabensitzungen",
       "group_agent": "Agent",
       "group_app": "App",
-      "group_app_unavailable": "Sitzungen speichern noch nicht, zu welcher App sie gehören. Diese Gruppierung ist nicht verfügbar.",
+      "group_app_unavailable": "Sitzungen speichern noch nicht, zu welcher App sie gehören.",
       "group_by": "Gruppieren nach",
       "group_channel": "Kanal",
       "group_none": "Keine",
