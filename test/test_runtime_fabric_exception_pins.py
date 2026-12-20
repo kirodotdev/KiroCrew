@@ -8,8 +8,9 @@ module answers), and S16 (at a depth-1 checkout of CI's merge (macOS), what need
 main's side is not judged there: the G4 rows main moved, a pin of main's value that does
 not match, and a check of the tree against main; the depth-2 jobs judge them). The tests
 that read main's source (S6, S15 and the constants an exception reads) read the main this
-tree holds (``rf_switch_guards_merge.main_in_tree``: CI's first parent, else the
-merge-base with main), never the pin, and skip naming why where it cannot be named.
+tree holds (``rf_switch_guards_merge.main_in_tree``: CI's first parent, else the newer
+of the merge-base with main and the main merged in), never the pin, and skip naming
+why where it cannot be named.
 """
 
 from __future__ import annotations

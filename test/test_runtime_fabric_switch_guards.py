@@ -63,8 +63,9 @@ def _need_main() -> None:
 
 def _main_here() -> str:
     """For a check of the TREE against main: the main commit this tree holds (CI's first
-    parent, else the merge-base with main), never the pin, so a merge of main past
-    MAIN_BASE does not count main's edits as ours. Skips naming why it cannot be named."""
+    parent, else the newer of the merge-base with main and the main merged in), never
+    the pin, so a merge of main past MAIN_BASE does not count main's edits as ours. Skips
+    naming why it cannot be named."""
     held, why = g._gm.main_in_tree(REPO, DATA.MAIN_BASE)
     if held is None:
         pytest.skip(f"the main this tree holds is not named here: {why}")

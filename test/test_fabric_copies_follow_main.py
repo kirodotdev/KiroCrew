@@ -155,9 +155,12 @@ _ROWS = _twin_rows()
 
 @pytest.mark.parametrize(("main", "digest", "twins"), _ROWS, ids=[r[0] for r in _ROWS])
 def test_a_twins_main_function_is_the_one_it_was_written_from(main, digest, twins):
-    """In CI's merge into main the PR head's own function is judged, so main's later
-    edit turns this red at the branch's next merge of main, where the twin is re-read."""
-    from runtime_fabric_main_parent import main_parent, static_pin
+    """In CI's merge into main the PR head's own function is judged (the merge's second
+    parent, ``pr_head``), so main's later edit turns this red at the branch's next merge
+    of main, where the twin is re-read. Every other shape judges the tree: a branch's
+    own merge of main, whose second parent is main, a merge-queue squash and a plain
+    commit."""
+    from runtime_fabric_main_parent import pr_head, static_pin
 
     g = _guards()
     for twin in twins.split(","):
@@ -166,7 +169,7 @@ def test_a_twins_main_function_is_the_one_it_was_written_from(main, digest, twin
         tree = ast.parse(path.read_text(encoding="utf-8"))
         assert g.find_function(tree, twin_qual) is not None, f"{twin} is gone: update its row"
     module, qual = main.split(":", 1)
-    rev = "HEAD^2" if main_parent() is not None else None
+    rev = pr_head()
     ours = _off_digest(module, qual, rev)
     pin = digest if rev is not None else static_pin(ours, digest, f"{main} off digest")
     assert ours == pin, (

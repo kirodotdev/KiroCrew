@@ -5,7 +5,9 @@ A check of the TREE against main (the ungated rows, the served settings, S6, S15
 row's ``delta``, Guard 3's main copies) reads :func:`main_in_tree`, never the pin: once
 the branch merges main past ``MAIN_BASE``, or CI tests the merge of the PR head into
 main's tip, main's own edits since the pin are main's, not the branch's. Where that
-commit cannot be named (a depth-1 merge, no main ref) the check skips with the reason.
+commit cannot be named (a depth-1 merge, no main ref and no merge of main) the check
+skips with the reason. A pin of the PR's own side reads :func:`pr_head` (the PR head
+in CI's merge, else the tree).
 A check of the PIN itself (a row's ``main_digest``, a ``main`` row is main's function)
 reads ``MAIN_BASE``.
 
@@ -104,14 +106,60 @@ def _merge_parent(repo: Path) -> tuple[str | None, str]:
     return (None, "") if _holds_rows(repo, first) else (first, "")
 
 
+def pr_head(repo: Path) -> str | None:
+    """The PR head when HEAD is CI's merge of this PR into main: HEAD's second parent,
+    holding the rows file, where the first parent is main without it. None for every
+    other shape, where HEAD's own tree is the branch's: a branch's merge of main (its
+    second parent is main), a merge-queue squash, a plain commit, or a merge whose
+    parents this clone does not hold."""
+    first, _ = _merge_parent(repo)
+    if first is None:
+        return None
+    raw = _git(repo, "cat-file", "-p", "HEAD")
+    parents = [line.split()[1] for line in raw.stdout.splitlines() if line.startswith("parent ")]
+    second = _commit(repo, parents[1]) if len(parents) == 2 else None
+    return second if second is not None and _holds_rows(repo, second) else None
+
+
+def _merged_main(repo: Path, since: str | None) -> tuple[str, str] | None:
+    """The main the newest merge of main on HEAD's first-parent line took in, and that
+    merge: the first later parent, newest merge first, whose tree lacks the rows file.
+    It names the main a branch-shape merge holds where no main ref reaches it (a stale
+    ref, a merge of a named sha or from another remote). The walk stops at *since* and
+    at the first merge without the rows file (history before this PR); a main reached
+    only through another branch's merge, or a branch replayed onto main with no merge
+    commit, is not seen here."""
+    listed = _git(
+        repo,
+        "rev-list",
+        "--first-parent",
+        "--merges",
+        "--parents",
+        "HEAD",
+        *([f"^{since}"] if since else []),
+    )
+    if listed.returncode:
+        raise RuntimeError(f"git rev-list --first-parent --merges HEAD: {listed.stderr}")
+    for line in listed.stdout.splitlines():
+        merge, _first, *later = line.split()
+        if not _holds_rows(repo, merge):
+            return None
+        for parent in later:
+            if _commit(repo, parent) is not None and not _holds_rows(repo, parent):
+                return parent, merge
+    return None
+
+
 def main_in_tree(repo: Path, pinned: str = "") -> tuple[str | None, str]:
     """The main commit the tree at HEAD holds and how it was found, or None and why. In
     order, with no fetch:
 
     1. :func:`_merge_parent`: HEAD's first parent, main without this PR.
     2. The newest of the merge-base of HEAD with each main ref this clone has
-       (:data:`MAIN_REFS`) and *pinned* (``MAIN_BASE``, newer than a stale ref). A
-       merge-base that holds the rows file is main with this PR landed: None.
+       (:data:`MAIN_REFS`), the main the newest merge of main on HEAD's first-parent
+       line took in (:func:`_merged_main`, for a ref that does not reach it) and
+       *pinned* (``MAIN_BASE``, newer than a stale ref). A merge-base that holds the rows
+       file is main with this PR landed: None.
     3. None, naming what is missing: the parent at a depth-1 checkout, a main ref, or a
        merge-base the shallow history cuts off.
 
@@ -141,10 +189,16 @@ def main_in_tree(repo: Path, pinned: str = "") -> tuple[str | None, str]:
     pin = _commit(repo, pinned) if pinned and not shallow else None
     if pin is not None and not _descends(repo, pin, "HEAD"):
         raise RuntimeError(f"MAIN_BASE {pinned} is in this clone but not in HEAD's history")
+    merged = _merged_main(repo, pin)
+    # One the pin does not precede is older than it, or no main: the pin answers instead.
+    if merged is not None and (pin is None or _descends(repo, pin, merged[0])):
+        found.append((merged[0], f"the main merged at {merged[1][:11]}"))
     if pin is not None and found:
         found.append((pin, f"MAIN_BASE {pinned}"))
     if not found:
-        return None, "; ".join(why) or "no main ref (origin/main, main) in this clone"
+        return None, "; ".join(why) or (
+            "no main ref (origin/main, main) and no merge of main in this clone"
+        )
     best = found[0]
     for cand in found[1:]:
         if cand[0] != best[0] and _descends(repo, best[0], cand[0]):
