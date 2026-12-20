@@ -1405,7 +1405,7 @@ _SEAM_IMPORTS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
             # The version gate's probe builds its child's env by the SAME
             # bindings, so the probe's answer describes the environment the
             # read-back and the spawn actually run under.
-            ("kiro_crew.acp.harness.opencode", "_opencode_reported_major"),
+            ("kiro_crew.acp.harness.opencode", "_opencode_reported_release"),
         )
     },
 }
@@ -1435,6 +1435,7 @@ def test_an_owner_reads_a_facade_only_for_the_listed_seams() -> None:
 _SPLIT_FROM: dict[tuple[str, str], str] = {
     ("kiro_crew.acp.runtime_process_tree", "walk_observes_descendants"): "_direct_children",
     ("kiro_crew.acp.harness.opencode", "_opencode_readback_env"): "_verify_opencode_routing",
+    ("kiro_crew.acp.harness.opencode", "_opencode_reported_release"): "_opencode_reported_major",
 }
 
 

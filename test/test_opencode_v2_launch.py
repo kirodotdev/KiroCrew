@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 from real_adapter_gate import require_opencode_v2
+from test_acp_opencode_backend import _OpencodeLaunchRig
 from test_opencode_v2_contract import _Run
 from test_per_tool_mcp_deny_single_binary import _isolated_home
 
@@ -456,6 +457,29 @@ def test_a_crew_only_2x_chat_refuses_while_opencode_mounts_its_own_servers(tmp_p
     adapter._refuse_crew_only_native_mounts(session, "kirocrew-mate-conductor", True)
 
 
+def test_a_read_only_side_session_on_2x_refuses_before_any_read_back(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCODE_BIN", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, probe_stdout="opencode 2.6.5")
+    rig.client._side_read_only = True
+    with pytest.raises(AcpToolGateUnroutable, match="not supported on opencode 2.x") as refused:
+        rig.run()
+    assert "OPENCODE_BIN" in str(refused.value)
+    assert refused.value.transient is False and refused.value.user_worded is True
+    assert "wrap_readback" not in rig.names()
+
+
+def test_a_read_only_side_session_on_1x_is_not_refused_by_the_2x_check(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENCODE_BIN", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+    for name, value in _isolated_home(tmp_path).items():
+        monkeypatch.setenv(name, value)
+    rig = _OpencodeLaunchRig(monkeypatch, tmp_path, probe_stdout="opencode 1.19.0")
+    rig.client._side_read_only = True
+    rig.run()
+    assert "verify" in rig.names()
+
+
 def _stamped(tmp_path, names):
     adapter, session = _v2_adapter(tmp_path)
     session._scratch_dir = tmp_path / "scratch"
@@ -639,6 +663,94 @@ def test_real_v2_launcher_keeps_the_session_key_out_of_the_shell(tmp_path):
     assert run.model.results[-1].split() == ["0", "1"]
     assert secret not in json.dumps(document)
     assert not stamp.exists()
+
+
+@pytest.mark.real_adapter
+def test_real_v2_session_starts_through_resolve_spawn_under_the_sandbox(tmp_path, monkeypatch):
+    """The whole 2.x launch on the pinned binary: version gate, both read-back children
+    in the sandbox, the stamps, the spawn and ``session/new`` with an empty array. The
+    mounted tool runs in a prompt, and a server whose command cannot run is reported
+    not started."""
+    binary = require_opencode_v2()
+    from kiro_crew.sandbox import detect_backend
+
+    if detect_backend() == "none":
+        pytest.skip("no sandbox backend on this host, so the 2.x launch refuses before it spawns")
+    from test_opencode_v2_contract import _ScriptedModel
+    from test_per_tool_mcp_deny_single_binary import _CORE, _CRON, _PROBE_MCP, _probe_spec
+
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.acp import session_mcp
+
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", agents_dir)
+    monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", tmp_path / "settings-mcp.json")
+    monkeypatch.setattr(session_mcp, "ensure_agent_materialized", lambda _a: True)
+    managed = {"kirocrew-core": dict(_CORE), "kirocrew-cron": dict(_CRON)}
+    monkeypatch.setattr(session_mcp, "managed_mcp_spec_entry", lambda n: managed.get(n))
+    monkeypatch.setattr(session_mcp, "_mcp_registry_mode", lambda: False)
+    probe = tmp_path / "probe_mcp.py"
+    probe.write_text(_PROBE_MCP, encoding="utf-8")
+    calls = tmp_path / "calls.log"
+    _probe_spec(agents_dir, probe, calls)
+    spec = json.loads((agents_dir / "kirocrew.json").read_text(encoding="utf-8"))
+    spec["mcpServers"]["probe"]["command"] = os.environ.get(
+        "OPENCODE_V2_TEST_PYTHON", sys.executable
+    )
+    spec["mcpServers"]["broken"] = {"command": "/no/such/bin", "args": []}
+    spec["tools"].append("@broken")
+    (agents_dir / "kirocrew.json").write_text(json.dumps(spec), encoding="utf-8")
+    monkeypatch.setenv("OPENCODE_BIN", binary)
+    monkeypatch.setattr(
+        sys, "executable", os.environ.get("OPENCODE_V2_TEST_PYTHON", sys.executable)
+    )
+    model = _ScriptedModel([("probe_public", {})])
+    provider = {
+        "model": "fake/m",
+        "provider": {
+            "fake": {
+                "npm": "@ai-sdk/openai-compatible",
+                "options": {"baseURL": model.url + "/v1", "apiKey": "x"},
+                "models": {"m": {"tool_call": True}},
+            }
+        },
+    }
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(provider))
+    isolated = _isolated_home(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    client = AcpClient(work_dir=work, acp_backend=ACP_BACKEND_OPENCODE, extra_env=isolated)
+
+    async def start():
+        try:
+            await client.ensure_ready()
+            adapter = client._process_adapter
+            config = json.loads(adapter._config_content)
+            stamp_dir = launch.stamp_dir(str(client._scratch_dir))
+            leftover = list(stamp_dir.iterdir()) if stamp_dir.exists() else []
+            roster = [e["name"] for e in client._launch_mcp_servers or []]
+            failed = client._mcp_report.not_ready().get("failed")
+            await client.send_message("call the probe", timeout=FALLBACK_TIMEOUT_SECS)
+            return client._harness_read_back(), config, adapter._v2_mounts, leftover, roster, failed
+        finally:
+            await client.shutdown()
+            model.close()
+
+    read_back, config, mounts, leftover, roster, failed = asyncio.run(start())
+    assert read_back.harness_major == 2
+    assert read_back.config_model == "fake/m"
+    assert read_back.crew_mounts == {"probe", "broken"}
+    assert read_back.denies_in_force == {"probe_secret"}
+    assert config["mcp"]["probe"]["codemode"] is False
+    assert config["permissions"][0] == {"action": "*", "resource": "*", "effect": "ask"}
+    assert "CALL_LOG" not in json.dumps(config)
+    assert len(mounts.launches) == 2
+    assert leftover == [], "a launch stamp or failure marker was left after the settle"
+    assert roster == ["probe"], "the server that cannot run must leave the launch roster"
+    assert failed == ("broken",)
+    assert "probe_public" in {name for request in model.offered for name in request}
+    assert calls.read_text(encoding="utf-8").split() == ["public"]
 
 
 @pytest.mark.real_adapter

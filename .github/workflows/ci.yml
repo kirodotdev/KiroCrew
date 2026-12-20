@@ -4083,6 +4083,7 @@ jobs:
             test/test_codex_inner_sandbox_approval.py \
             test/test_opencode_session_mcp.py \
             test/test_opencode_v2_contract.py \
+            test/test_opencode_v2_launch.py \
             test/test_per_tool_mcp_deny_single_binary.py \
             test/test_pi_gate_extension_mcp.py \
             test/test_pi_real_adapter.py \
@@ -4123,7 +4124,7 @@ jobs:
         if: always()
         shell: /usr/local/bin/ci-shell {0}
         env:
-          MEASURED_CONTRACT_FLOOR: "68"
+          MEASURED_CONTRACT_FLOOR: "71"
           XFAIL_MODULE: "test.test_real_adapter_harness_probe"
         run: |
           python3 - <<'PY'

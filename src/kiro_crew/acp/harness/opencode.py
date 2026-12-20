@@ -36,6 +36,12 @@ from kiro_crew.acp.harness.base import (
     SpawnContext,
     SpawnPlan,
 )
+from kiro_crew.acp.harness.opencode_v2_readback import (  # noqa: F401
+    _OPENCODE_V2_READBACKS,
+    _opencode_v2_db,
+    _verify_opencode_v2_routing,
+    _wrapped_opencode_v2_read_back,
+)
 from kiro_crew.acp.harness.version_check import version_check_outcome
 from kiro_crew.acp.harness_tool_names import (
     MAX_HARNESS_CONFIG_MCP_SERVERS,
@@ -88,7 +94,15 @@ _OPENCODE_VERSION_ARGS = ("--version",)
 # uses the arm for that major. Widen it only after re-measuring. It lives beside
 # the probe's argv -- the only code that reads it -- the way the pi harness keeps
 # its minimum version in its own module.
-_OPENCODE_TESTED_MAJORS: tuple[int, ...] = (1,)
+_OPENCODE_TESTED_MAJORS: tuple[int, ...] = (1, 2)
+# The first release of a major the launch was measured against, where that is not
+# the major's first release: the 2.x arm is measured on 2.6.5, and an earlier 2.x
+# release (2.0.29) mounted and asked differently.
+_OPENCODE_MAJOR_FLOORS: dict[int, tuple[int, int, int]] = {2: (2, 6, 5)}
+# The first release of a major past what was measured, refused like one below the floor:
+# a later 2.x can add a built-in the seed does not deny. Widen only after the 2.x
+# contract module passes on the new release. A 2.x pre-release is refused too.
+_OPENCODE_MAJOR_CEILINGS: dict[int, tuple[int, int, int]] = {2: (2, 7, 0)}
 # The version child is bounded like the read-back: a binary that hangs on the
 # flag must refuse the launch, not stall the gateway loop that awaited it.
 _OPENCODE_VERSION_TIMEOUT_S = 15.0
@@ -107,7 +121,7 @@ _OPENCODE_MASKED_VALUE = "***"
 # forwards a CHILD session's permission requests over ACP, so while every tool asks,
 # a sub-agent's first tool call waits forever and the chat hangs. A deny
 # removes the tool from the model's tool list (measured on 1.18.18, 1.19.1 and
-# 1.19.5). v2 forwards the child's requests, so the v2 move drops this deny.
+# 1.19.5). The 2.x arm denies its ``subagent`` tool for the same reason.
 _OPENCODE_TASK_TOOL = "task"
 
 
@@ -139,8 +153,8 @@ def _opencode_version_remedy() -> str:
     """What an operator does when the resolved binary is not a tested major."""
     return (
         f"Install a tested release with '{OPENCODE_INSTALL_COMMAND}', or set "
-        f"{_OPENCODE_LAUNCH.bin_env_var} to a binary of major "
-        f"{_opencode_tested_majors_text()}."
+        f"{_OPENCODE_LAUNCH.bin_env_var} to a binary of a tested release "
+        f"({OPENCODE_TESTED_RELEASE})."
     )
 
 
@@ -173,10 +187,48 @@ def _parse_opencode_major(version_output: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+_RELEASE_SHAPE = re.compile(r"(?:^|\D)(\d+)\.(\d+)(?:\.(\d+)(-\S)?)?")
+
+
+def _parse_opencode_release(version_output: str) -> tuple[tuple[int, int, int] | None, bool]:
+    """The ``(major, minor, patch)`` *version_output* carries, or ``None``, and whether
+    a pre-release suffix follows the patch number."""
+    match = _RELEASE_SHAPE.search(version_output or "")
+    if not match:
+        return None, False
+    release = int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)
+    return release, match.group(4) is not None
+
+
 #: The npm package ``OPENCODE_INSTALL_COMMAND`` installs, whose manifest names the release.
 _OPENCODE_NPM_PACKAGE = "opencode-ai"
+
+
 #: The release the install row names as missing beside a wrong-major one.
-OPENCODE_TESTED_RELEASE = " or ".join(f"{major}.x" for major in _OPENCODE_TESTED_MAJORS)
+def _dotted(release: tuple[int, int, int]) -> str:
+    return ".".join(map(str, release))
+
+
+OPENCODE_TESTED_RELEASE = " or ".join(
+    (
+        f"{_dotted(_OPENCODE_MAJOR_FLOORS[major])} to before "
+        f"{_dotted(_OPENCODE_MAJOR_CEILINGS[major])}"
+        if major in _OPENCODE_MAJOR_FLOORS
+        else f"{major}.x"
+    )
+    for major in _OPENCODE_TESTED_MAJORS
+)
+
+
+def _opencode_release_tested(release: tuple[int, int, int], prerelease: bool = False) -> bool:
+    """Whether *release* is in a tested major and inside that major's measured range."""
+    floor = _OPENCODE_MAJOR_FLOORS.get(release[0])
+    ceiling = _OPENCODE_MAJOR_CEILINGS.get(release[0])
+    return (
+        release[0] in _OPENCODE_TESTED_MAJORS
+        and (floor is None or (release >= floor and not prerelease))
+        and (ceiling is None or release < ceiling)
+    )
 
 
 def opencode_wrong_major_version(opencode_bin: str) -> str:
@@ -189,8 +241,10 @@ def opencode_wrong_major_version(opencode_bin: str) -> str:
     Blocking (small file reads).
     """
     version = launch_mod._node_adapter_manifest_version([opencode_bin], _OPENCODE_NPM_PACKAGE)
-    major = _parse_opencode_major(version) if version else None
-    return version if major is not None and major not in _OPENCODE_TESTED_MAJORS else ""
+    release, prerelease = _parse_opencode_release(version) if version else (None, False)
+    if release is None or _opencode_release_tested(release, prerelease):
+        return ""
+    return version
 
 
 #: Deliberately NO cache on this answer. The binary resolution next door caches per
@@ -203,7 +257,15 @@ def opencode_wrong_major_version(opencode_bin: str) -> str:
 
 
 def _opencode_reported_major(session: ProcessSession, argv: list[str]) -> int | None:
-    """Run the sandbox-wrapped version child and answer the major it reports.
+    """The major of :func:`_opencode_reported_release`."""
+    release, _prerelease = _opencode_reported_release(session, argv)
+    return release[0] if release else None
+
+
+def _opencode_reported_release(
+    session: ProcessSession, argv: list[str]
+) -> tuple[tuple[int, int, int] | None, bool]:
+    """Run the sandbox-wrapped version child and answer :func:`_parse_opencode_release`.
 
     Blocking -- it spawns a short-lived child -- so callers run it off the loop,
     like the routing read-back. The environment is built the same way the
@@ -245,7 +307,7 @@ def _opencode_reported_major(session: ProcessSession, argv: list[str]) -> int | 
     )
     if completed.returncode != 0:
         raise subprocess_mod.CalledProcessError(completed.returncode, argv, stderr=completed.stderr)
-    return _parse_opencode_major(completed.stdout)
+    return _parse_opencode_release(completed.stdout)
 
 
 async def _opencode_version_refusal(
@@ -286,7 +348,9 @@ async def _opencode_version_refusal(
     )
     started = time.monotonic()
     try:
-        major = await asyncio.to_thread(_opencode_reported_major, session, version_argv)
+        release, prerelease = await asyncio.to_thread(
+            _opencode_reported_release, session, version_argv
+        )
     except (OSError, subprocess_mod.SubprocessError) as exc:
         outcome = version_check_outcome("opencode", exc, time.monotonic() - started)
         return (
@@ -300,8 +364,27 @@ async def _opencode_version_refusal(
         # child has exited -- refusal paths included.
         if cleanup:
             await asyncio.to_thread(launch_mod._unlink_readback_launcher, cleanup)
+    major = release[0] if release else None
     if read_back is not None:
         read_back.harness_major = major
+    floor = _OPENCODE_MAJOR_FLOORS.get(major or 0)
+    ceiling = _OPENCODE_MAJOR_CEILINGS.get(major or 0)
+    if release is not None and floor is not None:
+        refused = ""
+        if prerelease:
+            refused = f"a pre-release of major {major}, and only releases of it are tested"
+        elif release < floor:
+            refused = (
+                f"a release of major {major} below {_dotted(floor)}, the first one this "
+                "launch has been tested against"
+            )
+        elif ceiling is not None and release >= ceiling:
+            refused = (
+                f"a release of major {major} at or above {_dotted(ceiling)}, and this launch "
+                f"has been tested only from {_dotted(floor)} to before {_dotted(ceiling)}"
+            )
+        if refused:
+            return f"the resolved binary reports {refused}", _opencode_version_remedy()
     if major in _OPENCODE_TESTED_MAJORS:
         return "", ""
     if major is None:
@@ -1068,112 +1151,6 @@ async def _wrapped_opencode_read_back(
             await asyncio.to_thread(launch_mod._unlink_readback_launcher, readback_cleanup)
 
 
-_OPENCODE_V2_READBACKS = (("debug", "agents", "--standalone"), ("debug", "config", "--standalone"))
-
-
-def _verify_opencode_v2_routing(
-    session: ProcessSession,
-    argvs: tuple[list[str], list[str]],
-    config_content: str,
-    crew_servers: Collection[str],
-    disable_project_config: bool = True,
-) -> tuple[str, str]:
-    """The 2.x read-back: resolve agents and sources, then judge them.
-
-    Both children get the read-back environment, and neither ever sees a launch
-    stamp: ``debug agents`` starts the configured MCP servers, and the stamps are
-    written only at spawn. Records what the guard found on the session's read-back.
-    Blocking; callers run it off the loop.
-    """
-    from kiro_crew.acp.harness.opencode_v2 import judge_opencode_v2
-
-    env = _opencode_readback_env(session, config_content, disable_project_config)
-    env["OPENCODE_DB"] = _opencode_v2_db(env)
-    stdouts = []
-    for argv in argvs:
-        completed, failure = _run_opencode_readback(session, argv, env)
-        if completed is None:
-            return failure, _opencode_readback_remedy()
-        stdouts.append(completed.stdout)
-    deny_rules = tuple(getattr(session, "_session_harness_deny_rules", ()) or ())
-    verdict = judge_opencode_v2(
-        stdouts[0],
-        stdouts[1],
-        json.loads(config_content),
-        crew_servers,
-        deny_rules,
-        unreadable_remedy=_opencode_readback_remedy(),
-    )
-    if verdict.issue:
-        return verdict.issue, verdict.remedy
-    mounted = {**verdict.native_entries, **{name: {} for name in crew_servers}}
-    config_servers, servers_issue = _opencode_config_mcp_server_names({"mcp": mounted})
-    if servers_issue:
-        return servers_issue, _opencode_config_mcp_servers_remedy()
-    read_back = session._harness_read_back()
-    read_back.config_mcp_servers = config_servers
-    read_back.config_model = verdict.config_model
-    read_back.denies_unenforced = verdict.denies_unenforced
-    read_back.native_mounts = verdict.native_mounts
-    read_back.crew_mounts = verdict.crew_mounts
-    lost = frozenset(deny_rules) & verdict.denies_unenforced
-    native = _opencode_native_servers_holding({"mcp": verdict.native_entries}, lost)
-    unhonoured: frozenset[str] = getattr(session, "_session_mcp_unhonoured", frozenset())
-    native = sorted(set(native) | (verdict.native_mounts & unhonoured))
-    if native:
-        return _native_mount_refusal(session, native)
-    return "", ""
-
-
-async def _wrapped_opencode_v2_read_back(
-    session: ProcessSession,
-    command: Sequence[str],
-    config_content: str,
-    crew_servers: Collection[str],
-    sandbox_mode: str,
-    hidden: tuple[str, ...],
-    expose: tuple[str, ...],
-    disable_project_config: bool = True,
-) -> tuple[str, str]:
-    """:func:`_verify_opencode_v2_routing`, off the loop, each child in the spawn's sandbox."""
-    wrapped: list[list[str]] = []
-    cleanups: list[str] = []
-    try:
-        for args in _OPENCODE_V2_READBACKS:
-            argv, cleanup = await launch_mod.wrap_harness_child(
-                wrap_argv_async,
-                ACP_BACKEND_OPENCODE,
-                [*command, *args],
-                mode=sandbox_mode,
-                strip_python_env=True,
-                extra_hidden_dirs=hidden,
-                extra_expose_files=expose,
-                _prepare=wrap_argv,
-            )
-            wrapped.append(argv)
-            if cleanup:
-                cleanups.append(cleanup)
-        return await asyncio.to_thread(
-            _verify_opencode_v2_routing,
-            session,
-            (wrapped[0], wrapped[1]),
-            config_content,
-            crew_servers,
-            disable_project_config,
-        )
-    finally:
-        for cleanup in cleanups:
-            await asyncio.to_thread(launch_mod._unlink_readback_launcher, cleanup)
-
-
-def _opencode_v2_db(env: dict[str, str]) -> str:
-    """The 2.x session database beside 1.x's, for the read-back children and the spawn."""
-    data = env.get("XDG_DATA_HOME") or os.path.join(
-        env.get("HOME") or os.path.expanduser("~"), ".local", "share"
-    )
-    return os.path.join(data, "opencode", "opencode-v2.db")
-
-
 class OpencodeLaunch(ProcessAdapter):
     """OpenCode: a self-served binary whose asking posture is seeded and read back."""
 
@@ -1381,6 +1358,15 @@ class OpencodeLaunch(ProcessAdapter):
                 transient=False,
                 user_worded=True,
             ) from None
+        if self.read_back.harness_major == 2 and getattr(session, "_side_read_only", False):
+            raise AcpToolGateUnroutable(
+                f"{self.backend} launch refused: Side Chat and thread replies are not "
+                "supported on opencode 2.x yet, because Kiro Crew has not confirmed that "
+                "their tools stay read-only there. Set "
+                f"{_OPENCODE_LAUNCH.bin_env_var} to an opencode 1.x binary, then retry.",
+                transient=False,
+                user_worded=True,
+            )
         # One probed major for the whole spawn: the seed, the read-back, the spawn env
         # and the session array all take that major's arm.
         self._session = session
