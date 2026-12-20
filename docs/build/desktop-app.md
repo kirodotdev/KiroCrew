@@ -1831,6 +1831,20 @@ this snapshot.
   `kirocrew gateway` command gets SIGTERM, then SIGKILL after a grace window.
   Identity is re-read before each signal, so a recycled pid or a `kirocrew mcp-*`
   child is never signalled.
+- Windows shutdown, restart and sign-out end the app without a quit: Electron
+  emits `session-end` on the main window and never `before-quit`. So that the
+  gateway still gets its graceful stop,
+  [`session-end-stop.js`](../../website/electron/session-end-stop.js) listens for
+  `session-end` on every main window the app builds (win32 only) and starts the
+  same fire-and-forget stop a tray quit makes, with no user stop and no restart.
+  The launch log then reads `session end: Windows is ending the session;
+  stopping the gateway` before `Stopping gateway gracefully...`. The stop is
+  started early, not awaited: the session end is not held. From then on the app
+  counts as quitting and as an OS session end, so the supervisor starts no new
+  gateway and no update command runs. Whichever of the session end and the quit
+  stops the gateway first owns the stop, so the other adds no second
+  `/api/shutdown`. Pinned by
+  `website/electron/test/session-end-gateway-stop.test.js`.
 - The liveness monitor's wedge kill (`killGatewayProcessTree` in
   `runtime/gateway/shutdown.js`) runs `taskkill /T /F` on Windows on the
   gateway child this app spawned without reading its command line first: the

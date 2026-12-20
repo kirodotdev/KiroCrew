@@ -63,6 +63,7 @@ const { createInstallSplash } = require("./runtime/update/install-splash");
 const { reregisterBundleIfManaged } = require("./mac-launch-services");
 const { initNativeLogging } = require("./native-logging");
 const { watchSessionLock } = require("./session-lock");
+const { createSessionEndStop } = require("./session-end-stop");
 const { watchDisplayJournal } = require("./display-journal");
 const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
@@ -342,7 +343,8 @@ let isQuitting = false;
 // and chat trust it keeps across every other exit. An update's quit and the OS
 // ending the session are not one. On macOS and Linux powerMonitor's `shutdown` says
 // the OS is ending it (watched once the app is ready); on Windows `before-quit` is
-// not emitted for a shutdown, restart or log off at all. The managed update lane
+// not emitted for a shutdown, restart or log off at all, and the main window's
+// `session-end` says it instead (sessionEndStop below). The managed update lane
 // reads `osSessionEnding` too: a session end's quit runs no update command.
 let quittingForUpdate = false;
 let osSessionEnding = false;
@@ -662,6 +664,24 @@ const gateway = createGatewaySupervisor({
   },
 });
 
+// Windows shutdown, restart and sign-out emit `session-end` on the main window
+// and never `before-quit`, so the quit's stop below would never reach the
+// gateway: start the same graceful stop there, once, without holding the
+// session end. Every main window is watched, a recreated one too (the window
+// lifecycle's onMainWindowCreated), and whichever of the session end and the
+// quit stops the gateway first owns the stop. The session is ending for good
+// (Electron emits the event only once Windows has decided), so the app counts as
+// quitting from here: the supervisor reads the gateway's exit as expected and
+// starts no new one, and a window close no longer hides to the tray.
+const sessionEndStop = createSessionEndStop({
+  stop: (options) => gateway.stopOnQuit(options),
+  onSessionEnd: () => {
+    osSessionEnding = true;
+    isQuitting = true;
+  },
+  log: glog,
+});
+
 // Connected computers (issue 29949), Linux only and only without a local
 // gateway (a window on a Remote Crew only): this app supervises the local
 // controller itself and offers it from the native menu; no page can reach it.
@@ -728,6 +748,7 @@ windows = createWindowLifecycle({
   // The panel starts listening on a global shortcut, not a click on its page,
   // so it never raises the mic prompt; its setup step asks instead.
   mayAskForMic: (wc) => desktopAgent?.isPanelContents(wc) !== true,
+  onMainWindowCreated: (win) => sessionEndStop.watch(win),
 });
 
 // Read before any pet overlay opens, so the first ones already follow the setting.
@@ -1293,11 +1314,14 @@ app.on("before-quit", () => {
   // Only a launch that started the host has one to stop.
   if (desktopSharing) gateway.connectedComputers().stop();
   // A relaunch tells the gateway too, so the chats its stop cuts resume at the
-  // next start even when the app comes back on the same build.
-  gateway.stopOnQuit({
-    userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
-    restart: isRelaunching(),
-  });
+  // next start even when the app comes back on the same build. A Windows session
+  // end that already stopped the gateway owns that stop: no second one here.
+  if (sessionEndStop.claimQuitStop()) {
+    gateway.stopOnQuit({
+      userStop: !quittingForUpdate && !osSessionEnding && !isRelaunching(),
+      restart: isRelaunching(),
+    });
+  }
 });
 
 // Release only the shell's own accelerators: the summon hotkey and the desktop
