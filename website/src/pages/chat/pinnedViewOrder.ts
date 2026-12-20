@@ -68,7 +68,22 @@ function readOrder(): ViewKind[] {
 
 function subscribe(cb: () => void): () => void {
   listeners.add(cb)
-  return () => { listeners.delete(cb) }
+  // A drag in another browser tab writes the key there, and `storage` fires
+  // only in the OTHER tabs, so this hears exactly the writes the in-page
+  // listeners cannot. Without it a tab kept showing the old order, and its next
+  // drag saved that old order back over the newer one. A `null` key is a
+  // `localStorage.clear()`. A newer order from another tab also replaces one
+  // this tab could not save.
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== PINNED_VIEW_ORDER_KEY && e.key !== null) return
+    unsaved = null
+    cb()
+  }
+  window.addEventListener('storage', onStorage)
+  return () => {
+    listeners.delete(cb)
+    window.removeEventListener('storage', onStorage)
+  }
 }
 
 /** Persist `order` and tell every mounted side panel. */

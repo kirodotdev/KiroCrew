@@ -118,6 +118,24 @@ describe('the side panel strip follows the pinned order', () => {
     expect(chipNames()).toEqual([LABEL.artifacts, LABEL.files, LABEL.changes])
   })
 
+  it('follows a drag made in another browser tab, so a later drag here starts from it', () => {
+    renderPanel()
+    expect(chipNames()).toEqual([LABEL.changes, LABEL.artifacts, LABEL.files])
+    // Another tab's write: storage changes, and only a `storage` event says so.
+    const next = JSON.stringify(['artifacts', 'changes', 'files'])
+    act(() => {
+      localStorage.setItem(PINNED_VIEW_ORDER_KEY, next)
+      window.dispatchEvent(new StorageEvent('storage', { key: PINNED_VIEW_ORDER_KEY, newValue: next }))
+    })
+    expect(chipNames()).toEqual([LABEL.artifacts, LABEL.changes, LABEL.files])
+    // A `localStorage.clear()` in the other tab brings back the default order.
+    act(() => {
+      localStorage.clear()
+      window.dispatchEvent(new StorageEvent('storage', { key: null }))
+    })
+    expect(chipNames()).toEqual([LABEL.changes, LABEL.artifacts, LABEL.files])
+  })
+
   it('arms a drag on a pinned chip from a primary press, and keeps it unclosable', () => {
     renderPanel()
     const item = screen.getByTestId('side-panel-pinned-chip-files')

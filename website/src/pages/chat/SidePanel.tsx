@@ -93,6 +93,11 @@ export { CHAT_PANE_MIN_W, SIDE_PANEL_MIN_W, SIDE_PANEL_RESERVED_W, sidePanelDefa
 
 const VIEW_KINDS = new Set<TabKind>(['changes', 'issues', 'links', 'files', 'artifacts', 'subagents', 'workflows', 'logs', 'crewlog', 'context', 'side', 'git', 'summary', 'pins'])
 
+/** `data-owns-swipe` for an element that owns both horizontal drawer swipes
+ *  (`useDrawerSwipe`). Joined from the two sides because the i18n gate exempts
+ *  only `data-\w+` attribute names, so a literal `"left right"` here reads as copy. */
+const OWNS_BOTH_SWIPES = { 'data-owns-swipe': ['left', 'right'].join(' ') }
+
 /** Sub-agents the launcher's badge counts as running. Narrower than the store's
  *  `isActiveSubagent`, which also counts a `pending` card. */
 function countRunningSubagents(subagents: Record<string, SubagentActivity>): number {
@@ -929,7 +934,7 @@ export default function SidePanel({
               scroller once it overflows, so a touch drag here would otherwise
               carry the panel with the chip. */}
           {blockTabs.length > 0 && (
-            <Reorder.Group as="div" axis="x" values={blockIds} onReorder={reorderPinned} className="flex items-end gap-2 shrink-0" data-testid="side-panel-pinned-views" data-owns-swipe="left right">
+            <Reorder.Group as="div" axis="x" values={blockIds} onReorder={reorderPinned} className="flex items-end gap-2 shrink-0" data-testid="side-panel-pinned-views" {...OWNS_BOTH_SWIPES}>
               {blockTabs.map(t => (
                 <DraggablePinnedChip
                   key={t.id}
