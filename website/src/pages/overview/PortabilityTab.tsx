@@ -277,8 +277,12 @@ const CHANNEL_NAMES: Record<string, () => string> = {
   imessage: () => i18nT('pages.servicesTab.imessage'),
 }
 
-/** Channel service URLs the backend holds and sends to the config file (`_ENDPOINTS`). */
-const CHANNEL_ENDPOINT_KEYS = new Set(['webex.wdm_base', 'weixin.base_url', 'wecom.ws_url'])
+/**
+ * Channel keys with no control on the Messaging Channels panel, which the backend sends
+ * to the config file: the service URLs (`_ENDPOINTS`) and the deprecated Telegram
+ * accounts block.
+ */
+const CHANNEL_ENDPOINT_KEYS = new Set(['webex.wdm_base', 'weixin.base_url', 'wecom.ws_url', 'telegram.accounts'])
 
 /** The words the owner knows each held setting by, per config key prefix (longest first). */
 const HELD_SETTING_LABELS: [string, () => string][] = [
@@ -303,8 +307,8 @@ const HELD_SETTING_LABELS: [string, () => string][] = [
  */
 export function heldSettingNames(keys: string[]): string[] {
   const names = keys.map((key) => {
-    // A channel's service URL has no control on its Messaging Channels panel, so it
-    // is named by the key the owner edits in the config file.
+    // No control on its Messaging Channels panel, so it is named by the key the owner
+    // edits in the config file.
     if (CHANNEL_ENDPOINT_KEYS.has(key)) return key
     const channel = CHANNEL_NAMES[key.split('.', 1)[0]]
     if (channel) return channel()

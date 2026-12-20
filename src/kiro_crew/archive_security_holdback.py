@@ -213,15 +213,36 @@ def _get(doc: Any, path: list[str]) -> Any:
 
 
 def _set(doc: dict, path: list[str], value: Any) -> None:
+    """Set the leaf at *path* (remove it for ``_ABSENT``). A missing parent is created
+    only to set a value; a parent that is there and not an object (a ``null`` that masks
+    a section) is never replaced, so the write changes nothing else the loader reads."""
     for part in path[:-1]:
-        child = doc.get(part)
+        if part not in doc:
+            if value is _ABSENT:
+                return
+            doc[part] = {}
+        child = doc[part]
         if not isinstance(child, dict):
-            child = doc[part] = {}
+            return
         doc = child
     if value is _ABSENT:
         doc.pop(path[-1], None)
     else:
         doc[path[-1]] = value
+
+
+def patch_changes(target: dict, before: Any, after: Any) -> None:
+    """Apply to *target* the leaves where *after* differs from *before*, and nothing
+    else: a key *after* dropped is removed, a changed or added one is set, an object on
+    both sides is walked. *target* is *before* plus fields the comparison never saw."""
+    for key in set(before) | set(after):
+        old, new = before.get(key, _ABSENT), after.get(key, _ABSENT)
+        if isinstance(old, dict) and isinstance(new, dict) and isinstance(target.get(key), dict):
+            patch_changes(target[key], old, new)
+        elif new is _ABSENT:
+            target.pop(key, None)
+        elif old is _ABSENT or _canon(old) != _canon(new):
+            target[key] = copy.deepcopy(new)
 
 
 def _canon(value: Any) -> str:

@@ -833,6 +833,75 @@ def test_a_held_alias_is_written_where_the_archive_set_it(
     assert key in summary["security_settings_kept"]
 
 
+def _without(doc: dict, paths: list[str]) -> dict:
+    doc = copy.deepcopy(doc)
+    for path in paths:
+        holdback._set(doc, path.split("."), holdback._ABSENT)
+    return doc
+
+
+@pytest.mark.parametrize("key", list(CASES))
+def test_the_write_back_changes_only_the_held_key(tmp_path, key):
+    """The archive's own document is patched in place: after Replace it equals what
+    the archive wrote, meta included, everywhere but the held key's spellings."""
+    tight, loose = CASES[key]
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps(_with_logins(_doc({key: tight}))))
+    archive = _with_logins(_doc({key: loose}))
+    archive["meta"] = {"lastTouchedVersion": "0.9.0", "lastTouchedAt": "2026-01-01T00:00:00Z"}
+    archive["skills"] = {"lazy_load": False}
+    archive.setdefault("agent", {}).setdefault("model", "m")
+    archive["memory"] = {"embedding_provider": "none"}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert key in summary.get("security_settings_kept", []), key
+    spellings = list(holdback._SPELLINGS.get(key, (key,)))
+    installed = json.loads((mc / "config.json").read_text())
+    assert _without(installed, spellings) == _without(archive, spellings)
+
+
+def test_a_null_overlay_section_stays_null_when_a_key_is_held(tmp_path):
+    """An overlay ``agent: null`` masks the base's agent settings; holding the sandbox
+    must not turn it into ``{}`` and let the base's model pin through."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {"sandbox": "strict"}}))
+    archive = {
+        "config.json": {"agent": {"sandbox": "off", "model": "pinned"}},
+        "config.local.json": {"agent": None},
+    }
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", archive), "replace")
+
+    overlay = mc / "config.local.json"
+    if summary.get("config_documents_kept"):
+        # The mask cannot be written through, so nothing of the archive's config is
+        # installed: this install's files stay as they are.
+        assert not overlay.exists()
+        assert json.loads((mc / "config.json").read_text()) == {"agent": {"sandbox": "strict"}}
+    else:
+        assert json.loads(overlay.read_text()) == {"agent": None}
+    assert _loaded(mc, "agent.model") != "pinned"
+    assert _loaded(mc, "agent.sandbox") != "off"
+
+
+def test_a_held_key_keeps_the_archives_migration_stamp(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {"sandbox": "strict"}}))
+    meta = {"lastTouchedVersion": "0.9.0", "lastTouchedAt": "2026-01-01T00:00:00Z"}
+    archive = {"agent": {"sandbox": "off"}, "skills": {"lazy_load": False}, "meta": meta}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert summary["security_settings_kept"] == ["agent.sandbox"]
+    installed = json.loads((mc / "config.json").read_text())
+    assert installed["meta"] == meta
+    assert installed["skills"] == {"lazy_load": False}
+
+
 def test_a_trusted_app_cannot_be_rebound_to_another_repository(tmp_path):
     mc = tmp_path / "mc"
     mc.mkdir()

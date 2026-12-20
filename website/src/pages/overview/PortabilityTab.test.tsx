@@ -531,6 +531,7 @@ describe('PortabilityTab restoring browser settings', () => {
 
   it('names a held channel endpoint by its key, not by the channel', () => {
     expect(heldSettingNames(['webex.enabled', 'webex.wdm_base'])).toEqual(['Webex', 'webex.wdm_base'])
+    expect(heldSettingNames(['telegram.enabled', 'telegram.accounts'])).toEqual(['Telegram', 'telegram.accounts'])
   })
 
   it('shows a plain import as a green success', async () => {

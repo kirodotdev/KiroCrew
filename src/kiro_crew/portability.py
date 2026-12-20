@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import importlib as _importlib
 import io
+import copy
 import json
 import logging
 import math
@@ -413,6 +414,9 @@ def _hold_back_security_settings(
     installed = {n: d for n in names if isinstance(d := vetted.get(n), dict)}
     if not installed:
         return
+    # What the archive set, before the hold edits *installed* in place: the staged
+    # files are patched by the difference only (``holdback.patch_changes``).
+    before = copy.deepcopy(installed)
     live: dict[str, dict] = {}
     cause = ""
     for name in ("config.json", "config.local.json"):
@@ -447,7 +451,12 @@ def _hold_back_security_settings(
         return
     if not cause:
         for name, document in installed.items():
-            atomic_write(snap / name, json.dumps(document, indent=2), restrict_to_owner=True)
+            # The archive's own staged document, changed only at the held keys: its
+            # ``meta`` (the migration stamp the loader reads) and every other field
+            # stay byte for byte as the archive wrote them.
+            staged = json.loads(_read_archive_text(snap / name))
+            holdback.patch_changes(staged, before[name], document)
+            atomic_write(snap / name, json.dumps(staged, indent=2), restrict_to_owner=True)
     files = holdback.config_files(held, overlay)
     summary["items"].extend(holdback.summary_lines(held, files))
     summary["security_settings_kept"] = held

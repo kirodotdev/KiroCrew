@@ -2022,7 +2022,11 @@ rewritten in each installed document to this install's raw value from the same f
 (removed where that file sets none, so a value only the overlay sets, such as a channel
 token, is never copied into `config.json`) under each spelling the loader reads in a
 section the archive already uses (`_write_spellings`: a legacy `wechat` archive gets
-`wechat.ws_url`, never a new `wecom` section the loader would read instead), and
+`wechat.ws_url`, never a new `wecom` section the loader would read instead; a parent
+that is there and not an object, such as an overlay `agent: null`, is never replaced),
+and a Replace patches the archive's own staged document by that difference only
+(`archive_security_holdback.patch_changes`), so its `meta` and every other field stay as
+written, and
 the archive side is loaded again; a key still looser gets this
 install's loaded value written into the layer the loader reads last
 (`config.local.json` when installed). When four passes do not settle it
@@ -2050,7 +2054,7 @@ a config-file-only key is sent to the file that holds it after the import
 (`archive_security_holdback.config_files`: `config.local.json` when the installed
 overlay sets it), listed in `security_settings_kept_files`. The dashboard shows one
 warning line (`import_security_settings_kept`) that names each setting in plain words
-(`held_setting_*`, a chat channel by its Services-tab name, a channel service URL (`webex.wdm_base`, `weixin.base_url`, `wecom.ws_url`) by its key and sent to the config file, `heldSettingNames`), the
+(`held_setting_*`, a chat channel by its Services-tab name, a channel service URL (`webex.wdm_base`, `weixin.base_url`, `wecom.ws_url`) or `telegram.accounts` by its key and sent to the config file, `heldSettingNames`), the
 channels tab by its own label (`settings.tabs.channels.label`) for chat channels, and
 those files. A skipped `mcp.json` sets `mcp_server_list_skipped`, which the dashboard
 shows as its own warning line (`import_mcp_server_list_skipped`). Channel allow-lists
