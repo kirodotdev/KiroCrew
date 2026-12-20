@@ -1,0 +1,636 @@
+---
+title: A Windows agent channel so masked harnesses reach Kiro Crew's gateway tools
+status: draft
+author: neilieva
+created: 2026-12-20
+last-audited: 2026-12-20
+audited-at: 32a3fba805
+doc-pr: 56244
+implementation-prs: []
+tracking-issues: [54245]
+supersedes: []
+superseded-by: []
+---
+
+# RFC: A Windows agent channel so masked harnesses reach Kiro Crew's gateway tools
+
+- Status: draft (no acceptance recorded). Nothing is built. Claims about main were
+  checked at `32a3fba805`. Citations name a file and a symbol in it. Paths are
+  under `src/kiro_crew/` unless they start with `docs/`. Anything marked
+  **unverified** was not measured on a Windows host for this document.
+- Author: neilieva
+- Answers causes 2 and 3 of [#54245](https://github.com/kirodotdev/KiroCrew/issues/54245).
+  Cause 1 (the unbounded temp-name retry) was fixed by
+  [#55394](https://github.com/kirodotdev/KiroCrew/pull/55394), merged 2026-12-18.
+  This is the design that open question 2 of
+  [rfc-windows-harness-mask.md](rfc-windows-harness-mask.md) asks for. It builds on
+  [rfc-sandbox-ipc-capability.md](rfc-sandbox-ipc-capability.md).
+
+## 1. Summary
+
+On native Windows, a harness that runs under the integrity mask (Codex, OpenCode,
+GitHub Copilot CLI) lists Kiro Crew's own MCP tools, and every call that needs the
+gateway is refused. Computer Use is one of them. Two channels are missing:
+
+- A Kiro Crew server the harness starts **directly** has no credential. On Linux and
+  macOS it redeems a one-time pickup on the agent socket. On Windows the agent socket
+  is never bound, so no pickup is issued (cause 2).
+- A broker stub the harness starts for an **attested control-plane** server cannot
+  open gatewayd's pipe. The pipe's security descriptor carries no integrity label, so
+  Windows keeps every Low-integrity process out (cause 3).
+
+This document proposes three pieces:
+
+- The **agent pipe**, a named pipe served by the dashboard that a Low process can
+  open. It carries the agent socket's existing pickup and capability protocol.
+- The **confined gateway pipe**, served by gatewayd beside the existing owner-only
+  pipe. It accepts only stub traffic, treats every connection as confined, and serves
+  only the attested control plane.
+- **Process hardening**: the masked harness and every Kiro Crew server it starts get
+  a process security descriptor that other processes of the user cannot read, write,
+  inject into or create children under. Without it, any Low process of the user could
+  lift a pickup or a session token out of a masked session (section 8).
+
+The existing owner-only pipe and the dashboard's TCP path do not change. Both new
+pipes check the caller's process, start time, owner SID, integrity level and token
+type, and each client checks the server's pid and level before it writes a byte.
+
+## 2. Motivation
+
+### 2.1 What main does
+
+| Step | Where |
+|---|---|
+| An enforced harness's Kiro Crew servers get a pickup only when the gateway serves an agent socket | `with_ipc_pickups` returns the array unchanged when `agent_socket_bound()` is false (`acp/ipc_pickup.py`) |
+| Only the servers in `PICKUP_SERVERS` that launch directly, and Connection bridges, get one | `PICKUP_SERVERS` and the loop in `with_ipc_pickups` (`acp/ipc_pickup.py`) |
+| The agent socket is never bound on Windows | `start_agent_site` returns `None` when `platform_compat.IS_WINDOWS` (`dashboard/agent_ipc.py`) |
+| The call site runs on every platform. Only the dashboard's own unix site skips Windows | `_start_unix_site` calls `start_agent_site` unconditionally (`dashboard/server_runtime/listener.py`). The Windows skip is in `_start_dashboard_unix_site` in the same file. Both gateway entry points call `_start_unix_site`: `start_dashboard` (`dashboard/server.py`) and `start_api_server` (`dashboard/server_runtime/api_entrypoint.py`) |
+| A request is placed on the agent socket by the kernel-reported listening name of an `AF_UNIX` connection | `request_on_agent_socket` reads `sockname` (`dashboard/agent_ipc.py`) |
+| The agent gate reads the peer from the transport's `socket` extra | `agent_socket_gate` (`dashboard/agent_ipc.py`). A pipe transport would need its `pipe` extra instead |
+| The client redeems and sends over `unix_socket_urlopen` only | `_open` (`agent_ipc_client.py`), `_api_urlopen` (`mcp_core_parts/gateway.py`) |
+| The client checks the listener's kernel peer pid against the gateway pid on its element | `_peer_check` and `take_pickup` (`agent_ipc_client.py`) |
+| A broker-stub element never gets a pickup | `_launches_server_directly` (`acp/ipc_pickup.py`) |
+| A confined session's stub keeps an attested control-plane server on gatewayd and runs every other server per chat | the `PER_CHAT_ENV` branch of `_amain` and `_attested_control_plane` (`mcp_gateway/stub.py`) |
+| An attested stub whose handshake fails falls back to a per-chat exec | the `FallbackRequestedError` handler in `_amain` (`mcp_gateway/stub.py`) |
+| gatewayd serves a confined connection only the attested control plane | `_barred` (`mcp_gateway/daemon/connection.py`), `_caller_confined` (`mcp_gateway/daemon/identity.py`) |
+| A confined session's token is marked confined before its stubs start | `send_agent_binding` is "sent before the `session/new` that starts those stubs, and awaited", with `"confined": true` (`mcp_gateway/claim.py`) |
+| gatewayd's pipe grants the user full control and has no SACL | `_owner_only_sddl` returns `D:P(A;;FA;;;<sid>)` (`mcp_gateway/transport.py`) |
+| That descriptor is applied to every pipe instance created in the process | `_install_pipe_factory` replaces `PipeServer._server_pipe_handle` process-wide, and `_create_server_pipe` applies it (`mcp_gateway/transport.py`) |
+| A pipe client refuses a server below Medium only when it is also below the client | `check_server_is_self` (`mcp_gateway/socketsec.py`). A Low client therefore accepts a Low server |
+| The masked child runs at Low integrity | `build_token` and `_set_low_integrity` (`sandbox_windows_launcher.py`) |
+| The harness process and its first thread grant the user `GENERIC_ALL` | the descriptor `start_harness` passes to `CreateProcessAsUserW` (`sandbox_windows_launcher.py`) |
+| Every object the harness creates, its child processes included, grants the user `GENERIC_ALL` | `_open_token_to_user` sets the token's default DACL to the user and SYSTEM (`sandbox_windows_launcher.py`) |
+| A confined session is kept off shared backends | `uses_shared_backends` (`mcp_gateway/session_confinement.py`). Its docstring also says the Low child "could not open the gateway's pipe in any case" |
+
+An object with no mandatory label is treated by Windows as Medium with no-write-up.
+A Low process asking for `GENERIC_READ | GENERIC_WRITE` on gatewayd's pipe therefore
+gets `ERROR_ACCESS_DENIED`. #54245 measured exactly that from inside a live mask
+plan, and measured the same open succeeding at Medium.
+
+### 2.2 What it costs
+
+A Windows user who runs a Codex-backed Bot on the default sandbox sees every
+`kirocrew-*` tool and cannot use one. Calls fail with `internal_secret_missing`, or
+with the identity error the per-chat fallback raises when the signed session
+mapping cannot be read under the mask (#54245, "Relevant log output"). Turning the
+sandbox off is not a workaround: an enforced harness is refused without its mask.
+
+### 2.3 Why the obvious fix is not enough
+
+Open question 2 of the mask RFC names two ways forward
+(section 11 of `docs/request-for-change/rfc-windows-harness-mask.md`): an agent channel
+for Windows, or a Low label on `_owner_only_sddl`. Each fixes one cause. The label
+alone leaves directly launched servers with no credential (cause 2). The agent
+channel alone leaves attested stubs unable to reach gatewayd (cause 3). Neither
+answers the catch the mask RFC names in R5 (its section 8): one Low process of a user can
+open another, so a capability bound to the server's process is not kept from other
+Low processes. Section 7 compares the options.
+
+## 3. Goals
+
+1. A Kiro Crew server started directly by a masked harness on Windows redeems a
+   capability and completes gateway-backed tool calls for its own session.
+2. A broker stub started by a masked harness for an attested control-plane server
+   reaches gatewayd and is served that server.
+3. A process below Low integrity, an AppContainer process, a process with a
+   restricted token, a process of another account, and a remote client cannot use
+   either new pipe.
+4. A Low process of the user that is not one of a session's hardened processes
+   cannot read that session's pickups, capabilities or session tokens (5.8).
+5. Nothing a Medium or High process uses today changes: the owner-only gatewayd
+   pipe, the dashboard TCP listener and the internal secret path stay as they are.
+6. Every refusal is recorded to the security event log, as on the agent socket
+   today (`_audit` in `dashboard/agent_ipc.py`).
+
+## 4. Non-goals
+
+- Separating the agent's shell from its own session's Kiro Crew tools. The agent
+  already holds those tools through its MCP servers, so a call from its shell grants
+  it nothing new (known limit 2 of `rfc-sandbox-ipc-capability.md`). Calling them
+  without the harness's own approval prompt is the same open issue it names.
+- Giving masked sessions shared, pooled third-party backends. `uses_shared_backends`
+  stays false for them (`mcp_gateway/session_confinement.py`).
+- Owner authority from inside the mask. The agent pipe serves internal routes and
+  the session query only, as the agent socket does (`agent_socket_gate`).
+- Changing the Linux or macOS agent socket.
+- Hiding Windows Credential Manager (mask RFC S5) or any other residual of the mask.
+
+## 5. Design
+
+### 5.1 Shape
+
+| Piece | Change |
+|---|---|
+| `mcp_gateway/transport.py` | A descriptor builder for the two shapes of 5.2. `_install_pipe_factory` looks the descriptor and pipe type up by pipe address in a registry the new listeners fill. An address with no entry gets today's owner-only descriptor and type |
+| `dashboard/agent_ipc.py` `start_agent_site` | On Windows, installs the pipe factory in the dashboard process, binds the agent pipe of 5.3 and records it so `agent_socket_bound()` answers true |
+| `dashboard/agent_ipc.py` `request_on_agent_socket`, `agent_socket_gate` | On Windows, a request whose transport is a pipe is on the agent pipe. The gate reads the peer from the pipe handle with the checks of 5.5 |
+| `acp/ipc_pickup.py` `with_ipc_pickups` | Adds the agent pipe's name to the element beside the pickup and the gateway pid |
+| `agent_ipc_client.py` | Hardens its own process (5.8), then on Windows opens the pipe named on the element, checks the server (5.5) and sends HTTP/1.1 over it |
+| `mcp_gateway/gatewayd.py` | Serves the confined gateway pipe of 5.6 beside the existing one and writes its own pid beside the salt file |
+| `mcp_gateway/transport.py` `connect` | A caller below Medium dials the confined address and checks the server against that pid |
+| `mcp_gateway/daemon/identity.py`, `daemon/connection.py` | A connection accepted on the confined pipe is confined and takes its identity only from a confined token |
+| `sandbox_windows_launcher.py` | The harness's process and thread descriptor become the hardened descriptor of 5.8 |
+| `mcp_gateway/stub.py` | A stub below Medium hardens its own process before it reads its token (5.8) |
+
+### 5.2 Pipe security descriptors
+
+Both new pipes get the same descriptor:
+
+```
+O:<user SID>D:P(A;;0x0012019f;;;<user SID>)(A;;0x0012019f;;;OW)S:(ML;;NWNR;;;LW)
+```
+
+| Part | Value | Why |
+|---|---|---|
+| Owner | the user | as today |
+| DACL | protected, the user granted `FILE_GENERIC_READ \| FILE_GENERIC_WRITE` (`0x0012019f`) | the access a client open asks for. `FA` (today's grant) also hands out `WRITE_DAC` and `WRITE_OWNER` |
+| `OW` (OWNER RIGHTS) ACE | the same mask | without it the owner keeps implicit `READ_CONTROL` and `WRITE_DAC`, and a Low process of the user could rewrite the pipe's DACL. Windows applies OWNER RIGHTS in its generic access check, but **unverified** on a named pipe here. Integration test 6 of section 9 pins it, and phase 1 does not ship if it fails |
+| SACL | mandatory label Low, no-write-up and no-read-up | admits Low and above. An Untrusted process is refused in both directions. With no-write-up alone, a read-only open from Untrusted would pass the label check |
+
+The mask `0x0012019f` includes `0x4`, which on a pipe is `FILE_CREATE_PIPE_INSTANCE`.
+A Low process of the user can therefore create further instances of a new pipe. The
+server and its clients run under one SID, so the right cannot be withheld from one
+and granted to the other. The clients' server checks of 5.5 are the control.
+
+The owner-only pipe keeps `D:P(A;;FA;;;<sid>)` with no SACL
+(`_owner_only_sddl`). Setting a label at or below the creator's own level
+when the object is created is documented to need no privilege. **Unverified** here,
+for a Medium creator and for a High (elevated) one.
+
+The descriptor goes in at `CreateNamedPipeW`, so a descriptor that cannot be built
+or applied fails the create, and the listener does not start. Nothing ever serves a
+new pipe with a default descriptor.
+
+An AppContainer process is refused by the DACL, which names no package SID
+(**unverified** for a same-user AppContainer token, pinned by integration test 1).
+A process with a restricted token is refused at the gate (5.5), because its
+restricting SIDs could include the user's own SID, which the DACL grants.
+
+The pipe factory today installs one descriptor for every pipe instance in the process
+(`_server_pipe_handle` inside `_install_pipe_factory`). The agent pipe lives in the
+dashboard process, and the confined gateway pipe lives in gatewayd beside the
+owner-only one, so the factory must choose per address. A registry keyed by the full
+pipe address, filled before `start_serving_pipe` is called and read under one lock,
+does that. An address with no entry falls back to owner-only, so a forgotten entry
+fails closed. The dashboard installs the factory before it binds the agent pipe.
+Without it, asyncio's stock `PipeServer` would create instances with a NULL
+descriptor, which the module docstring of `mcp_gateway/transport.py` records as
+readable by Everyone.
+
+### 5.3 The agent pipe
+
+**Name.** `\\.\pipe\kirocrew-agent-<32 hex>`, where the suffix is 16 random bytes
+minted at each gateway start. The name is not a secret from Low processes of the
+user, who may open it anyway. It keeps another account from taking the name before
+the gateway binds it, the reason `_PIPE_NAME_PREFIX` hashes a salt
+(`mcp_gateway/transport.py`).
+
+**Delivery.** The name rides the server element's `env` as a new
+`KIROCREW_IPC_PIPE`, beside `KIROCREW_IPC_PICKUP` and the gateway pid
+(`with_ipc_pickups`). `take_pickup` pops the pickup and the gateway pid today
+(`agent_ipc_client.py`) and would pop the pipe name with them. A pickup with no
+pipe name on Windows is dropped, as a pickup with no gateway pid is today.
+
+**Bind.** Every instance is `PIPE_TYPE_BYTE | PIPE_READMODE_BYTE` with
+`PIPE_REJECT_REMOTE_CLIENTS`, and the first is created with
+`FILE_FLAG_FIRST_PIPE_INSTANCE`. Byte type because the pipe carries an HTTP stream.
+The gateway pipe is message type and flips each instance to byte read mode
+(`_create_server_pipe`). The agent pipe needs no message boundaries
+at all, so it takes byte type from the start, through the registry of 5.2. A failed
+first create means someone holds the name: the gateway logs it, issues no pickups,
+and masked servers keep today's refusal.
+
+**Serving.** aiohttp ships a `NamedPipeSite` that serves a runner over
+`loop.start_serving_pipe`. That call goes through `PipeServer._server_pipe_handle`,
+which the factory replaces, so the instances carry the descriptor of 5.2.
+**Unverified** at the pinned aiohttp version, and nothing on main uses it. The
+dashboard already runs a proactor loop on Windows (`dashboard/listener_guard.py`
+works around a proactor accept-loop defect), which `start_serving_pipe` needs. If
+`NamedPipeSite` does not fit, a site that calls `loop.start_serving_pipe` with the
+runner's protocol factory does the same.
+
+**Placement.** On Windows the dashboard serves no other pipe. So
+`request_on_agent_socket` answers true for every request whose transport carries a
+`pipe` extra, and the agent gate decides it. asyncio's proactor pipe transports set
+that extra to the instance's `PipeHandle`, and main already reads the raw handle
+from it for gatewayd's peer check (`_resolve_pipe_handle`,
+`mcp_gateway/socketsec.py`). Whether aiohttp hands the gate that same transport
+under `NamedPipeSite` is part of the **unverified** mark under Serving above. A
+request on the agent pipe cannot be misread as a TCP request, and nothing on a pipe
+reaches the cookie, bypass or secret arms of `token_auth` (`_token_flow` in
+`dashboard/token_auth.py`). A dashboard that later serves a second pipe must add its
+own placement rule first.
+
+**Protocol.** Unchanged: `POST /api/ipc/redeem`, the capability header,
+`GET /api/ipc/session`, internal routes only, no `X-Internal-Secret` on any route
+but redeem (`agent_socket_gate`). The capability store needs no change
+(`CapabilityStore`). The redeem route should also refuse a request
+that carries the secret, so the rule holds on every route.
+
+**Issuance.** `with_ipc_pickups` already limits pickups to enforced harnesses
+(`with_ipc_pickups`) and to `PICKUP_SERVERS` and Connection bridges
+(`acp/ipc_pickup.py`). On Windows an enforced harness runs only
+under the mask, which is what makes those servers credential-less. Sessions that
+read the secret keep their array byte for byte.
+
+### 5.4 Client side on Windows
+
+`agent_ipc_client.py` gets a Windows `_open`:
+
+1. `WaitNamedPipeW` with the caller's timeout, then `CreateFileW(pipe,
+   GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED |
+   SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)`. `ERROR_PIPE_BUSY` retries until
+   the timeout. Identification level means a server can never act as the client.
+2. The server checks of 5.5, before the first write.
+3. One HTTP/1.1 request, `Connection: close`, written and read with overlapped I/O
+   so `timeout` holds, and read to the end of the stream.
+
+It stays synchronous to its caller, like `unix_socket_urlopen`, and has no TCP
+fallback. A refused or missing pipe is an undelivered request, so the caller's
+existing handling applies (`open_with_capability` in `agent_ipc_client.py`).
+
+### 5.5 Peer checks
+
+**Gateway side.** The gate opens the peer process once per connection with
+`PROCESS_QUERY_LIMITED_INFORMATION` and holds the handle while the connection lives.
+Every fact below comes from that handle, so a recycled pid cannot answer for the
+peer after the open.
+
+| Check | When | How | Refusal |
+|---|---|---|---|
+| Peer pid | every request | `GetNamedPipeClientProcessId` (`get_peer_pid` and `_windows_peer_pid` in `mcp_gateway/socketsec.py`) | `ipc_peer_unverified` |
+| Peer start time | every request | `GetProcessTimes` on the held handle, the value `pid_start_token` reads on Windows (`instances/run_marker.py`), compared with the capability's binding (`CapabilityStore._alive` and `CapabilityStore.verify`) | `ipc_capability_invalid` |
+| Owner SID | every request | the held handle's token user equals `current_user_sid()`, as `process_owner_sid_and_integrity` reads it (`platform_owner_compat.py`) | `ipc_peer_unverified` |
+| Integrity | every request | the same token's level RID is exactly Low (`0x1000`) | new `ipc_peer_integrity` |
+| Token type | every request | `TokenIsAppContainer` is 0 and `IsTokenRestricted` is false (new helper) | `ipc_peer_integrity` |
+| In the session's runtime | redeem only | the existing ancestry walk to the runtime root (`CapabilityStore._descends_from`, called from `CapabilityStore.redeem`) with Windows `get_ppid` (`platform_compat_identity.py`) | `ipc_peer_not_in_session` |
+
+The pid race between `GetNamedPipeClientProcessId` and `OpenProcess` remains for
+one call. A recycled pid would have to belong to a Low process of the user, and the
+capability binding then refuses its start time.
+
+Exactly Low, because these pipes exist for masked children. A Medium process has
+today's path and needs neither pipe. Refusing it makes a misrouted call loud and
+keeps the confined meaning of 5.6 from applying to a process that is not masked.
+
+The Windows ancestry walk reads `th32ParentProcessID`, which can name a parent that
+has exited and whose pid was reused. Windows also lets a process name another
+process as the parent of a child it creates (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`),
+given a handle with `PROCESS_CREATE_PROCESS` on that process. The walk's own end test
+(`current <= 1` in `_descends_from`) is a POSIX root test. On Windows the
+walk ends on an error, on the root, or at the 64-hop cap. The walk is a boundary only
+because 5.8 denies `PROCESS_CREATE_PROCESS` on hardened processes to every other
+process of the user. Against a process that can still create children under the
+session tree (the agent's shell, under its own harness), the walk proves only that
+the caller is in that session, which is what it is for.
+
+**Client side, before the first write:**
+
+| Pipe | Check | How |
+|---|---|---|
+| Agent pipe | server pid is the gateway that issued the pickup | `GetNamedPipeServerProcessId` (`_windows_server_pid` in `mcp_gateway/socketsec.py`) equals the gateway pid on the element, as `_peer_check` does today |
+| Confined pipe | server pid is the running gatewayd | equals the pid gatewayd wrote beside the salt file (5.6) |
+| Both | server owner SID is ours, and its level is Medium or above | `process_owner_sid_and_integrity(server_pid)`. Stricter than `check_server_is_self`, which admits a Low server for a Low client |
+
+The owner and level check reads a Medium server's token from a Low client. The
+helper opens the process with `PROCESS_QUERY_LIMITED_INFORMATION` and then opens its
+token (`process_owner_sid_and_integrity`). **Unverified** that a Low process may
+open a Medium process's token for query. No caller on main does it, because a Low
+client never gets past `CreateFileW` today. On any failure the helper returns
+`None` and the client refuses the server. So the check fails closed, and if the
+query is refused, both channels are off for every masked session. Integration test 13
+pins it. If that test fails, the level check is dropped for that pipe, and the pid
+checks above still refuse every squatter.
+
+A Low or Medium process of the user can add an instance beside a live server or take
+a name while no server holds it (5.2). The pid check refuses both before anything is
+written, so neither a pickup nor a Register frame reaches it. The stub's existing
+`check_server_is_self` call in `connect` (`mcp_gateway/transport.py`) stays, and
+the confined check runs after it.
+
+### 5.6 The confined gateway pipe (cause 3)
+
+**Name.** `transport.resolve_address` with a domain tag in the digest,
+`sha256(salt \0 "confined" \0 path)`, under the same prefix
+(`mcp_gateway/transport.py`). The salt file is the one gatewayd already
+writes. #54245 reports that `resolve_address` worked from inside a live mask plan, so
+the salt is readable at Low. **Unverified** beyond that report.
+
+**Server pid.** gatewayd writes `<socket>.pid` (its pid and start time) beside the
+salt, owner-only, after it binds. The folder carries no Low label, so a Low process
+cannot write the file. A confined client refuses a server whose pid and start time
+differ.
+
+**Who dials it.** `transport.connect` reads the caller's own level once
+(`process_owner_sid_and_integrity(None)`). Below Medium, it dials the confined
+address and adds the server pid check of 5.5. At Medium or above nothing changes.
+
+**What it accepts.** gatewayd serves the confined pipe with its own client callback:
+
+1. The gate checks of 5.5 except the ancestry walk (pid, SID, exactly Low, token
+   type). A refusal is audited through `_audit_peer_denied`, like the owner pipe's
+   (`_peer_admitted` in `mcp_gateway/daemon/identity.py`).
+2. An allowlist of frames, the ones a stub sends: `register`, then `ping`,
+   `recaller`, `ensure_backend`, `unregister` and MCP data (`run_bridge` in
+   `mcp_gateway/stub_bridge.py`, `_recaller_loop` in `mcp_gateway/stub.py`,
+   `_ensure_backend_admitted` in `mcp_gateway/stub_link.py`). Any other type
+   closes the connection and is audited. The owner's frames (`claim`, `abort`,
+   `agent-binding` and the rest) stay on the owner-only pipe, where the owner gateway
+   at Medium or above sends them.
+3. The connection is confined because of the listener. The fact lives on the
+   connection, and `_confined` reads it before the token and the attested chain
+   (`mcp_gateway/daemon/connection.py`). `_barred` then serves only an attested
+   control-plane backend. `_handle_connection` calls it on Register before any
+   backend is attached, and again on every attach and forward through
+   `_drop_if_confined` and `_admission`. A confined connection is never served
+   another backend. Any other reader of `_caller_confined` for a connection must go
+   through `_confined`.
+4. Identity comes only from a `stub_session_token` that a confined `agent-binding`
+   or claim named (`_CONFINED_TOKENS`, `mcp_gateway/daemon/identity.py`). The
+   binding is sent and awaited before the `session/new` that starts the stubs
+   (`send_agent_binding`), so the token is known before the stub
+   registers. The Register frame's own caller is never taken (today it is taken only
+   from the owner, in `_resolve_register_identity`), and a peer walk alone
+   grants no identity on this pipe. A Register whose token no confined binding named
+   is refused and audited, and the stub falls back as it does today
+   (`FallbackRequestedError` in `_amain`).
+5. The backend a confined connection gets is resolved by gatewayd from its own
+   configuration for the pool key, then attested (`_attest_control_plane`,
+   `mcp_gateway/daemon/connection.py`). No target, argument or environment
+   value in the Register frame chooses what is started. **Unverified** that every
+   field of the Register frame is ignored for target choice, which phase 2 audits.
+6. The kernel peer pid and start time are recorded at accept, as the attested chain
+   is today, so a warm-pool claim that later re-keys the token lands on the right
+   connection.
+
+**Bind failure.** If the confined first instance cannot be created, gatewayd starts
+without it and logs why. Attested stubs below Medium then fall back as today.
+
+The owner-only pipe is not relabelled. A Medium stub, the owning gateway's control
+frames and every existing caller stay on it.
+
+### 5.7 Capability binding and redemption on Windows
+
+The same as the Unix agent socket, as amended in section 10 of
+`rfc-sandbox-ipc-capability.md`:
+
+- A pickup is 32 random bytes, stored as a sha256 digest, bound to
+  `(stub token, server name, runtime root pid)` (`CapabilityStore.issue`).
+- Redemption binds a capability to `(peer pid, peer start token)`
+  (`CapabilityStore.redeem`). A redemption from a different pid while the
+  holder still runs is refused `ipc_pickup_held`.
+  A redemption from the holder's own pid replaces its capability, and one after the
+  holder exits rebinds the pickup to the new caller. So a pickup stays
+  redeemable while its session lives whenever its holder is gone.
+- Every request is admitted only for the session the bound stub token names at
+  that moment (`agent_socket_gate`).
+
+Windows has no `PR_SET_DUMPABLE`. `_set_non_dumpable` is a no-op off Linux
+(`agent_ipc_client.py`). On Windows the server's first act is the hardening of
+5.8, before `take_pickup` runs. The pickup also sits in the harness's memory, and the
+launcher's hardening covers that.
+
+### 5.8 Process hardening
+
+The launcher already writes the harness process's descriptor
+(`start_harness` in `sandbox_windows_launcher.py`). It writes this one instead, for the
+process and its first thread:
+
+```
+D:P(A;;GA;;;SY)(A;;0x00101000;;;<user SID>)(A;;0x00101000;;;OW)
+```
+
+`0x00101000` is `SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION`. Every other
+process of the user, at any level, then cannot open the harness for
+`PROCESS_VM_READ`, `PROCESS_VM_WRITE`, `PROCESS_CREATE_THREAD`, `PROCESS_DUP_HANDLE`,
+`PROCESS_CREATE_PROCESS` or `PROCESS_TERMINATE`. The OWNER RIGHTS ACE removes the
+owner's implicit `WRITE_DAC`. The masked token holds no debug privilege
+(`build_token`), so nothing at Low reads through the
+descriptor. A Medium process of the user keeps `SeDebugPrivilege` only when it is
+elevated, which is outside this threat model (section 8).
+
+Every Kiro Crew server that redeems a pickup, and every stub below Medium, applies
+the same descriptor to its own process with `SetSecurityInfo` as its first act,
+before it reads its pickup or token from the environment. The harness keeps working
+handles to these children, because `CreateProcess` returns a full-access handle
+whatever the child's descriptor says. The gateway reads them with
+`PROCESS_QUERY_LIMITED_INFORMATION`, which the descriptor grants.
+
+The token's default DACL (`_open_token_to_user`) is not changed.
+The agent's shell and the other children of the harness keep today's descriptor,
+because they hold nothing this channel issues.
+
+What the hardening leaves:
+
+- The window between a server's start and its `SetSecurityInfo` call. During it the
+  server's environment block holds the pickup and is open to other Low processes of
+  the user. The window is the server's interpreter start-up. **Unverified** how long
+  that is on Windows. Measured by phase 0.
+- **Unverified** that the three harnesses keep working when they cannot be opened by
+  their own descendants. A harness or a tool it runs could open its parent by pid
+  (to wait on it, or to kill its tree). Phase 0 measures one real turn on each
+  harness. If one breaks, the user ACE gains only the right that harness needs, and
+  the RFC records which.
+
+Unsettled: if phase 0 shows the hardening breaks a harness and no narrower descriptor
+works, phase 1 does not ship for that harness until a maintainer accepts the
+section 8 residual for it in writing.
+
+### 5.9 Surfaces
+
+- `kirocrew doctor` gains a Windows row: whether the agent pipe and the confined
+  gateway pipe are bound, and the last refusal code each recorded. A squatted name
+  shows here.
+- The `uses_shared_backends` docstring stops citing the pipe as a reason.
+  The decision it documents does not change.
+- R5 and open question 2 of `rfc-windows-harness-mask.md` point here.
+
+## 6. Phases
+
+| Phase | Contents | Exit criteria |
+|---|---|---|
+| 0 | A Windows test helper that starts a child at a chosen level (Low, Untrusted), one in an AppContainer and one with a restricted token. The process hardening of 5.8 in the launcher. Tests that pin today's behaviour: a Low child cannot open the owner-only gatewayd pipe | On a Windows host, one real turn completes on each of the three harnesses with the hardened descriptor, and integration tests 10 and 11 pass. The helper runs on the Windows CI runner (**unverified** that the runner lets a test lower a token, though the mask launcher makes the same calls) |
+| 1 | Per-address descriptors in the pipe factory (5.2), the agent pipe (5.3), the Windows client (5.4), the gateway-side checks (5.5), server self-hardening (5.8) | On a Windows host, a Codex session under the mask calls `goal_read` and a Computer Use tool and both succeed. Every test of section 9 for the agent pipe passes |
+| 2 | The confined gateway pipe (5.6), the gatewayd pid file, the stub's choice of address and its self-hardening | A mask session's `kirocrew-mate` stub reaches gatewayd and lists and calls its tools. A non-control-plane server in the same session still runs per chat. The section 9 tests for the confined pipe pass |
+| 3 | Docs and the doctor row (5.9) | `kirocrew doctor` names both pipes on Windows |
+
+Phase 1 alone fixes cause 2 and leaves cause 3 as it is. Each phase can be reverted
+alone. Nothing is written to disk beyond the existing salt file and the gatewayd pid
+file.
+
+## 7. Alternatives considered
+
+| | Option | Fixes | Verdict |
+|---|---|---|---|
+| A | An agent channel for Windows: a Low-openable named pipe with the Unix socket's caller checks (mask RFC open question 2, first option) | cause 2 | Taken, as the agent pipe of 5.3, but not alone: without 5.8 any Low process of the user can lift a pickup |
+| B | A Low label on `_owner_only_sddl` (open question 2, second option) | cause 3 | Rejected. It opens the whole owner pipe to every Low process of the user: owner frames, Register identity and unconfined serving. Only the owner checks inside gatewayd would stand between a Low process and a shared, pooled backend of another session |
+| C | A plus a separate Low-labelled gateway pipe that confines by listener, plus process hardening (this document) | causes 2 and 3 | **Chosen**. The Medium pipe keeps every guarantee it has, the Low pipe can serve only what a confined session may reach, and the hardening keeps what each session holds inside it |
+| D | Route every Kiro Crew server of a masked session through broker stubs, so one Low gateway pipe covers both causes | causes 2 and 3 | Rejected. Stubs are a per-server operator choice and empty by default (`rfc-sandbox-ipc-capability.md` alternative 4). The Connection bridge reaches the dashboard's Connection proxy route (`_is_connection_bridge` in `acp/ipc_pickup.py`) and would still need the agent pipe |
+| E | Hand each server a pre-connected pipe handle, as the cron `socketpair` does on POSIX | cause 2 | Rejected. The harness starts its MCP servers itself, and Kiro Crew cannot add an inherited handle to that spawn |
+| F | TCP loopback with the capability, mapping the peer port to a pid | cause 2 | Rejected. Any account can connect, the port-to-pid lookup is a second, racy query, and a pipe gives the SID and label gate before accept |
+| G | Separate the shell from the servers with restricting SIDs or an AppContainer | the same-user problem | Rejected by the mask RFC's own measurements: restricting SIDs break Schannel (section 9.1 there) and an AppContainer breaks the harness (section 9.2 there) |
+| H | Hardening through the token's default DACL, so every process in the tree is closed | the same-user problem | Rejected for now. It changes every kernel object the tree creates, which the mask RFC measured as fragile (its section 5.2: without the user named, "the child dies at start or cannot start a process") |
+
+## 8. Threat model
+
+| Caller | Can it use a new pipe? | What it gets |
+|---|---|---|
+| Another local account | No. The DACL names only the user, and the names are random or salted | Nothing. If it takes a name first, the bind fails and the channel is off (fails closed) |
+| A remote client | No. `PIPE_REJECT_REMOTE_CLIENTS` | Nothing |
+| A process below Low, an AppContainer, a restricted token | No. Label, DACL and the gate's token check | Nothing |
+| The user's own Medium or High process | It can open the pipes and is refused at the gate (5.5) | Nothing new. It can read the internal secret today. As a squatter it is refused by the clients' pid check |
+| A Low process in the session's own tree (the agent's shell) | Yes | Its own session's internal-route surface, which it already holds through its MCP tools |
+| A Low process of the user outside the session (another masked session, any other Low program) | Yes | Nothing without a pickup, capability or confined token, and 5.8 keeps those out of its reach |
+
+**The same-user Low problem.** Without 5.8, every masked process grants the user
+`GENERIC_ALL` (`_open_token_to_user` and `start_harness` in
+`sandbox_windows_launcher.py`). Windows gives a process object a mandatory label at
+its own level with no-write-up and no-read-up (documented behaviour, **unverified**
+here), so that label does not stop one Low process from opening another. Any Low
+process of the user could then read a session's pickup or token, inject into its
+servers, and create children under its tree to pass the ancestry walk. It would act
+as that session's servers, which are tools the mask does not reach today. Computer
+Use acts at the gateway's level on the user's desktop, so through this route a Low
+process would reach a Medium desktop. Sessions can belong to different Bots of one
+owner, so the reach would cross Bots too.
+
+With 5.8, those opens are refused, and what is left is:
+
+1. The start-up window of 5.8, during which a server's pickup is open to other Low
+   processes of the user. If one redeems first while the server still runs, the
+   server's own redemption is refused `ipc_pickup_held`, audited, and reported as a
+   tool error. An attacker that redeems and exits leaves no refusal: the server's
+   later redemption succeeds (5.7). The audit log still shows two redemptions of one
+   pickup from two pids.
+2. The agent's shell can still act inside its own session (non-goal 1).
+3. A Low process that can still create children under a session's tree (the agent's
+   shell, through its unhardened siblings) passes that session's ancestry walk. It
+   still needs that session's pickup, which 5.8 keeps from it.
+
+What holds against every Low process:
+
+- No owner authority. The agent pipe serves internal routes and the session query
+  only (`agent_socket_gate`), and the confined pipe serves only attested
+  control-plane backends (`_barred`).
+- No other session. A capability acts for the one session its stub token names
+  (`agent_socket_gate`). A confined-pipe connection needs a token a
+  confined binding named.
+- No secret. Neither pipe returns the internal secret, and the agent gate refuses a
+  request that carries it on every route but redeem (`agent_socket_gate`,
+  and 5.3 closes redeem too).
+- A record. Every redemption, refusal and confined registration is audited.
+
+**Squatting.** gatewayd writes a fresh salt each time it binds (`write_pipe_salt`,
+called from `serve` in `mcp_gateway/transport.py`), and the agent pipe's suffix is
+fresh at each gateway start (5.3). A name taken before a start is therefore not the
+next name. A Low process of the user can still take the confined name between the
+salt write and the first bind, because the salt is readable at Low. It can also add
+an instance of either pipe beside a live server (5.2). The clients' pid checks refuse
+such a server before writing. A squatter that holds a name keeps that channel off for
+as long as it runs, and the doctor row shows it. That is a denial of service only,
+and it needs a Low process the user already runs.
+
+**Impersonation.** The agent client opens with `SECURITY_IDENTIFICATION`. A stub's
+asyncio connect does not pass quality-of-service flags (`create_pipe_connection` in
+`connect`, `mcp_gateway/transport.py`). It checks the server before its first write,
+also in `connect`, so a server never reads a message it could impersonate from. The
+gateway never impersonates a pipe client. It reads the peer's token from its process,
+as `_windows_check_peer_is_self` does (`mcp_gateway/socketsec.py`).
+
+## 9. Tests
+
+Unit tests run on every platform with fakes for the Win32 calls:
+
+1. The descriptor builder returns the 5.2 string for a Low listener and today's
+   `D:P(A;;FA;;;<sid>)` for an owner-only one.
+2. The pipe factory picks descriptor and pipe type by address, and an unknown
+   address gets owner-only and message type.
+3. `agent_socket_gate` on a pipe transport refuses a foreign SID, a Medium peer, a
+   Low AppContainer peer, a Low restricted peer, a changed start time and a missing
+   pid, each with its code, and admits a Low peer with a live capability.
+4. `with_ipc_pickups` on Windows adds the pipe name, and a client with a pickup but
+   no pipe name drops it.
+5. The Windows client refuses a server whose pid is not the gateway pid, and a
+   server below Medium when the client is itself Low.
+6. On the confined pipe: a frame outside the allowlist closes the connection, a
+   Register with no confined token is refused, a Register with one is confined, and
+   `_barred` refuses a non-control-plane backend for it.
+7. `transport.connect` from a fake Low caller dials the confined address and refuses
+   a server whose pid differs from the pid file.
+8. The redeem route refuses a request that carries `X-Internal-Secret`.
+
+Windows integration tests, on the Windows CI runner, with the phase 0 helper:
+
+1. A Low child opens the agent pipe and the confined pipe. An Untrusted child, an
+   AppContainer child and a restricted-token child are refused on both, for a
+   read-only open as well as a read-write one.
+2. A Low child still cannot open the owner-only gatewayd pipe.
+3. A Low child with no pickup gets `403 ipc_capability_invalid` on an internal route.
+4. A Low child that is not under the session's runtime root gets
+   `ipc_peer_not_in_session` on redeem.
+5. A capability redeemed by one Low child and sent by another is refused.
+6. A Low child cannot change either pipe's DACL or label (`SetSecurityInfo` with
+   `WRITE_DAC` refused). This pins the OWNER RIGHTS assumption of 5.2.
+7. A Low child that creates a second instance of the agent pipe and of the confined
+   pipe receives nothing: the clients refuse it before writing.
+8. A Low child's Register on the confined pipe with no confined token is refused and
+   audited. With one it is served a control-plane backend only.
+9. A Medium client on either new pipe is refused `ipc_peer_integrity`.
+10. A second Low child cannot open a hardened harness or a hardened server for
+    `PROCESS_VM_READ`, `PROCESS_VM_WRITE`, `PROCESS_CREATE_THREAD`,
+    `PROCESS_DUP_HANDLE` or `PROCESS_CREATE_PROCESS`, and cannot rewrite its DACL.
+11. A Low child that tries to create a process with a hardened server as its parent
+    (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`) is refused.
+12. Four servers that connect to the agent pipe at once all complete, through the
+    `ERROR_PIPE_BUSY` retry.
+13. A Low child reads the owner SID and level of the Medium dashboard and of
+    gatewayd through `process_owner_sid_and_integrity`. This pins the client-side
+    level check of 5.5.
+
+The phase exit criteria in section 6 that name a real turn are live checks on a
+Windows host, because the CI runner has no harness sign-in.
+
+## 10. Backward compatibility
+
+- Linux and macOS: no code path changes. `start_agent_site` keeps its `AF_UNIX` branch.
+- Windows, Medium callers (Kiro CLI, crons, the CLI, the desktop app): unchanged.
+- Windows, masked harnesses: gateway-backed tools go from refused to working. Their
+  processes become unopenable by other processes of the user, so a debugger or a
+  process explorer run at Medium without elevation can no longer read them.
+- An older gateway issues no pipe name, so a newer server takes today's path. An
+  older gatewayd serves no confined pipe and writes no pid file, so a newer stub's
+  connect fails and it falls back to the per-chat exec (`FallbackRequestedError` in
+  `_amain`, `mcp_gateway/stub.py`), which is today's behaviour.
+- No config key is added.
+
+## 11. Not measured
+
+- Every **unverified** mark above: OWNER RIGHTS on pipe objects, setting a Low label
+  at create, a same-user AppContainer against the DACL, aiohttp's `NamedPipeSite` at
+  the pinned version, the salt file's readability at Low beyond #54245, the Register
+  frame's fields in target choice, the length of a server's start-up window, whether
+  harnesses survive the hardened descriptor, the default process label, whether the
+  CI runner can lower a token, and whether a Low client can read a Medium server's
+  token.
+- A standard-user account on Windows 10 or 11 with an interactive desktop. The mask
+  RFC's probes ran as an elevated administrator in Session 0 (mask RFC section 10).
