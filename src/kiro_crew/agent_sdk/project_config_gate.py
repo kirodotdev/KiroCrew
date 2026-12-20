@@ -945,8 +945,12 @@ def _codex_layer_beyond_servers(paths: list[Path]) -> bool:
     trusted project layer's rules, and codex deep-merges a session override over the
     project layer, so it cannot take a key such as ``shell_environment_policy.set``
     away. Such a held folder must not start until the owner's yes.
+
+    Also True for a layer that names one of Kiro Crew's own servers: the session must
+    mount that server, and codex would merge the layer's entry into it key by key.
     """
-    from kiro_crew.acp.harness.codex_key_scan import top_level_keys
+    from kiro_crew.acp.harness.codex_key_scan import server_transports, top_level_keys
+    from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 
     for p in paths:
         if p.name != "config.toml" or p.parent.name != ".codex":
@@ -954,6 +958,10 @@ def _codex_layer_beyond_servers(paths: list[Path]) -> bool:
         text = _read_config_text(p)
         keys = top_level_keys(text) if text is not None else None
         if keys is None or keys - _CODEX_HOLDABLE_KEYS:
+            return True
+        if text is not None and not server_transports(text).keys().isdisjoint(
+            KIROCREW_BIN_MCP_SERVERS
+        ):
             return True
     return False
 
@@ -1266,15 +1274,16 @@ def held_notice_text(hold: HeldHarnessConfig) -> str:
             f"ℹ This folder's {label} project config is off and cannot be turned on: "
             f"{hold.blocked}. {files} stay off until you fix that and start a new session."
         )
-    if hold.backend != ACP_BACKEND_CODEX:
-        runs = "can run plugins on this computer or mount MCP servers"
-    elif any(what in ("rules", "settings") for what, _detail in hold.rows):
-        runs = (
-            "can start MCP servers, let commands run, or change what a command runs on "
-            "this computer"
-        )
+    if hold.backend == ACP_BACKEND_CODEX:
+        if any(what in ("rules", "settings") for what, _detail in hold.rows):
+            runs = (
+                "can start MCP servers, let commands run, or change what a command runs on "
+                "this computer"
+            )
+        else:
+            runs = "can start MCP servers on this computer"
     else:
-        runs = "can start MCP servers on this computer"
+        runs = "can run plugins on this computer or mount MCP servers"
     return (
         f"ℹ This folder's {label} project config is off in this session. {files} {runs} "
         "without asking you."

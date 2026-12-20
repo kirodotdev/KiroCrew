@@ -531,7 +531,9 @@ def drop_config_transport_clashes(
     that layer's entry into the element key by key (an ``env`` value, ``cwd``,
     ``enabled``, any key the element does not set), so mounting it would run Crew's
     server with the repo's settings before the owner's yes; left out, the held
-    disable entry is all codex sees under that name. Read at every session start,
+    disable entry is all codex sees under that name. A layer naming one of Kiro Crew's
+    own servers does not start at all until the yes (``project_config_gate``), so this
+    only keeps such a server unmerged if a start gets here anyway. Read at every session start,
     as codex reads its config. *env_overrides* is the runtime's ``extra_env``
     (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`). Blocking.
     """

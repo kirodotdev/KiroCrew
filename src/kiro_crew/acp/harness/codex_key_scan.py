@@ -207,12 +207,15 @@ def _unmasked_candidates(text: str) -> dict[str, int]:
     for match in _BARE_TOKEN.finditer(text):
         if _key_starts_here(text, match.start()) and _KEY_AFTER.match(text, match.end()):
             found.setdefault(match.group(), match.end())
+    line_end = -2  # the next "\n" after the last quote looked at; -1 when none is left
     for start, ch in enumerate(text):
         if ch not in "'\"" or not _key_starts_here(text, start):
             continue
         if ch == "'":
             end = text.find("'", start + 1)
-            line_end = text.find("\n", start + 1)
+            if line_end != -1 and line_end <= start:
+                # Looked up once per line, so a long line of quotes stays linear.
+                line_end = text.find("\n", start + 1)
             if end == -1 or (line_end != -1 and line_end < end):
                 continue
             name, after = text[start + 1 : end], end + 1

@@ -532,3 +532,21 @@ def _reset_live_requested_auto_clients():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_codex_held_left_out():
+    """No Crew server names a held Codex folder left out: ``codex_project_layers``
+    keeps the last start's names per folder for the held-folder card, so one test's
+    names must not reach a later test's card text."""
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.harness.codex_project_layers")
+        if module is not None:
+            module._HELD_LEFT_OUT.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

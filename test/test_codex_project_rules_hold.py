@@ -592,3 +592,19 @@ def test_top_level_keys(text, keys):
     from kiro_crew.acp.harness.codex_key_scan import top_level_keys
 
     assert top_level_keys(text) == keys
+
+
+def test_an_off_at_the_record_cap_is_refused_and_keeps_every_off(store, monkeypatch, tmp_path):
+    """A full off list refuses a new off rather than forgetting an older one."""
+    monkeypatch.setattr(consent, "_MAX_FOLDERS", 2)
+    folders = []
+    for name in ("a", "b", "c"):
+        folder = tmp_path / name
+        folder.mkdir()
+        folders.append(folder)
+    for folder in folders[:2]:
+        consent.set_choice(str(folder), False, tier=consent.TIER_HARNESS, backend="codex")
+    with pytest.raises(consent.StoreFull):
+        consent.set_choice(str(folders[2]), False, tier=consent.TIER_HARNESS, backend="codex")
+    doc = json.loads(store.read_text(encoding="utf-8"))
+    assert doc["codex_project_off"] == [consent.folder_key(str(f)) for f in folders[:2]]

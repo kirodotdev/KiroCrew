@@ -1089,9 +1089,8 @@ def _mark_codex_off(codex_off: list[str], key: str) -> None:
     if key in codex_off:
         return
     if len(codex_off) >= _MAX_FOLDERS:
-        # shortcut: the oldest off loses only its carry block (its own yes and the
-        # yeses that carried to it are already gone); a per-folder record would fix it.
-        del codex_off[0]
+        # Never evict: a dropped off would let another checkout's yes carry back to it.
+        raise StoreFull("the project-hooks record holds the most folders it can")
     codex_off.append(key)
 
 

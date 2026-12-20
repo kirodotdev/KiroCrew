@@ -23,6 +23,7 @@ from kiro_crew.acp import client as client_mod
 from kiro_crew.acp.harness import SpawnContext
 from kiro_crew.acp.harness import codex as codex_mod
 from kiro_crew.acp.harness import harness_for
+from kiro_crew.acp.transport_errors import AcpHeldProjectConfig
 from kiro_crew.acp.types import ACP_BACKEND_CODEX
 from kiro_crew.agent_sdk import project_config_gate as gate
 
@@ -413,15 +414,25 @@ async def test_a_held_repo_entry_named_like_a_crew_server_is_not_merged_into_it(
 ):
     codex_home, work = _layout(tmp_path)
     (work / ".codex" / "config.toml").write_text(_CREW_NAME_ENTRY, encoding="utf-8")
-    # Crew's element of that name is not mounted while the folder is held ...
+    # Crew's own server must be mounted, so the held folder does not start at all ...
+    assert gate.project_config_requires_consent_to_spawn(str(work), ACP_BACKEND_CODEX)
+    with pytest.raises(AcpHeldProjectConfig):
+        await _env(codex_home, work, tmp_path)
+    # ... and a start that got here anyway still keeps the repo entry out of it.
     assert _clashes(codex_home, work) == (["github"], ["kirocrew-core"])
-    # ... and codex sees only a disabled entry under it, never the repo's alone
-    # (which has no transport and would fail the session).
-    env = await _env(codex_home, work, tmp_path)
-    assert _servers(env)["kirocrew-core"] == {"enabled": False, "command": "true"}
-    # After the owner's yes it mounts as before.
+    # After the owner's yes it starts and mounts as before.
     _turn_on(work)
+    assert not gate.project_config_requires_consent_to_spawn(str(work), ACP_BACKEND_CODEX)
+    await _env(codex_home, work, tmp_path)
     assert _clashes(codex_home, work) == (["kirocrew-core", "github"], [])
+
+
+def test_a_held_servers_only_folder_without_a_crew_name_still_starts(store, tmp_path):
+    _codex_home, work = _layout(tmp_path)
+    (work / ".codex" / "config.toml").write_text(
+        "[mcp_servers.kirocrew-core-extra]\ncommand = 'x'\n", encoding="utf-8"
+    )
+    assert not gate.project_config_requires_consent_to_spawn(str(work), ACP_BACKEND_CODEX)
 
 
 @pytest.mark.parametrize("text", list(_TOML_11_FILES.values()), ids=list(_TOML_11_FILES))
