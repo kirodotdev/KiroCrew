@@ -199,6 +199,19 @@ async def _gated_to_thread(monkeypatch: pytest.MonkeyPatch, module: Any) -> Any:
     return entered, gate
 
 
+def _budget_that_could_take(monkeypatch: pytest.MonkeyPatch, budget_mod: Any) -> list[str]:
+    """The gateway's own budget answering ``could_take`` yes, recording ``takes_return``.
+
+    Patched on the one ``AGENT_BUDGET`` rather than swapping the object for a stand-in:
+    the ``_reset_agent_budget`` floor resets that object after every test, so whichever
+    of it and ``monkeypatch`` unwinds first finds a budget it can reset.
+    """
+    taken: list[str] = []
+    monkeypatch.setattr(budget_mod.AGENT_BUDGET, "could_take", lambda key: True)
+    monkeypatch.setattr(budget_mod.AGENT_BUDGET, "takes_return", taken.append)
+    return taken
+
+
 def test_a_stop_in_the_kas_list_s_stat_hop_answers_the_list_and_holds_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -207,9 +220,7 @@ def test_a_stop_in_the_kas_list_s_stat_hop_answers_the_list_and_holds_nothing(
     from kiro_crew.acp.session_handle import AcpSessionHandle
     from kiro_crew.acp.types import JsonRpcMessage
 
-    taken: list[str] = []
-    budget = SimpleNamespace(could_take=lambda key: True, takes_return=taken.append)
-    monkeypatch.setattr(budget_mod, "AGENT_BUDGET", budget)
+    taken = _budget_that_could_take(monkeypatch, budget_mod)
     monkeypatch.setattr(session_handle_kas, "_held_kind", lambda handle, key: False)
     sent: list[tuple[Any, dict]] = []
 
@@ -244,9 +255,7 @@ def test_a_stop_in_the_loop_step_after_the_stat_ends_holds_nothing(
     from kiro_crew.acp.session_handle import AcpSessionHandle
     from kiro_crew.acp.types import JsonRpcMessage
 
-    taken: list[str] = []
-    budget = SimpleNamespace(could_take=lambda key: True, takes_return=taken.append)
-    monkeypatch.setattr(budget_mod, "AGENT_BUDGET", budget)
+    taken = _budget_that_could_take(monkeypatch, budget_mod)
     monkeypatch.setattr(session_handle_kas, "_held_kind", lambda handle, key: False)
     sent: list[tuple[Any, dict]] = []
 
