@@ -1076,3 +1076,34 @@ class TestManyChats:
         finally:
             release.set()
             await _settle(after)
+
+    @pytest.mark.asyncio
+    async def test_a_chat_that_gets_its_mode_back_after_its_row_is_not_counted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import state as dashboard_state
+
+        real_load = dashboard_state.load_window_off_loop
+        loaded: list = []
+
+        async def _window_then_retrust_first(slot):
+            # While a later chat's window loads, the owner turns Trust back on in
+            # the first chat, whose row has already landed.
+            if loaded:
+                loaded[0]._trust = True
+            loaded.append(slot)
+            await real_load(slot)
+
+        monkeypatch.setattr(dashboard_state, "load_window_off_loop", _window_then_retrust_first)
+        after, keys, boot = await _many_chats_rebooted(tmp_path, monkeypatch, 3, deny=True)
+        try:
+            await await_until(boot, what="dashboard restore")
+            report = chat_trust_restart.report_task(after)
+            assert report is not None
+            await await_until(report, what="restart report")
+            assert len(loaded) == 3
+            [note] = _restart_notes(after)
+            assert note["i18n"] == {"id": "trust_turned_off_in_chats", "params": {"count": 2}}
+            assert note["slot"] != loaded[0].key
+        finally:
+            await _settle(after)

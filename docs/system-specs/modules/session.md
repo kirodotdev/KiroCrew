@@ -865,7 +865,8 @@ it was turned off, and the bell gets one `agent` note per mode for all of them
 lost the mode and counts them when more did (`chats_note_copy`). Each chat is checked
 again when its row is written, so one that got its mode back meanwhile (a pick, or an
 old YOLO's move to Trust on all chats) gets no row and is not counted; the note is
-posted after the rows and names only chats whose row landed. The rows and the note
+posted after the rows and names only chats whose row landed and that still lack
+the mode when it is posted. The rows and the note
 are written by a task the restore starts and does not await (`report_task`), so the
 boot, and the session list it completes, never waits on a chat's window read; the
 modes themselves are given back before the restore returns. An

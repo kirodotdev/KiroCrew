@@ -163,6 +163,18 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
   })
 
+  // A plural form can serve counts other than one (Russian picks it for 21), so every
+  // counted body sends the reader to each chat, never to one.
+  it.each(['trust_turned_off_in_chats', 'reads_turned_off_in_chats'] as const)(
+    'renders the %s copy for 21 chats in Russian as a note about each chat',
+    async (id) => {
+      await i18next.changeLanguage('ru')
+      const body = i18next.t(`components.notifications.systemNote.${id}_body`, { count: 21, productName: 'Kiro Crew' })
+      expect(body).toContain('21 чат ')
+      expect(body).toContain('в каждом чате')
+    },
+  )
+
   // Auto-approve that a restart kept: one shared title, a body for a grant with no end and one with time left.
   it.each([
     ['auto_approve_kept_until_stop', {}],

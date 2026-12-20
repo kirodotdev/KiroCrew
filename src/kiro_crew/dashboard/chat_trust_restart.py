@@ -1028,7 +1028,8 @@ async def _report_lost(state: Any, lost: list[tuple[HeldMode, Any]]) -> None:
     its next turn, and again when its row is written: a pick made meanwhile, or an old
     YOLO's move to Trust on all chats (``yolo_migration.apply_pending``, which the boot
     runs while this task may still wait), leaves the chat owed nothing. Each owed chat
-    gets its row; each mode then gets one bell note counting the rows written.
+    gets its row; each mode then gets one bell note counting the chats whose row was
+    written and that still lack the mode.
     """
     try:
         profile_modes = await asyncio.to_thread(_profile_modes, [slot for _, slot in lost])
@@ -1063,9 +1064,16 @@ async def _report_lost(state: Any, lost: list[tuple[HeldMode, Any]]) -> None:
                     entry.key,
                     exc_info=True,
                 )
-        if not landed:
-            continue
         try:
+            # A chat whose row landed can get its mode back while a later window
+            # loads, so the note counts and opens only the chats still owed.
+            landed = [
+                (entry, slot)
+                for entry, slot in landed
+                if state.get_slot(entry.key) is slot and _owed(state, slot, entry.mode)
+            ]
+            if not landed:
+                continue
             _notify_lost(state, mode, landed)
         except Exception:
             logger.warning("Could not post the restart-ended %s note", mode, exc_info=True)
