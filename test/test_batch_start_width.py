@@ -31,7 +31,6 @@ from kiro_crew import fabric_slot_directory, shutdown_event
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
-from kiro_crew.dashboard.session_control_parts import caller_access
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import async_wait_until, finished, until_parked
 
@@ -302,7 +301,7 @@ async def test_a_start_holds_its_seat_until_its_create_returns(monkeypatch):
     """Cap 1, not lifted: the second of two starts sees the first one's seat while that
     one creates, and waits for a seat instead of writing a failed start on its item."""
     monkeypatch.setattr(batch, "SEAT_POLL_SECS", 0.0)
-    monkeypatch.setattr(caller_access, "caller_slot_key", lambda state, key: key)
+    monkeypatch.setattr(sc, "caller_slot_key", lambda state, key: key)
     monkeypatch.setattr(fabric_slot_directory, "creator_cap_lifted", lambda: False)
     monkeypatch.setattr(fabric_slot_directory, "fabric_max_slots_per_creator", lambda: 1)
     slots = _Slots()
