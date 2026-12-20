@@ -35,6 +35,7 @@ in the **same commit** when you change what it documents.
 | If you are touching… | Read first |
 |---|---|
 | `platform/`, editions, CPP seam, governance | [platform-context](docs/system-specs/modules/platform-context.md) + [governance](docs/system-specs/modules/governance.md) |
+| the Runtime Fabric switch: a `*_fabric.py` module (`*/*_fabric.py`, `*/*/*_fabric.py` in a package), its guards `scripts/rf_switch_guards*.py`, their data and tests `test/runtime_fabric_*` | [platform-context § Runtime Fabric switch](docs/system-specs/modules/platform-context.md#runtime-fabric-switch) |
 | `security/`, `hooks.py`, `hook_runtime/`, denied commands, sensitive paths | [security](docs/system-specs/modules/security.md) + [sel](docs/system-specs/modules/sel.md) |
 | `config/` — the live watcher, `restart=True` marks, appliers, `config.json` writes | [config](docs/system-specs/modules/config.md) |
 | the security model as a whole, threat boundaries | [security-deep-dive](docs/architecture/security-deep-dive.md) |

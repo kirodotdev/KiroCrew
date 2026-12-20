@@ -68,15 +68,15 @@ def main_missing(rev: str) -> str:
     )
 
 
-def refuse_without_main(rev: str, repo: Path) -> int | None:
+def refuse_without_main(rev: str, repo: Path, spec: str) -> int | None:
     """For a CLI arm that reads main: None when *rev* is here, else print one line (the
-    shallow skip, or git's error) and give the exit code 2."""
+    shallow skip, or git's error, then the *spec* section) and give the exit code 2."""
     try:
         if main_present(rev, repo):
             return None
-        print(main_missing(rev))
+        print(f"{main_missing(rev)} ({spec})")
     except RuntimeError as exc:
-        print(exc)
+        print(f"{exc} ({spec})")
     return 2
 
 
@@ -92,8 +92,11 @@ def needs_main(guard: str, main: str | None, base: str) -> str | None:
     return (main or base) if guard in {"off-projection", "pin"} else None
 
 
-def off_settings_cli(src: Path, repo: Path, base: str, extra: frozenset[str], extract) -> int:
-    """``off-settings``: main's src at *base* archived, both sides probed off."""
+def off_settings_cli(
+    src: Path, repo: Path, base: str, extra: frozenset[str], extract, spec: str
+) -> int:
+    """``off-settings``: main's src at *base* archived, both sides probed off. A red
+    summary names the *spec* section."""
     import tempfile
 
     with tempfile.TemporaryDirectory(prefix="rf-guard-settings-") as tmp:
@@ -104,7 +107,8 @@ def off_settings_cli(src: Path, repo: Path, base: str, extra: frozenset[str], ex
         lines = ["off-settings: a probe printed no settings paths"]
     else:
         lines = judge_off_settings(head, main, extra)
-    print("\n".join(lines) + f"\nGuard off-settings: {len(lines)} finding(s)")
+    hint = f"; what this guard proves and how to clear it: {spec}" if lines else ""
+    print("\n".join(lines) + f"\nGuard off-settings: {len(lines)} finding(s){hint}")
     return 1 if lines else 0
 
 

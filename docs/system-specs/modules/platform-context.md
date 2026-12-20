@@ -722,7 +722,7 @@ RFC D7 moved "Minimum sandbox level" to Green: the organisation's `crew_sandbox_
 
 ## Runtime Fabric switch
 
-`edition_locks.runtime_fabric_on()` is the Runtime Fabric switch. The gateway freezes it once at start (`freeze_runtime_fabric`, see config.md, `dashboard.feature_previews.runtime_fabric`), and an LTS build reads it off. The contract is that **with the switch off, Kiro Crew is main**: the same code paths, served settings, texts and test results as the main commit the branch was cut from. The switch-on code lives beside main's code and is reached only through a read of the switch. This section names the parts of that contract and the guards that hold it. The guards are `scripts/rf_switch_guards.py` and its siblings (`rf_switch_guards_g3.py`, `rf_switch_guards_g4.py`, `rf_switch_guards_merge.py`, `rf_switch_guards_repin.py`, `rf_switch_guards_settings.py`, `rf_switch_guards_twins.py`, `rf_switch_guards_ungated.py`), their data is `test/runtime_fabric_guard_data.py`, and their tests are the `test/test_runtime_fabric_*` files. Every guard failure message names this section.
+`edition_locks.runtime_fabric_on()` is the Runtime Fabric switch. The gateway freezes it once at start (`freeze_runtime_fabric`, see config.md, `dashboard.feature_previews.runtime_fabric`), and an LTS build reads it off. The contract is that **with the switch off, Kiro Crew is main**: the same code paths, served settings, texts and test results as the main commit the branch was cut from. The switch-on code lives beside main's code and is reached only through a read of the switch. This section names the parts of that contract and the guards that hold it. The guards are `scripts/rf_switch_guards.py` and its siblings (`rf_switch_guards_g3.py`, `rf_switch_guards_g4.py`, `rf_switch_guards_merge.py`, `rf_switch_guards_repin.py`, `rf_switch_guards_settings.py`, `rf_switch_guards_twins.py`, `rf_switch_guards_ungated.py`), their data is `test/runtime_fabric_guard_data.py`, and their tests are the `test/test_runtime_fabric_*` files. Every guard failure message names this section. A static pin prints it in the failing test's captured output, because the caller's assert fails after the pin returns.
 
 ### Seams and twins
 
@@ -799,6 +799,17 @@ Guard 4's structural findings (`G4-inexact`, `G4-stale`, `G4-unpinned`, `G4-no-r
 A clone can also hold a main that cannot be named at all: no main ref and no merge of main. There the drift checks skip with that reason too. That is the G4-drift that needs main's side, as under S16, and a static pin that does not match. CI's merge names main by its first parent, so no CI job runs in that shape.
 
 `test_runtime_fabric_main_in_tree.py` pins this on synthetic repositories. The landing squash is green when the pins lag main by one pinned-function edit and one unrelated main commit. After the landing, an edit of a seam is green, on a push to main and on GitHub's merge of a later PR. An edit of a twin source with no re-pin is red, and with its re-pin it is green. Before the landing, CI's merge is red once main edits a twin source. The branch's own merge of that main and a commit on it are red too, until the re-pin.
+
+### The ON ledger and the ON lane
+
+The guards prove the switch-off half. Main's tests with the switch on are the other half. A test runs with the switch off by default, because the floor `test/conftest_limits_on._runtime_fabric_off` clears it. The plugin `scripts.ci_runtime_fabric_on` sets `KIROCREW_RUNTIME_FABRIC=1` on the floor's own `_floor_monkeypatch` after that floor. Load it with `python -m pytest -p scripts.ci_runtime_fabric_on`, and main's tests run with the switch truly on.
+
+- `test/runtime_fabric_on_differs.tsv` is the ON ledger (`test_id`, `row`, `class`, `reason`): each main test id that is red with the switch on by design. `class` is `intended_row_ok` or `intended_needs_row`, and `row` names a row of `test/runtime_fabric_on_rows.tsv`.
+- `test/runtime_fabric_on_rows.tsv` (`row`, `title`, `differs_on`, `who`, `why`) lists what the switch changes on purpose.
+- `test/runtime_fabric_off_exceptions.tsv` (`row`, `differs_off`, `who`, `pinned_by`) lists the written switch-off exceptions, S16 among them.
+- No id of a `NEVER_LEDGER` file can be in the ledger: the sandbox and app ceilings, the denied commands, the harness-parity pins and the MCP-statelessness pin. A red there is a defect. The property test `test_runtime_fabric_on_ledger.py` checks the tables with no switch-on run.
+
+The ON lane is the workflow "Runtime Fabric On (advisory)", job "Main's tests with the switch on". It runs on a pull request whose diff touches the fabric, its guards or the test floor, and nightly. Its CLI, `scripts.ci_runtime_fabric_on_lane`, picks the test files (`files`) and compares the red set with the ledger (`compare`). The lane is advisory: `pr-readiness.yml` does not list it, and a red nightly run files one issue through the scheduled-failure watch. docs/ci/ci-and-reviews.md documents the lane, in the section "Main's tests run with the runtime fabric on in their own advisory lane". docs/system-specs/common/testing-conventions.md documents the plugin, in the section "Running main's tests with the runtime fabric on".
 
 ## Gateway restart launcher
 

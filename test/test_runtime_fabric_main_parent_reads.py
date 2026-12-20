@@ -184,9 +184,12 @@ def test_an_equal_pin_at_a_depth_one_merge_is_judged_and_passes(merge_clone, tmp
 
 
 @pytest.mark.parametrize("branch", ["merged", "single"])
-def test_a_stale_pin_where_main_is_named_stays_red(merge_clone, branch):
+def test_a_stale_pin_where_main_is_named_stays_red(merge_clone, branch, capsys):
     merge_clone(branch, None)  # a full clone: origin/main names the main the tree holds
     _judged_red("ours", "pin")
+    # The red test's report carries the captured line naming the spec section (M4).
+    out = capsys.readouterr().out
+    assert "the value is 'ours'" in out and mp._merge_module().SPEC in out, out
 
 
 @pytest.mark.parametrize("branch, depth", [("merged", 2), ("single", 1)])

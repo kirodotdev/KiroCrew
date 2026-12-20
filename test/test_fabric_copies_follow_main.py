@@ -106,7 +106,7 @@ def test_the_fabric_copy_equals_mains_function(main, fabric, name):
     assert _body(fabric, name) == _body(main, name), (
         f"{fabric}.{name} no longer equals {main}.{name}. Main's function changed (or the "
         "copy did): carry main's change into the fabric's copy, keeping only its "
-        "runtime_ownership.table() reads."
+        f"runtime_ownership.table() reads. ({_script('rf_switch_guards_merge').SPEC})"
     )
 
 

@@ -758,8 +758,15 @@ def _report(findings: list[Finding], data: ModuleType, label: str) -> int:
     files = len({f.path for f in findings})
     print(
         f"{label}: {len(findings)} finding(s) in {files} file(s); per lane: {json.dumps(dict(sorted(per_lane.items())))}"
+        + _spec_hint(bool(findings))
     )
     return 1 if findings else 0
+
+
+def _spec_hint(red: bool) -> str:
+    """The tail of a red summary line: the spec section that says what each guard
+    proves and how to clear it (M4)."""
+    return f"; what this guard proves and how to clear it: {_gm.SPEC}" if red else ""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -825,7 +832,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         held = found
     rev = gs.needs_main(args.guard, args.main, data.MAIN_BASE)
-    if rev is not None and (refused := gs.refuse_without_main(rev, REPO)) is not None:
+    if rev is not None and (refused := gs.refuse_without_main(rev, REPO, _gm.SPEC)) is not None:
         return refused
     is_fabric = fabric_predicate(data)
     paths = list(args.paths or []) or (
@@ -886,7 +893,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "Guard 2 off-start",
         )
     if args.guard == "off-settings":
-        return gs.off_settings_cli(SRC, REPO, held, data.OFF_SETTINGS_EXTRA, extract_base)
+        return gs.off_settings_cli(SRC, REPO, held, data.OFF_SETTINGS_EXTRA, extract_base, _gm.SPEC)
     files = list(args.paths or [])
     if not files:
         files = modified_test_files(held)
@@ -904,12 +911,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     for key in ("must_be_zero", "new", "allowed", "now_pass"):
         for line in verdict[key]:
             print(f"{key}: {line}")
+    red = bool(verdict["must_be_zero"] or verdict["new"])
     print(
         "Guard 3 main-tests: "
         + json.dumps({k: len(v) for k, v in verdict.items()})
         + f" files={len(files)} pytest_exit={code}"
+        + _spec_hint(red)
     )
-    return 1 if verdict["must_be_zero"] or verdict["new"] else 0
+    return 1 if red else 0
 
 
 def _pin_twins_cli(args: argparse.Namespace, data: ModuleType) -> int:

@@ -81,20 +81,24 @@ def static_pin(ours, pin, what: str):
     """*pin*, the value a test compares *ours* with when :func:`main_parent` is None. A
     mismatch is not judged, and skips naming *what*, the value and the reason, at a
     depth-1 checkout of CI's merge (S16), once this PR has landed, and where the main the
-    tree holds cannot be named (M1). Everywhere else the caller's assert judges it."""
+    tree holds cannot be named (M1). Everywhere else the caller's assert judges it, and
+    the failing test's captured output names the spec section."""
     if ours == pin:
         return pin
     merge = _merge_module()
     if (why := merge.merge_parent_missing(REPO)) is not None:
         pytest.skip(
             f"S16: {what} is {_shown(ours, pin)}, not its pin, and {why}: nothing in this "
-            "clone tells main's edit from ours; the depth-2 jobs (Linux, Windows) judge it"
+            "clone tells main's edit from ours; the depth-2 jobs (Linux, Windows) judge it "
+            f"({merge.SPEC})"
         )
     if (why := merge.unnamed_main(REPO, _pinned_main())) is not None:
         pytest.skip(
             f"{what} is {_shown(ours, pin)}, not its pin, and {why}: a pin of main's value "
             f"is not judged here ({merge.SPEC})"
         )
+    # The caller's assert fails next; its report shows this captured line.
+    print(f"static pin: {what} is {_shown(ours, pin)}, not its pin ({merge.SPEC})")
     return pin
 
 
