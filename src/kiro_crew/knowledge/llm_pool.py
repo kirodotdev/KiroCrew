@@ -32,6 +32,7 @@ from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
 from kiro_crew.config import live
+from kiro_crew.config.document_paths import base_config_path
 from kiro_crew.config.fields import _safe_nonnegative_int
 from kiro_crew.config.loader import read_merged_config_files
 from kiro_crew.config.paths import config_dir
@@ -136,7 +137,7 @@ def _read_config() -> dict:
     try:
         home = config_dir()
         # config.local.json is an overlay whose keys win, as the loader merges it.
-        data = read_merged_config_files(home / "config.json", home / "config.local.json")
+        data = read_merged_config_files(base_config_path(home), home / "config.local.json")
         if data:
             # Coerce nested sections to dicts so the pure parsers' chained
             # ``.get(...).get(...)`` never hits a hand-edited leaf value

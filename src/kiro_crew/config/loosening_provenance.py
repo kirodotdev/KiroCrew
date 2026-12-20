@@ -56,7 +56,9 @@ that is deleted or made unreadable is the same case: every reader serves the end
 copy (:func:`reconciled_bytes`) and the leaf is pending as removed until the owner
 discards the removal, which puts the file back.
 
-The endorsed copies live under the ``config-provenance`` directory of the data home.
+The endorsed copies live under ``config-provenance`` beside their respective files.
+A restored base and its copy are under the masked generation; the stable overlay
+and other protected files keep their original copies under the data home.
 That directory is a read-only DIRECTORY bind in every sandbox
 (``sandbox_leaves._CREW_READONLY_LEAVES``), and a directory bind does NOT suffer the
 rename-detach: the gateway's writes land on files INSIDE it and leave the directory's
@@ -93,6 +95,7 @@ from typing import Any
 
 from kiro_crew import pinned_fs, sandbox_launch_mark
 from kiro_crew.atomic_write import atomic_write, atomic_write_at, on_event_loop
+from kiro_crew.config.document_paths import config_leaf_path
 from kiro_crew.config.paths import config_dir, peek_data_home
 from kiro_crew.user_json import strict_json_equal, strip_utf8_bom
 
@@ -264,12 +267,17 @@ def _refuse_special(path: Path) -> None:
         raise _not_regular(path)
 
 
-def _endorsed_dir() -> Path:
-    return config_dir() / RECORD_DIR_LEAF / ENDORSED_SUBDIR
+def _record_dir(leaf: str) -> Path:
+    # A restored base must never load or overwrite the retired base's endorsement.
+    return config_leaf_path(config_dir(), leaf).parent / RECORD_DIR_LEAF
+
+
+def _endorsed_dir(leaf: str = LEAF_CONFIG) -> Path:
+    return _record_dir(leaf) / ENDORSED_SUBDIR
 
 
 def _endorsed_path(leaf: str) -> Path:
-    return _endorsed_dir() / leaf
+    return _endorsed_dir(leaf) / leaf
 
 
 def leaf_for(path: Path) -> str | None:
@@ -295,16 +303,19 @@ def leaf_for(path: Path) -> str | None:
     except OSError:
         return None
     given = path.absolute()
-    logical = next((leaf for leaf in PROTECTED_LEAVES if (home / leaf).absolute() == given), None)
+    candidates = {leaf: config_leaf_path(home, leaf) for leaf in PROTECTED_LEAVES}
+    logical = next(
+        (leaf for leaf, candidate in candidates.items() if candidate.absolute() == given), None
+    )
     if logical is not None:
         return logical
     try:
         target = path.resolve()
     except (OSError, RuntimeError):
         return None
-    for leaf in PROTECTED_LEAVES:
+    for leaf, candidate in candidates.items():
         try:
-            if (home / leaf).resolve() == target:
+            if candidate.resolve() == target:
                 return leaf
         except (OSError, RuntimeError):
             continue
@@ -328,8 +339,8 @@ def record(leaf: str, content: bytes, *, strict: bool = False) -> None:
     try:
         # Owner-only on BOTH levels: parents=True would create config-provenance with
         # the umask default, which test_owner_only_boot refuses.
-        (config_dir() / RECORD_DIR_LEAF).mkdir(mode=_DIR_MODE, exist_ok=True)
-        _endorsed_dir().mkdir(mode=_DIR_MODE, exist_ok=True)
+        _record_dir(leaf).mkdir(mode=_DIR_MODE, exist_ok=True)
+        _endorsed_dir(leaf).mkdir(mode=_DIR_MODE, exist_ok=True)
         # Contents synced: after a crash an empty copy would be served over the intact leaf.
         # The folder is not, so this rename is never forced to the disk ahead of the leaf's own.
         # shortcut: left unsynced on the loop thread until every load reaching here is off it.
@@ -641,7 +652,7 @@ _INFLIGHT_SUBDIR = "inflight"
 
 
 def _inflight_path(leaf: str) -> Path:
-    return config_dir() / RECORD_DIR_LEAF / _INFLIGHT_SUBDIR / f"{leaf}.sha256"
+    return _record_dir(leaf) / _INFLIGHT_SUBDIR / f"{leaf}.sha256"
 
 
 def _mark_inflight(leaf: str, prior: bytes | None) -> None:
@@ -697,7 +708,7 @@ def adopt_interrupted_save() -> None:
     # Function-local: loader_document imports this module.
     from kiro_crew.config.loader_document import try_config_write_lock
 
-    with try_config_write_lock(config_dir() / leaf) as locked:
+    with try_config_write_lock(config_leaf_path(config_dir(), leaf)) as locked:
         if not locked:
             return
         digest = _inflight_digest(leaf)
@@ -913,7 +924,7 @@ def _adopt(leaf: str, expected: bytes | None, reason: str) -> bytes | None:
     # imports this module.
     from kiro_crew.config.loader_document import try_config_write_lock
 
-    with try_config_write_lock(config_dir() / leaf) as locked:
+    with try_config_write_lock(config_leaf_path(config_dir(), leaf)) as locked:
         if not locked:
             return None
         disk = _disk_bytes(leaf)
@@ -1087,7 +1098,7 @@ def adopt_unendorsed() -> None:
         if os.path.lexists(_endorsed_path(leaf)):
             continue
         try:
-            content = _read_regular(config_dir() / leaf)
+            content = _read_regular(config_leaf_path(config_dir(), leaf))
         except OSError:
             continue
         if content.startswith(codecs.BOM_UTF8) or b"\r" in content:
@@ -1100,8 +1111,8 @@ def adopt_unendorsed() -> None:
         staging = target.with_name(f".{leaf}.{secrets.token_hex(8)}.adopt")
         created = False
         try:
-            (config_dir() / RECORD_DIR_LEAF).mkdir(mode=_DIR_MODE, exist_ok=True)
-            _endorsed_dir().mkdir(mode=_DIR_MODE, exist_ok=True)
+            _record_dir(leaf).mkdir(mode=_DIR_MODE, exist_ok=True)
+            _endorsed_dir(leaf).mkdir(mode=_DIR_MODE, exist_ok=True)
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
             fd = os.open(staging, flags, _FILE_MODE)
             created = True
@@ -1386,7 +1397,7 @@ REMOVED_SIGNATURE = "removed"
 def _disk_bytes(leaf: str) -> bytes | None:
     """The on-disk bytes of *leaf*, or ``None`` when it is missing or cannot be read."""
     try:
-        return _read_regular(config_dir() / leaf)
+        return _read_regular(config_leaf_path(config_dir(), leaf))
     except OSError:
         return None
 

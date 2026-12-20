@@ -102,13 +102,15 @@ def _account_name(uid: int) -> str:
 
 def _checked_paths(home: Path) -> tuple[Path, ...]:
     from kiro_crew.members import MEMBERS_DIR_NAME
+    from kiro_crew.memory_generation import memory_home
     from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 
+    memory = memory_home(home)
     return (
         home,
-        home / "config.json",
+        memory / "config.json",
         home / MEMBERS_DIR_NAME,
-        home / MEMORY_STORES_DIR_NAME,
+        memory / MEMORY_STORES_DIR_NAME,
     )
 
 

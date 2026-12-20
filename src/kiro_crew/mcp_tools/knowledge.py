@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import mcp_core
+from kiro_crew.config.document_paths import base_config_path
 from kiro_crew.knowledge import store as knowledge_store
 from kiro_crew.mcp_tools.catalog.knowledge import (  # noqa: F401
     schemas,
@@ -93,7 +94,7 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
     # knowledge DB (or its -wal) or config.json changes (see
     # _get_knowledge_search). Avoids the per-call schema/migrate/graph-load
     # and the embedder availability probe.
-    cfg_path = Path(mcp_core.config_dir()) / "config.json"
+    cfg_path = base_config_path(Path(mcp_core.config_dir()))
     store, embedder = mcp_core._get_knowledge_search(db_path, cfg_path)
     try:
         return _search(store, embedder, query, limit, source_id, namespace)

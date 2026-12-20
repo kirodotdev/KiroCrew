@@ -27,9 +27,11 @@ import functools
 import json
 import logging
 import os
+import stat
 import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from kiro_crew.atomic_write import rewrite_in_place
@@ -42,6 +44,7 @@ PREVIEW_ENV = "KIROCREW_SHARED_CREW_PREVIEW"
 _LOCK = threading.Lock()
 #: The stored choice as read at gateway start; ``None`` until then.
 _boot_stored: bool | None = None
+_boot_personal = False
 
 
 def env_override() -> bool:
@@ -49,7 +52,7 @@ def env_override() -> bool:
     return os.environ.get(PREVIEW_ENV, "") == "1"
 
 
-def _path() -> Any:
+def _path() -> Path:
     # Deferred: this module is imported on the gateway boot path, which must
     # not pull ``config.loader`` in with it.
     from kiro_crew.config.loader import shared_crew_preview_path
@@ -57,16 +60,82 @@ def _path() -> Any:
     return shared_crew_preview_path()
 
 
+def _unique_fields(fields: list[tuple[str, Any]]) -> dict[str, Any]:
+    record = dict(fields)
+    if len(record) != len(fields):
+        raise ValueError("duplicate preview field")
+    return record
+
+
+def _record(path: Path, *, personal: bool) -> Any:
+    # The switch is rewritten in place. Never wait on a special file. For a
+    # personal operation require the same single-link regular file the writer
+    # accepts; the ordinary preview reader retains its existing on/off rules.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    if personal:
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+    with open(path, "rb", opener=lambda name, mode: os.open(name, mode | flags)) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("not a regular preview record")
+        if personal and (info.st_nlink != 1 or not os.path.samestat(info, path.lstat())):
+            raise ValueError("aliased preview record")
+        return json.loads(
+            stream.read().decode("utf-8"), object_pairs_hook=_unique_fields if personal else None
+        )
+
+
 def read_stored() -> bool:
     """The owner's stored choice. Only a JSON ``true`` is on; anything else is off."""
     try:
-        raw = json.loads(_path().read_text(encoding="utf-8"))
+        raw = _record(_path(), personal=False)
     except FileNotFoundError:
         return False
     except Exception:  # noqa: BLE001 -- an unreadable record reads as the default
         logger.debug("shared_crew_preview.json unreadable; reading as off", exc_info=True)
         return False
     return isinstance(raw, dict) and raw.get("enabled") is True
+
+
+def _personal_on_disk() -> bool:
+    """Require the documented off state and no retained Shared Crew access state."""
+    try:
+        path = _path()
+        if not stat.S_ISDIR(path.parent.lstat().st_mode):
+            return False
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            pass  # A genuinely absent leaf is the documented default.
+        else:
+            record = _record(path, personal=True)
+            # The sandbox precreator publishes {}. Empty/truncated bytes,
+            # unknown fields, non-booleans, and duplicate keys prove nothing.
+            if record != {} and not (
+                isinstance(record, dict)
+                and record.keys() == {"enabled"}
+                and record["enabled"] is False
+            ):
+                return False
+        # Switching the preview off does not make existing memories personal.
+        # Presence of either transport's access/invite store suffices; never
+        # read a credential, or treat a revoked or corrupt invite as no history.
+        vault = path.parent / ".vault"
+        try:
+            mode = vault.lstat().st_mode
+        except FileNotFoundError:
+            return True
+        if not stat.S_ISDIR(mode):
+            return False
+        for leaf in ("shared-crew-tailscale", "shared-crew-ssm"):
+            try:
+                (vault / leaf).lstat()
+            except FileNotFoundError:
+                continue
+            return False
+        return True
+    except Exception:  # noqa: BLE001 -- cannot establish a personal home
+        return False
 
 
 #: Serializes the owner's writes; the route is the only writer.
@@ -87,10 +156,11 @@ def write_stored(enabled: bool) -> None:
 
 def snapshot_at_start() -> bool:
     """Read the stored choice once and keep it for this process; later calls return it."""
-    global _boot_stored
+    global _boot_stored, _boot_personal
     with _LOCK:
         if _boot_stored is None:
             _boot_stored = read_stored()
+            _boot_personal = not _boot_stored and _personal_on_disk()
         return _boot_stored
 
 
@@ -101,6 +171,11 @@ def preview_enabled() -> bool:
     started.
     """
     return env_override() or snapshot_at_start()
+
+
+def personal_memory_allowed() -> bool:
+    """Personal export/restore requires a known-off home both at boot and now."""
+    return not preview_enabled() and _boot_personal and _personal_on_disk()
 
 
 @dataclass(frozen=True)
@@ -140,9 +215,10 @@ def current_setting() -> PreviewSetting:
 
 def reset_for_tests() -> None:
     """Forget the boot snapshot so the next read takes a fresh one."""
-    global _boot_stored
+    global _boot_stored, _boot_personal
     with _LOCK:
         _boot_stored = None
+        _boot_personal = False
 
 
 def preview_only(handler: Callable[[Any], Awaitable[Any]]) -> Callable[[Any], Awaitable[Any]]:
@@ -176,6 +252,7 @@ __all__ = [
     "current_setting",
     "env_override",
     "no_maintenance",
+    "personal_memory_allowed",
     "preview_enabled",
     "preview_only",
     "read_stored",

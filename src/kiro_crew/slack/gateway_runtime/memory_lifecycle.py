@@ -228,6 +228,13 @@ def _start_memory_after_ready(self: GatewayOrchestrator) -> None:
         self._auto_migrate_task = asyncio.create_task(self._auto_migrate_memory())
         self._background_tasks.add(self._auto_migrate_task)
         self._auto_migrate_task.add_done_callback(self._background_tasks.discard)
+    dashboard_state = getattr(self, "dashboard_state", None)
+    if dashboard_state is not None:
+        # The dashboard's one-time memory load (handlers/memory_cloud_restore.py) stays
+        # out of the boot migration's way, as a sync round does.
+        dashboard_state._memory_boot_migrating = lambda: (
+            self._auto_migrate_task is not None and not self._auto_migrate_task.done()
+        )
     if self._memory_repair_task is None:
         self._memory_repair_task = asyncio.create_task(self._repair_member_memory())
         self._background_tasks.add(self._memory_repair_task)
@@ -567,10 +574,12 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
     """Run one paced repair loop across already-open V1 and V2 stores.
 
     Each visit also gives Dreaming (``memory.dream``) its turn; with the flag off
-    that reads the flag and nothing else.
+    that reads the flag and nothing else. Memory cloud sync
+    (``memory_cloud_sync.service``) gets its turn too and runs a round when one is due.
     """
     from kiro_crew import memory_dream
     from kiro_crew.executors import memory_background_executor
+    from kiro_crew.memory_cloud_sync import service as memory_cloud_sync
 
     def start_graph_build() -> None:
         # The memory graph's layout of each store with memories, open in this
@@ -663,6 +672,13 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
             raise
         except Exception:
             logger.warning("Dreaming visit deferred", exc_info=True)
+        try:
+            await memory_cloud_sync.gateway_visit(self)
+        except asyncio.CancelledError:
+            self._memory_repair_stop.set()
+            raise
+        except Exception:
+            logger.warning("Memory cloud sync visit deferred", exc_info=True)
         await asyncio.sleep(30)
 
 

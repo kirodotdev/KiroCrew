@@ -1,0 +1,311 @@
+"""The cloud memory picker's boundary: only the host owner, only before first start."""
+
+import json
+import os
+import sys
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from kiro_crew import cli
+from kiro_crew import cli_setup_restore as picker
+from kiro_crew.mcp_caller import SOURCE_PROTECTED, OwnIdentity
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    home = tmp_path / "signed-in"
+    home.mkdir(mode=0o700)
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    terminal = SimpleNamespace(isatty=lambda: True)
+    monkeypatch.setattr(
+        picker, "sys", SimpleNamespace(stdin=terminal, stdout=SimpleNamespace(isatty=lambda: True))
+    )
+    monkeypatch.setattr(picker.sandbox_launch_mark, "launched_in_sandbox", lambda: False)
+    monkeypatch.setattr(picker, "agent_confinement_evidence", lambda: None)
+    monkeypatch.setattr(picker.workload_identity, "active", lambda: False)
+    monkeypatch.setattr(picker, "resolve_own_identity", OwnIdentity)
+    monkeypatch.setattr(picker, "boot_platform", lambda cfg: None)
+    monkeypatch.setattr(picker, "KiroCrewConfig", SimpleNamespace(load=lambda: object()))
+
+    store = Mock()
+    store.signin_generation.return_value = "original"
+    store.refresh_rejected_strict.return_value = None
+    store.refused_in_process.return_value = False
+    store.resolve.return_value.is_usable.return_value = True
+    locked = []
+
+    def with_lock(action):
+        assert not locked
+        locked.append(True)
+        try:
+            action()
+        finally:
+            locked.pop()
+
+    store.with_signout_lock.side_effect = with_lock
+    monkeypatch.setattr(picker, "default_token_store", lambda: store)
+    remote = SimpleNamespace(
+        list_instances=Mock(return_value={"id-1": "Laptop", "id-2": "Workstation"}),
+        restore_instance=Mock(return_value=7),
+    )
+    monkeypatch.setitem(sys.modules, "kiro_crew.memory_cloud_sync.restore", remote)
+    return SimpleNamespace(
+        remote=remote, store=store, target=tmp_path / "new-home", home=home, locked=locked
+    )
+
+
+def test_actual_setup_dispatch_picks_before_setup_writes(setup, monkeypatch, capsys):
+    def list_instances():
+        assert setup.locked and not setup.target.exists()
+        return {"id-1": "Laptop", "id-2": "Workstation"}
+
+    def choose(_):
+        assert not setup.locked and not setup.target.exists()
+        return "2"
+
+    def install(instance_id, *, destination):
+        assert setup.locked and instance_id == "id-2"
+        assert destination == setup.target and not destination.exists()
+        assert os.environ["KIROCREW_HOME"] == str(setup.home)
+        destination.mkdir(mode=0o700)
+        return 7
+
+    setup.remote.list_instances.side_effect = list_instances
+    setup.remote.restore_instance.side_effect = install
+    monkeypatch.setattr("builtins.input", choose)
+    monkeypatch.setattr(sys, "argv", ["kirocrew", "setup", "--restore-memory", "new-home"])
+    for writer in (
+        "_detect_project_dir",
+        "ensure_data_home",
+        "_setup_cli_logging",
+        "_lazy_command",
+    ):
+        monkeypatch.setattr(
+            cli, writer, lambda *args: pytest.fail("entered the normal setup prologue")
+        )
+    cli.main()
+    shown = capsys.readouterr().out
+    assert "2. Workstation" in shown and "Restored 7 memory records" in shown
+    assert "id-2" not in shown and str(setup.target) not in shown
+    assert setup.target.is_dir() and not list(setup.home.iterdir())
+
+
+@pytest.mark.parametrize(
+    "denial",
+    [
+        "stdin",
+        "stdout",
+        "sandbox",
+        "confinement",
+        "session",
+        "broken-identity",
+        "protected",
+        "workload",
+        "policy",
+        "no-login",
+        "unmarked-login",
+        "expired",
+        "rejected-refresh",
+    ],
+)
+def test_denied_before_any_cloud_call(denial, setup, monkeypatch):
+    if denial in {"stdin", "stdout"}:
+        monkeypatch.setattr(getattr(picker.sys, denial), "isatty", lambda: False)
+    elif denial == "sandbox":
+        monkeypatch.setattr(picker.sandbox_launch_mark, "launched_in_sandbox", lambda: True)
+    elif denial == "confinement":
+        monkeypatch.setattr(picker, "agent_confinement_evidence", lambda: "confined")
+    elif denial in {"session", "broken-identity", "protected"}:
+        identities = {
+            "session": OwnIdentity(session_key="agent"),
+            "broken-identity": OwnIdentity(failed=True),
+            "protected": OwnIdentity(source=SOURCE_PROTECTED),
+        }
+        monkeypatch.setattr(picker, "resolve_own_identity", lambda: identities[denial])
+    elif denial == "workload":
+        monkeypatch.setattr(picker.workload_identity, "active", lambda: True)
+    elif denial == "policy":
+        monkeypatch.setattr(
+            picker, "boot_platform", Mock(side_effect=ValueError("private diagnostic"))
+        )
+    elif denial == "no-login":
+        setup.store.resolve.return_value = None
+    elif denial == "unmarked-login":
+        setup.store.signin_generation.return_value = ""
+    elif denial == "expired":
+        setup.store.resolve.return_value.is_usable.return_value = False
+    else:
+        setup.store.refresh_rejected_strict.return_value = object()
+    with pytest.raises(SystemExit) as refused:
+        picker.restore_memory("new-home")
+    assert "private diagnostic" not in str(refused.value)
+    setup.remote.list_instances.assert_not_called()
+    setup.remote.restore_instance.assert_not_called()
+    assert not setup.target.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("save_fails", [False, True], ids=["saved", "vault-write-failed"])
+async def test_restore_requires_dashboard_login_to_finish(setup, monkeypatch, save_fails):
+    from test_kas_login_api import _FakeRequest
+    from test_kas_login_profile_choice import _START, _three_profiles, _token
+    from test_kas_login_service import _begin_oidc, _FakeResp, _service
+
+    from kiro_crew.auth.store import TokenStore, TokenStoreError
+    from kiro_crew.dashboard.handlers import kas_login
+    from kiro_crew.memory_cloud_sync import restore_live
+
+    # Use a fresh reader of the same on-disk vault, as a separate terminal would.
+    monkeypatch.setattr(picker, "default_token_store", lambda: TokenStore(setup.home))
+    setup.remote.list_instances.return_value = {}
+    setup.remote._login = AsyncMock()
+    responses = [_FakeResp(400, {"error": "authorization_pending"}), _token(), *_three_profiles()]
+    service, _ = _service(setup.home, responses)
+    monkeypatch.setattr(kas_login, "_audit", AsyncMock())
+    begun = await _begin_oidc(service, monkeypatch, "idc", start_url=_START)
+
+    async def poll(**fields):
+        request = _FakeRequest(service, {"login_id": begun["login_id"], **fields})
+        response = await kas_login.api_kas_login_poll(request)
+        assert response.status == 200
+        return json.loads(response.text)
+
+    async def assert_refused():
+        assert TokenStore(setup.home).resolve() is None
+        with pytest.raises(SystemExit, match="Sign in with"):
+            picker.restore_memory("new-home")
+        with pytest.raises(restore_live.LoadRefused) as denied:
+            await restore_live._pinned_login()
+        assert denied.value.code == "not_signed_in"
+        setup.remote._login.assert_not_awaited()
+        setup.remote.list_instances.assert_not_called()
+        setup.remote.restore_instance.assert_not_called()
+        assert not setup.target.exists()
+
+    try:
+        assert (await poll())["status"] == "pending"
+        await assert_refused()
+        choice = await poll()
+        assert choice["status"] == "choose_profile"
+        await assert_refused()  # The service now has a token, but only in memory.
+        if save_fails:
+            monkeypatch.setattr(service._store, "save", Mock(side_effect=TokenStoreError()))
+        result = await poll(profile_arn=choice["selected"])
+        generation = TokenStore(setup.home).signin_generation()
+        assert generation  # The generation moves even when the following save fails.
+        if save_fails:
+            assert result == {"status": "error", "code": "token_store_failed"}
+            await assert_refused()
+        else:
+            assert result["status"] == "authorized"
+            picker.restore_memory("new-home")
+            setup.remote.list_instances.assert_called_once_with()
+            assert (await restore_live._pinned_login())[0] == generation
+            setup.remote._login.assert_awaited_once_with()
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("name", ["signed-in", "../new", "a/b", "", "AUX", "new-home"])
+def test_existing_or_unusable_destination_never_lists(setup, name):
+    setup.target.mkdir()  # Even an empty directory is already claimed.
+    with pytest.raises(SystemExit):
+        picker.restore_memory(name)
+    setup.remote.list_instances.assert_not_called()
+    assert setup.target.is_dir()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode and symlink boundary")
+@pytest.mark.parametrize(
+    "kind", ["dangling-link", "foreign-owner", "writable-parent", "nonprivate-home"]
+)
+def test_untrusted_paths_never_list(setup, kind, monkeypatch):
+    if kind == "dangling-link":
+        setup.target.symlink_to(setup.target.with_name("missing"))
+    elif kind == "foreign-owner":
+        monkeypatch.setattr(os, "geteuid", lambda: setup.home.stat().st_uid + 1)
+    elif kind == "writable-parent":
+        setup.home.parent.chmod(0o770)
+    else:
+        setup.home.chmod(0o755)
+    with pytest.raises(SystemExit):
+        picker.restore_memory("new-home")
+    setup.remote.list_instances.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "change", ["switched", "signed-out", "claimed", "cancel", "bad-choice", "eof", "interrupt"]
+)
+def test_no_restore_after_prompt_without_same_authorized_choice(change, setup, monkeypatch):
+    def answer(_):
+        if change == "switched":
+            setup.store.signin_generation.return_value = "other"
+        if change == "signed-out":
+            setup.store.resolve.return_value = None
+        if change == "claimed":
+            setup.target.mkdir()
+            (setup.target / "gateway.lock").touch()
+        if change == "eof":
+            raise EOFError
+        if change == "interrupt":
+            raise KeyboardInterrupt
+        return {"cancel": "", "bad-choice": "id-1"}.get(change, "1")
+
+    monkeypatch.setattr("builtins.input", answer)
+    if change == "cancel":
+        picker.restore_memory("new-home")
+    else:
+        with pytest.raises(SystemExit):
+            picker.restore_memory("new-home")
+    setup.remote.list_instances.assert_called_once_with()
+    setup.remote.restore_instance.assert_not_called()
+    assert (setup.target / "gateway.lock").exists() == (change == "claimed")
+
+
+def test_empty_listing_does_not_initialize_a_new_instance(setup, capsys):
+    setup.remote.list_instances.return_value = {}
+    picker.restore_memory("new-home")
+    assert "No Crew memory backups" in capsys.readouterr().out
+    setup.remote.restore_instance.assert_not_called()
+    assert not setup.target.exists()
+
+
+def test_cloud_diagnostics_and_unsafe_labels_do_not_reach_terminal(setup, monkeypatch, capsys):
+    setup.remote.list_instances.return_value = {
+        "opaque-id": "https://service.invalid/private?token=SECRET",
+        "another-id": "/home/user/file",
+        "third-id": "a\x1b[2J",
+    }
+    setup.remote.restore_instance.side_effect = RuntimeError(
+        "/secret https://service.invalid/private?token=SECRET"
+    )
+    monkeypatch.setattr("builtins.input", lambda _: "1")
+    with pytest.raises(SystemExit) as error:
+        picker.restore_memory("new-home")
+    output = capsys.readouterr().out + str(error.value)
+    assert output.count("Unnamed instance") == 3
+    for private in ("opaque-id", "/home/user", "https://", "SECRET", "/secret", "\x1b"):
+        assert private not in output
+
+
+def test_other_setup_flags_refused_before_listing(setup, monkeypatch):
+    monkeypatch.setattr(
+        sys, "argv", ["kirocrew", "setup", "--restore-memory", "new-home", "--clean"]
+    )
+    with pytest.raises(SystemExit) as refused:
+        cli.main()
+    assert refused.value.code == 2
+    setup.remote.list_instances.assert_not_called()
+    assert not setup.target.exists()
+
+
+def test_same_named_instances_remain_distinguishable(setup, monkeypatch, capsys):
+    left, right = "a" * 32, "b" * 32
+    setup.remote.list_instances.return_value = {left: "Laptop", right: "Laptop"}
+    monkeypatch.setattr("builtins.input", lambda _: "2")
+    picker.restore_memory("new-home")
+    output = capsys.readouterr().out
+    assert f"Laptop ({left})" in output and f"Laptop ({right})" in output
+    setup.remote.restore_instance.assert_called_once_with(right, destination=setup.target)

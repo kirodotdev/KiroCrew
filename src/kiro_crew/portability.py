@@ -854,7 +854,10 @@ def apply_import_zip(
             ) from exc
         raise zipfile.BadZipFile("Invalid zip file") from exc
 
+    from kiro_crew.archive_layout import archive_write_admission, require_writable_archive_layout
+
     mc = _mc_dir()
+    require_writable_archive_layout(mc)
     # Asked once, at the top, before anything is extracted or written. Both branches
     # below mutate the data home, and the merge branch writes core files with
     # shutil.copy2 BEFORE it reaches the first tree call -- so gating inside the tree
@@ -909,7 +912,10 @@ def apply_import_zip(
         raise ValueError("import staging directory is not a real directory")
     private_staging.mkdir(mode=0o700, exist_ok=True)
     platform_compat.restrict_dir_to_owner(private_staging)
-    with tempfile.TemporaryDirectory(dir=str(private_staging)) as work_str:
+    with (
+        archive_write_admission(mc),
+        tempfile.TemporaryDirectory(dir=str(private_staging)) as work_str,
+    ):
         work = Path(work_str)
         platform_compat.restrict_dir_to_owner(work)
 
@@ -1114,6 +1120,7 @@ def apply_import_zip(
             if "ui-prefs.json" in vetted_settings:
                 summary["ui_prefs_restored"] = True
         else:
+            require_writable_archive_layout(mc)  # A generation may have arrived while extracting.
             if (snap / "memory.db").is_file():
                 if not (mc / "memory.db").is_file():
                     # Pinned, not copy2: see `_install_core_file_if_absent`.
@@ -1378,8 +1385,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _archive_agent_templates,
         _clip,
         _declared,
+        _export_template_refs,
         _installed_specs,
         _installed_template_names,
+        _template_refs,
         _template_refs_in_spec,
         _vet_bundled_template,
     )

@@ -1064,6 +1064,7 @@ STARTUP_SWEEP_STORES: tuple[str, ...] = (
     "memory_index.db*",
     "skill_search_index.sqlite3*",
     "memory_stores",
+    "memory-generation",
     "backups",
     "workspace/memory",
     "workspace/knowledge",

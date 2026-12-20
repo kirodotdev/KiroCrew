@@ -12,6 +12,7 @@ from pathlib import Path
 
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config import migration as _migration
+from kiro_crew.config.document_paths import base_config_path
 from kiro_crew.config.loader_document import (
     _invalidate_config_cache,
     _lock_target,
@@ -30,7 +31,7 @@ logger = logging.getLogger("kiro_crew.config.loader")
 
 
 def _inside_data_home(path: Path) -> bool:
-    """Whether *path* lives in ``config_dir()``, the one directory we own.
+    """Whether *path* lives beside the canonical base config.
 
     ``load()`` reads whatever ``config_path()`` resolves to, and callers can
     redirect that at a file they own -- tests and embedders point it at a
@@ -51,8 +52,8 @@ def _inside_data_home(path: Path) -> bool:
     as foreign, since acting on a failed check is the worse error.
     """
     try:
-        return path.parent.resolve() == config_dir().resolve()
-    except OSError:
+        return path.parent.resolve() == base_config_path(config_dir()).parent.resolve()
+    except (OSError, RuntimeError):
         return False
 
 
@@ -61,9 +62,9 @@ def _write_migration_backup(path: Path) -> None:
 
     The copy is gated on :func:`_inside_data_home`, which explains the orphan
     problem the gate exists for. In production the config always lives there
-    (``config_path()`` is ``config_dir() / "config.json"``), which keeps the real
-    backup exactly where it has always been; for a redirected path we write
-    nothing rather than litter a directory belonging to someone else.
+    and its backup belongs beside it, including in a restored generation.
+    For a redirected path we write nothing rather than litter a directory belonging
+    to someone else.
 
     Only the LOCATION decision is contained here. A failing copy still
     propagates, because the caller's ``except`` is what skips the migration

@@ -58,7 +58,23 @@ if ! ACTIVE_HOME=$(python3 -c 'from kiro_crew.config.paths import ensure_data_ho
     echo "[entrypoint] WARNING: could not resolve the data home via kiro_crew" \
          "(broken install?); defaulting to $ACTIVE_HOME." >&2
 fi
-CONFIG="$ACTIVE_HOME/config.json"
+# The mask is permanent. Its existence alone does not retire config.json.
+# Delegate selection to the backend; never seed a restored or redirected file.
+LEGACY_CONFIG="$ACTIVE_HOME/config.json"
+CONFIG="$LEGACY_CONFIG"
+if [ -e "$ACTIVE_HOME/memory-generation" ] || [ -L "$ACTIVE_HOME/memory-generation" ]; then
+    CONFIG=$(python3 -c 'from pathlib import Path; import sys; from kiro_crew.config.document_paths import base_config_path; print(base_config_path(Path(sys.argv[1])))' "$ACTIVE_HOME")
+    case "$CONFIG" in
+        "$LEGACY_CONFIG") ;;
+        "$ACTIVE_HOME/memory-generation/active/config.json")
+            [ -f "$CONFIG" ] || { echo "[entrypoint] Missing restored base configuration." >&2; exit 1; } ;;
+        *) echo "[entrypoint] Unexpected base configuration path." >&2; exit 1 ;;
+    esac
+fi
+if [ -L "$CONFIG" ] || { [ -e "$CONFIG" ] && [ ! -f "$CONFIG" ]; }; then
+    echo "[entrypoint] Refusing a redirected or non-regular base configuration." >&2
+    exit 1
+fi
 ENV_FILE="$ACTIVE_HOME/.env"
 
 # ── 1. Credential sync: env -> .env file, then scrub ─────────────────────
@@ -77,7 +93,11 @@ for KEY in $CRED_KEYS $JIRA_DYNAMIC; do
     VAL=$(eval "printf '%s' \"\${$KEY:-}\"")
     if [ -n "$VAL" ]; then
         mkdir -p "$ACTIVE_HOME"
-        TMP="$ENV_FILE.tmp.$$"
+        if [ -L "$ENV_FILE" ] || { [ -e "$ENV_FILE" ] && [ ! -f "$ENV_FILE" ]; }; then
+            echo "[entrypoint] Refusing a redirected or non-regular credential file." >&2
+            exit 1
+        fi
+        TMP=$(mktemp "$ENV_FILE.tmp.XXXXXXXX")
         if [ -f "$ENV_FILE" ]; then
             # grep exit 1 just means "no line for this key yet" — fine.
             # Exit >=2 is a read/I/O failure: proceeding would replace the
@@ -146,7 +166,7 @@ esac
 # The resolver above has resolved the data home, so $CONFIG is authoritative:
 # present means operator-owned state (never rewrite), absent means genuine
 # first run.
-if [ -f "$CONFIG" ]; then
+if [ "$CONFIG" != "$LEGACY_CONFIG" ] || [ -f "$CONFIG" ]; then
     # The overlay wins over config.json, so a switch it sets is changed there.
     KAS_KEY_SET="kirocrew config set agent.kas_api_key_sign_in true"
     case "$KAS_KEY_VERDICT" in
@@ -165,7 +185,11 @@ if [ -f "$CONFIG" ]; then
                  "Until then chats ignore the key, because agent.kas_api_key_sign_in is not true."
             ;;
     esac
-    if ! grep -q sandbox_allow_unsandboxed_exec "$CONFIG"; then
+    if [ "$CONFIG" != "$LEGACY_CONFIG" ]; then
+        # The backend already checked the published base. No first-run action is
+        # possible here; do not reopen it by name or write anything alongside it.
+        echo "[entrypoint] Using restored base configuration at $CONFIG."
+    elif ! grep -q sandbox_allow_unsandboxed_exec "$CONFIG"; then
         echo "[entrypoint] Note: agent.sandbox_allow_unsandboxed_exec is not set in $CONFIG." \
              "If agent commands are refused (no sandbox backend under this runtime's" \
              "seccomp profile), either permit user namespaces via a custom seccomp" \
@@ -180,7 +204,7 @@ else
     # refusal, so "auto" is the floor for all three container postures.
     if python3 -c 'from kiro_crew.sandbox import detect_backend; raise SystemExit(0 if detect_backend() != "none" else 1)' 2>/dev/null; then
         mkdir -p "$ACTIVE_HOME"
-        printf '{"agent": {"sandbox": "auto"%s}}\n' "$KAS_KEY_SEED" > "$CONFIG"
+        (umask 077; set -C; printf '{"agent": {"sandbox": "auto"%s}}\n' "$KAS_KEY_SEED" > "$LEGACY_CONFIG")
         echo "[entrypoint] First run: inner sandbox backend available — seeded" \
              "$CONFIG with agent.sandbox=auto so agent subprocesses run" \
              "namespace-isolated from gateway credentials."
@@ -192,7 +216,7 @@ else
         # isolation boundary, but agent subprocesses share the container
         # user and can read gateway-owned files.
         mkdir -p "$ACTIVE_HOME"
-        printf '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": true%s}}\n' "$KAS_KEY_SEED" > "$CONFIG"
+        (umask 077; set -C; printf '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": true%s}}\n' "$KAS_KEY_SEED" > "$LEGACY_CONFIG")
         echo "[entrypoint] First run: NO inner sandbox backend under this runtime's" \
              "seccomp policy; KIROCREW_ALLOW_UNSANDBOXED=1 given — seeded $CONFIG" \
              "with sandbox=auto + sandbox_allow_unsandboxed_exec=true. Agent" \
@@ -203,7 +227,7 @@ else
         # sandbox=auto (without the opt-out) makes the exec guard REFUSE
         # agent commands; the gateway and channel bots run fine.
         mkdir -p "$ACTIVE_HOME"
-        printf '{"agent": {"sandbox": "auto"%s}}\n' "$KAS_KEY_SEED" > "$CONFIG"
+        (umask 077; set -C; printf '{"agent": {"sandbox": "auto"%s}}\n' "$KAS_KEY_SEED" > "$LEGACY_CONFIG")
         echo "[entrypoint] First run: NO inner sandbox backend under this runtime's" \
              "seccomp policy. Seeded $CONFIG with sandbox=auto: agent command" \
              "execution is DISABLED (fail-closed) until you choose one of:" \

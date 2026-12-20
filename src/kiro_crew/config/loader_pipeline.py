@@ -434,7 +434,7 @@ def read_config_document() -> ConfigDocument:
     # observing the files rather than when it finished. See
     # next_config_load_ticket and publish_autocompact_pct.
     ticket = next_config_load_ticket()
-    path = config_path()
+    path, local_path = config_path(), config_local_path()
 
     # Hot-path cache: reuse the validated, merged dict when neither config
     # file has changed since the last load. Skips read + json.loads +
@@ -446,7 +446,9 @@ def read_config_document() -> ConfigDocument:
     # the pre-read TOCTOU fingerprint. load() runs on the event loop, so a
     # second pass would be filesystem I/O there for information already in
     # hand.
-    fp = _config_fingerprint()
+    # Stat the very paths this read will open. A publication between two independent
+    # resolutions must not cache retired bytes under the active base fingerprint.
+    fp = _config_fingerprint(path, local_path)
     # Data and sidecar come from ONE lock hold: fetched separately, a save()
     # on another thread could clear the cache between the two and hand this
     # load a merged document with an EMPTY base shadow — which would then be
@@ -579,7 +581,6 @@ def read_config_document() -> ConfigDocument:
 
     # Deep-merge config.local.json overlay (user-owned, never touched by setup)
     local_data: dict = {}
-    local_path = config_local_path()
     # Same read as the base file; a name that is not a regular file is no overlay.
     local_seen: list[bytes] = []
     local_doc: bytes | None = None

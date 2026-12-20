@@ -24,6 +24,7 @@ from datetime import timezone
 from pathlib import Path, PurePosixPath
 
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
+from kiro_crew.archive_layout import ArchiveLayout, is_memory_shadow
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
@@ -160,6 +161,7 @@ def _estimate_selected_bytes(mc: Path, selected: list[str]) -> tuple[int, int]:
     # Imported here: `portability` imports the snapshot facade at module load.
     from kiro_crew.portability import REBUILDABLE_DIRS
 
+    layout = ArchiveLayout(mc, backs_up_memory="memory" in selected or "workspace" in selected)
     total = 0
     unreadable = 0
     seen: set[str] = set()
@@ -219,34 +221,37 @@ def _estimate_selected_bytes(mc: Path, selected: list[str]) -> tuple[int, int]:
     for comp in selected:
         spec = COMPONENTS[comp]
         for f in spec.files:
-            _count(mc / f)
+            _count(layout.root(f) / component_source(mc, f))
         trees.extend(_staged_trees(mc, comp))
     # A tree covered by an ANCESTOR in the selection is dropped, as in staging: `seen`
     # dedupes bytes but not refusals, and the shared subtree is walked only once.
-    covered = set(trees)
-    for tree in trees:
-        if any(
-            other != tree and PurePosixPath(tree).is_relative_to(PurePosixPath(other))
-            for other in covered
-        ):
-            continue
-        root = mc / tree
+    for tree in layout.uncovered(layout.expand(trees)):
+        # Where the tree is read from: the active memory generation holds the memory
+        # documents of a home that has one. Entries stay keyed by the staged name.
+        source_root = layout.root(tree)
+        root = source_root / tree
         # A tree reached through a link, at its root or a folder above it, is not walked:
-        # it is left to staging's `safe_tree_root`. Tested from the home down, so no lstat
-        # passes through a link already found.
+        # it is left to staging's `safe_tree_root`. Tested from the source root down, so no
+        # lstat passes through a link already found.
         parts = PurePosixPath(tree).parts
         if any(
-            pinned_fs.is_reparse_point(mc.joinpath(*parts[:i])) for i in range(1, len(parts) + 1)
+            pinned_fs.is_reparse_point(source_root.joinpath(*parts[:i]))
+            for i in range(1, len(parts) + 1)
         ):
             continue
-        ignore = _staging_ignore(tree, root)
+        ignore = _staging_ignore(tree, root, split_workspace=layout.split)
         # Directories staging leaves out: their bytes are still counted, their entries not.
         dropped: set[str] = set()
         for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_error):
+            # The memory names a generation retired from the stable workspace are not
+            # walked at all: staging reads those documents from the generation instead.
+            if layout.split and tree == "workspace" and Path(dirpath) == root:
+                dirnames[:] = [d for d in dirnames if not is_memory_shadow(d)]
+                filenames = [f for f in filenames if not is_memory_shadow(f)]
             # Reparse points pruned in place: `os.walk` skips symlinked directories but
             # descends into a Windows junction, a tree the operator did not select.
             dirnames[:] = [d for d in dirnames if not pinned_fs.is_reparse_point(Path(dirpath) / d)]
-            rel = Path(dirpath).relative_to(mc).parts
+            rel = Path(dirpath).relative_to(source_root).parts
             if dirpath in dropped:
                 left_out = {*dirnames, *filenames}
             else:
@@ -348,6 +353,7 @@ def _build_snapshot(
     arcname = root_name or name
     if selected is None:
         selected = list(COMPONENTS)
+    layout = ArchiveLayout(mc, backs_up_memory="memory" in selected or "workspace" in selected)
     # Decided once, BEFORE staging: core files alone must also consult the opt-in, and
     # the manifest's "staging" value then describes the whole archive.
     pinned = facade._staging_is_pinned(allow_unpinned=allow_unpinned, what="data home")
@@ -358,7 +364,9 @@ def _build_snapshot(
 
     def _record_skip(reason: str, path: str) -> None:
         try:
-            rel = Path(path).relative_to(mc).as_posix()
+            source = Path(path)
+            root = layout.memory if source.is_relative_to(layout.memory) else mc
+            rel = source.relative_to(root).as_posix()
         except ValueError:
             rel = Path(path).name
         skipped.append({"reason": reason, "path": rel})
@@ -376,14 +384,23 @@ def _build_snapshot(
         # hardlink into plain bytes the tar screen cannot reject. Where possible each file
         # is opened relative to one data-home descriptor, so a swapped ancestor cannot
         # redirect the read (O_NOFOLLOW covers only the final name).
-        mc_fd = pinned_fs.open_dir_pinned(mc, what="data home") if pinned else None
-        try:
+        real_home = os.path.realpath(mc)
+        with ExitStack() as pins:
+            fds: dict[Path, int] = {}
+
             for comp in selected:
                 for f in COMPONENTS[comp].files:
                     # Where the file is READ from: a home whose cron store could not be
                     # moved still holds the jobs at the old location. Staged under ``f``.
                     read_as = component_source(mc, f)
-                    src = mc / read_as
+                    source_root = layout.root(f)
+                    if pinned and source_root not in fds:
+                        fds[source_root] = pinned_fs.pin_parent(
+                            layout.real_root(f, real_home), what="snapshot source root"
+                        )
+                        pins.callback(os.close, fds[source_root])
+                    mc_fd = fds.get(source_root)
+                    src = source_root / read_as
                     if mc_fd is not None:
                         # Stat through mc_fd: a link or junction is not S_ISREG, and no
                         # name is left for a swap to redirect. An absent file is not an
@@ -391,7 +408,7 @@ def _build_snapshot(
                         live_st = pinned_fs.stat_at(mc_fd, read_as)
                         if live_st is None:
                             continue
-                        if not _stat.S_ISREG(live_st.st_mode):
+                        if not _stat.S_ISREG(live_st.st_mode) or live_st.st_nlink != 1:
                             _record_skip(pinned_fs.SKIP_NOT_REGULAR, str(src))
                             continue
                     else:
@@ -402,6 +419,9 @@ def _build_snapshot(
                         # Windows junction, which `islink` misses.
                         if pinned_fs.is_reparse_point(src):
                             _record_skip(pinned_fs.SKIP_SYMLINK, str(src))
+                            continue
+                        if src.stat().st_nlink != 1:
+                            _record_skip(pinned_fs.SKIP_NOT_REGULAR, str(src))
                             continue
                     if f.endswith(".db"):
                         # A component file may sit under a subdirectory
@@ -416,8 +436,8 @@ def _build_snapshot(
                         _copy_database_consistently(
                             src,
                             stage / f,
-                            root=mc,
-                            rel_parts=PurePosixPath(f).parts,
+                            root=Path(real_home),
+                            rel_parts=(layout.prefix(f) / read_as).parts,
                             require_database=True,
                         )
                     elif mc_fd is not None:
@@ -432,9 +452,6 @@ def _build_snapshot(
                     else:
                         (stage / f).parent.mkdir(parents=True, exist_ok=True)
                         pinned_fs.copy_file_pinned(str(src), str(stage / f), on_skip=_record_skip)
-        finally:
-            if mc_fd is not None:
-                os.close(mc_fd)
         # The staged copy, never the live file: the bell keeps every note.
         staged_notes = stage / "notifications.jsonl"
         if staged_notes.is_file():
@@ -444,24 +461,25 @@ def _build_snapshot(
         # Trees. Selections overlap (`memory` names workspace/memory, `workspace` the whole
         # tree), so a tree covered by an ANCESTOR in the selection is dropped: the staging
         # primitive refuses a destination that already exists in a tree it created.
-        wanted_trees: list[tuple[str, str]] = []
+        wanted_trees: list[str] = []
         # Said here and nowhere else: the size estimate lists the same trees silently.
         app_data_left_out: list[tuple[str, bool]] = []
         for comp in selected:
-            for tree in _staged_trees(mc, comp, left_out=app_data_left_out):
+            for tree in layout.expand(_staged_trees(mc, comp, left_out=app_data_left_out)):
                 # An unsafe root FAILS the snapshot rather than being skipped: a manifest
                 # declaring a component whose tree is missing is worse than no backup.
                 # safe_tree_root returns None only for an unsafe or unresolvable root, not
                 # for an absent one, so a fresh data home passes.
-                if safe_tree_root(mc / tree, what="component root", home=mc) is None:
+                source = layout.root(tree) / tree
+                if safe_tree_root(source, what="component root", home=mc) is None:
                     # A named workspace kept on another disk behind a link is a supported
                     # placement too, so it is left out the same way `members/` is.
                     linkable = tree in _LINKABLE_TREE_ROOTS or comp in (NAMED_WORKSPACES, APP_DATA)
-                    if linkable and platform_compat.is_link_or_junction(mc / tree):
+                    if linkable and platform_compat.is_link_or_junction(source):
                         # A supported setup, not an unsafe one: recorded in the manifest
                         # as a missing component and left out, so the backup is still
                         # written and retention keeps the last bundle that holds it.
-                        _record_skip(SKIP_LINKED_TREE_ROOT, str(mc / tree))
+                        _record_skip(SKIP_LINKED_TREE_ROOT, str(source))
                         continue
                     raise UnsafeComponentRoot(
                         f"component {comp!r} names the tree {tree!r}, which does not "
@@ -469,17 +487,8 @@ def _build_snapshot(
                         f"would claim to contain {comp!r} without it -- inspect that path "
                         f"(it is usually a symlink) and re-run."
                     )
-                wanted_trees.append((comp, tree))
+                wanted_trees.append(tree)
         _report_app_data_left_out(app_data_left_out)
-        covered = {t for _, t in wanted_trees}
-        staged_trees = [
-            (comp, tree)
-            for comp, tree in wanted_trees
-            if not any(
-                other != tree and PurePosixPath(tree).is_relative_to(PurePosixPath(other))
-                for other in covered
-            )
-        ]
         # Kiro Crew's sandbox masks every crew-hidden leaf from the processes it confines (a
         # scheduled command cron, an agent's shell): Linux binds an empty stand-in over it
         # and macOS denies the read. Staging that view would ship an empty tree as if it
@@ -490,8 +499,8 @@ def _build_snapshot(
             if sandbox_launch_mark.launched_in_sandbox()
             else []
         )
-        for comp, tree in staged_trees:
-            src_dir = mc / tree
+        for tree in layout.uncovered(wanted_trees):
+            src_dir = layout.root(tree) / tree
             dst_dir = stage / tree
             tree_path = PurePosixPath(tree)
             if any(tree_path == leaf or leaf in tree_path.parents for leaf in masked):
@@ -522,7 +531,7 @@ def _build_snapshot(
                     dst_dir,
                     allow_unpinned=allow_unpinned,
                     on_skip=_record_skip,
-                    ignore=_staging_ignore(tree, src_dir),
+                    ignore=_staging_ignore(tree, src_dir, split_workspace=layout.split),
                     # `_record_skip` puts every one of these in MANIFEST.json, which
                     # is what makes tolerating them honest rather than silent.
                     skip_unreadable=True,
@@ -603,6 +612,7 @@ def _build_snapshot(
             # owner-only ACE. It retries the Windows sharing violation a scanner holding
             # the fresh temp causes, as the restore does.
             platform_compat.restrict_to_owner(str(tmp_tar))
+            layout.check_current()
             replace_with_retry(tmp_tar, outfile)
         except BaseException:
             tmp_tar.unlink(missing_ok=True)

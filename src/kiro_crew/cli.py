@@ -694,6 +694,17 @@ def main() -> None:
         print(_refusal, file=sys.stderr)
         sys.exit(1)
 
+    # Restore is a first-run alternative, not a step inside the wizard. Leave the
+    # destination absent for the installer's exclusive publish. The current home
+    # remains the credential source; never repoint KIROCREW_HOME during restore.
+    if args.command == "setup" and args.restore_memory is not None:
+        if args.agent_only or args.electron_only or args.clean or args.slack or args.whatsapp:
+            parser.error("--restore-memory cannot be combined with other setup options")
+        from kiro_crew.cli_setup_restore import restore_memory
+
+        restore_memory(args.restore_memory)
+        return
+
     if not os.environ.get("KIROCREW_PROJECT_DIR"):
         detected = _detect_project_dir()
         if detected:
@@ -1060,6 +1071,16 @@ def main() -> None:
         try:
             # Only now, holding the lock, move the previous run's log aside: a
             # start refused above must never rotate a running gateway's log.
+            # Resolve a confirmed import only in the successor, with the singleton
+            # already held and before a store, listener, or sync task can open.
+            if os.path.lexists(config_dir() / "memory-generation" / "pending"):
+                from kiro_crew.memory_cloud_sync.restore_live import activate_pending
+
+                try:
+                    activate_pending(_gw_lock)
+                except Exception as exc:
+                    # Keep the old home usable; sync remains gated by the pending receipt.
+                    logger.warning("Memory import did not activate (%s)", type(exc).__name__)
             _start_gateway_log_after_lock()
             if live_target_exec:
                 logger.info("live target in use; handed over by exec")

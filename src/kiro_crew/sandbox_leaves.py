@@ -157,6 +157,9 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # DIRECTORY rather than a leaf file, because the day files rotate by name and
     # the append pins the directory itself.
     "diag",
+    # Permanent private parent. The gateway publishes active/ from pending/ inside
+    # this directory; the inode masked before a spawn must never be replaced.
+    "memory-generation",
     # Channel credentials. Already file-masked in cc/strict via ``_CC_FILES``; listing
     # it here extends the same treatment to standard, where a spawned command could
     # otherwise read every Slack/Discord token off disk.
@@ -534,7 +537,9 @@ assert _CREW_UNREADABLE_MASK_LEAVES <= set(_CREW_HIDDEN_LEAVES)
 #: the private-state allocator returns none, and the deepseek and strands gate probes
 #: refuse the session, as for any failed allocation. Each entry must also be in
 #: ``_CREW_HIDDEN_LEAVES``, which is what masks it.
-_CREW_SEALED_MASK_LEAVES: tuple[str, ...] = ("scratch",)
+#:
+#: The generation parent has no windows: keep its empty stand-in read-only too.
+_CREW_SEALED_MASK_LEAVES: tuple[str, ...] = ("scratch", "memory-generation")
 
 #: Crew-home leaves masked at a RELOCATED data home on top of ``_CREW_HIDDEN_LEAVES``:
 #: the secret vault. The tier lists name the vault only at its two ``$HOME``-joined
@@ -645,6 +650,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # writable ledger lets an agent have Crew delete provider items of its choosing.
     # The gateway's ``/api/memory/provider/migrations`` routes are the only writer.
     "memory_provider_migrations",
+    # Memory cloud sync state (``memory_cloud_sync.state``): which local item holds
+    # which cloud record. A pass deletes the local item of a record the cloud lists
+    # as removed and the cloud record of a local item that is gone, so a writable
+    # state lets an agent have a pass delete memory of its choosing, here or in the
+    # owner's account. The gateway's sync pass is the only writer.
+    "memory_cloud_sync",
     # Provider benchmark runs, their scratch-store ledgers and own-memory eval sets
     # (``eval.bench.provider_run``). A cleanup resets every store a ledger lists, so a
     # writable ledger lets an agent point a reset at a store of its choosing; the
@@ -1159,6 +1170,9 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     # Memory move jobs: counts, ids and text hashes the gateway alone reads and
     # writes, withheld on the same ground as ``memory_stores``.
     "memory_provider_migrations",
+    # Memory cloud sync state: ids and content digests the gateway alone reads and
+    # writes, withheld on the same ground as ``memory_stores``.
+    "memory_cloud_sync",
     # Benchmark runs and own-memory eval sets (a copy of the owner's memory), withheld
     # on the same ground: the gateway alone reads and writes them.
     "memory_provider_bench",

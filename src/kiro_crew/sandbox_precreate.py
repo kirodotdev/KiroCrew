@@ -54,6 +54,8 @@ from kiro_crew.sandbox_leaves import (
 #:      reads ``{}`` as no grant, so every remote provider still asks for consent;
 #:    * ``memory_provider_migrations`` — an empty directory holds no move job, so
 #:      there is nothing to resume or roll back;
+#:    * ``memory_cloud_sync`` — an empty directory holds no sync state, so the next
+#:      pass pairs what the store and the account both hold and deletes nothing;
 #:    * ``memory_provider_bench`` — an empty directory holds no run or eval set, so
 #:      there is nothing to resume or clean up;
 #:    * ``shared_crew_preview.json`` — ``shared_crew.preview.read_stored`` reads
@@ -113,6 +115,9 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # Memory move jobs and ledgers: absent, a sandbox could create the directory and
     # seed a ledger that a rollback would then delete from.
     "memory_provider_migrations",
+    # Memory cloud sync state: absent, a sandbox could create the directory and seed
+    # a state whose pairings the next pass would delete by.
+    "memory_cloud_sync",
     # Benchmark runs and ledgers: absent, a sandbox could create the directory and seed
     # a ledger whose stores a cleanup would then reset.
     "memory_provider_bench",
@@ -639,6 +644,9 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
 #: existing empty root as usable, and proves the root writable before certifying
 #: any clone, so materialising it early changes nothing it relies on.
 _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
+    # Only the permanent parent. An empty parent is the legacy layout; creating
+    # active/ here would select a generation that the gateway has not published.
+    "memory-generation",
     "transfer-staging",
     # The file viewer's diff cache and snapshot store, made on first use while
     # sessions already run; made empty first so their masks keep a target.

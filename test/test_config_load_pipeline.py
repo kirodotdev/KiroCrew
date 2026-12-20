@@ -431,9 +431,9 @@ class TestReadConfigDocument:
         stats: list[tuple] = []
         real = loader._config_fingerprint
 
-        def counting():
+        def counting(*paths):
             stats.append(())
-            return real()
+            return real(*paths)
 
         monkeypatch.setattr(loader, "_config_fingerprint", counting)
         first = loader.read_config_document()

@@ -1,8 +1,9 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useContext, useRef } from 'react'
 import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
 import { useNavigate } from 'react-router-dom'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Check, Monitor, Sun, Moon } from 'lucide-react'
+import FirstRunMemoryLoad from './FirstRunMemoryLoad'
 import { useTheme, type ModePreference, type ColorTheme } from '../hooks/useTheme'
 import { useThemeSheetsPrewarm } from '../hooks/themeSheetsPrewarm'
 import { GhostWithArm } from '../assets/onboarding/GhostIcons'
@@ -222,12 +223,26 @@ function TranslucentPanelsRow({ seedOnForFreshInstall }: {
   )
 }
 
+function FirstRunMemoryRestore() {
+  // useTheme can fall back to browser flags on an older gateway. Require an
+  // explicit host answer for this choice, without issuing another boot request.
+  const boot = useQuery<{ onboarded?: boolean }>({ queryKey: ['theme-boot'], queryFn: skipToken })
+  if (!boot.isSuccess || boot.data?.onboarded !== false) return null
+  return (
+    <div className="mt-4 border-t border-border pt-3 text-sm">
+      <FirstRunMemoryLoad />
+    </div>
+  )
+}
+
 export default function OnboardingFlow({
   initialOpen,
+  offerMemoryRestore = false,
   onComplete,
   onSkipAll,
 }: {
   initialOpen: boolean
+  offerMemoryRestore?: boolean
   onComplete: () => void
   // Abandoning the tour early — "Skip all", a popover's "Skip", or Escape. Kept
   // apart from onComplete so a host can tell the two exits apart. Falls back to
@@ -718,6 +733,7 @@ export default function OnboardingFlow({
             </button>
           ))}
         </RadioChipGroup>
+        {offerMemoryRestore && <FirstRunMemoryRestore />}
       </OnboardingChapterShell>
     )
   }

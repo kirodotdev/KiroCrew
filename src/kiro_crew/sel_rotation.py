@@ -128,16 +128,21 @@ def _read_operator_keep(log_dir: Path, seen: set[str]) -> tuple[bool, int | None
     about, so each warning is logged once per process.
     """
     # Imported here: config loading itself writes SEL events.
+    from kiro_crew.config.document_paths import config_leaf_path
     from kiro_crew.config.loader_locations import read_endorsed_config_text
     from kiro_crew.config.resolution import _deep_merge
 
     merged: dict = {}
     for name in ("config.json", "config.local.json"):
         try:
-            document = json.loads(read_endorsed_config_text(log_dir / name))
+            path = config_leaf_path(log_dir, name)
+        except (OSError, ValueError, RuntimeError):
+            return False, None  # an uncertain layout cannot authorize pruning
+        try:
+            document = json.loads(read_endorsed_config_text(path))
         except FileNotFoundError:
             # A config.json the gateway has saved before is mid-save, not absent.
-            saved = name == "config.json" and _endorsed_copy_exists(log_dir / name)
+            saved = name == "config.json" and _endorsed_copy_exists(path)
             if name not in seen and not saved:
                 continue
             document = None

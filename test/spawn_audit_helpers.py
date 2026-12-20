@@ -40,6 +40,18 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # carrying nothing (off Windows its end-of-file ends the child); stdout and
         # stderr are DEVNULL. No agent or model text reaches argv, env or cwd.
         "memory_graph_layout.py::spawn_rebuild",
+        # Memory import workers: this interpreter with -I -S, the module's own file, a
+        # fixed verb, directory descriptors the gateway opened and a database name the
+        # worker holds to `memory.db` or `memory_index.db`. The environment is empty and
+        # stdin is DEVNULL or a pipe carrying nothing. No agent or model text reaches
+        # argv, env or cwd.
+        "memory_cloud_sync/restore_layout.py::_copy_worker",
+        "memory_cloud_sync/restore_layout.py::_sqlite_fence",
+        # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run``, which drives
+        # the owner terminal's restore and the boot activation's cloud checks in-process.
+        "memory_cloud_sync/restore.py::list_instances",
+        "memory_cloud_sync/restore.py::restore_instance",
+        "memory_cloud_sync/restore_live.py::_activate",
         # `kirocrew eval run --suite tasks` (rfc-builtin-eval.md §3-§5). Every argv
         # below is built by the runner from fixed strings, the suite's case files
         # and paths the runner created; none comes from the agent or the model.

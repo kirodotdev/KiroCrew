@@ -481,9 +481,9 @@ def test_load_publishes_without_a_second_stat_pass(tmp_path, monkeypatch) -> Non
     passes = {"n": 0}
     real_fingerprint = _loader._config_fingerprint
 
-    def counting_fingerprint():
+    def counting_fingerprint(*paths):
         passes["n"] += 1
-        return real_fingerprint()
+        return real_fingerprint(*paths)
 
     monkeypatch.setattr(_loader, "_config_fingerprint", counting_fingerprint)
 

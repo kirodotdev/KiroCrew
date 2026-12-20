@@ -951,7 +951,13 @@ def data_home_display(*parts: str) -> str:
     nothing: a message that tells an operator which file to edit or read must name the
     one that is used. With the default home this is ``~/.kiro/crew/<parts>``.
     """
-    path = peek_data_home().joinpath(*parts)
+    home = peek_data_home()
+    if parts == ("config.json",):
+        from kiro_crew.config.document_paths import base_config_path
+
+        path = base_config_path(home)
+    else:
+        path = home.joinpath(*parts)
     try:
         return "~/" + path.relative_to(Path.home()).as_posix()
     except (ValueError, RuntimeError):

@@ -1,0 +1,336 @@
+"""When a sync pass runs, and what it covers.
+
+:func:`gateway_visit` is called from the gateway's memory repair loop. A round runs
+when one is due (:data:`ROUND_INTERVAL_SECS` after the last, longer after the cloud
+said to stop) and Crew's vault holds a Kiro sign-in; there is no switch of its own.
+The Kiro service decides whether the account and its organization allow memory sync
+and refuses the round when they do not. The outcome is recorded in ``status.json``
+beside the state.
+
+A round is one pass (:func:`.engine.sync_instance`) over the global store and each
+crewmate's private store (:func:`.records.store_label`), into the instance's own
+namespace. The first round registers the instance before sending any items. It leaves out:
+
+* a Shared Crew, where the stores hold several people's memory and the sign-in is
+  one person's;
+* a store a memory provider replaces (``builtin_background_allowed``), whose own
+  memory stays as it was until the owner switches back;
+* everything while the boot migration still runs.
+
+**One owner per home.** Every round captures one credential and verifies the
+instance registration's server-derived owner binding before exchanging memory.
+A restored home verifies its source before registering its own fresh instance.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sqlite3
+import time
+import weakref
+from pathlib import Path
+from typing import Any
+
+from kiro_crew.memory_cloud_sync import instance as sync_instance_id
+from kiro_crew.memory_cloud_sync import records, restore_record
+from kiro_crew.memory_cloud_sync import state as sync_state
+from kiro_crew.memory_cloud_sync.cloud import (
+    KIND_ACCOUNT_UNVERIFIED,
+    KIND_CONFLICT,
+    KIND_DISABLED,
+    KIND_FORBIDDEN,
+    KIND_SIGN_IN,
+    STOPPING_KINDS,
+    CloudError,
+    CloudMemory,
+    UploadSession,
+)
+from kiro_crew.memory_cloud_sync.engine import PassResult, sync_instance
+from kiro_crew.memory_cloud_sync.local import InstanceLocal, StoreLocal
+from kiro_crew.memory_provider.contract import ProviderError
+
+logger = logging.getLogger("kiro_crew.memory_cloud_sync")
+
+#: Seconds between two rounds.
+ROUND_INTERVAL_SECS = 300.0
+#: Seconds until the next round after the cloud was busy or unreachable.
+RETRY_SECS = 900.0
+#: Seconds until the next round after an answer only the person can change: no
+#: usable sign-in, or memory sync turned off for the account or its organization.
+REFUSED_RETRY_SECS = 3600.0
+#: The instance record is written again at least this often, so readers see the
+#: instance is still in use.
+INSTANCE_RECORD_SECS = 24 * 3600.0
+STATUS_FILE = sync_instance_id.STATUS_FILE
+_REFUSED_KINDS = frozenset((KIND_SIGN_IN, KIND_ACCOUNT_UNVERIFIED, KIND_DISABLED, KIND_FORBIDDEN))
+
+
+#: One user of the home's stores at a time: a round, or the dashboard's one-time load
+#: (:mod:`.restore_live`). One lock per event loop; a gateway has one loop.
+_STORE_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def store_lock() -> asyncio.Lock:
+    """The lock a round and a one-time load hold while they read or write the stores."""
+    return _STORE_LOCKS.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+
+
+def _dir() -> Path:
+    from kiro_crew.config.loader_locations import memory_cloud_sync_dir
+
+    return memory_cloud_sync_dir()
+
+
+def read_status() -> dict[str, Any]:
+    """The last round's record; ``{}`` when there is none or it cannot be read."""
+    try:
+        raw = json.loads((_dir() / STATUS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _write_status(status: dict[str, Any]) -> None:
+    from kiro_crew import platform_compat
+    from kiro_crew.atomic_write import atomic_write
+
+    directory = _dir()
+    platform_compat.make_owner_only_dir(directory)
+    atomic_write(directory / STATUS_FILE, json.dumps(status, sort_keys=True), mode=0o600)
+
+
+def _shared_crew() -> bool:
+    try:
+        from kiro_crew.shared_crew.preview import personal_memory_allowed
+
+        return not personal_memory_allowed()
+    except Exception:  # noqa: BLE001 - an unreadable switch reads as shared: nothing is sent
+        return True
+
+
+def _sign_in() -> str | None:
+    """The vault's sign-in generation, or ``None`` when it stores no sign-in."""
+    from kiro_crew.auth.bridge import default_token_store
+
+    store = default_token_store()
+    if store.resolve() is None:
+        return None
+    return store.signin_generation() or None
+
+
+def _crew_version() -> str:
+    try:
+        from importlib.metadata import version
+
+        return version("kirocrew")
+    except Exception:  # noqa: BLE001 - the version is a label on the instance record only
+        return ""
+
+
+def targets() -> list[tuple[str, str, str]]:
+    """``(store, member id, label)`` for each store a round sends; ``""`` is the global store."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.memory_provider.resolver import builtin_background_allowed
+    from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, active_store_names
+
+    config = KiroCrewConfig.load()
+    if config._base_unreadable or config._overlay_unreadable:
+        raise ValueError("the store configuration could not be read")
+    found: list[tuple[str, str, str]] = []
+    for name in active_store_names(config):
+        store = "" if name == DEFAULT_MEMORY_STORE else name
+        record = config.memory_stores.get(name) if store else None
+        member_id = getattr(record, "owner_member_id", "") or ""
+        label = records.store_label(store, member_id, getattr(record, "memory_version", 1))
+        if label is None or not builtin_background_allowed(store or None, config):
+            continue
+        found.append((store, member_id, label))
+    return found
+
+
+async def _sync(
+    instance: sync_instance_id.Instance,
+    sign_in: str,
+    session: UploadSession,
+    status: dict[str, Any],
+) -> PassResult:
+    """Register before any item write. Never discard a checkpoint to change accounts."""
+    from kiro_crew.context import ContextBuilder
+
+    namespace = records.namespace_for_instance(instance.id)
+    state = await asyncio.to_thread(sync_state.load, _dir() / f"{namespace}.json")
+    registry = CloudMemory(records.INSTANCES_NAMESPACE, session.call)
+    # Open stores before touching the cloud. An inaccessible index must not be
+    # mistaken for an empty store or advance a checkpoint.
+    stores: list[StoreLocal] = []
+    for store, member_id, label in await asyncio.to_thread(targets):
+        if store and await ContextBuilder.ensure_store(store) is None:
+            raise ProviderError("Crew's memory index is not ready")
+        stores.append(StoreLocal(store, label, member_id))
+    initial = not (state.sign_in or state.rows or state.cursor or status.get("instance_record_at"))
+    update_revision = await _verify_registration(
+        instance, sign_in, session, registry, status, initial
+    )
+    if state.sign_in != sign_in:
+        state.sign_in = sign_in
+        await asyncio.to_thread(state.save)
+
+    result = await sync_instance(InstanceLocal(stores), CloudMemory(namespace, session.call), state)
+    written = status.get("instance_record_at")
+    stale = not isinstance(written, (int, float)) or time.time() - written >= INSTANCE_RECORD_SECS
+    if update_revision is not None and (
+        stale or result.changed_cloud or status.get("instance_record_name") != instance.name
+    ):
+        await _put_instance_record(instance, registry, status, expected_revision=update_revision)
+    return result
+
+
+async def _verify_registration(
+    instance: sync_instance_id.Instance,
+    sign_in: str,
+    session: UploadSession,
+    registry: CloudMemory,
+    status: dict[str, Any],
+    initial: bool,
+) -> int | None:
+    """Return the revision eligible for a heartbeat, or None if just registered."""
+    if instance.source_id is not None:
+        source = await registry.registration(instance.source_id)
+        if source.owner_binding != instance.owner_binding:
+            raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
+        # A dashboard restore must never bootstrap or recreate its existing registration.
+        from kiro_crew.memory_generation import memory_home
+
+        registered_restore = memory_home(_dir().parent) != _dir().parent
+        if not registered_restore and instance.first_sign_in is None:
+            instance = await asyncio.to_thread(
+                instance.pin_first_login, _dir(), session.credential_pin, sign_in
+            )
+    register = (
+        initial
+        and instance.first_sign_in == sign_in
+        and instance.credential_pin == session.credential_pin
+    )
+    if register:
+        try:
+            await _put_instance_record(instance, registry, status, expected_revision=0)
+        except CloudError as exc:
+            if exc.kind != KIND_CONFLICT:
+                raise
+            # A prior create may have landed without returning its reply. Do not
+            # overwrite it. Continue only with an owner-verified read of that id.
+    # The same captured bearer must read this *destination* record, even after a
+    # successful Put. An old server, copied registry, or changed tenant cannot pass.
+    registration = await registry.registration(instance.id)
+    await asyncio.to_thread(instance.confirm_owner, _dir(), registration.owner_binding)
+    return None if register else registration.revision
+
+
+async def _put_instance_record(
+    instance: sync_instance_id.Instance,
+    registry: CloudMemory,
+    status: dict[str, Any],
+    *,
+    expected_revision: int,
+) -> None:
+    import socket
+
+    payload = records.instance_input(
+        instance.id,
+        instance.name,
+        host=socket.gethostname(),
+        version=_crew_version(),
+        synced_at=time.time(),
+    )
+    payload["expectedRevision"] = expected_revision
+    await registry.put(payload)
+    status["instance_record_at"] = time.time()
+    status["instance_record_name"] = instance.name
+
+
+async def run_round() -> dict[str, Any]:
+    """Run and record a personal-home pass. A refused home is left untouched."""
+    async with store_lock():
+        if await asyncio.to_thread(_shared_crew):
+            return {"stopped": "shared_crew"}
+        return await _run_round()
+
+
+async def _run_round() -> dict[str, Any]:
+    previous = await asyncio.to_thread(read_status)
+    status: dict[str, Any] = {"started_at": time.time(), "stopped": ""}
+    for key in ("instance_record_at", "instance_record_name"):
+        if key in previous:
+            status[key] = previous[key]
+    sign_in = await asyncio.to_thread(_sign_in)
+    status["sign_in"] = sign_in or ""
+    if await asyncio.to_thread(restore_record.upload_blocked, _dir()):
+        status["stopped"] = "restore_incomplete"
+    elif sign_in is None:
+        status["stopped"] = KIND_SIGN_IN
+    else:
+        try:
+            session = await UploadSession.from_login()
+            if (await asyncio.to_thread(_sign_in)) != sign_in:
+                raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
+            instance = await asyncio.to_thread(
+                sync_instance_id.load_or_create,
+                _dir(),
+                credential_pin=session.credential_pin,
+                sign_in=sign_in,
+            )
+            status["instance"] = {"id": instance.id, "name": instance.name}
+            result = await _sync(instance, sign_in, session, status)
+            status["pass"] = result.to_json()
+            logger.info(
+                "cloud sync %s: sent %d, deleted %d there, deleted %d here for the person",
+                instance.id,
+                result.pushed,
+                result.pushed_removed,
+                result.removed_here,
+            )
+        except CloudError as exc:
+            status["error"] = exc.kind
+            if exc.kind in STOPPING_KINDS:
+                status["stopped"] = exc.kind
+        except (ProviderError, ValueError, OSError, sqlite3.Error) as exc:
+            # The instance's memory, state or identity could not be read.
+            status["error"] = f"local:{type(exc).__name__}"
+            logger.warning("cloud sync round skipped: %s", type(exc).__name__)
+    stopped = status["stopped"]
+    if stopped:
+        logger.info("cloud sync round stopped: %s", stopped)
+    wait = (
+        REFUSED_RETRY_SECS
+        if stopped in _REFUSED_KINDS
+        else RETRY_SECS if stopped else ROUND_INTERVAL_SECS
+    )
+    status["finished_at"] = time.time()
+    status["next_round_at"] = status["finished_at"] + wait
+    await asyncio.to_thread(_write_status, status)
+    return status
+
+
+async def gateway_visit(orchestrator: Any) -> bool:
+    """Run a round when one is due; whether one ran.
+
+    Called from the gateway's memory repair loop.
+    """
+    migration = getattr(orchestrator, "_auto_migrate_task", None)
+    if migration is not None and not migration.done():
+        return False
+    if await asyncio.to_thread(_shared_crew):
+        return False
+    status = await asyncio.to_thread(read_status)
+    due = status.get("next_round_at")
+    if isinstance(due, (int, float)) and not isinstance(due, bool) and time.time() < due:
+        if status.get("stopped") not in _REFUSED_KINDS:
+            return False
+        # Waiting on the person: a sign-in made since ends the wait.
+        if (await asyncio.to_thread(_sign_in) or "") == status.get("sign_in", ""):
+            return False
+    return (await run_round()).get("stopped") != "shared_crew"

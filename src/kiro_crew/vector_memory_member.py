@@ -171,6 +171,13 @@ def read_member_database_identity(path: Path) -> tuple[str, str]:
 def create_member_database(path: Path, *, member_id: str, store_id: str) -> None:
     """Provision one new database exclusively; never overwrite existing bytes."""
 
+    from kiro_crew.memory_paths import path_writer
+
+    with path_writer(Path(path)):
+        _create_member_database(path, member_id=member_id, store_id=store_id)
+
+
+def _create_member_database(path: Path, *, member_id: str, store_id: str) -> None:
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
     _now_iso = vm._now_iso

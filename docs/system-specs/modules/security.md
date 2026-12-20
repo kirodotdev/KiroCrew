@@ -8169,7 +8169,26 @@ store, `_memory_write_gate`, the retired restore and the seed refuse with 409
 withheld from a foreign harness), bound to the app version. Memory moves keep their
 state and id ledger in `memory_provider_migrations/` (READONLY in every sandbox mode and pre-created empty,
 withheld from a foreign harness): a rollback deletes every id its ledger marks inserted,
-so a writable ledger would let an agent pick provider items for Crew to delete. Planning,
+so a writable ledger would let an agent pick provider items for Crew to delete. Memory
+cloud sync keeps its state and the instance's id in `memory_cloud_sync/` on the same terms
+(READONLY in every sandbox mode, pre-created empty, withheld from a foreign harness): a row
+pairs a local item with a cloud record, a pass deletes the item of a record the owner
+deleted in Kiro Files and the record of an item with a confirmed local tombstone, so a writable state would let
+an agent pick memory for a pass to delete, on this machine or in the owner's account. What
+leaves the machine goes to the signed-in person's own Kiro account, redacted of credentials,
+and only when the Kiro service finds memory sync allowed for the account and its organization.
+The home pins the server-derived tenant/owner proof. Account changes do not rebind it. A
+Files snapshot is installed by the owner alone, in one of two ways: the owner terminal
+installs it into a new, absent home, and the first-run page stages a complete generation for an empty home. Only the
+next exclusive gateway boot activates it
+(`GET /api/memory/cloud-restore/instances`, `POST /api/memory/cloud-restore`). Both routes
+admit the machine owner's own dashboard session and nothing else
+(`handlers/memory_cloud_restore.owner_browser_refusal`): the internal transport (kiro-cli,
+an MCP server, a subagent, a cron), an app token, a relayed pane, a Shared Crew teammate and
+every other session are refused before anything is read; neither path is an internal API
+path, and the pane relay never forwards them. No dashboard or agent RPC accepts import
+bytes, destination paths, or credentials
+([memory-skills-hooks](memory-skills-hooks.md#memory-cloud-sync-memory_cloud_sync)). Planning,
 running, resuming or rolling back a move, and an import, are the owner's alone. A Shared Crew refuses external providers. Provider calls are
 gateway-only: the backend is reached on loopback with the v1 and v2 proxy signatures and
 only while the health watch reports it healthy. The `/apps/<name>/api/...` proxy refuses

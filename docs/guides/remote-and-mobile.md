@@ -170,6 +170,12 @@ scripts/sync-to-remote.sh --help
 If you omit the port, the script uses its `DEFAULT_PORT` value, currently
 `7779`; pass `5476` explicitly for the normal gateway port.
 
+This helper supports only the legacy layout on **both** hosts. Stop both gateways
+and do not load a memory generation during a transfer. Before it writes, the
+script checks both default data homes and refuses an active or unverifiable
+layout. The destination SSH host key must already be trusted. A dry run checks
+only the source; it makes no SSH connection.
+
 It is one-way (local overwrites remote). When `sqlite3` is available, it takes
 an atomic SQLite `.backup` of `memory.db` rather than copying a live WAL, which
 would land a torn database. Without `sqlite3` it warns and falls back to copying

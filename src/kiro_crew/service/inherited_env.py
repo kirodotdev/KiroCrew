@@ -235,10 +235,12 @@ def _configured_launcher_dirs(dotenv: Path, account: str, home: str) -> "list[st
 
         KiroCrewConfig.load()  # publishes mcp.extra_path_dirs
         return crew_env._extra_mcp_path_dirs()
+    from kiro_crew.config.document_paths import config_leaf_path
+
     values: object = None
     for name in ("config.json", "config.local.json"):
         try:
-            raw = json.loads(loader.read_config_text(dotenv.parent / name))
+            raw = json.loads(loader.read_config_text(config_leaf_path(dotenv.parent, name)))
         except (OSError, ValueError):
             continue
         mcp = raw.get("mcp") if isinstance(raw, dict) else None

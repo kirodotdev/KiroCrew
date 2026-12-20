@@ -15,6 +15,7 @@ interface FirstRunFlags {
   onboarded: boolean
   importOnboarded: boolean
   themeBootReady: boolean
+  restoreOwnerConfirmed?: boolean
   /** The host's first-run state could not be read, or this tab may not write it
    *  (not the owner); nothing may open from this browser's flags. */
   hostStateUnread?: boolean
@@ -29,7 +30,7 @@ interface FirstRunFlags {
  * Derived from the completion flags on every change, so the hand-offs below and
  * the derive effect cannot disagree.
  */
-export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady, hostStateUnread = false, ownerCheckFailed = false, retryOwnerCheck, markOnboarded }: FirstRunFlags) {
+export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady, restoreOwnerConfirmed = false, hostStateUnread = false, ownerCheckFailed = false, retryOwnerCheck, markOnboarded }: FirstRunFlags) {
   // The E2E Playwright suite depends on this onboarding gate: playwright/auth.setup.ts
   // seeds localStorage['mc-onboarded']='1' so the first-run "Choose your look" modal
   // never overlays the shell and intercepts every spec's interactions. If this flag is
@@ -41,6 +42,9 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
   // the chapter by itself when nothing is found to import; a replay shows that
   // result, or the click that asked for it gets no answer.
   const [keepEmptyImport, setKeepEmptyImport] = useState(false)
+  // A replay can begin before the host's flags arrive. Keep its provenance
+  // through the import → tour hand-off, even if the host later says first run is due.
+  const [replayed, setReplayed] = useState(false)
   // Never seeded while the host's state is unread or this tab is not yet
   // confirmed as the owner: the derive below opens it once both answer.
   const [showOnboarding, setShowOnboarding] = useState(
@@ -105,7 +109,9 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
     if (tourOwed || !tourHandedOff.current) setShowOnboarding(tourOwed)
   }, [importOnboarded, onboarded, themeBootReady])
   useEffect(() => {
+    const markReplay = () => setReplayed(true)
     const replay = (event: Event) => {
+      markReplay()
       continueTourAfterImport.current =
         !!(event as CustomEvent<{ continueOnboarding?: boolean }>).detail?.continueOnboarding
       // `/onboarding` replays all of first run, where an empty import step passes
@@ -115,9 +121,14 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
       setShowAgentImport(true)
     }
     window.addEventListener('mc-start-import', replay)
-    return () => window.removeEventListener('mc-start-import', replay)
+    window.addEventListener('mc-start-onboarding', markReplay)
+    return () => {
+      window.removeEventListener('mc-start-import', replay)
+      window.removeEventListener('mc-start-onboarding', markReplay)
+    }
   }, [])
   return {
+    offerMemoryRestore: restoreOwnerConfirmed && themeBootReady && !hostStateUnread && !onboarded && !replayed && showOnboarding,
     showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
     continueTourAfterImport, openTour, endFirstRun,
     ownerCheckFailed, retryOwnerCheck, importOnboarded,
@@ -226,6 +237,7 @@ export function FirstRunChapters({ firstRun, onboarded, markOnboarded, markImpor
         <OutsideAppExit label={i18nT('components.onboardingChapterShell.skip_all')}>
           <OnboardingFlow
             initialOpen={showOnboarding}
+            offerMemoryRestore={firstRun.offerMemoryRestore}
             onComplete={() => { reportTour('done'); endFirstRun() }}
             onSkipAll={() => { reportTour('skip'); endFirstRun() }}
           />

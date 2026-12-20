@@ -702,7 +702,12 @@ def wrap_argv(
     if forward_ssh_auth_sock_out is not None:
         forward_ssh_auth_sock_out.append(forward_ssh_auth_sock)
 
+    # Imported here: a name bound at module level is served by the ``kiro_crew.sandbox``
+    # facade, and this guard is not part of its surface.
+    from kiro_crew.sandbox_memory_generation import require_empty_generation_for_unmasked_launch
+
     if mode == "off":
+        require_empty_generation_for_unmasked_launch()
         # Fix #2: verify kiro-cli delegation before honoring "off". The
         # documented invariant (beside ``_KIRO_INTERNAL_SETTINGS_PATH``) requires that when
         # Kiro Crew's seatbelt is off, kiro-cli's internal sandbox is ON —
@@ -982,6 +987,7 @@ def wrap_argv(
                     project_folder=project_folder,
                 )
         else:
+            require_empty_generation_for_unmasked_launch()
             delegated = _delegate_to_kiro_internal_sandbox(
                 argv,
                 sandbox_level,
@@ -1098,6 +1104,7 @@ def wrap_argv(
         )
 
     if backend == "none":
+        require_empty_generation_for_unmasked_launch()
         # Reaching here while the kernel says this process IS sandboxed means the
         # outer sandbox is NOT one Kiro Crew built: one Kiro Crew built carries
         # KIROCREW_SANDBOX_ACTIVE and was already passed through above. The

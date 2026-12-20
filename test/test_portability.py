@@ -1125,6 +1125,20 @@ class TestValidate:
 # ── Import Tests ──
 
 
+def _without_notification_nofollow(monkeypatch, name):
+    # On Windows no generation can publish. Here the host may be POSIX: keep
+    # its real publisher lock and remove only the capability under test, for
+    # the duration of the actual notification copy/merge (including its I/O).
+    operation = getattr(portability, name)
+
+    def run(*args, **kwargs):
+        with monkeypatch.context() as scoped:
+            scoped.delattr(os, "O_NOFOLLOW", raising=False)
+            return operation(*args, **kwargs)
+
+    monkeypatch.setattr(portability, name, run)
+
+
 class TestImportMerge:
     def _make_export(self, source_dir):
         """Export from source_dir and return zip path."""
@@ -1316,14 +1330,14 @@ class TestImportMerge:
         entirely, would be the same bug class this change removes -- telling a caller the
         import succeeded when the records are not there.
 
-        The rest of the import must still complete. A missing platform primitive is not a
-        reason to refuse the other components.
+        On Windows the rest of the legacy import must still complete. A POSIX
+        host also needs no-follow support for its generation writer lock.
         """
         zip_path = self._make_export(patched_config_dir)
         try:
             target = tmp_path / "target_mc"
             target.mkdir()
-            monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+            _without_notification_nofollow(monkeypatch, "_copy_notifications")
 
             with patch("kiro_crew.portability.config_dir", return_value=target):
                 with patch.dict(os.environ, {"KIROCREW_HOME": str(target)}):
@@ -1336,6 +1350,9 @@ class TestImportMerge:
             assert "O_NOFOLLOW" in notif[0], notif[0]
             assert not (target / "notifications.jsonl").exists()
             assert len(items) > 1, f"the whole import stopped on a platform refusal: {items}"
+            assert (target / "workspace/memory/preferences.md").read_bytes() == (
+                patched_config_dir / "workspace/memory/preferences.md"
+            ).read_bytes()
             # Flagged machine-readably so the handler logs the import as
             # partial, not a flat ok, over records that were not installed.
             assert "notifications" in (summary.get("refused_merges") or []), summary
@@ -1360,7 +1377,7 @@ class TestImportMerge:
             live = target / "notifications.jsonl"
             live.write_text(json.dumps({"ts": "1700000000", "title": "existing"}) + "\n")
             before = live.read_bytes()
-            monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+            _without_notification_nofollow(monkeypatch, "_merge_notifications")
 
             with patch("kiro_crew.portability.config_dir", return_value=target):
                 with patch.dict(os.environ, {"KIROCREW_HOME": str(target)}):
