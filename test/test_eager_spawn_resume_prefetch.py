@@ -141,6 +141,11 @@ class TestResumePrefetchWiring:
             await chat_runner._eager_spawn(state, slot)
         assert seen == ["dashboard"]
         assert session_head.claim_source() == ""
+        # A Temporary chat does not resume natively, so its prefetch names no source.
+        slot.memory_mode = "temporary"
+        with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
+            await chat_runner._eager_spawn(state, slot)
+        assert seen == ["dashboard", ""]
 
     @pytest.mark.asyncio
     async def test_default_path_does_not_opt_in(self):

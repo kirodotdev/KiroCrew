@@ -1972,8 +1972,8 @@ only when its record equals it byte for byte. A resumed chat that started with a
 `[AGENT SYSTEM PROMPT]` back in its resume message, because the engine then rebuilt
 its first message from the stub. Another agent, a prompt a person wrote, a
 non-dashboard key, a session claimed for a linked Slack thread's turn or for no
-named interface (a channel's own dispatcher, a cron run, a pre-warmed session) and
-every other harness get no head; an MCP reload keeps the head its session holds,
+named interface (a channel's own dispatcher, a cron run, a pre-warmed session, a
+Temporary or Incognito chat) and every other harness get no head; an MCP reload keeps the head its session holds,
 and a linked Slack thread's turn handed a session that holds one re-opens it first
 (`session_head.reclaim_without_head`). Resource
 URIs and their order remain unchanged on the wire, and conditional, skill and knowledge resources keep native selection.

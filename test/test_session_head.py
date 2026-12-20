@@ -145,6 +145,22 @@ def test_no_head_for_a_session_claimed_for_another_interfaces_turn(fixed_reading
     assert session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS, DASHBOARD)
 
 
+@pytest.mark.parametrize(
+    ("mode", "named"),
+    [
+        ("persistent", DASHBOARD),
+        ("", DASHBOARD),
+        (None, DASHBOARD),
+        ("temporary", ""),
+        ("incognito", ""),
+    ],
+)
+def test_a_chat_that_does_not_resume_natively_names_no_source(mode, named):
+    """A Temporary or Incognito chat is never claimed for the dashboard, so it never
+    holds a head a later channel turn would have to drop."""
+    assert session_head.claim_source_for(DASHBOARD, mode) == named
+
+
 def test_a_claim_names_its_source_only_while_it_runs():
     """No claim names no source; a start the claim awaits or schedules reads its name."""
     import asyncio
@@ -273,19 +289,25 @@ def test_a_channel_resume_of_a_head_started_chat_gets_its_prompt_and_the_channel
 
 
 @pytest.mark.parametrize(
-    ("run_kwargs", "source"),
+    ("run_kwargs", "mode", "source"),
     [
-        ({}, DASHBOARD),
-        ({"_directive_channel_origin": True, "_directive_source_channels": ("C1",)}, "slack"),
+        ({}, "persistent", DASHBOARD),
+        (
+            {"_directive_channel_origin": True, "_directive_source_channels": ("C1",)},
+            "persistent",
+            "slack",
+        ),
+        ({}, "temporary", ""),
+        ({}, "incognito", ""),
     ],
-    ids=["typed-in-the-dashboard", "linked-slack-thread"],
+    ids=["typed-in-the-dashboard", "linked-slack-thread", "temporary", "incognito"],
 )
 def test_a_dashboard_turn_claims_its_session_for_the_interface_that_carries_it(
-    monkeypatch, run_kwargs, source
+    monkeypatch, run_kwargs, mode, source
 ):
     """A real dashboard turn claims inside ``claimed_for``, naming the source its
     message is built for: a linked Slack thread's turn runs in the dashboard slot
-    and is not a dashboard turn."""
+    and is not a dashboard turn. A Temporary or Incognito chat names none."""
     import asyncio
     import contextlib
 
@@ -301,28 +323,41 @@ def test_a_dashboard_turn_claims_its_session_for_the_interface_that_carries_it(
             yield
 
     monkeypatch.setattr(session_head, "claimed_for", recording)
-    record = asyncio.run(run_turn(TurnScript(run_kwargs=run_kwargs), slot=SlotSpec()))
+    record = asyncio.run(
+        run_turn(TurnScript(run_kwargs=run_kwargs), slot=SlotSpec(memory_mode=mode))
+    )
     assert record.allocations and named and set(named) == {source}
 
 
 @pytest.mark.parametrize(
-    ("source", "held", "pending", "reopened"),
+    ("source", "held", "pending", "mode", "reopened"),
     [
-        ("slack", True, False, True),
-        (DASHBOARD, True, False, False),
-        ("slack", False, False, False),
-        ("slack", True, True, False),
+        ("slack", True, False, "persistent", True),
+        (DASHBOARD, True, False, "persistent", False),
+        ("slack", False, False, "persistent", False),
+        ("slack", True, True, "persistent", False),
+        ("slack", True, False, "temporary", False),
+        ("slack", True, False, "incognito", False),
     ],
-    ids=["channel-turn-on-a-head", "dashboard-turn", "no-head", "sub-agents-pending"],
+    ids=[
+        "channel-turn-on-a-head",
+        "dashboard-turn",
+        "no-head",
+        "sub-agents-pending",
+        "temporary",
+        "incognito",
+    ],
 )
-def test_only_a_channel_turn_on_a_head_session_is_re_opened(source, held, pending, reopened):
+def test_only_a_channel_turn_on_a_head_session_is_re_opened(source, held, pending, mode, reopened):
     """A turn that is not the dashboard's re-opens the session it was handed when
     that session holds a head, under its own claim, and adopts the new permit; a
-    dashboard turn, a session with no head and one with sub-agent work keep theirs."""
+    dashboard turn, a session with no head and one with sub-agent work keep theirs,
+    and so does a Temporary or Incognito chat, which would come back without its
+    tool history."""
     import asyncio
 
     calls: list[str] = []
-    first = (SimpleNamespace(session_head_held=held), True, False)
+    first = (SimpleNamespace(session_head_held=held, memory_mode=mode), True, False)
     again = (SimpleNamespace(session_head_held=False), True, True)
 
     class _Sessions:

@@ -68,6 +68,22 @@ def claim_source() -> str:
     return _CLAIM_SOURCE.get()
 
 
+def resumes_natively(memory_mode: object) -> bool:
+    """Whether a chat in *memory_mode* gets its engine session back when re-opened.
+
+    Only a persistent chat does (``session_allocation_parts.get_or_create``): a
+    Temporary or Incognito one comes back as a text replay, without its tool calls.
+    """
+    return (memory_mode or "persistent") == "persistent"
+
+
+def claim_source_for(source: str, memory_mode: object) -> str:
+    """*source* as a claim names it for a chat in *memory_mode*: ``""`` for one that
+    does not resume natively, so it never holds a head it could not drop again
+    (:func:`reclaim_without_head`)."""
+    return source if resumes_natively(memory_mode) else ""
+
+
 async def reclaim_without_head(
     sessions: Any,
     session_key: str,
@@ -85,11 +101,14 @@ async def reclaim_without_head(
     the session loads again with no head and the resume message carries the agent
     prompt and that interface's rules. Like a person's re-projection
     (``spec_hooks_reproject.reproject_person_turn``) it never refuses the turn, and
-    it leaves a session whose sub-agent work is *pending* as it is.
+    it leaves a session whose sub-agent work is *pending* as it is. So is a session
+    that would not resume natively (a chat turned Temporary or Incognito after its
+    start): re-opening it would trade its tool history for a text replay.
     """
-    if source == HEAD_SOURCE or getattr(claimed[0], "session_head_held", False) is not True:
+    provider = claimed[0]
+    if source == HEAD_SOURCE or getattr(provider, "session_head_held", False) is not True:
         return claimed
-    if await pending():
+    if not resumes_natively(getattr(provider, "memory_mode", None)) or await pending():
         return claimed
     logger.info("%s: re-opening the session with no head for a %s turn", session_key, source)
     await sessions.reset(session_key)

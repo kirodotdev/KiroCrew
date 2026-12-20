@@ -1113,7 +1113,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     from kiro_crew.agent_sdk.spec_hooks_reproject import reproject_person_turn
 
     async def _claim_session(wait_if_busy: bool) -> tuple[Any, bool, bool]:
-        with person_turn_claim(_person_turn), session_head.claimed_for(_turn_runtime_source(turn)):
+        named = session_head.claim_source_for(_turn_runtime_source(turn), slot.memory_mode)
+        with person_turn_claim(_person_turn), session_head.claimed_for(named):
             return await state.sessions.get_or_create(
                 session_key,
                 wait_if_busy=wait_if_busy,
