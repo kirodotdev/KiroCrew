@@ -399,7 +399,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
   useCrewWorkClock(s.crew_work ? [s.crew_work] : [])
   // A Crew Mode root whose own turn is idle is still working while one of its
   // crew members runs; its conductor mode tag flows for either. Only crew roots scan.
-  const crewWorking = useAppSelector(st => crewRoot && (hasRunningWork(s) || openedSessionRunning(st.dashboard.slots, s.key)))
+  const crewWorking = useAppSelector(st => crewRoot && (hasRunningWork(s) || openedSessionRunning(st.dashboard.slots, s.key) || (crewWork?.remoteRunning ?? 0) > 0))
   const goalLoop = automation?.kind === 'legacy_goal_loop' ? automation : undefined
   const monitor = automation?.kind === 'structured_monitor' ? automation : null
   // {count, name, phase} of this slot's running workflow fan-out, or undefined.
@@ -692,10 +692,10 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         && (crewWork?.moving ?? 0) + (crewWork?.stalled ?? 0) === 0))
     // Nothing runs, but the ledger has open work: gone quiet, or moving on the
     // next check. Both read as their own state, never as "Waiting on you".
-    const crewStalled = crewIdle && (crewWork?.stalled ?? 0) > 0
+    const crewStalled = crewIdle && (crewWork?.stalled ?? 0) > 0 && !(crewWork?.remoteRunning ?? 0)
     const crewMoving = crewIdle && (crewWork?.moving ?? 0) > 0
-    const crewLooping = crewMoving && crewWork?.looping === crewWork?.moving
-    const crewRunningText = crewLooping ? i18nT('components.crewMode.conductor_mode_row_count_running', { count: crewWork?.looping ?? 0 }) : ''
+    const crewLooping = crewMoving && ((crewWork?.remoteRunning ?? 0) > 0 || crewWork?.looping === crewWork?.moving)
+    const crewRunningText = crewLooping ? i18nT('components.crewMode.conductor_mode_row_count_running', { count: (crewWork?.looping ?? 0) + (crewWork?.remoteRunning ?? 0) }) : ''
     // Ordinary sessions need the same reboot/error visibility as goal loops,
     // without claiming that an older interrupted parent turn has stopped live
     // child work. A goal loop keeps its richer cycle-specific treatment below;

@@ -328,6 +328,28 @@ def _reset_crew_workers_cache():
 
 
 @per_test_guard
+def _forget_crew_work_boards():
+    """Start and end each test with no board in ``crew_work``.
+
+    Its ``_items``, ``_closed``, ``_followed``, ``_revisions``, ``_primed``,
+    ``_slot_of_board`` and ``_remote_running`` are keyed by slot keys tests reuse, and
+    ``_listener`` is one test's publisher. ``forget_for_tests`` drops them all. Read from
+    ``sys.modules``, so it never loads the module for a test.
+    """
+
+    def clear():
+        mod = sys.modules.get("kiro_crew.dashboard.crew_work")
+        if mod is not None:
+            mod.forget_for_tests()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_app_event_declarations():
     """Start and end each test with no app in ``ws_event_scope._declared_cache``.
 

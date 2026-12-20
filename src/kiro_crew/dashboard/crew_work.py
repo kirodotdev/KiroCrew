@@ -17,8 +17,9 @@ worker's closed and looping liveness read the way the side board reads them
 left to the dashboard, which holds the live rows (``website/src/lib/crewWork.ts``).
 
 The items come from the ``work`` slot fold the crew log already publishes on its bus,
-so no read here touches disk. Only live conductors' boards (Crew Mode roots and
-the sub-conductors under them) are followed
+and a remote worker's running answer from :func:`remote_moved`, which every write
+of its stored record calls, so no read here touches disk. Only live conductors'
+boards (Crew Mode roots and the sub-conductors under them) are followed
 (:func:`follow`, keyed subscriptions, released by :func:`retain`), so every other
 board's fold stays on demand. A board not folded yet has no entry, and its row
 carries no field: the row then behaves as it did before the field existed.
@@ -67,6 +68,7 @@ _followed: dict[str, list[Callable[[], None]]] = {}
 #: spelling rule turns back into the slot key, so the follow records it.
 _slot_of_board: dict[str, str] = {}
 _listener: Callable[[str], None] | None = None
+_remote_running: dict[tuple[str, str], int] = {}
 
 
 def _open_items(value: Mapping[str, Any]) -> list[dict[str, Any]] | None:
@@ -88,22 +90,26 @@ def summarize(
     closed: Callable[[str], bool],
     looping: Callable[[str], bool],
     held: Callable[[str], bool] = lambda _key: False,
+    remote_running_until: Callable[[str], int] = lambda _item_id: 0,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """The ``crew_work`` field for a board's open *items*.
 
-    *closed*, *looping* and *held* answer for a worker's session key. Per listed item:
-    ``worker`` (the bound session's slot key, ``""`` for a remote or unbound worker)
-    and ``stale_at_ms`` (epoch ms it is stale from while its worker's turn is not
-    running; ``0`` for never). Both answers come from ``is_stale``, except for a remote
-    worker's item and one not started (no worker, no report), which are never stale
-    here. ``person_workers`` names the worker each person-waiting item belongs to, the
-    same way.
+    *closed*, *looping* and *held* answer for a worker's session key,
+    *remote_running_until* for a remote item's id. Per listed item: ``worker`` (the
+    bound session's slot key, ``""`` for a remote or unbound worker), ``stale_at_ms``
+    (epoch ms it is stale from while its worker's turn is not running; ``0`` for
+    never) and, for a remote item, ``remote_running_until_ms`` (epoch ms its worker
+    reads as running until; ``0`` when it does not). ``worker`` and ``stale_at_ms``
+    come from ``is_stale``, except for a remote worker's item and one not started
+    (no worker, no report), which are never stale here. ``person_workers`` names the
+    worker each person-waiting item belongs to, the same way.
     """
     from kiro_crew.dashboard.handlers.work_ledger_board import awaits_person
     from kiro_crew.session_ledger_layout import ledger_key
     from kiro_crew.work_ledger import (
         DEFAULT_STALE_WINDOW_SECS,
+        REMOTE_PULL_FRESH_SECS,
         WorkItem,
         _worker_owns_next_move,
         is_stale,
@@ -175,17 +181,21 @@ def summarize(
         # move is the worker's, so the row reads it as running, not waiting. A report
         # the conductor still owes an answer stays a wait on the conductor.
         shown_looping = loops and _worker_owns_next_move(item)
-        listed.append(
-            {
-                "worker": "" if remote else ledger_key(key),
-                "stale_at_ms": stale_at,
-                "looping": shown_looping,
-            }
-        )
+        entry: dict[str, Any] = {
+            "worker": "" if remote else ledger_key(key),
+            "stale_at_ms": stale_at,
+            "looping": shown_looping,
+        }
+        if remote:
+            until = remote_running_until(item.item_id)
+            now_ms = moment.timestamp() * 1000
+            fresh = now_ms < until < now_ms + 2 * REMOTE_PULL_FRESH_SECS * 1000
+            entry["remote_running_until_ms"] = until if fresh else 0
+        listed.append(entry)
     return {"open": open_count, "person": person, "person_workers": person_workers, "items": listed}
 
 
-def summary_for_state(slot: str, state: Any) -> dict[str, Any] | None:
+def summary_for_state(slot: str, state: Any, now: datetime | None = None) -> dict[str, Any] | None:
     """*slot*'s summary against *state*'s live slots, or ``None`` when not folded yet."""
     with _lock:
         items = _items.get(slot)
@@ -205,6 +215,8 @@ def summary_for_state(slot: str, state: Any) -> dict[str, Any] | None:
         closed=lambda key: ledger_wake.worker_closed(state, key),
         looping=lambda key: ledger_wake.worker_looping(nudge, key),
         held=lambda key: ledger_wake.worker_loop_held(nudge, key),
+        remote_running_until=lambda item_id: _remote_running.get((slot, item_id), 0),
+        now=now,
     )
     # The conductor's own live work-ledger patrol is what picks a stalled item up, so
     # the row keeps a stall out of sight while it holds one. Only that kind: a loop
@@ -263,8 +275,12 @@ def remember(board: str, value: Any, revision: int = 0) -> str | None:
             _revisions[slot] = revision
         if _items.get(slot) == items and _closed.get(slot) == (accepted, not_done):
             return None
+        was_open = {str(raw.get("item_id") or "") for raw in _items.get(slot) or []}
         _items[slot] = items
         _closed[slot] = (accepted, not_done)
+        gone = was_open - {str(raw.get("item_id") or "") for raw in items}
+        for key in [k for k in _remote_running if k[0] == slot and k[1] in gone]:
+            del _remote_running[key]
     return slot
 
 
@@ -367,6 +383,40 @@ def worker_loop_moved(worker_slot: str) -> None:
             listener(slot)
 
 
+def remote_moved(board: str, item_id: str, record: Any) -> None:
+    from kiro_crew.session_ledger_layout import ledger_key
+    from kiro_crew.work_ledger import REMOTE_PULL_FRESH_SECS, parse_stamp
+
+    until = 0
+    up = getattr(record, "crew_state", None) in ("connected", "connecting")
+    running = up and getattr(record, "running", False)
+    running = running and not getattr(record, "pending_approval", False)
+    if running and not getattr(record, "roster_read", False):
+        return
+    if running:
+        stamp = getattr(record, "ingested_at", None)
+        at = parse_stamp(stamp) if stamp else None
+        if at is not None:
+            until = int((at.timestamp() + REMOTE_PULL_FRESH_SECS) * 1000)
+    with _lock:
+        slot = (
+            _slot_of_board.get(board) or _slot_of_board.get(ledger_key(board)) or ledger_key(board)
+        )
+        if _remote_running.get((slot, item_id), 0) == until:
+            return
+        if until:
+            _remote_running[(slot, item_id)] = until
+        else:
+            _remote_running.pop((slot, item_id), None)
+        shown = slot in _items
+    listener = _listener
+    if shown and listener is not None:
+        try:
+            listener(slot)
+        except Exception:
+            logger.debug("crew work remote push failed for %s", slot, exc_info=True)
+
+
 def retain(live_roots: Iterable[str]) -> None:
     """Release every followed board that is not in *live_roots*, and what it kept."""
     keep = set(live_roots)
@@ -378,6 +428,8 @@ def retain(live_roots: Iterable[str]) -> None:
             _closed.pop(slot, None)
             _revisions.pop(slot, None)
             _primed.discard(slot)
+        for key in [k for k in _remote_running if k[0] in gone]:
+            del _remote_running[key]
         for board in [b for b, s in _slot_of_board.items() if s in gone]:
             del _slot_of_board[board]
     for dispose in disposers:
@@ -399,3 +451,4 @@ def forget_for_tests() -> None:
         _revisions.clear()
         _primed.clear()
         _slot_of_board.clear()
+        _remote_running.clear()

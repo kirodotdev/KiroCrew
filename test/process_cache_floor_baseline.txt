@@ -245,12 +245,6 @@ dashboard/crash_dump_store.py::_active_dump_file
 dashboard/creator_titles.py::_titles
 dashboard/crew_mode_migration.py::_failed
 dashboard/crew_mode_migration.py::_lock
-dashboard/crew_work.py::_closed
-dashboard/crew_work.py::_followed
-dashboard/crew_work.py::_items
-dashboard/crew_work.py::_listener
-dashboard/crew_work.py::_revisions
-dashboard/crew_work.py::_slot_of_board
 dashboard/crewmate_feed.py::_expiry_timers
 dashboard/crewmate_feed.py::_held_goals
 dashboard/crewmate_feed.py::_held_seq

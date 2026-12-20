@@ -18,6 +18,7 @@ export interface CrewWorkItemFacts {
   /** Its worker's own loop will wake it (`ledger_wake.worker_looping`): idle
    *  between checks, waiting on CI, still running. Absent from an older gateway. */
   looping?: boolean
+  remote_running_until_ms?: number
 }
 
 /** A conductor mode board's settled verdict (`dashboard/conductor_mode_run.py`):

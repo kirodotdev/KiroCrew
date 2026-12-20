@@ -158,7 +158,166 @@ def test_a_closed_worker_that_reported_is_stale_at_once():
 def test_a_remote_worker_is_never_flagged_stalled_here():
     quiet = _item("r", worker_instance_id="peer-1", last_report_at=_stamp(40))
     (only,) = _summary([quiet], closed={"dashboard:chat-w"})["items"]
-    assert only == {"worker": "", "stale_at_ms": 0, "looping": False}
+    assert only == {"worker": "", "stale_at_ms": 0, "looping": False, "remote_running_until_ms": 0}
+
+
+def _record(running=True, pending=False, crew="connected", ingested=_stamp(1), roster=True):
+    return SimpleNamespace(
+        running=running,
+        pending_approval=pending,
+        crew_state=crew,
+        ingested_at=ingested,
+        roster_read=roster,
+    )
+
+
+def _remote_board(monkeypatch) -> list[str]:
+    from kiro_crew.crew_log import slot_prime
+
+    monkeypatch.setattr(slot_prime, "schedule", lambda *a, **k: True)
+    heard: list[str] = []
+    crew_work.set_listener(heard.append)
+    crew_work.follow("chat-7", ("chat-7", "dashboard:chat-7"))
+    crew_work.remember("chat-7", {"items": [_item("r", worker_instance_id="peer-1")]})
+    heard.clear()
+    return heard
+
+
+def test_a_remote_worker_running_on_its_stored_record_reads_running_until_its_bound(
+    monkeypatch,
+):
+    from kiro_crew.work_ledger import REMOTE_PULL_FRESH_SECS
+
+    heard = _remote_board(monkeypatch)
+    crew_work.remote_moved("dashboard:chat-7", "r", _record())
+    assert heard == ["chat-7"]
+    (only,) = crew_work.summary_for_state("chat-7", SimpleNamespace(_slots={}), NOW)["items"]
+    ingested = (NOW - timedelta(minutes=1)).timestamp()
+    assert only["remote_running_until_ms"] == int((ingested + REMOTE_PULL_FRESH_SECS) * 1000)
+    assert only["looping"] is False
+    crew_work.remote_moved("chat-7", "r", _record())
+    assert heard == ["chat-7"]
+
+
+def test_a_pull_that_did_not_read_the_roster_never_renews_the_running_bound(monkeypatch):
+    from kiro_crew.work_ledger import REMOTE_PULL_FRESH_SECS
+
+    heard = _remote_board(monkeypatch)
+    crew_work.remote_moved("chat-7", "r", _record(ingested=_stamp(9)))
+    crew_work.remote_moved("chat-7", "r", _record(ingested=_stamp(0), roster=False))
+    (only,) = crew_work.summary_for_state("chat-7", SimpleNamespace(_slots={}), NOW)["items"]
+    read_at = (NOW - timedelta(minutes=9)).timestamp()
+    assert only["remote_running_until_ms"] == int((read_at + REMOTE_PULL_FRESH_SECS) * 1000)
+    assert heard == ["chat-7"]
+
+
+def test_an_unread_roster_with_no_earlier_bound_never_reads_running(monkeypatch):
+    heard = _remote_board(monkeypatch)
+    crew_work.remote_moved("chat-7", "r", _record(ingested=_stamp(0), roster=False))
+    (only,) = crew_work.summary_for_state("chat-7", SimpleNamespace(_slots={}), NOW)["items"]
+    assert only["remote_running_until_ms"] == 0
+    assert heard == []
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        _record(pending=True),
+        _record(running=False),
+        _record(crew="disconnected"),
+        _record(ingested=None),
+        _record(ingested=_stamp(60)),
+        _record(ingested=(NOW + timedelta(hours=1)).isoformat()),
+        _record(pending=True, roster=False),
+        _record(running=False, roster=False),
+        _record(crew="disconnected", roster=False),
+    ],
+)
+def test_a_remote_worker_on_an_approval_or_not_running_or_down_never_reads_running(
+    monkeypatch, record
+):
+    heard = _remote_board(monkeypatch)
+    crew_work.remote_moved("chat-7", "r", _record())
+    crew_work.remote_moved("chat-7", "r", record)
+    (only,) = crew_work.summary_for_state("chat-7", SimpleNamespace(_slots={}), NOW)["items"]
+    assert only["remote_running_until_ms"] == 0
+    assert heard == ["chat-7", "chat-7"]
+
+
+def test_a_remote_record_written_before_its_board_folds_is_kept_with_no_push():
+    heard: list[str] = []
+    crew_work.set_listener(heard.append)
+    crew_work.remote_moved("chat-9", "r", _record())
+    assert heard == []
+    crew_work.remember("chat-9", {"items": [_item("r", worker_instance_id="peer-1")]})
+    (only,) = crew_work.summary_for_state("chat-9", SimpleNamespace(_slots={}), NOW)["items"]
+    assert only["remote_running_until_ms"] > 0
+
+
+def test_a_fold_that_predates_a_new_remote_item_keeps_its_running_answer(monkeypatch):
+    _remote_board(monkeypatch)
+    crew_work.remote_moved("chat-7", "n", _record())
+    crew_work.remember("chat-7", {"items": [_item("r", worker_instance_id="peer-1"), _item("x")]})
+    crew_work.remember(
+        "chat-7",
+        {
+            "items": [
+                _item("r", worker_instance_id="peer-1"),
+                _item("n", worker_instance_id="peer-2"),
+            ]
+        },
+    )
+    remote = crew_work.summary_for_state("chat-7", SimpleNamespace(_slots={}), NOW)["items"]
+    assert [entry["remote_running_until_ms"] > 0 for entry in remote] == [False, True]
+
+
+def test_a_closed_remote_item_drops_its_running_answer(monkeypatch):
+    _remote_board(monkeypatch)
+    crew_work.remote_moved("chat-7", "r", _record())
+    crew_work.remember(
+        "chat-7", {"items": [_item("r", worker_instance_id="peer-1", state="accepted")]}
+    )
+    crew_work.remember("chat-7", {"items": [_item("r", worker_instance_id="peer-1")]})
+    (only,) = crew_work.summary_for_state("chat-7", SimpleNamespace(_slots={}), NOW)["items"]
+    assert only["remote_running_until_ms"] == 0
+
+
+def test_a_failing_row_refresh_does_not_fail_the_record_write(monkeypatch):
+    from kiro_crew import work_ledger
+
+    calls: list[str] = []
+
+    def boom(_board, item_id, _record):
+        calls.append(item_id)
+        raise ValueError("boom")
+
+    monkeypatch.setattr(crew_work, "remote_moved", boom)
+    work_ledger.write_remote_state("chat-7", "it_0000000a", work_ledger.RemoteState(running=True))
+    stored = work_ledger.read_remote_state("chat-7", "it_0000000a")
+    assert stored is not None and stored.running is True
+    assert calls == ["it_0000000a"]
+
+
+def test_the_test_reset_drops_every_board_and_the_listener(monkeypatch):
+    _remote_board(monkeypatch)
+    crew_work.remember("chat-7", {"items": [_item("r", worker_instance_id="peer-1")]}, 2)
+    crew_work.remote_moved("chat-7", "r", _record())
+    crew_work.remote_moved("chat-9", "n", _record())
+    state = ("_items", "_closed", "_followed", "_revisions", "_primed", "_slot_of_board")
+    assert all(getattr(crew_work, name) for name in (*state, "_remote_running"))
+    assert crew_work._listener is not None
+    crew_work.forget_for_tests()
+    assert not any(getattr(crew_work, name) for name in (*state, "_remote_running"))
+    assert crew_work._listener is None
+
+
+def test_a_released_board_forgets_its_remote_running_answers(monkeypatch):
+    _remote_board(monkeypatch)
+    crew_work.remote_moved("chat-7", "r", _record())
+    crew_work.retain(())
+    _remote_board(monkeypatch)
+    (only,) = crew_work.summary_for_state("chat-7", SimpleNamespace(_slots={}), NOW)["items"]
+    assert only["remote_running_until_ms"] == 0
 
 
 @pytest.mark.parametrize("no_worker", [None, ""])

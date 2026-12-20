@@ -483,6 +483,49 @@ def test_a_running_remote_worker_on_a_crew_gone_down_goes_stale(recorded, peer):
     asyncio.run(go())
 
 
+def test_a_pull_pushes_the_conductor_row_its_remote_worker_s_running_answer(
+    recorded, peer, monkeypatch
+):
+    from kiro_crew.crew_log import slot_prime
+    from kiro_crew.dashboard import crew_work
+
+    monkeypatch.setattr(slot_prime, "schedule", lambda *a, **k: True)
+    heard: list[str] = []
+    crew_work.forget_for_tests()
+    crew_work.set_listener(heard.append)
+    crew_work.follow(CONDUCTOR, (CONDUCTOR, f"dashboard:{CONDUCTOR}", CONDUCTOR))
+
+    def until() -> int:
+        (entry,) = crew_work.summary_for_state(CONDUCTOR, SimpleNamespace(_slots={}))["items"]
+        return entry["remote_running_until_ms"]
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        crew_work.remember(
+            CONDUCTOR, {"items": [work_ledger.read_work_item(CONDUCTOR, item_id).to_dict()]}
+        )
+        peer.slots = [{"key": PEER_SLOT, "running": True, "pending_approval": False}]
+        peer.report("progress", "building", "2026-10-29T10:00:00+00:00")
+        await _read(peer)
+        assert CONDUCTOR in heard and until() > 0
+        heard.clear()
+        peer.slots = [{"key": PEER_SLOT, "running": True, "pending_approval": True}]
+        await _read(peer)
+        assert heard == [CONDUCTOR] and until() == 0
+        peer.slots = [{"key": PEER_SLOT, "running": True, "pending_approval": False}]
+        await _read(peer)
+        assert until() > 0
+        heard.clear()
+        peer.state = "disconnected"
+        await _read(peer)
+        assert heard == [CONDUCTOR] and until() == 0
+
+    try:
+        asyncio.run(go())
+    finally:
+        crew_work.forget_for_tests()
+
+
 def test_a_running_remote_worker_whose_last_pull_is_old_reads_not_running(recorded, peer):
     async def go() -> None:
         item_id = await _remote_item(peer)
