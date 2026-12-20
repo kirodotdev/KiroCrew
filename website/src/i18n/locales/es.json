@@ -19562,7 +19562,7 @@
         "connect_error_invalid_auth": "Slack rechazó los tokens guardados (invalid_auth). Reemplázalos abajo y luego haz clic en Reconectar.",
         "connect_error_tokens_missing": "Falta el token del bot o el token de nivel de app. Agrega ambos abajo y luego haz clic en Reconectar.",
         "connect_error_owner_id_missing": "Falta el ID de miembro de Slack del propietario. Agrégalo abajo y luego haz clic en Reconectar.",
-        "connect_error_enterprise_validation_failed": "Slack no pudo confirmar que este espacio de trabajo esté en Organizaciones enterprise permitidas. Comprueba que la lista tenga su ID de espacio de trabajo, o su ID de organización en Enterprise Grid, haz clic en Guardar la configuración de Slack y luego en Volver a conectar.",
+        "connect_error_enterprise_validation_failed": "Slack no pudo confirmar que este espacio de trabajo esté en Organizaciones enterprise permitidas. Comprueba que la lista tenga su ID de espacio de trabajo, o su ID de organización en Enterprise Grid, haz clic en Guardar la configuración de Slack y luego en Reconectar.",
         "connect_error_denied_by_policy": "Una política de canales en esta máquina no permite Slack.",
         "connect_error_owner_change_needs_restart": "El ID de miembro de Slack del propietario guardado no es el que usa este gateway. Reinicia el gateway para cambiar de propietario.",
         "connect_error_workspace_switch_needs_restart": "Estos tokens pertenecen a un workspace de Slack distinto del que usaba este gateway, o no se pudo confirmar ese workspace. Reinicia el gateway para cambiar de workspace.",
