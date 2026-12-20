@@ -2,6 +2,5 @@
   "src/pages/settings/decisionsCard.test.tsx",
   "src/test/ArtifactsPageCoverage.test.tsx",
   "src/test/ChatPage.sid.test.tsx",
-  "src/test/FolderConfigModal.test.tsx",
   "src/test/toolDisclosureKey.renderSite.test.tsx"
 ]
