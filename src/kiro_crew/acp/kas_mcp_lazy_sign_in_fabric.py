@@ -19,27 +19,52 @@ not by the link: every lease on it was taken under a ``ChatRuntimeKey`` whose
 ``trust_scope`` names its person (``chat_runtime_sharing_fabric.share_principal_of``),
 and a child, a workflow step or a person's background session joins its own chat's
 process. So when every live lease on the runtime carries one trust scope that is one
-person, every session there, seen or not, is that person's. The engine connects a
-remote server once for every session of the process that declares it alike
-(``kas_mcp_session_scope`` scopes only stdio servers), so a sign-in finished from any
-of them signs that connection in for all of them, all that person's.
+person, every session there, seen or not, is that person's, and so is every
+connection the engine holds of a remote server: one for the sessions that declare it
+alike in one folder (``kas_mcp_session_scope`` scopes only stdio servers), one more
+per other folder, each keeping the sign-in under one key (the server's URL, headers
+and OAuth config). A sign-in finished from any of them is that person's.
 
-Which chat is shown the link: the one holder whose turn is running. The 401 came
-from a call, and a turn's call runs while the engine owes that session the prompt's
-answer (``session_prompt_unanswered``). When no holder's turn runs (a view's call
-between turns) or two do, or a running session might hold the server unseen, the
-link is refused with main's reason, as before.
+Which chat is shown the link: one whose turn is running and whose MCP report holds
+the server (``server_claim`` ``held``). The 401 came from a call, and a turn's call
+runs while the engine owes that session the prompt's answer
+(``session_prompt_unanswered``). Of several such holders (a conductor's workers, a
+chat and its own worker), the one a dashboard chat shows comes first (its chat
+installed the session's consent hook, so the card is drawn where the person looks),
+then the turn the engine was sent first (the lowest unanswered prompt request id).
+A re-sent link of a flow already shown stays with the session it went to while that
+session lives and holds the server: the engine made a new code verifier, so only the
+newest link can finish the sign-in, and moving it would leave the first card dead.
 
-What is not shown to be one person keeps main's refusal: an engine no sharing lease
-names (a registration lease names the runtime itself), leases under two scopes, and
-the one pool every caller shares while people are not isolated (``POOL_PRINCIPAL``)
-when Shared Crew is on, which happens only with
-``agent.chat_runtime_sharing_isolate_people`` set false, or cannot be read. With
-Shared Crew off only the owner reaches the gateway, so the pool is the owner.
+Only registered sessions are looked at. A session this runtime cannot see (a start
+still running, an unconfirmed teardown, a native subagent) and a child announced to
+another session are not, so with one person proven the link is shown where main
+refuses it with "a session this runtime cannot see may hold that MCP server" or
+"another session's child session may hold that MCP server": such a session is that
+person's too. A running session whose report does not show the server (missing,
+partial, not yet heard from the host) is not a candidate and does not block one.
+
+Kept as main's refusal, with main's words: an engine no sharing lease names (a
+registration lease names the runtime itself) or one beside a sharing lease, leases
+under two scopes, a scope whose person is empty, the one pool every caller shares
+while people are not isolated (``POOL_PRINCIPAL``) when Shared Crew is on, which
+happens only with ``agent.chat_runtime_sharing_isolate_people`` set false, or cannot
+be read, and no running holder (a view's call between turns). With Shared Crew off
+only the owner reaches the gateway, so the pool is the owner. The explicit-sign-in
+slot check runs after this, in main's code.
+
+What this cannot tell, all within one person: a view's call between turns of an
+idle chat meets the 401 while another chat's turn holding the server runs, and that
+other chat is shown the card; two folders' connections that both meet the 401 open
+two flows, both shown in the one chat picked, whose later card replaces the earlier,
+so the earlier connection's held call waits for its own attempt to end; a turn ended
+by Crew without the engine's answer (a cancel never acknowledged, a stalled tool, the
+turn ceiling) still reads as running.
 
 Each function here whose first parameter is ``self`` takes an ``AcpRuntime``.
 
-Instance fields read: ``_mcp_reports``, ``_session_queues``,
+Instance fields read: ``_mcp_consent_hooks``, ``_mcp_lazy_sign_in_flows``,
+``_mcp_reports``, ``_prompt_request_ids``, ``_routed_requests``, ``_session_queues``,
 ``session_prompt_unanswered``.
 """
 
@@ -60,11 +85,14 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 _APP_SPLIT = "#app:"
 
 
-def turn_holder(self: AcpRuntime, server_name: str, refusal: str) -> tuple[str, str]:
-    """The session whose running turn met *server_name*'s 401, or ``""`` and *refusal*.
+def turn_holder(
+    self: AcpRuntime, server_name: str, refusal: str, flow_id: str = ""
+) -> tuple[str, str]:
+    """The session shown *server_name*'s link on a one-person engine, or ``""`` and *refusal*.
 
     *refusal* is main's reason (``lone_holder``); it is returned unchanged whenever
-    this cannot name the session, so the engine's error reads as main's.
+    this cannot name the session, so the engine's error reads as main's. *flow_id*
+    is the link's ``oauthFlowId`` (``""`` without one).
     """
     clean = sanitize_sink_text(server_name, NAME_CAP)
     if not clean or clean != server_name or len(clean) >= NAME_CAP:
@@ -72,24 +100,72 @@ def turn_holder(self: AcpRuntime, server_name: str, refusal: str) -> tuple[str, 
     if not one_person(self):
         return "", refusal
     reports = self._mcp_reports()
-    running: list[tuple[str, str]] = []
-    for session_id in list(self._session_queues):
-        if not self.session_prompt_unanswered(session_id):
-            continue
+
+    def holds(session_id: str) -> bool:
         report = reports.get(session_id)
-        claim = report.server_claim(clean) if report is not None else "maybe"
-        if claim != "no":
-            running.append((session_id, claim))
-    if len(running) != 1 or running[0][1] != "held":
+        return report is not None and report.server_claim(clean) == "held"
+
+    kept = _flow_session(self, clean, flow_id)
+    if kept and holds(kept):
+        logger.info(
+            "Mid-session MCP sign-in link for %s stays with session %s, which this "
+            "flow's link went to on this one-person engine; main's rule refused it: %s",
+            clean,
+            kept,
+            refusal,
+        )
+        return kept, ""
+    running = [
+        session_id
+        for session_id in list(self._session_queues)
+        if self.session_prompt_unanswered(session_id) and holds(session_id)
+    ]
+    if not running:
         return "", refusal
+    chosen = min(running, key=lambda session_id: _pick_order(self, session_id))
     logger.info(
-        "Mid-session MCP sign-in link for %s goes to session %s, the one whose turn "
-        "runs on this one-person engine; main's rule refused it: %s",
+        "Mid-session MCP sign-in link for %s goes to session %s, of %d whose turn "
+        "runs on this one-person engine and holds it; main's rule refused it: %s",
         clean,
-        running[0][0],
+        chosen,
+        len(running),
         refusal,
     )
-    return running[0][0], ""
+    return chosen, ""
+
+
+def _pick_order(self: AcpRuntime, session_id: str) -> tuple[bool, int, str]:
+    """Sort key: a dashboard chat's session first, then the turn sent first.
+
+    A dashboard chat installs its session's consent hook at turn admission
+    (``_watch_mcp_consent_between_turns``); a worker, a sub-agent or a workflow step
+    does not. Request ids grow by one per request, so the lowest unanswered prompt
+    id is the turn the engine has owed longest. The id breaks a tie.
+    """
+    first = min(
+        (
+            req_id
+            for req_id in self._prompt_request_ids
+            if self._routed_requests.get(req_id) == session_id
+        ),
+        default=0,
+    )
+    return session_id not in self._mcp_consent_hooks, first, session_id
+
+
+def _flow_session(self: AcpRuntime, server_name: str, flow_id: str) -> str:
+    """The live session an earlier link of flow *flow_id* for *server_name* went to, or ``""``.
+
+    Live means its queue is still the one that link was put on: a session that left,
+    or a new one registered under its id, keeps nothing.
+    """
+    flows = getattr(self, "_mcp_lazy_sign_in_flows", None) if flow_id else None
+    flow = flows.get(flow_id) if flows else None
+    if flow is None or flow.server_name != server_name:
+        return ""
+    if self._session_queues.get(flow.session_id) is not flow.queue:
+        return ""
+    return str(flow.session_id)
 
 
 def one_person(self: AcpRuntime) -> bool:
