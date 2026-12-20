@@ -24,6 +24,7 @@ crewmate on a no-write template (the conductors) to keep a file it cannot write.
 
 from __future__ import annotations
 
+import fnmatch
 import logging
 import re
 from pathlib import Path
@@ -278,47 +279,65 @@ def binding_has_file_write(binding: Any) -> bool:
 
 #: The work-ledger server a conductor tracks dispatched work through.
 WORK_SERVER = "kirocrew-work"
-_WORK_REF = f"@{WORK_SERVER}"
-#: The one ledger verb the tracking and patrol text cannot do without: it opens and
-#: binds the items the patrol watches.
-_LEDGER_RECORD_REF = f"{_WORK_REF}/work_ledger_record"
 
 
-def spec_has_ledger_tools(spec: Any) -> bool:
-    """Whether *spec* mounts ``kirocrew-work`` with ``work_ledger_record`` selected.
+def spec_selects_tool(spec: Any, server: str, tool: str) -> bool:
+    """Whether *spec* mounts *server* with its *tool* selected.
 
     Mounted means the server entry is present and not muted, ``tools`` names the
-    server, ``work_ledger_record`` itself or ``*``, and neither ``excludedTools`` nor
-    the entry's ``disabledTools`` withholds ``work_ledger_record`` (``excludedTools``
-    may not name the server either). ``allowedTools`` is not read: a governance
-    ceiling that withholds the verb leaves it mounted and asking for approval, and
-    the Bot is still taught the ledger (owner decision in docs/decisions, case N1).
+    server, *tool* itself or ``*``, and neither ``excludedTools`` nor the entry's
+    ``disabledTools`` withholds *tool* (``excludedTools`` may not name the server
+    either). ``allowedTools`` is not read: a governance ceiling that withholds the
+    tool leaves it mounted and asking for approval (owner decision in
+    docs/decisions, case N1).
     """
     from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 
     if not isinstance(spec, dict):
         return False
     servers = spec.get("mcpServers")
-    entry = servers.get(WORK_SERVER) if isinstance(servers, dict) else None
+    entry = servers.get(server) if isinstance(servers, dict) else None
     if not isinstance(entry, dict) or mcp_entry_is_muted(entry):
         return False
+    names = (f"@{server}", f"@{server}/{tool}")
+    refs = ("*", *names)
     tools = spec.get("tools")
     entries = ["*"] if tools == "*" else tools
-    # The record verb itself must be selected: a spec naming only another ledger
-    # tool (``work_ledger_read``) cannot open or bind the items the text teaches.
-    if not isinstance(entries, list) or not any(
-        t in ("*", _WORK_REF, _LEDGER_RECORD_REF) for t in entries if isinstance(t, str)
-    ):
+    if not isinstance(entries, list) or not any(t in refs for t in entries if isinstance(t, str)):
         return False
-    excluded = spec.get("excludedTools")
-    if isinstance(excluded, list) and any(
-        t in ("*", _WORK_REF, _LEDGER_RECORD_REF) for t in excluded if isinstance(t, str)
-    ):
+    # Both withholding lists take glob patterns (``learn_*``), as the engine reads
+    # them, so an entry is matched as a pattern, not as a literal name.
+    if _withholds(spec.get("excludedTools"), names):
         return False
-    # A per-tool switch-off on the entry takes the verb out of the session (KAS
+    # A per-tool switch-off on the entry takes the tool out of the session (KAS
     # projects it into ``excludedTools``), unlike a ceiling, which only gates it.
-    off = entry.get("disabledTools")
-    return not (isinstance(off, list) and "work_ledger_record" in off)
+    return not _withholds(entry.get("disabledTools"), (tool,))
+
+
+def _withholds(entries: Any, names: tuple[str, ...]) -> bool:
+    """Whether a glob entry of the *entries* list matches any of *names*.
+
+    ``fnmatchcase``, as ``acp.kas_subagent_targets`` matches the same lists: a
+    ``[`` is the engine's own character, not a set, so it is escaped first.
+    """
+    if not isinstance(entries, list):
+        return False
+    return any(
+        fnmatch.fnmatchcase(name, entry.replace("[", "[[]"))
+        for entry in entries
+        if isinstance(entry, str)
+        for name in names
+    )
+
+
+def spec_has_ledger_tools(spec: Any) -> bool:
+    """Whether *spec* mounts ``kirocrew-work`` with ``work_ledger_record`` selected.
+
+    The record verb itself must be selected (:func:`spec_selects_tool`): a spec
+    naming only another ledger tool (``work_ledger_read``) cannot open or bind the
+    items the tracking and patrol text teaches.
+    """
+    return spec_selects_tool(spec, WORK_SERVER, "work_ledger_record")
 
 
 def _chat_spec(binding: Any) -> dict | None:
@@ -391,6 +410,28 @@ def member_has_ledger_tools(member: str) -> bool:
         logger.debug("config unreadable; keeping the no-ledger wording", exc_info=True)
         return False
     return binding_has_ledger_tools(binding)
+
+
+#: The server that carries ``learn_add``, the tool a crewmate saves a lesson with.
+LESSON_SERVER = "kirocrew-core"
+
+
+def member_has_learn_tool(member: str) -> bool:
+    """Whether the configured crewmate *member*'s own chat mounts ``learn_add``.
+
+    :func:`spec_selects_tool` over the spec that chat runs. An unreadable config or
+    spec answers False, so a prompt that would ask for a lesson asks for none.
+    Blocking IO.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    try:
+        binding = KiroCrewConfig.load().agents.get(member)
+        spec = _chat_spec(binding) if binding is not None else None
+    except Exception:
+        logger.debug("chat spec unreadable; asking for no lesson", exc_info=True)
+        return False
+    return spec_selects_tool(spec, LESSON_SERVER, "learn_add")
 
 
 def grant_mate_tools_to_new_member(

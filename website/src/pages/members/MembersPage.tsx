@@ -87,6 +87,7 @@ import { FACE_FLIGHT_EASE, FACE_FLIGHT_SECS, MembersPageProfileCard, useMembersP
 import { MembersPageRosterColumn, useMembersPageRosterView } from './MembersPageRoster'
 import { MembersPageSidePanel, useMembersPageSidePanel } from './MembersPageSidePanel'
 import { MembersPageThreadColumn, useMembersPageThread, useMembersPageThreadView } from './MembersPageThread'
+import { HiddenWhileChannelOpen } from './botMessaging/BotMessagingColumn'
 import { requestedMateProfileTab, requestedMateSetting, wantsMateSessions } from '../../lib/crewMode'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import { MEMBER_PARAM, ROSTER_DRAWER_UNCOVERED_PX, type GoneNotice, type PostCreateFailure, type ProfileCardOpen } from './membersPageModel'
@@ -976,11 +977,13 @@ export default function MembersPage() {
           // The pause routes and their read are the owner's, as Import is.
           pauseOpen={!importHeld}
         />
-        <MembersPageSidePanel
-          layout={layout} profileCard={profileCard} drawers={drawers} rosterView={rosterView} thread={thread}
-          sidePanel={sidePanel} profileFlight={profileFlight} navigation={navigation} activeName={activeName}
-          active={active} activeSlug={activeSlug} activeMemberName={activeMemberName}
-        />
+        <HiddenWhileChannelOpen>
+          <MembersPageSidePanel
+            layout={layout} profileCard={profileCard} drawers={drawers} rosterView={rosterView} thread={thread}
+            sidePanel={sidePanel} profileFlight={profileFlight} navigation={navigation} activeName={activeName}
+            active={active} activeSlug={activeSlug} activeMemberName={activeMemberName}
+          />
+        </HiddenWhileChannelOpen>
       </>)}
       </div>
       {/* Edit team (create is hidden for the phase). A saved team opens its

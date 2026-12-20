@@ -527,8 +527,26 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
           error = t('pages.connectionsPage.mint_failure_process_gone')
           break
         case 'mint_kiro_cli_signed_out':
-        case 'mint_kiro_cli_missing':
           error = t('pages.connectionsPage.mint_failure_kiro_cli_missing')
+          break
+        case 'mint_kiro_cli_missing':
+          // Kiro Crew ships no kiro-cli, so the line names no install step: the
+          // switch that would serve this card when it can, else a plain sentence.
+          error = t('pages.connectionsPage.mint_failure_sign_in_unsupported', { provider: name })
+          crewSignIn = {
+            text: t('pages.connectionsPage.action_failed', {
+              error: t('pages.connectionsPage.mint_failure_turn_on_crew_sign_in'),
+            }),
+          }
+          break
+        case 'mint_saved_sign_in_off':
+          error = t('pages.connectionsPage.mint_failure_saved_sign_in_off')
+          break
+        // config.local.json sets the switch, which the Settings toggle cannot save over.
+        case 'mint_saved_sign_in_off_local':
+          error = t('pages.connectionsPage.mint_failure_saved_sign_in_off_local', {
+            key: 'agent.kas_persist_mcp_sign_in',
+          })
           break
         case 'expired':
         case 'crew_oauth_consent_expired':

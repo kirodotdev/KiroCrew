@@ -55,7 +55,7 @@ async def create_conversation(
 ) -> m.Conversation:
     """Create a conversation
 
-    The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id. Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential's grant keeps 1,000 conversations with no turn in them, this request is 403 permission_error conversation_limit_reached, carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. A turn that starts a conversation is not refused by this limit, and the machine owner has no such limit.
+    The conversation is tagged with the grant id. The external id is conv_, never the internal session key. Amendments, 2026-11-26, accepted by a maintainer on 2026-12-02: (1) A conversation is kept 30 days after its latest turn ended, or 30 days after it was made while it holds no turn; 30 days is the retention a stored response already has. Admitting a continuation checks that it has not expired, then renews retention for the conversation and its listed turns before reading history; completion renews retention again. This keeps them through a turn shorter than the 30-day retention period. After retention expires, reading it or naming it in a turn is 404 not_found, and so is reading a turn that ran in it: the stored responses of a conversation's turns are kept exactly as long as the conversation. (2) A conversation is a record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard chat has no conv_ id. Amendment, 2026-12-09, decided by a maintainer on #49367: while an app credential's grant keeps 1,000 conversations with no turn in them, this request is 403 permission_error conversation_limit_reached, carries no Retry-After, and nothing is written. A turn run in one of them or a delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. A turn that starts a conversation is not refused by this limit, and the machine owner has no such limit. Workspace amendment, 2026-12-18, proposed. (1) `crew.workdir` is the working directory every turn of the conversation runs in; `crew` holds no other field. The turn runs at this Kiro Crew's own sandbox tier: the working directory changes where it starts, not what it may reach. (2) The working directory must sit strictly inside a folder the caller's grant gives: an installed App's grant gives the App's own work folder, `<workspace root>/apps/<App name>`, which the gateway makes outside the Kiro Crew data home and marks (a folder already at that name that holds files and no mark of this gateway's is not the App's), and `GET /v1/crew/grant` reports in `workspace_roots`; no other caller has one yet (403 workspace_not_granted). (3) A path is absolute, written without `.` or `..`, an existing directory (400 mount_not_found) and goes through no symbolic link (400 mount_is_link); one outside the grant's folders is 403 mount_outside_grant, refused before anything is read, whether or not it exists. A working directory is 403 mount_forbidden when it, or a folder between it and its grant folder, holds an engine's own settings (an entry in `.kiro/agents`, a file in `.kiro/settings` that Kiro Crew does not write, `.claude/settings.json`, a `.claude/settings.local.json` that is not Kiro Crew's own, `.mcp.json` or `.codex`). A field that is given is judged, so `crew` or `workdir` sent as null, and any other field in `crew`, is 400 invalid_request. (4) Every turn checks the working directory again against the grant as it is then: a grant that does not give its folder then is 403 workspace_not_granted, engine settings written there since are 403 mount_forbidden, and a folder that changed is 409 with its code. Each start of the turn's agent process is refused when the name reaches another folder than the one the turn checked, or none, before anything is made or written there. (5) `POST /v1/crew/schedules` refuses to name a conversation made with `crew` (400 invalid_request, `param` conversation), because a scheduled run does not bind its working directory. (6) An uninstall that deletes the App's data keeps its work folder, lists its path for the owner to look at, and withdraws the record that grants it, so a later App under that name gets no work folder while a marked folder is at that path. (7) The answer's `crew` holds `workdir` as stored; a gateway that predates this amendment ignores the field, so a caller checks that it is there. A brief goes in as a file the app writes into the working directory, and a patch or report comes out as a file the turn writes there.
     """
     result: m.Conversation = await t.call(
         "POST",
@@ -603,6 +603,377 @@ async def list_artifact_versions(
             403: m.Error,
             404: m.Error,
             429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def create_bot_messaging_channel(
+    t: AsyncTransport,
+    body: None | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Make a channel"""
+    result: httpx.Response = await t.call(
+        "POST",
+        "/v1/crew/bot-messaging/channels",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def list_bot_messaging_conversations(
+    t: AsyncTransport, *, crew_api_version: str | None = None, x_request_id: str | None = None
+) -> httpx.Response:
+    """List the Kiro bot messaging channels"""
+    result: httpx.Response = await t.call(
+        "GET",
+        "/v1/crew/bot-messaging/conversations",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def update_bot_messaging_listen_mode(
+    t: AsyncTransport,
+    conversation_id: str,
+    bot: str,
+    body: None | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Set what a Bot hears in a channel"""
+    result: httpx.Response = await t.call(
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen",
+        path_params={"conversation_id": conversation_id, "bot": bot},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def create_bot_messaging_member(
+    t: AsyncTransport,
+    conversation_id: str,
+    member: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Add a person or Bot to a channel"""
+    result: httpx.Response = await t.call(
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}",
+        path_params={"conversation_id": conversation_id, "member": member},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def delete_bot_messaging_member(
+    t: AsyncTransport,
+    conversation_id: str,
+    member: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Remove a member from a channel"""
+    result: httpx.Response = await t.call(
+        "DELETE",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}",
+        path_params={"conversation_id": conversation_id, "member": member},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def list_bot_messaging_messages(
+    t: AsyncTransport,
+    conversation_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    before: str | None = None,
+) -> httpx.Response:
+    """Read a channel's messages"""
+    result: httpx.Response = await t.call(
+        "GET",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages",
+        path_params={"conversation_id": conversation_id},
+        query={"before": before},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def create_bot_messaging_message(
+    t: AsyncTransport,
+    conversation_id: str,
+    body: None | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Post the owner's message in a channel"""
+    result: httpx.Response = await t.call(
+        "POST",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages",
+        path_params={"conversation_id": conversation_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def create_bot_messaging_reaction(
+    t: AsyncTransport,
+    conversation_id: str,
+    message_id: str,
+    name: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Add the owner's reaction"""
+    result: httpx.Response = await t.call(
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+        path_params={"conversation_id": conversation_id, "message_id": message_id, "name": name},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def delete_bot_messaging_reaction(
+    t: AsyncTransport,
+    conversation_id: str,
+    message_id: str,
+    name: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Remove the owner's reaction"""
+    result: httpx.Response = await t.call(
+        "DELETE",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+        path_params={"conversation_id": conversation_id, "message_id": message_id, "name": name},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def update_bot_messaging_read(
+    t: AsyncTransport,
+    conversation_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    through: int | None = None,
+) -> httpx.Response:
+    """Mark a channel read for the owner"""
+    result: httpx.Response = await t.call(
+        "POST",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/read",
+        path_params={"conversation_id": conversation_id},
+        query={"through": through},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={204: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def get_bot_messaging_status(
+    t: AsyncTransport, *, crew_api_version: str | None = None, x_request_id: str | None = None
+) -> httpx.Response:
+    """Kiro bot messaging's server and delivery status"""
+    result: httpx.Response = await t.call(
+        "GET",
+        "/v1/crew/bot-messaging/status",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+async def list_bot_messaging_users(
+    t: AsyncTransport, *, crew_api_version: str | None = None, x_request_id: str | None = None
+) -> httpx.Response:
+    """List the Kiro bot messaging people and Bots"""
+    result: httpx.Response = await t.call(
+        "GET",
+        "/v1/crew/bot-messaging/users",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: None},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
             500: m.Error,
             503: m.Error,
         },

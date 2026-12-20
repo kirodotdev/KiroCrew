@@ -364,3 +364,48 @@ def test_the_deferred_binder_registers_both_routes() -> None:
     ):
         assert f'"/api/members/{{slug}}/dashboard/{path}"' in text
         assert f'_deferred("member_dashboard", "{name}")' in text
+
+
+@pytest.mark.asyncio
+async def test_a_bad_number_in_a_field_past_the_ceiling_never_reaches_the_read() -> None:
+    """A left-out field is sent by name only, so its NaN cannot break the page's JSON."""
+    from kiro_crew.dashboard_templates.manifest import (
+        MAX_FIELDS,
+        ManifestError,
+        parse_manifest,
+        wire_manifest,
+    )
+
+    wide = {**_manifest("fixture-wide"), "source": "builtin"}
+    wide["fields"] = {
+        f"f{i:03d}": {"type": "number", "source": {"fold": "usage", "path": "credits"}}
+        for i in range(MAX_FIELDS)
+    }
+    wide["fields"]["f_extra"] = {"type": "number", "source": float("nan")}
+    directory = catalog.builtin_dir() / "fixture-wide"
+    directory.mkdir()
+    (directory / "manifest.json").write_text(json.dumps(wide), encoding="utf-8")
+    (directory / "template.html").write_text(
+        "".join(f'<b data-dashboard-field="f{i:03d}"></b>' for i in range(MAX_FIELDS)),
+        encoding="utf-8",
+    )
+    instance.adopt(SLUG, "fixture-wide")
+
+    def refuse(token: str) -> Any:
+        raise ValueError(f"not JSON: {token}")
+
+    async with _client() as (client, _):
+        response = await client.get(READ_URL)
+        body = json.loads(await response.text(), parse_constant=refuse)
+    assert response.status == 200, body
+    assert body["state"] == instance.STATE_LIVE, body
+    manifest = body["manifest"]
+    assert sorted(manifest["fields"]) == [f"f{i:03d}" for i in range(MAX_FIELDS)]
+    assert manifest["left_out"] == ["f_extra"] and manifest["left_out_count"] == 1
+
+    # The same number in a LOADED field is refused by the loader, so it is never stored.
+    loaded = {**wide, "fields": {"f000": {"type": "number", "source": float("nan")}}}
+    with pytest.raises(ManifestError, match="must be finite"):
+        parse_manifest(loaded)
+    # A stored copy served without parsing (an ERROR record, a staged page) stays JSON.
+    assert json.dumps(wire_manifest(loaded), allow_nan=False)

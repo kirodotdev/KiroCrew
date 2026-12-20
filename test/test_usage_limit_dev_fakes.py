@@ -85,8 +85,9 @@ class TestFakes:
             "usage-today.json",
             "usage-new.json",
             "usage-new-percent-only.json",
-            "kiro-cli",
+            "engine",
         }
+        assert paths["engine"].is_dir()
 
 
 class TestInstallUsageFake:

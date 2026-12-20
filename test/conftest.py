@@ -431,6 +431,7 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
 )
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
 from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
+from conftest_resets_bot_messaging import _forget_running_bot_messaging  # noqa: E402,F401
 from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
@@ -499,6 +500,9 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
     _reset_crew_workers_cache,
+)
+from conftest_resets_dashboard_templates import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_logged_left_out_templates,
 )
 from conftest_resets_dashboard_verify import _drain_dashboard_verify_slot  # noqa: E402,F401
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -597,6 +601,9 @@ from conftest_resets_memory_guard_hold import (  # noqa: E402,F401 -- bound for 
 )
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
+from conftest_resets_memory_total import (  # noqa: E402,F401 -- bound for pytest and importers
+    _agent_memory_total_unreadable,
+)
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
@@ -655,6 +662,7 @@ from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and 
 from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_session_control_replays,
 )
+from conftest_resets_session_mounts import _forget_session_workspaces  # noqa: E402,F401
 from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_mcp_listing_logs,
     _forget_session_listing_memo,
@@ -728,6 +736,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _reset_thread_messages,
     _reset_thread_openers,
 )
+from taskrunner_switch_helpers import task_runner_on  # noqa: E402,F401 -- bound for pytest
 
 # ``make_dir_link`` lives in kiro_crew.testing.links so the app-embedded test
 # packages, which never see this conftest, share the one copy. Re-exported so

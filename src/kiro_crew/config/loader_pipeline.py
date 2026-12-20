@@ -619,6 +619,17 @@ def read_config_document() -> ConfigDocument:
             logger.warning("Failed to load config.local.json: %s", e)
             _mark_file_degraded(local_path)
 
+    # A non-bool ``taskrunner.enabled`` in the overlay is unset, so config.json's value
+    # shows through: earlier builds read such a value as on, the default is now off,
+    # and only a literal ``true`` turns it on. The overlay file itself is not touched.
+    overlay_runner = local_data.get("taskrunner")
+    if isinstance(overlay_runner, dict) and not isinstance(
+        overlay_runner.get("enabled", False), bool
+    ):
+        local_data = {
+            **local_data,
+            "taskrunner": {k: v for k, v in overlay_runner.items() if k != "enabled"},
+        }
     if local_data:
         # Remember the base copy of what the overlay is about to shadow —
         # the last moment both documents exist. See _shadowed_base_sections.
@@ -1159,6 +1170,17 @@ def build_config(
                         raw_approval_mode,
                         ", ".join(_sections.MEMBER_APPROVAL_MODES),
                     )
+                from kiro_crew.config.sections_agent_fields import clean_self_apply
+
+                self_apply, self_apply_dropped = clean_self_apply(crew.get("self_apply"))
+                if doc.disk_read and self_apply_dropped:
+                    # Never applied: only goal and key_results can skip the card.
+                    logger.warning(
+                        "config: agents[%r].self_apply: %s left out; only goal and "
+                        "key_results can be applied without a card",
+                        name,
+                        ", ".join(self_apply_dropped),
+                    )
                 agents[name] = KiroCrewAgentConfig(
                     member_id=crew.get("member_id"),
                     kiro_agent=crew.read("kiro_agent", _safe_str),
@@ -1187,6 +1209,7 @@ def build_config(
                     # coerced one would run the crewmate on another harness.
                     acp_backend=crew.read("acp_backend", _safe_str).strip(),
                     approval_mode=approval_mode,
+                    self_apply=self_apply,
                     display_name=(
                         raw_display_name
                         if isinstance(raw_display_name, str)
@@ -1746,6 +1769,7 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
                     {
                         "migrated_at": datetime.now(timezone.utc).isoformat(),
                         "stripped_stale_false": MIGRATE_CONNECTIONS_UI in pending,
+                        _migration.NEW_HOME_MARKER_FIELD: True,
                     },
                     indent=2,
                 )

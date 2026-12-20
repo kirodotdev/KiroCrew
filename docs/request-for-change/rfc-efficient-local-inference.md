@@ -481,16 +481,14 @@ client of that API and not an integrator of the SDKs.
 | Knowledge background sweeps | chunk budget / 4, floored | skip the sweep; explicit imports still run |
 | STT partials | effective interval x3, CPU build pinned | finals only (no live preview); dictation still works |
 | Embeddings, bulk re-embed | fewer bulk threads, lower duty | defer until on mains |
-| Jev local model | fewer threads, shorter idle-unload | the point is skipped and its caller takes its no-decision default, as when decisions are off; never another lane. `tool.risk` is excepted (below) |
+| Jev local model | fewer threads, shorter idle-unload | the point is skipped and its caller takes its no-decision default, as when decisions are off; never another lane |
 | TTS | unchanged | unchanged (user-requested output) |
 
 - **Latching.** The decision is made once per unit of work, so unplugging
   mid-sweep never aborts work in flight.
-- **A risk decision never loosens on battery.** `tool.risk` runs on every tool
-  call and feeds governance, so the power source must never change which model
-  judges a call, or send tool context off the host. It is exempt from `paused`:
-  on battery it takes at most `reduced` (fewer threads, shorter idle-unload) and
-  stays on its local model.
+- **No point is exempt from `paused`.** The one exemption this section first
+  carried was for `tool.risk`, which judged every tool call; that point was
+  removed on 2026-12-19, so every point now follows the Jev row above.
 
 ## 5. Migration plan
 
@@ -601,9 +599,8 @@ returns to zero after the idle timeout with no decision in flight.
   check before the first in-process load, as the CPU build does today.
 - The benchmark uploads nothing. Its output is a local file the user may choose
   to share.
-- The battery policy never loosens a governance decision: `tool.risk` stays on
-  its local model on battery (§4.4), so the power source changes neither the
-  model that judges a tool call nor where the call's context goes.
+- The battery policy changes no governance decision: the power source changes
+  neither which tool calls are allowed nor where a call's context goes.
 
 ## 8. Alternatives considered
 
@@ -655,10 +652,8 @@ returns to zero after the idle timeout with no decision in flight.
    battery policy pin the CPU build, and should it suggest the `apple` provider
    on macOS? Phase 0 data from several vendors should decide this, not this
    document.
-5. **Jev on battery.** §4.4 keeps `tool.risk` running on its local model on
-   battery; whether it runs is not open. What is open is how far `reduced` may
-   go for it (threads, idle-unload, staying resident) before its latency slows
-   tool calls.
+5. **Jev on battery.** Closed: the `tool.risk` point this question was about
+   was removed on 2026-12-19, so no point keeps running under `paused`.
 6. **Threads.** 16 to 8 threads saves a third of the CPU for about a quarter
    more latency on the reference machine (§2.2). Should the default move, should
    it follow the battery policy instead (fewer threads only on battery), or does

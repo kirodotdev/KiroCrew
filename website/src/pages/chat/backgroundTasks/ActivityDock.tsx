@@ -10,8 +10,7 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { Activity, AlertCircle, CheckCircle, ChevronRight, FileText, Hand, Loader2, Square } from 'lucide-react'
-import { api } from '../../../api/client'
+import { Activity, AlertCircle, CheckCircle, ChevronRight, EyeOff, FileText, Hand, Loader2, Square } from 'lucide-react'
 import type { BackgroundTask, BackgroundTaskList } from '../../../api/client/backgroundTasks'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { isActiveSubagent, openActivityToTool, selectSlotMessages, selectSlotSubagents, selectSlotTurnRunning } from '../../../store/chatSlice'
@@ -20,13 +19,16 @@ import ErrorNotice from '../../../components/ErrorNotice'
 import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
+import { useFocusMode, useFocusModeOffered } from '../../../hooks/useFocusMode'
+import { useIsMobile } from '../../../hooks/useIsMobile'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import type { ChatMessage } from '../../../types'
 import SubagentProgressBar from '../SubagentProgressBar'
 import { isEndUnknown, isTaskRunning, useBackgroundTasksRead, useBgQueryClient, useLiveWakeTurn } from './backgroundTasksData'
-import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, taskLabel, taskTone, useStopTask, useTick } from './BackgroundTaskParts'
+import { StopTaskBtn, TaskKindIcon, TaskRunFigure, TaskStatusBadge, WakePausedNotice, openBackgroundTasks, smallBtn, stopAllTasks, taskLabel, taskTone, useStopTask, useTick } from './BackgroundTaskParts'
 import { pendingWakeApproval, turnIsWake } from './wakeTurns'
 import { useBackgroundTasksPreview } from './preview'
+import { useDockHidden } from './dockHidden'
 
 const COLLAPSE_KEY = 'mc.backgroundTasksDock.collapsed'
 /** How long an ended task stays in the dock: long enough to read how it ended. */
@@ -56,13 +58,20 @@ function useMinuteTick(on: boolean): number {
   return now
 }
 
-function TasksSection({ slot, tasks, allTasks, wakeApproval, messages }: {
+function TasksSection({ slot, tasks, allTasks, wakeApproval, messages, putAway, onHide, onNotice }: {
   slot: string
   tasks: BackgroundTask[]
   /** Every record of the chat: Stop all also stops a task the rows leave to the chip. */
   allTasks: readonly BackgroundTask[]
   wakeApproval: { taskId: string; toolCallId: string } | null
   messages: readonly ChatMessage[]
+  /** Hidden by the person or by Focus mode. The section stays mounted, so a
+   *  Stop in flight keeps its state, and it draws only a failed Stop's notice. */
+  putAway: boolean
+  /** Hides this bar for the chat; the tasks stay in the side panel. */
+  onHide: () => void
+  /** Whether a failed Stop's notice shows while the bar is put away. */
+  onNotice: (shown: boolean) => void
 }) {
   const dispatch = useAppDispatch()
   const [collapsed, setCollapsed] = useState(() => safeGetItem(COLLAPSE_KEY) === '1')
@@ -83,15 +92,25 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages }: {
   // one that finished: what the person asked to stop is the background work.
   const client = useBgQueryClient()
   const stopAll = useMutation({
-    mutationFn: async () => {
-      const calls: Promise<unknown>[] = stoppable.map(t => api.backgroundTaskCancel(slot, t.id))
-      if (wakeRunning) calls.push(api.stopChatSlot(slot))
-      const results = await Promise.allSettled(calls)
-      if (results.some(r => r.status === 'rejected')) throw new Error('stop failed')
-    },
+    mutationFn: () => stopAllTasks(slot, wakeRunning),
+    // Sent now or failed now, never held for a reconnect: `all: true` would then
+    // also stop a task that started after the press.
+    networkMode: 'always',
   }, client)
   const newest = tasks.find(t => isTaskRunning(t)) ?? tasks[0]
   const open = () => openBackgroundTasks(dispatch, slot)
+  const stopFailed = failed || stopAll.isError
+  const stopNotice = stopFailed && (
+    <div className="px-3 pb-1.5">
+      {/* askAgent on: a status pane with no editable field of its own. */}
+      <ErrorNotice variant="inline" message={i18nT('pages.chat.backgroundTasks.stop_failed')} askAgent onDismiss={() => { reset(); stopAll.reset() }} testId="background-tasks-stop-error" />
+    </div>
+  )
+  const noticeWhileAway = putAway && stopFailed
+  useEffect(() => { onNotice(noticeWhileAway) }, [noticeWhileAway, onNotice])
+  useEffect(() => () => onNotice(false), [onNotice])
+  // Put away: a failed Stop is still told, nothing else is drawn.
+  if (putAway) return stopNotice ? <div className="pt-1.5">{stopNotice}</div> : null
   return (
     <div data-testid="background-tasks-section">
       {/* Wraps on a narrow pane: the actions move under the title, never off it. */}
@@ -147,12 +166,7 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages }: {
           </Btn>
         </div>
       )}
-      {(failed || stopAll.isError) && (
-        <div className="px-3 pb-1.5">
-          {/* askAgent on: a status pane with no editable field of its own. */}
-          <ErrorNotice variant="inline" message={i18nT('pages.chat.backgroundTasks.stop_failed')} askAgent onDismiss={() => { reset(); stopAll.reset() }} testId="background-tasks-stop-error" />
-        </div>
-      )}
+      {stopNotice}
       {/* The rows fold up into the header line and unfold from it. */}
       <AnimatePresence initial={false}>
       {!collapsed && (
@@ -184,14 +198,32 @@ function TasksSection({ slot, tasks, allTasks, wakeApproval, messages }: {
               <StopTaskBtn task={t} onStop={stop} pending={pendingId === t.id} />
             </div>
           ))}
-          <Btn
-            type="button"
-            className="ml-5 text-[12px] text-muted hover:text-text bg-transparent hover:bg-transparent border-none p-0 underline-offset-2 hover:underline active:scale-100"
-            onClick={open}
-            data-testid="background-tasks-all"
-          >
-            {i18nT('pages.chat.backgroundTasks.all_tasks')}
-          </Btn>
+          {/* Hide lives here, not in the header: the header holds the title
+              and Stop all, and a row holds at most two buttons. Named in
+              words, away from the red Stop buttons: it only puts the bar away.
+              None while an approval waits: that state brings the bar back. */}
+          <div className="ml-5 flex items-center gap-3">
+            <Btn
+              type="button"
+              className="text-[12px] text-muted hover:text-text bg-transparent hover:bg-transparent border-none p-0 underline-offset-2 hover:underline active:scale-100"
+              onClick={open}
+              data-testid="background-tasks-all"
+            >
+              {i18nT('pages.chat.backgroundTasks.all_tasks')}
+            </Btn>
+            {!wakeApproval && (
+              <Btn
+                type="button"
+                className="inline-flex items-center gap-1 text-[12px] text-muted hover:text-text bg-transparent hover:bg-transparent border-none p-0 rounded-sm focus-ring-accent active:scale-100"
+                onClick={onHide}
+                aria-label={i18nT('pages.chat.backgroundTasks.hide_bar')}
+                title={i18nT('pages.chat.backgroundTasks.hide_bar_hint')}
+                data-testid="background-tasks-hide"
+              >
+                <EyeOff size={12} aria-hidden="true" /> {i18nT('pages.chat.backgroundTasks.hide_bar_short')}
+              </Btn>
+            )}
+          </div>
         </div>
         </motion.div>
       )}
@@ -226,10 +258,23 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks }:
   const tasks = useMemo(() => dockTasks(all, subagentIds, now), [all, subagentIds, now])
   const live = useLiveWakeTurn(slot)
   const wakeApproval = useMemo(() => pendingWakeApproval(messages, all, live), [all, messages, live])
-  const paused = showTasks && !!list?.wake_paused_until
+  // Hidden by the person, or by Focus mode; an approval shows it in both.
+  // Hidden takes the pause and read-failure notices with it: the side panel
+  // shows both.
+  // Read from the whole list, also while the side panel shows Background
+  // tasks and the dock lists none: a task or approval that arrives then still
+  // counts when the panel closes.
+  const listed = list ? list.tasks : NO_TASKS
+  const anyApproval = useMemo(() => pendingWakeApproval(messages, listed, live) !== null, [listed, messages, live])
+  const { hidden, hide } = useDockHidden(slot, listed, anyApproval)
+  const focusMode = useFocusMode().enabled
+  const focusActive = useFocusModeOffered(useIsMobile()) && focusMode
+  const putAway = hidden || (focusActive && !wakeApproval)
+  const paused = showTasks && !putAway && !!list?.wake_paused_until
   // The side panel says it itself while it shows Background tasks.
-  const failedNotice = showTasks && readFailed
-  const ours = tasks.length > 0 || paused || failedNotice
+  const failedNotice = showTasks && !putAway && readFailed
+  const [stopNoticeShown, setStopNoticeShown] = useState(false)
+  const ours = (tasks.length > 0 && (!putAway || stopNoticeShown)) || paused || failedNotice
   const [chipShown, setChipShown] = useState(false)
   const shown = ours || (showSubagents && chipShown)
   return (
@@ -253,7 +298,7 @@ function MergedDock({ slot, list, readFailed, retry, showSubagents, showTasks }:
             </div>
           )}
           {paused && list && <div className="px-3 pt-1.5"><WakePausedNotice list={list} /></div>}
-          {tasks.length > 0 && <TasksSection slot={slot} tasks={tasks} allTasks={all} wakeApproval={wakeApproval} messages={messages} />}
+          {tasks.length > 0 && <TasksSection slot={slot} tasks={tasks} allTasks={all} wakeApproval={wakeApproval} messages={messages} putAway={putAway} onHide={hide} onNotice={setStopNoticeShown} />}
         </div>
       </Glass>
     </div>

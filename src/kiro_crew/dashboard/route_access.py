@@ -116,6 +116,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # the internal secret for an attested session (handlers/pinned_memory.py). It
     # reads and changes only that session's pinned memory.
     ("POST", "/api/pinned-memory"): RouteAccess("memory.pinned_memory.change", UNSTABLE),
+    # Strict internal path: the ``memory_rate`` tool's gateway leg, called with the
+    # internal secret for the caller's own session (handlers/memory_rate.py). It
+    # writes one verdict on a memory of that session's own store.
+    ("POST", "/api/memory/rate"): RouteAccess("memory.rate", UNSTABLE),
     # Strict internal path: the ``submit_result`` tool's gateway leg, called with the
     # internal secret for an attested session (handlers/crew_api_turn_result.py). It
     # keeps a result only for that session's own ``json_schema`` turn.
@@ -238,19 +242,37 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # link's credential family for `kirocrew logout --link`.
     ("POST", "/api/logout/link"): RouteAccess("auth.logout_link.revoke", UNSTABLE),
     # The owner dashboard, or the slot's owner app through the slot-ownership checkpoint
-    # (handlers/background_tasks.py); the list writes nothing, cancel and move ask the
-    # chat's engine, and the output read is a redacted, rate-capped proxy.
+    # (handlers/background_tasks.py); the list writes nothing, cancel, cancel-all and
+    # move ask the chat's engine, and the output read is a redacted, rate-capped proxy.
     ("GET", "/api/chat/slots/{slot}/background-tasks"): RouteAccess(
         "chat.background_tasks.list", UNSTABLE
     ),
     ("POST", "/api/chat/slots/{slot}/background-tasks/move"): RouteAccess(
         "chat.background_tasks.move", UNSTABLE
     ),
+    ("POST", "/api/chat/slots/{slot}/background-tasks/cancel-all"): RouteAccess(
+        "chat.background_tasks.cancel_all", UNSTABLE
+    ),
     ("POST", "/api/chat/slots/{slot}/background-tasks/{task_id}/cancel"): RouteAccess(
         "chat.background_tasks.cancel", UNSTABLE
     ),
     ("GET", "/api/chat/slots/{slot}/background-tasks/{task_id}/output"): RouteAccess(
         "chat.background_tasks.output", UNSTABLE
+    ),
+    # A cron run's and a sub-agent run's jobs (handlers/run_background_jobs.py): behind
+    # the gates of the run's own stop (``POST /api/crons/{id}/cancel``,
+    # ``DELETE /api/spawn/{id}``); the list writes nothing, a stop asks the engine.
+    ("GET", "/api/crons/{job_id}/background-jobs"): RouteAccess(
+        "crons.background_jobs.list", UNSTABLE
+    ),
+    ("POST", "/api/crons/{job_id}/background-jobs/{task_id}/stop"): RouteAccess(
+        "crons.background_jobs.stop", UNSTABLE
+    ),
+    ("GET", "/api/spawn/{agent_id}/background-jobs"): RouteAccess(
+        "spawn.background_jobs.list", UNSTABLE
+    ),
+    ("POST", "/api/spawn/{agent_id}/background-jobs/{task_id}/stop"): RouteAccess(
+        "spawn.background_jobs.stop", UNSTABLE
     ),
     # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
     # caller gets 0.
@@ -778,6 +800,49 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # credential that holds bots:wake wakes a Bot in its grant's range, the machine
     # owner any Bot. Starts a turn. Contract test: test_crew_api_bot_wake.py.
     ("POST", "/v1/crew/bots/{bot_id}/wake"): RouteAccess("crew_api.bots.wake", PREVIEW),
+    # Bot messaging for the Bot page (crew_api_bot_messaging): the owner gate for every caller,
+    # then a call to the running bot messaging server's UI tools. The GETs read only; the
+    # others write to the chat's event log. No contract test yet, so unstable.
+    ("GET", "/v1/crew/bot-messaging/users"): RouteAccess(
+        "crew_api.bot_messaging.users.list", UNSTABLE
+    ),
+    ("GET", "/v1/crew/bot-messaging/conversations"): RouteAccess(
+        "crew_api.bot_messaging.conversations.list", UNSTABLE
+    ),
+    ("GET", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): RouteAccess(
+        "crew_api.bot_messaging.messages.list", UNSTABLE
+    ),
+    ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/messages"): RouteAccess(
+        "crew_api.bot_messaging.messages.create", UNSTABLE
+    ),
+    ("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/read"): RouteAccess(
+        "crew_api.bot_messaging.read.mark", UNSTABLE
+    ),
+    (
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+    ): RouteAccess("crew_api.bot_messaging.reactions.add", UNSTABLE),
+    (
+        "DELETE",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}",
+    ): RouteAccess("crew_api.bot_messaging.reactions.remove", UNSTABLE),
+    ("POST", "/v1/crew/bot-messaging/channels"): RouteAccess(
+        "crew_api.bot_messaging.channels.create", UNSTABLE
+    ),
+    ("PUT", "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}"): RouteAccess(
+        "crew_api.bot_messaging.members.add", UNSTABLE
+    ),
+    (
+        "DELETE",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}",
+    ): RouteAccess("crew_api.bot_messaging.members.remove", UNSTABLE),
+    (
+        "PUT",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen",
+    ): RouteAccess("crew_api.bot_messaging.listen.set", UNSTABLE),
+    ("GET", "/v1/crew/bot-messaging/status"): RouteAccess(
+        "crew_api.bot_messaging.status.read", UNSTABLE
+    ),
     # Owner dashboard only (handlers/project_mcp_approve.py); the mcp.project_server
     # card's Apply. Records the approval and restarts open chats.
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(

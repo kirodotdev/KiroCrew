@@ -67,15 +67,23 @@ class TestCli:
         from kiro_crew.channel_host import file_gate, posture_gate
 
         calls: list[tuple[Any, ...]] = []
-        monkeypatch.setattr(cli, "connect", lambda s, b: calls.append(("connect", s, b)) or 3)
+        monkeypatch.setattr(
+            cli, "connect", lambda s, b, builtin: calls.append(("connect", s, b, builtin)) or 3
+        )
         monkeypatch.setattr(
             posture_gate, "main", lambda m, serve: calls.append(("posture", m, serve)) or 4
         )
         monkeypatch.setattr(file_gate, "main", lambda s: calls.append(("gate", s)) or 5)
         assert cli.main(["connect", "--server", "chat", "--bot", "momo"]) == 3
+        assert cli.main(["connect", "--server", "chat", "--bot", "momo", "--builtin"]) == 3
         assert cli.main(["posture", "--member", "chat", "--serve"]) == 4
         assert cli.main(["gate-file", "--server", "chat"]) == 5
-        assert calls == [("connect", "chat", "momo"), ("posture", "chat", True), ("gate", "chat")]
+        assert calls == [
+            ("connect", "chat", "momo", False),
+            ("connect", "chat", "momo", True),
+            ("posture", "chat", True),
+            ("gate", "chat"),
+        ]
 
 
 def _mcp_app(results: list[Any], seen: list[dict[str, Any]], drained: asyncio.Event) -> Any:
@@ -374,6 +382,200 @@ class TestServerProcess:
         record = json.loads(host.runtime_file(tmp_path, "chat", "momo").read_text())
         assert record["url"] == server.url_now() and record["key"] == server.action_keys["momo"]
         assert record["session"] == "dashboard:chat-1-a" and server.published
+
+    @pytest.mark.asyncio
+    async def test_a_bot_added_mid_start_restarts_the_child_before_it_is_ready(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The first child read its keys before the Bot was added, so it must not be
+        # the one reported ready: a caller would add the Bot's membership to a
+        # server that refuses its key.
+        class Child:
+            def __init__(self) -> None:
+                self.returncode: int | None = None
+                self.gone = asyncio.Event()
+
+            def terminate(self) -> None:
+                self.returncode = -15
+                self.gone.set()
+
+        children = [Child(), Child()]
+        next_child = iter(children)
+        server = host.ServerProcess(_spec(), tmp_path, lambda env: {})
+
+        async def start(self: Any) -> Any:
+            self._started_keys = self.keys_version
+            child = next(next_child)
+            if child is children[0]:
+                self.add_bot(settings.BotSpec("scout", "dashboard:chat-9-a", ()))
+            return child
+
+        async def wait(self: Any, proc: Any) -> int:
+            await proc.gone.wait()
+            return int(proc.returncode)
+
+        async def nothing(*a: Any) -> None:
+            return None
+
+        monkeypatch.setattr(host.ServerProcess, "_start", start)
+        monkeypatch.setattr(host.ServerProcess, "_wait_or_denied", wait)
+        monkeypatch.setattr(host.ServerProcess, "_reap", nothing)
+        monkeypatch.setattr(host.ServerProcess, "_drop_key_files", lambda self: None)
+        task = asyncio.create_task(server.run())
+        try:
+            await asyncio.wait_for(server.ready.wait(), 30)
+            assert children[0].gone.is_set() and server.proc is children[1]
+            assert server.starts == 1
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_starts_that_fail_after_a_key_change_still_back_off(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Only the respawn right after a Bot was added skips the wait; a start
+        # that then keeps failing must not respawn in a tight loop.
+        class Child:
+            returncode: int | None = None
+
+            def terminate(self) -> None:
+                self.returncode = -15
+
+        server = host.ServerProcess(_spec(), tmp_path, lambda env: {})
+        first = {"done": False}
+
+        async def start(self: Any) -> Any:
+            self._started_keys = self.keys_version
+            if first["done"]:
+                raise OSError("channel server did not start")
+            first["done"] = True
+            self.add_bot(settings.BotSpec("scout", "dashboard:chat-9-a", ()))
+            return Child()
+
+        async def exited(self: Any, proc: Any) -> int:
+            return -15
+
+        async def nothing(*a: Any) -> None:
+            return None
+
+        waits: list[float] = []
+        real_sleep = asyncio.sleep
+
+        async def sleep(delay: float) -> None:
+            waits.append(delay)
+            if len(waits) >= 4:
+                raise asyncio.CancelledError
+            await real_sleep(0)
+
+        monkeypatch.setattr(host.ServerProcess, "_start", start)
+        monkeypatch.setattr(host.ServerProcess, "_wait_or_denied", exited)
+        monkeypatch.setattr(host.ServerProcess, "_reap", nothing)
+        monkeypatch.setattr(host.ServerProcess, "_drop_key_files", lambda self: None)
+        monkeypatch.setattr(
+            host.asyncio, "sleep", sleep
+        )  # flake-ok: records the waits, sleeps none
+        with pytest.raises(asyncio.CancelledError):
+            await server.run()
+        first_wait = host.RESPAWN_FIRST_SECS
+        assert waits[:3] == [0.0, first_wait, min(first_wait * 2, host.RESPAWN_CAP_SECS)]
+
+    @pytest.mark.asyncio
+    async def test_a_queued_event_waits_while_its_server_is_down(self, tmp_path: Path) -> None:
+        # A Bot turn started while the server is down could not answer through it.
+        from kiro_crew.channel_host.routing import Routes
+
+        sent: list[str] = []
+
+        async def deliver(server: str, bot: str, session: str, event: dict[str, Any]) -> bool:
+            sent.append(session)
+            return True
+
+        async def no_session(crew_bot: str, channel: str) -> None:
+            return None
+
+        spec = _spec()
+        routes = Routes(tmp_path / "r.json", no_session, str)
+        channel_host = host.ChannelHost([spec], tmp_path, deliver, dict, routed={spec.name: routes})
+        hand = channel_host._deliver_for(spec.name)
+        assert await hand("momo", "dashboard:s", {"data": {}}) is False and sent == []
+        server = channel_host.server(spec.name)
+        assert server is not None
+        server.ready.set()
+        # Listening, but this process has not taken the bot's posting yet: its
+        # tools would be refused, so the turn waits.
+        assert await hand("momo", "dashboard:s", {"data": {}}) is False and sent == []
+        server.posted["momo"] = server.starts
+        assert await hand("momo", "dashboard:s", {"data": {}}) is True and sent == ["dashboard:s"]
+        # A respawn (a later start) needs its own posting pushed again.
+        server.starts += 1
+        assert await hand("momo", "dashboard:s", {"data": {}}) is False
+
+    @pytest.mark.asyncio
+    async def test_a_membership_event_is_taken_without_opening_a_session(
+        self, tmp_path: Path
+    ) -> None:
+        from kiro_crew.channel_host.routing import Routes
+
+        opened: list[str] = []
+
+        async def open_session(crew_bot: str, channel: str) -> str:
+            opened.append(channel)
+            return "dashboard:s"
+
+        async def deliver(*a: Any) -> bool:
+            return True
+
+        spec = _spec()
+        routes = Routes(tmp_path / "r.json", open_session, str)
+        channel_host = host.ChannelHost([spec], tmp_path, deliver, dict, routed={spec.name: routes})
+        server = channel_host.server(spec.name)
+        assert server is not None
+        server.ready.set()
+        shim = channel_host._shim(server, "momo", "")
+        member = {"data": {"kind": "member", "conversation_id": "c", "member": "momo"}}
+        assert await shim.deliver(member) is True
+        assert opened == [] and routes.all() == {}
+
+    @pytest.mark.asyncio
+    async def test_a_conversation_the_policy_refuses_opens_no_session(self, tmp_path: Path) -> None:
+        # Asked before routing: a refused channel would otherwise take a seat of
+        # the Bot's session cap with a session that never hears anything.
+        from kiro_crew.channel_host.routing import Routes
+
+        opened: list[str] = []
+        verdict: dict[str, Any] = {"c": host.DROPPED}
+
+        async def open_session(crew_bot: str, channel: str) -> str:
+            opened.append(channel)
+            return f"dashboard:{channel}"
+
+        async def deliver(*a: Any) -> bool:
+            return True
+
+        async def pre_route(bot: str, event: dict[str, Any]) -> bool | str:
+            return verdict[event["data"]["conversation_id"]]
+
+        spec = _spec()
+        routes = Routes(tmp_path / "r.json", open_session, str)
+        channel_host = host.ChannelHost(
+            [spec], tmp_path, deliver, dict, routed={spec.name: routes}, pre_route=pre_route
+        )
+        server = channel_host.server(spec.name)
+        assert server is not None
+        server.ready.set()
+        shim = channel_host._shim(server, "momo", "")
+        event = {"eventId": "e1", "data": {"kind": "message", "conversation_id": "c"}}
+        # Dropped: taken, with no session and nothing queued.
+        assert await shim.deliver(event) is True
+        verdict["c"] = False
+        # Held: left unacked, still with no session.
+        assert await shim.deliver({**event, "eventId": "e2"}) is False
+        assert opened == [] and routes.all() == {}
+        verdict["c"] = True
+        assert await shim.deliver({**event, "eventId": "e3"}) is True
+        assert opened == ["c"]
+        await channel_host.deliveries[spec.name].stop()
 
     @pytest.mark.asyncio
     async def test_a_server_that_never_listens_is_reaped_and_gives_up_its_port(

@@ -45,7 +45,6 @@ if TYPE_CHECKING:
         sel,
         session_directive,
     )
-    from kiro_crew.dashboard.chat_turn.decisions_hooks import _schedule_tool_risk_badge
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
     from kiro_crew.dashboard.chat_turn.file_change_shapes import _client_cwd, _snapshot_tool_writes
     from kiro_crew.dashboard.chat_turn.file_changes import (
@@ -684,14 +683,9 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
         # The turn's changed-files card records this write, so the
         # dashboard may fold the row's diff card (rfc-fold-recorded-edit-cards).
         _tool_row_meta = {**(_tool_row_meta or {}), FILE_CHANGE_RECORDED_META: True}
-    _call_row = slot.append(
+    slot.append(
         "tool", tool_row("call", str(_tool_payload["tool"])), "msg msg-tool", meta=_tool_row_meta
     )
-    # The risk badge is decided in a task and stamped on this row when it
-    # lands, so the turn reads the call's permission request now. Started
-    # only for a session that auto-approves, which no session does by
-    # default.
-    _schedule_tool_risk_badge(turn, event, _call_row, calls_this_turn=_turn_tool_calls)
     _note_turn_tool_rows(turn)
     _sel_title = _redact_display_text(event.title)
     sel().log_tool_invocation(

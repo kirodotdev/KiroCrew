@@ -126,6 +126,15 @@ def _run_session_keys(self: CronService, job_id: str, run: _RunClaim) -> list[st
         return [key for key, owner in reversed(keys.items()) if owner is run or owner is None]
 
 
+def job_session_keys(self: CronService, job_id: str) -> list[str]:
+    """Every exact live key of ``job_id``'s running runs, newest first: whose jobs its tab
+    lists. A finished run's key kept alive for a straggler (:meth:`finish_session_key`) is
+    left out, so the tab of the run that runs now never stops an earlier run's job."""
+    with self._active_session_lock:
+        keys = self._active_session_keys.get(job_id) or {}
+        return [k for k in reversed(list(keys)) if (job_id, k) not in self._finished_session_keys]
+
+
 def active_session_keys(self: CronService) -> frozenset[str]:
     """Snapshot every exact live key across current and deferred cron runs."""
     with self._active_session_lock:

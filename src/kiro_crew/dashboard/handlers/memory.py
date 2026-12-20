@@ -600,7 +600,7 @@ class _MemorySectionNotObject(Exception):
 
 async def api_memory_settings(request: web.Request) -> web.Response:
     """GET/PUT /api/memory/settings — memory consolidation config."""
-    from kiro_crew.config.memory_sections import pinned_memory_mode_from
+    from kiro_crew import pinned_memory
 
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if request.method == "PUT":
@@ -719,7 +719,8 @@ async def api_memory_settings(request: web.Request) -> web.Response:
             "history_idle_hours": cfg.memory.history_idle_hours,
             "history_max_days": cfg.memory.history_max_days,
             "migrated": cfg.memory.migrated,
-            "pinned_memory": pinned_memory_mode_from(getattr(cfg.memory, "pinned_memory", None)),
+            # The runtime's reading, so a half-read config shows off here too.
+            "pinned_memory": pinned_memory.effective_mode(cfg),
         }
     )
 

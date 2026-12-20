@@ -91,6 +91,8 @@ describe('BotChannelsSection', () => {
       allow_senders: ['W0177LYHHB9'],
       // The channels field left empty: the Bot listens in every channel.
       allow_conversations: [],
+      // The owner field starts empty.
+      owner_id: '',
     }))
     expect(await screen.findByText(i18nT('pages.membersPage.bot_channels_status_restart'))).toBeTruthy()
   })
@@ -120,6 +122,49 @@ describe('BotChannelsSection', () => {
     expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).toMatchObject({ create: false, tokens: {} })
     // The channels field was not touched, so no list is sent and the stored one is kept.
     expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).not.toHaveProperty('allow_conversations')
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).not.toHaveProperty('owner_id')
+  })
+
+  it('offers the saved owner id and never fills it in unasked', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    vi.mocked(api.botChannels).mockResolvedValue({ ...EMPTY, saved_owner_id: 'W0OWNER11' })
+    vi.mocked(api.saveBotChannel).mockResolvedValue(SAVED)
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-connect-slack'))
+    // The saved id is the built-in Slack's, whose workspace may not be this app's.
+    const field = screen.getByTestId('bot-channel-owner_id') as HTMLInputElement
+    expect(field.value).toBe('')
+    // Nor is it put in the sender list: it may be another workspace's id.
+    expect((screen.getByTestId('bot-channel-allow_senders') as HTMLInputElement).value).toBe('')
+    expect(screen.getByText(i18nT('pages.membersPage.bot_channels_owner_hint'))).toBeTruthy()
+    // A click on the label text focuses the field and fills in nothing.
+    fireEvent.click(screen.getByText(i18nT('pages.membersPage.bot_channels_owner')))
+    expect(field.value).toBe('')
+    expect(screen.getByLabelText(i18nT('pages.membersPage.bot_channels_owner'))).toBe(field)
+    fireEvent.click(screen.getByTestId('bot-channel-owner-use-saved'))
+    expect(field.value).toBe('W0OWNER11')
+    expect(screen.queryByTestId('bot-channel-owner-use-saved')).toBeNull()
+    fireEvent.change(screen.getByTestId('bot-channel-bot_token'), { target: { value: 'xoxb-1' } })
+    fireEvent.change(screen.getByTestId('bot-channel-app_token'), { target: { value: 'xapp-1' } })
+    fireEvent.change(screen.getByTestId('bot-channel-allow_senders'), { target: { value: 'W0OWNER11' } })
+    fireEvent.click(screen.getByTestId('bot-channel-save'))
+    await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).toMatchObject({ owner_id: 'W0OWNER11', allow_senders: ['W0OWNER11'] })
+  })
+
+  it('shows the stored owner id on an edit, not the saved one, and sends a change or a clear', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const owned = { ...SAVED, saved_owner_id: 'W0BUILTIN', connections: [{ ...SAVED.connections[0], owner_id: 'U0BOTOWNER' }] }
+    vi.mocked(api.botChannels).mockResolvedValue(owned)
+    vi.mocked(api.saveBotChannel).mockResolvedValue(owned)
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    const field = screen.getByTestId('bot-channel-owner_id') as HTMLInputElement
+    expect(field.value).toBe('U0BOTOWNER')
+    fireEvent.change(field, { target: { value: '' } })
+    fireEvent.click(screen.getByTestId('bot-channel-save'))
+    await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalled())
+    expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).toMatchObject({ owner_id: '' })
   })
 
   it('omits channel restrictions when only their order and spacing change', async () => {

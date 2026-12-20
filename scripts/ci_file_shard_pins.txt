@@ -3333,9 +3333,6 @@
 7 test/test_decisions_strip_end_to_end.py
 2 test/test_decisions_strip_rides_message.py
 6 test/test_decisions_tool_args_scope.py
-5 test/test_decisions_tool_risk.py
-8 test/test_decisions_tool_risk_card.py
-1 test/test_decisions_tool_risk_end_to_end.py
 8 test/test_decisions_unclipped_scan.py
 4 test/test_decompose_yaml.py
 2 test/test_deepseek_shared_runtime.py

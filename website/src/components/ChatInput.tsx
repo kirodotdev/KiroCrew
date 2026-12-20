@@ -27,6 +27,7 @@ import { useComposerArrowKeyHistory } from '../hooks/useComposerArrowKeyHistory'
 import { useComposerSendMode } from '../hooks/useComposerSendMode'
 import { useComposerSettings } from './chat-input/composerSettings'
 import { useStopTurnShortcut } from './chat-input/stopTurnShortcut'
+import { useMoveToBackgroundShortcut } from '../pages/chat/backgroundTasks/moveAllToBackground'
 import { useChatSetting } from '../hooks/useChatSetting'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { usePressActivation } from '../hooks/usePressActivation'
@@ -935,6 +936,9 @@ function ChatInput({
   // by the stop key, so the key presses only the Stop on screen.
   const sendSlot = composerSendSlot({ busyMode, isRunning, stopState, compacting, composerHasDraft, uploadsRunning, isQueued, stopDeclinedArmed, killingEscaped, hasStop: !!onStop, canSteer: !!(canSteer && onSteer), terminalActive: terminal.active })
   const stopKey = useStopTurnShortcut(stopShortcut, sendSlot.stop, stopWithTap)
+  // The main chat's box answers the move-to-background chord; in split view,
+  // where it is not mounted, the grid's focused pane does (ChatPane).
+  useMoveToBackgroundShortcut(stopShortcut ? slotId : null)
   // Not under a typing lock: the draft is another person's until it ends.
   const optimizeOffered = promptOptimizer && !terminal.active && !typingLocked
   const optimizeBlocked = !value.trim() || optimizePending || !connected || disabled

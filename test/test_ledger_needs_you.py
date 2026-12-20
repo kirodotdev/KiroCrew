@@ -345,7 +345,8 @@ def test_the_heartbeat_carries_the_list_before_the_quiet_rule():
     prompt = goal_reminder.heartbeat_prompt(
         rec, has_session_tools=True, ledger=True, needs_you=listed
     )
-    assert prompt.index(listed) < prompt.index("When nothing above can move forward")
+    quiet = goal_reminder._HEARTBEAT_QUIET_END_LEDGER.strip()
+    assert prompt.index(listed) < prompt.index(quiet)
     assert listed not in goal_reminder.heartbeat_prompt(rec, has_session_tools=True, ledger=True)
 
 

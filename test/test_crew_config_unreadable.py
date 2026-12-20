@@ -50,6 +50,7 @@ READERS = {
         "_apply_operator_oauth_client",
     ): "fails-closed",
     ("agent.py", "resolved_kiro_hooks_dir"): "default",
+    ("auth/bridge.py", "container_api_key_verdict"): "default",
     ("agent_materialization/kiro_hooks.py", "unsent_kiro_hook_rows"): "default",
     ("agent_materialization/managed_mcp.py", "_read_mcp_registry_mode"): "default",
     ("agent_materialization/mcp_aliases.py", "_connection_tool_aliases_enabled"): "default",
@@ -431,6 +432,31 @@ def test_the_knowledge_pool_settings_read_as_none_from_an_unreadable_config() ->
     assert llm_pool._read_config()["knowledge"] == {"marker": 1}
     with _unreadable(config):
         assert llm_pool._read_config() == {}
+
+
+def test_the_container_key_switch_reads_off_from_an_unreadable_config() -> None:
+    from kiro_crew.auth.bridge import container_api_key_verdict
+
+    config = _crew_config({"agent": {"kas_api_key_sign_in": True}})
+    assert container_api_key_verdict({}) == "nokey on base"
+    with _unreadable(config):
+        assert container_api_key_verdict({}) == "nokey off none"
+
+
+def test_the_container_key_verdict_raises_on_an_unreadable_env_file() -> None:
+    from kiro_crew.auth.bridge import container_api_key_verdict
+    from kiro_crew.config.loader_credentials import env_path
+
+    env_file = env_path()
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_text("KIRO_API_KEY=test-key\n", encoding="utf-8")
+    assert container_api_key_verdict({}).startswith("key ")
+    with _unreadable(env_file):
+        with pytest.raises(OSError):
+            container_api_key_verdict({})
+        assert container_api_key_verdict({"KIRO_API_KEY": "k"}).startswith("key ")
+    env_file.unlink()
+    assert container_api_key_verdict({}).startswith("nokey ")
 
 
 def test_the_overlay_rows_are_empty_from_an_unreadable_config() -> None:

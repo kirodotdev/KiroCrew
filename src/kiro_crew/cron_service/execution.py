@@ -43,9 +43,9 @@ def _pool_queue_allowance(job: CronJob | None) -> int:
     two failures are opposite and both silent: a reaper that does not account for
     it cancels a job that never executed (a skipped run), while an execution
     deadline that does not account for it kills a job still sitting in the pool
-    queue and reports it as an overrun (the misdiagnosis this change exists to
-    remove, which also lets a claimed subprocess run on while the overlap guards
-    clear). Deriving both from this one function is what keeps them from drifting.
+    queue and reports it as an overrun, and lets a claimed subprocess run on
+    while the overlap guards clear. Deriving both from this one function is
+    what keeps them from drifting.
 
     Only command and script jobs dispatch through the pool to EXECUTE, so only
     they need the allowance; a message job gets none and neither deadline is
@@ -135,11 +135,10 @@ def effective_wake_budget(job: CronJob) -> int:
     ``last_error = f"Timed out after {deadline}s"``, and a float would render
     there as ``2.0s``.
 
-    A non-numeric ``timeout_secs`` falls back to the default rather than raising.
-    ``_execute_with_timeout`` was the only caller when this rule lived inline, so
-    a duck-typed job never reached the comparison; the fire-time gate now derives
-    its own bound from this and runs on every job kind, so the rule has to
-    tolerate a store entry (or a test double) whose field is not a number.
+    A non-numeric ``timeout_secs`` falls back to the default rather than raising:
+    the fire-time gate derives its own bound from this and runs on every job
+    kind, so the rule has to tolerate a store entry (or a test double) whose
+    field is not a number.
     """
     from kiro_crew import cron as seams  # the facade holds the patched names; it imports us
 
@@ -281,11 +280,11 @@ def close_run(
         status = "success" if job.last_status == "ok" or job.run_skipped else "failure"
     # Attribute last_result to this run only if the run actually
     # produced it (set_run_result sets the marker). Reading it
-    # unconditionally recorded the PREVIOUS run's result as this
+    # unconditionally would record the PREVIOUS run's result as this
     # run's summary/trace whenever the run ended without producing
-    # one (observed in the wild: a timed-out run's history row
-    # carried the prior success's summary verbatim -- fabricated
-    # history on a status=failure record).
+    # one: a timed-out run's history row would carry the prior
+    # success's summary verbatim, fabricated history on a
+    # status=failure record.
     run_result = job.last_result if job.result_produced else None
     # The merge copies this run's fields to the disk copy field by
     # field; a shallow copy freezes them as this run left them.
@@ -352,10 +351,10 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # Both stamp fields travel WITH last_result. The merge's _sync()
     # replaced the job list with the disk copies, so target is a
     # different object than `run` and every field a run produces
-    # has to be copied explicitly. Omitting these persisted the new
+    # has to be copied explicitly. Omitting these would persist the new
     # result under the PREVIOUS run's stamp, so after a reload
-    # /to-chat rendered a header the executor never wrote and
-    # append_if_absent duplicated the row instead of collapsing it.
+    # /to-chat would render a header the executor never wrote and
+    # append_if_absent would duplicate the row instead of collapsing it.
     target.last_result_ts = run.last_result_ts
     target.last_result_stamp = run.last_result_stamp
     target.last_posted_hash = run.last_posted_hash

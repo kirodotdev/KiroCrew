@@ -2024,7 +2024,12 @@ opening the dashboard:
 - Every `/model` picker records its exact target session and re-resolves the current
   binding on press. `/new`, `/unlink`, an agent switch, or any rebind invalidates the
   old picker before `session/set_model`; only a native picker stores the route-level
-  preference used by later Telegram generations.
+  preference used by later Telegram generations. A native picker's header and marked
+  row name that stored pick, except when a live session that did not take it (a reply
+  was running, the adapter refused or raised) reports serving another advertised row
+  with no fallback in play: then they name the served model, as Discord's `!model`
+  does, and the stored pick still applies at the next cold start. A retiring
+  session, whose next message starts fresh on the pick, names the pick.
 - Listing and selection are limited to the channel owner in a private DM:
   `telegram.owner_user_id` while it is allow-listed, else the only allowed user id
   (`messaging.commands.channel_owner`, the owner approvals use). Dashboard-created Telegram links apply the same rule through
@@ -2433,7 +2438,11 @@ dispatcher also records the user's own words on the live renderer via
 backend echo.
 
 Attachments force the queue path on Discord: `_session/steer` carries text only,
-so a mid-turn message with files would lose them.
+so a mid-turn message with files would lose them. So in a Discord DM, a text message
+that would steer while the person's own earlier message is still queued (a file, or a
+`!queue`) queues behind it, and the drain answers both in one turn in the order sent;
+an explicit `!steer` still steers. A thread's or a `unified` key's queue can hold other
+people's messages, so there the steer is decided as before.
 
 **The dashboard composer makes the same choice per send.** While a web chat
 slot is busy, `useComposerSend` (`website/src/components/chat-input/busySend.tsx`)
@@ -4764,6 +4773,10 @@ argument (`!model <name>`, or a `/model` suggestion) switches only when it exact
 names a row of this session's advertised list, by id or label with case ignored,
 or `auto` for the Auto row (`_named_model`); anything else shows the picker with a
 line saying the name was not on it, so a guessed id never reaches `set_model`.
+The picker's header and marked row name the stored pick, except when a live session
+that did not take it (a reply was running, the adapter refused) reports serving
+another advertised row with no fallback in play: then they name the served model,
+and the stored pick still applies at the next cold start.
 Admission ran before routing's awaits, so the typed switch re-reads the inbound
 ceiling and then the caller and thread rosters immediately before `_apply_model`,
 and records `discord.set_model` in the SEL either way. A press is acked with `DEFERRED_UPDATE_MESSAGE` as every press is, and its

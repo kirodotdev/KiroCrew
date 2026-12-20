@@ -16,7 +16,7 @@ import { api, type CredentialRedactionState } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { recoverableQueryClients } from '../../api/queryClient'
 import { refreshDashboardReads } from '../../api/dashboardRefresh'
-import { forgetUnobservedMemberThreads, MEMBERS_ROSTER_QUERY_KEY, MEMBER_PROJECTIONS_QUERY_PREFIX } from '../../api/membersQuery'
+import { forgetUnobservedMemberThreads, MEMBERS_ROSTER_QUERY_KEY, MEMBER_GOALS_QUERY_PREFIX, MEMBER_PROJECTIONS_QUERY_PREFIX } from '../../api/membersQuery'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
 import { threadLiveStore, type ThreadReplyFrame } from '../../state/threadLiveStore'
 import { threadQueryKey, threadsQueryKey } from '../../api/threads'
@@ -486,6 +486,9 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: DESKTOP_AGENT_STATE_QUERY_KEY })
   // Same for a change-card frame: every slot's cards are re-read.
   queryClient.invalidateQueries({ queryKey: CHANGE_CARDS_QUERY_PREFIX })
+  // A Bot's own goal change reaches an open Goals tab only as a `card_update`
+  // frame, so one sent while the socket was down is recovered by re-reading.
+  queryClient.invalidateQueries({ queryKey: MEMBER_GOALS_QUERY_PREFIX })
   // An open Dashboard tab is moved by `dashboard_fields`, `member_projection` and
   // `dashboard_value_written` frames, and every one sent while the socket was down
   // is lost. Its read sets no staleTime, so without this it waits for the 60 s

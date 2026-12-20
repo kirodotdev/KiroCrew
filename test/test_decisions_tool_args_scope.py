@@ -1,19 +1,22 @@
 """The tool-argument egress scope: what it records, what it refuses, what it preserves.
 
-``tool.risk`` sends a category ``skills.select`` never did -- the tool's name and its
-arguments -- and an owner who consented before that point existed consented to a
-request carrying a message excerpt and candidate descriptions. So consent to SEND is
+A sub-agent start's ``model.route`` question carries a category a chat turn never
+does -- the task an agent wrote as a tool-call argument -- and an owner who consented
+to sending consented to a request carrying text a person typed. So consent to SEND is
 not consent to send this, and the keystone records the two separately.
 
 The claim these tests exist for is the one a reader cannot check by looking: an
-install that is already consented and has never seen the new switch must be INERT for
-the new point, not retroactively signed up for it. That is asserted here from both
-ends -- the reader's default, and the gate's refusal on a real keystone.
+install that is already consented and has never seen the switch must be INERT for the
+requests that need it, not retroactively signed up for them. That is asserted here
+from both ends -- the reader's default, and the gate's refusal on a real keystone.
+It is a REQUEST scope (``gate.REQUEST_SCOPES``), never a point's own, so a chat
+turn's routing question goes out without it.
 
 The preservation rules are the other half, and they mirror ``history_budget_chars``
 exactly: an OMITTED field on a PUT leaves the recorded scope alone, so an ordinary
 switch flip can neither grant nor erase it, and disabling clears it so a re-enable
-cannot inherit a scope nobody re-reviewed.
+cannot inherit a scope nobody re-reviewed. A keystone written while the scope also
+gated the retired ``tool.risk`` point reads the same way.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew.decisions import consent, gate
-from kiro_crew.decisions.points import tool_risk as tr
+from kiro_crew.decisions.types import Choice
 
 DEFAULT_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
 
@@ -125,52 +128,38 @@ class TestTheRoundTrip:
             consent.save_enabled(True, endpoint=DEFAULT_ENDPOINT, tool_args=bad)
 
 
-# ── the gate refuses the point, and only that point ───────────────────────────
+# ── the gate refuses the request, and only that request ───────────────────────
 
 
 class TestTheGateRefusesWithoutIt:
-    @pytest.fixture(autouse=True)
-    def _forget_warnings(self):
-        """The once-per-point warning is process state; a test must not inherit it."""
-        gate._unscoped_warned.clear()
-        yield
-        gate._unscoped_warned.clear()
+    def test_it_is_a_request_scope_and_no_point_s_own(self):
+        """As a point's own scope it would refuse every chat turn's routing question."""
+        assert consent.STATE_KEY_TOOL_ARGS in gate.REQUEST_SCOPES
+        assert consent.STATE_KEY_TOOL_ARGS not in set(gate.POINT_SCOPE_KEYS.values())
 
-    def test_the_annotating_point_is_refused_and_the_other_is_not(self, keystone):
+    def test_an_unscoped_keystone_refuses_the_request_and_no_point(self, keystone):
         keystone.write_text(
             json.dumps({"enabled": True, "endpoint": DEFAULT_ENDPOINT}), encoding="utf-8"
         )
+        assert gate.request_scope_granted(consent.STATE_KEY_TOOL_ARGS) is False
         assert gate.is_enabled("skills.select", config=_config()) is True
-        assert gate.is_enabled("tool.risk", config=_config()) is False
 
-    def test_the_scope_admits_it(self, keystone):
+    def test_the_scope_admits_the_request(self, keystone):
         keystone.write_text(
             json.dumps({"enabled": True, "endpoint": DEFAULT_ENDPOINT, "tool_args": True}),
             encoding="utf-8",
         )
-        assert gate.is_enabled("tool.risk", config=_config()) is True
-
-    def test_the_refusal_is_said_out_loud_once(self, keystone, caplog):
-        """An owner whose feature does nothing needs to be able to tell why."""
-        keystone.write_text(
-            json.dumps({"enabled": True, "endpoint": DEFAULT_ENDPOINT}), encoding="utf-8"
-        )
-        with caplog.at_level("WARNING"):
-            for _ in range(4):
-                gate.is_enabled("tool.risk", config=_config())
-        said = [r for r in caplog.records if "tool-call arguments" in r.getMessage()]
-        assert len(said) == 1, "once per point, not once per tool call"
+        assert gate.request_scope_granted(consent.STATE_KEY_TOOL_ARGS) is True
 
     @pytest.mark.asyncio
-    async def test_decide_sends_nothing_for_the_unscoped_point(self, keystone, monkeypatch):
-        """The refusal is on ``decide`` too, not only on the cheap preflight.
+    async def test_decide_sends_nothing_for_an_unscoped_request(self, keystone, monkeypatch):
+        """The refusal is on ``decide`` itself, the one place every request passes.
 
-        ``is_enabled`` grants nothing by contract -- ``decide`` re-runs every refusal
-        -- so a scope enforced only in the preflight would be no scope at all.
+        A scope a caller checked only before asking would be no scope at all: the
+        keystone can change between the check and the send. The same request on a
+        keystone recording the scope reaches the provider, so the refusal is the
+        scope's and not some other one.
         """
-        keystone.write_text(
-            json.dumps({"enabled": True, "endpoint": DEFAULT_ENDPOINT}), encoding="utf-8"
-        )
         asked: list = []
 
         class _Oracle:
@@ -179,23 +168,31 @@ class TestTheGateRefusesWithoutIt:
 
             async def ask(self, state, questions):
                 asked.append(state)
-                raise AssertionError("nothing may be sent for an unscoped point")
+                raise RuntimeError("the provider is not under test")
 
         monkeypatch.setattr("kiro_crew.decisions.impl_systemone.SystemOneProvider", _Oracle)
-        answers = await gate.decide("tool.risk", {"tool": "bash"}, tr.questions(), config=_config())
-        assert answers is None
-        assert asked == []
 
-    @pytest.mark.asyncio
-    async def test_the_point_itself_annotates_nothing_without_the_scope(self, keystone):
-        """End to end through the point, which is what the tool card calls."""
+        async def _ask():
+            return await gate.decide(
+                "skills.select",
+                {"message": "rename the variable"},
+                [Choice(id="verdict", prompt="Which skill?", options=["NONE", "DUP"])],
+                config=_config(),
+                scopes=(consent.STATE_KEY_TOOL_ARGS,),
+            )
+
         keystone.write_text(
             json.dumps({"enabled": True, "endpoint": DEFAULT_ENDPOINT}), encoding="utf-8"
         )
-        record = await tr.risk_record(
-            tool="bash", arguments="rm -rf /data", policy="trust", session_key="chat-1"
+        assert await _ask() is None
+        assert asked == []
+
+        keystone.write_text(
+            json.dumps({"enabled": True, "endpoint": DEFAULT_ENDPOINT, "tool_args": True}),
+            encoding="utf-8",
         )
-        assert record is None
+        await _ask()
+        assert len(asked) == 1
 
 
 # ── the route reports and preserves it ─────────────────────────────────────────

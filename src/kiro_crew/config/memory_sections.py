@@ -786,13 +786,13 @@ class MemoryConfig:
         ),
     )
     pinned_memory: str = field(
-        default="off",
+        default="enforce",
         metadata=_meta(
             "Pinned Memory",
             "Keeps the memories pinned to a chat in front of its agent for the "
-            "whole chat; ask the agent in a chat to pin one. 'off' (default) "
-            "sends and changes none; the pins already kept in each chat stay. "
-            "'enforce' keeps and sends them.",
+            "whole chat; ask the agent in a chat to pin one. 'enforce' (default) "
+            "keeps and sends them. 'off' sends and changes none; the pins "
+            "already kept in each chat stay.",
             enum=list(PINNED_MEMORY_MODES),
         ),
     )
