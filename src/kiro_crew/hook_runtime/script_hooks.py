@@ -1168,6 +1168,7 @@ class ScriptHookStore:
         replay: bool = False,
         extra_hooks_tool_response: dict | None = None,
         extra_hooks_tool_id: str | None = None,
+        turn_transcript: list[dict] | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
 
@@ -1241,6 +1242,8 @@ class ScriptHookStore:
         only the ``KIROCREW_HOOK_CONTEXT`` env var is length-capped downstream in
         ``run_script_hook`` (ARG_MAX safety), so a hook keying on the tail of the
         segment reads it from stdin JSON rather than the truncated env var.
+        ``turn_transcript``, when given, goes on a Stop's stdin as is: the turn's
+        text and tool calls in order, which the caller has already redacted.
         """
         results = []
         # Build base hook event (Kiro CLI format)
@@ -1266,6 +1269,8 @@ class ScriptHookStore:
             # Stamped unconditionally so the keys are always present.
             hook_event["hook_continuation_count"] = hook_continuation_count
             hook_event["stop_hook_active"] = hook_continuation_count > 0
+            if turn_transcript is not None:
+                hook_event["turn_transcript"] = turn_transcript
         if tool_name:
             hook_event["tool_name"] = tool_name
         if tool_input is not None:
