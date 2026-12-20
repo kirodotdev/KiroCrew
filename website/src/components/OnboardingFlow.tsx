@@ -25,6 +25,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from './chat-input/escapeOwners'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
 import { builtInEngineOn } from './FirstRunSignInHold'
+import { useScrollEdgesY } from '../hooks/useScrollEdges'
 /**
  * First-run onboarding flow (5 steps) — the Customize chapter plus the feature
  * tour. It is the LAST of the two first-run chapters: Import setup runs first,
@@ -63,6 +64,13 @@ interface PopStep {
 // Steps 3-5 anchor to real left-rail nav items (see `data-onboarding-nav`
 // on <NavItem> in shell/nav/navRow.tsx). The client's Sessions surface is the Chat rail
 // item (navId 'chat').
+/** The "more below" fade on the step 3-5 text box, MORE_BELOW_MASK's shape
+ *  with a 32px ramp instead of 20px. On a short screen the box is ~50px tall,
+ *  where a 20px ramp dims only half a line and reads as no cue at all; 32px
+ *  dims the whole last visible line towards the fold. Same 0.35 floor. */
+const POP_TEXT_MORE_BELOW_MASK =
+  '[mask-image:linear-gradient(to_bottom,black_calc(100%-32px),rgba(0,0,0,0.35))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-32px),rgba(0,0,0,0.35))]'
+
 const POPS: Record<number, PopStep> = {
   3: { navId: 'schedule', route: '/schedule' },
   4: { navId: 'apps', route: '/apps' },
@@ -262,6 +270,12 @@ export default function OnboardingFlow({
   })
   const kiroSignInNeeded = kasBundle.data?.chat_needs_sign_in === true
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
+  // The step 3-5 text box scrolls on a short screen, and its scrollbar hides at
+  // rest: a fade at its bottom edge says there is more to read. Remeasured
+  // after every render on purpose: the step, the sign-in state and the policy
+  // copy all swap its text, and the capped box itself never changes size.
+  const [attachPopText, popTextEdges, remeasurePopText] = useScrollEdgesY<HTMLDivElement>()
+  useEffect(remeasurePopText)
   // The focus trap queries the dialog element. Inside a persistent shell host
   // the dialog is host-owned, so use its ref; standalone we own it locally.
   const shellHost = useContext(OnboardingShellContext)
@@ -893,7 +907,7 @@ export default function OnboardingFlow({
             Zoom Level is as short as ~330 CSS px): the box keeps its overhanging
             mascot and ring, and the buttons stay in view. 150 is the card's
             padding and border plus the action row, wrapped. */}
-        <div className="overflow-y-auto" style={{ maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - 150) }}>
+        <div ref={attachPopText} data-testid="onboarding-pop-text" className={`overflow-y-auto ${popTextEdges.bottom ? POP_TEXT_MORE_BELOW_MASK : ''}`} style={{ maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - 150) }}>
         <h3 className="text-[18px] font-semibold text-text-strong leading-tight">{i18nT(POP_TITLE_KEY[pop.navId])}</h3>
         <p className="text-[13px] text-muted mt-2.5 leading-relaxed">
           {/* A policy that denies every harness: no chat can start, so the card
