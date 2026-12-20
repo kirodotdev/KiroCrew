@@ -8662,7 +8662,7 @@
         "download_error_detail": "The bundled model could not be downloaded. Check your network or proxy, then retry.",
         "model_error_path": "{{message}} Path: {{path}}",
         "model_error_path_pointer": "The embedding model file at the configured path can't be used. Memory uses keyword search meanwhile.",
-        "repair_unknown": "Some memory stores could not be checked yet. The check repeats every 30 seconds while this page is open. If this keeps showing, open Logs.",
+        "repair_unknown": "Some memory stores could not be checked, so the rebuild is not confirmed for all of them. The check retries automatically while this page is open, and a closed store is rebuilt when it next opens. If this keeps showing, check the gateway log.",
         "repair_pending": "The memory vector rebuild is still in progress across all memory stores: {{items}}.",
         "repair_vectors_one": "{{count}} memory still needs a new vector",
         "repair_vectors_other": "{{count}} memories still need a new vector",

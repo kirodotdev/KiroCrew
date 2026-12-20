@@ -114,6 +114,7 @@
   "pages.membersPage.profile_harness_models_failed",
   "pages.overview.memoryTab.consolidate_list_failed_summary",
   "pages.overview.promptsTab.read_only_failed",
+  "pages.sessionStorage.cannot_delete_running",
   "pages.settings.defaultMcpGrantsSection.failed_to_load_session_control",
   "pages.settings.notificationsPanel.custom_sound_error_file_gone",
   "pages.settings.notificationsPanel.dnd_load_failed",

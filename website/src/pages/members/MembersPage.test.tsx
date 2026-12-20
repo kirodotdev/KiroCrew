@@ -966,8 +966,8 @@ describe('MembersPage thread', () => {
     fireEvent.click(await rosterRow('oncall'))
     const notice = await screen.findByText(/shares its short name with/i)
     // It names both crewmates: the one whose chat this is goes, the owner stays.
-    expect(notice).toHaveTextContent('Delete “oncall”, create it again')
-    expect(notice).toHaveTextContent('and keep “Oncall”.')
+    expect(notice).toHaveTextContent('delete “oncall” and create it again')
+    expect(notice).toHaveTextContent('Keep “Oncall”.')
     // The misrouted thread is NOT mounted — that is the entire point.
     expect(screen.queryByTestId('chat-pane-stub')).toBeNull()
   })

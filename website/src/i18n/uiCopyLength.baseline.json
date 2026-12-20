@@ -89,6 +89,7 @@
     "pages.membersPage.profile_worker_cap_hint",
     "pages.membersPage.profile_worker_conducts_hint",
     "pages.overview.kiroCrewCfgTab.applies_to_sessions_started_after_the_change",
+    "pages.overview.vectorMemoryCard.repair_unknown",
     "pages.sessionsTab.footer_lineage_over_cap_hint",
     "pages.settings.aboutPanel.gateway_auto_update_desktop_context",
     "pages.settings.aboutPanel.update_error_gateway_still_running",

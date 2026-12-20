@@ -141,7 +141,7 @@ describe('OverviewPage — mission control', () => {
     renderWithProviders(<OverviewPage />, { store: statusStore() })
     // The notice waits on the config read failing and the usage read landing.
     const notice = await screen.findByTestId('overview-usage-harness-unread', {}, namedCeiling('CONFIG_FAIL_THEN_NOTICE', 5000))
-    expect(notice).toHaveTextContent('The Agent Harness setting did not load.')
+    expect(notice).toHaveTextContent('so today’s tokens and cost can’t be shown')
     expect(await screen.findByText('Today: 3 sessions · 42 messages')).toBeInTheDocument()
   })
 
