@@ -107,3 +107,4 @@ dashboard.state_parts.slots_push	NamedTuple	-	import-dropped
 mcp_shared_dispatch	contextlib	-	import-dropped
 mcp_shared_dispatch	os	-	import-dropped
 sandbox_slice	errno	-	import-dropped
+acp.runtime_session_create	kas_offered	-	import-dropped

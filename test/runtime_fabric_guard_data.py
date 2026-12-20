@@ -114,6 +114,7 @@ FABRIC_ONLY_PLANNED: dict[str, str] = {
 #: Added modules that hold main's code moved verbatim: not fabric-only.
 BYTE_MOVE: dict[str, str] = {
     "kiro_crew.acp.harness.kas_projection": "L1",
+    "kiro_crew.acp.session_mode_refusal": "L6b",
     "kiro_crew.acp.session_provider_lifecycle": "L6b",
     "kiro_crew.acp.session_provider_mcp_hooks": "L6b",
     "kiro_crew.acp.session_provider_models": "L6b",
@@ -1095,6 +1096,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/session_handle_updates.py": "L6a",
     "src/kiro_crew/acp/session_handle_watchdog.py": "L1",
     "src/kiro_crew/acp/session_mcp_crewmate.py": "L5b-1",
+    "src/kiro_crew/acp/session_mode_refusal.py": "L6b",
     "src/kiro_crew/acp/session_provider.py": "L6b",
     "src/kiro_crew/acp/session_provider_lifecycle.py": "L6b",
     "src/kiro_crew/acp/session_provider_mcp_hooks.py": "L6b",
