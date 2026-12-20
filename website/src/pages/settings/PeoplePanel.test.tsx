@@ -141,7 +141,7 @@ describe('PeoplePanel', () => {
     mount()
     expect(await screen.findByTestId('people-unnamed')).toBeInTheDocument()
     expect(screen.getByText('People cannot be named on this machine')).toBeInTheDocument()
-    expect(screen.getByText(/This operating system does not report who they are/)).toBeInTheDocument()
+    expect(screen.getByText(/Share the direct Tailscale link instead to see their names/)).toBeInTheDocument()
     expect(screen.queryByTestId('people-unavailable')).toBeNull()
   })
 
@@ -150,7 +150,7 @@ describe('PeoplePanel', () => {
     people.mockResolvedValue({ schema_version: 1, directory: { state: 'unavailable' }, usage_available: false, people: [] })
     mount()
     expect(await screen.findByTestId('people-unnamed')).toBeInTheDocument()
-    expect(screen.getByText(/runs as the same user as this Crew/)).toBeInTheDocument()
+    expect(screen.getByText(/Tailscale runs as the same user as this Crew/)).toBeInTheDocument()
   })
 
   it('says in one inline line, with no tip icon, when Tailscale was not running at start', async () => {
