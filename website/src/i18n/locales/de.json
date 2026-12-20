@@ -342,7 +342,7 @@
     "connect_your_phone": "Telefon verbinden",
     "kiro_credit_usage_no_reading": "Kiro-Konto & Credits — noch keine Guthabenanzeige; öffnen zum Aktualisieren",
     "kiro_credit_usage_sign_in_type": "Kiro-Konto & Credits — für diese Anmeldung ist das Guthaben nicht verfügbar",
-    "kiro_credit_usage_no_limit": "Kiro-Konto & Credits – dieses Konto meldet kein Credit-Limit, und es wird kein Guthaben angezeigt",
+    "kiro_credit_usage_no_limit": "Kiro-Konto & Credits — kein Credit-Limit gemeldet, daher kein Guthaben",
     "kiro_credit_usage_config_unreadable": "Kiro-Konto & Credits — Backend-Einstellung konnte nicht gelesen werden; öffnen zum erneuten Versuch",
     "kiro_account_credits": "Kiro-Konto & Credits — Verbrauch ansehen, Abo verwalten",
     "metrics_card_old_data": "Zuletzt vor mehr als 90 Sekunden aktualisiert",
@@ -6959,7 +6959,7 @@
       "copy_failed_select_the_link_and_copy_it_manually": "Kopieren fehlgeschlagen — markiere den Link und kopiere ihn manuell.",
       "could_not_create_a_link_try_again": "Link konnte nicht erstellt werden — versuche es erneut.",
       "phone_connection_is_disabled_by_policy_on_this_dep": "Die Telefonverbindung ist auf dieser Bereitstellung per Richtlinie deaktiviert.",
-      "this_session_is_tied_to_this_device_so_a_code_made": "Ein hier erstellter Code kann nur dieses Gerät anmelden. Um ein anderes Gerät anzumelden, öffne „Telefonzugriff“ auf dem Computer, auf dem das Dashboard läuft, über dessen lokale Adresse."
+      "this_session_is_tied_to_this_device_so_a_code_made": "Diese Sitzung ist an dieses Gerät gebunden, daher könnte ein hier erzeugter Code nur dieses Gerät anmelden. Um ein anderes Gerät anzumelden, öffne „Zugriff per Telefon“ auf dem Computer, auf dem das Dashboard läuft, über seine lokale Adresse."
     },
     "filePathMenu": {
       "copy_failed": "Pfad konnte nicht kopiert werden",
@@ -8359,7 +8359,7 @@
       "conflict_copy_failed": "Kopieren fehlgeschlagen. Versuch es erneut",
       "conflict_copy_mine": "Meine bearbeiteten Notizen kopieren",
       "conflict_keep_mine": "Meine Version behalten",
-      "conflict_masked_message": "Dieses Canvas wurde auf einem anderen Gerät oder Tab geändert und enthält eine verborgene Anmeldeinformation. Drücke auf „Meine bearbeiteten Notizen kopieren“ und dann auf „Canvas neu laden“.",
+      "conflict_masked_message": "Deine letzten Änderungen sind nicht gespeichert. Dieser Canvas wurde auf einem anderen Gerät oder in einem anderen Tab geändert und enthält verborgene Zugangsdaten, deshalb lässt sich deine Version hier nicht behalten. Kopiere zuerst deine bearbeiteten Notizen und lade den Canvas dann neu.",
       "conflict_message": "Deine letzten Änderungen sind nicht gespeichert. Lade neu, um die andere Version zu sehen, oder behalte deine und überschreibe damit die andere.",
       "conflict_reload": "Canvas neu laden",
       "conflict_title": "Dieser Canvas wurde an anderer Stelle geändert",
@@ -8368,7 +8368,7 @@
       "masked_edited_message": "Eine Notiz mit mehreren verborgenen Anmeldeinformationen kann nur vor der ersten oder nach der letzten bearbeitet werden. Mach deine letzte Änderung rückgängig (Ctrl+Z oder ⌘Z) oder drücke auf „Canvas neu laden“.",
       "masked_refused_message": "Deine letzte Änderung berührt eine verborgene Anmeldeinformation auf eine Weise, die nicht gespeichert werden kann. Mach sie rückgängig (Ctrl+Z oder ⌘Z) oder drücke auf „Canvas neu laden“.",
       "masked_saved_note": "[REDACTED: credential] steht für einen gespeicherten Schlüssel. Bearbeite die Wörter darum herum, dann bleibt der Schlüssel erhalten. Löschst du es, ist der Schlüssel weg.",
-      "masked_stale_message": "Ein anderes Gerät oder ein anderer Tab hat dieses Canvas geändert, und es enthält eine verborgene Anmeldeinformation. Drücke auf „Meine bearbeiteten Notizen kopieren“ und dann auf „Canvas neu laden“.",
+      "masked_stale_message": "Ein anderes Gerät oder ein anderer Tab hat diesen Canvas geändert, und er enthält verborgene Zugangsdaten, deshalb kann deine Version nicht darüber gespeichert werden. Kopiere zuerst deine bearbeiteten Notizen und lade den Canvas dann neu, um weiterzuarbeiten.",
       "custom_colour": "Eigene Farbe",
       "default_colour": "Standardfarbe",
       "delete": "Löschen",

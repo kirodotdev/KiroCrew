@@ -160,7 +160,7 @@ describe('a canvas artifact', () => {
     addSticky()
     await act(async () => { await vi.advanceTimersByTimeAsync(800) })
     expect(screen.getByText('This canvas changed somewhere else')).toBeTruthy()
-    expect(screen.getByText(/holds a hidden credential\. Press Copy my edited notes, then Reload the canvas/)).toBeTruthy()
+    expect(screen.getByText(/keeping your version isn't possible here/)).toBeTruthy()
     expect(screen.queryByText('Keep my version')).toBeNull()
     expect(screen.queryByTestId('canvas-masked-note')).toBeNull()
     expect(screen.getByText('Reload the canvas')).toBeTruthy()

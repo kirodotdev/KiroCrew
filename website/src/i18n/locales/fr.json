@@ -358,7 +358,7 @@
     "connect_your_phone": "Connecter votre téléphone",
     "kiro_credit_usage_no_reading": "Compte et crédits Kiro — aucune lecture du solde pour l’instant ; ouvre pour actualiser",
     "kiro_credit_usage_sign_in_type": "Compte et crédits Kiro — le solde n’est pas disponible pour cette connexion",
-    "kiro_credit_usage_no_limit": "Compte Kiro et crédits — ce compte n’indique aucune limite de crédits, et aucun solde n’est affiché",
+    "kiro_credit_usage_no_limit": "Compte et crédits Kiro — aucune limite de crédits signalée, donc aucun solde",
     "kiro_credit_usage_config_unreadable": "Compte et crédits Kiro — impossible de lire le réglage du backend ; ouvre pour réessayer",
     "kiro_account_credits": "Compte et crédits Kiro — voir l’utilisation, gérer l’abonnement",
     "metrics_card_old_data": "Dernière mise à jour il y a plus de 90 secondes",
@@ -7076,7 +7076,7 @@
       "copy_failed_select_the_link_and_copy_it_manually": "Échec de la copie — sélectionnez le lien et copiez-le manuellement.",
       "could_not_create_a_link_try_again": "Impossible de créer le lien — réessayez.",
       "phone_connection_is_disabled_by_policy_on_this_dep": "La connexion du téléphone est désactivée par la politique sur ce déploiement.",
-      "this_session_is_tied_to_this_device_so_a_code_made": "Un code créé ici ne peut connecter que cet appareil. Pour connecter un autre appareil, ouvre Accès depuis le téléphone sur l’ordinateur où tourne le tableau de bord, via son adresse locale."
+      "this_session_is_tied_to_this_device_so_a_code_made": "Cette session est liée à cet appareil : un code créé ici ne pourrait connecter que ce même appareil. Pour connecter un autre appareil, ouvre « Accès depuis le téléphone » sur l’ordinateur où tourne le tableau de bord, via son adresse locale."
     },
     "filePathMenu": {
       "copy_failed": "Impossible de copier le chemin",
@@ -8520,7 +8520,7 @@
       "conflict_copy_failed": "Copie impossible. Réessaie",
       "conflict_copy_mine": "Copier mes notes modifiées",
       "conflict_keep_mine": "Garder ma version",
-      "conflict_masked_message": "Ce canevas a été modifié sur un autre appareil ou onglet et contient un identifiant masqué. Appuie sur Copier mes notes modifiées, puis sur Recharger le canevas.",
+      "conflict_masked_message": "Tes dernières modifications ne sont pas enregistrées. Ce canevas a changé sur un autre appareil ou onglet et contient un identifiant masqué, il est donc impossible de garder ta version ici. Copie d'abord tes notes modifiées, puis recharge le canevas.",
       "conflict_message": "Tes dernières modifications ne sont pas enregistrées. Recharge pour voir l’autre version, ou garde la tienne et enregistre-la à sa place.",
       "conflict_reload": "Recharger le canevas",
       "conflict_title": "Ce canevas a été modifié ailleurs",
@@ -8529,7 +8529,7 @@
       "masked_edited_message": "Une note contenant plusieurs identifiants masqués ne peut être modifiée qu’avant le premier ou après le dernier. Annule ta dernière modification (Ctrl+Z ou ⌘Z), ou appuie sur Recharger le canevas.",
       "masked_refused_message": "Ta dernière modification touche un identifiant masqué d’une manière qui ne peut pas être enregistrée. Annule-la (Ctrl+Z ou ⌘Z), ou appuie sur Recharger le canevas.",
       "masked_saved_note": "[REDACTED: credential] représente une clé enregistrée. Modifie les mots autour et la clé est conservée. Si tu le supprimes, la clé est supprimée.",
-      "masked_stale_message": "Un autre appareil ou onglet a modifié ce canevas, et il contient un identifiant masqué. Appuie sur Copier mes notes modifiées, puis sur Recharger le canevas.",
+      "masked_stale_message": "Un autre appareil ou onglet a modifié ce canevas, et il contient un identifiant masqué, ta version ne peut donc pas être enregistrée par-dessus. Copie d'abord tes notes modifiées, puis recharge le canevas pour continuer.",
       "custom_colour": "Couleur personnalisée",
       "default_colour": "Couleur par défaut",
       "delete": "Supprimer",

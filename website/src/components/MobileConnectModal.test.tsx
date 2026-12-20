@@ -286,7 +286,7 @@ describe('MobileConnectModal', () => {
     mount(['tailnet_qr'])
     fireEvent.click(await screen.findByText('Show QR code'))
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('A code made here can sign in only this device')
+    expect(alert).toHaveTextContent('This session is tied to this device')
     expect(alert).not.toHaveTextContent('try again')
   })
 

@@ -326,7 +326,7 @@
     "connect_your_phone": "连接手机",
     "kiro_credit_usage_no_reading": "Kiro 账户与额度 — 暂无余额读数；打开以刷新",
     "kiro_credit_usage_sign_in_type": "Kiro 账户与额度 — 此登录方式不支持显示余额",
-    "kiro_credit_usage_no_limit": "Kiro 账户和额度 — 此账户没有额度上限，因此不显示余额",
+    "kiro_credit_usage_no_limit": "Kiro 账户与额度 — 未报告额度上限，因此没有可显示的余额",
     "kiro_credit_usage_config_unreadable": "Kiro 账户与额度 — 无法读取后端设置；打开以重试",
     "kiro_account_credits": "Kiro 账户与额度 — 查看用量、管理订阅",
     "metrics_card_old_data": "上次更新已超过 90 秒",
@@ -6842,7 +6842,7 @@
       "copy_failed_select_the_link_and_copy_it_manually": "复制失败，请选中链接后手动复制。",
       "could_not_create_a_link_try_again": "无法创建链接，请重试。",
       "phone_connection_is_disabled_by_policy_on_this_dep": "此部署已通过策略禁用手机连接。",
-      "this_session_is_tied_to_this_device_so_a_code_made": "在这里生成的代码只能登录此设备。要登录其他设备，请在运行仪表板的电脑上通过本地地址打开“手机访问”。"
+      "this_session_is_tied_to_this_device_so_a_code_made": "此会话绑定在这台设备上，因此在这里生成的二维码只能登录这台设备。要登录其他设备，请在运行控制台的电脑上通过本地地址打开手机访问。"
     },
     "filePathMenu": {
       "copy_failed": "无法复制路径",
@@ -8198,7 +8198,7 @@
       "conflict_copy_failed": "复制失败。请重试",
       "conflict_copy_mine": "复制我编辑过的便签",
       "conflict_keep_mine": "保留我的版本",
-      "conflict_masked_message": "此画布在另一台设备或标签页上被修改，且包含隐藏的凭证。按“复制我编辑过的便签”，然后按“重新加载画布”。",
+      "conflict_masked_message": "最近的更改尚未保存。这块画布已在另一台设备或标签页中更改，并含有隐藏凭据，因此无法在此保留你这个版本。请先复制编辑过的便签，再重新加载画布。",
       "conflict_message": "最新更改尚未保存。重新加载以查看另一个版本，或保留你的版本并覆盖保存。",
       "conflict_reload": "重新加载画布",
       "conflict_title": "此画布已在别处更改",
@@ -8207,7 +8207,7 @@
       "masked_edited_message": "包含多个隐藏凭证的笔记只能在第一个凭证之前或最后一个凭证之后编辑。撤销上一次更改（Ctrl+Z 或 ⌘Z），或按“重新加载画布”。",
       "masked_refused_message": "上一次更改以无法保存的方式触及了隐藏凭证。撤销它（Ctrl+Z 或 ⌘Z），或按“重新加载画布”。",
       "masked_saved_note": "[REDACTED: credential] 代表一个已保存的密钥。编辑它周围的文字，密钥会保留。删除它，密钥也会被删除。",
-      "masked_stale_message": "另一台设备或标签页修改了此画布，且画布包含隐藏凭证。按“复制我编辑过的便签”，然后按“重新加载画布”。",
+      "masked_stale_message": "另一台设备或标签页更改了这块画布，其中含有隐藏凭据，因此无法用你的版本覆盖保存。请先复制你编辑过的便签，再重新加载画布继续。",
       "custom_colour": "自定义颜色",
       "default_colour": "默认颜色",
       "delete": "删除",

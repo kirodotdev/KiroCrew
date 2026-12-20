@@ -358,7 +358,7 @@
     "connect_your_phone": "Conectar seu telefone",
     "kiro_credit_usage_no_reading": "Conta e créditos do Kiro — ainda sem leitura do saldo; abra para atualizar",
     "kiro_credit_usage_sign_in_type": "Conta e créditos do Kiro — o saldo não está disponível para este login",
-    "kiro_credit_usage_no_limit": "Conta Kiro e créditos — esta conta não informa limite de créditos, e nenhum saldo é exibido",
+    "kiro_credit_usage_no_limit": "Conta e créditos do Kiro — nenhum limite de créditos informado, então não há saldo",
     "kiro_credit_usage_config_unreadable": "Conta e créditos do Kiro — não foi possível ler a configuração do backend; abra para tentar de novo",
     "kiro_account_credits": "Conta e créditos do Kiro — ver uso, gerenciar assinatura",
     "metrics_card_old_data": "Última atualização há mais de 90 segundos",
@@ -7076,7 +7076,7 @@
       "copy_failed_select_the_link_and_copy_it_manually": "Falha ao copiar — selecione o link e copie-o manualmente.",
       "could_not_create_a_link_try_again": "Não foi possível criar o link — tente novamente.",
       "phone_connection_is_disabled_by_policy_on_this_dep": "A conexão do telefone está desativada por política nesta implantação.",
-      "this_session_is_tied_to_this_device_so_a_code_made": "Um código gerado aqui só pode conectar este dispositivo. Para conectar outro dispositivo, abra Acesso pelo celular no computador em que o painel roda, pelo endereço local dele."
+      "this_session_is_tied_to_this_device_so_a_code_made": "Esta sessão está vinculada a este dispositivo, então um código criado aqui só poderia conectar este mesmo dispositivo. Para conectar outro dispositivo, abra o Acesso pelo telefone no computador onde o painel é executado, pelo endereço local dele."
     },
     "filePathMenu": {
       "copy_failed": "Não foi possível copiar o caminho",
@@ -8520,7 +8520,7 @@
       "conflict_copy_failed": "Não foi possível copiar. Tente de novo",
       "conflict_copy_mine": "Copiar minhas notas editadas",
       "conflict_keep_mine": "Manter minha versão",
-      "conflict_masked_message": "Este canvas mudou em outro dispositivo ou aba e contém uma credencial oculta. Pressione Copiar minhas notas editadas e depois Recarregar a tela.",
+      "conflict_masked_message": "Suas últimas alterações não foram salvas. Esta tela mudou em outro dispositivo ou aba e contém uma credencial oculta, então não é possível manter sua versão aqui. Copie primeiro as suas notas editadas e depois recarregue a tela.",
       "conflict_message": "Suas alterações mais recentes não foram salvas. Recarregue para ver a outra versão ou mantenha a sua e salve-a por cima da outra.",
       "conflict_reload": "Recarregar a tela",
       "conflict_title": "Esta tela foi alterada em outro lugar",
@@ -8529,7 +8529,7 @@
       "masked_edited_message": "Uma nota com várias credenciais ocultas só pode ser editada antes da primeira ou depois da última. Desfaça sua última alteração (Ctrl+Z ou ⌘Z) ou pressione Recarregar a tela.",
       "masked_refused_message": "Sua última alteração afeta uma credencial oculta de um jeito que não pode ser salvo. Desfaça-a (Ctrl+Z ou ⌘Z) ou pressione Recarregar a tela.",
       "masked_saved_note": "[REDACTED: credential] representa uma chave salva. Edite as palavras ao redor e a chave continua lá. Se apagar isso, a chave é apagada.",
-      "masked_stale_message": "Outro dispositivo ou aba alterou este canvas, e ele contém uma credencial oculta. Pressione Copiar minhas notas editadas e depois Recarregar a tela.",
+      "masked_stale_message": "Outro dispositivo ou aba alterou esta tela, e ela contém uma credencial oculta, por isso sua versão não pode ser salva por cima. Copie primeiro as suas notas editadas e depois recarregue a tela para continuar.",
       "custom_colour": "Cor personalizada",
       "default_colour": "Cor padrão",
       "delete": "Excluir",

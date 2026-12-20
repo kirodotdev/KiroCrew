@@ -298,7 +298,7 @@
     "connect_your_phone": "Connect your phone",
     "kiro_credit_usage_no_reading": "Kiro account & credits — no balance reading yet; open to refresh",
     "kiro_credit_usage_sign_in_type": "Kiro account & credits — balance isn’t available for this sign-in",
-    "kiro_credit_usage_no_limit": "Kiro account & credits — this account reports no credit limit, and no balance is shown",
+    "kiro_credit_usage_no_limit": "Kiro account & credits — no credit limit reported, so no balance to show",
     "kiro_credit_usage_config_unreadable": "Kiro account & credits — could not read the backend setting; open to retry",
     "kiro_account_credits": "Kiro account & credits — view usage, manage subscription",
     "metrics_card_old_data": "Last updated more than 90 seconds ago",
@@ -3705,7 +3705,7 @@
       "copy_failed_select_the_link_and_copy_it_manually": "Copy failed — select the link and copy it manually.",
       "could_not_create_a_link_try_again": "Could not create a link — try again.",
       "phone_connection_is_disabled_by_policy_on_this_dep": "Phone connection is disabled by policy on this deployment.",
-      "this_session_is_tied_to_this_device_so_a_code_made": "A code made here can sign in only this device. To sign in another device, open Phone access on the computer the dashboard runs on, through its local address."
+      "this_session_is_tied_to_this_device_so_a_code_made": "This session is tied to this device, so a code made here could only sign in this same device. To sign in another device, open Phone access on the computer the dashboard runs on, through its local address."
     },
     "pendingQuestionCard": {
       "answer_failed": "Couldn’t send your answer. The agent is still waiting, so try again.",

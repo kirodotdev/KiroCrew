@@ -30,14 +30,6 @@
     "label": "components.appstore.trustAppModal.confirm_after_failure"
   },
   {
-    "message": "components.canvas.conflict_masked_message",
-    "label": "components.canvas.conflict_copy_mine"
-  },
-  {
-    "message": "components.canvas.conflict_masked_message",
-    "label": "components.canvas.conflict_reload"
-  },
-  {
     "message": "components.canvas.masked_edited_message",
     "label": "components.canvas.conflict_reload"
   },
@@ -47,14 +39,6 @@
   },
   {
     "message": "components.canvas.masked_restored_message",
-    "label": "components.canvas.conflict_reload"
-  },
-  {
-    "message": "components.canvas.masked_stale_message",
-    "label": "components.canvas.conflict_copy_mine"
-  },
-  {
-    "message": "components.canvas.masked_stale_message",
     "label": "components.canvas.conflict_reload"
   },
   {

@@ -358,7 +358,7 @@
     "connect_your_phone": "Conectar tu teléfono",
     "kiro_credit_usage_no_reading": "Cuenta y créditos de Kiro — aún sin lectura del saldo; abre para actualizar",
     "kiro_credit_usage_sign_in_type": "Cuenta y créditos de Kiro — el saldo no está disponible para este inicio de sesión",
-    "kiro_credit_usage_no_limit": "Cuenta de Kiro y créditos: esta cuenta no informa ningún límite de créditos y no se muestra ningún saldo",
+    "kiro_credit_usage_no_limit": "Cuenta y créditos de Kiro — no se informa ningún límite de créditos, así que no hay saldo",
     "kiro_credit_usage_config_unreadable": "Cuenta y créditos de Kiro — no se pudo leer el ajuste del backend; abre para reintentar",
     "kiro_account_credits": "Cuenta y créditos de Kiro — ver uso, gestionar suscripción",
     "metrics_card_old_data": "Última actualización hace más de 90 segundos",
@@ -7076,7 +7076,7 @@
       "copy_failed_select_the_link_and_copy_it_manually": "No se pudo copiar: selecciona el enlace y cópialo manualmente.",
       "could_not_create_a_link_try_again": "No se pudo crear el enlace: inténtalo de nuevo.",
       "phone_connection_is_disabled_by_policy_on_this_dep": "La conexión del teléfono está deshabilitada por política en esta implementación.",
-      "this_session_is_tied_to_this_device_so_a_code_made": "Un código creado aquí solo puede iniciar sesión en este dispositivo. Para iniciar sesión en otro dispositivo, abre Acceso desde el teléfono en la computadora donde se ejecuta el panel, a través de su dirección local."
+      "this_session_is_tied_to_this_device_so_a_code_made": "Esta sesión está vinculada a este dispositivo, así que un código creado aquí solo podría iniciar sesión en este mismo dispositivo. Para iniciar sesión en otro dispositivo, abre Acceso desde el teléfono en el ordenador donde se ejecuta el panel, a través de su dirección local."
     },
     "filePathMenu": {
       "copy_failed": "No se pudo copiar la ruta",
@@ -8520,7 +8520,7 @@
       "conflict_copy_failed": "No se pudo copiar. Inténtalo de nuevo",
       "conflict_copy_mine": "Copiar mis notas editadas",
       "conflict_keep_mine": "Conservar mi versión",
-      "conflict_masked_message": "Este lienzo cambió en otro dispositivo o pestaña y contiene una credencial oculta. Presiona Copiar mis notas editadas y luego Volver a cargar el lienzo.",
+      "conflict_masked_message": "Tus últimos cambios no están guardados. Este lienzo cambió en otro dispositivo o pestaña y contiene una credencial oculta, así que aquí no se puede conservar tu versión. Copia primero tus notas editadas y luego vuelve a cargar el lienzo.",
       "conflict_message": "Tus últimos cambios no se guardaron. Vuelve a cargar para ver la otra versión, o conserva la tuya y guárdala encima de la otra.",
       "conflict_reload": "Volver a cargar el lienzo",
       "conflict_title": "Este lienzo cambió en otro lugar",
@@ -8529,7 +8529,7 @@
       "masked_edited_message": "Una nota con varias credenciales ocultas solo se puede editar antes de la primera o después de la última. Deshaz tu último cambio (Ctrl+Z o ⌘Z) o presiona Volver a cargar el lienzo.",
       "masked_refused_message": "Tu último cambio afecta a una credencial oculta de una forma que no se puede guardar. Deshazlo (Ctrl+Z o ⌘Z) o presiona Volver a cargar el lienzo.",
       "masked_saved_note": "[REDACTED: credential] representa una clave guardada. Edita las palabras alrededor y la clave se conserva. Si lo borras, se borra la clave.",
-      "masked_stale_message": "Otro dispositivo o pestaña cambió este lienzo, y contiene una credencial oculta. Presiona Copiar mis notas editadas y luego Volver a cargar el lienzo.",
+      "masked_stale_message": "Otro dispositivo o pestaña cambió este lienzo, y contiene una credencial oculta, así que tu versión no se puede guardar encima. Copia primero tus notas editadas y luego vuelve a cargar el lienzo para seguir.",
       "custom_colour": "Color personalizado",
       "default_colour": "Color predeterminado",
       "delete": "Eliminar",
