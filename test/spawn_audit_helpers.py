@@ -991,7 +991,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # narrow the server's ``tools/list`` answers to that grant; it is not
         # sandboxed for the same reason as ``_fallback_spawn_child``: the stub
         # already runs in the session's own sandbox, and the server must keep the
-        # sidecar's env.
+        # sidecar's env. The codex MCP tool relay (``acp/mcp_tool_relay.py``) runs
+        # through it too: codex starts the relay in place of a stdio server the
+        # session's agent spec mounts, and the child is that server's own command,
+        # args and env, unchanged, the argv codex would have started itself, from
+        # the operator's agent spec through ``acp/harness/codex.py``. Not sandboxed
+        # for the same reason: the relay already runs where codex runs the server.
         "mcp_gateway/stub_fallback.py::_fallback_filtered_child",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
