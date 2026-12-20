@@ -1,10 +1,10 @@
 ---
 title: Slack v2 busy chat - hand every waiting message to the Bot in one turn, each under its sender
-status: draft
+status: accepted
 author: zejiangg
 created: 2026-12-20
 last-audited: 2026-12-20
-audited-at: acd5204086
+audited-at: 25dbe3aedb
 doc-pr: 56225
 implementation-prs: []
 tracking-issues: []
@@ -14,10 +14,13 @@ superseded-by: []
 
 # RFC: Slack v2 busy chat - how a Bot takes the messages that wait
 
-**Status:** draft. Nothing is built; this document changes no code. The owner asked for the design
-before any build. Code claims were read at `origin/main` `acd5204086`. Numbers come from a read-only
+**Status:** accepted. Joe Guo (maintainer, @iamwhatever) asked for this design before any build and
+decided its four questions on 2026-12-20 (section 11). A maintainer's approval of
+[#56225](https://github.com/kirodotdev/KiroCrew/pull/56225) is the sign-off, and its merge records
+it. Nothing is built; this document changes no code. Code claims were read at `acd5204086`; between
+it and `25dbe3aedb` the cited files changed only through #56205 (section 6). Numbers come from a read-only
 review of 2026-12-20 on the owner's host, at commit `4dfa555b47` (`channel_host/shim.py` and
-`kirocrew_channel_slack/inbox.py` are the same at both commits).
+`kirocrew_channel_slack/inbox.py` are the same at all three commits).
 
 ## In short
 
@@ -180,8 +183,8 @@ The record: decision 2026-12-18, "a listed sender's live Slack message to a chan
 follows the chat's approval settings". A message proven live from a person whose id is written in
 `allow_senders` starts a turn that follows the chat's Trust. A sender heard only through `*`, an
 app's post, a message not proven live, and every Slack turn under the `--approval yolo` launch flag
-stay untrusted. "Proven live" is whatever the record and
-[#56205](https://github.com/kirodotdev/KiroCrew/pull/56205) say; this RFC reads the host's one
+stay untrusted. "Proven live" is what the record and the 2026-12-20 entry that
+[#56205](https://github.com/kirodotdev/KiroCrew/pull/56205) added say; this RFC reads the host's one
 answer and does not touch it.
 
 **The rule: one mark per turn. A turn holds only messages that have the same mark today.** So every
@@ -198,7 +201,7 @@ and how many messages it holds. It never changes a mark.
 | Messages that wait, in order | (i) List has no `*` (the owner's Bot, 16 listed people) | (ii) List has `*` |
 |---|---|---|
 | Three listed people, all proven live | One turn, follows Trust | One turn, follows Trust |
-| Listed, then a `*`-only sender, then listed | Cannot happen: the `*`-only sender is dropped at the door | Three turns: Trust, untrusted, Trust (open question 1) |
+| Listed, then a `*`-only sender, then listed | Cannot happen: the `*`-only sender is dropped at the door | Three turns: Trust, untrusted, Trust (decision 1) |
 | Three `*`-only senders | Cannot happen | One turn, untrusted |
 | Two messages read back after a server restart, then one live | Two turns: untrusted, then Trust | The same |
 | A reaction or button press between two live messages | Three turns; the press is untrusted, as today | The same |
@@ -210,7 +213,7 @@ mark, and all of them go in one turn. The cut shows only where the record itself
 
 **The one case where the position and the record cannot both hold** is row 2 for Bot (ii): a listed
 person and a `*`-only person write while the chat is busy. In one turn, either the stranger's words
-run under Trust (wider than the record) or the listed person loses Trust. This RFC cuts (question 1).
+run under Trust (wider than the record) or the listed person loses Trust. Decided: cut (decision 1).
 
 ### 5.5 Replies
 
@@ -254,7 +257,7 @@ person's work. With a group it would stop several people's.
    that thread (`ReplyGrants.note` reads it the same way). In memory, until that turn ends.
 2. A Stop ends that turn only when the group holds a message from the Stop's conversation and, when
    the Stop names a thread, that thread. A Stop in a DM names no thread and matches by conversation.
-   A Stop from elsewhere stops nothing of it (open question 2).
+   A Stop from elsewhere stops nothing of it (decision 2).
 3. Only when the press did cancel the turn (`stop_session` must report that; today it returns
    nothing) are the messages of the other threads handed over again, first, ahead of newer ones. One
    line tells the Bot which thread was stopped, not to continue it, and to check what it already
@@ -301,9 +304,9 @@ an app made from the Bots page gets Stop presses at all is **not tested**.
 | Work | What it is | How this design sits with it |
 |---|---|---|
 | The retry timer fix (no number yet) | The wait starts again after each taken message; the shim wakes at turn end. | Comes first. The group is formed at the wake it adds. |
-| [#56201](https://github.com/kirodotdev/KiroCrew/issues/56201), branch `fix/slack-v2-reconnect-bound` | The server's reconnect loop and catch-up reads. | Server files only. This design changes no server file. |
-| [#56205](https://github.com/kirodotdev/KiroCrew/pull/56205) | A catch-up message read in the server's current run is proven live. | Changes which messages are trusted, in `socket_feed.py`. This design reads that answer and changes none of its files. With it, fewer cuts happen. |
-| [#56097](https://github.com/kirodotdev/KiroCrew/pull/56097), [#56102](https://github.com/kirodotdev/KiroCrew/pull/56102) | Open: a listed sender granted nothing gets a read-only session of their own; the owner grants roles from the Bot's own app. | They edit `boot.py` and `deliver.py`, as this build will. Whichever lands second rebases. Open question 4 names the one shared rule. |
+| [#56201](https://github.com/kirodotdev/KiroCrew/issues/56201), open as [#56235](https://github.com/kirodotdev/KiroCrew/pull/56235) | The server's reconnect loop and catch-up reads. | Server files only. This design changes no server file. |
+| [#56205](https://github.com/kirodotdev/KiroCrew/pull/56205), merged 2026-12-20 | A catch-up message read in the server's current run is proven live. | Changed which messages are trusted, in `socket_feed.py`. This design reads that answer and changes none of its files. With it, fewer cuts happen. |
+| [#56097](https://github.com/kirodotdev/KiroCrew/pull/56097), [#56102](https://github.com/kirodotdev/KiroCrew/pull/56102) | Open: a listed sender granted nothing gets a read-only session of their own; the owner grants roles from the Bot's own app. | They edit `boot.py` and `deliver.py`, as this build will. Whichever lands second rebases. Decision 4 is the one shared rule. |
 
 ## 7. Rollout and compatibility
 
@@ -311,7 +314,7 @@ an app made from the Bots page gets Stop presses at all is **not tested**.
 - Its own switch: `channel_servers.join_waiting_messages`, read per delivery from the live config, as
   `boot.workflows_on` reads its switch. No restart.
 - Off (the default in the first build): today's code path, unchanged. On: the default from the
-  second build, once test 12 passed (open question 3).
+  second build, once test 12 passed (decision 3).
 - No stored format changes: the cursor file, `inbox.json`, the poll answer and the chat's rows stay.
   No grant widens: every message keeps the mark it has today (5.4).
 
@@ -343,8 +346,8 @@ On the fake Slack with a scripted model, unless said otherwise. Names are the pr
 
 ## 9. Build plan
 
-The retry timer fix is its own small pull request, already in progress, and comes first. PR 1 is
-blocked on open question 1. PR 2 is blocked on open questions 2 and 3.
+The retry timer fix is its own small pull request, already in progress, and comes first. No
+question blocks PR 1 or PR 2 any more (section 11). Both wait for this document to be on main.
 
 | PR | What | Size guess | Exit |
 |---|---|---|---|
@@ -369,21 +372,22 @@ in part (the queue edge, and when the cursor is saved); section 2 and 5.6 now sa
 | 7 | The Stop rule did not say it ends with the first turn of the work. | 5.7 step 6. |
 | 8 | A Stop left its own thread's waiting message alive, and the hand-over line did not name the stopped thread. | 5.7 steps 3 and 5. |
 
-## 11. Open questions for the maintainer
+## 11. Decisions on the four questions
 
-1. **Bot with `*`: a listed person and a `*`-only person write while the chat is busy.** Pick: cut,
-   so each keeps today's mark (5.4). Cost: on such a Bot a group can shrink to one message, as
-   today. Other answer: one turn, untrusted as a whole; no cut, but a stranger who writes at the
-   right moment takes Trust away from the listed person. A third answer, one turn under Trust, needs
-   a new decision that widens the record; it is not proposed.
-2. **Stop.** Pick: a Stop ends a channel turn only when the turn holds its thread, and the other
+Decided 2026-12-20 by Joe Guo (maintainer, @iamwhatever), after he read the questions with a pick
+and another answer for each. His words: "Go with your four picks". So each pick below is the rule.
+
+1. **Bot with `*`: a listed person and a `*`-only person write while the chat is busy.** Decided:
+   cut, so each keeps today's mark (5.4). Cost: on such a Bot a group can shrink to one message, as
+   today. Not taken: one turn, untrusted as a whole, where a stranger who writes at the right moment
+   takes Trust away from the listed person; and one turn under Trust, which would widen the record.
+2. **Stop.** Decided: a Stop ends a channel turn only when the turn holds its thread, and the other
    threads' messages come again (5.7). Cost: a listed person can no longer stop the Bot from an
-   unrelated thread; the dashboard's Stop still does. Other answer: any heard Stop ends the turn, as
-   today, and every other message comes again.
-3. **Default.** Pick: off in PR 1, on in PR 2 after the probe. Other answer: on from PR 1, since
-   Slack v2 is itself a preview; faster, with wrong-thread replies not yet measured.
+   unrelated thread; the dashboard's Stop still does. Not taken: any heard Stop ends the turn.
+3. **Default.** Decided: its own switch, off in PR 1, on in PR 2 after the probe with a real model.
+   Not taken: on from PR 1.
 4. **A group with the owner's message and another person's (#56102).** That pull request lets a
-   turn the owner's own message opened change roles. Pick: a group counts as opened by the owner
+   turn the owner's own message opened change roles. Decided: a group counts as opened by the owner
    only when every message in it is the owner's. Cost: a grant the owner sends while others write
    may have to be sent again.
 
