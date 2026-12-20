@@ -199,8 +199,7 @@ async def test_gate_is_acquired_before_session_new_and_bounds_concurrency(monkey
 
     monkeypatch.setattr(rt, "_send_and_await", _fake_send)
     tasks = [asyncio.create_task(rt.create_session(cwd="/w", mcp_servers=[])) for _ in range(3)]
-    for _ in range(20):
-        await asyncio.sleep(0)
+    await until(lambda: gate.queued == 1 and len(entered) == 2, "two on the wire, one queued")
     assert len(entered) == 2, "third session/new must wait behind the gate"
     assert gate.queued == 1
     assert max(entered) <= 2
@@ -295,8 +294,7 @@ async def test_gate_exit_callback_reports_queue_wait_not_start_time(monkeypatch)
             cwd="/w", mcp_servers=[], on_gate_acquired=lambda ms, _queue: waits.append(ms)
         )
     )
-    for _ in range(10):
-        await asyncio.sleep(0)
+    await until(lambda: gate.queued == 1, "the start queued on the gate")
     assert waits == [], "callback must not fire while queued"
     runtime_mod.time.advance(0.02)  # the start sits queued for 20ms
     for p in permits:
@@ -335,8 +333,7 @@ async def test_gate_entry_callback_fires_before_the_wait_and_exit_after(monkeypa
             on_gate_acquired=lambda _ms, _queue: order.append("acquired"),
         )
     )
-    for _ in range(10):
-        await asyncio.sleep(0)
+    await until(lambda: gate.queued == 1, "the start queued on the gate")
     assert order == ["queued"], "entry fires while queued, exit does not"
     for p in permits:
         p.release()
