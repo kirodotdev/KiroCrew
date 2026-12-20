@@ -638,7 +638,7 @@ describe('SourcesList bedrock_kb branch', () => {
     handler = listOnly({ ...savedKbRow, searchable: false, searchable_reason: 'other_account' })
     renderList()
     const chip = await screen.findByTestId('bedrock-kb-needs-readd', undefined, CHAIN)
-    expect(chip).toHaveTextContent('Added under a different AWS account, so searches skip it. Remove it with ✕ and add it again.')
+    expect(chip).toHaveTextContent('Added under another AWS account, and searches skip it. Remove it with ✕ and add it again.')
     // Confirming again cannot bring this row back, so it is not offered.
     expect(screen.queryByTestId('bedrock-kb-grant-revoked')).not.toBeInTheDocument()
     expect(screen.queryByText('Live')).not.toBeInTheDocument()

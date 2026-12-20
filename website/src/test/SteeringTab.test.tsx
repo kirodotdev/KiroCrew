@@ -61,7 +61,7 @@ const WORKSPACE_LABEL = {
 const SCOPE_HINT = {
   set: 'Writes to ~/proj/.kiro/steering.',
   none: 'Workspace scope needs a project. Open a chat, choose a folder with the project button beside the composer, then reopen this dialog.',
-  ambiguous: 'Your open chats are on different projects, so no single project applies. Close or re-point one, then reopen this dialog.',
+  ambiguous: 'Your open chats are on different projects. Close one or point it at the same project, then reopen this dialog.',
 }
 
 const FILES = {
@@ -187,7 +187,7 @@ describe('SteeringTab', () => {
     // kiro-cli loads a link wherever it points, so the tab lists it; the
     // server sends no target or metadata and refuses to read it, so the tab
     // must say so instead of asking for a body that will 404.
-    const NOT_SHOWN = 'Linked, not shown. This link points outside the folders the dashboard may read, so its contents are not opened here. Sessions can still load it.'
+    const NOT_SHOWN = 'Linked, not shown. This link points outside the folders the dashboard may read. Sessions can still load it.'
     const outside = {
       ...FILES.files[0],
       key: 'user/context/probe.md', name: 'probe.md', rel: 'context/probe.md',
@@ -1262,7 +1262,7 @@ describe('SteeringTab', () => {
     // Still recognised: refetched, and shown the localized conflict copy rather
     // than the server's prose.
     await waitFor(() => expect(mockApi.steeringFiles.mock.calls.length).toBeGreaterThan(listCalls))
-    expect(screen.getByText('The active project changed, so this list has been refreshed.')).toBeInTheDocument()
+    expect(screen.getByText('The active project changed. This list has been refreshed.')).toBeInTheDocument()
     expect(screen.queryByText('totally reworded server text')).not.toBeInTheDocument()
   })
 
@@ -1362,7 +1362,7 @@ describe('SteeringTab', () => {
     fireEvent.click(screen.getByText('Create'))
 
     const alert = await waitFor(() => within(dialog).getByRole('alert'))
-    expect(alert).toHaveTextContent('The active project changed, so this list has been refreshed.')
+    expect(alert).toHaveTextContent('The active project changed. This list has been refreshed.')
     expect(alert).not.toHaveTextContent('no longer the active project')
   })
 

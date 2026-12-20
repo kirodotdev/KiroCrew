@@ -1033,9 +1033,11 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
             return web.json_response(
                 {
                     "error": (
-                        "a crew setup record cannot be read, so a setup may still be "
-                        "running; remove the launch job file "
-                        f"{unreadable[0]}.json before starting another"
+                        (
+                            "A crew setup record could not be read, and a setup may still be "
+                            f"running. Remove the launch job file {unreadable[0]}.json before you "
+                            "start another."
+                        )
                     ),
                     "code": "launch_record_unreadable",
                 },
@@ -1458,8 +1460,10 @@ async def api_cloud_launch_signin_restart(request: web.Request) -> web.Response:
             return web.json_response(
                 {
                     "error": (
-                        "this crew's Kiro identity cannot be read by this version, so a "
-                        "sign-in here would use the wrong account"
+                        (
+                            "This version cannot read the Kiro identity of this crew. Update to a "
+                            "newer version, or delete this crew and launch it again."
+                        )
                     ),
                     "code": "login_target_unreadable",
                     "job": job.to_dict(),
@@ -1483,9 +1487,11 @@ async def api_cloud_launch_signin_restart(request: web.Request) -> web.Response:
             return web.json_response(
                 {
                     "error": (
-                        "a crew setup record cannot be read, so a setup or sign-in may "
-                        "still be running; remove the launch job file "
-                        f"{unreadable[0]}.json before trying again"
+                        (
+                            "A crew setup record could not be read, and a setup or sign-in may "
+                            f"still be running. Remove the launch job file {unreadable[0]}.json, "
+                            "then try again."
+                        )
                     ),
                     "code": "launch_record_unreadable",
                 },
@@ -1637,9 +1643,10 @@ async def _mutate_instance(request: web.Request, op: str) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "a crew setup record cannot be read, so which lane runs this crew "
-                    "is unknown; remove the launch job file "
-                    f"{unreadable[0]}.json before trying again"
+                    (
+                        "A crew setup record could not be read. Remove the launch job file "
+                        f"{unreadable[0]}.json, then try again."
+                    )
                 ),
                 "code": "launch_record_unreadable",
             },

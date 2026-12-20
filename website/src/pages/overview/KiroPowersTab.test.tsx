@@ -95,8 +95,8 @@ describe('KiroPowersTab', () => {
     }
     const reason = (i: number) => within(rows[i]).getByTestId('kiro-power-reason').textContent
     expect(reason(0)).toBe('A legacy POWER.md Power, not an Agent Plugin. Kiro Crew does not load POWER.md Powers.')
-    expect(reason(1)).toBe('This folder has no plugin.json, so it is not an Agent Plugin.')
-    expect(reason(2)).toBe('This plugin is invalid, so none of it can be used: plugin.json is not valid JSON')
+    expect(reason(1)).toBe('This folder has no plugin.json. It is not an Agent Plugin.')
+    expect(reason(2)).toBe('This plugin is invalid: plugin.json is not valid JSON')
     expect(reason(3)).toBe('A valid Agent Plugin. Kiro Crew does not load Agent Plugins yet.')
 
     const good = within(rows[3])
@@ -231,7 +231,7 @@ describe('KiroPowersTab', () => {
     expect(rows).toHaveLength(3)
     for (const row of rows) expect(within(row).queryByRole('alert')).toBeNull()
     expect(within(rows[0]).getByTestId('kiro-power-reason').textContent)
-      .toBe('This plugin is invalid, so none of it can be used: plugin.json is not valid JSON')
+      .toBe('This plugin is invalid: plugin.json is not valid JSON')
     // The loader's reason is already the row's reason line; it must not repeat
     // as a "Problems found" entry.
     expect(within(rows[0]).queryByText('Problems found')).toBeNull()

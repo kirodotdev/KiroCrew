@@ -110,7 +110,7 @@ describe('agent switch failure feedback', () => {
     )
     expect(isMemberNeedsNewChatError(error)).toBe(true)
     expect(agentSwitchFailureNotice(error, 'kirocrew-contributor')).toEqual({
-      message: 'kirocrew-contributor has its own memory, so it can only start a new chat. This chat keeps its current agent.',
+      message: 'kirocrew-contributor has its own memory and can only start a new chat. This chat keeps its current agent.',
       newChatAgent: 'kirocrew-contributor',
       error: true,
     })

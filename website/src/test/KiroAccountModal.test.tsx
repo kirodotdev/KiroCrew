@@ -206,7 +206,7 @@ describe('KiroAccountModal', () => {
       expect(await screen.findByTestId('kiro-credit-forecast')).toBeInTheDocument()
       kiroUsageMock.mockImplementation(async () => { throw new Error('boom') })
       await queryClient.refetchQueries({ queryKey: ['provider-usage'] })
-      expect(await screen.findByText("Could not load recent usage, so the run-out date can't be shown.")).toBeInTheDocument()
+      expect(await screen.findByText('Could not load recent usage.')).toBeInTheDocument()
       expect(screen.queryByTestId('kiro-credit-forecast')).toBeNull()
     })
 
@@ -216,7 +216,7 @@ describe('KiroAccountModal', () => {
       renderWithProviders(
         <KiroAccountModal open onClose={vi.fn()} usage={{ ...BASE_USAGE, used: 1_300, limit: 3_000, resets: '2026-11-01' }} />,
       )
-      expect(await screen.findByText("Could not load recent usage, so the run-out date can't be shown.")).toBeInTheDocument()
+      expect(await screen.findByText('Could not load recent usage.')).toBeInTheDocument()
       kiroUsageMock.mockImplementation(async () => KIRO_USAGE_EMPTY)
       fireEvent.click(screen.getByRole('button', { name: /^Refresh$/ }))
       expect(await screen.findByTestId('kiro-credit-forecast')).toBeInTheDocument()
@@ -229,7 +229,7 @@ describe('KiroAccountModal', () => {
         <KiroAccountModal open onClose={onClose} usage={{ ...BASE_USAGE, used: 1_300, limit: 3_000, resets: '2026-11-01' }} />,
       )
       expect(await screen.findByText(
-        "Could not load recent usage, so the run-out date can't be shown.",
+        'Could not load recent usage.',
         {}, { timeout: 10_000 },
       )).toBeInTheDocument()
       expect(screen.queryByTestId('kiro-credit-forecast')).toBeNull()
@@ -615,7 +615,7 @@ describe('KiroAccountModal refresh', () => {
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['kirocrewConfig'] }))
     const dialog = screen.getByRole('dialog', { name: 'Kiro Account' })
     const alert = within(dialog).getByRole('status')
-    expect(alert).toHaveTextContent('Could not load settings, so your balance can’t be shown.')
+    expect(alert).toHaveTextContent('Could not load settings. Press Refresh to try again.')
     expect(within(alert).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
     expect(within(dialog).queryByRole('progressbar')).not.toBeInTheDocument()
 

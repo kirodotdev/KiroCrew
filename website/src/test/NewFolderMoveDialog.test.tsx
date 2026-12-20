@@ -511,7 +511,7 @@ describe('NewFolderMoveDialog', () => {
     act(() => { store.dispatch(sseSlots([{ key: 'chat-someone-else', title: 'x', messages: 0, running: false }])) })
     fireEvent.click(createBtn())
     const hint = await screen.findByTestId('new-folder-move-closed')
-    expect(hint.textContent).toContain('This session was closed, so there is nothing to move.')
+    expect(hint.textContent).toContain('This session was closed.')
     // Status text, not an error: nothing was asked of the server.
     expect(hint.getAttribute('role')).toBe('status')
     // Nothing is left to do but Cancel.

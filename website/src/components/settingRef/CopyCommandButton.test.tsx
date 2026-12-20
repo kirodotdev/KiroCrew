@@ -65,7 +65,7 @@ describe('CopyCommandButton', () => {
       fireEvent.click(screen.getByRole('button'))
     })
 
-    expect(await screen.findByText("Couldn't copy, so select the command and copy it by hand.")).not.toBeNull()
+    expect(await screen.findByText("Couldn't copy. Select the command and copy it by hand.")).not.toBeNull()
   })
 
   it('leaves the failure to a caller that hears the result', async () => {
@@ -78,7 +78,7 @@ describe('CopyCommandButton', () => {
     })
 
     await waitFor(() => expect(onResult).toHaveBeenCalledWith(false))
-    expect(screen.queryByText("Couldn't copy, so select the command and copy it by hand.")).toBeNull()
+    expect(screen.queryByText("Couldn't copy. Select the command and copy it by hand.")).toBeNull()
   })
 
   it('resets to idle state after timeout on failure', async () => {

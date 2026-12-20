@@ -361,12 +361,11 @@ async def _run_uninstall(
             return web.json_response(
                 {
                     "error": (
-                        f"not uninstalling {name!r}: its third-party execution "
-                        f"grant could not be removed ({grant_blocked}). The grant "
-                        f"is keyed on the name, so removing the app while it "
-                        f"stands would let any future app installed under this "
-                        f"name run code without asking. Nothing has been changed "
-                        f"— clear the cause and retry."
+                        (
+                            f"{name} was not uninstalled because its third-party execution grant "
+                            f"could not be removed ({grant_blocked}). Clear the cause, then press "
+                            "Uninstall again."
+                        )
                     ),
                     "code": "trust_grant_not_removed",
                     "retryable": True,

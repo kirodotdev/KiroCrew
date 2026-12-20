@@ -690,7 +690,7 @@ describe('MemoryTab — lessons', () => {
     // nothing; confirming sends the null through (the client drops the key).
     await userEvent.click(deleteIn(broken))
     expect(await screen.findByText(dialogTitle)).toBeInTheDocument()
-    expect(screen.getByText(/every lesson with exactly this text will be removed/)).toBeInTheDocument()
+    expect(screen.getByText(/Every lesson with exactly this text will be removed/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /^Cancel$/ }))
     await waitFor(() => expect(screen.queryByText(dialogTitle)).not.toBeInTheDocument())
     expect(api.deleteLesson).not.toHaveBeenCalledWith('zzq-broken-rule', null, { scope: undefined, workspace: undefined, exact: true })
@@ -925,7 +925,7 @@ describe('MemoryTab — lesson search and edit (#17982)', () => {
 
     api.createLesson.mockResolvedValueOnce({ ok: false, outcome: 'refused', reason: 'replace_ambiguous', superseded: [] })
     await startEdit('zzq-old-rule')
-    expect(await screen.findByText(/Two lessons share this text, so this edit cannot choose one/)).toBeInTheDocument()
+    expect(await screen.findByText(/Two lessons share this text\. Add the corrected wording as a new lesson instead/)).toBeInTheDocument()
     expect(screen.queryByText(/replace_ambiguous/)).not.toBeInTheDocument()
   })
 
@@ -1372,8 +1372,8 @@ describe('MemoryTab — manual consolidation', () => {
 
     const notice = await screen.findByRole('alert')
     expect(notice.textContent).toContain('Could not list the sessions to summarize')
-    expect(notice.textContent).toContain('so nothing was summarized')
-    expect(notice.textContent).toContain('Press Summarize now to retry')
+    expect(notice.textContent).toContain('The server did not answer.')
+    expect(notice.textContent).toContain('Press Summarize now to try again')
     expect(within(notice).getByTestId('consolidate-failed-detail').textContent).toBe('zzq-list-down')
     expect(within(notice).getByTestId('consolidate-failed-reply').textContent).toBe("Server's reply: zzq-list-down")
     // No session to name: the list itself is what failed.

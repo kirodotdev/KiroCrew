@@ -24,7 +24,7 @@ describe('ChatInput paste with no upload route', () => {
     renderWithProviders(<ChatInput value="" onChange={vi.fn()} onSend={vi.fn()} />)
     expect(screen.queryByTestId('paste-files-refused')).toBeNull()
     fireEvent.paste(screen.getByRole('textbox'), { clipboardData: imageClipboard() })
-    expect(screen.getByTestId('paste-files-refused')).toHaveTextContent("Files can't be attached in this chat, so the pasted file was not added.")
+    expect(screen.getByTestId('paste-files-refused')).toHaveTextContent("Files can't be attached in this chat.")
   })
 
   it("points a crew session's paste at the crew's own dashboard, and the notice can be dismissed", () => {

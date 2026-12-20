@@ -169,7 +169,7 @@ describe('ChatInput prompt stash with staged files', () => {
     renderWithProviders(<Host />)
     const input = screen.getByRole('textbox')
     expect(pressStash(input)).toBe(false)
-    const text = 'a1_shot.png and c3_run.log can no longer be found, so this stashed draft was removed.'
+    const text = 'a1_shot.png and c3_run.log can no longer be found.'
     await waitFor(() => expect(screen.getByTestId('prompt-stash-notice')).toHaveTextContent(text))
     expect(screen.getByTestId('prompt-stash-status')).toHaveTextContent(text)
     expect(stashKeys()).toEqual([])

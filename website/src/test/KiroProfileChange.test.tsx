@@ -198,7 +198,7 @@ describe('KiroProfileChange', () => {
     await card(COMPANY)
     fireEvent.click(screen.getByTestId('kiro-profile-change'))
     expect(await screen.findByTestId('kiro-profile-change-one')).toHaveTextContent(
-      'This sign-in has one Kiro profile, so there is nothing to change.',
+      'This sign-in has only one Kiro profile.',
     )
     expect(screen.queryByTestId('kiro-profile-change-error')).toBeNull()
   })

@@ -76,7 +76,7 @@ describe('the Crew bot harness line', () => {
     const line = await screen.findByTestId('crewmate-harness')
     expect(line.getAttribute('role')).toBe('alert')
     expect(line.textContent).toBe(
-      "Bots can't run on Claude Code, so they use Kiro Agent. To give one bot a different agent, change it in that bot's settings.",
+      "Bots can't run on Claude Code and use Kiro Agent instead. To give one bot a different agent, change it in that bot's settings.",
     )
   })
 

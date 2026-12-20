@@ -113,7 +113,7 @@ describe('AgentTemplatesTab: files not shown', () => {
     fireEvent.blur(name)
     // broken.json and notes.md
     expect(within(region).getAllByText(/^Cannot be read as an agent spec/)).toHaveLength(2)
-    expect(within(region).getByText('Declares the name “atlas”, which “atlas.json” already uses, so only that file is listed.')).toBeInTheDocument()
+    expect(within(region).getByText('Declares the name “atlas”, which “atlas.json” already uses. Only that file is listed.')).toBeInTheDocument()
     // A file the server cannot reach by its stem alone gets the instruction,
     // not a Delete that could only be refused.
     expect(within(region).getByText('Rename or delete this file in /srv/kiro-home/agents to free its name.')).toBeInTheDocument()
@@ -161,7 +161,7 @@ describe('AgentTemplatesTab: files not shown', () => {
     expect(region).toHaveTextContent('These files in /srv/kiro-home/agents are not in the list')
     fireEvent.click(within(region).getByRole('button', { name: 'Delete “broken.json”' }))
     const plain = await screen.findByRole('dialog', { name: 'Delete the file “broken.json”?' })
-    expect(plain).toHaveTextContent('It is removed from “/srv/kiro-home/agents” and a backup ending in .bak stays beside it')
+    expect(plain).toHaveTextContent('It is removed from “/srv/kiro-home/agents”, and a backup ending in .bak stays beside it')
     fireEvent.click(within(plain).getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Delete the file “broken.json”?' })).toBeNull())
     fireEvent.click(within(region).getByRole('button', { name: 'Delete “atlas_v2.json”' }))

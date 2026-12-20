@@ -346,7 +346,7 @@ describe('the working-folder question', () => {
     mount()
     fireEvent.click(await findSwitch())
     await screen.findByText(
-      "alpha-mcp starts in each chat's folder, so each chat runs its own copy. If it doesn't use the folder, choose “Allow sharing (it doesn't use the folder)”.",
+      "alpha-mcp starts in each chat's folder, and each chat runs its own copy. If it does not use the folder, choose “Allow sharing (it doesn't use the folder)”.",
     )
   })
 

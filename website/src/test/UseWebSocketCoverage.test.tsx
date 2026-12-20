@@ -1225,7 +1225,7 @@ describe('useWebSocket frame router', () => {
     // Same verbatim ErrorNotice slot as the expiry path: a rejection must land
     // as the catalog sentence, never as the raw `rejected` decision token.
     const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-    expect(rejectedCopy).toBe('The approval was rejected, so the request was denied.')
+    expect(rejectedCopy).toBe('The approval was rejected. The request was denied.')
     expect(chat().subagents['no']?.error).toBe(rejectedCopy)
     expect(chat().subagents['no']?.error).not.toBe('rejected')
   })
@@ -1284,7 +1284,7 @@ describe('useWebSocket frame router', () => {
     // The card renders this value verbatim under its error label, so the wire
     // token must arrive as the catalog sentence, not as the machine word.
     const expiredCopy = i18nT('hooks.useWebSocket.approval_wait_expired')
-    expect(expiredCopy).toBe('The approval wait expired, so the request was denied.')
+    expect(expiredCopy).toBe('The approval wait expired. The request was denied.')
     expect(doneFor('agent-x')[0][0].payload.error).toBe(expiredCopy)
     expect(doneFor('agent-x')[0][0].payload.error).not.toBe('expired')
     expect(chat().subagents['agent-x']?.status).toBe('error')

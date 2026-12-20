@@ -174,7 +174,7 @@ describe('avatar builder — Library tier', () => {
     // "…so there is no Reactions tab here": a cold reader understood the concept
     // and still asked why the tab was gone, so the line names the tab.
     const NOTE =
-      'Reactions belong to the ghost face, so there is no Reactions tab here. A picture stays still and silent; a pack from the Library plays its own art and sound.'
+      'Reactions belong to the ghost face and have no tab here. A picture stays still and silent. A pack from the Library plays its own art and sound.'
     const { unmount } = mount({ kind: 'pack', id: 'aurora' })
     await screen.findByTestId('avatar-library-pane')
     expect(screen.getByTestId('avatar-reactions-absent-pack')).toHaveTextContent(NOTE)

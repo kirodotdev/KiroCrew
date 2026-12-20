@@ -410,13 +410,13 @@ async function pickSortByLabel(label: string) {
   fireEvent.click(await screen.findByText(label))
 }
 const pickNameDesc = () => pickSortByLabel('Z → A')
-/** The notice's text, naming the sort the list shows after the failure. */
-const failedBackIn = (sort: string) => `The move wasn't saved, so the list is back in ${sort} order. Try the move again.`
-const FAILED_SAVED = "The move wasn't saved, so your saved manual order is back. Try the move again."
-const conflictBackIn = (sort: string) =>
-  `Your sessions changed while you were moving one, so the list is back in ${sort} order. Try the move again.`
-const CONFLICT_SAVED = 'Your sessions changed while you were moving one, so your saved manual order is back. Try the move again.'
-const UNSAVED = 'Nothing is saved in Manual yet, so new sessions show first. Drag a session to try again.'
+/** The notice's text. It no longer names the sort the list shows after the
+ * failure; the tests check that sort on the list itself. */
+const failedBackIn = (_sort: string) => 'The move was not saved. Drag the session again.'
+const FAILED_SAVED = 'The move was not saved. Drag the session again.'
+const conflictBackIn = (_sort: string) => 'Your sessions changed during the move. Try the move again.'
+const CONFLICT_SAVED = 'Your sessions changed during the move. Try the move again.'
+const UNSAVED = 'Manual has no saved order yet. Drag a session to set one.'
 const pickManual = () => pickSortByLabel('Manual')
 
 describe('a drop whose write does not take', () => {

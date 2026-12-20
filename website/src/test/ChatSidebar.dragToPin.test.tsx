@@ -280,7 +280,7 @@ describe('drag to pin', () => {
     })
     renderSidebar(SLOTS)
     drop('c', 'a', { place: 'after' })
-    expect(await screen.findByText("The move wasn't saved, so the last saved order is back. Try the move again.")).toBeTruthy()
+    expect(await screen.findByText('The move was not saved. Drag the session again.')).toBeTruthy()
     expect(orderWrites()).toEqual([])
   })
 

@@ -794,7 +794,7 @@ describe('MembersPage thread', () => {
     try {
       await renderPage([row()])
       expect(await screen.findByTestId('member-roster-owner-check-error')).toHaveTextContent(
-        "Couldn't check whether you can import bots here, so Import from file is hidden.",
+        'Import from file is hidden because the check of whether you can import bots here did not finish.',
       )
       fireEvent.pointerDown(await screen.findByTestId('member-add'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
       const menu = await screen.findByTestId('member-add-menu')
@@ -835,7 +835,7 @@ describe('MembersPage thread', () => {
     try {
       await renderPage([row()], 'kirocrew', { route: '/members?member=oncall' })
       expect(await screen.findByTestId('member-thread-owner-check-error', undefined, PANE_READY)).toHaveTextContent(
-        "Couldn't check whether you can import bots here, so Import from file is hidden.",
+        'Import from file is hidden because the check of whether you can import bots here did not finish.',
       )
     } finally {
       vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
@@ -966,8 +966,8 @@ describe('MembersPage thread', () => {
     fireEvent.click(await rosterRow('oncall'))
     const notice = await screen.findByText(/shares its short name with/i)
     // It names both crewmates: the one whose chat this is goes, the owner stays.
-    expect(notice).toHaveTextContent('delete “oncall” and create it again')
-    expect(notice).toHaveTextContent('Keep “Oncall”.')
+    expect(notice).toHaveTextContent('Delete “oncall”, create it again')
+    expect(notice).toHaveTextContent('and keep “Oncall”.')
     // The misrouted thread is NOT mounted — that is the entire point.
     expect(screen.queryByTestId('chat-pane-stub')).toBeNull()
   })

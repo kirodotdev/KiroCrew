@@ -986,17 +986,19 @@ KNOWN_LIMITATIONS: tuple[KnownLimitation, ...] = (
         harness=ACP_BACKEND_CODEX,
         missing_config_value=ACP_BACKEND_PREFERRED_PERMISSION_CONFIG[ACP_BACKEND_CODEX],
         message=(
-            "Shell commands, git included, cannot run inside Codex's own sandbox in "
-            "this codex chat: Kiro Crew keeps Codex in its read-only mode, whose own "
-            "sandbox cannot start inside Kiro Crew's sandbox. Codex may then ask to "
-            "run a command outside its own sandbox. Kiro Crew answers that request "
-            "as it answers any other command: it asks you unless this chat already "
-            "lets the command run, and the command still runs inside Kiro Crew's "
-            "sandbox. A command that runs can read every file Codex reads, "
-            "including ~/.codex/auth.json, so avoid Trust mode in codex chats. "
-            "codex-acp's external-sandbox mode avoids the failed first try; no "
-            "release adds it yet (agentclientprotocol/codex-acp#732), and Kiro Crew "
-            "uses it only when agent.codex_external_sandbox is on."
+            (
+                "Shell commands, git included, cannot run inside Codex's own sandbox in"
+                " this codex chat: Kiro Crew keeps Codex in its read-only mode, whose "
+                "own sandbox cannot start inside Kiro Crew's sandbox. Codex may then "
+                "ask to run a command outside its own sandbox. Kiro Crew answers that "
+                "request as it answers any other command: it asks you unless this chat "
+                "already lets the command run, and the command still runs inside Kiro "
+                "Crew's sandbox. A command that runs can read every file Codex reads, "
+                "including ~/.codex/auth.json. Avoid Trust mode in codex chats. "
+                "codex-acp's external-sandbox mode avoids the failed first try. No "
+                "release adds it yet (agentclientprotocol/codex-acp#732), and Kiro Crew"
+                " uses it only when agent.codex_external_sandbox is on."
+            )
         ),
         # ``ACP_BACKEND_NODE_ADAPTER_PACKAGES[codex]``, spelled out: this leaf may not
         # import ``backends_launch``; a test holds the two equal.

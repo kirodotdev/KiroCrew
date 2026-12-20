@@ -1219,7 +1219,10 @@ class ModelStore:
             self._set(
                 step="failed",
                 model=model.name,
-                error="The model file does not match its SHA-256, so it was not loaded.",
+                error=(
+                    "The model file does not match its SHA-256. Check that Custom model "
+                    "file and File fingerprint (SHA-256) name the same file."
+                ),
             )
             return None
         # A catalog download cut off before the switch to this file left its own.

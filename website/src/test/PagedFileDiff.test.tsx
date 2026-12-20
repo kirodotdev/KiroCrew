@@ -220,7 +220,7 @@ describe('PagedFileDiff', () => {
     expect(within(gap()).queryByTestId('large-diff-line-cut')).not.toBeInTheDocument()
     fireEvent.click(within(gap()).getByRole('button', { name: 'Show 20 more lines' }))
     const notice = await within(gap()).findByTestId('large-diff-line-cut', {}, CHAIN)
-    expect(notice.textContent).toContain('This line is 6.3MB long')
+    expect(notice.textContent).toContain('Only the start of this 6.3MB line is shown')
     // The button names the version it saves.
     expect(within(notice).getByTestId('large-diff-line-cut-download').textContent).toBe('Download current file')
   })
@@ -486,7 +486,7 @@ describe('PagedFileDiff', () => {
     mount()
     const [first, second] = await screen.findAllByTestId('large-diff-hunk', {}, CHAIN)
     const note = within(first).getByTestId('large-diff-line-cut')
-    expect(note).toHaveTextContent('so only its start is shown.')
+    expect(note).toHaveTextContent(/^Only the start of this .+ line is shown\./)
     expect(within(second).queryByTestId('large-diff-line-cut')).not.toBeInTheDocument()
     fireEvent.click(within(note).getByTestId('large-diff-line-cut-download'))
     expect(state.downloads).toEqual(['/repo/big.ts'])
@@ -672,7 +672,7 @@ describe('PagedFileDiff', () => {
   it.each([
     ['unknown_ref', 'ref:release-2024', 'No commit, branch or tag is named “release-2024”.'],
     ['invalid_ref', 'ref:release-2024', 'No commit, branch or tag is named “release-2024”.'],
-    ['unmerged', 'index', 'This file is in the middle of a merge, so it has no staged copy to compare with.'],
+    ['unmerged', 'index', 'This file is in the middle of a merge and has no staged copy to compare with.'],
     ['still_changing', 'snapshot', 'The chat is still editing this file. Try again when it finishes.'],
     ['no_snapshot', 'snapshot', 'This chat kept no whole copy of the file from before its edit.'],
     ['not_edited', 'snapshot', 'This chat kept no whole copy of the file from before its edit.'],

@@ -916,8 +916,8 @@ describe('CrewProfileSettings harness', () => {
   it.each([
     ['settings', 'Set in Settings → Agent Harness.'],
     ['legacy', 'Set by agent.member_acp_backend in config.json.'],
-    ['fallback', "Settings → Agent Harness is Claude Code, which bots can't run on, so this is Kiro Agent."],
-    ['worker_spec', "This bot's workers use settings Claude Code can't carry, so this is Kiro Agent."],
+    ['fallback', "Settings → Agent Harness is Claude Code, which bots can't run on. This is Kiro Agent instead."],
+    ['worker_spec', "This bot's workers use settings Claude Code can't carry, and this is Kiro Agent instead."],
   ])('says where Inherited comes from (%s)', async (source, text) => {
     readout({ inherited_source: source, settings_harness: 'claude' })
     setup(member())
@@ -1117,7 +1117,7 @@ describe('CrewProfileSettings harness', () => {
     setup(member({ model: 'sonnet-cc' }))
     await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent'))
     open('acp_backend')
-    expect(await screen.findByTestId('crew-profile-settings-option-models-error')).toHaveTextContent("Couldn't read the model list for OpenAI Codex")
+    expect(await screen.findByTestId('crew-profile-settings-option-models-error')).toHaveTextContent('The model list for OpenAI Codex did not load.')
   })
 
   it('keeps a model pin whose case differs from the served id, as the server does', async () => {

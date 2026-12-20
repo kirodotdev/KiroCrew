@@ -160,7 +160,7 @@ describe('a canvas artifact', () => {
     addSticky()
     await act(async () => { await vi.advanceTimersByTimeAsync(800) })
     expect(screen.getByText('This canvas changed somewhere else')).toBeTruthy()
-    expect(screen.getByText(/keeping your version isn't possible here/)).toBeTruthy()
+    expect(screen.getByText(/holds a hidden credential\. Press Copy my edited notes, then Reload the canvas/)).toBeTruthy()
     expect(screen.queryByText('Keep my version')).toBeNull()
     expect(screen.queryByTestId('canvas-masked-note')).toBeNull()
     expect(screen.getByText('Reload the canvas')).toBeTruthy()
@@ -189,7 +189,7 @@ describe('a canvas artifact', () => {
   it.each([
     ['masked_merge_copied', /copies or moves a hidden credential to another note/],
     ['masked_merge_restored', /brings back a note whose hidden credential was already deleted/],
-    ['masked_merge_edited', /only be edited before the first one or after the last one/],
+    ['masked_merge_edited', /can be edited only before the first one or after the last one/],
     ['masked_merge_refused', /touches a hidden credential in a way that can't be saved/],
   ])('a refusal with code %s names its own cause and offers Reload, not a retry', async (code, message) => {
     updateArtifact.mockRejectedValueOnce(new ApiError(400, 'raw server text', JSON.stringify({ code })))

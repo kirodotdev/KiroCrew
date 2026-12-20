@@ -93,7 +93,7 @@ describe('ChatPane model picker — the session\'s own list', () => {
     await act(async () => { fireEvent.click(chip) })
     const menu = await waitFor(() => screen.getByRole('dialog', { name: 'Model list' }))
 
-    expect(await within(menu).findByRole('alert', {}, HARNESS_CHAIN)).toHaveTextContent('Couldn\'t load Claude Code\'s models, so only “auto” is offered.')
+    expect(await within(menu).findByRole('alert', {}, HARNESS_CHAIN)).toHaveTextContent('Couldn\'t load Claude Code\'s models. Press Retry to see them, or keep “auto”.')
   })
 })
 

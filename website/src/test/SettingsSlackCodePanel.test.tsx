@@ -322,7 +322,7 @@ describe('Code channels card', () => {
   it('says an unreadable config.local.json cannot be read instead of stating a value', async () => {
     seed({ code_channels: true, code_channel_dispatch: false, code_channel_dispatch_overlay: true, code_channel_dispatch_overlay_state: 'unreadable', code_channel_dispatch_overlay_path: '~/.kiro/crew/config.local.json' })
     await hydrated()
-    await waitFor(() => expect(screen.getByTestId('slack-code-dispatch-overlay')).toHaveTextContent(/^~\/\.kiro\/crew\/config\.local\.json can't be read, so helper agents are off\. Fix that file, then restart Kiro Crew/))
+    await waitFor(() => expect(screen.getByTestId('slack-code-dispatch-overlay')).toHaveTextContent(/^Helper agents are off while ~\/\.kiro\/crew\/config\.local\.json can't be read\. Fix that file, then restart Kiro Crew/))
     // Looks different from the pinned note: a warning, not an info line.
     expect(screen.getByTestId('slack-code-dispatch-overlay')).toHaveAttribute('data-state', 'unreadable')
     // A failed read renders through the shared error surface (ErrorNotice), not a hand-built warning.
@@ -552,7 +552,7 @@ describe('Code channels card', () => {
         code_channel_defaults: { folder: null, agent: null, model: null, reasoning_effort: null, conductor_mode: true },
       })
       const warning = await screen.findByTestId('slack-code-conductor-helpers-off', {}, CHAINED)
-      expect(warning).toHaveTextContent('Helper agents are off, so the conductor can\'t hand out work. Turn on Let code channels start helper agents under Code channels on this page.')
+      expect(warning).toHaveTextContent('The conductor can\'t hand out work while helper agents are off. Turn on Let code channels start helper agents under Code channels on this page.')
       // The setting's name in the warning is a link to that toggle: it scrolls to it and focuses it.
       const scroll = vi.fn()
       const before = Element.prototype.scrollIntoView
@@ -663,7 +663,7 @@ describe('Code channels card', () => {
       await waitFor(() => expect(toggle).toHaveAttribute('aria-disabled', 'true'))
       const note = screen.getByTestId('slack-conductor-mode-overlay')
       expect(note).toHaveAttribute('data-state', 'unreadable')
-      expect(note).toHaveTextContent(/^Off: ~\/\.kiro\/crew\/config\.local\.json can't be read, so this switch is off and can't be changed here/)
+      expect(note).toHaveTextContent(/^This switch stays off while ~\/\.kiro\/crew\/config\.local\.json can't be read\. Fix that file, then restart Kiro Crew/)
       // The toggle draws the value in force (off), not the stored on.
       expect(toggle).not.toBeChecked()
       // Whether config.local.json turns the switch off is unknown, so it counts as
@@ -1223,7 +1223,7 @@ describe('Capability line under a saved toggle', () => {
 
 
 /** The first point of the warning box while the switch is on with no Slack card. */
-const SLACK_MCP_NO_CARD = 'This switch was turned on earlier, but Settings → Connections is turned off here, so nobody can connect a Slack account yet. Turn Settings → Connections on, or turn this switch off until it is.'
+const SLACK_MCP_NO_CARD = 'Settings → Connections is off here, and nobody can connect a Slack account yet. Turn Settings → Connections on, or turn this switch off until it is.'
 
 describe('Slack tools for your agents (Slack MCP) switch', () => {
   it('is hidden while Connections offers no Slack card and the switch is off', async () => {
@@ -1249,10 +1249,10 @@ describe('Slack tools for your agents (Slack MCP) switch', () => {
     // Why it is shown, then what to do, with the guide link in the same point;
     // the disclosure says why there is no card, with no config file to edit by hand.
     // Why it is shown comes first, then what to do.
-    expect(points[0].textContent).toMatch(/^This switch was turned on earlier, but/)
+    expect(points[0].textContent).toMatch(/^Settings → Connections is off here, and/)
     expect(before).not.toHaveTextContent('connections_ui')
     const noCardDetail = within(screen.getByTestId('slack-mcp-details')).getByTestId('slack-mcp-details-no-card')
-    expect(noCardDetail).toHaveTextContent("Settings → Connections is turned off on this install, so the Slack card isn't shown.")
+    expect(noCardDetail).toHaveTextContent("The Slack card isn't shown while Settings → Connections is off on this install.")
     // One name for that place everywhere: no "gallery".
     expect(screen.getByTestId('slack-code-switches')).not.toHaveTextContent(/gallery/i)
     expect(noCardDetail).not.toHaveTextContent(/config\.json|connections_ui/)
@@ -1327,7 +1327,7 @@ describe('Slack tools for your agents (Slack MCP) switch', () => {
       // Each names its own action and says what to do.
       "Keep this Slack app to your own workspace: leave the app's Manage Distribution page in Slack alone. If you turn on public distribution there, Slack turns these tools off.",
       "Save this app's Client ID and Client secret on the Slack card under Settings → Connections. Both are on the app's Basic Information page in Slack. Each person then selects Connect on that card to link their own Slack account.",
-      'On an app set up this way, Slack ends each sign-in after 30 days, so each person connects again about once a month.',
+      'On an app set up this way, Slack ends each sign-in after 30 days. Each person connects again about once a month.',
     ])
     // Tested in a live Slack workspace: no "not yet tested" caveat.
     expect(before).not.toHaveTextContent("haven't been tested")

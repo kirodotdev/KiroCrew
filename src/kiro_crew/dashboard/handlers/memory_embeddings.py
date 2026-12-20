@@ -535,9 +535,11 @@ async def _ollama_provider_refusal() -> web.Response | None:
     return web.json_response(
         {
             "ok": False,
-            "error": 'memory.embedding_provider is "ollama_http", so the Ollama '
-            'server makes the vectors — set it back to "llama_cpp" to change the '
-            "model from here",
+            "error": (
+                "The Ollama server makes the vectors while Embedding Provider is "
+                '"ollama_http". Set memory.embedding_provider to "llama_cpp" in the '
+                "config to change the model here."
+            ),
             "code": "ollama_provider_active",
         },
         status=409,

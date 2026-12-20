@@ -263,7 +263,7 @@ describe('switching a file off for this chat', () => {
     expect(steeringMock).toHaveBeenCalledTimes(1)
     act(() => toggle.click())
     await screen.findByText(
-      'This chat moved to another session while saving, so nothing changed. The list is up to date now. Try again.',
+      'This chat moved to another session while saving. Try the switch again on the updated list.',
     )
     expect(screen.queryByText('raw server text')).toBeNull()
     await vi.waitFor(() => expect(steeringMock).toHaveBeenCalledTimes(2))

@@ -266,8 +266,8 @@ describe('chat sidebar — stale-session collapse', () => {
     expect(expander).not.toHaveAttribute('title')
     // Default window is 7 days (the same compact label the sort/filter menu
     // shows), and the menu row that changes it is named by its own label.
-    const closed = 'Sleeping sessions are not closed and keep their history. You haven\'t used them in over 7d, so they are folded here to keep the list short. '
-      + 'Click to show them. To change the time or turn this off, use “Collapse dormant sessions” under the filter button next to the search box.'
+    const closed = 'Sleeping sessions are not closed and keep their history. These are folded here because you haven\'t used them in over 7d. '
+      + 'Click to show them. To change the time or turn this off, use “Collapse dormant sessions” under Sort & filter sessions next to the search box.'
     // Screen readers get the same explanation as the button's description, open or not.
     expect(expander).toHaveAccessibleDescription(closed)
     expect(queryByRole('tooltip')).toBeNull()
@@ -287,7 +287,7 @@ describe('chat sidebar — stale-session collapse', () => {
       slot('fresh', 'fresh session', 2),
       slot('old-1', 'old session one', 5 * 24),
     ])
-    expect(getByTestId('stale-expander-root')).toHaveAccessibleDescription(/You haven't used them in over 3d,/)
+    expect(getByTestId('stale-expander-root')).toHaveAccessibleDescription(/you haven't used them in over 3d\./)
   })
 
   it('a persisted "0" turns the feature off and shows every session', () => {

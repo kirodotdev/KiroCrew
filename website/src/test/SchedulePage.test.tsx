@@ -788,7 +788,7 @@ describe('SchedulePage failed-job error surface', () => {
     fireEvent.click(await screen.findByText('Nightly report'))
 
     const notice = await screen.findByTestId('schedule-job-full-text-error')
-    expect(notice).toHaveTextContent("Couldn't load the full text of the last run, so the text below may be cut short.")
+    expect(notice).toHaveTextContent('The full text of the last run did not load, and the text below may be cut short.')
     expect(notice).not.toHaveTextContent('job not found')
     expect(screen.getByTestId('schedule-job-last-output')).toHaveTextContent('first lines')
 

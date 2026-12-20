@@ -830,7 +830,7 @@ describe('the approval cycle steps from the active chat', () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', code: 'KeyF', altKey: true, shiftKey: true, bubbles: true }))
     })
     await waitFor(() => {
-      expect(store.getState().chat.agentSwitchNotice?.message).toMatch(/could not be saved/i)
+      expect(store.getState().chat.agentSwitchNotice?.message).toMatch(/The mode was not saved\. Pick it again\./i)
     })
   })
 })
@@ -1221,7 +1221,7 @@ describe('Kiro credits pill — edge cases', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Kiro Account' })
     // A partial failure: the modal works, its balance is missing, so the notice is polite.
     const alert = (await within(dialog).findAllByRole('status')).find((el) => el.textContent?.includes('Could not load settings'))!
-    expect(alert).toHaveTextContent('Could not load settings, so your balance can’t be shown.')
+    expect(alert).toHaveTextContent('Could not load settings. Press Refresh to try again.')
     expect(within(alert).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: /^Refresh$/ })).toBeEnabled()
     // Opening the modal re-asks for the config: the shared client never lets
@@ -1236,7 +1236,7 @@ describe('Kiro credits pill — edge cases', () => {
     await new Promise(resolve => setTimeout(resolve, 600))
     expect(screen.getByRole('button', { description: CONFIG_TITLE })).toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Kiro Account' })).toBe(dialog)
-    expect(within(dialog).getAllByRole('status').some((el) => el.textContent?.includes('Could not load settings, so your balance can’t be shown.'))).toBe(true)
+    expect(within(dialog).getAllByRole('status').some((el) => el.textContent?.includes('Could not load settings. Press Refresh to try again.'))).toBe(true)
     expect(within(dialog).queryByText('No balance reading is available for this account yet.')).not.toBeInTheDocument()
     vi.mocked(api.kirocrewConfig).mockReset().mockResolvedValue({ agent: { acp_backend: 'claude' } } as never)
   })

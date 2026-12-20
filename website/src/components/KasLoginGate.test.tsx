@@ -1063,7 +1063,7 @@ describe('KasLoginGate', () => {
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('github', undefined)
     // The switch is explained, and the 409 is never shown as an error.
     expect(screen.getByTestId('kas-login-fell-back')).toHaveTextContent(
-      "The sign-in couldn't come back to this computer directly, so here's a code instead.",
+      "The sign-in couldn't come back to this computer directly. Sign in with the code below instead.",
     )
     expect(screen.queryByText(/loopback_unavailable/)).not.toBeInTheDocument()
   })
@@ -1076,7 +1076,7 @@ describe('KasLoginGate', () => {
     // Not the expired-code problem screen: the code screen, with the reason.
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
     expect(screen.getByTestId('kas-login-fell-back')).toHaveTextContent(
-      "The sign-in couldn't come back to this computer directly, so here's a code instead.",
+      "The sign-in couldn't come back to this computer directly. Sign in with the code below instead.",
     )
     // Nothing failed, so the line stays status, not an alert.
     expect(screen.getByTestId('kas-login-fell-back')).toHaveAttribute('role', 'status')
@@ -1085,9 +1085,9 @@ describe('KasLoginGate', () => {
   })
 
   it.each([
-    ['loopback_wrong_address', "The sign-in came back to an address this computer doesn't handle, so here's a code instead."],
-    ['loopback_exchange_failed', "The sign-in service couldn't finish signing you in, so here's a code instead."],
-    ['loopback_failed', "The sign-in didn't finish in the browser, so here's a code instead."],
+    ['loopback_wrong_address', "The sign-in came back to an address this computer doesn't handle. Sign in with the code below instead."],
+    ['loopback_exchange_failed', "The sign-in service couldn't finish signing you in. Sign in with the code below instead."],
+    ['loopback_failed', "The sign-in didn't finish in the browser. Sign in with the code below instead."],
   ])('a loopback failure %s still switches to a code and says why, not that the browser never came back', async (code, line) => {
     loopbackShape()
     kasLoginPoll.mockResolvedValueOnce({ status: 'error', code, error: 'x' })
@@ -1101,8 +1101,8 @@ describe('KasLoginGate', () => {
   })
 
   it.each([
-    ['loopback_exchange_failed', { status: 'error', code: 'loopback_exchange_failed', error: 'x' }, "The sign-in service couldn't finish signing you in, so here's a code instead.", 'alert'],
-    ['loopback_timeout', { status: 'expired', code: 'loopback_timeout' }, "The sign-in couldn't come back to this computer directly, so here's a code instead.", 'status'],
+    ['loopback_exchange_failed', { status: 'error', code: 'loopback_exchange_failed', error: 'x' }, "The sign-in service couldn't finish signing you in. Sign in with the code below instead.", 'alert'],
+    ['loopback_timeout', { status: 'expired', code: 'loopback_timeout' }, "The sign-in couldn't come back to this computer directly. Sign in with the code below instead.", 'status'],
   ] as const)('in card chrome a loopback that ends in %s says why on the code screen too', async (_code, answer, line, role) => {
     loopbackShape()
     kasLoginPoll.mockResolvedValueOnce(answer)
@@ -1120,7 +1120,7 @@ describe('KasLoginGate', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Use a code instead' }))
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
     expect(screen.getByTestId('kas-login-fell-back')).toHaveTextContent(
-      "The sign-in couldn't come back to this computer directly, so here's a code instead.",
+      "The sign-in couldn't come back to this computer directly. Sign in with the code below instead.",
     )
     expect(kasLoginCancel).toHaveBeenCalledWith('lb-1')
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('google', undefined)
@@ -1234,7 +1234,7 @@ describe('KasLoginGate', () => {
   it('says plainly that an account with no Kiro profile cannot run chats', async () => {
     await companySsoPollAnswers('no_kiro_profile')
     await expectCodedProblem(
-      "This account has no Kiro profile, so it can't run chats. Sign in with an account that has a Kiro subscription.",
+      "This account has no Kiro profile and can't run chats. Sign in with an account that has a Kiro subscription.",
     )
     // The provider list stays one click away for switching method.
     fireEvent.click(screen.getByRole('button', { name: 'Use a different sign-in' }))

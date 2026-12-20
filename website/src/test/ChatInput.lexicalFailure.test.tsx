@@ -31,7 +31,7 @@ describe('ChatInput Lexical lazy-load recovery', () => {
     // Seamless for typing, but never silent: the person who opted into the
     // editor is told they are no longer in it, and can dismiss the notice.
     const notice = screen.getByTestId('composer-fallback-notice')
-    expect(notice).toHaveTextContent('The upgraded editor could not load, so the standard input is active. Your draft is unchanged.')
+    expect(notice).toHaveTextContent('The upgraded editor could not load.')
     fireEvent.click(within(notice).getByRole('button'))
     expect(screen.queryByTestId('composer-fallback-notice')).not.toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Message input' })).toHaveValue('recover me')

@@ -1480,9 +1480,10 @@ def _refuse_release(worker: str, why: str) -> web.Response:
     return web.json_response(
         {
             "error": (
-                "This chat is the worker of an open work-board item, and that item could "
-                f"not be released ({why}), so the chat was not deleted. Deleting it now "
-                "would let a later chat with the same key report into that item. Try again."
+                (
+                    "This chat is the worker of an open work-board item, and that item "
+                    f"could not be released ({why}). Try again."
+                )
             ),
             "code": CODE_WORKER_RELEASE_UNRECORDED,
         },

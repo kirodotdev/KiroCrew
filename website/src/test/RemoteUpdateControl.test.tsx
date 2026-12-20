@@ -151,7 +151,7 @@ describe('RemoteUpdateControl', () => {
       instances: [{ id: 'old', name: 'Old box', version: '0.9.0', behind: true, updatable: true }],
     })
     renderWithProviders(<RemoteUpdateControl instanceId="old" name="Old box" />)
-    expect(await screen.findByText(/now runs 0\.9\.1\. Its version before the update could not be read/)).toBeInTheDocument()
+    expect(await screen.findByText(/now runs 0\.9\.1\. Its version before the update is unknown/)).toBeInTheDocument()
     expect(screen.queryByText(/Old box now runs 0\.9\.\d\.$/)).toBeNull()
   })
 
@@ -208,10 +208,10 @@ describe('RemoteUpdateControl', () => {
   })
 
   it.each([
-    ['still_busy', /still running work after 10 minutes, so it was not restarted/],
-    ['peer_cannot_wait', /cannot report its running work, so it was not restarted\. Update it from its own dashboard/],
-    ['idle_check_failed', /could not check its running work, so it was not restarted/],
-  ] as const)('a job that stopped short of the restart (%s) offers Restart now', async (code, text) => {
+    ['still_busy', /still running work after 10 minutes and was not restarted/, /or Restart now to start the new version and stop that work/],
+    ['peer_cannot_wait', /cannot report its running work and was not restarted\. Update it from its own dashboard/, null],
+    ['idle_check_failed', /could not check its running work and was not restarted/, /If the update installed a new version, Restart now starts it/],
+  ] as const)('a job that stopped short of the restart (%s) offers Restart now', async (code, text, restartLine) => {
     vi.mocked(api.remoteUpdateStatus).mockResolvedValue({
       job: { ...RUNNING, state: 'failed', phase: 'waiting_for_idle', code, finished_at: 2 },
     })
@@ -221,8 +221,8 @@ describe('RemoteUpdateControl', () => {
     // was newer), so the message never says one happened, and offers Restart now
     // only as the way to start a version the update may have installed.
     expect(screen.queryByText(/new version is installed/i)).toBeNull()
-    if (code !== 'peer_cannot_wait') {
-      expect(screen.getByText(/If the update installed a new version, Restart now starts it/)).toBeInTheDocument()
+    if (restartLine) {
+      expect(screen.getByText(restartLine)).toBeInTheDocument()
     }
     // The generic next step would contradict the message, which names its own.
     expect(screen.queryByText(/Fix the cause on Old box/)).toBeNull()

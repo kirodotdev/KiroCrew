@@ -591,7 +591,7 @@ describe('TagManagerList — agent policy A1', () => {
     renderList({ mode: 'manage' })
 
     expect(await screen.findByText(
-      'Tag permissions cannot be loaded right now, so creating, deleting, status changes, and agent-permission changes are unavailable. Renaming and recoloring still work. Try again later.',
+      'Tag permissions cannot be loaded right now, and creating, deleting, status changes and agent-permission changes are off. Renaming and recoloring are still available.',
     )).toBeInTheDocument()
     const reason = screen.getByTestId('tag-policy-store-error')
     expect(reason.id).toContain('tag-policy-unavailable')

@@ -284,7 +284,7 @@ describe('ChatPanel — idle compaction minimum context', () => {
     // which way the typed value moved.
     const notice = await screen.findByRole('status')
     expect(notice).toHaveTextContent(
-      `Saved ${stored}%. The allowed range is 40% to 90%, so ${typed}% was ${verb} to ${stored}%.`,
+      `Saved ${stored}%. ${typed}% is outside the allowed range of 40% to 90% and was ${verb} to ${stored}%.`,
     )
     // The save worked, so the notice is secondary text, not a warning.
     expect(notice).toHaveClass('text-muted')
@@ -372,12 +372,12 @@ describe('ChatPanel — idle compaction minimum context', () => {
     const input = await enabledField(50)
     fireEvent.change(input, { target: { value: '20' } })
     fireEvent.blur(input)
-    expect(await screen.findByText(/so 20% was raised to 40%/)).toBeInTheDocument()
+    expect(await screen.findByText(/20% is outside the allowed range of 40% to 90% and was raised to 40%/)).toBeInTheDocument()
     // Another tab or the CLI then stores 60.
     seedSession({ idle_compaction: true, idle_compaction_min_context_pct: 60 })
     await lastQc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
     await waitFor(() => expect(input).toHaveValue(60))
-    expect(screen.queryByText(/so 20% was raised to 40%/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/20% is outside the allowed range of 40% to 90% and was raised to 40%/)).not.toBeInTheDocument()
   })
 
   it('sends minimum saves in the order the user made them, also across a remount', async () => {

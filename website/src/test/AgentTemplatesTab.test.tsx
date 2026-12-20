@@ -626,7 +626,7 @@ describe('AgentTemplatesTab actions', () => {
     await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
     const items = await openMore()
     fireEvent.click(items.find(i => i.textContent === 'Delete')!)
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('only its file is removed from “/srv/kiro-home/agents”;'))
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('from “/srv/kiro-home/agents”? Chats that used it keep their history.'))
     fireEvent.click(screen.getByRole('button', { name: /New custom agent/ }))
     const dialog = await screen.findByRole('dialog', { name: 'New custom agent' })
     expect(dialog).toHaveTextContent('Saved to /srv/kiro-home/agents/<name>.json and offered in the chat picker right away.')
@@ -845,7 +845,7 @@ describe('AgentTemplatesTab actions', () => {
     renderTab()
     const add = await screen.findByTestId('tpl-allow-every-tool', {}, EDITOR_CHAIN)
     expect(add).toHaveTextContent(/^Allow every tool$/)
-    const noToolsHint = "This agent lists no tools, so it can't run commands or work with files."
+    const noToolsHint = "This agent lists no tools. It can't run commands or read and write files."
     const addedToolsHint = 'This agent file lists no tools of its own. Its sessions still get tools from added MCP servers.'
     expect(screen.getByText(session_lists_tools ? addedToolsHint : noToolsHint)).toBeInTheDocument()
     expect(screen.queryByText(session_lists_tools ? noToolsHint : addedToolsHint)).toBeNull()
@@ -1323,7 +1323,7 @@ describe('AgentTemplatesTab — the default custom agent bar (#18411)', () => {
     renderTab()
     const note = await screen.findByTestId('default-template-overridden')
     // The fact leads; the file is a second, smaller line under it.
-    expect(note.firstElementChild).toHaveTextContent(/^Set by a local config file, so it can’t be changed here\. New sessions use atlas\.$/)
+    expect(note.firstElementChild).toHaveTextContent(/^A local config file sets this\. New sessions use atlas\.$/)
     expect(within(note).getByTestId('default-template-overridden-file')).toHaveTextContent(/^File: \/home\/u\/\.kiro\/crew\/config\.local\.json$/)
     expect(trigger()).toBeDisabled()
     expect(mockApi.setDefaultAgent).not.toHaveBeenCalled()
