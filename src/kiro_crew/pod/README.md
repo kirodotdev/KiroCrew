@@ -805,6 +805,16 @@ launchd's `gui/<uid>`. So the Windows backend is Task Scheduler, and
   two backends serialise, then re-enters `kirocrew pod _run <name>`. Boot logic
   stays in Python; the wrapper is data. A pod-plane path containing a double
   quote or a newline is refused at `pod up`, because cmd.exe cannot express it.
+  The task runs in the user's logon session, so a task that ran the `.cmd`
+  itself would show a console window for as long as the pod runs, and closing
+  that window would end the gateway. The action is therefore `pythonw.exe`
+  beside the interpreter that ran `pod up`, which has no console and starts the
+  wrapper through the system `cmd.exe` with `CREATE_NO_WINDOW`. The boot and
+  the gateway inherit that hidden console, and the wrapper's redirections still
+  fill the pod's log files. With no `pythonw.exe` there, or a `%` in its path
+  or in `cmd.exe`'s (Task Scheduler expands `%NAME%` in an action and has no
+  escape for it), the action is the wrapper, as before, and `pod up` logs a
+  warning that the pod shows a window.
   The task is registered from a definition (`schtasks /Create /XML`), because
   only a definition can set its priority: 5, normal. Task Scheduler's default,
   7, is below normal with low I/O and memory priority, and every pod process
