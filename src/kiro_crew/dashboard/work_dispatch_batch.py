@@ -6,8 +6,9 @@ own turn ends long before 1000 (a real run stopped at 810). ``work_dispatch`` wi
 ``items`` sends ONE call: a template (title, acceptance, seed with ``{{name}}``
 placeholders) and per-item values. ``POST /api/work-ledger/dispatch`` creates every
 item at once, returns, and hands the session starts to :class:`_Starts`, which runs
-them in the gateway one after another, in the order the dispatch path always used:
-open the session, bind the item, then seed it. Nothing of that runs in the MCP lane.
+up to :data:`BATCH_START_WIDTH` of them at once across every batch, each in the order
+the dispatch path always used: open the session, bind the item, then seed it. Nothing
+of that runs in the MCP lane.
 
 Nothing fails silently. A start that fails is written on its item: a failed
 ``note_start``, ``session_create`` or ``bind`` records a ``decide`` naming the step and
@@ -28,12 +29,13 @@ leave unstarted but did not close.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew.atomic_write import replace_with_retry
 
@@ -74,7 +76,8 @@ STARTS_FILE = "starts.log"
 def note_start(board: Path, item_id: str) -> None:
     """Record one start of *item_id* under *board*, synced to disk. BLOCKING.
 
-    Serialized by the one start lane, which every caller holds.
+    ``append_line`` needs its appends serialized: every caller holds
+    :meth:`_Starts.record_lane`.
     """
     from kiro_crew.atomic_write import append_line
 
@@ -332,17 +335,33 @@ def stored_specs(
     return found
 
 
-class _Starts:
-    """The gateway's queue of session starts, one at a time across every batch.
+#: Batch starts (open, bind, seed) that run at once across every batch of the gateway.
+#: A start is the gateway's own work, about 0.2 s; the turn its seed queues is admitted
+#: by the agent budget and placed by the engine allocator (at most
+#: ``runtime_ownership_leases_fabric.START_BURST`` starts connecting per engine), as
+#: every other session's turn is, and those bound what runs. Four, as that burst and
+#: the start-build lane (``cpu_lane.START_BUILD_WIDTH``).
+BATCH_START_WIDTH = 4
 
-    One lane, because the start path paces itself (an engine still connecting others
-    holds a new start) and a wider lane only made more starts time out. Keyed by
-    conductor so the board summary can tell a queued start from a lost one.
+
+class _Starts:
+    """The gateway's queue of session starts, :data:`BATCH_START_WIDTH` at a time across
+    every batch, first come first served.
+
+    Keyed by conductor so the board summary can tell a queued start from a lost one.
+    One start of an item runs at a time (:meth:`one_start`), the board's start record
+    is appended by one start at a time (:meth:`record_lane`), and a start holds a seat
+    from its seat check until its create returns (:meth:`hold_seat`).
     """
 
     def __init__(self) -> None:
         self._queued: dict[str, set[str]] = {}
-        self._lock: asyncio.Lock | None = None
+        self._lane: asyncio.Semaphore | None = None
+        self._record: asyncio.Lock | None = None
+        #: (conductor, item) -> set when that item's running start ends.
+        self._starting: dict[tuple[str, str], asyncio.Event] = {}
+        #: conductor -> seats its starts hold between their seat check and their create.
+        self._seats: Counter[str] = Counter()
         #: conductor -> item -> why its start ended, when the decide was refused too.
         self.failed: dict[str, dict[str, str]] = {}
 
@@ -368,10 +387,52 @@ class _Starts:
             if not held:
                 self._queued.pop(key, None)
 
-    def lane(self) -> asyncio.Lock:
-        if self._lock is None:
-            self._lock = asyncio.Lock()
-        return self._lock
+    def lane(self) -> asyncio.Semaphore:
+        """The start lane: every batch start is background work, so one line, in order,
+        and a freed place goes to the start that waited longest."""
+        if self._lane is None:
+            from kiro_crew.cpu_lane import PriorityCountingSemaphore
+
+            self._lane = PriorityCountingSemaphore(BATCH_START_WIDTH)
+        return self._lane
+
+    def record_lane(self) -> asyncio.Lock:
+        if self._record is None:
+            self._record = asyncio.Lock()
+        return self._record
+
+    @contextlib.asynccontextmanager
+    async def one_start(self, key: str, item_id: str) -> AsyncIterator[None]:
+        """Run the block once no other start of *item_id* runs: a second start of it
+        (the route's ``retry_unbound`` beside the start pass) then reads the first
+        one's bind."""
+        pair = (key, item_id)
+        while pair in self._starting:
+            await self._starting[pair].wait()
+        ended = self._starting[pair] = asyncio.Event()
+        try:
+            yield
+        finally:
+            self._starting.pop(pair, None)
+            ended.set()
+
+    def seats(self, key: str | None = None) -> int:
+        """Seats held by starts not yet created: *key*'s, or every conductor's."""
+        return self._seats[key] if key is not None else sum(self._seats.values())
+
+    def hold_seat(self, key: str) -> Callable[[], None]:
+        """Count one seat for *key* until the returned release runs (idempotent)."""
+        self._seats[key] += 1
+        held = [True]
+
+        def release() -> None:
+            if held[0]:
+                held[0] = False
+                self._seats[key] -= 1
+                if self._seats[key] <= 0:
+                    del self._seats[key]
+
+        return release
 
 
 STARTS = _Starts()
@@ -466,11 +527,14 @@ async def start_items(
     write: Any,
     bind: Any,
 ) -> None:
-    """Open, bind and seed each queued item, one at a time, writing every failure on it.
+    """Open, bind and seed each queued item, up to :data:`BATCH_START_WIDTH` at once in
+    the queue's order, writing every failure on it.
 
     *write* is ``(action, fields) -> error text or ""``, the conductor's own record
     write as *key*; *bind* is ``(item_id, worker) -> error text or ""``, the record
-    route's bind with its ownership checks. Never raises.
+    route's bind with its ownership checks. An item's fault is written on it; a raise
+    that ends one start (a cancel, the process ending) ends the batch: no start begins
+    after it, and it is raised once the batch's other starts in flight end.
     """
     from kiro_crew import cpu_lane
     from kiro_crew.dashboard import session_control as sc
@@ -490,7 +554,7 @@ async def start_items(
 
     write = logged
 
-    for item_id, spec in queue:
+    async def start_queued(item_id: str, spec: dict[str, Any]) -> None:
         try:
             while True:
                 # Outside the lane: one conductor at its own cap must not hold every
@@ -504,20 +568,29 @@ async def start_items(
                             continue
                     except Exception:  # noqa: BLE001 - the create's own gate still decides
                         logger.debug("batch dispatch: seat check failed", exc_info=True)
-                    # Before anything is made: a cancel here leaves no half-made start.
-                    await cpu_lane.pace_background_start()
-                    await _start_one(
-                        state,
-                        key,
-                        session,
-                        item_id,
-                        spec,
-                        fence=fence,
-                        write=write,
-                        bind=bind,
-                        sc=sc,
-                        record_setup_failure=record_setup_failure,
-                    )
+                    seat = STARTS.hold_seat(key)  # no await since the check: it holds
+                    try:
+                        # Before anything is made: a cancel here leaves no half-made
+                        # start. It begins once no person's turn is being built (at most
+                        # THREAD_HOLD_MAX_SECS later); the create's builds take their own.
+                        leave = await cpu_lane.background_place()
+                        leave()
+                        async with STARTS.one_start(key, item_id):
+                            await _start_one(
+                                state,
+                                key,
+                                session,
+                                item_id,
+                                spec,
+                                fence=fence,
+                                write=write,
+                                bind=bind,
+                                sc=sc,
+                                record_setup_failure=record_setup_failure,
+                                seat=seat,
+                            )
+                    finally:
+                        seat()
                 break
         except Exception:  # noqa: BLE001 - one item's fault must not stop the rest
             logger.exception("batch dispatch: starting item %s failed", item_id)
@@ -532,6 +605,38 @@ async def start_items(
         finally:
             STARTS.done(key, item_id)
 
+    left = deque(queue)
+
+    async def lane_worker() -> None:  # its own task: a create's context marks are its own
+        try:
+            while left:
+                await start_queued(*left.popleft())
+        except BaseException:
+            left.clear()  # the batch ends: no start begins after this one's raise
+            raise
+
+    await _run_to_end([lane_worker() for _ in range(min(BATCH_START_WIDTH, len(left)))])
+
+
+async def _run_to_end(runs: list[Awaitable[None]]) -> None:
+    """Run *runs* as tasks until each ends, then raise the first one's raise or cancel.
+
+    Cancelled, it cancels them and waits for each to end, so every ``finally`` of theirs
+    has run when the cancel reaches the caller.
+    """
+    tasks = [asyncio.ensure_future(run) for run in runs]
+    if not tasks:
+        return
+    try:
+        await asyncio.wait(tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    for task in tasks:
+        if task.cancelled() or task.exception() is not None:
+            await task  # its own cancel or raise, unchanged
+
 
 #: How often a start that has no seat looks again, and how long it waits in all
 #: before it tries the create anyway (whose refusal is then written on the item).
@@ -540,16 +645,29 @@ SEAT_WAIT_MAX_SECS = 3600.0
 
 
 def _seat_refusal(state: Any, key: str) -> str | None:
-    """Why a session for *key* cannot open now (its own or the gateway's slot cap)."""
+    """Why a session for *key* cannot open now (its own or the gateway's slot cap),
+    counting the seats batch starts hold until their create returns
+    (:meth:`_Starts.hold_seat`)."""
+    from kiro_crew import fabric_slot_directory
     from kiro_crew.dashboard.session_control_parts.caller_access import caller_slot_key
-    from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, creator_slot_cap_refusal, live_slot_cap
+    from kiro_crew.dashboard.state import (
+        MAX_LIVE_SLOTS,
+        creator_slot_cap_refusal,
+        live_slot_cap,
+        max_slots_per_creator,
+    )
     from kiro_crew.worker_mcp_selection import arriving_as
 
     caller = caller_slot_key(state, key) or key
     with arriving_as(caller):  # a worker runs where its conductor's Bot or the gateway runs
-        if state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS):
+        if state.live_slot_count() + STARTS.seats() >= live_slot_cap(MAX_LIVE_SLOTS):
             return "the gateway's live-session cap"
-        return creator_slot_cap_refusal(state, caller)
+        refusal = creator_slot_cap_refusal(state, caller)
+        held = STARTS.seats(key)
+        if refusal is None and held and not fabric_slot_directory.creator_cap_lifted():
+            if state.creator_slot_count(caller) + held >= max_slots_per_creator():
+                return "its own live-session cap, with its starts in flight"
+        return refusal
 
 
 async def _wait_for_a_seat(state: Any, key: str) -> bool:
@@ -592,7 +710,11 @@ async def _start_one(
     bind: Any,
     sc: Any,
     record_setup_failure: Any,
+    seat: Callable[[], None] = lambda: None,
 ) -> None:
+    """One start: open, bind, seed. *seat* releases the seat the start holds, once the
+    create has returned (its session, or none, is counted from then)."""
+
     def _failed(step: str, why: str) -> dict[str, Any]:
         return {
             "item_id": item_id,
@@ -608,12 +730,14 @@ async def _start_one(
         release_ledger_exempt,
     )
 
-    # Inside the lane, so a start of this item queued twice (the route's retry_unbound
+    # Under one_start, so a start of this item queued twice (the route's retry_unbound
     # beside the start pass) reads the first one's bind here and opens nothing.
     if _stopping() or not await asyncio.to_thread(fabric.batch_item_unstarted, key, item_id):
         return
     # Before the create, so a start that takes the gateway down still counts.
-    if not await asyncio.to_thread(fabric.batch_note_start, key, item_id):
+    async with STARTS.record_lane():
+        noted = await asyncio.to_thread(fabric.batch_note_start, key, item_id)
+    if not noted:
         logger.warning("batch dispatch: item %r not started: its start was not recorded", item_id)
         await write("decide", _failed("note_start", "its start could not be recorded on the board"))
         return
@@ -639,10 +763,12 @@ async def _start_one(
             ledger_item_id=item_id,
         )
     except Exception as exc:  # noqa: BLE001 - written on the item
+        seat()
         release_ledger_exempt(state, key, item_id)
         if not _stopping():
             await write("decide", _failed("session_create", _say(exc)))
         return
+    seat()  # the session it made is counted from here
     worker = str(created.get("target") or "")
     if not worker:
         await write("decide", _failed("session_create", "the reply named no session"))

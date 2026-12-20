@@ -412,24 +412,12 @@ _PERSON_TURNS: "weakref.WeakSet[Any]" = weakref.WeakSet()
 
 
 _now = time.monotonic
-_sleep = asyncio.sleep
 
 
 def person_turn_begin(turn: Any) -> None:
     """Count *turn* as a person's turn on this loop, once."""
     if turn not in _PERSON_TURNS and person_turn_started():
         _PERSON_TURNS.add(turn)
-
-
-async def pace_background_start() -> None:
-    """Wait :data:`THREAD_HOLD_MAX_SECS` before each automated start, whether or not a
-    person is chatting; at once for a person's own start or with the lane lifted.
-    With the start lane's own part that is about 27 starts a minute."""
-    from kiro_crew import limits_off
-
-    if limits_off.lifted(limits_off.CPU_LANE) or PRIORITY.get() is StartPriority.FOREGROUND:
-        return
-    await _sleep(THREAD_HOLD_MAX_SECS)
 
 
 def person_turn_end(turn: Any) -> None:

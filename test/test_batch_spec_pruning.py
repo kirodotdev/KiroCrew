@@ -21,7 +21,6 @@ from test_batch_restart_real_writes import (  # noqa: F401 - the autouse fixture
     CONDUCTOR,
     _dispatch,
     _Gateway,
-    _instant_pace,
     _live_crew_log,
     _restart,
 )

@@ -224,3 +224,25 @@ async def test_a_persons_turn_counts_through_its_claim_and_build_and_not_its_str
     assert counted  # a person's turn was counted at its admission
     assert seen["people"] == before  # and not while its stream runs
     assert cpu_lane.THREAD_GATE.people == before
+
+
+class _PersonTurn:
+    _turn_priority = StartPriority.FOREGROUND
+
+
+@pytest.mark.asyncio
+async def test_a_second_end_of_a_persons_turn_uncounts_nothing():
+    other = _PersonTurn()
+    turn = _PersonTurn()
+    cpu_lane.person_turn_end(turn)  # never begun
+    cpu_lane.person_turn_begin(other)
+    cpu_lane.person_turn_begin(turn)
+    try:
+        cpu_lane.person_turn_end(turn)
+        people = cpu_lane._background_gate().people
+        threads = cpu_lane.THREAD_GATE.people
+        cpu_lane.person_turn_end(turn)
+        assert cpu_lane._background_gate().people == people == 1
+        assert cpu_lane.THREAD_GATE.people == threads
+    finally:
+        cpu_lane.person_turn_end(other)

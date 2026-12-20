@@ -24,12 +24,16 @@ _WORK_DISPATCH_ROUTE = "/api/work-ledger/dispatch"
 #: them: the starts run in the gateway after the reply).
 _BATCH_CREATE_TIMEOUT_SECS = 300.0
 
+#: Starts the gateway runs at once (``work_dispatch_batch.BATCH_START_WIDTH``, which a
+#: test holds equal), so this MCP process imports nothing of the gateway's for it.
+_START_WIDTH = 4
+
 
 def run_work_dispatch_batch(args: dict[str, Any], ctx: ToolContext) -> str:
     """``work_dispatch`` with ``items`` (or ``retry_unbound``): one call, many items.
 
     The gateway creates every item and answers; it opens, binds and seeds the sessions
-    afterwards, one at a time, and writes any failure on its item
+    afterwards, up to :data:`_START_WIDTH` at a time, and writes any failure on its item
     (``dashboard/work_dispatch_batch.py``). The reply carries counts and the items
     that were not created, never one line per item.
     """
@@ -90,9 +94,9 @@ def run_work_dispatch_batch(args: dict[str, Any], ctx: ToolContext) -> str:
     lines = [
         f"Created {resp.get('created', 0)} item(s) (batch {resp.get('batch_id')}, "
         f"{resp.get('first_item_id')} .. {resp.get('last_item_id')}); the gateway is "
-        f"starting {resp.get('starting', 0)} session(s) one at a time. A start that "
-        "fails is written on its item once, or listed under unfinished when that write "
-        "is refused too. Track them with work_ledger_read summary=true "
+        f"starting {resp.get('starting', 0)} session(s), up to {_START_WIDTH} at a time. "
+        "A start that fails is written on its item once, or listed under unfinished when "
+        "that write is refused too. Track them with work_ledger_read summary=true "
         "(reconcile.open_starting counts the queue)."
     ]
     forecast = budget_report.forecast_line(resp.get("forecast"))

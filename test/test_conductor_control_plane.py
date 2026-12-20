@@ -14,7 +14,6 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from pace_helpers import instant_pace
 from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures ride along
     CONDUCTOR_A,
     _clean_slots,
@@ -340,7 +339,6 @@ def test_a_settle_of_thousands_answers_inside_the_callers_wait_and_says_whats_le
 async def test_one_batch_call_creates_every_item_and_a_failed_start_is_written_on_its_item(
     monkeypatch,
 ):
-    instant_pace(monkeypatch)
     status, _ = await _record(CONDUCTOR_A, {"action": "goal", "goal": "fleet", "round": 1})
     assert status == 200
     sc = routes.session_control
@@ -387,7 +385,6 @@ async def test_one_batch_call_creates_every_item_and_a_failed_start_is_written_o
 @pytest.mark.asyncio
 async def test_a_batch_hands_its_skills_to_every_items_create(monkeypatch):
     """``skills`` reaches each item's session as a one-item dispatch hands it on."""
-    instant_pace(monkeypatch)
     status, _ = await _record(CONDUCTOR_A, {"action": "goal", "goal": "fleet", "round": 1})
     assert status == 200
     sc = routes.session_control
@@ -858,11 +855,9 @@ def test_a_plain_reply_of_a_thousand_skipped_rows_fits_its_budget_as_json():
 @pytest.mark.asyncio
 async def test_a_conductor_at_its_own_seat_cap_does_not_hold_the_start_lane(monkeypatch):
     """Conductor A waits for one of its own seats; conductor B's batch still starts."""
-    from kiro_crew import cpu_lane
     from kiro_crew.testing.wait import async_wait_until, finished
 
     monkeypatch.setattr(batch, "STARTS", batch._Starts())
-    monkeypatch.setattr(cpu_lane, "pace_background_start", AsyncMock())
     monkeypatch.setattr(batch, "SEAT_POLL_SECS", 0.0)
     full = {"chat-a": True}
     monkeypatch.setattr(
@@ -898,33 +893,17 @@ async def test_a_conductor_at_its_own_seat_cap_does_not_hold_the_start_lane(monk
     assert reached == ["chat-b", "chat-a"]
 
 
-class _CountedLane(asyncio.Lock):
-    """The start lane, counting each start that asks for it."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.asked = 0
-
-    async def acquire(self) -> bool:
-        self.asked += 1
-        return await super().acquire()
-
-
 @pytest.mark.asyncio
 async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeypatch):
-    """Cap 1, one seat freed: both batches see it free, one takes it, and the other
-    waits for the next seat instead of writing a failed start on its item."""
-    from kiro_crew import cpu_lane
+    """Cap 1, one seat freed: both batches see it free outside the lane, one holds it,
+    and the other waits for the next seat instead of writing a failed start on its item."""
     from kiro_crew import fabric_session_create as session_create_fabric
     from kiro_crew import shutdown_event
     from kiro_crew.dashboard import session_control as sc
     from kiro_crew.testing.wait import async_wait_until, finished
 
     shutdown_event.clear()
-    lane = _CountedLane()
     monkeypatch.setattr(batch, "STARTS", batch._Starts())
-    monkeypatch.setattr(batch.STARTS, "_lock", lane)
-    monkeypatch.setattr(cpu_lane, "pace_background_start", AsyncMock())
     monkeypatch.setattr(batch, "SEAT_POLL_SECS", 0.0)
     held = [1]  # live sessions the creator holds; its cap is 1
     refused_after = [0]
@@ -932,8 +911,8 @@ async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeyp
     created: list[str] = []
     decides: list[dict[str, Any]] = []
 
-    def _refusal(state, key):
-        if held[0] < 1:
+    def _refusal(state, key):  # the cap, counting the seats starts in flight hold
+        if held[0] + batch.STARTS.seats(key) < 1:
             return None
         refused_after[0] += 1
         return "its cap"
@@ -973,16 +952,26 @@ async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeyp
         )
 
     tasks = [_start("it_aaaaaaaa"), _start("it_bbbbbbbb")]
-    await async_wait_until(lambda: refused_after[0] >= 2, describe=lambda: refused_after)
-    held[0] = 0  # one seat frees
-    await async_wait_until(lambda: lane.asked >= 2, describe=lambda: lane.asked)
-    refused_after[0] = 0
-    first_create.set()  # the first start takes the seat
     try:
+        await async_wait_until(lambda: refused_after[0] >= 2, describe=lambda: refused_after)
+        held[0] = 0  # one seat frees
+        refused_after[0] = 0
+        # One start holds the seat until its create returns; the other meets it and waits.
         await async_wait_until(
-            lambda: decides or refused_after[0] > 0, describe=lambda: (decides, refused_after)
+            lambda: batch.STARTS.seats("chat-a") == 1 and refused_after[0] > 0,
+            describe=lambda: (batch.STARTS.seats("chat-a"), refused_after),
         )
+        assert created == [] and decides == []
+        first_create.set()  # the first start's create returns: its session holds the seat
+        await async_wait_until(
+            lambda: len(created) == 1 and batch.STARTS.seats("chat-a") == 0,
+            describe=lambda: (created, batch.STARTS.seats("chat-a")),
+        )
+        refused_after[0] = 0
+        await async_wait_until(lambda: refused_after[0] > 0, describe=lambda: refused_after)
+        assert len(created) == 1 and decides == []
     finally:
+        first_create.set()
         held[0] = 0  # the next seat frees
         await finished(asyncio.gather(*tasks), "both batches end")
     assert decides == []
@@ -995,7 +984,6 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
 ):
     """A raise is not a refusal: the create's own gate decides, as it does when the
     check outside the lane raises, and nothing is written as a failed start."""
-    from kiro_crew import cpu_lane
     from kiro_crew import fabric_session_create as session_create_fabric
     from kiro_crew import shutdown_event
     from kiro_crew.dashboard import session_control as sc
@@ -1003,7 +991,6 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
 
     shutdown_event.clear()
     monkeypatch.setattr(batch, "STARTS", batch._Starts())
-    monkeypatch.setattr(cpu_lane, "pace_background_start", AsyncMock())
     answers: list[str] = []
 
     def _refusal(state, key):
@@ -1044,8 +1031,8 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
 
 
 def test_the_batch_start_lane_and_its_tasks_are_reset_for_each_test():
-    """``STARTS`` holds an ``asyncio.Lock`` bound to the first loop that used it, and
-    ``_TASKS`` the tasks of a loop that is gone: each test starts from import state."""
+    """``STARTS`` holds a lane and locks whose waiters belong to the loop that used them,
+    and ``_TASKS`` the tasks of a loop that is gone: each test starts from import state."""
     import conftest_resets_memos
 
     before = batch.STARTS
@@ -1059,7 +1046,6 @@ def test_the_batch_start_lane_and_its_tasks_are_reset_for_each_test():
 @pytest.mark.asyncio
 async def test_a_batch_bind_passes_the_requests_caller_attestation(monkeypatch):
     """A member thread's batch binds arm its default patrol as its one-item bind does."""
-    instant_pace(monkeypatch)
     from kiro_crew import conductor_patrol
     from kiro_crew.testing.wait import finished
 

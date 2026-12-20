@@ -15,7 +15,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 import work_ledger_helpers
-from pace_helpers import instant_pace
 from test_batch_restart_resume import _Gateway, _items, _stored_batch
 from work_ledger_helpers import CONDUCTOR
 
@@ -47,7 +46,6 @@ BOUND = {"ok": False, "error": "item is already bound", "code": "already_bound"}
 
 @pytest.fixture(autouse=True)
 def _quiet(_floor_monkeypatch):
-    instant_pace(_floor_monkeypatch)
     shutdown_event.clear()
     batch.STARTS.failed.clear()
     yield
@@ -214,7 +212,7 @@ def test_a_refused_decide_after_an_internal_error_keeps_the_reason(monkeypatch) 
     async def broken() -> None:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(cpu_lane, "pace_background_start", broken)
+    monkeypatch.setattr(cpu_lane, "background_place", broken)
     (item,) = _items(1)
     _start(gateway, board, [item])
     assert "an internal error" in _reason(item)

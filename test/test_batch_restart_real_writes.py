@@ -17,7 +17,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
-from pace_helpers import instant_pace
 
 from kiro_crew import crew_log as lg
 from kiro_crew import shutdown_event
@@ -36,11 +35,6 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 CONDUCTOR = "chat-restart-lead"
 UNIT = "u-restart-lead"
-
-
-@pytest.fixture(autouse=True)
-def _instant_pace(_floor_monkeypatch):
-    instant_pace(_floor_monkeypatch)
 
 
 @pytest.fixture(autouse=True)

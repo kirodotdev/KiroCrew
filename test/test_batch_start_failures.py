@@ -32,9 +32,6 @@ _isolated_home = work_ledger_helpers._isolated_home
 
 @pytest.fixture(autouse=True)
 def _quiet(_floor_monkeypatch):
-    from pace_helpers import instant_pace
-
-    instant_pace(_floor_monkeypatch)
     shutdown_event.clear()
     batch.STARTS.failed.clear()
     batch.STARTS._queued.clear()

@@ -15,7 +15,6 @@ from typing import Any
 
 import pytest
 import work_ledger_helpers
-from pace_helpers import instant_pace
 from work_ledger_helpers import CONDUCTOR, _new_item
 
 from kiro_crew import fabric_session_create as session_create_fabric
@@ -32,11 +31,6 @@ from kiro_crew.testing.wait import async_wait_until, await_until
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 _isolated_home = work_ledger_helpers._isolated_home
-
-
-@pytest.fixture(autouse=True)
-def _instant_pace(_floor_monkeypatch):
-    instant_pace(_floor_monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -132,12 +126,17 @@ def _run_starts(gateway: _Gateway, writes: _Writes, ids: list[str]) -> None:
 
 def test_a_stop_during_a_batch_leaves_the_rest_unstarted_with_no_report(monkeypatch) -> None:
     gateway, writes = _Gateway(monkeypatch), _Writes()
-    first, *rest = _items(3)
+    width = batch.BATCH_START_WIDTH
+    ids = _items(width + 2)
     gateway.on_send = shutdown_event.set
-    _run_starts(gateway, writes, [first, *rest])
-    assert gateway.created == [first]
-    assert all(_unstarted(i) for i in rest)
+    _run_starts(gateway, writes, ids)
+    # The starts in flight when the stop lands end as one alone would: bound before it,
+    # seeded; not yet bound, its session closed. None begins after it.
+    assert 1 <= len(gateway.sent) <= len(gateway.created) <= width
+    assert len(gateway.closed) == len(gateway.created) - len(gateway.sent)
+    assert sum(_unstarted(i) for i in ids) == len(ids) - len(gateway.sent)
     assert writes.writes == []
+    assert batch.queued_item_ids(CONDUCTOR) == frozenset()
     assert batch.queued_item_ids(CONDUCTOR) == frozenset()
 
 
@@ -480,11 +479,18 @@ def test_every_start_is_recorded_before_its_create(monkeypatch) -> None:
     gateway, writes = _Gateway(monkeypatch), _Writes()
     ids = _items(2)
     _stored_batch(ids)
-    seen_at_create: list[list[str]] = []
-    gateway.on_create = lambda: seen_at_create.append(_starts_on_disk())
+    unrecorded_at_create: list[str] = []
+
+    def check() -> None:  # starts run side by side: the one being created is on disk
+        made = gateway.created[-1]
+        if made not in _starts_on_disk():
+            unrecorded_at_create.append(made)
+
+    gateway.on_create = check
     _run_starts(gateway, writes, ids)
-    assert seen_at_create == [ids[:1], ids]
-    assert _starts_on_disk() == ids
+    assert sorted(gateway.created) == sorted(ids)
+    assert unrecorded_at_create == []
+    assert sorted(_starts_on_disk()) == sorted(ids)
 
 
 def test_the_restart_pass_stops_at_the_limit_and_says_so_once(monkeypatch) -> None:
@@ -678,7 +684,7 @@ def test_a_decide_that_raises_keeps_its_reason_and_the_queue_goes_on(monkeypatch
     batch.STARTS.failed.clear()
     try:
         _run_starts(gateway, writes, [first, second])
-        assert gateway.created == [first, second]
+        assert sorted(gateway.created) == sorted([first, second])
         assert set(batch.STARTS.failed[CONDUCTOR]) == {first, second}
         assert batch.STARTS.queued(CONDUCTOR) == frozenset()
     finally:
