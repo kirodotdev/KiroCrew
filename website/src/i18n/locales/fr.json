@@ -23066,7 +23066,7 @@
     "stopOnShutdownSprites": "Les sprites ne sont pas arrêtés à l’arrêt de {{productName}} : un sprite hiberne de lui-même quand il est inactif et conserve ses fichiers.",
     "stopOnShutdownBoxd": "boxd : quand ceci est activé, les machines créées par cet ordinateur sont mises en veille et conservent leurs fichiers.",
     "computeSurvivesStop": "Ce modèle garde ses fichiers quand un espace de travail s’arrête",
-    "computeSurvivesStopHint": "Activé : {{productName}} peut arrêter ces espaces de travail. Désactivé : les fichiers sont perdus quand un espace de travail s’arrête, et {{productName}} ne les arrête jamais, même quand « Arrêter les espaces de travail à la fermeture de {{productName}} » ci-dessous est activé. L’arrêt automatique propre à Coder s’applique toujours.",
+    "computeSurvivesStopHint": "Activé : {{productName}} peut arrêter ces espaces de travail. Désactivé : les fichiers sont perdus quand un espace de travail s’arrête, et {{productName}} ne les arrête jamais, même quand « Arrêter les espaces de travail à l’arrêt de {{productName}} » ci-dessous est activé. L’arrêt automatique propre à Coder s’applique toujours.",
     "apiToken": "Jeton d’API Sprites",
     "apiTokenError": "Le jeton n’a pas été enregistré. Tout jeton déjà enregistré sous {{name}} reste inchangé.",
     "apiTokenRetry": "Choisis Enregistrer les paramètres pour réessayer, ou enregistre-le toi-même dans Paramètres → Secrets sous {{name}}.",

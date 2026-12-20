@@ -23066,7 +23066,7 @@
     "stopOnShutdownSprites": "Gli sprite non vengono arrestati quando {{productName}} si spegne: uno sprite va in ibernazione da solo quando è inattivo e conserva i suoi file.",
     "stopOnShutdownBoxd": "boxd: quando è attivo, le macchine create da questo computer vengono ibernate e conservano i loro file.",
     "computeSurvivesStop": "Questo modello conserva i file quando un workspace si arresta",
-    "computeSurvivesStopHint": "Attivo: {{productName}} può arrestare questi workspace. Disattivo: i file vanno persi quando un workspace si arresta, e {{productName}} non li arresta mai, anche quando «Arresta i workspace alla chiusura di {{productName}}» qui sotto è attivo. L’arresto automatico di Coder resta valido.",
+    "computeSurvivesStopHint": "Attivo: {{productName}} può arrestare questi workspace. Disattivo: i file vanno persi quando un workspace si arresta, e {{productName}} non li arresta mai, anche quando «Arresta i workspace quando {{productName}} si spegne» qui sotto è attivo. L’arresto automatico di Coder resta valido.",
     "apiToken": "Token API di Sprites",
     "apiTokenError": "Il token non è stato salvato. Un token già salvato come {{name}} resta invariato.",
     "apiTokenRetry": "Scegli Salva impostazioni per riprovare, oppure salvalo tu in Impostazioni → Segreti come {{name}}.",

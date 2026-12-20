@@ -23066,7 +23066,7 @@
     "stopOnShutdownSprites": "Los sprites no se detienen cuando {{productName}} se apaga: un sprite hiberna por sí solo cuando está inactivo y conserva sus archivos.",
     "stopOnShutdownBoxd": "boxd: cuando esto está activado, las máquinas que creó esta computadora se hibernan y conservan sus archivos.",
     "computeSurvivesStop": "Esta plantilla conserva sus archivos cuando un espacio de trabajo se detiene",
-    "computeSurvivesStopHint": "Activado: {{productName}} puede detener estos espacios de trabajo. Desactivado: los archivos se pierden cuando un espacio de trabajo se detiene, y {{productName}} nunca los detiene, aunque \"Detener espacios de trabajo cuando {{productName}} se cierre\" esté activado abajo. La detención automática propia de Coder sigue aplicándose.",
+    "computeSurvivesStopHint": "Activado: {{productName}} puede detener estos espacios de trabajo. Desactivado: los archivos se pierden cuando un espacio de trabajo se detiene, y {{productName}} nunca los detiene, aunque \"Detener los espacios de trabajo cuando {{productName}} se apaga\" esté activado abajo. La detención automática propia de Coder sigue aplicándose.",
     "apiToken": "Token de la API de Sprites",
     "apiTokenError": "El token no se guardó. Cualquier token ya guardado como {{name}} no cambia.",
     "apiTokenRetry": "Elige Guardar ajustes para reintentarlo, o guárdalo tú en Configuración → Secretos como {{name}}.",

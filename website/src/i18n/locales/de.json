@@ -22543,7 +22543,7 @@
     "stopOnShutdownSprites": "Sprites werden beim Beenden von {{productName}} nicht gestoppt: Ein Sprite geht im Leerlauf von selbst in den Ruhezustand und behält seine Dateien.",
     "stopOnShutdownBoxd": "boxd: Wenn das an ist, werden die Maschinen, die dieser Computer erstellt hat, in den Ruhezustand versetzt und behalten ihre Dateien.",
     "computeSurvivesStop": "Diese Vorlage behält ihre Dateien, wenn ein Workspace anhält",
-    "computeSurvivesStopHint": "An: {{productName}} darf diese Workspaces stoppen. Aus: Dateien gehen verloren, wenn ein Workspace stoppt, und {{productName}} stoppt sie nie, auch wenn unten „Workspaces stoppen, wenn {{productName}} beendet wird“ an ist. Das eigene Auto-Stop von Coder gilt weiterhin.",
+    "computeSurvivesStopHint": "An: {{productName}} darf diese Workspaces stoppen. Aus: Dateien gehen verloren, wenn ein Workspace stoppt, und {{productName}} stoppt sie nie, auch wenn unten „Workspaces beim Beenden von {{productName}} stoppen“ an ist. Das eigene Auto-Stop von Coder gilt weiterhin.",
     "apiToken": "Sprites-API-Token",
     "apiTokenError": "Das Token wurde nicht gespeichert. Ein bereits als {{name}} gespeichertes Token bleibt unverändert.",
     "apiTokenRetry": "Wähle „Einstellungen speichern“, um es erneut zu versuchen, oder speichere es selbst unter Einstellungen → Secrets als {{name}}.",
