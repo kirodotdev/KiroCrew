@@ -1156,6 +1156,22 @@ async def api_chat_pinned_order(request: web.Request) -> web.Response:
 
 
 _VALID_MODES = ("",)
+_REMOTE_MODE_UNSUPPORTED = (
+    "a crew-bound session runs plain chat only; mode-specific work runs on the crew, not here"
+)
+
+
+def _deny_slot_mode(name: str, app: str, error: str) -> None:
+    """Write the app-attributed ``chat.slot_mode`` denial row a refusal of *name* carries."""
+    sel().log_api_access(
+        caller="dashboard",
+        operation="chat.slot_mode",
+        outcome="denied",
+        source="dashboard",
+        resources=name,
+        error=error,
+        app=app,
+    )
 
 
 async def api_chat_slot_mode(request: web.Request) -> web.Response:
@@ -1200,9 +1216,40 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
         return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
     if (not_object := body_not_object_error(body)) is not None:
         return not_object
-    mode = _coerce_requested_mode(body.get("mode", ""))
+    status, payload = await _switch_slot_mode(
+        state,
+        name,
+        slot,
+        _coerce_requested_mode(body.get("mode", "")),
+        app=request_app,
+        history_key=authorized_history_key,
+    )
+    if status == 200:
+        return web.json_response(payload)
+    return web.json_response({"error": payload["error"], "code": payload["code"]}, status=status)
+
+
+async def _switch_slot_mode(
+    state: DashboardState, name: str, slot: Any, mode: Any, *, app: str, history_key: str
+) -> tuple[int, dict[str, Any]]:
+    """Switch *slot*, live under *name*, to *mode* between turns: ``(status, body)``.
+
+    ``""`` (plain) for any caller. *app*'s own id for that app alone, while
+    ``hidden_sessions.may_hide_sessions`` holds for it and only from plain or that
+    same mode, so an app takes its own idle chat out of the session lists and never
+    another app's chat or a core mode's. The caller has checked that *app* (``""``
+    for the person) owns the slot and the transcript *history_key* names; both are
+    checked again under the lock. ``PATCH /api/chat/slots/{slot}/mode`` and
+    ``ctx.chat_slots.set_hidden`` run it. Every refusal writes one denial row under
+    *app*, for either caller, and its body is ``error`` and ``code`` alone, the two
+    keys the route answers.
+    """
     if mode not in _VALID_MODES:
-        return web.json_response({"error": "invalid mode"}, status=400)
+        from kiro_crew.apps.hidden_sessions import may_hide_sessions
+
+        if not (app and mode == app and await asyncio.to_thread(may_hide_sessions, app)):
+            _deny_slot_mode(name, app, "invalid mode")
+            return 400, {"error": "invalid mode", "code": "invalid_mode"}
     # Member DM threads (mode="member") are pinned to their crew, and every
     # pin guard is conditioned on this very field — so the mode writer is the
     # one door that would unlock all of them at once (PATCH mode -> "", then
@@ -1211,20 +1258,16 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
     # be UNSET either: member slots are born and retired only through the
     # member-thread endpoint.
     if slot.mode == "member":
-        return web.json_response(
-            {"error": "member thread mode is locked", "code": "member_mode_locked"},
-            status=409,
-        )
+        _deny_slot_mode(name, app, "member thread mode is locked")
+        return 409, {"error": "member thread mode is locked", "code": "member_mode_locked"}
     # A relay archive is read-only: a non-plain mode would run its tools and
     # filesystem work on THIS machine for a chat a peer crew ran.
     if slot.executor == "remote" and mode:
-        return web.json_response(
-            {
-                "error": "a crew-bound session runs plain chat only; mode-specific work runs on the crew, not here",
-                "code": "remote_mode_unsupported",
-            },
-            status=409,
-        )
+        _deny_slot_mode(name, app, _REMOTE_MODE_UNSUPPORTED)
+        return 409, {
+            "error": _REMOTE_MODE_UNSUPPORTED,
+            "code": "remote_mode_unsupported",
+        }
     # Serialize the busy-check/re-check/mutate/persist/rollback span under
     # the state-wide metadata txn lock — same rationale as
     # api_chat_slot_folder. The busy guard runs INSIDE the lock: waiting on a
@@ -1238,20 +1281,15 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
         # still owned by the caller's app.
         if (
             state._slots.get(name) is not slot
-            or slot_history_key(slot) != authorized_history_key
-            or not app_owns_transcript(state._slots, request_app, authorized_history_key)
+            or slot_history_key(slot) != history_key
+            or not app_owns_transcript(state._slots, app, history_key)
         ):
-            sel().log_api_access(
-                caller="dashboard",
-                operation="chat.slot_mode",
-                outcome="denied",
-                source="dashboard",
-                resources=name,
-                error="session was deleted or rebound",
-            )
-            return web.json_response(
-                {"error": "session was deleted or rebound", "code": "session_gone"}, status=409
-            )
+            _deny_slot_mode(name, app, "session was deleted or rebound")
+            return 409, {"error": "session was deleted or rebound", "code": "session_gone"}
+        # Read under the lock: the mode a request saw before its awaits may have moved.
+        if mode and slot.mode not in ("", mode):
+            _deny_slot_mode(name, app, "session holds another mode")
+            return 409, {"error": "session holds another mode", "code": "mode_locked"}
         # Work in SUBAGENTS keeps `slot.running` false the whole time, so that
         # flag alone lets the mode flip mid-flight and interleave two execution
         # models in one session: a plain-chat subagent may be running on this
@@ -1278,15 +1316,15 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
                 outcome="denied",
                 source="dashboard",
                 resources=name,
+                app=app,
             )
-            return web.json_response(
-                {"error": "cannot switch mode while session is running"}, status=409
-            )
+            return 409, {
+                "error": "cannot switch mode while session is running",
+                "code": "session_running",
+            }
         prior_mode = slot.mode
         slot.mode = mode
-        if not await save_slot_off_loop(
-            state, slot, force=True, expected_history_key=authorized_history_key
-        ):
+        if not await save_slot_off_loop(state, slot, force=True, expected_history_key=history_key):
             # Refused without writing: the session was permanently deleted or
             # rebound mid-persist. Roll back the live fields — but only while
             # the mode still holds THIS request's value, so a non-endpoint
@@ -1297,17 +1335,8 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
             # value while this save awaited: mark dirty so the
             # next flush reconverges the durable record to the live state.
             slot._dirty = True
-            sel().log_api_access(
-                caller="dashboard",
-                operation="chat.slot_mode",
-                outcome="denied",
-                source="dashboard",
-                resources=name,
-                error="session was deleted or rebound",
-            )
-            return web.json_response(
-                {"error": "session was deleted or rebound", "code": "session_gone"}, status=409
-            )
+            _deny_slot_mode(name, app, "session was deleted or rebound")
+            return 409, {"error": "session was deleted or rebound", "code": "session_gone"}
     state.push_slots_update()
     sel().log_api_access(
         caller="dashboard",
@@ -1315,8 +1344,9 @@ async def api_chat_slot_mode(request: web.Request) -> web.Response:
         outcome="allowed",
         source="dashboard",
         resources=name,
+        app=app,
     )
-    return web.json_response({"ok": True, "mode": slot.mode})
+    return 200, {"ok": True, "mode": slot.mode}
 
 
 # This module is the facade of the chat folder routes: every name is reached through it as
