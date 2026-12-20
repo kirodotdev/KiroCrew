@@ -1544,15 +1544,21 @@ def _write_structured_memory(
         written = 0
         deferred = 0
         for item in episodic_items[:_MAX_EPISODIC_PER_CONSOLIDATION]:
+            if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+                continue
+            text = item["text"]
             # An unpaired surrogate is JSON-legal but not UTF-8 encodable: the
             # store binds the text, and the raise would fail the whole pass, so
-            # the item is skipped instead.
-            if (
-                not isinstance(item, dict)
-                or not isinstance(item.get("text"), str)
-                or not utf8_encodable(item["text"])
-            ):
-                continue
+            # the item is skipped instead. One the injection screen matches still
+            # goes to the store, unembedded and as encodable text, so the store
+            # refuses it at that screen and keeps its audit event.
+            refuse_only = not utf8_encodable(text)
+            if refuse_only:
+                from kiro_crew.vector_memory import _contains_injection
+
+                text = text.encode("utf-8", "replace").decode("utf-8")
+                if not _contains_injection(text):
+                    continue
             tags = item.get("tags", [])
             if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
                 continue
@@ -1577,16 +1583,16 @@ def _write_structured_memory(
             #
             # Read before the write, so the row that SPENDS the budget is the
             # last one to pay for an embed rather than the first to skip one.
-            defer = budget.tripped
+            defer = budget.tripped or refuse_only
             with budget.measured():
                 embedding_generation = vector_store.space_generation
-                embedding = None if defer else vector_store.embed_episodic(item["text"])
+                embedding = None if defer else vector_store.embed_episodic(text)
                 with (
                     budget.storage(),
                     self._publication_hold_checked(key, commit_state) as publication,
                 ):
                     ep_ok = vector_store.write_episodic(
-                        text=item["text"],
+                        text=text,
                         embedding=embedding,
                         embedding_resolved=True,
                         embedding_generation=embedding_generation,
