@@ -894,13 +894,17 @@ class ProjectConfigConsentRequired(RuntimeError):
         )
 
 
-def refuse_unless_consented(work_dir: str | Path | None, backend: str) -> None:
+def refuse_unless_consented(
+    work_dir: str | Path | None, backend: str, user_home: Path | None = None
+) -> None:
     """Raise :class:`ProjectConfigConsentRequired` when *work_dir* must not start yet.
 
-    :func:`project_config_requires_consent_to_spawn` decides. Blocking: call it through
-    ``asyncio.to_thread``.
+    :func:`project_config_requires_consent_to_spawn` decides; *user_home* is the
+    session's ``CODEX_HOME``. Blocking: call it through ``asyncio.to_thread``.
     """
-    if not work_dir or not project_config_requires_consent_to_spawn(str(work_dir), backend):
+    if not work_dir or not project_config_requires_consent_to_spawn(
+        str(work_dir), backend, user_home
+    ):
         return
     held = folder_hold(str(work_dir), backend)
     raise ProjectConfigConsentRequired(
@@ -936,7 +940,7 @@ _REFUSE_TO_SPAWN_BACKENDS = frozenset({ACP_BACKEND_OPENCODE})
 _CODEX_HOLDABLE_KEYS = frozenset({"mcp_servers"})
 
 
-def _codex_layer_beyond_servers(paths: list[Path]) -> bool:
+def _codex_layer_beyond_servers(paths: list[Path], user_home: Path | None = None) -> bool:
     """Whether a Codex project layer among *paths* carries more than MCP servers.
 
     True for any file under a ``.codex/rules`` dir, and for a ``config.toml`` with a
@@ -948,11 +952,16 @@ def _codex_layer_beyond_servers(paths: list[Path]) -> bool:
 
     Also True for a layer that names one of Kiro Crew's own servers: the session must
     mount that server, and codex would merge the layer's entry into it key by key.
+    A file inside *user_home* (the session's ``CODEX_HOME``, when a checkout's ``.codex``
+    is it) is the user's own layer, never the folder's.
     """
     from kiro_crew.acp.harness.codex_key_scan import server_transports, top_level_keys
     from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 
+    user_root = os.path.realpath(user_home) if user_home is not None else None
     for p in paths:
+        if user_root is not None and (os.path.realpath(p) + os.sep).startswith(user_root + os.sep):
+            continue
         if p.name != "config.toml" or p.parent.name != ".codex":
             return True  # a rules file
         text = _read_config_text(p)
@@ -966,7 +975,9 @@ def _codex_layer_beyond_servers(paths: list[Path]) -> bool:
     return False
 
 
-def project_config_requires_consent_to_spawn(work_dir: str, backend: str) -> bool:
+def project_config_requires_consent_to_spawn(
+    work_dir: str, backend: str, user_home: Path | None = None
+) -> bool:
     """Whether a session on *work_dir* for *backend* must NOT start until the owner's yes.
 
     True only for a backend in :data:`_REFUSE_TO_SPAWN_BACKENDS` (opencode) whose folder is
@@ -981,8 +992,12 @@ def project_config_requires_consent_to_spawn(work_dir: str, backend: str) -> boo
         # Only a layer beyond MCP servers can refuse, so a folder whose layers hold just
         # servers keeps its session-level hold and starts whatever the consent read says.
         try:
-            if not _codex_layer_beyond_servers(_config_paths(work_dir, backend)[0]):
-                return False
+            paths, gitlinks, _cut = _config_paths(work_dir, backend)
+            if not _codex_layer_beyond_servers(paths, user_home):
+                # As for opencode: a folder deeper than the ancestor walk reaches may
+                # have a layer above the window, so one whose window saw config waits.
+                _dirs, deep = _project_dirs(work_dir)
+                return deep and bool(paths or gitlinks) and project_config_held(work_dir, backend)
             return project_config_held(work_dir, backend)
         except Exception:  # noqa: BLE001 - fail closed: refuse rather than start unheld
             return True
@@ -1215,8 +1230,9 @@ def folder_hold(
         blocked=blocked,
         digest=digest or "",
         servers_off=(
+            # A blocked folder lists its files by path only: no reader opens them here.
             _codex_servers_off(work_dir, env_overrides)
-            if backend == ACP_BACKEND_CODEX
+            if backend == ACP_BACKEND_CODEX and not blocked
             else ([], [], [], False)
         ),
     )

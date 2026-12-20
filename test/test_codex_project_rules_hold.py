@@ -608,3 +608,50 @@ def test_an_off_at_the_record_cap_is_refused_and_keeps_every_off(store, monkeypa
         consent.set_choice(str(folders[2]), False, tier=consent.TIER_HARNESS, backend="codex")
     doc = json.loads(store.read_text(encoding="utf-8"))
     assert doc["codex_project_off"] == [consent.folder_key(str(f)) for f in folders[:2]]
+
+
+def test_a_cli_hold_marks_codex_off_in_a_folder_with_no_codex_config(store, tmp_path):
+    """``project-settings hold`` (every tier) is an off whatever the folder holds now."""
+    folder = tmp_path / "wt"
+    folder.mkdir()
+    consent.set_choice(str(folder), False)
+    doc = json.loads(store.read_text(encoding="utf-8"))
+    assert doc["codex_project_off"] == [consent.folder_key(str(folder))]
+
+
+@pytest.mark.asyncio
+async def test_a_codex_home_inside_the_folder_is_the_users_own_layer(store, stubbed, tmp_path):
+    """A dotfiles checkout whose ``.codex`` is the session's ``CODEX_HOME`` starts."""
+    _codex_home, work = _repo(tmp_path)
+    (work / ".codex" / "config.toml").write_text("model = 'm'\n", encoding="utf-8")
+    _rules(work)
+    await _start(work / ".codex", work, tmp_path)
+    assert gate.project_config_requires_consent_to_spawn(str(work), ACP_BACKEND_CODEX)
+
+
+def test_a_folder_below_the_walk_with_project_servers_waits(store, monkeypatch, tmp_path):
+    """Deeper than the ancestor walk reaches, a layer above the window may carry more."""
+    _codex_home, work = _repo(tmp_path)
+    deep = work / "a" / "b"
+    (deep / ".codex").mkdir(parents=True)
+    (deep / ".codex" / "config.toml").write_text(
+        "[mcp_servers.s]\ncommand = 'x'\n", encoding="utf-8"
+    )
+    assert not gate.project_config_requires_consent_to_spawn(str(deep), ACP_BACKEND_CODEX)
+    monkeypatch.setattr(gate, "_MAX_WALK_DEPTH", 2)
+    assert gate.project_config_requires_consent_to_spawn(str(deep), ACP_BACKEND_CODEX)
+
+
+def test_a_blocked_folders_card_opens_none_of_its_files(store, monkeypatch, tmp_path):
+    _codex_home, work = _repo(tmp_path)
+    (work / ".codex" / "config.toml").write_text(
+        "[mcp_servers.s]\ncommand = 'x'\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(gate, "_digest_and_block", lambda *_a: (None, "a link to a secret"))
+
+    def opened(*_a, **_k):
+        raise AssertionError("a blocked folder's files were read for the card")
+
+    monkeypatch.setattr(gate, "_codex_servers_off", opened)
+    hold = gate.folder_hold(str(work), ACP_BACKEND_CODEX)
+    assert hold is not None and hold.blocked and hold.servers_off == ([], [], [], False)

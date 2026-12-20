@@ -773,7 +773,9 @@ class CodexHarness(MembershipHarness):
             raise AcpRuntimeError(client_mod.codex_acp_not_found_message(search_path))
         # A held folder whose .codex layer has rules or settings beyond MCP servers
         # starts only after the owner's yes: no session override can hold those.
-        await refuse_unconsented_folder(ctx.work_dir)
+        await refuse_unconsented_folder(
+            ctx.work_dir, Path(ctx.environ.get(_CODEX_HOME_ENV) or str(ctx.home / ".codex"))
+        )
         hidden, expose = await resolve_spawn_masks(ctx.sandbox_mode)
         self._host_codex = await self._decide_host_codex(
             ctx, list(argv), hidden=hidden, expose=expose
@@ -972,6 +974,10 @@ class CodexHarness(MembershipHarness):
                     "MCP-server disable override was not applied; configured MCP "
                     "servers will start for every helper session"
                 )
+                # A held folder's own servers still wait for the owner's yes.
+                held = _codex_held_project_overrides(codex_home, work_dir)
+                if held:
+                    env["CODEX_CONFIG"] = _with_held_overrides(env["CODEX_CONFIG"], held)
             elif overrides:
                 config["mcp_servers"] = overrides
         elif self._spawn_dirs is not None:

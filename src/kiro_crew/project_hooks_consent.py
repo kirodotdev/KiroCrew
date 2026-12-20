@@ -1304,8 +1304,10 @@ def set_choice(
                 else:
                     harness.pop(key, None)
             else:
-                if _drop_carried_codex_on(key, harness):
-                    _mark_codex_off(codex_off, key)
+                # Every harness off: Codex's off holds whatever the folder has now, so a
+                # config it gains later takes no carried yes either.
+                _drop_carried_codex_on(key, harness)
+                _mark_codex_off(codex_off, key)
                 harness.pop(key, None)
         doc["folders"] = folders
         doc["hook_fingerprints"] = prints

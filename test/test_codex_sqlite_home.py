@@ -688,12 +688,13 @@ async def test_a_helper_runtime_names_no_config_server_unless_an_operator_table_
     codex_spawn_stubbed, tmp_path
 ):
     """The disable override reaches a tool-less helper, so it names none; an operator's
-    own CODEX_CONFIG keeps the override out, so then it names every server that starts."""
+    own CODEX_CONFIG keeps the override out, so then it names the user's servers that
+    start, and the held folder's own server stays off until the owner's yes."""
     codex_home, work = _helper_layout(tmp_path, _TOOLLESS_SPEC)
     env = {"CODEX_HOME": str(codex_home)}
     assert await _spawn_names(work, tmp_path, env) == ((), 0)
     names = await _spawn_names(work, tmp_path, {**env, "CODEX_CONFIG": "{}"})
-    assert names == (("user_srv", "project_srv"), 0)
+    assert names == (("user_srv",), 0)
 
 
 def test_project_layers_stop_at_the_git_root(tmp_path):
@@ -723,3 +724,27 @@ async def test_a_helper_reads_the_codex_home_its_child_gets(codex_spawn_stubbed,
     env: dict[str, str] = {"CODEX_HOME": str(codex_home)}
     harness.apply_spawn_env(env)
     assert "user_srv" in json.loads(env["CODEX_CONFIG"])["mcp_servers"]
+
+
+@pytest.mark.asyncio
+async def test_a_helper_with_an_operator_codex_config_still_holds_the_folders_servers(
+    codex_spawn_stubbed, tmp_path
+):
+    """An operator ``CODEX_CONFIG`` skips the helper's disable-all, not the folder's hold."""
+    codex_home, work = _helper_layout(tmp_path, _TOOLLESS_SPEC)
+    harness = harness_for(ACP_BACKEND_CODEX)
+    await harness.resolve_spawn(
+        SpawnContext(
+            agent="helper",
+            work_dir=str(work),
+            model=None,
+            environ={"CODEX_HOME": str(codex_home)},
+            home=tmp_path,
+        )
+    )
+    env = {"CODEX_HOME": str(codex_home), "CODEX_CONFIG": json.dumps({"model": "m"})}
+    harness.apply_spawn_env(env)
+    config = json.loads(env["CODEX_CONFIG"])
+    assert config["model"] == "m"
+    assert config["mcp_servers"]["project_srv"]["enabled"] is False
+    assert "user_srv" not in config["mcp_servers"]  # the operator's own table decides

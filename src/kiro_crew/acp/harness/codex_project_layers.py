@@ -167,19 +167,24 @@ _HELD_LEFT_OUT: dict[str, tuple[str, ...]] = {}
 _HELD_LEFT_OUT_MAX = 64
 
 
-async def refuse_unconsented_folder(work_dir: str | Path | None) -> None:
+async def refuse_unconsented_folder(
+    work_dir: str | Path | None, user_home: Path | None = None
+) -> None:
     """Refuse a Codex start in a held folder whose layer carries more than MCP servers.
 
     ``project_config_gate.refuse_unless_consented`` decides. Raised as the same
     non-retryable, user-worded error ``AcpClient`` raises for a refused opencode start,
     with the gate's refusal as its cause, so the chat shows the project-config card.
+    *user_home* is the session's ``CODEX_HOME``: its files are the user's, not the folder's.
     """
     from kiro_crew.acp.transport_errors import AcpHeldProjectConfig
     from kiro_crew.acp.types import ACP_BACKEND_CODEX
     from kiro_crew.agent_sdk import project_config_gate as gate
 
     try:
-        await asyncio.to_thread(gate.refuse_unless_consented, work_dir, ACP_BACKEND_CODEX)
+        await asyncio.to_thread(
+            gate.refuse_unless_consented, work_dir, ACP_BACKEND_CODEX, user_home
+        )
     except gate.ProjectConfigConsentRequired as exc:
         raise AcpHeldProjectConfig(str(exc), transient=False, user_worded=True) from exc
 
