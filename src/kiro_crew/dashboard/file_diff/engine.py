@@ -74,12 +74,14 @@ from kiro_crew.security.text_redaction import _CRED_CLASS
 
 logger = logging.getLogger(__name__)
 
-#: Bumped when anything the engine writes changes shape, so old entries miss. "4":
-#: pages follow the diff's one drawing policy (``meta.json`` ``escapes``), so an id
-#: of the earlier page format is never rebuilt into this one. "5": a workbook's
-#: ``cells`` view dates serial 60 as 1900-02-29, so a Cells diff cached before is
-#: computed again.
-ENGINE_VERSION = "5"
+#: Bumped when anything the engine or a normalizer writes changes shape, so old
+#: entries miss. "4": pages follow the diff's one drawing policy (``meta.json``
+#: ``escapes``), so an id of the earlier page format is never rebuilt into this
+#: one. "5": a workbook's ``cells`` view dates serial 60 as 1900-02-29, so a Cells
+#: diff cached before is computed again. "6": a notebook's ``cells`` view lists
+#: markdown attachments and ends every text with a newline, and a ``listing``
+#: keeps same-name entries in archive order.
+ENGINE_VERSION = "6"
 DEADLINE_BASE_SECS = 10.0
 DEADLINE_PER_MB_SECS = 1.0
 #: The same, for a request whose sides go through a credential pass. The pass and
