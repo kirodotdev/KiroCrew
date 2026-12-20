@@ -11513,6 +11513,36 @@ Hooks-page hooks, an agent spec's `extra_hooks` and the dashboard's hook test. A
 spec hook kiro-cli runs itself is spawned by kiro-cli, outside Kiro Crew. Pinned
 on every platform by `test_a_windows_hook_spawn_opens_no_console_window`.
 
+**A timed-out or cancelled hook's process group is killed by an id an anchor
+holds.** On POSIX the hook leads a session of its own, so a timeout or a cancel
+kills its whole group, also when the shell has already exited and been reaped and
+a child it left running (`cmd &`) still holds the output pipe. It does so too when
+the shell was reaped but the runner has not yet seen its exit. That kill names the
+group by the reaped shell's pid, which the kernel may hand to another group once no
+member is left, for example when only a child that called `setsid` still holds the
+pipe. So the spawn shim forks a group anchor (`create_subprocess_limited`'s
+`group_anchor_fd`, the shim's `--group-anchor-fd=`): a process in the hook's group
+that is not a child of the hook, holds none of its descriptors or arguments (it
+runs `cat`, as process sweeps match on argv), ignores HUP, INT, QUIT and TERM, and
+reads a pipe whose write end only the runner holds. The runner
+kills by the id only when a one-byte write to that pipe lands, that is while the
+anchor is alive, and closes the pipe in a `finally` after the last such signal, so
+the anchor reads EOF and leaves. A hook that ends on its own is never signalled and
+keeps any child it detached; a child that called `setsid` is not killed. With no
+shim, or when the anchor could not be forked or `/bin/cat` cannot run, nothing
+reads the pipe and no group kill follows the reap. A gateway that is pid 1 starts no
+anchor and so sends no kill by the reaped shell's id: the anchor outlives the shell,
+so such a gateway would adopt it and, reaping only the children it started, leave it
+a zombie. A cancel that lands before the spawn call returns is left to the spawn, as
+for any other spawn: before the hook's process exists none starts, and once it
+exists at most that process is killed. Pinned by
+`test_a_child_the_exited_shell_left_running_is_killed`,
+`test_a_child_is_killed_while_the_shells_reap_is_unpublished`,
+`test_a_cancel_before_the_hooks_process_exists_starts_no_hook`,
+`test_a_reaped_shells_group_id_stays_held_until_the_run_is_over`,
+`test_no_kill_by_the_reaped_shells_id_once_its_anchor_is_gone` and
+`test_a_gateway_running_as_pid_1_starts_no_group_anchor`.
+
 On Windows both wrappers are pass-throughs whenever they return at all — there is
 no sandbox backend and no cgroup v2 — but `wrap_argv` **fail-closes** rather than
 passing through where that is what the host resolves to. On Windows an
