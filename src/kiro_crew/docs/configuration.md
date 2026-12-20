@@ -291,10 +291,11 @@ and a KAS chat is refused until you run
 `kirocrew kas install --version <version> --unpinned` or remove the override. Each Kiro Crew release runs exactly one engine
 version, and `kirocrew update` (like the dashboard's Update and the automatic
 update) installs the new release's engine as part of the update, and on a host
-the engine supports a failed engine install fails the update. A wheel update
-then does not switch to the new release. A source (git) checkout has already
-moved to the new code by that step, so run `kirocrew kas install` before you
-restart. On a host the engine cannot run on, the update skips the engine step.
+the engine supports a managed wheel update whose engine install fails does not
+switch to the new release. A source (git) checkout or a pipx install can
+already be on the new release when its engine download fails (a pipx re-run
+even reports success), so when an update prints an engine failure, run
+`kirocrew kas install` before you restart. On a host the engine cannot run on, the update skips the engine step.
 The previous version stays on disk. On such a host, outside an LTS build, the
 gateway still starts, KAS says it has no Kiro harness there, and a KAS spawn is
 refused: pick another harness in Settings → Agent Harness. An LTS build whose
