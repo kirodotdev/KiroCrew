@@ -17,7 +17,7 @@ from aiohttp import web
 from aiohttp.multipart import BodyPartReader
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew.config.paths import kiro_agents_dir
+from kiro_crew.config.paths import config_dir, kiro_agents_dir
 from kiro_crew.dashboard import part_stream
 from kiro_crew.dashboard.folder_portability import live_folder_merge
 from kiro_crew.dashboard.handlers._shared import (
@@ -669,6 +669,12 @@ async def api_portability_import(request: web.Request) -> web.Response:
                 "summary": summary,
                 "manifest": manifest,
                 "agents_folder": _home_relative(kiro_agents_dir()),
+                # The folder the kept-config error tells the user to fix the files in.
+                **(
+                    {"config_folder": _home_relative(config_dir())}
+                    if summary.get("config_documents_kept")
+                    else {}
+                ),
             }
         )
     except (SourceComponentUnsound, NamedStoresInUse) as e:

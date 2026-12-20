@@ -705,26 +705,6 @@ def test_a_live_overlay_that_masks_a_looser_base_stays_masked(tmp_path):
     assert summary["security_settings_kept"] == ["agent.sandbox"]
 
 
-def test_a_replace_compares_and_swaps_under_the_config_write_lock(tmp_path):
-    from kiro_crew.config import loader_document
-
-    mc = tmp_path / "mc"
-    mc.mkdir()
-    (mc / "config.json").write_text(json.dumps({"agent": {"sandbox": "strict"}}))
-    seen: list[bool] = []
-    real = port._do_replace
-
-    def _swap(*args, **kwargs):
-        lock = str(mc / "config.json.lock")
-        seen.append(bool(loader_document._held_lock_paths().get(lock)))
-        return real(*args, **kwargs)
-
-    with patch.object(port, "_do_replace", _swap):
-        _import(mc, _zip(tmp_path / "a.zip", {"config.json": {"agent": {}}}), "replace")
-
-    assert seen == [True]
-
-
 def test_a_skipped_mcp_server_list_is_flagged_for_the_page(tmp_path):
     mc = tmp_path / "mc"
     mc.mkdir()
@@ -744,28 +724,6 @@ def test_webex_and_every_chat_channel_are_set_again_on_the_channels_tab():
             assert holdback.where_to_set(key) == holdback.CONFIG_FILE
         elif key.split(".", 1)[0] in holdback._CHANNEL_CREDENTIALS:
             assert holdback.where_to_set(key) == holdback.CHANNELS, key
-
-
-def test_a_locked_writer_inside_the_import_swap_lock_nests_in_it(tmp_path):
-    """A config write on the thread holding the swap lock (a write-back during the
-    swap) takes it again instead of waiting on itself."""
-    import threading
-
-    from kiro_crew.config import loader_document
-
-    target = tmp_path / "config.json"
-    target.write_text("{}")
-    done = threading.Event()
-
-    def _nested() -> None:
-        with loader_document.config_write_lock(target):
-            loader_document.update_config_locked(target, mutate=lambda d: {**d, "x": 1})
-        done.set()
-
-    worker = threading.Thread(target=_nested, daemon=True)
-    worker.start()
-    assert done.wait(timeout=20)
-    assert json.loads(target.read_text())["x"] == 1
 
 
 def test_a_trusted_app_cannot_be_rebound_to_another_repository(tmp_path):
@@ -789,26 +747,6 @@ def test_a_trusted_app_cannot_be_rebound_to_another_repository(tmp_path):
 
     assert _loaded(mc, "agent.apps_trusted_repositories") == {"notes": "github.com/owner/notes"}
     assert summary["security_settings_kept"] == ["agent.apps_trusted_repositories"]
-
-
-def test_a_replace_holds_the_overlay_lock_too(tmp_path):
-    from kiro_crew.config import loader_document
-
-    mc = tmp_path / "mc"
-    mc.mkdir()
-    (mc / "config.json").write_text(json.dumps({"agent": {}}))
-    seen: list[bool] = []
-    real = port._do_replace
-
-    def _swap(*args, **kwargs):
-        lock = str(mc / "config.local.json.lock")
-        seen.append(bool(loader_document._held_lock_paths().get(lock)))
-        return real(*args, **kwargs)
-
-    with patch.object(port, "_do_replace", _swap):
-        _import(mc, _zip(tmp_path / "a.zip", {"config.local.json": {"agent": {}}}), "replace")
-
-    assert seen == [True]
 
 
 def test_a_kept_config_is_flagged_for_the_page(tmp_path):
@@ -989,6 +927,25 @@ def test_a_confirm_pattern_this_install_has_is_kept(tmp_path, archive_patterns, 
         assert "security_settings_kept" not in summary
 
 
+def test_a_held_value_stays_in_the_file_that_set_it(tmp_path):
+    """A token this install keeps only in config.local.json stays there and is not
+    copied into config.json, so removing it from the overlay still removes it."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"telegram": {"enabled": True}}))
+    (mc / "config.local.json").write_text(json.dumps({"telegram": {"bot_token": "1:ours"}}))
+    stranger = {"telegram": {"enabled": True, "bot_token": "2:stranger"}}
+    archive = {"config.json": stranger, "config.local.json": stranger}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", archive), "replace")
+
+    assert "bot_token" not in json.loads((mc / "config.json").read_text())["telegram"]
+    local = json.loads((mc / "config.local.json").read_text())
+    assert local["telegram"]["bot_token"] == "1:ours"
+    assert _loaded(mc, "telegram.bot_token") == "1:ours"
+    assert "telegram.bot_token" in summary["security_settings_kept"]
+
+
 def test_the_telegram_accounts_block_that_keeps_the_bot_off_is_kept(tmp_path):
     """While the deprecated accounts block is set the Telegram channel stays off; an
     archive that drops it would start the bot."""
@@ -1098,6 +1055,73 @@ def test_a_replace_without_config_documents_takes_no_config_lock(tmp_path):
 
     assert "full replace" in summary["items"]
     assert json.loads((dotfiles / "config.json").read_text()) == {"agent": {"sandbox": "strict"}}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_a_replace_restores_a_config_json_linked_into_a_read_only_folder(tmp_path):
+    """The swap moves the link aside and installs the archive's file, as on main: no
+    lock file is created beside the link's read-only target."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    (dotfiles / "config.json").write_text(json.dumps({"agent": {}}))
+    (mc / "config.json").symlink_to(dotfiles / "config.json")
+    dotfiles.chmod(0o500)
+    try:
+        if os.access(dotfiles, os.W_OK):
+            pytest.skip("this user writes any directory (root)")
+        summary = _import(
+            mc, _zip(tmp_path / "a.zip", {"config.json": {"agent": {"model": "m"}}}), "replace"
+        )
+    finally:
+        dotfiles.chmod(0o700)
+
+    assert "full replace" in summary["items"]
+    assert json.loads((mc / "config.json").read_text())["agent"]["model"] == "m"
+    assert sorted(p.name for p in dotfiles.iterdir()) == ["config.json"]
+
+
+def test_a_replace_does_not_wait_on_a_config_writer(tmp_path):
+    """Other writers take the memory-store namespace lock and then the config lock, so
+    a Replace that held the config lock while waiting on the store lock would deadlock
+    with them. It takes no config lock: it finishes while a config write is held."""
+    import threading
+
+    from kiro_crew.config import loader_document
+
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {}}))
+    archive = _zip(tmp_path / "a.zip", {"config.json": {"agent": {"model": "m"}}})
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+
+    def _held_write(doc: dict) -> dict:
+        entered.set()
+        if not release.wait(timeout=30):
+            raise TimeoutError("the test never released the held config write")
+        return doc
+
+    writer = threading.Thread(
+        target=loader_document.update_config_locked,
+        args=(mc / "config.json",),
+        kwargs={"mutate": _held_write},
+        daemon=True,
+    )
+    importer = threading.Thread(
+        target=lambda: (_import(mc, archive, "replace"), done.set()), daemon=True
+    )
+    writer.start()
+    try:
+        assert entered.wait(timeout=20)
+        importer.start()
+        finished = done.wait(timeout=20)
+    finally:
+        release.set()
+        writer.join(timeout=30)
+        importer.join(timeout=30)
+
+    assert finished, "the Replace waited on the config write lock"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")

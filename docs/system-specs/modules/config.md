@@ -115,7 +115,7 @@ module imports the ACP layer. The rest lives in one owner per responsibility, lo
 |---|---|
 | `config/loader_credentials.py` | Credential keys (`CRED_*`, `CREDENTIAL_KEYS`, named by [code-style](../common/code-style.md)), the `.env` reader and its decoder, `secret://` env resolution, the `kiro-cli` API-key injection, the dashboard port. |
 | `config/loader_locations.py` | The data-home and workspace path helpers (`config_path`, `config_local_path`, the per-feature state paths, `workspace_root`, `pending_saved_workspace_root` (the gateway boot's "saved root not there yet" check, see [Workspace Root](#workspace-root)), `workspace_dir_from_entry`, `usable_workspace_dir_from_entry` (the base workspace folder instead of one that is missing, sensitive, or exactly the filesystem root, the owner's home folder or the data home (`_is_broad_root`), for a cron fire and a Slack channel turn; a folder it keeps comes back as the realpath it judged, and one with a link that appeared on it since is refused), `materialize_workspace_dir`), `read_local_secret`, and `read_merged_config_files`, the raw read for a reader that stays off the dataclass graph: it merges `config.local.json` over `config.json` as whole documents, as the loader does, before any section is read. |
-| `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock (re-entrant on the thread that holds it; `config_write_lock` holds it across an import's swap), the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
+| `config/loader_document.py` | Document I/O: `_raw_config`, `read_config_for_update`, the publish floor, `write_config_atomically`, `update_config_locked` and its lock, the meta stamp, the unsandboxed-exec policy and `acp_backend_declared` read from the raw document, and the validated-document cache fingerprint. The config-writer scans exempt it with `loader_config.py` (`save`). |
 | `config/write_provenance.py` | The record of the latest `config.json` / `config.local.json` / `refresh_chains.json` inode this gateway process published (read from the staged descriptor, held open), vouched for from each file of the bounded run of its own saves that led to it, with its per-process nonce, read by the Linux launcher's pin (security.md). Written by `write_config_atomically` and the refresh-token store; logs under `kiro_crew.config.loader`. |
 | `config/loader_builders.py` | The load-time field readers, the security clamp and its SEL event, the agent, session, telemetry and dashboard `_build_*` helpers, the harness-choice mapping (`_read_backend_choice`, `_stored_agent_dict`, `_restore_stored_harness_fields`), and the loop-stall and managed-launch readers. |
 | `config/loader_snapshots.py` | Published snapshots (the materialized agents with their scan, refresh, dispatch and default-agent healer; the alias table; the compaction threshold; the timezone) and the resolvers that answer from them. Every `global` it rebinds has its one home here, served through the facade. |
@@ -2005,8 +2005,10 @@ environment on both sides. Ranked keys take the product's own tight-to-loose ord
 the governance sandbox scale (`auto` read as `standard`), `DEFAULT_APPROVAL_MODES`,
 `CODE_CHANNEL_APPROVAL_MODES`, else `change_card_catalog_kinds._SETTING_ORDER`; when
 this install's value is outside the order, any change keeps it. A held key is
-rewritten in the installed documents to this install's raw value under each spelling
-the loader reads, and the archive side is loaded again; a key still looser gets this
+rewritten in each installed document to this install's raw value from the same file
+(removed where that file sets none, so a value only the overlay sets, such as a channel
+token, is never copied into `config.json`) under each spelling the loader reads, and
+the archive side is loaded again; a key still looser gets this
 install's loaded value written into the layer the loader reads last
 (`config.local.json` when installed). When four passes do not settle it
 (`archive_security_holdback.Unsettled`), or when this install's own config cannot be
@@ -2015,12 +2017,14 @@ are removed, so the swap skips them and this install's files stay exactly as the
 on disk (pending edits included; nothing reads them), the summary says
 `config (kept as it is: <reason>)`, names every held key the archive set and sets
 `config_documents_kept` to the cause (`unreadable` or `unsettled`), which the dashboard
-states as its own warning line (`import_config_documents_kept_<cause>`). A Replace
-compares and swaps under the config write locks of both documents
-(`loader_document.config_write_lock`, nested in the other stores' locks), so a settings
-save to either cannot land between the two; a Replace that stages no config document
-takes neither lock and leaves the config as main does; each lock is taken only for the
-document the swap installs. This install's documents count as present the way the loader
+states as an error (`ErrorNotice`, `import_config_documents_kept_<cause>`; the unreadable
+one names the data-home folder from the response's `config_folder`), and the result line
+is not shown as a plain success while any error or held setting is listed. A Replace
+compares before its swap and takes no config write lock, as before this check: holding
+one across the swap would invert the namespace-then-config order of the memory-store
+writers, and would put a lock file beside a config linked into a read-only folder. A
+settings save between the comparison and the swap is not compared again, the same
+window as the Merge's. This install's documents count as present the way the loader
 reads them (`portability._config_document_present`: on a sealed file, its endorsed copy,
 so a pending removal is still compared). Each side is loaded by the disk
 read's rule: a `config.json` that is there loads even when empty (and takes the platform

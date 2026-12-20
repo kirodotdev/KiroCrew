@@ -322,11 +322,11 @@ describe('PortabilityTab restoring browser settings', () => {
     __resetUiPrefsSyncForTests()
   })
 
-  async function importWith(summary: Record<string, unknown>) {
+  async function importWith(summary: Record<string, unknown>, extra: Record<string, unknown> = {}) {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(
       url.includes('preview')
         ? { ok: true, manifest: { version: 1, created_at: 't', hostname: 'h', user: 'u', contents: {} } }
-        : { ok: true, summary },
+        : { ok: true, summary, ...extra },
     ), { status: 200 })))
     const view = render(<MemoryRouter><PortabilityTab /></MemoryRouter>)
     const input = screen.getByLabelText(/choose import file/i) as HTMLInputElement
@@ -504,20 +504,27 @@ describe('PortabilityTab restoring browser settings', () => {
       + "To use the archive's values, set them again in Settings, in Settings → Messaging Channels for chat channels, "
       + 'or in config.json.',
     )
-    // The kept lines are not counted as imported.
+    // The kept lines are not counted as imported, and the result is not a plain success.
     expect(screen.getByText(/Import complete \(1 item\)\./)).toBeTruthy()
+    expect(screen.getByTestId('portability-import-status').className).toContain('text-warn')
   })
 
-  it('says on the page that this install kept its config files', async () => {
+  it('shows kept config files as an error that says what to fix, and no green success', async () => {
     await importWith({
       items: ["config (kept as it is: this install's config could not be read; fix it, then import again)", 'full replace'],
       config_documents_kept: 'unreadable',
-    })
-    const lines = await screen.findAllByTestId('portability-import-warning')
-    expect(lines.map((line) => line.textContent)).toEqual([
-      "This install kept its own config files as they are because its config could not be read, "
-      + "so the archive's settings were not restored. Fix the config, then import again.",
-    ])
+    }, { config_folder: '~/.kiro/crew' })
+    expect(screen.getByTestId('portability-import-refused').textContent).toContain(
+      "Settings were not restored: this install's config files could not be read. "
+      + 'Fix config.json and config.local.json in ~/.kiro/crew, then import again.',
+    )
+    expect(screen.queryAllByTestId('portability-import-warning')).toHaveLength(0)
+    expect(screen.getByTestId('portability-import-status').className).not.toContain('text-ok')
+  })
+
+  it('shows a plain import as a green success', async () => {
+    await importWith({ items: ['full replace'] })
+    expect(screen.getByTestId('portability-import-status').className).toContain('text-ok')
   })
 
   it('names held settings in plain words and the file that now holds each', async () => {

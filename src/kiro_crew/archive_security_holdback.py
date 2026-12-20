@@ -365,10 +365,12 @@ def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
                 held.append(key)
             for spelling in _SPELLINGS.get(key, (key,)):
                 path = spelling.split(".")
-                value = _get(ours_raw, path)
-                for doc in installed.values():
+                for name, doc in installed.items():
                     if attempt or _get(doc, path) is not _ABSENT:
-                        _set(doc, path, value)
+                        # This install's value from the same file (removed where that
+                        # file has none), so a value set only in the overlay, such as
+                        # a channel token, is never copied into config.json.
+                        _set(doc, path, _get(live.get(name, {}), path))
             if attempt and _KINDS.get(key) != ANY and _get(ours_raw, key.split(".")) is _ABSENT:
                 # Still looser and this install sets no value of its own there: name the
                 # value it loads where it wins (a legacy section, a masked parent, a

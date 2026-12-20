@@ -47,7 +47,6 @@ from kiro_crew.config.loader import (
     ConfigWriteRefused,
     update_config_locked,
 )
-from kiro_crew.config.loader_document import config_write_lock
 from kiro_crew.config.paths import config_dir, kiro_agents_dir
 from kiro_crew.dashboard.folder_portability import (
     FolderMerge,
@@ -1149,9 +1148,8 @@ def apply_import_zip(
         # removed from the extraction here, and reported.
         vetted_settings = _vet_archive_settings(snap, summary)
         # A Merge's config document keeps this install's value for every security key
-        # it would loosen (`archive_security_holdback`) here; a Replace does it inside
-        # the swap, under the config write lock, so a settings save cannot land between
-        # the comparison and the install.
+        # it would loosen (`archive_security_holdback`) here; a Replace does it below,
+        # once the staging holds only what it installs.
         if mode != "replace":
             _hold_back_security_settings(snap, mc, vetted_settings, summary, mode)
 
@@ -1203,6 +1201,13 @@ def apply_import_zip(
             # channel in between would publish its pre-import copy over the restored
             # file. The notification store also re-reads its file before letting go.
             # Taken in one fixed order, ui-prefs then notifications.
+            # Outside every lock: the swap takes no config write lock, as on main, so
+            # it cannot invert the store-then-config order other writers use, and a
+            # config linked into a read-only folder imports as before.
+            # shortcut: a settings save between this comparison and the swap is not
+            # re-compared (the same window as the Merge race in the PR's scope notes);
+            # close both with one check inside the config writer if that is taken on.
+            _hold_back_security_settings(snap, mc, vetted_settings, summary, mode)
             workspace_dir = _plan_workspace_dir(snap, mc, summary)
             _stage_workspace_dir_verdict(snap, mc, workspace_dir, summary)
             with contextlib.ExitStack() as swap_guard:
@@ -1214,21 +1219,6 @@ def apply_import_zip(
                         vetted_settings["notification_settings.json"],
                     )
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
-                # Last, so it nests inside the other stores' writer locks. Both
-                # documents (a `config set --local` locks the overlay's own sidecar),
-                # and only when this swap installs one: a Replace that leaves the config
-                # alone needs no lock, so a read-only config location does not fail it.
-                staged = [
-                    n
-                    for n in ("config.json", "config.local.json")
-                    if n in vetted_settings and (snap / n).is_file()
-                ]
-                # Per document: the one this swap installs, so a document it leaves
-                # alone (an overlay on a read-only mount) does not fail the import.
-                for name in staged:
-                    swap_guard.enter_context(config_write_lock(mc / name))
-                if staged:
-                    _hold_back_security_settings(snap, mc, vetted_settings, summary, mode)
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:
                     # Every component but `dashboard`: this import adds the archive's

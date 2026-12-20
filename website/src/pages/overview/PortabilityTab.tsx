@@ -411,6 +411,9 @@ export default function PortabilityTab() {
   const [importMcpSkipped, setImportMcpSkipped] = useState(carried?.mcpSkipped === true)
   const [importKeptSecurity, setImportKeptSecurity] = useState<KeptSecurityLine | undefined>(carried?.keptSecurity)
   const [importErrors, setImportErrors] = useState<string[]>(carried?.errors ?? [])
+  // Something the archive carried was not applied: the result line is not shown as a
+  // plain success.
+  const importPartial = importErrors.length > 0 || importKeptSecurity !== undefined
   const [preview, setPreview] = useState<Manifest | null>(null)
   const [previewError, setPreviewError] = useState('')
   // True while the server checks the chosen archive; a large one takes minutes.
@@ -626,10 +629,12 @@ export default function PortabilityTab() {
         if (unmoved) {
           warnings.push(i18nT('pages.overview.portabilityTab.import_home_paths_unmoved', { unmoved: fmtNumber(unmoved) }))
         }
+        // The archive's settings were not restored: a failure inside the import.
         if (summary.config_documents_kept === 'unreadable') {
-          warnings.push(i18nT('pages.overview.portabilityTab.import_config_documents_kept_unreadable'))
+          const folder = typeof data.config_folder === 'string' ? data.config_folder : ''
+          errors.push(i18nT('pages.overview.portabilityTab.import_config_documents_kept_unreadable', { folder }))
         } else if (summary.config_documents_kept === 'unsettled') {
-          warnings.push(i18nT('pages.overview.portabilityTab.import_config_documents_kept_unsettled'))
+          errors.push(i18nT('pages.overview.portabilityTab.import_config_documents_kept_unsettled'))
         }
         const mcpSkipped = summary.mcp_server_list_skipped === true
         const keptKeys = keptSecuritySettings(summary.security_settings_kept)
@@ -971,8 +976,8 @@ export default function PortabilityTab() {
         {importStatus.type === 'error'
           ? <ErrorNotice variant="inline" message={importStatus.msg} className="mt-3" testId="portability-import-error" />
           : importStatus.msg && (
-            <div className={`mt-3 text-[12px] inline-flex items-center gap-1 ${importStatus.type === 'ok' ? 'text-ok' : 'text-muted'}`}>
-              {importStatus.type === 'ok' && <CheckCircle size={12} />}
+            <div data-testid="portability-import-status" className={`mt-3 text-[12px] inline-flex items-center gap-1 ${importStatus.type !== 'ok' ? 'text-muted' : importPartial ? 'text-warn' : 'text-ok'}`}>
+              {importStatus.type === 'ok' && (importPartial ? <AlertCircle size={12} /> : <CheckCircle size={12} />)}
               {importStatus.msg}
             </div>
           )}
