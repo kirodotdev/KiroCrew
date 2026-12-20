@@ -3,7 +3,7 @@
 The fabric scopes an abort to the stopping session's stub token
 (``test_mcp_abort_session_scope.py``, run with the fabric on). Off, the provider names
 no token and a shared session with none still sends one, so gatewayd cancels every
-call under the pid, as on main. ``MAIN_FRAME`` is what main 3d92e74ebc5's
+call under the pid, as on main. ``MAIN_FRAME`` is what MAIN_BASE's
 ``send_abort`` writes for this pid and reason under the fixed key below.
 """
 

@@ -19,7 +19,7 @@ def test_work_grant_mcp_is_titled_on_only(monkeypatch, switch, title):
 
 
 def test_off_mains_title_table_has_no_fabric_tool():
-    # B=41b3bb88f3c value: sorted(mcp_tool_titles._table()["kirocrew-dashboard"]) has no
+    # MAIN_BASE value: sorted(mcp_tool_titles._table()["kirocrew-dashboard"]) has no
     # "work_grant_mcp".
     assert "work_grant_mcp" not in mcp_tool_titles._table()["kirocrew-dashboard"]
 

@@ -2,8 +2,7 @@
 
 The schemas are built at import, so they carry the fabric's arguments in both states;
 ``fabric_fields.narrowed`` takes them out per call while the fabric is
-off. Main's own answers are the oracle (7be16d2b480, and 88cc630f0f4 for ``work_dispatch``,
-which took ``guidance``): each text below is what its
+off. Main's own answers at MAIN_BASE are the oracle: each text below is what its
 validator says to the same call, byte for byte, "accepted fields" included. With the
 fabric on each name is accepted, as on the trunk.
 """
@@ -124,7 +123,7 @@ def test_a_cap_past_mains_bound_is_refused_with_mains_text_off(fabric):
 
 @pytest.mark.parametrize("count", [50, 51])
 def test_a_broadcast_past_mains_targets_bound_is_refused_with_mains_text_off(fabric, count):
-    """Main (5c5ed2438bf) answers a 51-target ``session_broadcast`` at its schema,
+    """Main (MAIN_BASE) answers a 51-target ``session_broadcast`` at its schema,
     ``targets: exceeds max items 50``, and sends no request; on, the bound is 256."""
     args = {"message": "hi", "mode": "queue", "targets": [f"chat-{i}" for i in range(count)]}
     answer = _answer(v.SESSION_BROADCAST_SCHEMA, args)

@@ -452,7 +452,7 @@ def test_a_live_handle_names_the_asker_of_a_request_with_no_requester() -> None:
     assert event.requesting_subagent == "kirocrew-helper"
 
 
-# ── With the runtime fabric off: main's label (a run of 1626585a402 on the same frames) ──
+# ── With the runtime fabric off: main's label (a run of MAIN_BASE on the same frames) ──
 _MAIN_ASKER_LABELS = {
     "engine_names_the_requester": "named-by-engine",
     "one_of_two_subagents": "",

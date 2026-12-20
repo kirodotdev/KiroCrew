@@ -3,7 +3,7 @@
 Each pin reads one surface whose fabric part sits behind a seam: the read's body, the
 header a client is shown, the open-item cap, the evaluator's path screen, the death
 report's repeat rule and ``work_dispatch``'s create and reply. Every expected value
-is main's (B=41b3bb88f3c), and this file passes unchanged on main's tree.
+is main's (MAIN_BASE), and this file passes unchanged on main's tree.
 """
 
 from __future__ import annotations
@@ -25,10 +25,10 @@ from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures regist
 from kiro_crew import conductor_wake, mcp_session_once, mcp_work
 from kiro_crew import work_ledger as wl
 
-#: B=41b3bb88f3c value: the top-level keys of a plain ``GET /api/work-ledger``.
+#: MAIN_BASE value: the top-level keys of a plain ``GET /api/work-ledger``.
 MAINS_READ_KEYS = ["accept_batch", "conductor", "items"]
 
-#: B=41b3bb88f3c value: the header keys a client is shown.
+#: MAIN_BASE value: the header keys a client is shown.
 MAINS_CONDUCTOR_KEYS = [
     "concurrency_cap",
     "created_at",
@@ -87,7 +87,7 @@ def test_off_the_open_item_cap_is_thirty_two_on_a_board_with_no_goal(monkeypatch
         wl.apply_conductor_action(CONDUCTOR_A, "create", title=f"t{index}", acceptance={})
     with pytest.raises(wl.WorkLedgerError) as caught:
         wl.apply_conductor_action(CONDUCTOR_A, "create", title="one too many", acceptance={})
-    # B=41b3bb88f3c value: the open-item refusal
+    # MAIN_BASE value: the open-item refusal
     assert caught.value.code == wl.CODE_ITEM_CAP_EXCEEDED
     assert "the cap is 32" in str(caught.value)
 
@@ -96,7 +96,7 @@ def test_off_a_relative_file_path_is_not_refused_for_being_relative(monkeypatch)
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     item = {"id": "a", "accept": {"kind": "file", "path": "notes/out.txt"}}
     _screened, refused = mcp_work._screen_file_item(item)
-    # B=41b3bb88f3c value: main has no relative-path refusal
+    # MAIN_BASE value: main has no relative-path refusal
     assert refused is None or "relative path" not in refused["evidence"]
 
 
@@ -109,7 +109,7 @@ def test_off_a_death_report_after_the_same_wait_repeats_as_on_main(monkeypatch):
             {"kind": "report", "status": "blocked", "text": death},
         ]
     }
-    # B=41b3bb88f3c value: a blocked after a blocked repeats, whatever its text
+    # MAIN_BASE value: a blocked after a blocked repeats, whatever its text
     assert conductor_wake._repeats_status(item) is True
 
 
@@ -139,9 +139,9 @@ def test_off_work_dispatch_sends_mains_create_and_says_nothing_of_mcp_servers(mo
     }
     out, dash = _call("work_dispatch", args, routes)
     (sent,) = dash.sent(create)
-    # B=41b3bb88f3c value: the create's fields
+    # MAIN_BASE value: the create's fields
     assert sorted(sent.body) == ["agent", "agent_kind", "request_attempt", "request_id", "title"]
-    # B=41b3bb88f3c value: the reply, with no MCP servers line
+    # MAIN_BASE value: the reply, with no MCP servers line
     assert out == (
         f"📌 Dispatched item `{item}` to `{worker}`: created, opened, bound, and seeded "
         f"(started a turn).\nitem_id={item} worker_session_key={worker} patrol=unknown. "
@@ -174,7 +174,7 @@ async def test_off_a_running_slot_does_not_refuse_the_wake_at_the_slot_checks(mo
 
     orch = SimpleNamespace(_dashboard_mode_admits=_admits, _work_ledger_wake_loop=lambda *_: None)
     slot = SimpleNamespace(key="dashboard:chat-1-100", running=True)
-    # B=41b3bb88f3c value: main checks only Pause all here, so a running slot goes on
+    # MAIN_BASE value: main checks only Pause all here, so a running slot goes on
     with pytest.raises(_Reached):
         await nudge_dashboard_fire._start_dashboard_wake_turn(
             orch, _Loop(), slot, None, "tagged", "visible", None, 0
@@ -218,7 +218,7 @@ def test_off_the_welcome_digest_of_a_marked_header_is_mains(monkeypatch, tmp_pat
     from kiro_crew.dashboard.warm_task_brief_inputs import ledger_digest
 
     record = wl.ConductorRecord.from_dict(_MARKED_HEADER)
-    # main a0c32180523 value: ledger_digest of this header, the mark dropped by from_dict
+    # MAIN_BASE value: ledger_digest of this header, the mark dropped by from_dict
     pin = "8570b73f223410aa35ab487b08c0b5b99cc684dcfcab7d6776190f10fcec6ccb"
     header = json.dumps(_MARKED_HEADER)
     ours = ledger_digest(record, [], {})

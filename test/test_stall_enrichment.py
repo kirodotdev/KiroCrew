@@ -382,7 +382,7 @@ def test_a_thread_parked_in_a_native_queue_get_is_idle() -> None:
 
 
 def test_by_default_the_loop_thread_lines_are_mains(monkeypatch) -> None:
-    """``describe_loop_thread``'s default names no callers, as on main (B=41b3bb88f3c)."""
+    """``describe_loop_thread``'s default names no callers, as on main (MAIN_BASE)."""
     import threading
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")

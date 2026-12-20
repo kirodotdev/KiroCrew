@@ -1,11 +1,11 @@
 """``SessionCleanup._expire_idle``: main's sweep off, ``idle_sweep_fabric``'s sweep on.
 
-- The drift pin: the function in ``session_cleanup`` is main's (B=41b3bb88f3c) byte
+- The drift pin: the function in ``session_cleanup`` is main's (MAIN_BASE) byte
   for byte once its one seam is taken out. A change to main's sweep must be carried
   into ``idle_sweep_fabric.expire_idle`` by hand, and this pin says so.
 - One scene of sessions (idle, busy, an orphan, two tenants of one shared process,
   one a turn is admitted onto) swept once: off it ends what main ends, on what the
-  rework base (1118ae7d471) ends with the switch on.
+  hibernating sweep ends with the switch on.
 - Off, a sweep loads neither ``idle_sweep_fabric`` nor ``session_hibernate``.
 """
 
@@ -37,7 +37,7 @@ _SEAM = (
     "\n"
     "            return await expire_idle(self, timeout_secs, tally)\n"
 )
-# main a0c32180523 value: sha256 of inspect.getsource(SessionCleanup._expire_idle) on main
+# MAIN_BASE value: sha256 of inspect.getsource(SessionCleanup._expire_idle) on main
 _MAIN_SHA256 = "c6f722524af7f960246f21ca65aca7d3624d7d0071e7347c9a042063d1fc3a2a"
 
 
@@ -146,7 +146,7 @@ async def _scene() -> dict[str, list[str]]:
     return {"kept": kept, "ended": ended, "expired": sorted(expired)}
 
 
-# B=41b3bb88f3c value: _scene() on main
+# MAIN_BASE value: _scene() on main
 _MAIN = {
     "kept": ["dashboard:busy"],
     "ended": [
@@ -164,7 +164,7 @@ _MAIN = {
         "dashboard:waiting",
     ],
 }
-# B=1118ae7d471 value: _scene() on the rework base, KIROCREW_RUNTIME_FABRIC=1
+# The on value: _scene() with KIROCREW_RUNTIME_FABRIC=1
 _BASE_ON = {
     "kept": ["dashboard:busy", "dashboard:waiting"],
     "ended": ["dashboard:idle", "dashboard:orphan", "dashboard:sh1", "dashboard:sh2"],

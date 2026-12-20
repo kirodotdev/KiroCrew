@@ -556,7 +556,7 @@ def test_the_cold_start_widening_widens_the_main_width_permit(kas_gateway, monke
 # -- A person's KAS chat starts 16 claude or codex sub-agents at once (the mixed case) ---
 #
 # No machine run covers this case, so these pins are its evidence. The numbers in them
-# are main's, measured by the same drive on main 7be16d2b480 (its own cap 32, no budget):
+# are main's, measured by the same drive on main at MAIN_BASE (its own cap 32, no budget):
 # with the spawn stagger held long, 1 starts and 15 queue, the floor is read at each of
 # the 16 spawns and again at each of the 15 releases, and the pump releases one a pass.
 

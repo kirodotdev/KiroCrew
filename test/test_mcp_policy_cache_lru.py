@@ -210,7 +210,7 @@ def test_session_that_never_resolved_is_still_refused_on_a_busy_gateway(gateway:
 
 def test_with_the_fabric_off_the_cache_holds_mains_256_sessions(gateway: None, monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    # B=41b3bb88f3c value: mcp_shared_policy._EXCLUDED_TOOLS_CACHE_MAX == 256
+    # MAIN_BASE value: mcp_shared_policy._EXCLUDED_TOOLS_CACHE_MAX == 256
     assert policy_mod._EXCLUDED_TOOLS_CACHE_MAX == 256
     keys = [f"dashboard:fleet-{n}" for n in range(300)]
     for key in keys:

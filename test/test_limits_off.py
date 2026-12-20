@@ -81,7 +81,7 @@ def test_off_every_limit_reads_as_main(monkeypatch):
     for name in limits_off.NAMES:
         assert limits_off.lifted(name) is (name in limits_off.FABRIC_ONLY), name
         assert limits_off.gateway_lifted(name) is (name in limits_off.FABRIC_ONLY), name
-    # B=41b3bb88f3c value: KiroCrewConfig().session.max_per_creator
+    # MAIN_BASE value: KiroCrewConfig().session.max_per_creator
     assert limits_off.unless_unshared("session.max_per_creator", 10**6, 50) == 50
     assert limits_off.shares_processes() is False
     assert limits_off._default_backend() is None
@@ -338,7 +338,7 @@ def test_a_stored_value_that_differs_from_the_default_is_kept(monkeypatch, tmp_p
         _invalidate_config_cache()
 
 
-#: The config.json main (768950a72a) writes for a new home: its whole default set.
+#: The config.json main (MAIN_BASE) writes for a new home: its whole default set.
 _MAIN_CONFIG = Path(__file__).parent / "fixtures" / "config_main_768950a72a.json"
 #: Caps whose default this branch changed, read as a number on a shared engine.
 _NUMBER_CAPS = ("agent.chat_runtime_sharing_max_sessions",)

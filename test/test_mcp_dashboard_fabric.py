@@ -43,7 +43,7 @@ def _routes(create: object) -> dict[str, object]:
 def _refused_create() -> tuple[str, list]:
     out, dash = _call("work_dispatch", dict(_ARGS), _routes({"error": "no", "code": "x"}))
     (close,) = [r for r in dash.sent(_RECORD) if r.body["action"] == "close"]
-    # B=41b3bb88f3c value: main's decision on an abandoned dispatch
+    # MAIN_BASE value: main's decision on an abandoned dispatch
     assert (
         close.body["decision"] == "work_dispatch failed at step session_create; nothing was sent."
     )

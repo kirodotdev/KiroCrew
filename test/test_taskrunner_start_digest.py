@@ -2,7 +2,7 @@
 
 The body tuple joins the replay digest (``admit_background_run``), so a request
 replayed across an upgrade must hash as main hashed it. ``MAINS_DIGEST`` is what
-main 41b3bb88f3c computes for ``_REQUEST``, taken by running this file's capture
+main at MAIN_BASE computes for ``_REQUEST``, taken by running this file's capture
 on a ``git archive`` of main.
 """
 

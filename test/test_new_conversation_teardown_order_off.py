@@ -57,7 +57,7 @@ def _provider_swapping_during_destroy(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_off_the_old_session_is_ended_with_the_key_and_runtime_after_destroy(monkeypatch):
-    # Expected values taken by running this body against main b355acc73b7.
+    # Expected values taken by running this body against main at MAIN_BASE.
     monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
     provider, _first, second, seen = _provider_swapping_during_destroy(monkeypatch)
 

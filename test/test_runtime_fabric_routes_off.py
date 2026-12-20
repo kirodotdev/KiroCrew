@@ -1,6 +1,6 @@
 """With the Runtime Fabric off, the work-ledger gateway routes answer as main's do.
 
-Main 7be16d2b480 is the oracle: each text below is its answer to the same request.
+Main at MAIN_BASE is the oracle: each text below is its answer to the same request.
 The ledger is real (``test_work_ledger_tools``'s two-conductor fixture).
 """
 

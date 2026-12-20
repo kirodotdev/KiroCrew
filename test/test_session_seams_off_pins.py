@@ -1,7 +1,7 @@
-"""With the Runtime Fabric off, the session seams answer as main 41b3bb88f3c.
+"""With the Runtime Fabric off, the session seams answer as main at MAIN_BASE.
 
 Each pin drives one seam with the switch off and compares what it returns with a run of
-main on the same input (the literal under ``# B=41b3bb88f3c value:``). Where the seam's
+main on the same input (the literal under ``# MAIN_BASE value:``). Where the seam's
 on branch only loads the fabric's own module, the pin also asserts that module stays
 unloaded: main has no such module, so a call that loads it is not main's.
 """
@@ -72,7 +72,7 @@ def test_off_a_per_unit_spawn_cut_reads_as_main(tmp_path, monkeypatch):
         bool(getattr(tree, "spare_evicted", False)),
     ]
     emit.reset_caches()
-    # B=41b3bb88f3c value: [reading.incomplete, spawns_only, spare_evicted]
+    # MAIN_BASE value: [reading.incomplete, spawns_only, spare_evicted]
     assert got == [True, False, False]
 
 
@@ -81,7 +81,7 @@ def test_off_the_tree_parent_reads_as_main(monkeypatch):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _unload(monkeypatch, _CREATE_FABRIC)
     got = list(sc._slot_tree_parent("chat-x")[:2])
-    # B=41b3bb88f3c value: sc._slot_tree_parent("chat-x")[:2] (crew log off)
+    # MAIN_BASE value: sc._slot_tree_parent("chat-x")[:2] (crew log off)
     assert got == [False, ""]
     assert not _loaded(_CREATE_FABRIC)
 
@@ -106,7 +106,7 @@ def test_off_a_fork_runs_mains_caps_bind_and_recheck(tmp_path, monkeypatch):
             monkeypatch.setattr(selection, name, _asked)
     result = asyncio.run(sc.fork_session(state, caller_session_key=_key(caller), source=caller.key))
     got = sorted(k for k in result if k != "target")
-    # B=41b3bb88f3c value: sorted(fork_session reply keys, "target" aside)
+    # MAIN_BASE value: sorted(fork_session reply keys, "target" aside)
     assert got == ["folder_id", "messages", "ok", "source", "title"]
     assert not _loaded(_CREATE_FABRIC)
 
@@ -142,7 +142,7 @@ def test_off_the_create_route_runs_mains_lines(tmp_path, monkeypatch):
     body = {"title": "t", "mcp_servers": ["x"], "ledger_item_id": "it_1", "dry_run": True}
     resp = asyncio.run(handlers_sc.api_session_control_create(_create_req(state, caller, body)))
     got = [resp.status, json.loads(resp.text).get("code", "")]
-    # B=41b3bb88f3c value: [status, code] of this dry-run create
+    # MAIN_BASE value: [status, code] of this dry-run create
     assert got == [200, ""]
     assert not _loaded(_CREATE_FABRIC)
 
@@ -160,7 +160,7 @@ def test_off_a_revive_runs_mains_caps(tmp_path, monkeypatch):
     _unload(monkeypatch, _CREATE_FABRIC)
     result = _revive(state, caller, key)
     got = sorted(result)
-    # B=41b3bb88f3c value: sorted(revive reply keys)
+    # MAIN_BASE value: sorted(revive reply keys)
     assert got == ["filed", "folder_id", "messages", "ok", "target", "title"]
     assert not _loaded(_CREATE_FABRIC)
 
@@ -181,7 +181,7 @@ def test_off_binding_the_crew_log_publisher_loads_no_coalescer(monkeypatch):
     name = "kiro_crew.dashboard.handlers.crew_work_fabric"
     _unload(monkeypatch, name)
     got = asyncio.run(_bind())
-    # B=41b3bb88f3c value: the flags bind leaves set
+    # MAIN_BASE value: the flags bind leaves set
     assert got == []
     assert not _loaded(name)
 
@@ -198,7 +198,7 @@ def test_off_the_idle_sweep_counts_every_tab_at_the_high_water(tmp_path, monkeyp
     name = "kiro_crew.dashboard.slot_retention_fabric"
     _unload(monkeypatch, name)
     got = asyncio.run(slot_retention.sweep_idle_slots(state, 1))
-    # B=41b3bb88f3c value: sweep_idle_slots(state, 1) on three fresh tabs
+    # MAIN_BASE value: sweep_idle_slots(state, 1) on three fresh tabs
     assert got == []
     assert not _loaded(name)
 
@@ -225,7 +225,7 @@ def test_off_the_fork_route_judges_mains_live_cap(tmp_path, monkeypatch):
             return resp.status, sorted(await resp.json())
 
     status, keys = asyncio.run(_fork())
-    # main bfb5429fcc3 value: [status, sorted reply keys] of this fork
+    # MAIN_BASE value: [status, sorted reply keys] of this fork
     assert [status, keys] == [
         200,
         [
@@ -281,7 +281,7 @@ def test_off_a_handoff_reads_the_tree_with_mains_call(monkeypatch):
     moved = asyncio.run(
         session_handoff._move_tree_edge(object(), SimpleNamespace(key="chat-w"), "chat-to")
     )
-    # B=41b3bb88f3c value: [moved, calls] of this handoff edge move
+    # MAIN_BASE value: [moved, calls] of this handoff edge move
     assert [moved, calls] == [False, [("chat-w",)]]
 
 
@@ -322,5 +322,5 @@ def test_off_an_adoption_reads_the_tree_with_mains_call(tmp_path, monkeypatch):
         tree_helpers._STORE_HEADS.clear()
         sc._tree_pending_slots.clear()
         sc._tree_pending_edges.clear()
-    # B=41b3bb88f3c value: [refusal code, calls] of this adoption
+    # MAIN_BASE value: [refusal code, calls] of this adoption
     assert [code, calls] == ["tree_not_ready", [("chat-2",)]]

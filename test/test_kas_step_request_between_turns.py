@@ -1000,7 +1000,7 @@ async def test_known_limit_a_late_request_of_an_ended_turn_is_decided_by_the_mod
 
 
 #: An observed KAS turn (``observe_turn``) on the queue a KAS session gets: what main
-#: 1626585a402 answers for each input, from a run of main with the poll at 0.5 s
+#: MAIN_BASE answers for each input, from a run of main with the poll at 0.5 s
 #: (/tmp/c1207/r4/obs-f2-main4-off.txt). A turn a request opened ends on a quiet poll;
 #: an observed turn does not, whatever its request id.
 _OBSERVED = {
@@ -1079,7 +1079,7 @@ async def test_an_observed_turn_on_a_kas_queue_ends_as_on_main(case, switch, mon
 
 
 #: What a step's permission request does to a KAS parent no turn reads, from the
-#: real create and load paths: main 1626585a402 off (/tmp/c1207/r4/gate-main-off.txt),
+#: real create and load paths: main at MAIN_BASE off (/tmp/c1207/r4/gate-main-off.txt),
 #: and the runtime fabric on. Off it is main's: a plain queue, nothing watched, no
 #: turn, the request refused.
 _REFUSED = [

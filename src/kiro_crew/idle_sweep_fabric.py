@@ -1,8 +1,8 @@
 """The idle sweep with the runtime fabric on: ``SessionCleanup._expire_idle`` with hibernation.
 
 With the runtime fabric off ``session_cleanup.SessionCleanup._expire_idle`` is main's
-sweep. With it on, its one seam calls :func:`expire_idle` here, which is the rework
-base's (1118ae7d471) sweep moved whole, with *self* the ``SessionCleanup`` handed in.
+sweep. With it on, its one seam calls :func:`expire_idle` here, a sweep with *self* the
+``SessionCleanup`` handed in.
 Over main's sweep it adds hibernation (``session_hibernate``: hibernated sessions
 expire first, a hibernation defers a session's expiry to the ordinary timeout, the
 limit and the activity re-check follow the hibernation limit, a co-tenant that ended

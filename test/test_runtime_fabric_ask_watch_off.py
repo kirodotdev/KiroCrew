@@ -1,6 +1,6 @@
 """With the Runtime Fabric off, a parked ``ask_question`` waits on its own route.
 
-Main 7be16d2b480 has no ask watch: each parked call holds its own ``/wait`` for a
+Main at MAIN_BASE has no ask watch: each parked call holds its own ``/wait`` for a
 slice, and ``POST /api/agent-ask/watch`` is a path it does not have
 (``test_runtime_fabric_routes_off``). Off, the tool process builds no watch, so it
 sends no watch request and every poll is a whole-slice wait, and the answer still

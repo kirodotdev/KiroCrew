@@ -249,7 +249,7 @@ def test_the_default_executor_has_no_thread_gate_off(monkeypatch, fabric) -> Non
         return gate
 
     gate = asyncio.run(run())
-    # B=41b3bb88f3c value: getattr(default executor, "_gate", "missing") == "missing"
+    # MAIN_BASE value: getattr(default executor, "_gate", "missing") == "missing"
     assert gate == (cpu_lane.THREAD_GATE if fabric else "missing")
 
 
@@ -324,7 +324,7 @@ def test_the_admission_deadline_raises_at_the_first_timeout_off(monkeypatch, fab
             monkeypatch.setattr(asyncio, "wait", real_wait)
 
     asyncio.run(run())
-    # B=41b3bb88f3c value: main's wait_for calls asyncio.wait 0 times
+    # MAIN_BASE value: main's wait_for calls asyncio.wait 0 times
     assert len(windows) == (2 if fabric else 0)
 
 

@@ -2,7 +2,7 @@
 and the pool's pipe read (``subprocess_pool.executor._read_exactly``) wait through
 ``platform_compat_fdwait.wait_readable``, not ``select.select``.
 
-The bodies are 1118ae7d471's on versions of main's tests in
+The bodies are the switch-on versions of main's tests in
 ``test_mcp_gateway_wedge_ping_gate.py`` and ``test_subprocess_pool.py``, which stay
 main's and patch ``select.select`` (the off wait). Each sets the switch on itself.
 """

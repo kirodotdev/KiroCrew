@@ -1,9 +1,9 @@
 """With the runtime fabric off, a stored ``chat_runtime_sharing`` preview runs main's rules.
 
-Each table below is main's answer, printed by running main (41b3bb88f3c) over the
-same inputs; the head with the switch off must answer the same. Red on the head
-before the rework (1118ae7d471): there the stored preview had no effect, a cap of
-0 read as no cap, and the refusal took ``member_scope_known``.
+Each table below is main's answer, printed by running main (MAIN_BASE) over the
+same inputs; the head with the switch off must answer the same. A head that ignores
+the stored preview, reads a cap of 0 as no cap, or refuses on ``member_scope_known``
+turns them red.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import pytest
 
 from kiro_crew.acp import chat_runtime_sharing as crs
 
-#: B=41b3bb88f3c value: the table probe below, run on main.
+#: MAIN_BASE value: the table probe below, run on main.
 MAIN = json.loads(
     '{"cap": [[true, -1, 1], [true, 0, 1], [true, 1, 1], [true, 8, 8], [true, 64, '
     "64], [true, 100, 100], [false, -1, 1], [false, 0, 1], [false, 1, 1], [false, 8, "
@@ -154,7 +154,7 @@ def test_the_key_is_mains():
 
 # ── The sharing seams, switch off ──
 #
-# Each case passes on main (41b3bb88f3c, ``git archive``) and on this branch with the
+# Each case passes on main (MAIN_BASE, ``git archive``) and on this branch with the
 # switch off, and goes red when its seam's switch read is forced on.
 
 _SWITCH = "KIROCREW_RUNTIME_FABRIC"

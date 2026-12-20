@@ -54,7 +54,7 @@ OVERRIDES = {
     "follower-off": {G: False},
     "leader-on": {L: True},
 }
-#: What main cd43cbf1728 stubs of Crew's own servers, written out by hand: the leader
+#: What main at MAIN_BASE stubs of Crew's own servers, written out by hand: the leader
 #: named (roster or override) stubs it and every follower, less a follower turned off;
 #: otherwise only the names the roster or an override turns on.
 MAIN_STUBS = {

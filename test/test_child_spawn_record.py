@@ -199,7 +199,7 @@ def test_off_a_launch_leaves_no_record_on_the_host(tmp_path: Path, monkeypatch) 
     ):
         asyncio.run(launch.launch(host, request, _tools(seen, scoped=True)))
 
-    # B=41b3bb88f3c value: main's host has no such attribute; agent.env still applied
+    # MAIN_BASE value: main's host has no such attribute; agent.env still applied
     assert getattr(host, child_spawn_record.HOST_ATTR, None) is None
     assert seen["env"]["FROM_AGENT_ENV"] == "1"
 

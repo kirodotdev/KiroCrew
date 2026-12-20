@@ -931,7 +931,7 @@ _API_ELSEWHERE = tuple("""
     T:warm_own_host_names
     """.split())
 
-#: The boot chains with the runtime fabric off: main a855578c9d8's ``_DASHBOARD_BOOT`` and
+#: The boot chains with the runtime fabric off: MAIN_BASE's ``_DASHBOARD_BOOT`` and
 #: ``_API_BOOT`` (copied from that commit's bytes) with ``_kick_tab_index_warm`` after
 #: ``_kick_connections_warm_scavenge``, the one hook the fabric adds that runs off. Off
 #: it returns at once (``server_runtime.maintenance._kick_tab_index_warm``); the two

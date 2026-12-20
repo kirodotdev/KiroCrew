@@ -73,7 +73,7 @@ async def test_on_a_taken_worker_whose_creator_has_no_session_id_records_no_edge
     tmp_path, monkeypatch, started, after_create  # noqa: F811 - fixtures
 ):
     # Opened off (on opens none), taken on: the take's edge is the fabric's answer,
-    # the base 1118ae7d471's False for a minted child whose creator has no session id.
+    # False for a minted child whose creator has no session id.
     from test_ready_worker import PLAIN, _create
 
     from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV

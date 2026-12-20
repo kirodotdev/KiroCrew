@@ -662,7 +662,7 @@ def test_a_recovery_wake_at_holds_the_stale_flag_off_as_on_main_and_on(summary, 
     item = _reported(RECOVERY_SIGN_IN_WAIT if summary == "SIGN_IN" else summary, recovery=True)
     assert item.wake_at is not None  # nothing written to clear it
     rebuilt = WorkItem.from_dict(item.to_dict())  # the record a rebuild writes back
-    # Off, main honours every wake_at, whoever filed it (B=41b3bb88f3c quiet_since).
+    # Off, main honours every wake_at, whoever filed it (MAIN_BASE quiet_since).
     assert not is_stale(item, worker_running=False, now=_due())
     assert not is_stale(rebuilt, worker_running=False, now=_due())
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")

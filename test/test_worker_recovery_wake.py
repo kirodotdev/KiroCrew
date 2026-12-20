@@ -199,8 +199,8 @@ STATUSES = ("blocked", "question", "done", "progress")
 #: main's answers for a worker report after the worker's own report of the same status:
 #: (probe wakes, push pushes). Produced once on this tree by running _cell with main's
 #: repeats_status and repeats_wait (src/kiro_crew/ledger_wake.py read with
-#: ``git show 7be16d2b480:src/kiro_crew/ledger_wake.py``) in place of this tree's;
-#: checked in because CI's checkout (fetch-depth 2) does not hold 7be16d2b480.
+#: ``git show MAIN_BASE:src/kiro_crew/ledger_wake.py``) in place of this tree's;
+#: checked in because CI's checkout (fetch-depth 2) does not hold MAIN_BASE.
 MAIN_WORKER_AFTER_WORKER = {
     "blocked": (False, False),
     "question": (True, True),

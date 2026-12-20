@@ -74,7 +74,7 @@ def test_off_the_two_file_case_keeps_the_base_value_in_to_dict_and_a_save(
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     base = _two_files(home, section, key)
     cfg = KiroCrewConfig.load()
-    # main 2d18f978d99: the base capture, in both views
+    # main at MAIN_BASE: the base capture, in both views
     assert cfg.to_dict()[section][key] == base
     assert cfg.to_dict(live=True)[section][key] == base
     cfg.save()
@@ -125,7 +125,7 @@ def test_on_the_document_and_a_save_are_unchanged(section, key, home, monkeypatc
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     base = _two_files(home, section, key)
     cfg = KiroCrewConfig.load()
-    # 359faf94ff9 value: on, the model's merged value; the save keeps the base one
+    # The on value: the model's merged value; the save keeps the base one
     assert cfg.to_dict()[section][key] == _default(section, key)
     cfg.save()
     assert json.loads((home / "config.json").read_text())[section][key] == base
@@ -135,7 +135,7 @@ def test_on_the_document_and_a_save_are_unchanged(section, key, home, monkeypatc
 def test_off_a_key_mains_loader_dropped_keeps_the_base_value_under_a_null_overlay(
     section, key, home, monkeypatch, capsys
 ):
-    # main 2d18f978d99: the base file's section is captured raw (base_shadow), so
+    # main at MAIN_BASE: the base file's section is captured raw (base_shadow), so
     # main shows and keeps the base value; the normalization's None is not stored.
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     base = _two_files(home, section, key)
@@ -180,7 +180,7 @@ def _get_shown(value) -> str:
 def test_off_an_odd_stored_value_is_kept_as_stored(
     section, key, value, overlay, home, monkeypatch, capsys
 ):
-    # main 2d18f978d99 (checker's probe10 rows): kept as stored, in all three. For
+    # main at MAIN_BASE (checker's probe10 rows): kept as stored, in all three. For
     # background_cpu_weight main's loader erased it; the PR keeps it (S2, any value).
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     _store_odd(home, section, key, value, overlay)

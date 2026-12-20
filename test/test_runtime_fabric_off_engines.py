@@ -1,4 +1,4 @@
-"""With the runtime fabric off, engines and the host behave as on main (7be16d2b480).
+"""With the runtime fabric off, engines and the host behave as on main (MAIN_BASE).
 
 Each test runs with the fabric off (the default for a test) and pins main's
 answer for one behaviour the fabric changes: no hibernation, the slice and scope
@@ -29,7 +29,7 @@ from test_session_hibernate import KEY, TIMEOUT, _idle_for, _manager, _turn
 from kiro_crew.acp.liveness import VERDICT_WORKING
 from kiro_crew.session_idle_clock import AUTOMATED_HIBERNATE_AFTER_SECS, HIBERNATE_AFTER_SECS
 
-# B=41b3bb88f3c value: sandbox.cgroup_scope_argv(["kiro-cli", "acp"]) under _scope_argv's patches
+# MAIN_BASE value: sandbox.cgroup_scope_argv(["kiro-cli", "acp"]) under _scope_argv's patches
 _MAIN_SCOPE_ARGV = [
     "/usr/bin/systemd-run",
     "--user",
@@ -89,7 +89,7 @@ async def test_an_idle_kas_session_keeps_its_idle_timeout(automated, monkeypatch
 @pytest.mark.skipif(sys.platform == "win32", reason="os.sysconf is POSIX")
 @pytest.mark.parametrize(
     "total_mib, main_lines",
-    # B=41b3bb88f3c value: (_default_slice_memory_high_mb, _default_max_total_memory_mb,
+    # MAIN_BASE value: (_default_slice_memory_high_mb, _default_max_total_memory_mb,
     # _default_max_memory_mb) at each host size
     [
         (4_096, (3_072, 3_276, 2_662)),
@@ -241,7 +241,7 @@ def test_off_the_embed_admission_is_mains_semaphore(monkeypatch):
     async def kind() -> type:
         return type(executors._memory_admission(asyncio.get_running_loop()))
 
-    # main 05b5df611f4 value: type(executors._memory_admission(loop)).__name__ == "Admission"
+    # MAIN_BASE value: type(executors._memory_admission(loop)).__name__ == "Admission"
     from kiro_crew.embed_admission_wait import Admission
 
     assert asyncio.run(kind()) is Admission
@@ -276,7 +276,7 @@ def test_off_an_embed_call_adds_no_steps_to_a_timed_turn(monkeypatch):
         return await executors.run_in_embed_pool(lambda: 7), turn_timing._current.get()
 
     result, rec = asyncio.run(one_call())
-    # B=41b3bb88f3c value (KIROCREW_TURN_TIMING=1): result 7, "steps" not in the record
+    # MAIN_BASE value (KIROCREW_TURN_TIMING=1): result 7, "steps" not in the record
     assert result == 7 and "steps" not in rec
 
 
@@ -299,7 +299,7 @@ def test_off_the_adaptive_state_is_the_controllers_own(monkeypatch):
     with patch("kiro_crew.adaptive.controller.current_state", lambda: dict(_ADAPTIVE)):
         state = resource_status.adaptive_state()
         lines = resource_status.adaptive_summary_lines()
-    # B=41b3bb88f3c values, for this controller state
+    # MAIN_BASE values, for this controller state
     assert state == _ADAPTIVE
     assert lines == [
         "Adaptive concurrency (enforced beneath the user cap):",
@@ -320,7 +320,7 @@ def test_off_windows_does_not_warn_about_the_background_weight(monkeypatch, capl
         caplog.at_level("DEBUG"),
     ):
         sandbox_slice._warn_windows_inert_resource_limits_once()
-    # B=41b3bb88f3c value: no warning is logged
+    # MAIN_BASE value: no warning is logged
     assert [r for r in caplog.records if "not enforced on Windows" in r.getMessage()] == []
 
 

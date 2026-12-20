@@ -1,7 +1,7 @@
 """With the runtime fabric off, the return gate is main: no hooks announced to an
 engine, main's answer to a hooks list, nothing held and no binding read.
 
-Main is 7be16d2b480. Every test here runs with the fabric off, the suite's default.
+Main is MAIN_BASE. Every test here runs with the fabric off, the suite's default.
 """
 
 from __future__ import annotations

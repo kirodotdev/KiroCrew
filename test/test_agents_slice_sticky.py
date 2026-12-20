@@ -333,7 +333,7 @@ def _record_reads(monkeypatch, root: Path) -> list[str]:
 
 
 #: (limits applied, memory.max, memory.high, MemoryHigh applied) -> (reads, calls).
-#: Each row is what main 7be16d2b480's sampler reads and calls for those inputs.
+#: Each row is what MAIN_BASE's sampler reads and calls for those inputs.
 _OFF_ROWS = {
     "ceiling-vanished": (
         (True, "infinity", "1000M", "24576M"),

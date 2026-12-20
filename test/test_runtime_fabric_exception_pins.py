@@ -656,9 +656,9 @@ def test_s8_the_policy_cache_lock_is_one_plain_lock():
 #: The three record keys main's ``execution_from_record`` never reads.
 S14_KEYS = ("mcp_selection", "mcp_granted", "mcp_bare")
 
-#: main 4cf7f525a0e's ``ExecutionContext`` fields, in order, and ``to_record()`` of
+#: MAIN_BASE's ``ExecutionContext`` fields, in order, and ``to_record()`` of
 #: :data:`S14_RECORD`: read by running main's execution_context.py on that record with
-#: the switch off (``git archive 4cf7f525a0e src``, fresh interpreter, temp home).
+#: the switch off (``git archive MAIN_BASE src``, fresh interpreter, temp home).
 S14_MAIN_FIELDS = (
     "member_id",
     "store",
@@ -720,7 +720,7 @@ def test_s14_a_wrong_typed_value_of_the_three_raises_off(monkeypatch, key, bad):
 
 
 def test_s14_only_the_three_keys_add_a_raise_beyond_mains_checks():
-    """main 4cf7f525a0e raises 4 times in ``__post_init__`` and 4 in
+    """main at MAIN_BASE raises 4 times in ``__post_init__`` and 4 in
     ``execution_from_record``; ours adds exactly the two MCP-selection checks."""
     tree = ast.parse((REPO / "src/kiro_crew/execution_context.py").read_text(encoding="utf-8"))
     post = _function(ast.unparse(tree), "ExecutionContext.__post_init__")

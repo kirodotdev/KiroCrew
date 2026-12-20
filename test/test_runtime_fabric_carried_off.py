@@ -23,7 +23,7 @@ from kiro_crew.execution_context import (
     execution_from_record,
 )
 
-#: B=41b3bb88f3c value: ExecutionContext(None, MemoryStoreRef("default"), "template",
+#: MAIN_BASE value: ExecutionContext(None, MemoryStoreRef("default"), "template",
 #: "kirocrew-worker").to_record(), as json.dumps prints it
 _MAIN_RECORD = (
     '{"member_id": null, "store": {"store_id": "default", "member_id": null}, '
@@ -31,7 +31,7 @@ _MAIN_RECORD = (
     '"memory_mode": "persistent", "app": "", "selection_name": "", '
     '"selection_revision": ""}'
 )
-#: B=41b3bb88f3c value: the durable vouch file record_durable_vouch("chat-x", that record)
+#: MAIN_BASE value: the durable vouch file record_durable_vouch("chat-x", that record)
 #: writes
 _MAIN_VOUCH_FILE = '{"session_key": "chat-x", "execution": ' + _MAIN_RECORD + "}"
 _SELECTION = {"mcp_selection": ["slack"], "mcp_granted": ["github"], "mcp_bare": True}
