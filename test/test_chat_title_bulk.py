@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from aiohttp import web
@@ -17,6 +18,7 @@ from kiro_crew.dashboard.chat_title_bulk import (
 )
 from kiro_crew.dashboard.create_rate_limit import GENERATE_TITLE, allow_create, has_create_budget
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.history import ConversationLog
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.testing import synthetic_credentials
 from kiro_crew.testing.wait import await_until
@@ -803,13 +805,11 @@ class TestProgress:
         assert status["run"]["retitled"] == 0
 
     @pytest.mark.asyncio
-    async def test_a_title_that_does_not_save_is_rolled_back_and_re_shown(self, monkeypatch):
+    async def test_a_title_that_does_not_save_is_never_shown(self, monkeypatch):
         async def generate(state, slot):
             return "Unsaved title"
 
         async def unsaved(state, slot, title, *, still_current=None):
-            slot.title = title
-            slot._title_origin = "auto"
             return False
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
@@ -825,7 +825,7 @@ class TestProgress:
 
         assert slot.title == "Old title"
         assert slot._title_origin == "auto"
-        assert pushed == [("s", "Old title")]
+        assert pushed == []
 
     @pytest.mark.asyncio
     async def test_an_unsaved_title_overtaken_by_a_rename_is_left_alone(self, monkeypatch):
@@ -879,7 +879,7 @@ class TestProgress:
         assert (run.unchanged, run.failed, run.failed_sessions) == (1, 0, [])
 
     @pytest.mark.asyncio
-    async def test_a_real_failed_save_restores_the_previous_title(self, monkeypatch):
+    async def test_a_real_failed_save_keeps_the_previous_title(self, monkeypatch):
         async def generate(state, slot):
             return "Unsaved title"
 
@@ -899,7 +899,7 @@ class TestProgress:
         await run_bulk_titles(state, [slot], include_renamed=True, run=run)
 
         assert (slot.title, slot._title_origin) == ("Old title", "user")
-        assert pushed == [("s", "Old title")]
+        assert pushed == []
         assert run.failed == 1
 
     @pytest.mark.asyncio
@@ -910,7 +910,7 @@ class TestProgress:
             return "New title"
 
         async def saved(state, slot, *, still_current=None):
-            events.append(("saved", slot.title))
+            events.append(("saving", slot.title, slot._title_staged[1]["title"]))
             return True
 
         monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
@@ -923,7 +923,9 @@ class TestProgress:
 
         await run_bulk_titles(state, [slot], include_renamed=False, run=run)
 
-        assert events == [("saved", "New title"), ("pushed", "New title")]
+        assert events == [("saving", "Old title", "New title"), ("pushed", "New title")]
+        assert (slot.title, slot._title_origin) == ("New title", "auto")
+        assert slot._title_staged is None
         assert run.retitled == 1
 
     @pytest.mark.asyncio
@@ -953,7 +955,7 @@ class TestProgress:
         assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
 
     @pytest.mark.asyncio
-    async def test_a_save_that_raises_puts_the_previous_title_back(self, monkeypatch):
+    async def test_a_save_that_raises_keeps_the_previous_title(self, monkeypatch):
         pushed: list[str] = []
 
         async def generate(state, slot):
@@ -974,9 +976,129 @@ class TestProgress:
         await run_bulk_titles(state, [slot], include_renamed=True, run=run)
 
         assert (slot.title, slot._title_origin, slot._titled) == ("Old title", "user", True)
-        assert pushed == ["Old title"]
+        assert pushed == []
         assert (run.retitled, run.unchanged, run.failed) == (0, 0, 1)
         assert run.failed_sessions == [{"key": "s", "title": "Old title"}]
+
+    @pytest.mark.asyncio
+    async def test_a_rename_before_the_write_is_not_overwritten(self, monkeypatch):
+        writes: list[str] = []
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def rename_first(state, slot):
+            slot.title = "Renamed"
+            slot._title_origin = "user"
+            slot._title_epoch += 1
+
+        async def record(state, slot, *, still_current=None):
+            writes.append(slot.title)
+            return True
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "drop_title_notice", rename_first)
+        monkeypatch.setattr(chat_title, "_persist_title", record)
+        slot = _slot("s")
+        state = _state(slot)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=False, run=run)
+
+        assert writes == []
+        assert slot._title_staged is None
+        assert (slot.title, slot._title_origin) == ("Renamed", "user")
+        assert (run.retitled, run.unchanged, run.failed) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_during_the_write_still_sets_the_saved_title(self, monkeypatch):
+        writing = asyncio.Event()
+        release = asyncio.Event()
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def held(state, slot, *, still_current=None):
+            writing.set()
+            await release.wait()
+            return True
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", held)
+        slot = _slot("s")
+        slot.title = "Old title"
+        state = _state(slot)
+        pushed: list[str] = []
+        state.push_slot_title = lambda key, title, **kw: pushed.append(title)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+        task = asyncio.ensure_future(run_bulk_titles(state, [slot], include_renamed=False, run=run))
+        await await_until(writing, what="the title write to start")
+        assert slot.title == "Old title"
+
+        task.cancel()
+        await asyncio.sleep(0)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await await_until(task, what="the cancelled run to settle")
+
+        assert (slot.title, slot._title_origin) == ("New title", "auto")
+        assert slot._title_staged is None
+        assert pushed == ["New title"]
+
+    @pytest.mark.asyncio
+    async def test_a_cancel_during_a_write_that_raises_still_cancels(self, monkeypatch):
+        writing = asyncio.Event()
+        release = asyncio.Event()
+
+        async def generate(state, slot):
+            return "New title"
+
+        async def held_then_broken(state, slot, *, still_current=None):
+            writing.set()
+            await release.wait()
+            raise OSError("disk full")
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", held_then_broken)
+        slot = _slot("s")
+        slot.title = "Old title"
+        slot._dirty = False
+        state = _state(slot)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+        task = asyncio.ensure_future(run_bulk_titles(state, [slot], include_renamed=False, run=run))
+        await await_until(writing, what="the title write to start")
+
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await await_until(task, what="the cancelled run to settle")
+
+        assert slot.title == "Old title"
+        assert slot._title_staged is None
+        assert slot._dirty is True
+
+    @pytest.mark.asyncio
+    async def test_an_unassigned_save_of_the_same_title_marks_the_slot_dirty(self, monkeypatch):
+        async def generate(state, slot):
+            return "Same title"
+
+        async def broken(state, slot, *, still_current=None):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(chat_title_bulk, "_model_manual_title", generate)
+        monkeypatch.setattr(chat_title, "_persist_title", broken)
+        slot = _slot("s", origin="user")
+        slot.title = "Same title"
+        slot._titled = True
+        slot._dirty = False
+        state = _state(slot)
+        run = chat_title_bulk._BulkTitleRun(id=1, total=1)
+
+        await run_bulk_titles(state, [slot], include_renamed=True, run=run)
+
+        assert (slot.title, slot._title_origin) == ("Same title", "user")
+        assert slot._dirty is True
 
     @pytest.mark.asyncio
     async def test_a_save_that_raises_after_a_rename_keeps_the_rename(self, monkeypatch):
@@ -1042,6 +1164,70 @@ class TestProgress:
         assert [(a["operation"], a["outcome"], a["source"]) for a in audit] == [
             ("chat.slots_generate_titles", "success", "dashboard")
         ]
+
+
+class TestStagedPersist:
+    def _log_and_slot(self, tmp_path, monkeypatch):
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("dashboard:t", "user", "seed")
+        monkeypatch.setattr(chat_title, "slot_history_key", lambda _slot: "dashboard:t")
+        state = MagicMock()
+        state.conversation_log = log
+        slot = MagicMock()
+        slot.key = "t"
+        slot.title = "Old title"
+        slot._title_origin = "user"
+        slot._title_refresh_mark = 0
+        slot._title_low_signal = True
+        slot._title_epoch = 3
+        slot.memory_mode = "persistent"
+        slot._title_staged = (
+            3,
+            {"title": "New title", "title_origin": "auto", "title_low_signal": False},
+        )
+        return log, state, slot
+
+    def test_any_write_carries_the_staged_title_while_its_epoch_holds(self, tmp_path, monkeypatch):
+        _log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
+
+        assert asyncio.run(chat_title._persist_title(state, slot))
+
+        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
+        assert (persisted["title"], persisted["title_origin"]) == ("New title", "auto")
+        assert persisted["title_low_signal"] is False
+        assert (slot.title, slot._title_origin) == ("Old title", "user")
+
+    def test_a_rename_during_the_write_replaces_the_staged_title(self, tmp_path, monkeypatch):
+        log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
+        real_update = log.update_metadata_if
+
+        def _rename_first(*args, **kwargs):
+            slot.title = "Renamed"
+            slot._title_origin = "user"
+            slot._title_epoch += 1
+            return real_update(*args, **kwargs)
+
+        log.update_metadata_if = _rename_first
+
+        assert asyncio.run(chat_title._persist_title(state, slot))
+
+        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
+        assert (persisted["title"], persisted["title_origin"]) == ("Renamed", "user")
+
+    def test_a_stage_cleared_before_the_lock_is_not_written(self, tmp_path, monkeypatch):
+        log, state, slot = self._log_and_slot(tmp_path, monkeypatch)
+        real_update = log.update_metadata_if
+
+        def _clear_first(*args, **kwargs):
+            slot._title_staged = None
+            return real_update(*args, **kwargs)
+
+        log.update_metadata_if = _clear_first
+
+        assert asyncio.run(chat_title._persist_title(state, slot))
+
+        persisted = ConversationLog(base_dir=tmp_path).get_metadata("dashboard:t")
+        assert (persisted["title"], persisted["title_origin"]) == ("Old title", "user")
 
 
 class TestCancellation:

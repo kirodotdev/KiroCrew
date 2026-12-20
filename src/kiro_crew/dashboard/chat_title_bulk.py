@@ -171,14 +171,18 @@ async def _retitle_one(
             or _is_busy(slot)
         ):
             return _UNCHANGED
-        previous = (slot.title, slot._titled, slot._title_origin, slot._title_low_signal)
         applied_epoch = slot._title_epoch + 1
         try:
             saved, applied_epoch = await save_regenerated_title(
                 state, slot, title, still_current=lambda: _still_current(state, slot)
             )
         except asyncio.CancelledError:
-            _restore_unsaved(state, slot, previous, applied_epoch)
+            if (
+                _still_current(state, slot)
+                and slot._title_epoch == applied_epoch
+                and slot.title == title
+            ):
+                state.push_slot_title(slot.key, title)
             raise
         except Exception:
             logger.warning("Bulk title save failed for slot %s", slot.key, exc_info=True)
@@ -188,18 +192,7 @@ async def _retitle_one(
         if saved:
             state.push_slot_title(slot.key, title)
             return _RETITLED
-        _restore_unsaved(state, slot, previous, applied_epoch)
         return _FAILED
-
-
-def _restore_unsaved(
-    state: DashboardState, slot: Any, previous: tuple[Any, ...], applied_epoch: int
-) -> None:
-    if slot._title_epoch != applied_epoch or not _still_current(state, slot):
-        return
-    slot.title, slot._titled, slot._title_origin, slot._title_low_signal = previous
-    slot._title_epoch += 1
-    state.push_slot_title(slot.key, slot.title)
 
 
 async def _tracked(
