@@ -1367,7 +1367,7 @@ workspace-scoped by default (fail-closed via `_caller_workspace`/`_ws_bucket`,
 - `list_sessions` — browse/overview counterpart to search: returns recent
   sessions newest-first (title, owning agent, transcript size, last-active and created times in UTC) built
   on `ConversationLog.list_sessions()`, with `limit` (default 20, max 100). A listing that passes
-  its caller's limit cuts short a title longer than a quarter of that limit and keeps the newest sessions
+  its caller's limit redacts, then cuts short, a title longer than a quarter of that limit and keeps the newest sessions
   that then fit, from the local log or a `crew=` listing, with a line under the title that counts the
   older ones left out and points at `search_chat_history`; the newest session is always kept, whole even
   when its block passes the limit alone. The limit is the `read_budget` the caller's history-access

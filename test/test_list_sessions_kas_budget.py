@@ -26,6 +26,7 @@ from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT, PROVIDER_LABEL_KAS
 from kiro_crew.dashboard import shared_turn
 from kiro_crew.history import ConversationLog
 from kiro_crew.mcp_tools import sessions
+from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.validation import build_tool_response
 
 CALLER = "dashboard:global-v1"
@@ -224,6 +225,39 @@ def test_a_title_past_a_quarter_of_the_budget_is_cut_short(
     assert "left out" not in reply
 
 
+def test_a_title_cut_short_never_leaves_part_of_a_credential(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, on_kas: dict[str, Any]
+) -> None:
+    _store(tmp_path, monkeypatch, 5, 60)
+    token = github_classic()
+    kept = on_kas["read_budget"] // 4 - len(_CUT)
+    # The cut falls inside the token, which redaction recognizes only whole.
+    title = "t" * (kept - 20) + token + "t" * 40_000
+    ConversationLog(base_dir=tmp_path / "sessions").set_title("dashboard_s004", title)
+    _gateway(monkeypatch, on_kas)
+    reply = _sent()
+    assert _CUT in reply and _shown(reply) == [4, 3, 2, 1, 0]
+    assert token[:12] not in reply, "no fragment of the credential is sent"
+
+
+def test_rows_the_sanitizer_shortens_are_kept_while_they_fit(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, on_kas: dict[str, Any]
+) -> None:
+    # "e" and a combining acute normalize to one character, so each title halves when sent.
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    log = ConversationLog(base_dir=tmp_path / "sessions")
+    for n in range(100):
+        key = f"dashboard_s{n:03d}"
+        log.append(key, "user", f"plan the review number {n}")
+        log.set_title(key, "e\u0301" * 250)
+        _age(tmp_path, key, 1_700_000_000 + 60 * n)
+    _gateway(monkeypatch, on_kas)
+    reply = _sent(limit=100)
+    _assert_fitted(reply, on_kas["read_budget"], 100)
+    row = len(reply.rsplit("\n---\n", 1)[1]) + len("\n---\n") + 1
+    assert len(reply) + row > on_kas["read_budget"], "one more row would not have fitted"
+
+
 def test_a_long_title_on_a_listing_that_fits_is_sent_whole(
     tmp_path, monkeypatch: pytest.MonkeyPatch, on_kas: dict[str, Any]
 ) -> None:
@@ -280,15 +314,15 @@ def _redaction_passes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return passes
 
 
-def test_a_fitted_listing_redacts_the_reply_three_times(
+def test_a_fitted_listing_redacts_the_reply_four_times(
     tmp_path, monkeypatch: pytest.MonkeyPatch, on_kas: dict[str, Any]
 ) -> None:
     _store(tmp_path, monkeypatch, 100, 200)
     _gateway(monkeypatch, on_kas)
     passes = _redaction_passes(monkeypatch)
     _assert_fitted(_sent(limit=100), on_kas["read_budget"], 100)
-    assert len(passes) == 3, "the whole listing, the title alone, the sessions kept"
-    assert passes[1] < passes[2] < passes[0], passes
+    assert len(passes) == 4, "the whole listing, the title alone, the sessions kept, one more"
+    assert passes[1] < passes[2] < passes[3] < passes[0], passes
 
 
 def test_a_listing_that_fits_its_budget_redacts_the_reply_once(

@@ -689,18 +689,33 @@ def _listing_reply(heading: str, rows: list[tuple[Any, str]], budget: int | None
     # A stored title has no bound of its own, so one session's could pass the limit alone.
     cap = limit // 4
     kept = max(cap - len(_TITLE_CUT), 0)
-    names = [(str(name), rest) for name, rest in rows]
-    blocks = [
-        block(name if len(name) <= cap else name[:kept] + _TITLE_CUT, rest) for name, rest in names
-    ]
-    # Sized by raw length, so the render below is usually the only one: fit_page_reply
-    # returns it when it fits, and leaves more out when sanitizing lengthens it.
+
+    def clipped(name: str) -> str:
+        if len(name) <= cap:
+            return name
+        # Redacted whole first: a cut through a credential leaves a fragment that
+        # redaction no longer recognizes.
+        name = mcp_core._redact_history_output(name)
+        return name if len(name) <= cap else name[:kept] + _TITLE_CUT
+
+    blocks = [block(clipped(str(name)), rest) for name, rest in rows]
+    # Raw length only picks where to start: sanitizing can shorten a row as well as
+    # lengthen it, so the sent rendering decides whether one more row still fits.
     room = limit - len(render({"entries": []}))
     shown = 0
     while shown < len(blocks) and room > len(blocks[shown]):
         room -= len(blocks[shown]) + 1
         shown += 1
-    return fit_page_reply({"entries": blocks[: max(shown, 1)]}, 0, render, budget)
+    shown = max(shown, 1)
+    text = render({"entries": blocks[:shown]})
+    if len(sanitize_string(text)) > limit:
+        return fit_page_reply({"entries": blocks[:shown]}, 0, render, budget)
+    while shown < len(blocks):
+        more = render({"entries": blocks[: shown + 1]})
+        if len(sanitize_string(more)) > limit:
+            break
+        text, shown = more, shown + 1
+    return text
 
 
 def _transcript_reply(header: str, messages: list[dict], budget: int | None = None) -> str:
