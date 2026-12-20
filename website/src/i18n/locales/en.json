@@ -7283,7 +7283,7 @@
         "empty_subtitle": "Skills teach the agent reusable procedures. Browse the registry to add one.",
         "filter_skills": "Filter skills…",
         "inject_full_content_on_match": "Inject full content on match",
-        "injection_off_help": "Only a one-line pointer is added. The agent reads the file only when it decides the skill applies.",
+        "injection_off_help": "Only a one-line pointer is added. The agent reads the file if it decides the skill applies, so following it is the agent's choice.",
         "injection_on_help": "When a skill trigger matches, the full SKILL.md is added to the prompt. Keep this on when the complete procedure should be included for every matching topic.",
         "injection_update_failed": "Could not update this skill. Try again.",
         "no_skills_installed": "No skills installed",

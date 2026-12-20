@@ -8,10 +8,6 @@
     "label": "pages.overview.memoryBackupsCard.back_up_now"
   },
   {
-    "message": "pages.overview.memoryTab.consolidate_list_failed_summary",
-    "label": "pages.overview.memoryTab.summarize_now"
-  },
-  {
     "message": "pages.overview.promptsTab.content_conflict_hint",
     "label": "pages.overview.promptsTab.cancel",
     "exempt": [

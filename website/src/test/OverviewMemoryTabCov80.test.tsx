@@ -1372,8 +1372,8 @@ describe('MemoryTab — manual consolidation', () => {
 
     const notice = await screen.findByRole('alert')
     expect(notice.textContent).toContain('Could not list the sessions to summarize')
-    expect(notice.textContent).toContain('The server did not answer.')
-    expect(notice.textContent).toContain('Press Summarize now to try again')
+    expect(notice.textContent).toContain('so nothing was summarized')
+    expect(notice.textContent).toContain('Press Summarize now to retry')
     expect(within(notice).getByTestId('consolidate-failed-detail').textContent).toBe('zzq-list-down')
     expect(within(notice).getByTestId('consolidate-failed-reply').textContent).toBe("Server's reply: zzq-list-down")
     // No session to name: the list itself is what failed.
