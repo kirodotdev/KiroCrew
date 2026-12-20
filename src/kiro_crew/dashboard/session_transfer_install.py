@@ -587,7 +587,7 @@ async def _install_arrived_bundle(
         # cannot win.
         return web.json_response(
             {
-                "error": f"slot cap reached ({MAX_LIVE_SLOTS})",
+                "error": f"slot cap reached ({live_slot_cap(MAX_LIVE_SLOTS)})",
                 "code": "transfer_slot_cap",
             },
             status=409,
@@ -687,7 +687,7 @@ async def _install_arrived_bundle(
         )
         return web.json_response(
             {
-                "error": f"slot cap reached ({MAX_LIVE_SLOTS})",
+                "error": f"slot cap reached ({live_slot_cap(MAX_LIVE_SLOTS)})",
                 "code": "transfer_slot_cap",
             },
             status=409,

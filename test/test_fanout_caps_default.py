@@ -7,7 +7,10 @@ only guard memory, so they are lifted where chats share processes
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
+from types import SimpleNamespace
 
 import pytest
 from chat_test_helpers import _make_state
@@ -99,6 +102,21 @@ def test_the_live_session_ceiling_is_lifted_and_comes_back_where_chats_do_not_sh
     _floor_monkeypatch.setattr(limits_off, "_shares", lambda: False)
     _floor_monkeypatch.setattr(limits_off, "_refused_by_structure", lambda: False)
     assert live_slot_cap(MAX_LIVE_SLOTS) == MAX_LIVE_SLOTS
+
+
+def test_a_refusal_at_the_lifted_ceiling_names_the_ceiling_in_force(caplog):
+    """A create, fork or revive refused at the live-session ceiling, and a workflow
+    result held back at it, name the ceiling they were judged against, not main's."""
+    from kiro_crew import fabric_session_create as fab
+    from kiro_crew.dashboard import workflow_inject
+
+    full = SimpleNamespace(live_slot_count=lambda: limits_off.UNLIMITED)
+    refusal = fab.cap_refusal(full, CONDUCTOR, contextlib.nullcontext(), MAX_LIVE_SLOTS)
+    assert refusal == (f"slot cap reached ({limits_off.UNLIMITED})", "slot_cap_reached")
+    with caplog.at_level(logging.WARNING, logger=workflow_inject.__name__):
+        assert workflow_inject._fallback_slot_at_cap(full, "wf_cap") is True
+    (warned,) = [r.getMessage() for r in caplog.records if "live session ceiling" in r.getMessage()]
+    assert f"ceiling ({limits_off.UNLIMITED})" in warned
 
 
 @pytest.mark.parametrize("shares_kas", [True, False])

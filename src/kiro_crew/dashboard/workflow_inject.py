@@ -45,14 +45,14 @@ def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
     the person's own new chat then answered 409 ``slot_cap_reached``. At the cap
     the result stays on the run record (``workflow_status``, the Runs view).
     """
-    live = state.live_slot_count()
-    if live < live_slot_cap(MAX_LIVE_SLOTS):
+    live, cap = state.live_slot_count(), live_slot_cap(MAX_LIVE_SLOTS)
+    if live < cap:
         return False
     logger.warning(
         "workflow %s: result not delivered, its chat is gone and the live session"
         " ceiling (%d) is reached; read it with workflow_result",
         run_id,
-        MAX_LIVE_SLOTS,
+        cap,
     )
     return True
 
