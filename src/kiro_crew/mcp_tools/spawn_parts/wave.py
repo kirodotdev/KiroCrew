@@ -429,6 +429,17 @@ class _SubAgentsStep(DeferredTool):
         # blocking tool returned before writing one.
         self._counts: dict[str, int] | None = None
 
+    #: What a ``subagent:`` caller is told instead of a promise of completion events.
+    _NO_EVENTS_NOTE = (
+        "[Subagent completion event] messages will not reach this caller; "
+        "read a listed run with spawn_status for its result."
+    )
+
+    def _events_reach(self) -> bool:
+        """False for a ``subagent:`` parent, which its children's completions reach by
+        the bell only (``spawn._completion_ends_in_bell``; this module may not import it)."""
+        return not self.parent_session.startswith("subagent:")
+
     def due_at(self) -> float:
         return self.next_due
 
@@ -439,7 +450,8 @@ class _SubAgentsStep(DeferredTool):
         keep running, so "retry the call" would run them twice: answer with
         their ids instead, worded without naming a cause this step cannot
         see. Nothing is marked collected, so each child's completion event
-        still arrives. With no child accepted yet AND no member whose POST
+        still arrives (none reaches a ``subagent:`` parent, which is told to use
+        ``spawn_status``). With no child accepted yet AND no member whose POST
         failed in transport (acceptance unknown) -- turned away before its
         first member was submitted, or every member plainly refused -- nothing
         runs, so the whole call may safely be retried: ``None`` keeps the
@@ -457,8 +469,13 @@ class _SubAgentsStep(DeferredTool):
                     "note": (
                         "This wait could not be continued; these sub-agents were already "
                         "spawned, were NOT cancelled and keep running. Do not "
-                        "spawn them again. Their [Subagent completion event] messages still "
-                        "arrive; poll spawn_list or spawn_status for progress."
+                        "spawn them again. "
+                        + (
+                            "Their [Subagent completion event] messages still "
+                            "arrive; poll spawn_list or spawn_status for progress."
+                            if self._events_reach()
+                            else self._NO_EVENTS_NOTE
+                        )
                     ),
                 }
             )
@@ -709,8 +726,8 @@ class _SubAgentsStep(DeferredTool):
         _block_of: dict[str, int] = {}
         # Children the wait ended on, with the state each was last seen in. The
         # wait expiring is a fact about THIS call, not about them: they keep their
-        # own execution budget, are never cancelled here, and their completion
-        # events still arrive, so the caller is told how to keep following them
+        # own execution budget, are never cancelled here, and are not marked
+        # collected, so the caller is told how to keep following them
         # rather than told they failed.
         _unsettled: dict[str, str] = {}
         # Members accepted and still not started when the wait ended (gate-deferred,
@@ -813,9 +830,13 @@ class _SubAgentsStep(DeferredTool):
                         "query": "spawn_status/spawn_list",
                         "note": (
                             "The blocking wait ended; these sub-agents were NOT cancelled and "
-                            "keep running on their own budget. Their [Subagent completion "
-                            "event] messages still arrive; poll spawn_list or spawn_status "
-                            "for progress."
+                            "keep running on their own budget. "
+                            + (
+                                "Their [Subagent completion event] messages still arrive; "
+                                "poll spawn_list or spawn_status for progress."
+                                if self._events_reach()
+                                else self._NO_EVENTS_NOTE
+                            )
                         ),
                     }
                 )
@@ -831,9 +852,14 @@ class _SubAgentsStep(DeferredTool):
                         "agents": never_started,
                         "note": (
                             "Queued, not started: accepted, and waiting for the reason given. "
-                            "They start on their own once it clears and their [Subagent "
-                            "completion event] messages arrive as usual; nothing was "
-                            "cancelled. Do not spawn them again."
+                            + (
+                                "They start on their own once it clears and their [Subagent "
+                                "completion event] messages arrive as usual; nothing was "
+                                "cancelled. Do not spawn them again."
+                                if self._events_reach()
+                                else "They start on their own once it clears; nothing was "
+                                "cancelled. Do not spawn them again. " + self._NO_EVENTS_NOTE
+                            )
                         ),
                     }
                 )
@@ -841,9 +867,27 @@ class _SubAgentsStep(DeferredTool):
         if self.resume_note:
             sa_results.append(json.dumps(self.resume_note))
         self._append_unsettled(sa_results)
-        reply, self._carried_ids = self._fit_reply(
-            sa_results[:member_blocks], sa_results[member_blocks:], _block_of
-        )
+        results, records = sa_results[:member_blocks], sa_results[member_blocks:]
+        reply, self._carried_ids = self._fit_reply(results, records, _block_of)
+        if not self._events_reach() and len(self._carried_ids) < len(_block_of):
+            # No completion event brings a result past the cut to a ``subagent:``
+            # parent, so the reply names those members. The cut is judged with room
+            # held for a record naming every member, then made at that same budget.
+            note = "These results did not fit in this reply. " + self._NO_EVENTS_NOTE
+
+            def past(ids: list[str]) -> str:
+                record = {"status": "past_the_cut", "task_ids": ids, "query": "spawn_status"}
+                return json.dumps({**record, "note": note})
+
+            widest = past(sorted(_block_of))
+            _, carried = self._fit_reply(results, records + [widest], _block_of)
+            named = past(sorted(set(_block_of) - set(carried)))
+            reply, self._carried_ids = self._fit_reply(
+                results,
+                records + [named],
+                _block_of,
+                max_len=MAX_RESPONSE_LEN - len(widest) + len(named),
+            )
         self._counts = {
             "completed": completed,
             "still_running": still_running,
