@@ -72,33 +72,34 @@ def throttle_frame() -> dict[str, Any]:
 
 
 def _take_token(rate_dir: str) -> bool:
-    """One request against the shared bucket: True when it had a token."""
-    import fcntl
+    """One request against the shared bucket: True when it had a token.
+
+    The bucket is shared by every fake process, so the read and write hold the
+    repository's cross-platform lock (``platform_lock_compat``), which is
+    ``flock`` on POSIX and ``msvcrt.locking`` on Windows.
+    """
+    from kiro_crew.platform_lock_compat import file_lock, open_lock_file
 
     burst = max(1.0, _num(BURST_ENV, 6.0))
     per_sec = max(0.0, _num(PER_SEC_ENV, 2.0))
     path = os.path.join(rate_dir, "bucket.json")
     lock_path = os.path.join(rate_dir, "bucket.lock")
-    with open(lock_path, "a+", encoding="utf-8", opener=owner_only_opener) as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with open_lock_file(lock_path) as fd, file_lock(fd):
+        now = time.time()
         try:
-            now = time.time()
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    state = json.load(fh)
-                tokens = float(state["tokens"])
-                last = float(state["t"])
-            except (OSError, ValueError, KeyError):
-                tokens, last = burst, now
-            tokens = min(burst, tokens + (now - last) * per_sec)
-            ok = tokens >= 1.0
-            if ok:
-                tokens -= 1.0
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump({"tokens": tokens, "t": now}, fh)
-            return ok
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+            with open(path, encoding="utf-8") as fh:
+                state = json.load(fh)
+            tokens = float(state["tokens"])
+            last = float(state["t"])
+        except (OSError, ValueError, KeyError):
+            tokens, last = burst, now
+        tokens = min(burst, tokens + (now - last) * per_sec)
+        ok = tokens >= 1.0
+        if ok:
+            tokens -= 1.0
+        with open(path, "w", encoding="utf-8", opener=owner_only_opener) as fh:
+            json.dump({"tokens": tokens, "t": now}, fh)
+        return ok
 
 
 def _log(rate_dir: str, row: dict[str, Any]) -> None:

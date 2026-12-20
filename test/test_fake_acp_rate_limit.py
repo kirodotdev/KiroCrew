@@ -23,7 +23,6 @@ def rate_dir(tmp_path, monkeypatch):
     return tmp_path
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the bucket lock is fcntl, POSIX only")
 def test_the_bucket_admits_its_burst_then_fails_the_prompt(rate_dir):
     assert rl.run_turn("s1", "[[ID:a]] hi") is None
     assert rl.run_turn("s2", "[[ID:b]] hi") is None
@@ -39,6 +38,14 @@ def test_the_bucket_admits_its_burst_then_fails_the_prompt(rate_dir):
         "failed",
     ]
     assert rows[-1]["id"] == "c"
+
+
+def test_the_bucket_needs_no_fcntl_import(rate_dir, monkeypatch):
+    # Windows has no fcntl module. A None entry makes ``import fcntl`` raise as it
+    # does there; the bucket takes the cross-platform lock helper instead.
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    assert rl.run_turn("s1", "[[ID:a]] hi") is None
+    assert (rate_dir / "bucket.json").is_file()
 
 
 def test_its_frame_is_read_as_the_per_user_limit(rate_dir):
