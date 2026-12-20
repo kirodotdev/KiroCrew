@@ -70,13 +70,13 @@ interface PopStep {
  *  32px dims the whole line at the cut. The top fade shows once the reader has
  *  scrolled, so a cut first line does not read as the start of the text. */
 const POP_TEXT_MASK_BELOW =
-  '[mask-image:linear-gradient(to_bottom,black_calc(100%-32px),rgba(0,0,0,0.35))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-32px),rgba(0,0,0,0.35))]'
+  '[mask-image:linear-gradient(to_bottom,black_calc(100%-32px),color-mix(in_srgb,black_35%,transparent))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-32px),color-mix(in_srgb,black_35%,transparent))]'
 const POP_TEXT_MASK_ABOVE =
-  '[mask-image:linear-gradient(to_bottom,rgba(0,0,0,0.35),black_32px)] [-webkit-mask-image:linear-gradient(to_bottom,rgba(0,0,0,0.35),black_32px)]'
+  '[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_32px)] [-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_32px)]'
 // Both edges at once: each ramp is held to 40% of the box, so a ~50px box keeps
 // a band of full-opacity text between the two fades.
 const POP_TEXT_MASK_BOTH =
-  '[mask-image:linear-gradient(to_bottom,rgba(0,0,0,0.35),black_min(32px,40%),black_calc(100%-min(32px,40%)),rgba(0,0,0,0.35))] [-webkit-mask-image:linear-gradient(to_bottom,rgba(0,0,0,0.35),black_min(32px,40%),black_calc(100%-min(32px,40%)),rgba(0,0,0,0.35))]'
+  '[mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_min(32px,40%),black_calc(100%-min(32px,40%)),color-mix(in_srgb,black_35%,transparent))] [-webkit-mask-image:linear-gradient(to_bottom,color-mix(in_srgb,black_35%,transparent),black_min(32px,40%),black_calc(100%-min(32px,40%)),color-mix(in_srgb,black_35%,transparent))]'
 
 const POPS: Record<number, PopStep> = {
   3: { navId: 'schedule', route: '/schedule' },
