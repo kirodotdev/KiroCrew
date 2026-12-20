@@ -10767,9 +10767,9 @@ Auto-sync runs at startup and on demand from the dashboard. `mcp_discovery.py` i
 
 **Startup behavior**: the config merge runs in `_init_services`, through `rebuild_agent_config()`; `_init_mcp_discovery()` (`slack/gateway_runtime/mcp_broker.py`) then only logs `list_servers()` for visibility, and a listing failure is caught and logged at debug. Additionally, `server.py` fires `_bg_mcp_probe()` as a background task at startup to populate the probe cache (`dashboard/handlers/mcp_probe.py`).
 
-**sync_to_agent_config()**: delegates entirely to `install_agent()` — the single authoritative merge that reads all source files, resolves commands, normalizes each spec's `env` through `env.emit_env()` (a declared `PATH` is expanded to the full effective one), and atomically writes the agent config. There is deliberately no `kiro-cli mcp add` subprocess: it was an unsynchronized second writer of the same file whose output the rebuild overwrote moments later.
+**sync_to_agent_config()**: delegates entirely to `install_agent()` — the single authoritative merge that reads all source files, resolves commands, normalizes each spec's `env` through `env.emit_env()` (a declared `PATH` is expanded to the full effective one), and atomically writes the agent config. There is deliberately no `kiro-cli mcp add` subprocess: it was an unsynchronized second writer of the same file whose output the rebuild overwrote moments later. It reads the rebuild's own verdict (the out-parameters `rebuild_agent_config_reporting` reads) and raises `AgentSpecNotSynced`, an `OSError`, when the rebuild kept an existing `kirocrew.json` unwritten because the spec or the crew's `config.json` could not be read: the servers then reach no spec a session loads, so no caller may count them as synced. A shared-home decline (`wrote` False with nothing held) raises its subclass `AgentHomeDeclined` instead. `sync_discovered_servers()` still writes the Claude Code sidecar after either; if that write fails too, the saved exception is raised and the sidecar failure is only logged.
 
-**sync_discovered_servers()**: the one serialized discover→write entry point (`discover` + agent-config rebuild + Claude Code sidecar) shared by `POST /api/mcp/sync` and the sessions-restart pre-sync. A module mutex serializes concurrent callers, closing the read-modify-write race between the two handlers.
+**sync_discovered_servers()**: the one serialized discover→write entry point (`discover` + agent-config rebuild + Claude Code sidecar) shared by `POST /api/mcp/sync` and the sessions-restart pre-sync. A module mutex serializes concurrent callers, closing the read-modify-write race between the two handlers. When the rebuild kept the spec unwritten, the sidecar, which does not read the spec, is still written and `AgentSpecNotSynced` propagates, so the restart answers `mcp_sync_ok: false` and Apply & Restart shows its sync-failed line.
 
 **On-demand discovery** (dashboard): `sync_discovered_servers()` triggered by "Discover & Sync" button.
 
@@ -10786,7 +10786,7 @@ Auto-sync runs at startup and on demand from the dashboard. `mcp_discovery.py` i
 
 **Enable/Disable**: `POST /api/mcp/toggle` adds/removes `@name` from `tools` and `allowedTools` arrays in installed config (`~/.kiro/agents/kirocrew.json`). Does NOT modify `agents/defaults.json`. Disabled servers stay in `mcpServers` but kiro-cli won't load their tools.
 
-**Sync**: `POST /api/mcp/sync` runs `sync_discovered_servers()` off the event loop, then applies OAuth hints to the kiro-global file and resets all active sessions so kiro-cli picks up the new config (~30s).
+**Sync**: `POST /api/mcp/sync` runs `sync_discovered_servers()` off the event loop (an `AgentHomeDeclined` answers `409 agent_home_not_owned`; any other `AgentSpecNotSynced`, or a `CrewConfigUnreadable` from the rebuild's sibling pass, answers `500 config_unreadable`; both before the kiro-global `mcp.json` write), then applies OAuth hints to the kiro-global file and resets all active sessions so kiro-cli picks up the new config (~30s).
 
 **Dashboard workflow**: ① Probe All → ② Enable/Disable → ③ Apply & Restart Sessions.
 
