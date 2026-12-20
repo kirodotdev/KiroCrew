@@ -447,7 +447,7 @@ class TestPreviewOff:
             with pytest.raises(HostAuthCallbackError, match="not signed in to Kiro Crew"):
                 await answer_get_access_token(bundle=True)
         fetch.assert_not_called()
-        assert kas_route._crew_signed_in() is False
+        assert kas_route.crew_sign_in_starts_spawn() is False
 
 
 class TestBundleOnly:
@@ -479,14 +479,13 @@ class TestBundleOnly:
             assert (await answer_get_access_token(bundle=True))["accessToken"] == "pod-own"
         fetch.assert_not_called()
 
-    def test_the_bundle_route_sees_a_sign_in_and_the_relay_does_not(self, data_home, pod_env):
+    def test_the_engine_route_sees_the_hosts_sign_in(self, data_home, pod_env):
         from kiro_crew.auth.bridge import vault_holds_identity
 
         assert kas_route._crew_holds_usable_sign_in() is True
-        # The relay's owner probe is unchanged: it still spawns with kiro-cli's sign-in.
+        assert kas_route.crew_sign_in_starts_spawn() is True
+        # The pod's own vault is still empty: the host lends the sign-in.
         assert vault_holds_identity() is False
-        with pytest.raises(Exception):
-            kas_route._crew_vault_holds_usable_sign_in()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("lends", [True, False])

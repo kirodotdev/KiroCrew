@@ -60,7 +60,7 @@ def _runtime(
     runtime = AcpRuntime(work_dir=tmp_path, sandbox_mode=sandbox_mode, acp_backend=backend)
     runtime._process = object()  # type: ignore[assignment]
     runtime._agent_capabilities = dict(_CLOSE_CAPS if caps is None else caps)
-    runtime._harness.relay_engine_version = engine
+    runtime._harness.bundle_engine_version = engine
     return runtime
 
 

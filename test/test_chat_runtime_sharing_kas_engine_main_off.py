@@ -6,7 +6,6 @@ with the switch off. The module scaffolding is main's, trimmed to what they use.
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -40,41 +39,6 @@ def bundle_engine(monkeypatch):
         monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
 
     return set_engine
-
-
-@pytest.fixture
-def relay(monkeypatch, tmp_path):
-    """kiro-cli at a version, with its data dir (and ``kas/`` extracts) under *tmp_path*."""
-    import kiro_crew.identity_stores as identity_stores
-    import kiro_crew.kiro_cli as kiro_cli
-
-    data_dir = tmp_path / "kiro-cli"
-    data_dir.mkdir()
-    monkeypatch.setattr(
-        identity_stores,
-        "state_db_candidates",
-        lambda platform, home, environ: (data_dir / "data.sqlite3",),
-    )
-
-    def set_cli(
-        version: tuple[int, int, int] | None, extracts: dict[str, str], *, layout: str = "kas"
-    ) -> None:
-        """*extracts* maps a version folder to its engine, in *layout*: ``kas``
-        (``kas/<name>/``, through kiro-cli 3.9) or ``runtime``
-        (``runtime/<name>/kas/``, from 3.10)."""
-        monkeypatch.setattr(kiro_cli, "installed_kiro_cli_version", lambda: version)
-        for name, engine in extracts.items():
-            if layout == "kas":
-                extract = data_dir / "kas" / name
-            else:
-                extract = data_dir / "runtime" / name / "kas"
-            pkg = extract / "node_modules" / "@kiro" / "agent"
-            pkg.mkdir(parents=True)
-            (pkg / "package.json").write_text(
-                json.dumps({"name": "@kiro/agent", "version": engine}), encoding="utf-8"
-            )
-
-    return set_cli
 
 
 def test_the_floor_is_the_first_engine_that_runs_chats_in_parallel():

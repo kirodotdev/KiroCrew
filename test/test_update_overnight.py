@@ -1605,6 +1605,66 @@ class TestTheNightsArm:
         relaunch.restart.assert_not_awaited()
 
 
+class TestTheHeadlessDesktopNightStagesFirst:
+    """The night fetches and verifies the installer before it arms, while the gateway serves."""
+
+    @pytest.fixture
+    def headless(self, night, monkeypatch):
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        night.waiting = ""
+        night.relaunch_first = "9.9.9"
+        night.prepared = []
+        night.stage_refusal = None
+        monkeypatch.setattr("kiro_crew.update_boot_apply._headless_desktop", lambda: True)
+
+        async def prepare(running, *, expected_version=None):
+            night.prepared.append(expected_version)
+            if night.stage_refusal is not None:
+                raise night.stage_refusal
+            return SimpleNamespace()
+
+        monkeypatch.setattr(desktop, "prepare", prepare)
+        return night
+
+    def test_an_installer_the_next_start_would_refuse_restarts_nothing(self, headless, caplog):
+        from kiro_crew import update_next_start
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        headless.stage_refusal = desktop.DesktopUpdateError(
+            desktop.ERR_FEED_UNREACHABLE, "The release feed answered HTTP 503."
+        )
+        with caplog.at_level("WARNING", logger=update_overnight.logger.name):
+            assert _run() == "refused"
+        assert headless.prepared == ["9.9.9"]
+        headless.restart.assert_not_awaited()
+        state = update_next_start.read()
+        assert not state.armed
+        # Where the start's own refusal shows: the About page reads it.
+        assert state.pending_apply_error == "The release feed answered HTTP 503."
+        assert not headless.record.exists()
+        assert "The release feed answered HTTP 503." in caplog.text
+
+    def test_a_refusal_leaves_a_person_s_arm_as_it_is(self, headless):
+        from kiro_crew import update_next_start
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        mine = update_next_start.arm("9.9.8")
+        headless.stage_refusal = desktop.DesktopUpdateError(desktop.ERR_DIGEST, "mismatch")
+        assert _run() == "refused"
+        state = update_next_start.read()
+        assert state.armed_at == mine.armed_at and state.armed_version == "9.9.8"
+        assert state.pending_apply_error == ""
+        headless.restart.assert_not_awaited()
+
+    def test_a_staged_installer_is_armed_and_restarted_onto(self, headless):
+        from kiro_crew import update_next_start
+
+        assert _run() == "restarted"
+        assert headless.prepared == ["9.9.9"]
+        assert update_next_start.read().armed_version == "9.9.9"
+
+
 def test_a_cancel_waiting_on_failed_work_still_cancels():
     async def main() -> None:
         entered, release = asyncio.Event(), asyncio.Event()

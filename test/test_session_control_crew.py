@@ -297,6 +297,25 @@ def test_create_posts_slots_with_memory_mode_then_renames(env):
     )
 
 
+def test_a_bound_create_cuts_a_title_past_the_crews_body_cap_and_sends_no_rename(env, monkeypatch):
+    """The crew reads a create body capped at 64 KiB; a bound create carries the title cut."""
+    from kiro_crew.dashboard.handlers import remote_ingest
+
+    seen: dict = {}
+
+    async def _bound(state, mgr, board, instance_id, item_id, create):
+        seen.update(create)
+        return "chat-77", {"key": "chat-77"}, SimpleNamespace(item_id=item_id, title="t")
+
+    monkeypatch.setattr(remote_ingest, "create_bound", _bound)
+    long_title = "t" * (64 * 1024 + 1)
+    status, body = _call(env, "create", crew="lab", work_item="it_0000abcd", title=long_title)
+    assert status == 200, body
+    assert seen["title"] == "t" * 200
+    assert not [c for c in env.peer.calls if c["path"].endswith("/title")]
+    assert not [c for c in env.peer.calls if c["method"] == "PATCH"]
+
+
 def test_create_without_agent_sends_no_agent(env):
     _create(env)
     (only,) = env.peer.calls

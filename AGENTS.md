@@ -41,7 +41,7 @@ in the **same commit** when you change what it documents.
 | `computer_use/` | [computer-use](docs/system-specs/modules/computer-use.md) |
 | monitoring loops, `monitoring/`, `irq.py`, watches | [monitor-architecture](docs/system-specs/modules/monitor-architecture.md) (the paradigm) + [agent-interrupt-controller](docs/system-specs/modules/agent-interrupt-controller.md) + [babysit-pr-watch](docs/system-specs/modules/babysit-pr-watch.md) |
 | registering or changing an HTTP route, a route's action name or tier | [route-access](docs/system-specs/modules/route-access.md) |
-| `acp/`, kiro-cli transport, providers | [acp-client](docs/system-specs/modules/acp-client.md) + [providers](docs/system-specs/modules/providers.md) |
+| `acp/`, the ACP transport, providers | [acp-client](docs/system-specs/modules/acp-client.md) + [providers](docs/system-specs/modules/providers.md) |
 | picking or defaulting a model anywhere | [model-selection](docs/system-specs/common/model-selection.md) + [model-fallback](docs/system-specs/modules/model-fallback.md) |
 | adding or adapting an agent harness (BYO, KAS, claude) | [harness-parity](docs/system-specs/modules/harness-parity.md) (invariants) + [harness-parity-gate](docs/ci/harness-parity-gate.md) (CI) |
 | an agent spec: `agent_discovery.py` and its `agent_discovery_parts/` owners, `agent_spec_format.py`, `agent.py`'s spec writers, its `agent_parts/` owners and `agent_materialization/`, `acp/kas_agents.py`, or any field a spec carries | [agent-spec-fields](src/kiro_crew/docs/agent-spec-fields.md) (what each field does, per backend) + [agent-host-contract](docs/system-specs/modules/agent-host-contract.md) (the per-harness table) |
@@ -238,8 +238,9 @@ literal. Rules and the one exception:
 ## Harness parity
 
 Never express "this is the Kiro harness" as the ABSENCE of another one. Identity is
-positive: `is_kiro_backend`, `== ACP_BACKEND_KIRO`, or membership in a named
-`ACP_BACKENDS_*` set.
+positive: `is_kiro_backend`, `== ACP_BACKEND_KAS`, or membership in a named
+`ACP_BACKENDS_*` set. The Kiro CLI harness is removed (a stored `"kiro"` runs on
+KAS), so `ACP_BACKEND_KIRO` names no harness a session can choose.
 
 An added harness ADAPTS to the seams the Kiro path already runs through; it never
 moves, widens or generalizes them, and it is selected at `agent.acp_backend` —

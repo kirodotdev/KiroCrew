@@ -338,20 +338,20 @@ def _binary_stamp(binary: str | None) -> tuple[object, ...]:
 
 
 def _relay_route_configured() -> bool:
-    """Whether config still sends KAS sessions through the kiro-cli relay.
+    """Whether config selects KAS, the harness the too-old latch was raised for.
 
-    True while ``agent.acp_backend`` is KAS and ``agent.kas_bundle`` is off: the
-    only route that passes ``--auth-method``. Blocking (reads config); an
-    unreadable config reads as the relay, the default.
+    A saved ``agent.kas_bundle`` is ignored: every KAS spawn runs Kiro Crew's own
+    engine, so :func:`_relay_route_resolved` decides. Blocking (reads config); an
+    unreadable config reads as KAS, the default.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.config import KiroCrewConfig
 
     try:
         agent = KiroCrewConfig.load().agent
-    except Exception:  # noqa: BLE001 - the default route is the relay
+    except Exception:  # noqa: BLE001 - the default harness is KAS
         return True
-    return agent.acp_backend == ACP_BACKEND_KAS and not agent.kas_bundle
+    return agent.acp_backend == ACP_BACKEND_KAS
 
 
 def _kiro_cli_outside_installation() -> bool:
@@ -485,15 +485,10 @@ async def _probe(
             self._home,
             self._environ,
         )
-        # An established install where nothing runs kiro-cli (the KAS bundle route)
-        # reports an installed copy as a host without one, and spawns nothing. First
-        # run keeps the probe: its harness chooser offers Kiro CLI and shows the real
-        # install and sign-in state of that choice.
-        unused: bool = (
-            bool(candidates)
-            and self._initial_setup_complete
-            and await asyncio.to_thread(_kiro_cli_outside_installation)
-        )
+        # Where nothing runs kiro-cli, an installed copy is reported as a host
+        # without one, and nothing is spawned. First run included: no selectable
+        # harness runs kiro-cli, so the first-run screens never describe it.
+        unused: bool = bool(candidates) and await asyncio.to_thread(_kiro_cli_outside_installation)
         if unused:
             candidates = []
         # ACP resolves the first executable candidate. Probe that exact

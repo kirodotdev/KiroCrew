@@ -18,8 +18,7 @@
 #
 # Options:
 #   --voice   Install optional voice extras (pip install -e .[voice])
-#   --no-kas  Use Kiro CLI only: saves agent.kas_bundle off and skips
-#             downloading the KAS engine this release pins. By default
+#   --no-kas  Skip downloading the KAS engine this release pins. By default
 #             the installer runs `kirocrew kas install` after installing,
 #             because a checkout prefers the built-in engine once you sign in
 #             to Kiro; a failed download prints the command to retry and the
@@ -482,8 +481,9 @@ fi
 # ══════════════════════════════════════════════════════════════════════
 step "Optional Agent Backend"
 
-# A fresh configuration defaults to Kiro CLI. Keep installing the public ACP
-# adapter as an available alternative, but do not misrepresent it as selected.
+# A fresh configuration defaults to Kiro Crew's own KAS engine. Keep installing
+# the public ACP adapter as an available alternative, but do not misrepresent it
+# as selected.
 if has claude-agent-acp; then
     ok "claude-agent-acp ($( which claude-agent-acp ))"
 elif has npm; then
@@ -506,9 +506,8 @@ fi
 if [ "$WITH_KAS" -eq 1 ]; then
     info "The built-in KAS engine will be downloaded after install (skip with --no-kas); Kiro Crew uses it once you sign in to Kiro Crew."
 else
-    warn "The default Kiro agent requires Kiro CLI; this installer does not install or sign in to it."
-    detail "Install it separately from https://kiro.dev/cli/ and run: kiro-cli login"
-    detail "Or run kirocrew kas install after install to download the built-in engine instead (no kiro-cli)."
+    warn "The built-in KAS engine is not downloaded now (--no-kas); the first Kiro chat downloads it."
+    detail "Or run kirocrew kas install after install to download it now."
 fi
 
 # ══════════════════════════════════════════════════════════════════════
@@ -895,7 +894,7 @@ if [ -n "$_kirocrew" ]; then
     if [ "$WITH_KAS" -eq 1 ]; then
         # The engine this release pins, fetched from the project's CDN and
         # verified against the pin baked into this checkout. The switch is left
-        # unset: a checkout already prefers the engine (acp/kas_build_default.py).
+        # unset: every KAS spawn runs the engine (acp/kas_route.py).
         # A failed download (offline host, CDN outage) fails the install at the
         # end, after the next steps, so it is never "installed" without the engine.
         info "Downloading the built-in KAS engine (kirocrew kas install)…"
@@ -919,14 +918,6 @@ elif [ "$WITH_KAS" -eq 1 ]; then
     KAS_DOWNLOAD_FAILED=1
     warn "kirocrew not in PATH — the built-in KAS engine was not downloaded."
     detail "After reloading your shell, run: kirocrew kas install"
-fi
-# --no-kas means "Kiro CLI only", never "on with no engine": the choice is saved off.
-if [ "$WITH_KAS" -eq 0 ] && [ -n "$_kirocrew" ]; then
-    if "$_kirocrew" config set agent.kas_bundle false >/dev/null 2>&1; then
-        ok "KAS will use Kiro CLI (--no-kas). Change it in Settings → Agent Harness."
-    else
-        warn "Could not save the Kiro CLI choice. Run: kirocrew config set agent.kas_bundle false"
-    fi
 fi
 
 ok "Run ${CYAN}kirocrew setup${RESET} to configure agent, workspace, and integrations"
@@ -964,13 +955,14 @@ case "$(basename "${SHELL:-}")" in
 esac
 echo ""
 echo "    ${CYAN}2.${RESET} Set up the default Kiro agent (skip if you selected another ACP backend):"
-echo "       ${GREEN}Install Kiro CLI from https://kiro.dev/cli/${RESET}"
-echo "       ${GREEN}kiro-cli login${RESET}"
 if [ "$WITH_KAS" -eq 1 ] && [ "$KAS_HOST_UNSUPPORTED" -eq 0 ]; then
-echo "       Or use the built-in KAS engine (no Kiro CLI): sign in to Kiro from the dashboard."
 if [ "$KAS_DOWNLOAD_FAILED" -eq 1 ]; then
 echo "       ${GREEN}kirocrew kas install${RESET}  (the download failed during install; retry it first)"
 fi
+echo "       ${GREEN}kirocrew kas login${RESET}  (or sign in to Kiro from the dashboard)"
+else
+echo "       ${GREEN}kirocrew kas install${RESET}  (then kirocrew kas login; a host that cannot run it has no Kiro agent:"
+echo "       pick another agent harness in Settings > Agent Harness)"
 fi
 echo ""
 echo "    ${CYAN}3.${RESET} Run the setup wizard:"

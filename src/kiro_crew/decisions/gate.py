@@ -86,6 +86,7 @@ DECISION_POINT_NAMES = (
     "memory.recall",
     "nudge.wake",
     "browser.step",
+    "voice.addressed",
 )
 
 #: The ONE point that has two providers, so its authority is not simply "the
@@ -149,6 +150,12 @@ POINTS_NEEDING_NUDGE_EVIDENCE = frozenset({"nudge.wake"})
 #: screenshots are a request scope of their own (:data:`IMAGE_SCOPES`), on the same
 #: default-on terms and sent only to a provider that declares images.
 POINTS_NEEDING_BROWSER = frozenset({"browser.step"})
+
+#: Points whose request carries WHAT IS SAID NEAR THE DESKTOP AGENT -- an utterance
+#: the hands-free voice session heard, which may be people talking to each other --
+#: and which therefore need the keystone's strict ``desktop_text`` scope
+#: (``consent.consented_desktop_text``). Absent reads as no.
+POINTS_NEEDING_DESKTOP_TEXT = frozenset({"voice.addressed"})
 
 #: Request scopes that authorize sending an IMAGE. ``decide(images=...)`` refuses
 #: unless the request names one of these, so no caller can send a picture under a
@@ -518,6 +525,7 @@ POINT_SCOPE_KEYS: dict[str, str] = {
     **{p: _consent.STATE_KEY_MEMORY_TEXT for p in POINTS_NEEDING_MEMORY_TEXT},
     **{p: _consent.STATE_KEY_NUDGE_EVIDENCE for p in POINTS_NEEDING_NUDGE_EVIDENCE},
     **{p: _consent.STATE_KEY_BROWSER for p in POINTS_NEEDING_BROWSER},
+    **{p: _consent.STATE_KEY_DESKTOP_TEXT for p in POINTS_NEEDING_DESKTOP_TEXT},
 }
 
 
@@ -543,6 +551,10 @@ _POINT_SCOPES: dict[str, tuple[str, str]] = {
     **{
         p: ("consented_browser", "the outline of the agent's browser tab")
         for p in POINTS_NEEDING_BROWSER
+    },
+    **{
+        p: ("consented_desktop_text", "what is said near the desktop agent")
+        for p in POINTS_NEEDING_DESKTOP_TEXT
     },
 }
 

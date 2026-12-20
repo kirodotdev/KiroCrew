@@ -515,8 +515,9 @@ def _read_backend_choice(
     """Resolve a stored harness field to a runtime backend id at the one gate.
 
     The config-file vocabulary is translated first
-    (:func:`~kiro_crew.acp_backends.backend_from_stored`): ``"kiro"`` is the Kiro
-    CLI choice, while absent and ``""`` are "no choice" and read the field default.
+    (:func:`~kiro_crew.acp_backends.backend_from_stored`): ``"kiro"``, the removed
+    Kiro CLI harness, reads as KAS, while absent and ``""`` are "no choice" and read
+    the field default.
     A default is not a pick, so when the registry does not serve it (a policy
     denies KAS) the gate gets ``None`` and takes the floor silently instead of
     warning on every load about a value nobody wrote. Any other stored value goes
@@ -538,21 +539,15 @@ def _read_backend_choice(
     So the loaded field is the one answer every reader of the Crew bot backend
     gets, and a stored value, the legacy setting, still wins over inheritance.
     """
-    from kiro_crew.acp_backends import (
-        ACP_BACKEND_KAS,
-        ACP_BACKEND_KIRO,
-        backend_from_stored,
-        kiro_cli_pick_backend,
-        selectable_backends,
-    )
+    from kiro_crew.acp_backends import backend_from_stored, selectable_backends
     from kiro_crew.config.validation import MALFORMED_BACKEND_FLOOR
 
     if agent_data.get(key) == MALFORMED_BACKEND_FLOOR:
-        # The floor for an unusable value (``validate_config_data``), already
-        # warned about there: never a Kiro CLI pick, so never moved onto KAS.
-        from kiro_crew.acp_backends import governance_floor_backend
+        # An unusable value (``validate_config_data``), already warned about there,
+        # lands where every unusable choice lands: the floor, unless a policy denied it.
+        from kiro_crew.acp_backends import fallback_backend
 
-        return governance_floor_backend()
+        return fallback_backend()
     value = backend_from_stored(agent_data.get(key))
     if value is None and key == _MEMBER_HARNESS_KEY and inherit is not None:
         from kiro_crew.agent_sdk.backends import crewmate_inherited_backend
@@ -564,46 +559,38 @@ def _read_backend_choice(
     elif value is None:
         default = section.default(key)
         value = default if default in selectable_backends() else None
-    elif key == _MEMBER_HARNESS_KEY and value == ACP_BACKEND_KIRO:
-        value = ACP_BACKEND_KAS
-        _note_member_remap(agent_data.get(key), value)
-    elif value == ACP_BACKEND_KIRO and not _resolved_kas_bundle(agent_data):
-        # The one place a stored Kiro CLI pick in ``agent.acp_backend`` moves onto
-        # KAS: once the gateway's probe confirmed v3 and while KAS is selectable.
-        # Here, not in the gate, so a Kiro CLI id the gate already answered (a
-        # degraded value's floor) is never moved by a later resolution. Not on the
-        # bundle route: the confirmation is about kiro-cli's own engine, and KAS
-        # there spawns Kiro Crew's bundled engine instead.
-        value = kiro_cli_pick_backend()
+    # A stored ``"kiro"`` (the removed Kiro CLI harness) already reads as KAS here
+    # (``backend_from_stored``), for both fields.
     return _normalize_acp_backend(value)
 
 
 def _resolved_kas_bundle(agent_data: Mapping[str, object]) -> bool:
-    """``agent.kas_bundle`` as loaded: the SAVED value, else ``False``.
+    """``agent.kas_bundle`` as loaded: the SAVED value, else ``False``. Logs once if saved.
 
-    An unset key is not resolved into the field: the build only prefers the
-    engine for it, per spawn (``acp.kas_build_default``, ``kas_route`` rule 1b), so
-    every reader of the loaded field still reads "the user chose the engine".
-    ``save()`` keeps the undeclared key off disk, so that preference stays live.
+    The key is ignored: every KAS spawn runs Kiro Crew's own engine
+    (``acp/kas_route.py``). A saved value is still loaded into the field, so a
+    ``save()`` writes back what the user saved and never rewrites it; ``save()``
+    keeps an undeclared key off disk. Nothing reads the field to pick a route.
     """
+    if "kas_bundle" in agent_data:
+        _note_kas_bundle_ignored(agent_data.get("kas_bundle"))
     return _safe_bool(agent_data.get("kas_bundle", False), False)
 
 
-#: Whether the member-backend remap was logged in this process (see below).
-_member_remap_logged = False
+#: Whether a saved ``agent.kas_bundle`` was logged as ignored in this process.
+_kas_bundle_ignored_logged = False
 
 
-def _note_member_remap(stored: object, used: str) -> None:
-    """Say once per process that a stored ``member_acp_backend`` runs as another backend."""
-    global _member_remap_logged
-    if _member_remap_logged:
+def _note_kas_bundle_ignored(stored: object) -> None:
+    """Say once per process that a saved ``agent.kas_bundle`` changes nothing."""
+    global _kas_bundle_ignored_logged
+    if _kas_bundle_ignored_logged:
         return
-    _member_remap_logged = True
+    _kas_bundle_ignored_logged = True
     logger.info(
-        "agent.member_acp_backend is stored as %r; Bot DMs run on %r, the Kiro "
-        "backend that carries their dispatch tools (config.json is left as it is)",
+        "agent.kas_bundle is saved as %r and is ignored: KAS always runs Kiro Crew's own "
+        "engine (config.json is left as it is)",
         stored,
-        used,
     )
 
 

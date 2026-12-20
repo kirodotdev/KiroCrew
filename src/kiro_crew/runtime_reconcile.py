@@ -569,8 +569,8 @@ def process_is_sandbox_tool(pid: int, *, proc_root: Path | None = None) -> bool:
     would let more escape those conditions on doubt.
 
     This answer alone NEVER excludes a pid: the marker is inherited by a TREE, and
-    the chokepoint accepts harness argv by design (``is_kiro_cli``, used by a pod
-    child probe and an unattended fix-authoring agent). So
+    the chokepoint accepts harness argv by design (``is_kiro_cli``, used by an
+    unattended fix-authoring agent). So
     :meth:`RuntimeReconciler._unowned` requires this AND a non-harness argv0.
     """
     return session_pid._env_is_sandbox_tool(pid, proc_root) is True

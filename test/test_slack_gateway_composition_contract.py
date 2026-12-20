@@ -605,7 +605,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(timeout: 'float | None' = None) -> 'None'",
         ),
         ("signing_key_preflight", "function", "() -> 'None'"),
-        ("_start_kas_cli_floor", "function", "(cfg: 'KiroCrewConfig') -> \"'asyncio.Task[None]'\""),
         (
             "run_gateway",
             "async function",

@@ -31,7 +31,6 @@ from kiro_crew.acp.chat_runtime_sharing import (
     _freeze_env,
     _freeze_path,
     _freeze_tool_search,
-    relay_engine_version,
 )
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
@@ -211,20 +210,17 @@ def kas_chat_sharing_ready(pin: str = "", floor: tuple[int, int, int] | None = N
     """Whether the next KAS spawn runs an engine that may host several chats.
 
     True only when the engine that route will run is at or above *floor*
-    (:func:`_chat_floor` by default): on the bundle route the installed
-    pinned bundle (:func:`_bundle_engine_version`), on the relay the engine
-    kiro-cli unpacked (:func:`relay_engine_version`). A kiro-cli version alone
-    is not enough: kiro-cli 3.1.0 through 3.2.1 ship engines that queue chats.
-    With the preview on the route is the bundle (``kas_route`` rule
-    ``REASON_SHARING_PREVIEW``); until the first spawn has installed it, there is
-    no installed engine and the chat keeps its own process. *pin* is the
-    session's own Bot pin, which decides the route as the spawn decides it.
+    (:func:`_chat_floor` by default): the installed pinned bundle
+    (:func:`_bundle_engine_version`), since every KAS spawn runs Crew's own engine
+    (``acp/kas_route.py``). Until the first spawn has installed it, there is no
+    installed engine and the chat keeps its own process. *pin* is the session's
+    own Bot pin, passed to the route as the spawn passes it.
     An unreadable version or route answers False: absence of evidence keeps the
     session on its own process. KAS machine mode (``agent_sdk/kas_machine.py``)
     answers False too: the sharing key does not carry its token file and cell, so
     a start under it neither founds nor joins a shared process. Each refusal is
-    logged with its cause. Blocking (reads config and files, may run
-    ``kiro-cli --version`` once); call it off the event loop.
+    logged with its cause. Blocking (reads config and files); call it off the
+    event loop.
     """
     floor = floor or _chat_floor()
     try:
@@ -236,10 +232,7 @@ def kas_chat_sharing_ready(pin: str = "", floor: tuple[int, int, int] | None = N
             return False
 
         route = resolve_kas_route(pin=pin)
-        if route.bundle:
-            version = _bundle_engine_version()
-        else:
-            version = relay_engine_version()
+        version = _bundle_engine_version()
     except Exception:  # noqa: BLE001 - a failed probe keeps the unshared path
         logger.info(
             "chat-runtime-sharing: KAS engine readiness unreadable; not sharing", exc_info=True

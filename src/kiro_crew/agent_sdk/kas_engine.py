@@ -19,16 +19,12 @@ def _field(provider: object, name: str) -> str:
 def discards_mcp_oauth(provider: object) -> bool:
     """Whether *provider*'s engine is KNOWN to drop a remote MCP server's ``oauth``.
 
-    Known on Crew's own bundle route from the engine version Crew installed, and
-    on the relay from the engine kiro-cli unpacked, read at spawn. The bundle
-    version wins when set. *provider* carries the versions itself, or its
-    ``client`` does.
+    Known from the version of Crew's own engine, read at spawn. *provider*
+    carries the version itself, or its ``client`` does.
     """
     from kiro_crew.acp.kas_engine_features import engine_discards_oauth
 
-    engine = _field(provider, "kas_bundle_engine_version") or _field(
-        provider, "kas_relay_engine_version"
-    )
+    engine = _field(provider, "kas_bundle_engine_version")
     return engine_discards_oauth(engine)
 
 
@@ -40,9 +36,7 @@ def oauth_version_features(provider: object) -> frozenset[str]:
     """
     from kiro_crew.acp.kas_engine_features import version_features
 
-    engine = _field(provider, "kas_bundle_engine_version") or _field(
-        provider, "kas_relay_engine_version"
-    )
+    engine = _field(provider, "kas_bundle_engine_version")
     return version_features(engine)
 
 
@@ -80,13 +74,3 @@ def bundle_engine_version() -> str:
     from kiro_crew.acp.chat_runtime_sharing import _bundle_engine_version
 
     return _bundle_engine_version() or ""
-
-
-def relay_engine_version() -> str:
-    """The engine kiro-cli's relay runs (its extract's ``@kiro/agent``), ``""`` when unknown.
-
-    Blocking: it reads the extract's manifest.
-    """
-    from kiro_crew.acp.chat_runtime_sharing import relay_engine_version as read
-
-    return read() or ""

@@ -251,7 +251,8 @@ frame, so repeated focus frames stay cheap. The brief's original request is the
 newest genuine user request at or before the task's durable start (its open work
 items' first creation, else the conductor record's, else the session's), else the
 newest genuine request. The history read is the live chain; only for that
-request and the owner's last message time is the chain read again with each
+request, the owner's last message time and the owner's newest genuine message
+(the goal line's answer after the two ledger goals) is the chain read again with each
 member's size-rotated archive head first
 (`derive_messages_chained_full_with_keys`), when no live genuine request is
 at or before the start (none at all, for a task with no start) and the transcript
@@ -1182,9 +1183,7 @@ those below, the knowledge pool's KAS path (`knowledge/llm_pool._session_path_se
 which reuses the shared runtime when it runs KAS), the cold model probe (it probes
 only the backend the shared runtime runs), the user rate-limit pause and the tier
 (`_configured_bg_tier`).
-`agent_sdk.backends.kiro_cli_kas_started()` is the read-only fact such a policy may
-decide on: the one v3 start the KAS floor recorded, read apart from
-`KIRO_SELECTION_BACKEND`. The shared `_bg` runtime, the pre-spawn spec read and the
+The shared `_bg` runtime, the pre-spawn spec read and the
 stale-backend retire read the background backend through
 `_configured_bg_backend_raw()`; a factory-built background session (`_consolidate`,
 a member consolidation key, the provider-backed `_bg` entry) gets it as
@@ -1393,7 +1392,7 @@ when done. See [acp-client.md](acp-client.md) for `AcpRuntime` /
 **Cheapest-model bg tasks**: the categorical/classification background tasks
 (folder-icon `chat_folders_icons.py`, link-summary `chat_nav.py`, session title
 `chat_title.py`, session-summary `handlers/sessions_parts/summaries.py`, STT endpointing
-`stt_stream.py`, and the lesson-contradiction check `dashboard/handlers/cron_lesson_supersede.py`,
+`stt_stream_endpointer.py`, and the lesson-contradiction check `dashboard/handlers/cron_lesson_supersede.py`,
 plus tips generation) express a `"auto"` model preference and pass it to a
 best-effort per-session `set_model`. The wire chokepoint
 (`AcpSessionHandle.set_model` → `resolve_usable_model`) mirrors the interactive

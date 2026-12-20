@@ -182,102 +182,22 @@ thread's history.
 
 ## Architecture
 
-The KAS kiro-cli floor is a background task, never a boot dependency. The gateway
-arms main/member spawn waits before yielding, using resolved in-memory
-backend fields only; the bundle route is not armed. The task reads stored backend
-declarations off-loop, then releases explicitly chosen roles before running the
-probe off-loop. That same declaration read supplies the notice wording: KAS is
-named the default only when every resolved KAS role is undeclared; an explicit
-choice or failed read keeps the selected wording. The floor receives this verdict
-as `kas_defaulted` and does not reread declarations. A main backend that resolved
-to Kiro CLI is armed too; the declaration read releases it at once unless it is
-stored as the Kiro CLI pick (`acp_backend_stored_as_kiro`), which waits for the
-probe like a defaulted role and reaches the floor as `kiro_selected`. For that pick
-a help probe that names v3 is followed by one start of the v3 engine
-(`kas_engine_start_verdict`), because kiro-cli lists v3 even where it then refuses
-to run it; the start runs once per kiro-cli install and its verdict is kept in the
-data home (`kas_engine_start.json`). Without a stored pick nothing is started, but a
-refusal on record for this kiro-cli (from that start or from a KAS runtime that met
-it at its own start) is a gap like a help probe without v3, so a defaulted or
-chosen KAS falls back before the first chat. A help probe that names v3 and a start kiro-cli did not refuse then record
-`confirm_kiro_cli_offers_kas`, set the field to KAS and force one
-config-watcher cycle (`_reconcile_live_config_with_kiro_verdict`) before the floor
-task ends, so `SessionManager` rebuilds its provider factory from a fresh load; a probe that ran without v3, or a start kiro-cli refused, logs a notice that the pick stays on
-kiro-cli's v2 engine and names `kiro-cli update`; an unknown probe or start, or the
-bundle route, leaves the pick on kiro-cli. The probe runs the binary a session spawn runs
-(`agent_sdk.drivers.acp.kiro_cli_spawn_binary`, the same `_resolve_kiro_bin` with
-its `PATH` search and executable-trust check), so a kiro-cli reachable only through
-`PATH` is judged like any other. When that binary is the pinned install, the plain
-`kiro_cli.kas_relay_help` probe runs the pinned path itself, never the `PATH` entry
-that matched it, so a symlink flipped after the identity check cannot run
-unsandboxed, and the v3 start runs that pinned path too. A binary reached only
-through `PATH` is never started outside the sandbox: for it only a verdict on record
-is read, so its help verdict stands until a KAS runtime meets the refusal at its
-own start, which the record then keeps for that binary. Any other binary, which an agent could have planted in a `PATH`
-directory, is probed through the prerequisite probe runner
-(`kiro_prerequisite_process._run_process`, same argv and timeout, the operator's
-sandbox tier, the session spawn's `scrub_agent_subprocess_env` environment, which
-on Windows, where the runner has no sandbox, is the only credential fence):
-sandbox-wrapped with no internal-sandbox delegation, under the
-process-group supervisor with `reap_survivors`, captured output bounded, and the
-whole tree ended on timeout or once the probe exits. A sandboxed probe that does
-not exit cleanly is unknown, not a gap: the launcher can fail before kiro-cli runs.
-The pinned path's `acp --help` and v3 start probes read the same way
-(`kiro_cli._launcher_refused` over `kiro_cli._launcher_exit_line`): a nonzero exit whose output carries the sandbox
-launcher's own exit line (`LAUNCHER_EXIT_PREFIXES`) is unknown
-and logged with that line, even when the launcher's trusted re-run passed and so no
-`sandbox_failure` is set, as when a gateway starts while another boots. A nonzero
-exit kiro-cli made itself (an old kiro-cli's usage, the v3 refusal) is still its
-answer. A help gap's fallback notice names the run it was read from
-(`` (read from the help `<binary> acp --help` printed) ``).
-A capture at the runner's bound is unknown too. Every caller runs the verdict off
-any event loop (a worker thread or a sync CLI entry). An unknown probe on a Kiro CLI pick logs a WARNING
-(`KAS_CLI_FLOOR_KIRO_UNKNOWN_NOTICE`) naming why: no trusted kiro-cli, an
-`acp --help` that did not run, or a v3 start that did not finish. The floor task then
-asks again after each `kas_floor_wait.KIRO_PICK_VERDICT_RETRY_SECS` delay (1, 5 and
-15 minutes) while the pick is still stored and `kiro_cli_pick_verdict_open` holds (no
-v3 start confirmed, KAS selectable), reconciling the live config after each ask, so a busy
-host's timed-out probe moves the pick once kiro-cli answers, without a restart. Before the
-first wait it releases the spawn gate, so no spawn waits for these asks.
-With no pick stored, a help probe that names v3 records the help verdict
-(`confirm_kiro_cli_offers_kas(started=False)`, unless a start verdict is on record):
-the Agent Harness panel's Kiro CLI row and a Bot's Kiro CLI pin read it
-(`kiro_cli_listed_backend`), while a stored `agent.acp_backend` pick moves onto KAS
-only on a start verdict (`kiro_cli_pick_backend`). A Kiro CLI pick saved while the
-gateway runs therefore loads as the v2 launch, and `process_entry._watch_saved_kiro_pick`
-runs the boot's check for it once the boot floor task is done, so new sessions run
-where a restart would put them. A pick saved over a value that degrades to the Kiro
-CLI floor reaches it too: the watch document says whether a Kiro CLI value is the
-stored pick or the floor (`config.live.watch_document`). Nothing is started while no
-pick is stored, and a pick on the bundle route is never checked. For a Kiro CLI pick, `kirocrew doctor`'s `engine:`
-row reads that same `kas_engine_verdict` and `kas_engine_start_verdict`, never its
-own probe, and says which
-engine the pick runs on by the floor's own rule: KAS only when v3
-is supported and KAS is selectable, kiro-cli's v2 engine otherwise. After `_init_dashboard`,
-`kiro_on_kas_notice.schedule` waits for the floor task, then posts one bell note
-(`system.agent`, linking `/settings/agent`, in the dashboard's language as
-`kiro_cli_on_kas`) when the stored pick is Kiro CLI and it
-loads as KAS (`kiro_cli_pick_backend`); an `O_EXCL` marker in the data home makes it once per
-install. A defaulted role waits until
-the floor task finishes, including
-failure or cancellation. Every wait shares the deadline set at arm time, bounded
-by the help probe's timeout; releasing another role does not reset it. A stored
-pick's v3 start is capped longer than that wait, so on the first boot after a
-kiro-cli install a slow start lets the pick's first sessions take the v2 launch,
-and the forced reload that follows the verdict moves later ones onto KAS. Waiter cancellation
-or timeout never cancels the floor task, and a gate from another event loop is
-ignored. Session allocation, background starts, pooled starts and task-run bootstrap
-await the gate before selecting their provider backend. A caller that builds its
-provider on its own thread and event loop (the Auto-Improvement `SessionAgentRunner`)
-blocks in `wait_kas_floor_verdict_blocking`, which runs the same bounded wait on the
-arming loop; a caller already on that loop is never blocked.
+The gateway runs no kiro-cli probe at boot. Every KAS spawn runs Kiro Crew's own
+engine (`acp/kas_route.py`), and a stored `"kiro"` reads as KAS at config load
+(`agent_sdk.backends.backend_from_stored`), so nothing kiro-cli could answer
+decides a backend (the Kiro CLI harness is removed,
+[decision 2026-12-17](../../decisions/2026-12-17-kiro-crew-runs-only-its-own-kas-engine-and-drops-kiro-cli.md)).
+No spawn waits for a kiro-cli verdict: session allocation, background starts,
+pooled starts and task-run bootstrap have no such gate. No bell note announces
+the removal: the one announcement is the dashboard dialog
+(`kiro_cli_removed_notice`, once per install).
 
 Channel startup diagnostics receive setting names and boolean presence checks,
 never credential values. Each channel keeps its existing enablement predicate;
 missing settings are named once, and configured or disabled channels stay silent.
 
 ```
-Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager → AcpClient → kiro-cli
+Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager → AcpRuntime → KAS engine
                   ↘ interactive payloads → interactions.py (dispatch) → approve/reject/ack
                   ↘ member_joined_channel → allowlist.py (prompt_allowlist) → owner DM
 ```
@@ -358,7 +278,7 @@ there; the responsibilities below live in private owners under
 | `slack/gateway_runtime/heartbeat_turns.py` | Building and starting the heartbeat service and each heartbeat turn, with `_persist_turn_row`, the per-turn usage row the background surfaces record |
 | `slack/gateway_runtime/result_egress.py` | The delivery legs that render and redact an unattended result before egress: a cron session's response to its own channel, a channel reply, a heartbeat or background result to the dashboard slot or Slack, and the slot title it leaves |
 | `slack/gateway_runtime/exit_path.py` | The process exit path: the run marker's writer and self-clear, the signal handlers, the bounded cleanup of every service, and the final exit |
-| `slack/gateway_runtime/process_entry.py` | The process entry point: `run_gateway` with its signing-key preflight, and the background sweeps it starts (the KAS kiro-cli floor, predecessor session work directories, orphaned read-only specs), plus the remote session environments' retention sweeper (`_start_coder_retention`, started by `run` after READY and by the `session_environments.coder_url` applier) and its bounded shutdown stop (`_stop_session_environments`, run by the exit path beside the sign-in drain) |
+| `slack/gateway_runtime/process_entry.py` | The process entry point: `run_gateway` with its signing-key preflight, and the background sweeps it starts (predecessor session work directories, orphaned read-only specs), plus the remote session environments' retention sweeper (`_start_coder_retention`, started by `run` after READY and by the `session_environments.coder_url` applier) and its bounded shutdown stop (`_stop_session_environments`, run by the exit path beside the sign-in drain) |
 | `slack/gateway_runtime/cron_fire.py` | Building the cron service and the one callback it fires for every job (`_init_cron`, whose `_cron_callback` runs the goal reminder, the overlap-guard check, the message job's fire-time gate, the wait for an expired host sign-in (`_awaits_host_sign_in`) and the first-run tab, then dispatches, with the run's task in `_cron_runs_holding` from before its first acquire to its end), and what a fire needs before its turn runs: the capture (`_cron_capture`), resolving a crew alias to the agent it dispatches, acquiring that agent's session; arming the scheduler once memory is ready, and the notice that startup moved an unreadable cron store aside |
 | `slack/gateway_runtime/cron_exec.py` | Running a command or script job while holding the overlap guard, and delivering what a script returns; the live dashboard secret a script's `notify()` authenticates with |
 | `slack/gateway_runtime/cron_turn.py` | A message job's single-agent turn: its dispatch, ACP-death and transient retries and cleanup, whose flags stay locals of one method |
@@ -655,7 +575,7 @@ Starts the Socket Mode listener. Blocks until SIGINT/SIGTERM. When `no_crons=Tru
 
 Right after naming the default executor, a step running off the event loop drops every inherited scratch export naming a directory under the managed scratch root from the gateway's own environment (`agent_scratch.drop_own_inherited_scratch_env`, the rule the agent launch tail applies to a child, [acp-client](acp-client.md)), clears `tempfile`'s cached default and re-points each dropped `TMPDIR`/`TMP`/`TEMP` at the default it resolves next, so a native Windows child does not fall back to the user's profile directory. A gateway started from inside an agent session of the same data home otherwise keeps that session's `TMPDIR` as its own temp: a directory another pid owns, which the hourly sweep reclaims once that owner is dead, after which every `tempfile` write in the gateway (the state-import upload spool, knowledge staging, the STT upload) raises `ENOENT` until a restart.
 
-At the top of `GatewayOrchestrator.run()` a task starts `workspace_boot_wait.wait_for_saved_workspace()`, and `run()` awaits it right before `_init_task_runner()`, the first boot step that resolves the workspace root (it fixes the task runner's folder before the dashboard binds). The wait overlaps every step before that point and costs a healthy boot one read of `workspace_dir` and one existence check, off the event loop. Only when the saved workspace root is not there yet (a volume that mounts a few seconds after login) does it re-check about once a second, one check at a time, for at most 15 s, logging one warning when it starts; then the root resolves as it always does ([config](config.md#workspace-root)).
+At the top of `GatewayOrchestrator.run()` a task starts `workspace_boot_wait.wait_for_saved_workspace()`, and `run()` awaits it right before `_init_task_runner()`, the first boot step that resolves the workspace root (it fixes the task runner's folder before the dashboard binds). The wait overlaps every step before that point and costs a healthy boot one read of `workspace_dir` and one existence check, off the event loop. Only when the saved workspace root is not there yet (a volume that mounts a few seconds after login) does it re-check about once a second, one check at a time, for at most 15 s, logging one warning when it starts and one when the 15 s pass with the root still not there; then the root resolves as it always does ([config](config.md#workspace-root)).
 
 ### Automatic apply on a managed-venv install
 
@@ -739,6 +659,12 @@ task, so the check, a staging build and the restart never overlap:
   desktop app runs from the install then (`desktop_app_running`): its next start
   hands the signed installer to the silent helper (the boot hand-off below), which
   installs it and starts the gateway again, and that start resumes the cut chats.
+  Before the arm, while the gateway still serves, that night runs
+  `desktop_installer_update.prepare` for the version (the feed read, the download
+  and the digest and signature checks the start would run), so the start reuses
+  the verified file. A refusal there arms nothing and restarts nothing: the night
+  logs the reason, keeps it as `pending_apply_error` unless an update is armed
+  (`keep_error_unless_armed`), and returns `refused`.
   `overnight_update_applies` answers true there (decision entry of 2026-12-13).
 - guards: a version other than the running one; at most one restart a night
   (`overnight_update.json` in the data home; `settle_last_night` at the
@@ -747,7 +673,13 @@ task, so the check, a staging build and the restart never overlap:
   before what waits, so a spent night returns `done_tonight`, or `restarted onto
   <version> tonight` when the record's `to` is the running version (the first run
   after the night's restart), and does not look again; a
-  `restart_refusal()` or a `_resolve_restart_target` refusal ends the night.
+  `restart_refusal()` or a `_resolve_restart_target` refusal ends the night, and so
+  does a headless desktop install's staging refusal (above).
+- settling: when `note_boot` finds the running version is the record's `to`, it
+  logs `Overnight update: now on <to> (from <from>, night <date>)` at INFO; the
+  record keeps `settled_at` and `result` (`installed`, or `not_installed` for a
+  restart that came back on the old version), which `status_fields` serves as
+  `overnight_update_last` (`null` with no result).
 - looking again: a night whose `run_night` found nothing to restart onto
   (`nothing`, or `changed`: `update_overnight.look_again_tonight`) runs it again
   every `RECHECK_SECS` (15 minutes) until the window ends
@@ -755,7 +687,8 @@ task, so the check, a staging build and the restart never overlap:
   manager installs after the night's first look (a Builder Toolbox sweep at 01:46,
   say) still comes in that night. A look runs no update check, so it adds no
   network call: `run_night` reads what is installed (the edition's
-  `overnight_target()`) or staged. A restart, a refusal, the switch off or a
+  `overnight_target()`) or staged; only a headless desktop install's look that finds
+  a version to restart onto reads the feed and stages its installer first. A restart, a refusal, the switch off or a
   closed window ends the looks; the once-a-night guard is unchanged. A look that
   finds the same nothing logs below the default level, so a night still logs one
   line. A night whose staging build was put off keeps its short retry instead.
@@ -1514,7 +1447,7 @@ Not covered here:
 1. First Ctrl+C sets `shutdown_event` → graceful shutdown begins (10s deadline). SIGTERM does the same, and so does SIGHUP (a closed terminal, a killed tmux session) while its disposition is the default; the ignore a gateway started under `nohup` inherits is kept, so such a gateway stays up. Neither is a Ctrl+C the user chose: no user-stop mark. On Windows the loop takes no signal handlers, so SIGINT and SIGTERM are installed with `signal.signal`; there SIGTERM comes only from the gateway itself (the account-change stop).
 2. A repeat SIGTERM or SIGHUP during that shutdown is ignored, and the first such repeat is logged (`Repeat SIGTERM ignored` or `Repeat SIGHUP ignored`): a service manager can send two SIGTERMs in one stop, a shell hands a hangup on to its jobs and the kernel sends another once that shell has exited, and the shutdown and the manager's stop timeout already bound it. Only SIGINT force-exits.
 3. Second Ctrl+C force-exits: `_on_signal` cancels any apply in flight, claims the exit (`_force_exit_claimed`) and returns, handing the rest to one non-daemon `kc-force-exit` thread. That thread drains the SEL audit queue (`flush_audit_queue`), reaps orphaned sessions, drains the session's log, queued trace spans and the member event log (`pre_exec_stops.drain_queued_writes_blocking()`, the graceful exit's three drains for a thread that cannot await), drains SEL again for whatever was audited meanwhile, drains the `gateway.log` tail, then calls `platform_compat.hard_exit(0)`. Off the loop because the drains block, on a dedicated thread because a second Ctrl-C is the escape from a shutdown stuck on wedged pool work, and not a daemon so interpreter shutdown joins it rather than killing it mid-drain. A repeat signal while it drains starts nothing. A daemon timer hard-exits at `_FORCE_EXIT_DEADLINE_SECS` (30 s, past the sum of the drains' own bounds) in case a step overruns. Once the exit is claimed, `_shutdown_and_exit` parks on a never-resolving future before each of its own SEL drain, gateway.log drain and `os._exit`, so the graceful exit the first signal started neither stops the log listener under the force thread's SEL drain, nor exits over its tail, nor unwinds `run()` into interpreter shutdown
-4. `_shutdown()` cancels every managed-venv apply in flight (see "Automatic apply on a managed-venv install") and **stops the update coordinator** (see "Stopping an in-flight update installer"), then **disarms the loop-stall watchdog** (`dashboard_state._loop_watchdog.stop()` + cancels `_loop_heartbeat`), then saves active chat slots, cancels handler tasks without awaiting them, and closes AutoNudge admission. AutoNudge cancels every timer, dormant or mid-callback, so a channel turn in flight is cut, and its cancellation unwind is awaited by the drain before teardown moves on. It non-cancellably drains every mutation, completion-accounting transaction and post-delivery bookkeeping section that entered before closure, including a dashboard callback outside the timer-task tree, before `_stop_services_and_sessions()` first gathers the cancelled handlers and then begins cron/heartbeat and session/channel teardown. The closed AutoNudge service remains published throughout that teardown, including the dashboard runner cleanup, so a slot close landing in the window reaches closed admission and fails loudly instead of skipping retirement. `_stop_services_and_sessions()` withdraws the singleton and disposes its crew-log subscriptions only after the dashboard, sessions, channels, subagent store, and memory startup have closed. Last, it awaits one best-effort prune of this data home's unused skill views off the loop (`prune_skill_view_aliases_at_stop`, see [acp-client](acp-client.md) for what it can leave behind), skipped in test mode, so a home stopped and then deleted does not leave the views its runtimes ran on in the shared agents directory. The normal path and the interrupted path's owned `gateway-shutdown-teardown` task use that same boundary, and `get_instance()` is `None` once a completed gateway shutdown returns. A handler that keeps running after admission closes receives the expected 503 shutdown refusal at its next mutation write. An approval hold or release that handler signals after closure is dropped at DEBUG instead, because those hooks are fire-and-forget. Session storage therefore cannot close ahead of an accepted accounting fsync; a late callback that never entered before closure is refused. A Slack nudge turn whose provider already returned holds one such section from that return through its completion report, usage row, session release, thread post and replay save (`_fire_slack_nudge`, opened through the service's public `AutoNudgeService.drain_section()`, so the channel layer imports no AutoNudge owner), so a stop landing there drains the reply instead of cutting it; the provider wait itself stays cancellable. `_shutdown()` runs the drain as its own task and cancels it after one `PERSISTENCE_DRAIN_GRACE_SECS` window, or sooner when less than one window would remain of `GRACEFUL_SHUTDOWN_SECS` once the drain's post-cancellation window closes. A cut it makes is not an interruption: `_stop_services_and_sessions()` then runs inline under the graceful bound, so a wedged write holds shutdown for at most twice that window instead of starving the teardown. That cut is not durability either: after the teardown, even one the graceful bound cancels, `_shutdown()` calls the service's public `AutoNudgeService.settle_admitted_writes()`, which waits on every admitted mutation and executor write still in flight, re-snapshotting each pass, until `_shutdown()`'s graceful deadline, so the hard exit after `_shutdown()` returns cannot abandon a write the drain stopped waiting on while the graceful budget still has time. At that deadline, or when the graceful bound cancels the teardown or the wait first, it logs the pending count at WARNING and lets shutdown end; the write keeps running on its thread and the store write is atomic. A cancellation that reaches `_shutdown()` during the drain is remembered: the remaining teardown runs as a separate owned task, and `_shutdown()` waits only for what remains of `GRACEFUL_SHUTDOWN_SECS`, measured from its own start. At that deadline -- already passed when the cancellation was the graceful bound itself -- it cancels the owned task without awaiting it, so a teardown step that swallows cancellation cannot extend the waiter; `_shutdown()` then raises a fresh `asyncio.CancelledError()`. The drain's `PERSISTENCE_DRAIN_GRACE_SECS` window is therefore the only wait `_shutdown()` grants past the graceful budget, and it comes out of `SIGNAL_MARGIN_SECS`. Because the owned task is not awaited after the cut, a cancellation-absorbing step in the default gateway can keep the remaining teardown running in the background, racing the exit path's orphan sweep; with `--no-crons`, the ordinary cooperative path instead skips the later steps after the cut. The watchdog MUST be disarmed before `close_all()`/`cancel_all()` because that teardown deliberately kills every kiro-cli child — the same `os.waitpid` reaping burst the watchdog guards against — and a slow teardown would otherwise let the armed stall alarm (`setitimer(ITIMER_REAL)` with faulthandler's `SIGALRM` handler) end the process mid-shutdown (a clean quit would look like a crash). The watchdog's own `on_cleanup` hook fires too late (inside `AppRunner.cleanup()`, gathered concurrently with the reaping).
+4. `_shutdown()` cancels every managed-venv apply in flight (see "Automatic apply on a managed-venv install") and **stops the update coordinator** (see "Stopping an in-flight update installer"), then **disarms the loop-stall watchdog** (`dashboard_state._loop_watchdog.stop()` + cancels `_loop_heartbeat`), then saves active chat slots, cancels handler tasks without awaiting them, and closes AutoNudge admission. AutoNudge cancels every timer, dormant or mid-callback, so a channel turn in flight is cut, and its cancellation unwind is awaited by the drain before teardown moves on. It non-cancellably drains every mutation, completion-accounting transaction and post-delivery bookkeeping section that entered before closure, including a dashboard callback outside the timer-task tree, before `_stop_services_and_sessions()` first gathers the cancelled handlers and then begins cron/heartbeat and session/channel teardown. The closed AutoNudge service remains published throughout that teardown, including the dashboard runner cleanup, so a slot close landing in the window reaches closed admission and fails loudly instead of skipping retirement. `_stop_services_and_sessions()` withdraws the singleton and disposes its crew-log subscriptions only after the dashboard, sessions, channels, subagent store, and memory startup have closed. Then it awaits one best-effort prune of this data home's unused skill views off the loop (`prune_skill_view_aliases_at_stop`, see [acp-client](acp-client.md) for what it can leave behind), skipped in test mode, so a home stopped and then deleted does not leave the views its runtimes ran on in the shared agents directory. Last, it awaits the MCP broker stop (`_stop_mcp_broker_for_exit`), which it started as its own task before the session closes and which runs beside them and the steps after them, because the stop's own bound is longer than `GRACEFUL_SHUTDOWN_SECS`; the wait is shielded, so a graceful-bound cut ends the teardown but not the broker stop. The normal path and the interrupted path's owned `gateway-shutdown-teardown` task use that same boundary, and `get_instance()` is `None` once a completed gateway shutdown returns. A handler that keeps running after admission closes receives the expected 503 shutdown refusal at its next mutation write. An approval hold or release that handler signals after closure is dropped at DEBUG instead, because those hooks are fire-and-forget. Session storage therefore cannot close ahead of an accepted accounting fsync; a late callback that never entered before closure is refused. A Slack nudge turn whose provider already returned holds one such section from that return through its completion report, usage row, session release, thread post and replay save (`_fire_slack_nudge`, opened through the service's public `AutoNudgeService.drain_section()`, so the channel layer imports no AutoNudge owner), so a stop landing there drains the reply instead of cutting it; the provider wait itself stays cancellable. `_shutdown()` runs the drain as its own task and cancels it after one `PERSISTENCE_DRAIN_GRACE_SECS` window, or sooner when less than one window would remain of `GRACEFUL_SHUTDOWN_SECS` once the drain's post-cancellation window closes. A cut it makes is not an interruption: `_stop_services_and_sessions()` then runs inline under the graceful bound, so a wedged write holds shutdown for at most twice that window instead of starving the teardown. That cut is not durability either: after the teardown, even one the graceful bound cancels, `_shutdown()` calls the service's public `AutoNudgeService.settle_admitted_writes()`, which waits on every admitted mutation and executor write still in flight, re-snapshotting each pass, until `_shutdown()`'s graceful deadline, so the hard exit after `_shutdown()` returns cannot abandon a write the drain stopped waiting on while the graceful budget still has time. At that deadline, or when the graceful bound cancels the teardown or the wait first, it logs the pending count at WARNING and lets shutdown end; the write keeps running on its thread and the store write is atomic. A cancellation that reaches `_shutdown()` during the drain is remembered: the remaining teardown runs as a separate owned task, and `_shutdown()` waits only for what remains of `GRACEFUL_SHUTDOWN_SECS`, measured from its own start. At that deadline -- already passed when the cancellation was the graceful bound itself -- it cancels the owned task without awaiting it, so a teardown step that swallows cancellation cannot extend the waiter; `_shutdown()` then raises a fresh `asyncio.CancelledError()`. The drain's `PERSISTENCE_DRAIN_GRACE_SECS` window is therefore the only wait `_shutdown()` grants past the graceful budget, and it comes out of `SIGNAL_MARGIN_SECS`. Because the owned task is not awaited after the cut, a cancellation-absorbing step in the default gateway can keep the remaining teardown running in the background, racing the exit path's orphan sweep; with `--no-crons`, the ordinary cooperative path instead skips the later steps after the cut. The watchdog MUST be disarmed before `close_all()`/`cancel_all()` because that teardown deliberately kills every kiro-cli child — the same `os.waitpid` reaping burst the watchdog guards against — and a slow teardown would otherwise let the armed stall alarm (`setitimer(ITIMER_REAL)` with faulthandler's `SIGALRM` handler) end the process mid-shutdown (a clean quit would look like a crash). The watchdog's own `on_cleanup` hook fires too late (inside `AppRunner.cleanup()`, gathered concurrently with the reaping).
 5. The gateway clears its port-keyed run marker in both dashboard and API-only
    modes, then `cleanup_orphaned_sessions()` kills any kiro-cli PIDs tracked in
    the PID file, and `run_pre_exec_stops()` runs every stop still registered

@@ -11,7 +11,6 @@ import type { KiroPrerequisiteStatus } from '../api/client/onboarding'
 import { ACP_BACKEND_KAS, configuredAcpBackend, DEFAULT_ACP_BACKEND, setupMarkerErrorMessage, type AcpBackendConfig } from '../api/acpBackend'
 import { useKasLoginStatus } from '../hooks/useKasLogin'
 import { rereadModelsAfterSwitch } from '../providers/adapters/acp'
-import { KIRO_PREREQUISITE_KEY } from '../hooks/useKiroPrerequisite'
 import { i18nT } from '../i18n/t'
 import type { OnboardingStartAction } from '../lib/onboardingTelemetry'
 import { HarnessLogo } from './HarnessLogo'
@@ -21,7 +20,6 @@ import { FirstRunConfetti } from './FirstRunConfetti'
 import ErrorNotice from './ErrorNotice'
 import { OutsideAppExit } from './InAppLinks'
 import { SignInBackContext, type SignInBackSlot } from './KasLoginGate'
-import SignInCommands, { KiroCliCheckAgain } from './KiroCliSignInCommands'
 import { SetupShell } from './KiroPrerequisiteSetupShell'
 import {
   applyRecheckedBackend,
@@ -29,15 +27,15 @@ import {
   notReadyReason,
   sandboxOffFor,
 } from './KiroPrerequisiteGate'
-import { AgentNotReadyDetail, AgentStatusBadge, HarnessInstallDetail, HarnessPickerList, harnessList } from './agentHarness'
+import { AgentNotReadyDetail, AgentStatusBadge, HarnessPickerList, harnessList } from './agentHarness'
 import { useConfigSchemaQuery } from './settingRef/useConfigSchema'
-import { Badge, Btn, IconButton, SendBtn } from './ui'
+import { Btn, IconButton, SendBtn } from './ui'
 import { LookingGhost } from '../assets/onboarding/LookingGhost'
 
 /** The built-in harness (Kiro Agent on Crew's own engine) and Kiro CLI, as this step names them. */
 const BUILT_IN = 'built-in'
 const KIRO_CLI = 'kiro'
-type Screen = 'start' | 'harness' | 'kiro-cli-sign-in' | 'ready'
+type Screen = 'start' | 'harness' | 'ready'
 
 /**
  * First-run setup: sign in, or bring a harness, then "ready".
@@ -78,11 +76,9 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   const crewSignIn = useKasLoginStatus()
   const bundle = bundleQ.data
   const builtInOk = !bundle?.host_unsupported
-  const cliInstalled = status?.installed === true
-  const cliSignedIn = cliInstalled && status?.authenticated === true
   const crewSignedIn = crewSignIn.data?.authenticated === true
   // The same list Settings > Agent Harness shows (order, filtering, names, verdicts),
-  // minus the two Kiro rows this step draws itself.
+  // minus the KAS row (the first screen's built-in harness) and the removed Kiro CLI id.
   const { schema, error: schemaError } = useConfigSchemaQuery()
   const cfgQ = useQuery<AcpBackendConfig>({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig() })
   const list = harnessList({
@@ -92,9 +88,13 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   })
   // The deployment's policy can deny a harness (the schema enum Settings reads):
   // a denied one gets no row here either, as in Settings.
-  const kasAllowed = !list.unavailable(ACP_BACKEND_KAS)
-  // Kiro CLI runs on KAS where KAS is allowed; where it is not, it is saved as itself.
-  const kiroCliAllowed = kasAllowed || !list.unavailable(KIRO_CLI)
+  // A policy that denies every harness keeps KAS listed only as a placeholder whose
+  // spawn refuses (`policy_denied`, apart from selectability): no screen here may
+  // save it or say "all set", and the harness list names the refusal instead.
+  const kasProbe = backendsQ.data?.backends.find(b => b.id === ACP_BACKEND_KAS)
+  const policyDenied = status?.policy_denies_every_harness === true || kasProbe?.policy_denied === true
+  const policyRefusal = kasProbe?.policy_refusal || i18nT('components.kiroPrerequisiteGate.agent_policy_denied')
+  const kasAllowed = !list.unavailable(ACP_BACKEND_KAS) && !policyDenied
   const builtInUsable = kasAllowed && builtInOk
   const others = list.offered
     .filter(id => id !== KIRO_CLI && id !== ACP_BACKEND_KAS)
@@ -102,10 +102,10 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
     .filter((b): b is AcpBackendProbe => !!b && b.independent_setup === true)
 
   // "Bring your harness" starts on a harness saved before the first chat when it has a
-  // row here, else on Kiro CLI when it can run; otherwise nothing is picked.
+  // row here; otherwise nothing is picked. Kiro CLI is not offered: Kiro Crew no longer
+  // ships that harness, and a stored "kiro" runs on KAS, the built-in harness.
   const saved = cfgQ.data ? configuredAcpBackend(cfgQ.data) : ''
-  const savedHasRow = saved === KIRO_CLI ? kiroCliAllowed : others.some(b => b.id === saved)
-  const harnessDefault = savedHasRow ? saved : cliInstalled && kiroCliAllowed ? KIRO_CLI : ''
+  const harnessDefault = others.some(b => b.id === saved) ? saved : ''
   const [picked, setPicked] = useState<string | null>(null)
   const pick = picked ?? harnessDefault
   // Without a usable built-in harness, "Sign in to Kiro" has nothing to save: open on the list.
@@ -115,27 +115,18 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   const [savedId, setSavedId] = useState('')
 
   const otherProbe: AcpBackendProbe | undefined = others.find(b => b.id === pick)
-  const usable = pick === KIRO_CLI
-    ? cliInstalled && kiroCliAllowed
-    : !!otherProbe && configuredBackendCanStart(status, otherProbe)
+  const usable = !!otherProbe && configuredBackendCanStart(status, otherProbe)
   const nameOf = (id: string) => (id === BUILT_IN
     ? i18nT('pages.developer.kasBundleCard.engine_builtin')
-    : id === KIRO_CLI
-      ? i18nT('pages.developer.kasBundleCard.engine_kiro_cli')
-      : others.some(b => b.id === id) ? list.nameOf(id) : '')
+    : others.some(b => b.id === id) ? list.nameOf(id) : '')
   const savedProbe = others.find(b => b.id === savedId)
 
-  // The same two config keys Settings > Agent Harness writes: both for the built-in
-  // harness and for Kiro CLI on KAS, only `agent.acp_backend` for any other harness.
-  const savesTwoKeys = (id: string) => id === BUILT_IN || (id === KIRO_CLI && kasAllowed)
+  // The one config key Settings > Agent Harness writes: KAS for the built-in harness,
+  // the harness itself otherwise. KAS always runs Kiro Crew's own engine, so no
+  // `agent.kas_bundle` is written.
   const saveMut = useMutation({
     mutationFn: async (id: string) => {
-      if (savesTwoKeys(id)) {
-        await api.patchConfig('agent.acp_backend', ACP_BACKEND_KAS)
-        await api.patchConfig('agent.kas_bundle', id === BUILT_IN)
-      } else {
-        await api.patchConfig('agent.acp_backend', id)
-      }
+      await api.patchConfig('agent.acp_backend', id === BUILT_IN ? ACP_BACKEND_KAS : id)
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['kas-bundle'] })
@@ -146,12 +137,6 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
       void qc.resetQueries({ queryKey: ['kiro-usage'] })
     },
   })
-  const recheckCli = useMutation({
-    // A poll still in flight must not land after this answer and undo it.
-    onMutate: () => qc.cancelQueries({ queryKey: KIRO_PREREQUISITE_KEY }),
-    mutationFn: () => api.kiroPrerequisite('explicit'),
-    onSuccess: data => qc.setQueryData(KIRO_PREREQUISITE_KEY, data),
-  })
   // An other harness installed after the list was read: re-probe that one row,
   // the way the Settings list's Check again does.
   const recheckOther = useMutation({
@@ -160,7 +145,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
     mutationFn: (id: string) => api.acpBackendRecheck(id),
     onSuccess: ({ backend }) => applyRecheckedBackend(qc, backend),
   })
-  const recheckBusy = recheckCli.isPending || recheckOther.isPending
+  const recheckBusy = recheckOther.isPending
   // The harness list has its own notice in "Other harnesses"; these three fail open.
   const setupReadFailed = bundleQ.isError || cfgQ.isError || !!schemaError
   const retryReads = () => {
@@ -168,12 +153,10 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
     void cfgQ.refetch()
     void qc.refetchQueries({ queryKey: ['config-schema'] })
   }
-  const recheckError = recheckCli.error ?? recheckOther.error
+  const recheckError = recheckOther.error
   const recheck = () => {
-    recheckCli.reset()
     recheckOther.reset()
-    if (pick === KIRO_CLI) recheckCli.mutate()
-    else if (otherProbe) recheckOther.mutate(otherProbe.id)
+    if (otherProbe) recheckOther.mutate(otherProbe.id)
   }
 
   // No screen change while a save is in flight: its answer still lands, and a
@@ -181,7 +164,6 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   const goTo = (next: Screen) => {
     if (saveMut.isPending) return
     saveMut.reset()
-    recheckCli.reset()
     recheckOther.reset()
     setScreenSet(next)
   }
@@ -190,23 +172,22 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
     // One save at a time, whoever asks (a button or a sign-in landing): a second
     // one could land after it and replace the harness the person just picked.
     if (saveMut.isPending) return
+    // The built-in harness a policy denies would start no session: never "all set".
+    if (id === BUILT_IN && policyDenied) return
     try {
       await saveMut.mutateAsync(id)
     } catch {
       return
     }
     setSavedId(id)
-    onAnswer?.(id === BUILT_IN ? 'sign_in' : id === KIRO_CLI ? 'kiro_cli' : 'own_harness')
+    onAnswer?.(id === BUILT_IN ? 'sign_in' : 'own_harness')
     // The built-in harness is saved only once a Kiro sign-in is stored.
-    if (id === BUILT_IN) setScreenSet('ready')
-    else if (id === KIRO_CLI) setScreenSet(cliSignedIn ? 'ready' : 'kiro-cli-sign-in')
-    else setScreenSet('ready')
+    setScreenSet('ready')
   }
   // The pick is fixed while it is being saved, so the screens after it name what was saved.
   const choose = (id: string) => {
     if (saveMut.isPending) return
     saveMut.reset()
-    recheckCli.reset()
     recheckOther.reset()
     setPicked(id)
   }
@@ -229,13 +210,11 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
         // is drawn before the app. Continue stays the retry.
         message={outsideAppSaveFailureText(saveMut.error, screen === 'start'
           ? i18nT('components.firstRunHarnessSetup.sign_in_save_failed', {
-            button: failedId === KIRO_CLI
-              ? i18nT('components.firstRunHarnessSetup.continue_with_kiro_cli')
-              : i18nT('components.firstRunHarnessSetup.continue_with_kiro'),
+            button: i18nT('components.firstRunHarnessSetup.continue_with_kiro'),
           })
           // A harness saved as itself whose first-run setup was not recorded: the server says
-          // so, as in Settings. Only the first key answers that 503: a two-key save never wrote its second.
-          : (savesTwoKeys(failedId) ? null : setupMarkerErrorMessage(saveMut.error))
+          // so, as in Settings. The built-in harness (KAS) records no such marker.
+          : (failedId === BUILT_IN ? null : setupMarkerErrorMessage(saveMut.error))
             ?? i18nT('components.firstRunHarnessSetup.save_failed', { name: nameOf(failedId) }))}
       /></OutsideAppExit></RevealOnShow>
     : null
@@ -251,7 +230,11 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   // one, still has a way to retry (the flow itself shows nothing once signed in).
   const [landed, setLanded] = useState(false)
   const landedOnce = useRef(false)
-  const kiroContinue = landed || (crewSignedIn && signedInAtStart === true)
+  // The built-in engine signs in with the `KIRO_API_KEY` this gateway was given
+  // (`api_key_in_use`, owner only): no sign-in is needed, and one made here would
+  // replace the key with a stored account. Continue saves the harness and nothing else.
+  const keySignsIn = bundle?.api_key_in_use === true
+  const kiroContinue = keySignsIn || landed || (crewSignedIn && signedInAtStart === true)
   const onKiroSignedIn = () => {
     if (landedOnce.current) return
     landedOnce.current = true
@@ -272,7 +255,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   // ghost and title sit centered over the buttons. #36888: Back stays an arrow
   // at the top left of the sign-in box, outside the centered title; on the
   // code screen it returns to the sign-in choices. The first screen has no Back.
-  const backTo: Screen = screen === 'kiro-cli-sign-in' ? 'harness' : 'start'
+  const backTo: Screen = 'start'
   const codeStep = screen === 'start' && !!innerBack
   const header = (title: string, back = true) => (
     <div className="relative flex flex-col items-center text-center" data-testid="harness-setup-hero">
@@ -292,35 +275,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
     </div>
   )
 
-  if (screen === 'kiro-cli-sign-in' && status && !status.authenticated) {
-    return (
-      <SetupShell
-        {...aside}
-        footer={
-          <div className="flex items-center justify-end gap-3">
-            <KiroCliCheckAgain installed busy={recheckCli.isPending} onClick={recheck} />
-          </div>
-        }
-      >
-        {header(i18nT('components.firstRunHarnessSetup.kiro_cli_sign_in_title'))}
-        <p className="mt-2 text-center text-sm text-muted">{i18nT('components.firstRunHarnessSetup.kiro_cli_sign_in_body')}</p>
-        <div className="mt-4"><SignInCommands status={status} compact /></div>
-        <RevealOnShow when={recheckCli.error}>
-          <ErrorNotice
-            testId="harness-setup-recheck-error"
-            className="mt-4"
-            noHandoffReason="The harness just saved is Kiro CLI and it is not signed in, so an agent opened from this notice could not run."
-            message={recheckCli.error ? i18nT('components.kiroPrerequisiteGate.could_not_check_kiro_cli') : null}
-          />
-        </RevealOnShow>
-      </SetupShell>
-    )
-  }
-
-  // A kiro-cli sign-in that Check again reads as done lands on "ready".
-  // Kiro CLI picked here is the person's own choice, so "ready" offers no Kiro
-  // Crew sign-in on top of it: that prompt is for people left on kiro-cli by default.
-  if (screen === 'ready' || screen === 'kiro-cli-sign-in') {
+  if (screen === 'ready') {
     // A harness that signs in on its own is not ready until that sign-in is done,
     // which Kiro Crew cannot check: say what is left instead of "all set".
     const ownSignIn = !!(savedProbe?.auth?.signs_in_separately && savedProbe.auth.sign_in_remedy)
@@ -383,8 +338,6 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
     </Btn>
   )
   if (screen === 'start') {
-    // Kiro CLI already usable here: one click keeps it, as the list's Continue would.
-    const cliReady = cliSignedIn && kiroCliAllowed
     // The same look as the sign-in choices above them (ProviderButton, bare).
     const choiceClass = 'min-h-9 w-full justify-center rounded-lg px-3 text-[13px] font-medium'
     return (
@@ -397,7 +350,11 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
           {kiroContinue ? (
             <>
             {/* Says why there are no sign-in choices: the account this saves the built-in harness for. */}
-            {crewSignIn.data?.provider ? (
+            {keySignsIn ? (
+              <p className="m-0 mb-1 text-center text-sm text-muted" data-testid="harness-setup-signs-in-with-key">
+                {i18nT('components.firstRunHarnessSetup.signs_in_with_api_key')}
+              </p>
+            ) : crewSignIn.data?.provider ? (
               <p className="m-0 mb-1 text-center text-sm text-muted" data-testid="harness-setup-signed-in-as">
                 {i18nT('app.signed_in_with', { provider: providerLabelFromWire(crewSignIn.data.provider) })}
               </p>
@@ -427,18 +384,6 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
                   components={{ line: <span className="h-px flex-1 bg-border" aria-hidden="true" />, or: <span /> }}
                 />
               </div>
-              {cliReady ? (
-                <Btn
-                  type="button"
-                  className={choiceClass}
-                  disabled={saveMut.isPending}
-                  onClick={() => void save(KIRO_CLI)}
-                  data-testid="harness-setup-continue-with-kiro-cli"
-                >
-                  <HarnessLogo id={KIRO_CLI} size={16} />
-                  {i18nT('components.firstRunHarnessSetup.continue_with_kiro_cli')}
-                </Btn>
-              ) : null}
               <Btn
                 type="button"
                 className={choiceClass}
@@ -466,11 +411,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   }
 
   // ── harness: Bring your harness ──
-  // Kiro CLI is always listed first; missing, it shows how to install it.
-  const ids = [kiroCliAllowed ? KIRO_CLI : '', ...others.map(b => b.id)].filter(Boolean)
-  const kiroProbe: AcpBackendProbe = list.probe(KIRO_CLI)
-    ?? { id: KIRO_CLI, policy_id: KIRO_CLI, selectable: true, independent_setup: false, installed: 'missing',
-      missing_components: [], install_command: '', restart_required: false }
+  const ids = others.map(b => b.id)
   // A picked harness that is not usable yet re-reads in its own detail, after its
   // install steps, so the footer keeps its two actions.
   const checkAgain = (
@@ -515,11 +456,18 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
         <h1 className="m-0 text-2xl font-semibold tracking-tight text-text-strong">{title}</h1>
       </div>
       {/* What a Kiro sign-in alone gives, or why the built-in harness is not offered here. */}
-      <p className="mt-2 text-sm text-muted" data-testid="harness-setup-without-sign-in">
-        {builtInUsable
-          ? i18nT('components.firstRunHarnessSetup.without_sign_in')
-          : bundle?.host_unsupported || i18nT('components.firstRunHarnessSetup.without_sign_in')}
-      </p>
+      {policyDenied ? (
+        // The spawn's own refusal, verbatim: no harness here can start.
+        <p className="mt-2 text-sm text-text" role="status" data-testid="harness-setup-policy-denied">
+          {policyRefusal}
+        </p>
+      ) : (
+        <p className="mt-2 text-sm text-muted" data-testid="harness-setup-without-sign-in">
+          {builtInUsable
+            ? i18nT('components.firstRunHarnessSetup.without_sign_in')
+            : bundle?.host_unsupported || i18nT('components.firstRunHarnessSetup.without_sign_in')}
+        </p>
+      )}
       {/* No hand-off: the harness pick on this screen is unsaved. These reads fail
           open (the choices still show), so this only says some may be missing. */}
       <ErrorNotice
@@ -549,31 +497,8 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
         onSelect={choose}
         label={nameOf}
         detailId={id => `first-run-harness-${id}`}
-        detailTestId={id => (id === KIRO_CLI ? `first-run-harness-detail-${id}` : 'first-run-harness-detail-other')}
+        detailTestId={() => 'first-run-harness-detail-other'}
         row={id => {
-          if (id === KIRO_CLI) {
-            return {
-              icon: <HarnessLogo id={KIRO_CLI} size={16} />,
-              status: !cliInstalled
-                ? <Badge variant="muted">{i18nT('components.kiroPrerequisiteGate.agent_not_installed')}</Badge>
-                : cliSignedIn
-                  ? <Badge variant="ok">{i18nT('components.firstRunHarnessSetup.signed_in')}</Badge>
-                  : <Badge variant="muted">{i18nT('components.firstRunHarnessSetup.not_signed_in')}</Badge>,
-              detail: !cliInstalled
-                ? (
-                  <>
-                    <HarnessInstallDetail
-                      value={KIRO_CLI}
-                      name={i18nT('pages.developer.kasBundleCard.engine_kiro_cli')}
-                      probe={kiroProbe}
-                      prerequisite={status}
-                    />
-                    {checkAgain}
-                  </>
-                )
-                : undefined,
-            }
-          }
           const b = list.probe(id) as AcpBackendProbe
           const reason = status
             ? notReadyReason(status, b) ?? (configuredBackendCanStart(status, b) ? null : 'sandbox_blocked')

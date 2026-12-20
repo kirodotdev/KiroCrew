@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from kiro_prerequisite_helpers import _agents_dir_never_the_real_home  # noqa: F401
 from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 from kiro_prerequisite_helpers import _FakeRuntime, _make_executable, _no_audit
 from test_relay_client_lease import FakeLeaseService, answer
 
@@ -238,7 +239,7 @@ def test_the_model_catalog_is_keyed_by_the_profile(
 async def test_the_turn_gate_asks_the_file(workload: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from kiro_crew.dashboard import kiro_readiness
 
-    monkeypatch.setattr(kiro_readiness, "_kas_bundle_turn_sync", lambda *a: True)
+    monkeypatch.setattr(kiro_readiness, "_kas_turn_sync", lambda *a, **k: True)
     assert await kiro_readiness.kas_crew_signin_ready(None) is True
     workload.unlink()
     assert await kiro_readiness.kas_crew_signin_ready(None) is False
@@ -247,11 +248,9 @@ async def test_the_turn_gate_asks_the_file(workload: Path, monkeypatch: pytest.M
 def test_the_kas_route_counts_the_workload_as_crews_sign_in(
     workload: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from kiro_crew.acp import client, kas_route
+    from kiro_crew.acp import kas_route
 
-    monkeypatch.setattr(client, "_resolve_kiro_bin", lambda **kw: "/opt/kiro/kiro-cli")
-    monkeypatch.setattr(kas_route, "crew_entry_skips_launcher", lambda *a: True)
-    # The dashboard serves the engine's list on the relay Crew's sign-in starts.
+    # The dashboard serves the engine's list on the sign-in the next spawn starts on.
     assert kas_route.crew_sign_in_starts_spawn() is True
     # A bundle spawn is never told to sign in: the workload is its sign-in.
     assert kas_route.bundle_route_lacks_sign_in() is False
@@ -431,22 +430,21 @@ async def test_the_kiro_cli_probe_stays_kiro_clis_own_answer(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("backend", "usable", "bundle", "installed", "ready"),
+    ("backend", "usable", "installed", "ready"),
     [
-        ("kas", True, False, False, True),
-        ("kas", True, True, True, True),
-        ("kas", True, True, False, False),
-        ("kas", False, False, False, False),
-        ("kiro", True, False, False, False),
+        ("kas", True, True, True),
+        # Every KAS spawn runs Crew's own engine: with none installed the turn waits.
+        ("kas", True, False, False),
+        ("kas", False, True, False),
+        ("kiro", True, True, False),
     ],
-    ids=["relay", "bundle", "bundle-not-installed", "svid-expired", "kiro-cli"],
+    ids=["engine", "engine-not-installed", "svid-expired", "kiro-cli"],
 )
 async def test_a_kas_turn_is_ready_on_a_usable_svid_and_only_a_kas_turn(
     workload: Path,
     monkeypatch: pytest.MonkeyPatch,
     backend: str,
     usable: bool,
-    bundle: bool,
     installed: bool,
     ready: bool,
 ) -> None:
@@ -463,7 +461,6 @@ async def test_a_kas_turn_is_ready_on_a_usable_svid_and_only_a_kas_turn(
     )
     monkeypatch.setattr(members, "session_backend_pick", lambda key: None)
     monkeypatch.setattr(crewmate_harness, "route_pin", lambda cfg, key, pick: None)
-    monkeypatch.setattr(kas_bundle, "kas_spawn_takes_bundle", lambda agent, pin: bundle)
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: object() if installed else None)
     config = SimpleNamespace()
     assert await kiro_readiness.kas_crew_signin_ready("s1", None, config=config) is ready
@@ -645,7 +642,7 @@ async def test_a_fresh_pod_lets_teammates_in_when_chat_would_work(
 
     if not usable:
         workload.write_text(make_svid(exp=LONG_AGO), encoding="ascii")
-    monkeypatch.setattr(kiro_readiness, "_kas_turn_sync", lambda *a: kas_turn)
+    monkeypatch.setattr(kiro_readiness, "_kas_turn_sync", lambda *a, **k: kas_turn)
     # A fresh pod: kiro-cli never signed in, first-run setup never written.
     service = KiroPrerequisiteService(
         platform_name="linux",
@@ -713,7 +710,7 @@ async def test_off_a_workload_host_the_gate_keeps_kiro_clis_answer(
 
     monkeypatch.delenv(wi.ENV_MODE, raising=False)
 
-    def no(*a: Any) -> bool:
+    def no(*a: Any, **k: Any) -> bool:
         raise AssertionError("the turn route was read off a workload host")
 
     monkeypatch.setattr(kiro_readiness, "_kas_turn_sync", no)

@@ -140,9 +140,9 @@ def watch_document(cfg: Any) -> dict[str, Any]:
     subscribers like any other change.
 
     An ``agent.acp_backend`` that loads as Kiro CLI also says whether it is the
-    stored pick or the floor (``config.loader_builders.KIRO_CLI_PICK_STORED_ATTR``):
-    both read ``"kiro"``, and only the pick gets the gateway's start check
-    (``process_entry._watch_saved_kiro_pick``).
+    stored pick or the floor (``config.loader_builders.KIRO_CLI_PICK_STORED_ATTR``).
+    No load answers Kiro CLI any more (a stored ``"kiro"`` reads as KAS), so this
+    marks only a document a caller built by hand.
     """
     from kiro_crew.acp_backends import STORED_BACKEND_KIRO
     from kiro_crew.config.loader_builders import (

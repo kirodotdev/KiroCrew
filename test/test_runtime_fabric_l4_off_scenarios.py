@@ -301,7 +301,7 @@ def _shared_case(tmp_path: Any) -> dict[str, Any]:
             runtime = AcpRuntime(work_dir=tmp_path, sandbox_mode="standard", acp_backend=backend)
             runtime._process = object()  # type: ignore[assignment]
             runtime._agent_capabilities = {"sessionCapabilities": {"close": {}, "delete": {}}}
-            runtime._harness.relay_engine_version = "0.66.127"
+            runtime._harness.bundle_engine_version = "0.66.127"
             provider = AcpProvider(acp_backend=backend)
             handle = AcpSessionHandle("sess_5d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d", None, runtime)
             provider._client = AcpSessionProvider(handle, runtime)  # type: ignore[assignment]

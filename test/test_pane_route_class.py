@@ -43,7 +43,7 @@ Route = tuple[str, str]
 #: pane never reaches them (they stay deny-other in the baseline). The Computer Use
 #: live view's two routes start and pace a stream whose frames reach the host owner's
 #: own sockets only, so a pane relayed from another crew must not start one there. The
-#: desktop agent panel's seven routes start and stop work on the host's desktop, which
+#: desktop agent panel's eight routes start and stop work on the host's desktop, which
 #: only the person at that machine can watch.
 _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
     {
@@ -63,6 +63,7 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("POST", "/api/computer-use/desktop-agent/pause"),
         ("POST", "/api/computer-use/desktop-agent/resume"),
         ("POST", "/api/computer-use/desktop-agent/panel-input"),
+        ("POST", "/api/computer-use/desktop-agent/addressed"),
         # A Bot's chat app token is set on the machine running the gateway only, as
         # every channel settings save is (handlers/bot_channels.py).
         ("PUT", "/api/members/{slug}/channels/{kind}"),
@@ -70,6 +71,9 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # The crew_api_data preview reads items only after slot detail gives the host
         # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),
+        # The one-time Kiro CLI removal notice is the host owner's own read; a
+        # relayed pane never shows it, so it never dismisses it.
+        ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"),
     }
 )
 

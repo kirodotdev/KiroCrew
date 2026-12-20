@@ -58,7 +58,7 @@ def _names(record) -> list[str]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", [_WaitingKiro, _WaitingKas], ids=["kiro", "kas"])
+@pytest.mark.parametrize("provider", [_WaitingKas], ids=["kas"])
 async def test_the_turn_that_starts_an_app_chat_waits_for_its_servers_first(
     tmp_path, monkeypatch, provider
 ):
@@ -78,7 +78,7 @@ async def test_the_turn_that_starts_an_app_chat_waits_for_its_servers_first(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", [_WaitingKiro, _WaitingKas], ids=["kiro", "kas"])
+@pytest.mark.parametrize("provider", [_WaitingKas], ids=["kas"])
 async def test_an_app_chat_turn_on_a_live_session_does_not_wait(tmp_path, monkeypatch, provider):
     _registered_spec(tmp_path, monkeypatch)
 

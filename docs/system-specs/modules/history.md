@@ -322,7 +322,9 @@ takes positions from the yielded offsets.
 
 `ConversationLog.read_messages_chained_tail(key, limit)` answers the newest *limit*
 rows of `read_messages_chained` without building that index: it reads the end of
-the chain's newest file (the geometric tail read `recent` uses) and falls back to
+the chain's newest file (the geometric tail read `recent` uses, whose last growth
+reads the whole file when it is within the rotation budget, so a role-filtered
+`recent` never answers fewer rows than such a file holds) and falls back to
 the chained page read only when that file holds fewer than *limit* rows and the
 chain has other members. The open-tab restore reads a sidebar row's tail through
 it, so a row's boot cost follows the tail rather than the transcript.

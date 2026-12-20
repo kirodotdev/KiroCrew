@@ -4559,6 +4559,7 @@
       "other_agents_list_label": "Agentes de programación",
       "agent_installed": "Instalado",
       "agent_not_installed": "No instalado",
+      "agent_policy_denied": "Bloqueado por directiva",
       "agent_restart_needed": "Instalado, aún no activo",
       "agent_unverified": "Comprobación fallida",
       "agent_wrong_version": "Versión incorrecta",
@@ -5050,8 +5051,6 @@
         "skill_set_aside_body": "No coincidía con la habilidad integrada \"{{name}}\", así que la versión integrada tomó ese nombre. Tu copia se movió a {{path}} y ya no se carga. Para volver a usarla, cambia el nombre de esa carpeta por uno que no use ninguna habilidad integrada, sin el punto inicial.",
         "kas_telemetry_unconfirmed_title": "{{productName}} le pidió a KAS que desactivara la telemetría",
         "kas_telemetry_unconfirmed_body": "Tu telemetría de kiro-cli está desactivada, así que {{productName}} le pidió al motor KAS que también desactivara su telemetría. KAS no lo confirma, así que {{productName}} no puede comprobar que haya surtido efecto.",
-        "kiro_cli_on_kas_title": "Kiro CLI ahora funciona con Kiro Agent",
-        "kiro_cli_on_kas_body": "Kiro CLI ahora funciona con Kiro Agent, así que las sesiones nuevas ya usan Kiro Agent. Abre Harness del agente para guardar Kiro Agent como tu configuración.",
         "bots_follow_settings_harness_title": "Los Bots ahora usan {{harness}}",
         "bots_follow_settings_harness_body": "Los Bots ahora usan el agente elegido en Configuración → Harness del agente ({{harness}}), no Kiro Agent, salvo que un bot tenga su propio agente. El próximo mensaje de un bot inicia una conversación nueva. Para mantener un bot en Kiro Agent, configura Harness del agente en su Perfil → Ajustes en la página Bots.",
         "patrol_backing_off_title": "La patrulla sigue intentándolo, con menos frecuencia: sus ciclos siguen fallando",
@@ -8110,6 +8109,16 @@
       "retry": "Reintentar",
       "retry_failed": "El reintento no se inició ({{reason}})."
     },
+    "kiroCliRemovedNotice": {
+      "title": "{{productName}} ya no usa Kiro CLI",
+      "engine": "{{productName}} ahora incluye su propio motor Kiro Agent, así que ya no necesita ni usa Kiro CLI.",
+      "setup": "Tu configuración cambia en esta versión: una opción de Kiro CLI guardada ahora se ejecuta en Kiro Agent.",
+      "windows": "En Windows, una opción de Kiro CLI guardada ahora se ejecuta sin sandbox del sistema operativo, como todos los chats de Kiro Agent allí.",
+      "open_settings": "Abrir Agent Harness",
+      "got_it": "Entendido",
+      "dismiss_failed": "No se pudo guardar que leíste este aviso. Comprueba que {{productName}} está en ejecución y vuelve a intentarlo.",
+      "retry": "Reintentar"
+    },
     "kiroSignInNotice": {
       "sign_in_expired": "Inicio de sesión caducado.",
       "expired_detail": "Vuelve a iniciar sesión para reanudar las sesiones y el trabajo de los agentes.",
@@ -8657,13 +8666,9 @@
     "firstRunHarnessSetup": {
       "aside_headline": "Configura tu agente",
       "aside_body": "Inicia sesión en Kiro o usa tu harness. Cámbialo luego en Ajustes.",
-      "signed_in": "Sesión iniciada",
-      "not_signed_in": "Sin sesión iniciada",
       "set_up_later": "Configurar más tarde",
       "continue": "Continuar",
       "back": "Atrás",
-      "kiro_cli_sign_in_title": "Inicia sesión en Kiro CLI",
-      "kiro_cli_sign_in_body": "Ejecuta uno de estos comandos en una terminal y luego pulsa «Comprobar el inicio de sesión de nuevo».",
       "ready_title": "Todo listo",
       "one_more_step": "Un paso más",
       "ready_body": "Los chats nuevos usan {{name}}.",
@@ -8677,8 +8682,8 @@
       "bring_your_harness": "Usa tu propio harness",
       "without_sign_in": "Sin iniciar sesión en Kiro no tendrás el harness integrado ni los modelos de Kiro.",
       "sign_in_save_failed": "No se pudo terminar la configuración. Pulsa «{{button}}» para intentarlo de nuevo.",
-      "continue_with_kiro": "Continuar con Kiro",
-      "continue_with_kiro_cli": "Continuar con Kiro CLI"
+      "signs_in_with_api_key": "Los chats inician sesión con la KIRO_API_KEY configurada en esta puerta de enlace.",
+      "continue_with_kiro": "Continuar con Kiro"
     },
     "guideLinkNotice": {
       "unknown": "Este lugar no está en esta versión.",
@@ -13399,9 +13404,7 @@
         "claude_code_description": "Claude Code se ejecuta en este equipo. Usa tu inicio de sesión de Claude, no tu cuenta de Kiro.",
         "kiro_account_not_signed_in": "No has iniciado sesión",
         "kiro_account_signed_in_as": "Sesión iniciada como {{name}}",
-        "kiro_runs_on_kas": "Tu Kiro CLI ahora ejecuta Kiro Agent, así que las sesiones nuevas ya lo usan. Guarda Kiro Agent para que coincida.",
-        "kiro_runs_on_kas_save": "Guardar Kiro Agent como mi ajuste",
-        "kiro_runs_on_kas_saved": "Guardado: Kiro Agent.",
+        "kiro_runs_on_kas": "Tu Kiro CLI ahora ejecuta Kiro Agent, así que las sesiones nuevas ya lo usan.",
         "kiro_runs_on_kas_states": "Tu ajuste: {{saved}} · Las sesiones nuevas usan: {{running}}",
         "loading_configuration": "Cargando la configuración…",
         "mcp_concern_auto_approve": "Las reglas de aprobación automática que define tu archivo de configuración del agente — {{name}} no las aplica",
@@ -13519,6 +13522,7 @@
         "decisions_status_judged_by_small_model": "Juzgado por el modelo pequeño",
         "decisions_status_needs_scope": "Falta tu permiso",
         "decisions_status_off": "Apagado",
+        "decisions_status_too_slow": "Modelo muy lento",
         "decisions_point_status_sentence": "{{what}} {{status}}",
         "decisions_global": "Ajustes compartidos",
         "decisions_api_key_label": "Clave de API de Jev",
@@ -13634,6 +13638,11 @@
         "decisions_browser_images": "Enviar también capturas de la pestaña del navegador del agente",
         "decisions_browser_images_desc": "Activado por defecto en cuanto hay un modelo de decisión activo; desactívalo para que las capturas no salgan de este equipo. Envía una captura antes y después de un paso para comprobarlo, y una captura para encontrar un objetivo dibujado en un lienzo, que el esquema no puede ver. No se toma ninguna captura mientras haya un campo de contraseña en la página o mientras hayas tomado el control del navegador. Un endpoint de System One, alojado o en tu propio endpoint de SageMaker, acepta capturas; un modelo local recibe solo el esquema. En un endpoint de SageMaker empieza desactivado: actívalo tú para enviar capturas allí.",
         "decisions_browser_images_desc_summary": "Desactívalo para mantener las capturas de pantalla en este equipo.",
+        "decisions_point_voice_addressed": "Voz: lo que se dice a {{productName}}",
+        "decisions_what_voice_addressed": "Cuando {{productName}} escucha sin manos en el escritorio, indica si lo que oyó iba dirigido a él. Si el modelo está desactivado, es lento o no está seguro, solo se acepta lo que diga su nombre o responda enseguida a su pregunta.",
+        "decisions_desktop_text": "Enviar también lo que {{productName}} oye en el escritorio para que el modelo de decisiones sepa si iba dirigido a él",
+        "decisions_desktop_text_desc": "Envía lo que {{productName}} oye mientras escucha sin manos, su última frase y el nombre de la app en primer plano. Pueden ser otras personas hablando.",
+        "decisions_desktop_text_hint": "Lo que no va dirigido a él nunca se guarda. Si está desactivado, solo se acepta lo que diga su nombre o responda enseguida a su pregunta.",
         "decisions_provider_download_note": "La primera vez, {{productName}} descarga {{size}} de archivos del modelo y alrededor de 1 GB de software, y luego inicia el modelo por ti.",
         "decisions_provider_memory_cost": "Mientras está en marcha, {{name}} mantiene ocupados unos {{peak}} de memoria, incluso entre decisiones. Las demás sesiones y apps tienen eso de menos: cuando la memoria escasea, {{productName}} ejecuta menos subagentes a la vez y otro software de este equipo puede ir más lento. Elige Ningún modelo para liberarla.",
         "decisions_provider_ready": "Descargado. {{productName}} lo inicia cuando pulses el botón de abajo.",
@@ -13822,7 +13831,7 @@
         "stop_confirm_body": "Los agentes dejan de usar la clave. Vuelve a activarla desde «Usar una clave de API de Kiro».",
         "sign_in_kept": "Tu inicio de sesión de Kiro se mantiene, pero no se usa.",
         "saved_not_used": "Hay una clave de API guardada en esta máquina, pero no se usa.",
-      "sign_in_expired_body": "Los chats siguen usando tu clave de API. Inicia sesión de nuevo para usar tu cuenta de Kiro.",
+        "sign_in_expired_body": "Los chats siguen usando tu clave de API. Inicia sesión de nuevo para usar tu cuenta de Kiro.",
         "use_sign_in_instead": "Usar mi inicio de sesión",
         "could_not_change": "No se pudo cambiar la clave"
       },
@@ -23804,7 +23813,13 @@
       "status_done": "Hecho",
       "step_not_done": "No hecho",
       "step_count": "×{{n}}",
-      "voice_setup": "Configura la entrada de voz en Configuración"
+      "voice_setup": "Configura la entrada de voz en Configuración",
+      "take_heard_words": "Enviar «{{words}}»",
+      "not_sent": "No enviado",
+      "stop_listening": "Dejar de escuchar",
+      "stop_voice": "Dejar de leer",
+      "listening_ended": "Se dejó de escuchar",
+      "status_speaking": "Leyendo en voz alta"
     },
     "step": {
       "an_app": "una app",

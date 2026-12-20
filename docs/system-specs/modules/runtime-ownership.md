@@ -169,9 +169,9 @@ A chat start may pass a larger cap, and that is the one path that does: chat
 runtime sharing, on when the `runtime_fabric` feature preview is
 (`edition_locks.runtime_fabric_on`, read once at gateway start and frozen for the
 process; an LTS build keeps it off), or, with it off, when main's `chat_runtime_sharing`
-preview (ACP runtime sharing) is (`chat_runtime_sharing_enabled`). With Runtime Fabric on, that preview
-moves no KAS spawn onto the bundle route (`kas_route`, rule 1a; `chat_runtime_sharing_preview_on`
-answers False): a chat shares on the route it already takes. `acp.chat_runtime_sharing`
+preview (ACP runtime sharing) is (`chat_runtime_sharing_enabled`). With Runtime Fabric on, that
+preview is not read (`chat_runtime_sharing_preview_on` answers False), and a KAS chat shares on
+Crew's own engine, the one route every KAS spawn takes (`kas_route.OWN_ENGINE`). `acp.chat_runtime_sharing`
 supplies what this module deliberately does not decide. `chat_sharing_ineligible_reason`
 says WHICH sessions may share: the preview not turned off, a backend in
 `ACP_BACKENDS_CHAT_RUNTIME_SHARING` (asked separately from the subagent

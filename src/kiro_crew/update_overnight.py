@@ -260,16 +260,19 @@ async def retry_in_window(delay: float, window_end: float) -> float | None:
 
 
 def status_fields() -> dict[str, object]:
-    """``overnight_update_next_at``, ``overnight_update_tz`` and ``overnight_update_applies``.
+    """``overnight_update_next_at``, ``overnight_update_tz``, ``overnight_update_applies`` and
+    ``overnight_update_last`` (the record's ``result``, :func:`note_boot`; else ``None``).
 
-    BLOCKING (a file read, and the update effect's derivation).
+    BLOCKING (file reads, and the update effect's derivation).
     """
     name, zone = overnight_zone()
     trigger, _end = next_trigger(_wall(), zone, jitter_secs())
+    last = read_record().get("result")
     return {
         "overnight_update_next_at": datetime.fromtimestamp(trigger, tz=zone).isoformat(),
         "overnight_update_tz": name,
         "overnight_update_applies": applies(),
+        "overnight_update_last": last if isinstance(last, str) else None,
     }
 
 
@@ -334,17 +337,26 @@ def note_boot(running: str) -> str:
     on the version it left), else ``""``. That version is kept in the record's
     ``failed`` list, which the About page and the bell entry read; the next night
     tries it again, and a person's own restart or Update brings it in sooner.
+    The record also keeps ``settled_at`` and the ``result`` (``installed``, which
+    is logged, or ``not_installed``; none for a start on a third version).
     """
     record = read_record()
     target, source = record.get("to"), record.get("from")
     if not isinstance(target, str) or not target or record.get("settled"):
         return ""
     record["settled"] = True
+    record["settled_at"] = _wall()
     lost = ""
     if running == source and running != target:
         lost = target
+        record["result"] = "not_installed"
         record["failed"] = [v for v in _failed(record) if v != target][-_MAX_FAILED_VERSIONS + 1 :]
         record["failed"].append(target)
+    elif running == target:
+        record["result"] = "installed"
+        logger.info(
+            "Overnight update: now on %s (from %s, night %s)", target, source, record.get("night")
+        )
     try:
         _write_record(record)
     except OSError:
@@ -622,6 +634,27 @@ async def run_night(
             refusal or (target_refusal[1] if target_refusal else ""),
         )
         return "refused"
+    if relaunch and await asyncio.to_thread(update_boot_apply._headless_desktop):
+        # The next start installs this update before it serves, and refuses an
+        # installer it cannot fetch or verify. Stage and verify it now, while this
+        # gateway serves, so that refusal costs no restart; the start reuses the file.
+        from kiro_crew import update_next_start
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        try:
+            await desktop.prepare(running, expected_version=target)
+        except (desktop.DesktopUpdateError, OSError) as exc:
+            logger.warning(
+                "overnight update: the installer for %s could not be staged (%s); "
+                "not restarting, trying the next night",
+                target,
+                exc,
+            )
+            # Shown where the start's own refusal shows (``pending_apply_error``).
+            await asyncio.to_thread(
+                update_next_start.keep_error_unless_armed, str(exc) or type(exc).__name__
+            )
+            return "refused"
     if relaunch:
         logger.warning(
             "overnight update: restarting onto %s; the next start installs it before it serves",

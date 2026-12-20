@@ -6679,7 +6679,7 @@ Decision + lifecycle:
   `acp.kas_subagent_sharing.runtime_hosts_subagents` of the parent's own
   process: its handshake advertised `sessionCapabilities.close`
   (`AcpRuntime.can_release`), the engine recorded at its spawn
-  (`bundle_engine_version` or `relay_engine_version`) is at or above
+  (`bundle_engine_version`) is at or above
   `KAS_CHAT_SHARING_MIN_ENGINE`, it was not spawned in KAS machine mode nor under
   a looser `agent.sandbox` tier than a fresh start gets (`sandbox_tier_tightened`). Main
   also refuses a process the parent holds a chat-sharing lease on; this line does not
