@@ -1113,7 +1113,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     from kiro_crew.agent_sdk.spec_hooks_reproject import reproject_person_turn
 
     async def _claim_session(wait_if_busy: bool) -> tuple[Any, bool, bool]:
-        named = session_head.claim_source_for(_turn_runtime_source(turn), slot.memory_mode)
+        linked = getattr(slot, "_slack_linked", False) is True
+        named = session_head.claim_source_for(_turn_runtime_source(turn), slack_linked=linked)
         with person_turn_claim(_person_turn), session_head.claimed_for(named):
             return await state.sessions.get_or_create(
                 session_key,
@@ -1195,17 +1196,6 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             turn.is_new = is_new
             turn.resumed = resumed
             turn.client = client
-        # A linked Slack thread's turn never runs on a session that holds the
-        # dashboard's head: a prefetched or earlier-started one is re-opened here.
-        client, turn.is_new, turn.resumed = await session_head.reclaim_without_head(
-            state.sessions,
-            session_key,
-            _turn_runtime_source(turn),
-            (client, turn.is_new, turn.resumed),
-            _claim_after_person_reset,
-            lambda: _subagents_pending(state, session_key),
-        )
-        turn.client = client
         client, is_new, resumed = await reproject_claimed_session(
             state.sessions,
             session_key,

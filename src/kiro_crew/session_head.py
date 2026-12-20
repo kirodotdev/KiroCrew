@@ -27,7 +27,7 @@ no head and keeps every block in its message.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -68,57 +68,15 @@ def claim_source() -> str:
     return _CLAIM_SOURCE.get()
 
 
-def resumes_natively(memory_mode: object) -> bool:
-    """Whether a chat in *memory_mode* gets its engine session back when re-opened.
+def claim_source_for(source: str, *, slack_linked: bool) -> str:
+    """*source* as a dashboard claim names it: ``""`` for a chat with a linked Slack thread.
 
-    Only a persistent chat does (``session_allocation_parts.get_or_create``): a
-    Temporary or Incognito one comes back as a text replay, without its tool calls.
+    A reply typed in that thread runs in the chat's own slot, on its live session.
+    A head built there for a dashboard turn would still hold the dashboard's rules
+    when the reply's message brings Slack's, and only ending the session could take
+    it away. So such a chat is never claimed for the dashboard and never gets a head.
     """
-    return (memory_mode or "persistent") == "persistent"
-
-
-def claim_source_for(source: str, memory_mode: object) -> str:
-    """*source* as a claim names it for a chat in *memory_mode*: ``""`` for one that
-    does not resume natively, so it never holds a head it could not drop again
-    (:func:`reclaim_without_head`)."""
-    return source if resumes_natively(memory_mode) else ""
-
-
-async def reclaim_without_head(
-    sessions: Any,
-    session_key: str,
-    source: str,
-    claimed: tuple[Any, bool, bool],
-    claim: Callable[[], Awaitable[tuple[Any, bool, bool]]],
-    pending: Callable[[], Awaitable[bool]],
-) -> tuple[Any, bool, bool]:
-    """*claimed*, re-opened with no head when its turn's *source* is not the dashboard.
-
-    A turn typed in a linked Slack thread runs in the dashboard slot, so its claim
-    can be handed a session that already holds a head: the one the tab prefetched
-    for a dashboard turn, or one an earlier dashboard turn started. Called with the
-    lease held and *claim* claiming under :func:`claimed_for` this turn's source, so
-    the session loads again with no head and the resume message carries the agent
-    prompt and that interface's rules. Like a person's re-projection
-    (``spec_hooks_reproject.reproject_person_turn``) it never refuses the turn, and
-    it leaves a session whose sub-agent work is *pending* as it is. So is a session
-    that would not resume natively (a chat turned Temporary or Incognito after its
-    start): re-opening it would trade its tool history for a text replay.
-    """
-    provider = claimed[0]
-    if source == HEAD_SOURCE or getattr(provider, "session_head_held", False) is not True:
-        return claimed
-    if not resumes_natively(getattr(provider, "memory_mode", None)) or await pending():
-        return claimed
-    logger.info("%s: re-opening the session with no head for a %s turn", session_key, source)
-    await sessions.reset(session_key)
-    claimed = await claim()
-    # The reset recorded this task as the holder of the permit it popped; this
-    # claim's permit is the one its release is for.
-    adopt = getattr(sessions, "adopt_turn", None)
-    if callable(adopt):
-        adopt(session_key)
-    return claimed
+    return "" if slack_linked else source
 
 
 #: Closes the head. The managed stub it replaces told the model its instructions

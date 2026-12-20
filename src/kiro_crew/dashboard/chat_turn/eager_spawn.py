@@ -1393,7 +1393,8 @@ async def _spawn_admitted_prefetch(
             # The tab's own next turn is its person's, typed in the dashboard, so the
             # start it prefetches is marked as that turn's
             # (``kas_project_hooks.PERSON_TURN``, ``session_head.claimed_for``).
-            named = session_head.claim_source_for(session_head.HEAD_SOURCE, slot.memory_mode)
+            linked = getattr(slot, "_slack_linked", False) is True
+            named = session_head.claim_source_for(session_head.HEAD_SOURCE, slack_linked=linked)
             with person_turn_claim(True), session_head.claimed_for(named):
                 _provider, is_new, resumed = await sessions.get_or_create(
                     session_key,

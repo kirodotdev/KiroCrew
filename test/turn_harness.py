@@ -618,8 +618,6 @@ class _NoHooks:
 #: a mock reads truthy, and a turn asking "is a replay pending?" would hear yes.
 #: An async method's answer is what awaiting it gives.
 _SESSION_ANSWERS: dict[str, Any] = {
-    # A re-claim after a reset adopts the new permit (``reproject_person_turn``).
-    "adopt_turn": None,
     "aflush": None,
     # No agentSpawn hook ran, so none is kept.
     "agent_spawn_context": (),
