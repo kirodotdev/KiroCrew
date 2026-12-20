@@ -737,6 +737,7 @@ async def _resolve_view(
         session_key,
         str(getattr(slot, "agent", "") or ""),
         str(getattr(slot, "_app", "") or ""),
+        audit_tool="dashboard_save",
     )
     # The provider is read here, on the loop; the roots check the disk, so they are
     # computed with the read in one worker thread.

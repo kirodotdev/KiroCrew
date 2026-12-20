@@ -151,6 +151,105 @@ async def test_a_link_to_a_path_the_read_ceiling_denies_is_refused(monkeypatch, 
 
 
 @pytest.mark.asyncio
+async def test_a_denied_view_file_read_is_audited_as_dashboard_save(monkeypatch, store, tmp_path):
+    from kiro_crew import sel as sel_module
+
+    work, provider = _work(tmp_path)
+    (work / "secrets").mkdir()
+    page = work / "secrets" / "page.html"
+    page.write_bytes(_PAGE.encode("utf-8"))
+    _deny_under(monkeypatch, work / "secrets")
+    rows: list[dict[str, Any]] = []
+    fake = SimpleNamespace(log_governance_decision=lambda **kw: rows.append(kw))
+    monkeypatch.setattr(sel_module, "sel", lambda: fake)
+
+    status, _reply = await _save_with_provider(monkeypatch, provider, _body_with_file(page))
+
+    assert status == 400
+    assert [(r["tool_name"], r["scope"], r["item"], r["outcome"]) for r in rows] == [
+        ("dashboard_save", "filesystem.read", str(page), "denied")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_view_file_with_a_nul_is_refused_not_a_server_error(monkeypatch, store, tmp_path):
+    work, provider = _work(tmp_path)
+    (work / "page.html").write_bytes(_PAGE.encode("utf-8"))
+
+    status, reply = await _save_with_provider(
+        monkeypatch, provider, _body_with_file(str(work / "page.html") + "\x00")
+    )
+
+    assert (status, reply["error"]) == (400, dashboard_view_file.VIEW_FILE_UNREADABLE)
+    assert store.records == {}
+
+
+def test_a_link_swapped_after_the_check_reads_only_the_file_judged(tmp_path):
+    # The ceiling is asked of the OPENED file, so a swap between the path check and
+    # the read cannot hand over the bytes of a target the ceiling never judged.
+    work, provider = _work(tmp_path)
+    (work / "pub").mkdir()
+    (work / "pub" / "page.html").write_bytes(b"PUBLIC")
+    (work / "secrets").mkdir()
+    (work / "secrets" / "page.html").write_bytes(b"SECRET")
+    link = work / "cur"
+    try:
+        link.symlink_to(work / "pub", target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a symlink")
+    denied = str((work / "secrets").resolve())
+    calls: list[str] = []
+
+    def _allowed(path: str) -> bool:
+        calls.append(path)
+        if len(calls) == 2:
+            # The swap lands after the path in hand was judged.
+            link.unlink()
+            link.symlink_to(work / "secrets", target_is_directory=True)
+        return not path.startswith(denied)
+
+    html, refusal = dashboard_view_file.read_view_file(
+        str(link / "page.html"), dashboard_view_file.session_roots(provider), _allowed
+    )
+
+    assert (html, refusal) == ("PUBLIC", None)
+
+
+def test_a_windows_link_is_screened_before_anything_resolves_it(monkeypatch, tmp_path):
+    # A simulated Windows host: the linked-ancestor screen must run before any call
+    # that follows the link, which on Windows can reach a share the policy refuses.
+    work, provider = _work(tmp_path)
+    (work / "page.html").write_bytes(_PAGE.encode("utf-8"))
+    roots = dashboard_view_file.session_roots(provider)
+    order: list[str] = []
+    real_realpath = os.path.realpath
+
+    class _NT:
+        name = "nt"
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(os, attr)
+
+    def _realpath(path: Any, *a: Any, **k: Any) -> str:
+        order.append("realpath")
+        return real_realpath(path, *a, **k)
+
+    def _screen(_path: Any) -> None:
+        order.append("screen")
+        return None
+
+    monkeypatch.setattr(os.path, "realpath", _realpath)
+    monkeypatch.setattr(outbound_files, "os", _NT(), raising=False)
+    monkeypatch.setattr(outbound_files, "screen_windows_linked_ancestors", _screen)
+
+    assert dashboard_view_file.read_view_file(str(work / "page.html"), roots, _allow_all) == (
+        None,
+        dashboard_view_file.VIEW_FILE_UNREADABLE,
+    )
+    assert order and order[0] == "screen", order
+
+
+@pytest.mark.asyncio
 async def test_every_refused_path_answers_as_a_missing_file(monkeypatch, store, tmp_path):
     work, provider = _work(tmp_path)
     outside = tmp_path / "elsewhere.html"

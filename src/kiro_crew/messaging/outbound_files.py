@@ -100,7 +100,7 @@ import os
 import re
 import string
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -1260,6 +1260,7 @@ def read_admitted_file(
     read_cap: int,
     over_reason: str,
     over_detail: str,
+    opened_path_allowed: Callable[[str], bool] | None = None,
 ) -> bytes | Rejection:
     """The bytes of *path* if the single-file gate admits it, else a rejection.
 
@@ -1270,6 +1271,8 @@ def read_admitted_file(
     *read_cap*. A file over the cap is refused with *over_reason* and
     *over_detail*. *path* must already have passed :func:`local_path` and the
     caller's root lookup; nothing here checks what the bytes are.
+    *opened_path_allowed*, when given, is asked of the opened descriptor's real
+    path before any byte is read (``safe_read_file_bytes_nolink``).
     """
     try:
         # A linked ANCESTOR defeats local_destination's lexical UNC screen:
@@ -1323,6 +1326,7 @@ def read_admitted_file(
                 within_root=root.read_root if root is not None else None,
                 within_root_is_canonical=root.read_root_is_canonical if root is not None else False,
                 max_bytes=read_cap,
+                opened_path_allowed=opened_path_allowed,
             )
         except FileTooLargeError:
             return Rejection(dest, over_reason, over_detail)

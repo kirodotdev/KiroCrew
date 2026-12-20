@@ -14,9 +14,11 @@ held to the gate a channel already applies to a local file an agent names
    allocation (``outbound_files.session_scratch_root``). The browser snapshot root that
    ``approved_roots`` adds for pictures is not one: a page is not a screenshot.
 3. The operator's ``filesystem.read`` ceiling (POLICY ∩ PROFILE) must permit the
-   path, both as given and as it resolves on disk. The PreToolUse gate never judges
-   ``view_file`` (it reads only ``TARGET_PATH_KEYS``), so this reader asks
-   ``governance_reads.read_permitted`` itself, fail-closed.
+   path twice: as given, before anything touches the disk, and as the real path of
+   the OPENED descriptor, before a byte is read, so a link swapped between the two
+   cannot pass. The PreToolUse gate never judges ``view_file`` (it reads only
+   ``TARGET_PATH_KEYS``), so this reader asks ``governance_reads.read_permitted``
+   itself, fail-closed and SEL-audited.
 4. The rest is the channel gate's own single-file check,
    ``outbound_files.read_admitted_file``, in its order: the linked-ancestor and leaf
    link screens, ``security.is_sensitive_path``, and the read pinned to the opened
@@ -96,7 +98,8 @@ def read_view_file(
     outbound gate matches it); add ``short_path_name`` here if a Windows Bot's cwd is
     ever reported in that form.
     """
-    if not isinstance(raw, str) or not os.path.isabs(raw):
+    # A NUL names no file on any OS; refused here rather than raising further down.
+    if not isinstance(raw, str) or "\x00" in raw or not os.path.isabs(raw):
         return None, VIEW_FILE_UNREADABLE
     # A `.` or `..` part is refused, not collapsed: collapsing it before the link
     # checks can name a different file than the OS reaches through a linked folder.
@@ -109,9 +112,9 @@ def read_view_file(
     path = outbound_files.local_path(raw)
     if path is None:
         return None, VIEW_FILE_UNREADABLE
-    # The ceiling's patterns match lexically, so a link inside the root that points
-    # at a denied path is caught only on its real path: both spellings must pass.
-    if not (read_allowed(str(path)) and read_allowed(os.path.realpath(path))):
+    # The path as given, judged on its text: nothing resolves it first, so a link
+    # is never followed (on Windows, to a share) before the screens below run.
+    if not read_allowed(str(path)):
         return None, VIEW_FILE_UNREADABLE
     root = next((r for r in roots if lexically_within(str(path), r.lexical)), None)
     if root is None:
@@ -123,6 +126,9 @@ def read_view_file(
         MAX_VIEW_HTML_BYTES,
         outbound_files.REASON_OVER_FILE_BYTES,
         "over the page limit",
+        # The real path of the file actually opened: a folder link inside the root
+        # that reaches a denied path is caught here, with no window to swap it.
+        opened_path_allowed=read_allowed,
     )
     if isinstance(data, outbound_files.Rejection):
         if data.reason == outbound_files.REASON_OVER_FILE_BYTES:
