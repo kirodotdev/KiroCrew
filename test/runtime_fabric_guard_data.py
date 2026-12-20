@@ -644,7 +644,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_work", "_call_tool_inner"),
         ("kiro_crew.mcp_work", "_fit_answers"),
         ("kiro_crew.mcp_work", "_read_fields"),
-        ("kiro_crew.mcp_work", "_route_timeout"),
         ("kiro_crew.mcp_work", "_screen_file_item"),
         ("kiro_crew.mcp_work", "_write_deadline"),
         ("kiro_crew.probes.work_ledger", "_repeats_status"),

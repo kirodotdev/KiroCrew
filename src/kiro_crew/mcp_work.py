@@ -155,16 +155,6 @@ if TYPE_CHECKING:
     from kiro_crew.mcp_shared_calls import DeferredTool
 
 
-def _route_timeout() -> float:
-    """What a ledger read, ``work_brief`` and the rebuild wait: main's
-    :data:`_LEDGER_READ_TIMEOUT_S`; with the runtime fabric on, its route bound."""
-    if runtime_fabric_on():
-        from kiro_crew.mcp_work_eval import ROUTE_TIMEOUT_SECS  # noqa: PLC0415 -- on only
-
-        return ROUTE_TIMEOUT_SECS
-    return _LEDGER_READ_TIMEOUT_S
-
-
 def _write_deadline() -> float:
     """When every post of one write must be done: main's
     ``mcp_work_once.call_deadline``; with the runtime fabric on, the route bound."""
@@ -680,12 +670,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
 
             resp = read_for_eval(args, caller_key, from_ledger)
         elif from_ledger:
-            resp = _get(_READ_PATH, session_key=caller_key, timeout=_route_timeout())
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         else:
             resp = _get(
                 f"{_READ_PATH}?compact=true",
                 session_key=caller_key,
-                timeout=_route_timeout(),
+                timeout=_LEDGER_READ_TIMEOUT_S,
             )
         if resp.get("error"):
             if resp.get("code") not in _LEDGER_GATE_CODES:
@@ -732,7 +722,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     if name == "work_brief":
         # The brief route reads under the board lock the writes and the ledger read
         # take, so it waits as long as they do.
-        resp = _get(_BRIEF_PATH, session_key=caller_key, timeout=_route_timeout())
+        resp = _get(_BRIEF_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         if resp.get("error"):
             return _refusal("could not read your work brief", resp)
         brief = resp.get("brief") or {}
@@ -802,10 +792,10 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
             resp = _get(
                 f"{_READ_PATH}?{urlencode(query)}",
                 session_key=caller_key,
-                timeout=_route_timeout(),
+                timeout=_LEDGER_READ_TIMEOUT_S,
             )
         else:
-            resp = _get(_READ_PATH, session_key=caller_key, timeout=_route_timeout())
+            resp = _get(_READ_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         if resp.get("error"):
             return _refusal("could not read your work ledger", resp)
         if runtime_fabric_on() and resp.get("summary") is True:
@@ -819,12 +809,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return fit_ledger(resp, budget)
 
     if name == "work_ledger_rebuild":
-        if runtime_fabric_on():
-            from kiro_crew.mcp_work_eval import ROUTE_TIMEOUT_SECS  # noqa: PLC0415 -- on only
-
-            resp = _post(_REBUILD_PATH, {}, session_key=caller_key, timeout=ROUTE_TIMEOUT_SECS)
-        else:
-            resp = _post(_REBUILD_PATH, {}, session_key=caller_key)
+        resp = _post(_REBUILD_PATH, {}, session_key=caller_key)
         if resp.get("error"):
             return _write_refusal(
                 "could not rebuild the work ledger",

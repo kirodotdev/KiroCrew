@@ -546,11 +546,10 @@ kiro_crew.mcp_tools.table	ToolTable.validate	35720bf0a5417ded	main	?		kiro_crew.
 kiro_crew.mcp_tools.workflows	_step_receipt	0bcbdbbb76b8dee7	shaped	L5b-2	P3: a helper whose off branch returns main's literal (a new helper that returns the literal `''` off)			
 kiro_crew.mcp_tools.workflows	workflow_run	124a5289e08c0194	ungated	L5b-2	SAME (unread-rows-2.md row 53)	kiro_crew.mcp_tools.workflows:workflow_run	2a9231b2c3281b70	fe3d63edb6313106
 kiro_crew.mcp_work	_call_tool	ff4a38b9876a2b19	ungated	L8a	SAME (unread-rows-2.md row 54)	kiro_crew.mcp_work:_call_tool	92d9d4fe6fa16f4e	7583fd7b67da6563
-kiro_crew.mcp_work	_call_tool_inner	8ed50d5a30c95427	shaped	L8a	P3: a helper whose off branch returns main's literal (_route_timeout() is _LEDGER_READ_TIMEOUT_S off (mcp_work.py:158-165); the return annotation is wider only)	kiro_crew.mcp_work:_call_tool_inner	b778d5049b3d4837	5c2bfc47beb15254
+kiro_crew.mcp_work	_call_tool_inner	78696ab821ea2b9d	shaped	L8a	P3: a helper whose off branch returns main's literal (_write_deadline() is mcp_work_once.call_deadline() off (mcp_work.py:158-165); the return annotation is wider only)	kiro_crew.mcp_work:_call_tool_inner	b778d5049b3d4837	5c2bfc47beb15254
 kiro_crew.mcp_work	_fit_answers	323a3e23daaee4de	main	L8a		kiro_crew.mcp_work:_fit_answers	323a3e23daaee4de	e3b0c44298fc1c14
 kiro_crew.mcp_work	_read_fields	1cd8f65ec61b7329	shaped	L8a	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return _READ_FIELDS`: main's constant, main's call, or its input unchanged)			
 kiro_crew.mcp_work	_read_query	db9aef335d1d652c	ungated	L8a	SAME (unread-rows-2.md row 55)	kiro_crew.mcp_work:_read_query	8959abd0e4a0cebc	704670778a8511ca
-kiro_crew.mcp_work	_route_timeout	4230df5b2765c058	shaped	L8a	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return _LEDGER_READ_TIMEOUT_S`: main's constant, main's call, or its input unchanged)			
 kiro_crew.mcp_work	_screen_file_item	b517b57cb0448819	main	L8a		kiro_crew.mcp_work:_screen_file_item	b517b57cb0448819	e3b0c44298fc1c14
 kiro_crew.mcp_work	_write_deadline	d425a8f3baef8159	shaped	L8a	P3: off it returns mcp_work_once.call_deadline(), main's argument at each write call (main mcp_work.py:694, 765, 794, 832)			
 kiro_crew.mcp_work_tool_list	_base_tool_definitions	704bd4849a779e49	shaped	L2	equals main once single-use locals are inlined	kiro_crew.mcp_work_tool_list:_base_tool_definitions	6c0a1a0ec3f77551	b1d2232fe1077f66

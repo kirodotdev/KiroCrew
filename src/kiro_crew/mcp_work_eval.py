@@ -331,10 +331,10 @@ def evaluate_with(script: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
 
 # ── mcp_work's runtime-fabric half: what its seams call with the switch on ──
 
-#: How long one call waits for its ledger route with the runtime fabric on. A route
-#: waits its turn on the board's lock behind every other write to it; the call runs
-#: on the step pool (``offload_calls``), so a long wait holds no one else up. Under the
-#: loop's stuck-step bound (``DEFERRED_STEP_STUCK_SECS``, 60 s).
+#: How long one write may take with the runtime fabric on (:func:`write_deadline`, and
+#: a settle's record post). The call runs on the step pool (``offload_calls``), whose
+#: stuck-step bound (``DEFERRED_STEP_STUCK_SECS``, 60 s) answers a longer step retry
+#: while its write may still land. A read waits main's ``mcp_work._LEDGER_READ_TIMEOUT_S``.
 ROUTE_TIMEOUT_SECS = 55.0
 
 #: ``work_ledger_read``'s filters the fabric adds to main's five.
@@ -388,7 +388,7 @@ def read_for_eval(args: dict[str, Any], caller_key: str, from_ledger: bool) -> d
         return mcp_work._get(
             f"{mcp_work._READ_PATH}?compact=true",
             session_key=caller_key,
-            timeout=ROUTE_TIMEOUT_SECS,
+            timeout=mcp_work._LEDGER_READ_TIMEOUT_S,
         )
     query: dict[str, Any] = {"events": 0}
     if args.get("item_id") is not None:
@@ -396,7 +396,7 @@ def read_for_eval(args: dict[str, Any], caller_key: str, from_ledger: bool) -> d
     return mcp_work._get(
         f"{mcp_work._READ_PATH}?{urlencode(query)}",
         session_key=caller_key,
-        timeout=ROUTE_TIMEOUT_SECS,
+        timeout=mcp_work._LEDGER_READ_TIMEOUT_S,
     )
 
 
@@ -449,7 +449,7 @@ def ledger_eval(
             # The item's own events only: no whole-board ``accept_batch``.
             f"{mcp_work._READ_PATH}?{urlencode({'item_id': item_id, 'batch': 'false'})}",
             session_key=caller_key,
-            timeout=ROUTE_TIMEOUT_SECS,
+            timeout=mcp_work._LEDGER_READ_TIMEOUT_S,
         )
         rows = one.get("items") or [] if not one.get("error") else []
         events = rows[0].get("events") or [] if rows and isinstance(rows[0], dict) else []

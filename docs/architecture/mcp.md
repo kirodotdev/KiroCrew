@@ -2140,12 +2140,14 @@ gateway start). With it off each is main's:
   fabric's `RankedStepPool`, a person's first. Off, a buffered call waits as long as its
   caller does on every server; on, `kirocrew-secrets` bounds it at
   `PENDING_CALL_WAIT_MAX_SECONDS` (2560 s).
-  A `kirocrew-work` gateway route waits as on main off: the ledger read, `work_brief` and
-  the rebuild up to `_LEDGER_READ_TIMEOUT_S` (30 s), each write (`work_report`,
-  `work_ledger_record`) inside `mcp_work_once.call_deadline` (65 s, each post at most
-  `POST_TIMEOUT_S`, 30 s). On, the call runs on the step pool, so every route waits
-  `mcp_work.ROUTE_TIMEOUT_SECS` (55 s) and a write ends inside the same 55 s
-  (`_write_deadline`), under `DEFERRED_STEP_STUCK_SECS` (60 s).
+  A `kirocrew-work` gateway read waits as on main, off and on: the ledger read,
+  `work_brief`, `accept_eval`'s read and the rebuild up to `_LEDGER_READ_TIMEOUT_S`
+  (30 s). Off, each write (`work_report`, `work_ledger_record`, `work_ask_record`) ends
+  inside `mcp_work_once.call_deadline` (65 s, each post at most `POST_TIMEOUT_S`, 30 s).
+  On, the call runs on the step pool, so a write ends inside
+  `mcp_work_eval.ROUTE_TIMEOUT_SECS` (55 s, `_write_deadline`, 30 s a post), under
+  `DEFERRED_STEP_STUCK_SECS` (60 s), past which a step is answered retry while its write
+  may still land.
   Off still differs from main in these ways:
   - gatewayd's per-session tables hold their bound but drop as described in
     [mcp-gateway-daemon-lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md):
@@ -8506,8 +8508,9 @@ another, 133.6 s for the last at a 50 ms gateway, past the engine's connect time
 per-session policy cache holds `_FABRIC_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions with the switch on (off, main's
 `_EXCLUDED_TOOLS_CACHE_MAX`, 256), a whole fleet, under one lock, so a list or call of a session that resolved once does not read
 the gateway again; a read that failed or was refused is never cached. With the switch on these servers report their
-parked calls in flight (`StdioServer.inflight`: a server that offloads reports); off, a server reports only when it declares `reports_inflight`, as on main. On, `kirocrew-work`'s routes wait
-`mcp_work.ROUTE_TIMEOUT_SECS` (55 s, under `DEFERRED_STEP_STUCK_SECS`); off, main's 30 s.
+parked calls in flight (`StdioServer.inflight`: a server that offloads reports); off, a server reports only when it declares `reports_inflight`, as on main. `kirocrew-work`'s reads wait main's
+30 s, on and off; on, a write ends inside `mcp_work_eval.ROUTE_TIMEOUT_SECS` (55 s, under
+`DEFERRED_STEP_STUCK_SECS`).
 The SEL `completed`/`failed` row `call_tool_with_logging` writes for a
 blocking tool at return is written for a deferred one by the DRIVER, through
 `DeferredTool.on_settled`, after the dispatch thread has ruled out a cancel --
