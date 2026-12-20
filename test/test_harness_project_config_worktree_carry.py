@@ -22,6 +22,7 @@ import pytest
 import kiro_crew.project_hooks_consent as consent
 from conftest import requires_symlinks
 from kiro_crew.agent_sdk import project_config_gate as gate
+from kiro_crew.atomic_write import rename_with_retry
 
 _GIT = [
     "git",
@@ -127,6 +128,8 @@ def test_a_relative_paths_worktree_starts_too(tmp_path):
     # As ``worktree.useRelativePaths`` writes both links.
     admin = repo / ".git" / "worktrees" / "wt"
     (admin / "gitdir").write_text(os.path.relpath(wt / ".git", admin) + "\n", encoding="utf-8")
+    # Git for Windows hides ``.git``, and a hidden file cannot be opened for "w".
+    (wt / ".git").unlink()
     (wt / ".git").write_text(f"gitdir: {os.path.relpath(admin, wt)}\n", encoding="utf-8")
     assert not _held(wt)
 
@@ -319,13 +322,13 @@ def test_a_cli_hold_with_no_config_now_still_keeps_the_folder_off(tmp_path):
     wt = _worktree(repo, tmp_path / "wt")
     plugin = wt / ".opencode"
     saved = tmp_path / "saved-opencode"
-    plugin.rename(saved)
-    (wt / "opencode.json").rename(tmp_path / "saved-opencode.json")
+    rename_with_retry(plugin, saved)
+    rename_with_retry(wt / "opencode.json", tmp_path / "saved-opencode.json")
 
     consent.set_choice(wt, False)
 
-    saved.rename(plugin)
-    (tmp_path / "saved-opencode.json").rename(wt / "opencode.json")
+    rename_with_retry(saved, plugin)
+    rename_with_retry(tmp_path / "saved-opencode.json", wt / "opencode.json")
     assert _refused(wt), "a hold given while the config was absent still holds it"
 
 

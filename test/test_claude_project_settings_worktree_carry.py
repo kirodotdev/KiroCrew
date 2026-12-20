@@ -137,6 +137,8 @@ def test_a_relative_paths_worktree_starts_too(tmp_path):
     # As ``worktree.useRelativePaths`` writes both links.
     admin = repo / ".git" / "worktrees" / "wt"
     (admin / "gitdir").write_text(os.path.relpath(wt / ".git", admin) + "\n", encoding="utf-8")
+    # Git for Windows hides ``.git``, and a hidden file cannot be opened for "w".
+    (wt / ".git").unlink()
     (wt / ".git").write_text(f"gitdir: {os.path.relpath(admin, wt)}\n", encoding="utf-8")
 
     assert _held(wt) == set()
@@ -219,13 +221,18 @@ def test_a_git_file_symlink_is_not_followed_for_reading(tmp_path, monkeypatch):
     link.mkdir()
     (link / ".git").symlink_to(target)
     opened: list[str] = []
-    real_open = Path.open
+    real_open, real_path_open = os.open, Path.open
 
-    def _spy(self, *args, **kwargs):
+    def _spy(path, *args, **kwargs):
+        opened.append(os.path.realpath(path))
+        return real_open(path, *args, **kwargs)
+
+    def _path_spy(self, *args, **kwargs):
         opened.append(os.path.realpath(self))
-        return real_open(self, *args, **kwargs)
+        return real_path_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", _spy)
+    monkeypatch.setattr(os, "open", _spy)
+    monkeypatch.setattr(Path, "open", _path_spy)
     assert checkout_of(link) is None
     assert os.path.realpath(target) not in opened
 

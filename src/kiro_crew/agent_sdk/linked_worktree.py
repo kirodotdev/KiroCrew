@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from kiro_crew.bounded_read import bounded_read_regular_file
+
 __all__ = ["checkout_of"]
 
 #: git writes one short line to each of these files; anything longer is not git's.
@@ -31,8 +33,7 @@ def _pointer_line(path: Path) -> str:
     """
     if path.is_symlink() or not path.is_file():
         raise OSError(f"{path.name} is not a regular file")
-    with path.open("rb") as fh:
-        raw = fh.read(_MAX_POINTER_BYTES + 1)
+    raw = bounded_read_regular_file(str(path), _MAX_POINTER_BYTES + 1)
     if len(raw) > _MAX_POINTER_BYTES:
         raise OSError(f"{path.name} is too long to be git's")
     return raw.decode("utf-8").strip()
