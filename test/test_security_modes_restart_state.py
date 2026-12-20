@@ -253,7 +253,7 @@ class TestAPickBeforeTheRestoreWins:
             approve_for_me_keys(state).add(session)
             setattr(state, ctr._PICKS_ATTR, {session})
             entry = ctr.HeldMode(KEY, "approve_for_me", session, True)
-            await ctr._restore_or_report(state, (entry,))
+            await ctr._restore(state, (entry,))
             assert session in approve_for_me_keys(state)
         finally:
             await _settle(state)

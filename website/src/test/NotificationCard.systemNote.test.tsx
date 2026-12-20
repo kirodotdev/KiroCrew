@@ -150,6 +150,19 @@ describe('a gateway-written note', () => {
     expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
   })
 
+  // Many chats a restart turned off share one note: the one-chat title, a counted body.
+  it.each([
+    ['trust_turned_off_in_chats', 'trust_turned_off_by_restart'],
+    ['reads_turned_off_in_chats', 'reads_turned_off_by_restart'],
+  ] as const)('renders the %s copy with its count', async (id, titleId) => {
+    await i18next.changeLanguage('zh-CN')
+    renderWithProviders(<NotificationCard n={note({ title: 'English title', body: 'English body', i18n: { id, params: { count: 149 } } })} />)
+    const copy = zh.components.notifications.systemNote
+    const body = copy[`${id}_body_other`].replace('{{count}}', '149').replaceAll('{{productName}}', 'Kiro Crew')
+    expect(screen.getByText(copy[`${titleId}_title`])).toBeInTheDocument()
+    expect(screen.getByText(body.slice(0, 140))).toBeInTheDocument()
+  })
+
   // Auto-approve that a restart kept: one shared title, a body for a grant with no end and one with time left.
   it.each([
     ['auto_approve_kept_until_stop', {}],
