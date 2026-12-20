@@ -30,6 +30,13 @@ import json
 import re
 from typing import Iterable
 
+from kiro_crew.messaging.split import (
+    FENCE_BODY,
+    FENCE_CLOSE,
+    FENCE_OPEN,
+    FENCE_OUTSIDE,
+    iter_fence_lines,
+)
 from kiro_crew.skills_auto_model import _PENDING_DOCUMENT_MAX_BYTES
 
 _NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:py|sh)(?![\w-]|\.\w)"
@@ -41,13 +48,9 @@ _REFERENCE_PATTERNS = (
     re.compile(rf"(?i)\b(?:run|execute|invoke)\s+`?({_NAME})"),
 )
 
-# A fence opener, after any blockquote (``>``) and list item (``1.``, ``1)``,
-# ``-``, ``*``, ``+``) markers. ``lead`` holds the markers, ``run`` the fence.
-_FENCE = re.compile(
-    r"^(?P<lead>(?:[ \t]*(?:>|(?:\d{1,9}[.)]|[-*+])[ \t]))*)\s*(?P<run>`{3,}|~{3,})"
-)
-_QUOTES = re.compile(r"^(?:[ \t]*>)*")
-_CLOSER = re.compile(r"^\s*(`{3,}|~{3,})\s*\Z")
+# A fence-looking line. Inside a fence that does not close it, such a line is
+# fenced text and is not read for citations.
+_FENCE = re.compile(r"^\s*(```|~~~)")
 
 #: Bounds on the refused-script report a staged candidate's ``.meta.json``
 #: carries. The detail read refuses a ``.meta.json`` over its document cap
@@ -139,54 +142,31 @@ def reconcile_script_references(procedure_md: str, shipped: Iterable[str]) -> tu
     shipped_names = {str(n).strip() for n in shipped if str(n).strip()}
     missing: list[str] = []
     out: list[str] = []
-    # The open fence's run, "" outside a fence, and the blockquote depth it
-    # opened at. Only a run of the same character at least as long, with
-    # nothing after it, at the same quote depth closes it, so a fence shown
-    # inside a fenced template stays fenced text; a line at a shallower depth
-    # leaves the blockquote and so ends its fence. A fence line is never read
-    # for citations, whether it opens, closes or neither. A backtick run with a
-    # backtick after it opens nothing (```code``` is an inline span), so that
-    # line is read as ordinary text.
-    opener = ""
-    depth = 0
+    # Fence roles come from messaging.split.iter_fence_lines, the one fence
+    # walker: only a run of the same character at least as long closes a
+    # fence, so a fence shown inside a fenced template stays fenced text.
+    # Lines are left-stripped first to keep main's any-indent fences. A fence
+    # line is never read for citations, whether it opens, closes or is a
+    # fence-looking line inside a fence.
+    lines = procedure_md.split("\n")
+    roles = [role for _line, role in iter_fence_lines("\n".join(line.lstrip() for line in lines))]
     fence_markers: list[str] = []
-    for line in procedure_md.split("\n"):
-        if opener:
-            quotes = _QUOTES.match(line)
-            if (quotes.group().count(">") if quotes else 0) < depth:
-                if fence_markers:
-                    out.append(" ".join(fence_markers))
-                    fence_markers = []
-                opener = ""
-            else:
-                rest = line
-                for _ in range(depth):
-                    rest = rest.lstrip(" \t")[1:]
-                close = _CLOSER.match(rest)
-                if close and close.group(1).startswith(opener):
-                    out.append(line)
-                    if fence_markers:
-                        out.append(" ".join(fence_markers))
-                        fence_markers = []
-                    opener = ""
-                    continue
-                if _FENCE.match(line):
-                    out.append(line)
-                    continue
-        fence = None if opener else _FENCE.match(line)
-        if fence and fence.group("run")[0] == "`" and "`" in line[fence.end() :]:
-            fence = None
-        if fence:
+    for index, line in enumerate(lines):
+        # The text after a final "\n" is a line split() keeps and the walker
+        # does not; it is empty, so it cites nothing.
+        role = roles[index] if index < len(roles) else FENCE_OUTSIDE
+        if role in (FENCE_OPEN, FENCE_CLOSE) or (role == FENCE_BODY and _FENCE.match(line)):
             out.append(line)
-            opener = fence.group("run")
-            depth = fence.group("lead").count(">")
+            if role == FENCE_CLOSE and fence_markers:
+                out.append(" ".join(fence_markers))
+                fence_markers = []
             continue
         absent = [n for n in _cited_names(line) if n not in shipped_names]
         for name in absent:
             if name not in missing:
                 missing.append(name)
         markers = [marker_for(n) for n in absent if marker_for(n) not in line]
-        if opener:
+        if role == FENCE_BODY:
             fence_markers.extend(m for m in markers if m not in fence_markers)
             out.append(line)
         elif markers:

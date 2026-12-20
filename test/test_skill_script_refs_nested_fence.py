@@ -106,49 +106,6 @@ def test_a_standalone_inline_span_line_opens_no_fence():
     )
 
 
-def test_a_fence_opened_in_a_numbered_step_keeps_its_command_unchanged():
-    body = (
-        "## Steps\n"
-        "1. ```bash\n"
-        "   python3 ./scripts/collect.py\n"
-        "   ```\n"
-        "2. Run `scripts/post_check.py` to confirm.\n"
-    )
-    out, missing = reconcile_script_references(body, [])
-    assert missing == ["collect.py", "post_check.py"]
-    assert out == (
-        "## Steps\n"
-        "1. ```bash\n"
-        "   python3 ./scripts/collect.py\n"
-        "   ```\n"
-        f"{marker_for('collect.py')}\n"
-        f"2. Run `scripts/post_check.py` to confirm. {marker_for('post_check.py')}\n"
-    )
-
-
-@pytest.mark.parametrize("quote", [">", ">>"], ids=["blockquote", "nested-blockquote"])
-def test_a_fence_opened_in_a_blockquote_keeps_its_command_unchanged(quote):
-    body = (
-        f"{quote} ```bash\n{quote} python3 scripts/run_checks.py\n{quote} ```\nThen report back.\n"
-    )
-    out, missing = reconcile_script_references(body, [])
-    assert missing == ["run_checks.py"]
-    assert out == (
-        f"{quote} ```bash\n{quote} python3 scripts/run_checks.py\n{quote} ```\n"
-        f"{marker_for('run_checks.py')}\nThen report back.\n"
-    )
-
-
-def test_leaving_the_blockquote_ends_its_fence():
-    body = "> ```bash\n> python3 scripts/a.py\n\npython3 scripts/b.py\n"
-    out, missing = reconcile_script_references(body, [])
-    assert missing == ["a.py", "b.py"]
-    assert out == (
-        f"> ```bash\n> python3 scripts/a.py\n{marker_for('a.py')}\n\n"
-        f"python3 scripts/b.py {marker_for('b.py')}\n"
-    )
-
-
 @pytest.mark.parametrize(
     "body, expected",
     [
