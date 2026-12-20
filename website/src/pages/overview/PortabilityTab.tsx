@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react'
+import { Trans } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { Download, Upload, FileArchive, AlertCircle, CheckCircle, Loader2 } from 'lucide-react'
 import { Card, CardTitle } from '../../components/ui'
@@ -9,6 +10,7 @@ import InfoTip from '../../components/InfoTip'
 import { escapeInvisibleChars } from '../../components/redactionPrimitives'
 
 import { i18nT } from '../../i18n/t'
+import { settingsPath } from '../../components/settingsPath'
 import { fmtBytes, fmtDateTime, fmtList, fmtNumber } from '../../i18n/format'
 import { noteStaleOwnerResponse } from '../../api/staleOwnerSignal'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -35,6 +37,14 @@ interface ImportResult {
   chats?: string[]
   /** The archive's MCP server list was skipped (`mcp_server_list_skipped`). */
   mcpSkipped?: boolean
+  /** The held security settings line's values (`import_security_settings_kept`). */
+  keptSecurity?: KeptSecurityLine
+}
+
+/** What the held security settings line names, already in words. */
+interface KeptSecurityLine {
+  keys: string
+  files: string
 }
 
 /** Non-empty strings only; anything else a stored record holds is dropped. */
@@ -47,9 +57,12 @@ export function readCarriedImportResult(): ImportResult | null {
   try {
     const raw: unknown = JSON.parse(sessionStorage.getItem(IMPORT_RESULT_KEY) ?? 'null')
     if (!raw || typeof raw !== 'object') return null
-    const { msg, warnings, errors, chats, mcpSkipped } = raw as { msg?: unknown; warnings?: unknown; errors?: unknown; chats?: unknown; mcpSkipped?: unknown }
+    const { msg, warnings, errors, chats, mcpSkipped, keptSecurity } = raw as { msg?: unknown; warnings?: unknown; errors?: unknown; chats?: unknown; mcpSkipped?: unknown; keptSecurity?: { keys?: unknown; files?: unknown } }
     if (typeof msg !== 'string' || !msg) return null
-    return { msg, warnings: storedStrings(warnings), errors: storedStrings(errors), chats: storedStrings(chats), mcpSkipped: mcpSkipped === true }
+    const kept = keptSecurity && typeof keptSecurity.keys === 'string' && typeof keptSecurity.files === 'string'
+      ? { keys: keptSecurity.keys, files: keptSecurity.files }
+      : undefined
+    return { msg, warnings: storedStrings(warnings), errors: storedStrings(errors), chats: storedStrings(chats), mcpSkipped: mcpSkipped === true, keptSecurity: kept }
   } catch {
     return null
   }
@@ -396,6 +409,7 @@ export default function PortabilityTab() {
   const [exportChatsSkipped, setExportChatsSkipped] = useState('')
   const [importWarnings, setImportWarnings] = useState<string[]>(carried?.warnings ?? [])
   const [importMcpSkipped, setImportMcpSkipped] = useState(carried?.mcpSkipped === true)
+  const [importKeptSecurity, setImportKeptSecurity] = useState<KeptSecurityLine | undefined>(carried?.keptSecurity)
   const [importErrors, setImportErrors] = useState<string[]>(carried?.errors ?? [])
   const [preview, setPreview] = useState<Manifest | null>(null)
   const [previewError, setPreviewError] = useState('')
@@ -494,6 +508,7 @@ export default function PortabilityTab() {
     setImportStatus({ type: 'idle', msg: '' })
     setImportWarnings([])
     setImportMcpSkipped(false)
+    setImportKeptSecurity(undefined)
     setImportErrors([])
     setChatLines([])
     if (!file) return
@@ -534,6 +549,7 @@ export default function PortabilityTab() {
     setImportStatus({ type: 'loading', msg: i18nT('pages.overview.portabilityTab.importing') })
     setImportWarnings([])
     setImportMcpSkipped(false)
+    setImportKeptSecurity(undefined)
     setImportErrors([])
     setChatLines([])
     const fd = new FormData()
@@ -616,21 +632,21 @@ export default function PortabilityTab() {
           warnings.push(i18nT('pages.overview.portabilityTab.import_config_documents_kept_unsettled'))
         }
         const mcpSkipped = summary.mcp_server_list_skipped === true
-        const keptSecurity = keptSecuritySettings(summary.security_settings_kept)
-        if (keptSecurity.length) {
-          // The files the config-only keys now live in; config.json when none says.
-          const files = distinctNames(summary.security_settings_kept_files)
-            .filter((name) => name === 'config.json' || name === 'config.local.json')
-          warnings.push(i18nT('pages.overview.portabilityTab.import_security_settings_kept', {
-            keys: fmtList(heldSettingNames(keptSecurity)),
-            channels: i18nT('settings.tabs.channels.label'),
-            files: fmtList(files.length ? files : ['config.json']),
-          }))
-        }
+        const keptKeys = keptSecuritySettings(summary.security_settings_kept)
+        // The files the config-only keys now live in; config.json when none says.
+        const keptFilesNamed = distinctNames(summary.security_settings_kept_files)
+          .filter((name) => name === 'config.json' || name === 'config.local.json')
+        const keptSecurity: KeptSecurityLine | undefined = keptKeys.length
+          ? {
+              keys: fmtList(heldSettingNames(keptKeys)),
+              files: fmtList(keptFilesNamed.length ? keptFilesNamed : ['config.json']),
+            }
+          : undefined
         const msg = i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count: importedItemCount(summary.items) })
         const chats = [...templateLines, ...chatImportLines(summary)]
         setImportWarnings(warnings)
         setImportMcpSkipped(mcpSkipped)
+        setImportKeptSecurity(keptSecurity)
         setImportErrors(errors)
         setChatLines(chats)
         setImportStatus({ type: 'ok', msg })
@@ -648,7 +664,7 @@ export default function PortabilityTab() {
           // Said before the reload, so the page does not just blink: the full
           // result is re-shown from sessionStorage once the next load mounts.
           setImportStatus({ type: 'ok', msg: i18nT('pages.overview.portabilityTab.import_reloading_display_settings') })
-          carryImportResult({ msg, warnings, errors, ...(chats.length ? { chats } : {}), ...(mcpSkipped ? { mcpSkipped } : {}) })
+          carryImportResult({ msg, warnings, errors, ...(chats.length ? { chats } : {}), ...(mcpSkipped ? { mcpSkipped } : {}), ...(keptSecurity ? { keptSecurity } : {}) })
           window.location.reload()
         }
       } else {
@@ -974,7 +990,7 @@ export default function PortabilityTab() {
             ))}
           </div>
         )}
-        {(importWarnings.length > 0 || importMcpSkipped) && (
+        {(importWarnings.length > 0 || importMcpSkipped || importKeptSecurity) && (
           <div className="flex flex-col items-start">
             {importMcpSkipped && (
               <div role="status" data-testid="portability-import-warning" className="mt-3 text-[12px] inline-flex items-start gap-1 text-warn">
@@ -988,6 +1004,18 @@ export default function PortabilityTab() {
               </div>
             )}
             {importWarnings.map((w, i) => <WarnLine key={i} msg={w} testId="portability-import-warning" />)}
+            {importKeptSecurity && (
+              <div role="status" data-testid="portability-import-warning" className="mt-3 text-[12px] inline-flex items-start gap-1 text-warn">
+                <AlertCircle size={12} className="mt-0.5 shrink-0" />
+                <span>
+                  <Trans
+                    i18nKey="pages.overview.portabilityTab.import_security_settings_kept"
+                    values={{ ...importKeptSecurity, channels: i18nT('settings.tabs.channels.label') }}
+                    components={{ channelsLink: <Link to={settingsPath({ tab: 'channels' })} className="underline hover:text-accent transition-colors" /> }}
+                  />
+                </span>
+              </div>
+            )}
           </div>
         )}
       </Card>

@@ -8615,7 +8615,7 @@
         "held_setting_tailscale": "Tailscale access",
         "held_setting_tools": "auto-approved tools",
         "held_setting_unsandboxed_exec": "commands that run outside the sandbox",
-        "import_security_settings_kept": "This install kept its own security settings, so a backup cannot loosen them: {{keys}}. To use the archive's values, set them again in Settings, in Settings → {{channels}} for chat channels, or in {{files}}.",
+        "import_security_settings_kept": "This install kept its own security settings, so a backup cannot loosen them: {{keys}}. To use the archive's values, set them again in Settings, in Settings → <channelsLink>{{channels}}</channelsLink> for chat channels, or in {{files}}.",
         "import_config_documents_kept_unreadable": "This install kept its own config files as they are because its config could not be read, so the archive's settings were not restored. Fix the config, then import again.",
         "import_config_documents_kept_unsettled": "This install kept its own config files as they are because the archive's security settings could not be matched to its own, so the archive's settings were not restored.",
         "import_mcp_server_list_open": "Add servers",

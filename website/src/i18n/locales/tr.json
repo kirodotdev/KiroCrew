@@ -16954,7 +16954,7 @@
         "held_setting_tailscale": "Tailscale erişimi",
         "held_setting_tools": "otomatik onaylanan araçlar",
         "held_setting_unsandboxed_exec": "korumalı alan dışında çalışan komutlar",
-        "import_security_settings_kept": "Bu kurulum kendi güvenlik ayarlarını korudu, böylece bir yedek onları gevşetemez: {{keys}}. Arşivdeki değerleri kullanmak için bunları yeniden ayarlayın: Ayarlar'da, sohbet kanalları için Ayarlar → {{channels}} bölümünde veya Ayarlar'da görünmeyenler için {{files}}'da.",
+        "import_security_settings_kept": "Bu kurulum kendi güvenlik ayarlarını korudu, böylece bir yedek onları gevşetemez: {{keys}}. Arşivdeki değerleri kullanmak için bunları yeniden ayarlayın: Ayarlar'da, sohbet kanalları için Ayarlar → <channelsLink>{{channels}}</channelsLink> bölümünde veya Ayarlar'da görünmeyenler için {{files}}'da.",
         "import_config_documents_kept_unreadable": "Bu kurulumun yapılandırması okunamadığı için yapılandırma dosyaları olduğu gibi korundu, bu yüzden arşivdeki ayarlar geri yüklenmedi. Yapılandırmayı düzeltin, ardından yeniden içe aktarın.",
         "import_config_documents_kept_unsettled": "Arşivin güvenlik ayarları bu kurulumunkilerle eşleştirilemediği için yapılandırma dosyaları olduğu gibi korundu, bu yüzden arşivdeki ayarlar geri yüklenmedi.",
         "import_mcp_server_list_open": "Sunucu ekle",

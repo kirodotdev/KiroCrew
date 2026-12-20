@@ -14771,7 +14771,7 @@
         "held_setting_tailscale": "Tailscale 접근",
         "held_setting_tools": "자동 승인되는 도구",
         "held_setting_unsandboxed_exec": "샌드박스 밖에서 실행되는 명령",
-        "import_security_settings_kept": "이 설치는 백업이 보안 설정을 느슨하게 하지 못하도록 자체 보안 설정을 유지했습니다: {{keys}}. 아카이브의 값을 사용하려면 다시 설정하세요: 설정에서, 채팅 채널은 설정 → {{channels}}에서, 설정에 없는 항목은 {{files}}에서 설정합니다.",
+        "import_security_settings_kept": "이 설치는 백업이 보안 설정을 느슨하게 하지 못하도록 자체 보안 설정을 유지했습니다: {{keys}}. 아카이브의 값을 사용하려면 다시 설정하세요: 설정에서, 채팅 채널은 설정 → <channelsLink>{{channels}}</channelsLink>에서, 설정에 없는 항목은 {{files}}에서 설정합니다.",
         "import_config_documents_kept_unreadable": "이 설치의 설정을 읽을 수 없어 설정 파일을 그대로 유지했으므로 아카이브의 설정은 복원되지 않았습니다. 설정을 고친 뒤 다시 가져오세요.",
         "import_config_documents_kept_unsettled": "아카이브의 보안 설정을 이 설치의 설정에 맞출 수 없어 설정 파일을 그대로 유지했으므로 아카이브의 설정은 복원되지 않았습니다.",
         "import_mcp_server_list_open": "서버 추가",

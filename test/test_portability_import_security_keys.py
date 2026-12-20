@@ -1098,3 +1098,55 @@ def test_a_replace_without_config_documents_takes_no_config_lock(tmp_path):
 
     assert "full replace" in summary["items"]
     assert json.loads((dotfiles / "config.json").read_text()) == {"agent": {"sandbox": "strict"}}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_a_base_only_replace_takes_no_lock_on_a_read_only_overlay(tmp_path):
+    """The swap installs only config.json, so an overlay linked into a read-only
+    directory is neither locked nor touched, as on main."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {}}))
+    mount = tmp_path / "mount"
+    mount.mkdir()
+    (mount / "config.local.json").write_text(json.dumps({"agent": {"sandbox": "strict"}}))
+    (mc / "config.local.json").symlink_to(mount / "config.local.json")
+    mount.chmod(0o500)
+    try:
+        if os.access(mount, os.W_OK):
+            pytest.skip("this user writes any directory (root)")
+        summary = _import(
+            mc, _zip(tmp_path / "a.zip", {"config.json": {"agent": {"model": "m"}}}), "replace"
+        )
+    finally:
+        mount.chmod(0o700)
+
+    assert "full replace" in summary["items"]
+    assert json.loads((mc / "config.json").read_text())["agent"]["model"] == "m"
+    assert _effective(mc)["agent"]["sandbox"] == "strict"
+
+
+def test_a_sealed_config_pending_removal_is_still_compared(tmp_path, monkeypatch):
+    """Where the sandbox seals config.json, a removal on disk is pending and the gateway
+    still loads the endorsed copy: the import compares against that copy."""
+    from kiro_crew.config import loosening_provenance
+
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    endorsed = json.dumps({"agent": {"sandbox": "strict"}}).encode()
+    real_leaf = loosening_provenance.leaf_for
+
+    def _leaf(path: Path) -> str | None:
+        return "config.json" if path == mc / "config.json" else real_leaf(path)
+
+    def _reconciled(leaf: str, path: Path, read=None) -> bytes | None:
+        return endorsed if path == mc / "config.json" else (read(path) if path.exists() else None)
+
+    monkeypatch.setattr(loosening_provenance, "leaf_for", _leaf)
+    monkeypatch.setattr(loosening_provenance, "reconciled_bytes", _reconciled)
+
+    summary = _import(
+        mc, _zip(tmp_path / "a.zip", {"config.json": {"agent": {"sandbox": "auto"}}}), "replace"
+    )
+
+    assert summary["security_settings_kept"] == ["agent.sandbox"]

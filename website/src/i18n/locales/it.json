@@ -15539,7 +15539,7 @@
         "held_setting_tailscale": "accesso Tailscale",
         "held_setting_tools": "strumenti approvati automaticamente",
         "held_setting_unsandboxed_exec": "comandi fuori dalla sandbox",
-        "import_security_settings_kept": "Questa installazione ha mantenuto le proprie impostazioni di sicurezza, così un backup non può allentarle: {{keys}}. Per usare i valori dell'archivio, impostali di nuovo: in Impostazioni, in Impostazioni → {{channels}} per i canali di chat, o in {{files}} per quelle che Impostazioni non mostra.",
+        "import_security_settings_kept": "Questa installazione ha mantenuto le proprie impostazioni di sicurezza, così un backup non può allentarle: {{keys}}. Per usare i valori dell'archivio, impostali di nuovo: in Impostazioni, in Impostazioni → <channelsLink>{{channels}}</channelsLink> per i canali di chat, o in {{files}} per quelle che Impostazioni non mostra.",
         "import_config_documents_kept_unreadable": "Questa installazione ha mantenuto i propri file di configurazione così com'erano perché la sua configurazione non era leggibile, quindi le impostazioni dell'archivio non sono state ripristinate. Correggi la configurazione e importa di nuovo.",
         "import_config_documents_kept_unsettled": "Questa installazione ha mantenuto i propri file di configurazione così com'erano perché le impostazioni di sicurezza dell'archivio non si potevano allineare alle sue, quindi le impostazioni dell'archivio non sono state ripristinate.",
         "import_mcp_server_list_open": "Aggiungi server",

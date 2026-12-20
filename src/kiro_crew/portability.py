@@ -419,7 +419,7 @@ def _hold_back_security_settings(
     for name in ("config.json", "config.local.json"):
         # Only a file this install has: the holdback loads a missing one the way the
         # runtime does (an empty but present ``config.json`` still loads).
-        if not os.path.lexists(mc / name):
+        if not _config_document_present(mc / name):
             continue
         try:
             live[name] = read_config_for_update(mc / name)
@@ -463,6 +463,23 @@ _KEPT_REASONS = {
     _KEPT_UNREADABLE: "this install's config could not be read; fix it, then import again",
     _KEPT_UNSETTLED: "the archive's security settings could not be matched to this install's",
 }
+
+
+def _config_document_present(path: Path) -> bool:
+    """Whether the loader reads a document at *path*: where the sandbox seals the file,
+    its endorsed copy counts even when the file on disk is gone (a pending removal is
+    not in force); elsewhere, a file there. A read that fails counts as present, so the
+    caller's own read reports it."""
+    from kiro_crew.config import loosening_provenance
+    from kiro_crew.config.loader_document import _config_text_bytes
+
+    leaf = loosening_provenance.leaf_for(path)
+    if leaf is None:
+        return os.path.lexists(path)
+    try:
+        return loosening_provenance.reconciled_bytes(leaf, path, _config_text_bytes) is not None
+    except (OSError, UnicodeDecodeError):
+        return True
 
 
 def _keep_live_config_documents(snap: Path, names: Iterable[str]) -> None:
@@ -1201,10 +1218,16 @@ def apply_import_zip(
                 # documents (a `config set --local` locks the overlay's own sidecar),
                 # and only when this swap installs one: a Replace that leaves the config
                 # alone needs no lock, so a read-only config location does not fail it.
-                staged = ("config.json", "config.local.json")
-                if any(n in vetted_settings and (snap / n).is_file() for n in staged):
-                    swap_guard.enter_context(config_write_lock(mc / "config.json"))
-                    swap_guard.enter_context(config_write_lock(mc / "config.local.json"))
+                staged = [
+                    n
+                    for n in ("config.json", "config.local.json")
+                    if n in vetted_settings and (snap / n).is_file()
+                ]
+                # Per document: the one this swap installs, so a document it leaves
+                # alone (an overlay on a read-only mount) does not fail the import.
+                for name in staged:
+                    swap_guard.enter_context(config_write_lock(mc / name))
+                if staged:
                     _hold_back_security_settings(snap, mc, vetted_settings, summary, mode)
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:

@@ -14771,7 +14771,7 @@
         "held_setting_tailscale": "Tailscale アクセス",
         "held_setting_tools": "自動承認されるツール",
         "held_setting_unsandboxed_exec": "サンドボックス外で動くコマンド",
-        "import_security_settings_kept": "このインストールは自身のセキュリティ設定を保持しました。バックアップで緩められないようにするためです: {{keys}}。アーカイブの値を使うには、もう一度設定してください: 設定で、チャットチャネルは 設定 → {{channels}} で、設定に表示されないものは {{files}} で設定します。",
+        "import_security_settings_kept": "このインストールは自身のセキュリティ設定を保持しました。バックアップで緩められないようにするためです: {{keys}}。アーカイブの値を使うには、もう一度設定してください: 設定で、チャットチャネルは 設定 → <channelsLink>{{channels}}</channelsLink> で、設定に表示されないものは {{files}} で設定します。",
         "import_config_documents_kept_unreadable": "このインストールの設定を読み取れなかったため、設定ファイルはそのまま保持され、アーカイブの設定は復元されていません。設定を修正してから、もう一度インポートしてください。",
         "import_config_documents_kept_unsettled": "アーカイブのセキュリティ設定をこのインストールの設定に合わせられなかったため、設定ファイルはそのまま保持され、アーカイブの設定は復元されていません。",
         "import_mcp_server_list_open": "サーバーを追加",

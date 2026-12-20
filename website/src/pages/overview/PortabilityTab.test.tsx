@@ -536,6 +536,9 @@ describe('PortabilityTab restoring browser settings', () => {
       + "To use the archive's values, set them again in Settings, in Settings → Messaging Channels for chat channels, "
       + 'or in config.local.json.',
     )
+    // The channels place is a link to that Settings tab, not only its name.
+    expect(within(line).getByRole('link', { name: 'Messaging Channels' }).getAttribute('href'))
+      .toContain('channels')
   })
 
   it('says on the page that the archive MCP server list was skipped', async () => {
