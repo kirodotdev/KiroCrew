@@ -1,7 +1,7 @@
 """``spawn_run`` / ``spawn_sub_agents`` ``mcp_servers``: what a sub-agent run carries.
 
 Pinned here: a run on the default agent keeps ``kirocrew-core`` plus what the call
-names; a named agent and a member's run are unchanged; a run never gets more than
+names; a named agent and a Bot's run are unchanged; a run never gets more than
 its parent; off the positive backend set a list is refused and the default keeps
 every server and says so; both tools carry the argument in their MCP schema and
 tell the model to name servers on the first call; the run is told what it lacks.
@@ -160,6 +160,45 @@ def test_both_spawn_tools_say_which_child_an_omitted_list_narrows(name):
     assert "or it is a Bot's run" in text
     assert "any other child keeps its agent's servers" in text
     assert "Never more than this session has" in text
+
+
+def _omitted_list_text(tool: str) -> str:
+    """What *tool* tells the model an omitted ``mcp_servers`` gives, spaces folded."""
+    from kiro_crew.mcp_tools.catalog.workflows import schemas as workflow_schemas
+    from kiro_crew.mcp_tools.control_parts.schemas import schemas as control_schemas
+    from kiro_crew.mcp_tools.spawn_parts.schemas import schemas as spawn_schemas
+
+    if tool == "workflow_run":
+        listed = workflow_schemas()
+    elif tool == "task_run":
+        listed = control_schemas(names_only=True)
+    else:
+        listed = spawn_schemas(names_only=True)
+    row = next(t for t in listed if t["name"] == tool)
+    if tool in ("spawn_run", "spawn_sub_agents"):
+        return " ".join(row["inputSchema"]["properties"]["mcp_servers"]["description"].split())
+    return " ".join(row["description"].split())
+
+
+@pytest.mark.parametrize(
+    "tool, kind",
+    [
+        ("spawn_run", "subagent"),
+        ("spawn_sub_agents", "subagent"),
+        ("task_run", "step"),
+        ("workflow_run", "step"),
+    ],
+)
+def test_the_bots_run_a_text_names_is_the_start_that_carries_a_bots_id(tool, kind):
+    """The start each ``mcp_servers`` text says keeps every server as "a Bot's run" is
+    ``start_default``'s *member*: the Bot's id the run's record carries (``member_id``;
+    a crew member is a Bot). The same default-agent start without it is narrowed."""
+    from kiro_crew import automated_mcp_scope as scope
+
+    assert kind in (scope.KIND_SUBAGENT, scope.KIND_STEP)
+    assert "it is a Bot's run" in _omitted_list_text(tool)
+    assert scope.start_default(kind, DEFAULT) is not None
+    assert scope.start_default(kind, DEFAULT, member="bot") is None
 
 
 @pytest.fixture

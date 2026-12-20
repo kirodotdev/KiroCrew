@@ -86,8 +86,9 @@ def start_default(
 
     A worker's default is ``worker_mcp_selection.takes_default``'s, a Bot's own
     worker's (*crew*) included: its kit is what a list or a grant is checked against.
-    Any other start for a Bot (*crew*) or a member's run (*member*) takes none. With the
-    Runtime Fabric off no start takes one: every server, as on main.
+    Any other start for a Bot takes none: *crew* names the Bot whose own worker a child
+    is, *member* the Bot whose run it is (the record's ``member_id``; a crew member is a
+    Bot). With the Runtime Fabric off no start takes one: every server, as on main.
     """
     if not runtime_fabric_on():
         return None

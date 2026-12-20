@@ -56,7 +56,7 @@ async def spawn_mcp_scope(
 ) -> tuple[Any, dict[str, Any], web.Response | None]:
     """``(execution, receipt, refusal)`` for a run spawned with *raw* ``mcp_servers``.
 
-    A run with nothing named on an agent the person wrote, and a member's run, come
+    A run with nothing named on an agent the person wrote, and a Bot's run, come
     back unchanged with no receipt. *refusal* is a 400 naming the code
     (``unknown_mcp_server``, ``mcp_selection_unsupported``, ``invalid_field_type``).
     With the runtime fabric off the run comes back unchanged: main reads no
