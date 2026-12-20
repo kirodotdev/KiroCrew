@@ -4,7 +4,8 @@
   sessions one engine serves when no number is stored, and that a person's own
   engine holds that many of the person's chats, with one sign-in client for them.
 - learn-cron-dashboard.md: a Stop of a live bound worker files nothing, so its item
-  is left to the stall wake after the quiet window, on the patrol's interval.
+  is left to the stall wake after the quiet window, on the patrol's interval; the
+  "not resumed" rule names worker recovery as its subject.
 - resource-protection.md, row ``macOS memory (none)``: what the fabric lifts on macOS
   where chats share engines, and the agent budget's width there.
 
@@ -23,6 +24,11 @@ _SPECS = _ROOT / "docs" / "system-specs" / "modules"
 
 def _text(path: Path) -> str:
     return " ".join(path.read_text(encoding="utf-8").split())
+
+
+def _defines_test(test_file: str, name: str) -> bool:
+    source = (_ROOT / "test" / test_file).read_text(encoding="utf-8")
+    return re.search(rf"^def {name}\(", source, re.MULTILINE) is not None
 
 
 def test_runtime_ownership_states_how_far_one_engine_death_reaches() -> None:
@@ -58,10 +64,10 @@ def test_learn_cron_dashboard_leaves_a_plain_stop_to_the_stall_wake() -> None:
     hint = "update learn-cron-dashboard.md, the Stop passage of worker recovery"
     assert f"`DEFAULT_STALE_WINDOW_SECS` ({int(DEFAULT_STALE_WINDOW_SECS)} s)" in text, hint
     assert f"`PATROL_INTERVAL_SECS`, {PATROL_INTERVAL_SECS} s" in text, hint
+    assert "so worker recovery does not resume it" in text, hint
     cited = "test_a_plain_stop_on_an_idle_worker_that_did_not_die_tells_nothing"
     assert f"`{cited}`" in text, hint
-    pinned = (_ROOT / "test" / "test_worker_recovery_stop_told.py").read_text(encoding="utf-8")
-    assert re.search(rf"^def {cited}\(", pinned, re.MULTILINE), "the cited test is gone"
+    assert _defines_test("test_worker_recovery_stop_told.py", cited), "the cited test is gone"
 
 
 def test_resource_protection_names_the_macos_lifts_and_the_budget_width() -> None:

@@ -593,14 +593,17 @@ and tells the item; a `_resume` that fires with the switch off (one scheduled be
 it went off, the replay after a restart, a parked signed-out worker) does the same
 after its item read and sends nothing. With the switch on, a bound turn a Stop already
 ended (`_stop_pressed` at the choke point, for every note in `_NOTE_REASON`) takes the
-same path as reason `stopped` (`WHY`: "a Stop ended the turn"), so it is never resumed; a
-report that misses is tried again by a `_resume` with that reason, which sends nothing.
+same path as reason `stopped` (`WHY`: "a Stop ended the turn"), so worker recovery does
+not resume it; a report that misses is tried again by a `_resume` with that reason, which
+sends nothing.
 That is worker recovery's rule only. A Stop that ends a live turn with no death files
 nothing (`test_a_plain_stop_on_an_idle_worker_that_did_not_die_tells_nothing`), so, as on
 main, the item goes stale once `DEFAULT_STALE_WINDOW_SECS` (900 s) pass with no report
 (from its last report, or its creation), the conductor's `work-ledger` patrol
 (`PATROL_INTERVAL_SECS`, 300 s) wakes the conductor with `reason=stall` and `worker=idle`
-(`ledger_wake.stall_brief`), and the conductor may send the step again.
+(`ledger_wake.stall_brief`), and the conductor may send the step again: on one Linux
+machine the wake came 873 s after the Stop in every mode, and the conductor sent the
+step again on main and with the switch on (with it off, it chose not to).
 A start that fails after a Stop (`retries_start`) goes the same way. A Stop on the idle
 worker while it waits (a due resume, a held throttle retry, the sign-in wait) goes to
 `_Recovery.stop_waits` from `stop_held`. It records the turn count it stopped (`stop_turns`) even when it
