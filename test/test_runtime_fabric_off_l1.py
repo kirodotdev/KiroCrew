@@ -63,7 +63,7 @@ def test_off_a_stored_sharing_preview_logs_nothing_at_the_freeze(monkeypatch, ca
 @pytest.mark.parametrize(
     "fabric, expected",
     [
-        # B=41b3bb88f3c value: [tenants_bucket(n) for n in (10, 11, 33, 65, 500)]
+        # MAIN_BASE value: [tenants_bucket(n) for n in (10, 11, 33, 65, 500)]
         ("0", ["8-10", "11+", "11+", "11+", "11+"]),
         ("1", ["8-10", "11-32", "33-64", "65+", "65+"]),
     ],
@@ -91,7 +91,7 @@ def test_the_document_carries_the_fabrics_keys_only_on(fabric, monkeypatch):
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
     d = KiroCrewConfig().to_dict()
-    # B=41b3bb88f3c value: a default to_dict() carries none of these keys
+    # MAIN_BASE value: a default to_dict() carries none of these keys
     present = [(s, k) for s, k in _FABRIC_KEYS if k in d.get(s, {})]
     assert present == ([] if fabric == "0" else list(_FABRIC_KEYS))
 
@@ -110,7 +110,7 @@ def test_off_a_value_set_only_in_memory_is_not_emitted(monkeypatch):
 @pytest.mark.parametrize(
     "fabric, expected",
     [
-        # B=41b3bb88f3c value: [_agent_section_fields({"chat_runtime_sharing_max_sessions": v})
+        # MAIN_BASE value: [_agent_section_fields({"chat_runtime_sharing_max_sessions": v})
         #   .chat_runtime_sharing_max_sessions for v in (0, 1, 8, 64, 100, 600)]
         ("0", [1, 1, 8, 64, 64, 64]),
         ("1", [0, 1, 8, 64, 100, 512]),
@@ -165,7 +165,7 @@ def test_off_the_stub_set_is_mains_and_reads_no_fabric_module(monkeypatch):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.delitem(sys.modules, "kiro_crew.config.integration_sections_fabric", raising=False)
     inputs = ({}, {"enabled": True}, {"stub_overrides": {"kirocrew-core": True}})
-    # B=41b3bb88f3c value: [_resolve_stub_servers(d) for d in inputs]
+    # MAIN_BASE value: [_resolve_stub_servers(d) for d in inputs]
     assert [_resolve_stub_servers(d) for d in inputs] == [
         [],
         [],
@@ -243,7 +243,7 @@ def test_a_command_no_gateway_started_gives_one_answer_with_the_preview_stored_o
 
 def test_off_a_command_no_gateway_started_reads_mains_answers_and_sets_nothing(tmp_path):
     answer, _gw, err = _cli(tmp_path, ["config", "get", "agent.model"], stored_on=False)
-    # B=41b3bb88f3c value: the clamp reads a stored 100 as 64 and no stub is added
+    # MAIN_BASE value: the clamp reads a stored 100 as 64 and no stub is added
     assert answer == [False, 64, False, None], err[-2000:]
 
 
@@ -278,7 +278,7 @@ def test_off_the_settings_schema_serves_mains_keys_and_none_of_the_fabrics(monke
     paths = [e.path for e in schema.served_entries()]
     # The switch's own preview row is served off: it is how the fabric is turned on.
     mains = [p for p in paths if p != "dashboard.feature_previews.runtime_fabric"]
-    # main a855578c9d8f value: sha256(json.dumps([e.path for e in SCHEMA_REGISTRY])), 1044
+    # MAIN_BASE value: sha256(json.dumps([e.path for e in SCHEMA_REGISTRY])), 1044
     # paths
     digest = hashlib.sha256(json.dumps(mains).encode()).hexdigest()
     pin = "1044 2a28c56fbc0e59e51987785c956cba5b4f871e219b2cb82f7f4e254b57a78a9c"
@@ -378,7 +378,7 @@ def _config_set(tmp_path, fabric, key, value):
 @pytest.mark.parametrize("key", ["work_ledger.auto_resume", "dashboard.session_create_rate"])
 def test_off_config_set_of_a_fabric_key_is_refused_as_mains_unknown_key(key, tmp_path):
     rc, stdout, stderr, ledger = _config_set(tmp_path, "0", key, "5" if "rate" in key else "true")
-    # B=41b3bb88f3c value: `kirocrew config set <key> <value>` on this file
+    # MAIN_BASE value: `kirocrew config set <key> <value>` on this file
     said = f"❌ Unknown key: {key}\n"
     if key == "work_ledger.auto_resume":
         said += (
@@ -404,7 +404,7 @@ def test_the_stub_servers_help_is_mains_off_and_the_fabrics_on(fabric, monkeypat
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
     [entry] = [e for e in schema.SCHEMA_REGISTRY if e.path == "mcp_gateway.stub_servers"]
     served = schema.config_entry_to_dict(entry)["help"]
-    # B=41b3bb88f3c value: the help main serves; 1118ae7d471's on names the preview
+    # MAIN_BASE value: the help main serves; on, the help names the preview
     assert (served == entry.help, "with the Runtime Fabric preview" in served) == (
         (True, False) if fabric == "0" else (False, True)
     )

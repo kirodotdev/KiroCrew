@@ -63,8 +63,9 @@ def _need_main() -> None:
 
 def _main_here() -> str:
     """For a check of the TREE against main: the main commit this tree holds (CI's first
-    parent, else the merge-base with main), never the pin, so a merge of main past
-    MAIN_BASE does not count main's edits as ours. Skips naming why it cannot be named."""
+    parent, else the newer of the merge-base with main and the main merged in), never
+    the pin, so a merge of main past MAIN_BASE does not count main's edits as ours. Skips
+    naming why it cannot be named."""
     held, why = g._gm.main_in_tree(REPO, DATA.MAIN_BASE)
     if held is None:
         pytest.skip(f"the main this tree holds is not named here: {why}")
@@ -710,6 +711,24 @@ def test_the_reviewed_list_gives_every_id_a_class_and_a_lane() -> None:
     assert len({k[0] for k in DATA.GUARD3_KNOWN}) == len(DATA.GUARD3_KNOWN)
 
 
+def test_every_reviewed_id_names_a_test_this_tree_holds() -> None:
+    """A row keyed by a test main moved to another file matches no run and leaves the
+    moved test unlisted: each id's file holds its class and function."""
+    missing = []
+    for tid, *_ in DATA.GUARD3_KNOWN:
+        rel, *names = tid.split("::")
+        path = REPO / rel
+        tree = ast.parse(path.read_text(encoding="utf-8")) if path.is_file() else None
+        scope = tree.body if tree is not None else []
+        for name in (*names[:-1], names[-1].split("[", 1)[0]):
+            node = next((n for n in scope if getattr(n, "name", None) == name), None)
+            scope = getattr(node, "body", [])
+            if node is None:
+                missing.append(tid)
+                break
+    assert missing == []
+
+
 def test_the_module_lists_are_disjoint_and_exist() -> None:
     fabric, moved, stubs = set(DATA.FABRIC_ONLY), set(DATA.BYTE_MOVE), set(DATA.SEAM_STUBS)
     assert not (fabric & moved) and not (fabric & stubs) and not (moved & stubs)
@@ -1158,8 +1177,9 @@ def test_main_projection_finds_a_byte_moved_function_at_any_clone_depth(
 ) -> None:
     """The ``git grep`` fallback on a repo of its own, so no MAIN_BASE is needed: main's
     ``moved`` is found in the module it moved to. The pattern is a plain literal under
-    git's own ``-w`` word match: ``\\b`` is a GNU regex extension that Apple's git ERE
-    rejects, so there it found nothing and every byte-moved row read as new."""
+    git's own ``-w`` word match, because Apple's git ERE rejects the GNU ``\\b``
+    extension: there a ``\\b`` pattern finds nothing and reads every byte-moved row as
+    new."""
     import subprocess
 
     repo = tmp_path / "main"

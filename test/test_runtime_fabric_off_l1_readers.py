@@ -70,7 +70,7 @@ def test_off_the_config_get_shows_no_stored_fabric_setting(fabric, home, monkeyp
     else:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
     _store(home)
-    # B=41b3bb88f3c value: GET /api/config/kirocrew on this home holds none of the 6
+    # MAIN_BASE value: GET /api/config/kirocrew on this home holds none of the 6
     assert _shown(_get_body()) == {}
     assert _shown(json.loads(home.read_text(encoding="utf-8"))) == _shown(_STORED)
 
@@ -82,7 +82,7 @@ def test_off_diagnose_lists_the_stored_fabric_settings_main_listed(fabric, home,
     else:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
     _store(home)
-    # B=41b3bb88f3c value: main's loader dropped resource_limits.background_cpu_weight
+    # MAIN_BASE value: main's loader dropped resource_limits.background_cpu_weight
     assert _diagnosed() == [
         "agent.chat_runtime_sharing_isolate_people",
         "agent.workflow_default_width",
@@ -94,7 +94,7 @@ def test_off_diagnose_lists_the_stored_fabric_settings_main_listed(fabric, home,
 
 def test_off_a_home_that_never_stored_one_shows_none(home, monkeypatch):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    # B=41b3bb88f3c value: neither reader names any of the 6
+    # MAIN_BASE value: neither reader names any of the 6
     assert _shown(_get_body()) == {}
     assert _diagnosed() == []
 
@@ -111,7 +111,7 @@ def test_off_a_save_keeps_every_stored_fabric_setting(home, monkeypatch):
 def test_on_both_readers_show_every_stored_fabric_setting(home, monkeypatch):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     _store(home)
-    # 1118ae7d471 value, switch "1": the GET holds the 6 and diagnose lists the 6
+    # The on value, switch "1": the GET holds the 6 and diagnose lists the 6
     assert _shown(_get_body()) == _shown(_STORED)
     assert _diagnosed() == sorted(_KEYS)
 
@@ -119,9 +119,9 @@ def test_on_both_readers_show_every_stored_fabric_setting(home, monkeypatch):
 @pytest.mark.parametrize(
     "fabric, expected",
     [
-        # B=41b3bb88f3c value: main's document never held the key, so no change
+        # MAIN_BASE value: main's document never held the key, so no change
         ("0", []),
-        # 1118ae7d471 value, switch "1"
+        # The on value, switch "1"
         ("1", ["resource_limits.background_cpu_weight"]),
     ],
 )

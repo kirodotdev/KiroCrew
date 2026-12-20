@@ -259,7 +259,8 @@ def _held_loop(monkeypatch, request, fabric: bool, **loop_kwargs):
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         # Off, the loop reads no byte count: a read would raise here.
         monkeypatch.setattr(wire_sized, "_Counted", lambda _s: pytest.fail("counted off"))
-    # Two 600-byte calls do not fit together; one does (raising=False: red before the fix).
+    # Two 600-byte calls do not fit together; one does (raising=False: a tree without the
+    # cap fails the asserts below, not this patch).
     monkeypatch.setattr(fab, "FABRIC_HELD_ARGS_BYTES_MAX", 1000, raising=False)
     started, release = threading.Event(), threading.Event()
 

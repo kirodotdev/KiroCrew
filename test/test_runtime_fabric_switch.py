@@ -99,9 +99,9 @@ def test_fabric_off_reads_main_for_every_name(fabric_env, sharing_gateway, name,
     for key, value in env.items():
         fabric_env.setenv(key, value)
     assert limits_off.lifted(name) is (name in FABRIC_ADDS)
-    # B=41b3bb88f3c value: KiroCrewConfig().session.max_per_creator
+    # MAIN_BASE value: KiroCrewConfig().session.max_per_creator
     assert limits_off.unless_unshared("session.max_per_creator", 256, 50) == 50
-    # B=41b3bb88f3c value: KiroCrewConfig().agent.subagent_auto_max
+    # MAIN_BASE value: KiroCrewConfig().agent.subagent_auto_max
     assert limits_off.unless_unshared(None, 256, 32) == 32
     assert limits_off.shares_processes() is False
 
@@ -169,7 +169,7 @@ def test_sharing_follows_the_fabric_not_the_stored_preview(fabric_env, caplog):
     lines = _boot_lines(caplog, stored)
     assert [r.levelno for r in lines] == []
     assert edition_locks.runtime_fabric_on() is False
-    # B=41b3bb88f3c value: chat_runtime_sharing.chat_runtime_sharing_enabled(stored) -> True;
+    # MAIN_BASE value: chat_runtime_sharing.chat_runtime_sharing_enabled(stored) -> True;
     # off, a stored preview runs main's sharing and moves main's route.
     assert chat_runtime_sharing_enabled(stored) is True
     assert chat_runtime_sharing_preview_on(stored) is True

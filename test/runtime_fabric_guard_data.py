@@ -1,9 +1,8 @@
 """Data for the Runtime Fabric switch guards (``scripts/rf_switch_guards.py``).
 
 This module IS the seam table. Each lane adds its seams, its new ``_fabric`` modules
-and its Guard 3 reasons here, from its hand-over note; nothing else holds a copy.
-Seeded from the audit's ``fabric-modules.tsv``, ``m5-sites.tsv`` and
-``guard3-ids.tsv`` at head 2f391771f83 against main 41b3bb88f3c.
+and its Guard 3 reasons here, from its hand-over note; nothing else holds a copy. Its
+main-side values are main's at ``MAIN_BASE``.
 """
 
 from __future__ import annotations
@@ -244,7 +243,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_tools.table", "ToolTable.validate"),
         ("kiro_crew.fabric_texts", "sections"),
         ("kiro_crew.fabric_texts", "text"),
-        # Base reads no lane owns (found on the trial merge 7d84eb67759).
+        # Base reads no lane owns.
         ("kiro_crew.validation_parts.input_bounds", "max_broadcast_targets"),
         # L1, from its hand-over and its tip's switch reads (Guard 4 rows beside).
         ("kiro_crew.acp.harness.kas", "KasHarness.session_extras"),

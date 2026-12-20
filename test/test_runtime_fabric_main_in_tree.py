@@ -4,8 +4,9 @@ main reads, at every clone shape the guards run on.
 Every repo here is synthetic: a seed whose ``main`` is ``c0 -> c1 -> c2`` and whose PR
 branch ``pr`` (from ``c0``) adds the guard rows file (``p1``) and edits ``f`` (``p2``).
 ``merged`` is ``pr`` with ``c1`` merged in (a branch-shape merge, first parent ``p2``),
-``ci`` is CI's merge of ``pr`` into ``c1`` (first parent ``c1``) and ``squash`` is a
-merge-queue squash of ``pr`` onto ``c1`` (one parent). Main edits ``h`` in ``c1``.
+``ci`` is CI's merge of ``pr`` into ``c1`` (first parent ``c1``), ``squash`` is a
+merge-queue squash of ``pr`` onto ``c1`` (one parent) and ``replayed`` is the PR's two
+commits written again on ``c1`` (no merge commit). Main edits ``h`` in ``c1``.
 """
 
 from __future__ import annotations
@@ -81,6 +82,9 @@ def seed(tmp_path: Path) -> SimpleNamespace:
     _git(repo, "commit", "-q", "-m", "squash")
     _git(repo, "checkout", "-q", "-b", "merged", "pr")
     _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", "main")
+    _git(repo, "checkout", "-q", "-b", "replayed", c1)
+    _commit(repo, gm.ROWS_FILE, "module\tfunction\n", "p1 again")
+    _commit(repo, "src/kiro_crew/m.py", _module(3, 2), "p2 again")
     _git(repo, "checkout", "-q", "main")
     c2 = _commit(repo, "other.txt", "c2", "c2")
 
@@ -130,10 +134,35 @@ def test_main_in_tree_names_why_at_depth_one(seed, branch: str) -> None:
 
 
 def test_main_in_tree_names_why_without_a_main_ref(seed) -> None:
-    repo = seed.clone("merged")
+    repo = seed.clone("replayed")
     _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
     sha, why = gm.main_in_tree(repo, seed.c1)
     assert sha is None and "no main ref" in why
+
+
+def test_main_in_tree_reads_the_main_a_branch_merge_brought_in(seed) -> None:
+    """No main ref reaches the main a branch-shape merge took (a stale ref, a merge of a
+    named sha or of another remote): the merge's second parent names it, with a commit
+    on top of the merge too, never the stale pin."""
+    repo = seed.clone("merged")
+    _git(repo, "update-ref", "refs/remotes/origin/main", seed.c0)  # older than c1
+    sha, how = gm.main_in_tree(repo, seed.c0)
+    assert sha == seed.c1 and "merged" in how
+    _commit(repo, "src/kiro_crew/n.py", "n = 1\n", "a commit after the merge")
+    assert gm.main_in_tree(repo, seed.c0)[0] == seed.c1
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    assert gm.main_in_tree(repo, seed.c0)[0] == seed.c1
+    assert gm.main_in_tree(repo, "")[0] == seed.c1
+    assert gm.main_past_pin(repo, seed.c0) == seed.c1
+
+
+def test_the_ungated_rows_hold_after_a_merge_no_main_ref_reaches(seed) -> None:
+    repo = seed.clone("merged")
+    _git(repo, "update-ref", "refs/remotes/origin/main", seed.c0)
+    data = SimpleNamespace(SWITCH_SEAMS={}, OFF_PINNED={}, SWITCH_COPIES={})
+    held = gm.main_in_tree(repo, seed.c0)[0]
+    assert held is not None
+    assert set(gu.edited_main_functions(g, data, repo, held)) == {("kiro_crew.m", "f")}
 
 
 def test_main_in_tree_names_why_without_a_merge_base_in_a_shallow_clone(seed) -> None:
@@ -143,7 +172,7 @@ def test_main_in_tree_names_why_without_a_merge_base_in_a_shallow_clone(seed) ->
 
 
 def test_main_in_tree_keeps_the_pin_when_the_main_ref_is_older(seed) -> None:
-    repo = seed.clone("merged")
+    repo = seed.clone("replayed")  # no merge commit names the main it holds
     _git(repo, "update-ref", "refs/remotes/origin/main", seed.c0)
     assert gm.main_in_tree(repo, seed.c1)[0] == seed.c1
     assert gm.main_in_tree(repo, "")[0] == seed.c0
@@ -176,3 +205,17 @@ def test_pin_refuses_a_main_base_the_tree_has_moved_past(seed) -> None:
     assert refusal is not None and f'MAIN_BASE = "{seed.c1[:12]}"' in refusal
     assert g.stale_pin(repo, seed.c1) is None
     assert g.stale_pin(seed.clone("ci", 1), seed.c0) is None  # not named: pin reads the pin
+
+
+def test_pr_head_is_the_second_parent_of_cis_merge_and_nothing_else(seed) -> None:
+    """The commit a twin-source pin judges when it does not judge the tree: the PR head,
+    which only CI's merge (first parent main) holds as a parent. A branch-shape merge's
+    second parent is main, so there, as on every other shape, the tree is judged."""
+    assert gm.pr_head(seed.clone("ci")) == seed.p2
+    assert gm.pr_head(seed.clone("ci", 2)) == seed.p2
+    assert gm.pr_head(seed.clone("ci", 1)) is None  # the parents are not in the clone
+    for branch in ("merged", "squash", "replayed", "pr"):
+        assert gm.pr_head(seed.clone(branch)) is None, branch
+    repo = seed.clone("merged", None, "--no-tags")  # a clone of its own to commit on
+    _commit(repo, "src/kiro_crew/n.py", "n = 1\n", "a commit after the merge")
+    assert gm.pr_head(repo) is None

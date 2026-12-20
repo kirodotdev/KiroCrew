@@ -22,7 +22,7 @@ def _header() -> dict:
 
 
 def test_off_the_fold_bound_and_the_goal_header_are_mains(monkeypatch):
-    # B=41b3bb88f3c value: work_vocab.WORK_STORED_ITEM_LIMIT
+    # MAIN_BASE value: work_vocab.WORK_STORED_ITEM_LIMIT
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert work_vocab.work_stored_item_limit() == work_vocab.WORK_STORED_ITEM_LIMIT == 256
     wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
@@ -59,7 +59,7 @@ def test_a_cap_mark_an_on_run_stored_survives_an_off_write(monkeypatch):
 
 def test_off_the_seams_no_off_path_reaches_answer_mains_values(monkeypatch):
     """Off, these are read only inside an on branch, so no surface shows them; each
-    still answers main's value (B=41b3bb88f3c: MAX_ITEMS_PER_CONDUCTOR, no fields)."""
+    still answers main's value (MAIN_BASE: MAX_ITEMS_PER_CONDUCTOR, no fields)."""
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import mcp_dashboard_session_runs, work_ledger_records
 
@@ -75,7 +75,7 @@ def test_off_the_probe_reads_a_death_report_after_the_same_wait_as_a_repeat(monk
 
     before = SimpleNamespace(kind="report", status="blocked", text="waiting on CI")
     death = SimpleNamespace(kind="report", status="blocked", text=f"{GAVE_UP} 3 tries.")
-    # B=41b3bb88f3c value: ledger_wake.repeats_status("report", "blocked", "blocked")
+    # MAIN_BASE value: ledger_wake.repeats_status("report", "blocked", "blocked")
     assert probe._repeats_status(before, death) is True
 
 
@@ -146,7 +146,7 @@ def test_on_again_a_cap_set_on_survives_an_off_write_and_an_off_cap_wins(monkeyp
     assert record is not None and record.concurrency_cap == 20
 
 
-#: A goal header main b355acc73b7 wrote, and the same header after main's
+#: A goal header main at MAIN_BASE wrote, and the same header after main's
 #: ``goal`` write with ``concurrency_cap=20`` (both taken from main once).
 _MAIN_HEADER = (
     b'{\n  "concurrency_cap": 8,\n  "created_at": "2026-12-01T00:00:00+00:00",\n'

@@ -549,7 +549,7 @@ class TestRouteRefusals:
 class TestTurnPathConfigRead:
     def test_member_soul_reads_the_member_sections_config(self, monkeypatch):
         """The Soul resolves from the config read the member section uses (main's
-        ``context.config`` memo, 1626585a402), so a turn's Soul and its member section
+        ``context.config`` memo), so a turn's Soul and its member section
         never resolve against two configs."""
         from kiro_crew.config import load_memo
 

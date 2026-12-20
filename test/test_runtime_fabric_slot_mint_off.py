@@ -1,12 +1,12 @@
 """With the runtime fabric switch off, two slot-mint seams call main's
-``get_or_create_slot`` with main's arguments (f9666da3bac).
+``get_or_create_slot`` with main's arguments (MAIN_BASE).
 
 ``POST /api/chat`` on a new key (``chat_api/chat_send.py``) and the session-control
 create verb (``session_control_parts/session_create.py``) each pick the callable
 by the switch and then call it. Each test turns the switch off itself, drives the
 real handler, records the one call to ``state.get_or_create_slot`` and stops the
 handler there, then compares the call with fixed values. The values were taken by
-running this file against a ``git archive`` of f9666da3bac.
+running this file against a ``git archive`` of MAIN_BASE.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
 from kiro_crew.dashboard import chat_handlers
 from kiro_crew.dashboard import session_control as sc
 
-#: Main's call from a person's send on a new key (run on f9666da3bac).
+#: Main's call from a person's send on a new key (run on MAIN_BASE).
 _MAIN_SEND_CALL = (
     ("pin-new",),
     {
@@ -43,7 +43,7 @@ _MAIN_SEND_CALL = (
     },
 )
 
-#: Main's call from the create verb on a ``chat-1`` caller (run on f9666da3bac).
+#: Main's call from the create verb on a ``chat-1`` caller (run on MAIN_BASE).
 _MAIN_CREATE_CALL = ((None,), {"agent": "", "workspace": "default", "origin": "user"})
 
 

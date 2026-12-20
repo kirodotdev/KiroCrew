@@ -1,7 +1,7 @@
-"""With the runtime fabric switch off, the chat-turn seams answer as main (41b3bb88f3c).
+"""With the runtime fabric switch off, the chat-turn seams answer as main (MAIN_BASE).
 
 Each test drives one seam off and asserts main's answer; every expected value was
-taken by running the same test against a ``git archive`` of 41b3bb88f3c. A seam whose
+taken by running the same test against a ``git archive`` of MAIN_BASE. A seam whose
 on branch imports a fabric-only module gets a tripwire in that module's place, so a
 seam that took the fabric branch off is named even when the product swallows the
 error.
@@ -27,7 +27,7 @@ import pytest
 from chat_test_helpers import _make_state
 from test_crew_log_previous_latch import _store as crew_store  # noqa: F401 -- fixture
 
-#: Main's answer to a Stop on a slot with no turn (run on 41b3bb88f3c).
+#: Main's answer to a Stop on a slot with no turn (run on MAIN_BASE).
 _MAIN_STOP_IDLE = {"ok": True, "info": "not running", "already_stopping": False}
 
 
@@ -440,7 +440,7 @@ def test_off_a_throttle_retry_sleeps_in_the_turn_and_reports_to_no_budget(monkey
         state=None,
     )
     asyncio.run(chat_runner._on_acp_transient_retry(turn, RuntimeError("429")))
-    # 41b3bb88f3c: one delay with main's keyword only; this suppressed requeue sleeps none.
+    # MAIN_BASE: one delay with main's keyword only; this suppressed requeue sleeps none.
     assert calls == [("slot_key",)] and slept == []
     assert trips == []
 
@@ -490,7 +490,7 @@ def test_off_a_dispatched_workers_throttle_retry_sleeps_in_the_turn(monkeypatch,
         state=None,
     )
     asyncio.run(chat_runner._on_acp_transient_retry(turn, RuntimeError("429")))
-    # 41b3bb88f3c: the retrying row, one in-turn sleep of the shared delay, the give-up row.
+    # MAIN_BASE: the retrying row, one in-turn sleep of the shared delay, the give-up row.
     assert slept == [0.25]
     assert rows == ["transient_retry", "error"]
     assert trips == []
@@ -518,7 +518,7 @@ async def test_off_a_marked_fresh_slot_still_lists_the_store(crew_store, monkeyp
     monkeypatch.setattr(chat_runner.crew_log_emit, "slot_previous_store", listing)
     slot = _ChatSlot(SLOT)
     # The mint mark and its answered latch, read only with the switch on (main's slot
-    # class has no such attributes, so on 41b3bb88f3c the slot simply carries none).
+    # class has no such attributes, so on MAIN_BASE the slot simply carries none).
     for attr, value in (
         ("_crew_log_fresh", True),
         ("_crew_log_fresh_answered", True),
@@ -647,7 +647,7 @@ def _other_lanes_boot_lines(stmt: ast.stmt) -> bool:
     return False
 
 
-#: sha256 of main bf58b1ff7dab's function (MAIN_BASE) through ``_off_projection`` with the
+#: sha256 of main's function at MAIN_BASE through ``_off_projection`` with the
 #: same drop. Where the tree holds another main (CI's merge into main, a merge of main past
 #: MAIN_BASE), main's function there is projected instead.
 _MAIN_OFF_DIGESTS = {

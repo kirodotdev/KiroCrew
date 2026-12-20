@@ -1,9 +1,9 @@
 """A GET stream a newer one replaced takes no further event of its session.
 
 An engine that reconnects opens a new GET for the same MCP session while the old
-one's handler, whose client is gone, still waits (aiohttp does not cancel it). Both
-waited on the session's one event queue, so the old handler could take the next
-event: a server request it then failed to write was refused, a notification was lost.
+one's handler, whose client is gone, still waits (aiohttp does not cancel it). With
+both on the session's one event queue, the old handler can take the next event: a
+server request it then fails to write is refused, a notification is lost.
 A newer GET cancels the older stream's pending queue wait, so the older one takes
 nothing more; an event it had already taken it writes itself (``_handle_get``).
 """

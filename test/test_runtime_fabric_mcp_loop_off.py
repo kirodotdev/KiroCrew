@@ -1,6 +1,6 @@
 """With the Runtime Fabric off, a tool server's loop runs calls and lists as main's does.
 
-Main 7be16d2b480 has no offload: every call runs in turn on the one tool thread, every
+Main at MAIN_BASE has no offload: every call runs in turn on the one tool thread, every
 ``tools/list`` is answered on the read loop, and the parked-call table holds parked
 calls only. The trunk's servers ask for ``offload_calls``; off the loop does not take
 it. Each case was driven on main first (the same file, off cases, on main's tree);

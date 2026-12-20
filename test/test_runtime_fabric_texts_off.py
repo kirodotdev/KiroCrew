@@ -3,18 +3,13 @@
 Each consumer renders its text through ``kiro_crew.fabric_texts``: the conductor and
 team-lead specs as their installers write them, the worker spec, a Bot conductor's
 rules (``context_assembly.member``), the patrol message and the wake line, and the
-crewmate pieces the fabric changes. The hashes are of main 7be16d2b480's renderings
-(off) and the runtime fabric's (on), taken by the same calls; the conductor, team-lead
-and member patrol ones are main 7c8d101d998's and this line's on that main, and the
-conductor and team-lead specs' and the member patrol's main add36d38c6d's (its first-step
-paragraph in the conductor's, its time sentence and its wake-check wording in all three,
-carried as written into the on text too), and every hash main 41b3bb88f3c's (one worker
-per independent line, and the plan check when an item closes), and the worker spec's
-and ``crewmate:worker.principles`` main d4fa08b4e84's (report-and-end-the-turn
-rule, carried as written into the on text too), and the conductor and team-lead
-specs' and the member patrol's main a3ac3685ab4's (its parallel-lines paragraph
-in all three and its agent-table row in the conductor's, carried as written into
-the on text too).
+crewmate pieces the fabric changes. The off hashes are of main's renderings at
+``MAIN_BASE`` and the on hashes of the runtime fabric's, taken by the same calls. Where
+the on text keeps a paragraph of main's (the conductor's first-step paragraph and
+agent-table row, the time sentence, the wake-check wording and the parallel-lines
+paragraph of the conductor, team-lead and member patrol texts, one worker per
+independent line, the plan check when an item closes, and the worker's
+report-and-end-the-turn rule), it carries main's wording as written.
 """
 
 from __future__ import annotations
@@ -36,10 +31,9 @@ from kiro_crew import (
     fabric_texts_on,
 )
 
-#: consumer -> (main's sha256, the trunk's sha256). Every main column equals main
-#: a0c32180523's (worker_spec main f746b2b2d63's; conductor_spec, team_lead_spec and
-#: member:conductor.patrol main 3b6a41bc3d2's); in CI's merge into main the off side is compared with main's rendering
-#: at that first parent instead (``_mains_rendering_shas``).
+#: consumer -> (main's sha256, the trunk's sha256). Every main column is main's rendering
+#: at ``MAIN_BASE``; in CI's merge into main the off side is compared with main's
+#: rendering at that first parent instead (``mains_at_parent``).
 HASHES = {
     "conductor_spec": (
         "3988e9d9a85736d7c2de08f169e42c4365724d24dbdfe99bb19c729a130fd4aa",
@@ -340,14 +334,8 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: The model-read files a person or the Guide reads in either state, by sha256 of
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
-# Each value is sha256 of `git show <rev>:src/kiro_crew/<path>`. docs/agent-spec-fields.md
-# is main 70091b30253's; docs/work-ledger.md main f746b2b2d63's; docs/subagents.md main 684531414b5's;
-# docs/configuration.md is main 70091b30253's; docs/memory-and-learning.md is main 77474d3d2ba's;
-# goal-conductor/references/patrol-statuses.md is bbada8bc9ac0's (main 50336802860);
-# config/prompt.md is main 7aa5310e3fc's; docs/session-control.md is main 4240bfcd4aa's;
-# builtin_skills/goal-conductor/SKILL.md is main f746b2b2d63's;
-# the other files are a0c32180523's.
-# In CI's merge into main each file is compared with main's copy at that first parent.
+# Each value is sha256 of `git show MAIN_BASE:src/kiro_crew/<path>`. In CI's merge into
+# main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "8b6a4748ad0bc09be40d5917b7d9ad214e556f5891915019c6196e3adb895670",
     "builtin_skills/goal-conductor/SKILL.md": "015f37fed50921340ce004e5e7fa5d3c66c69c685b91e11e7d358477e5e2566e",

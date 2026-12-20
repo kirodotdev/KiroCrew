@@ -216,7 +216,7 @@ async def test_a_run_end_whose_status_is_not_a_string_keeps_the_route_and_the_re
 
 
 # ── With the runtime fabric off: no step is learned, as on main ─────────────────────
-# Each answer is a run of main (1626585a402; the merge base 7c8d101d998 gave the same) on
+# Each answer is a run of main at MAIN_BASE on
 # the same frames, with PARENT's turn active unless the case says otherwise.
 _MAIN_STEP_ANSWERS = {
     "between_turns_call_text_request": '{"announced": [], "dead": false, "queued": [], "unrouted_child_frames": 3, "written": [[51, "reject_once"]]}',

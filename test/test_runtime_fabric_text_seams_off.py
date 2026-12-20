@@ -1,6 +1,6 @@
 """Switch-off pins for the tool-texts lane's seams: off is main's answer.
 
-Each pins the value main (41b3bb88f3c) gives, so a seam whose switch read is lost
+Each pins the value main (MAIN_BASE) gives, so a seam whose switch read is lost
 (forced on) turns red here. The fabric's own branch is made observable where its
 answer could equal main's by chance: a stand-in that would differ, or raise.
 """
@@ -51,7 +51,7 @@ def test_off_a_prompt_build_embeds_at_mains_priority(monkeypatch):
 
     _stand_in(monkeypatch, "kiro_crew.cpu_lane", "embed_priority", lambda: 99)
     with budget._prompt_build_embedding_deadline(True):
-        # B=41b3bb88f3c value: embeddings.PRIORITY_INTERACTIVE
+        # MAIN_BASE value: embeddings.PRIORITY_INTERACTIVE
         assert embedding_work.get().priority == 0
 
 
@@ -94,7 +94,7 @@ def test_off_the_ledger_conductor_rules_are_mains_block(monkeypatch, tmp_path):
     block = fabric_texts.rules_block(
         agent._SHARED_CONDUCTOR_RULES_BLOCK, agent._LEDGER_CONDUCTOR_RULES
     )
-    # main 3b6a41bc3d25 value: sha256(agent._SHARED_CONDUCTOR_RULES_BLOCK), the text main 143afb2af24 sets
+    # MAIN_BASE value: sha256(agent._SHARED_CONDUCTOR_RULES_BLOCK), the text main sets
     pin = "177b221b9943a6f6d2481bc1128277e56080878cff64e47c3b62e5330342d1dd"
     script = (
         "import hashlib\nfrom kiro_crew import agent\n"

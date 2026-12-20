@@ -10,7 +10,7 @@ import inspect
 
 from kiro_crew import mcp_shared_dispatch
 
-#: sha256 of main a0c32180523's ``_service_deferred`` without its docstring, its
+#: sha256 of MAIN_BASE's ``_service_deferred`` without its docstring, its
 #: blank and comment lines, and the fabric's one ``if fabric is not None:`` seam. In CI's
 #: merge into main, main's function at that first parent is projected instead.
 _MAINS_SERVICE_DEFERRED = "aa4aff859a3a74dcd4e322cbfa7120635f6071643fcb78bedaebaf4cd6b884c1"

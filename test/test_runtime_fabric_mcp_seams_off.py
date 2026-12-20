@@ -1,7 +1,7 @@
 """Switch-off pins for the MCP-selection lane's seams: off is main's answer.
 
 Each test runs with ``KIROCREW_RUNTIME_FABRIC=0`` and pins the value main
-(41b3bb88f3c) gives, so a seam whose switch read is lost (forced on) turns red here.
+(MAIN_BASE) gives, so a seam whose switch read is lost (forced on) turns red here.
 """
 
 from __future__ import annotations

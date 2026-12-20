@@ -434,8 +434,8 @@ def _frames_until(shim, method: str) -> list[dict]:
 
 def test_a_running_server_whose_tools_changed_is_announced(shim_factory, tmp_path):
     """A server that changes its own tools and sends no ``list_changed``
-    (the tester's numcp reads its tool from a side file) kept the old list for
-    every new chat on the engine, which called a tool the server had dropped. The
+    (the tester's numcp reads its tool from a side file) would leave every new chat
+    on the engine with the old list, calling a tool the server dropped. The
     launcher asks a running server its lists again and announces a change."""
     tools = tmp_path / "tools.txt"
     tools.write_text("nu_ping_v1")
@@ -522,10 +522,10 @@ def _gen(declaration: dict) -> str:
 def test_a_new_session_is_declared_with_the_list_a_running_server_has_now(
     shim_factory, tmp_path, monkeypatch
 ):
-    """A chat opened a second after the server changed its tool got
-    the generation of the old list, because the running launcher had not asked
-    again yet, so KAS gave it the old connection and the dropped tool. The session
-    start asks a running launcher for the lists now and declares the generation of
+    """A chat opened a second after the server changed its tool must not get the
+    generation of the old list, which a running launcher that has not asked again
+    still holds (KAS would give it the old connection and the dropped tool). The
+    session start asks a running launcher for the lists now and declares the generation of
     its answer; the next session's launcher then lists the current tool from its own
     server."""
     import asyncio

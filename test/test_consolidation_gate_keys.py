@@ -39,9 +39,9 @@ def test_on_every_lane_has_a_key(monkeypatch) -> None:
 @pytest.mark.parametrize("key", _LANES)
 def test_off_a_lane_key_reads_as_on_main(monkeypatch, key) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    # B=41b3bb88f3c value: [telemetry_channel_of(k), _infer_source(k)] for _consolidate-2/-8
+    # MAIN_BASE value: [telemetry_channel_of(k), _infer_source(k)] for _consolidate-2/-8
     assert [telemetry_channel_of(key), _infer_source(key)] == ["other", "slack"]
-    # B=41b3bb88f3c value: governance_profiles.resolve_active_scope(k) is None
+    # MAIN_BASE value: governance_profiles.resolve_active_scope(k) is None
     assert resolve_active_scope(key) is None
 
 
@@ -92,7 +92,7 @@ _READERS = {
         "p = f(k); a = None if p is None else p.name"
     ),
 }
-# B=41b3bb88f3c value: [_infer_source(k), telemetry_channel_of(k), resolve_active_scope(k)]
+# MAIN_BASE value: [_infer_source(k), telemetry_channel_of(k), resolve_active_scope(k)]
 # for k = "_consolidate-2", each in a fresh interpreter
 _MAIN_ANSWER = {
     "sel._infer_source": "slack",

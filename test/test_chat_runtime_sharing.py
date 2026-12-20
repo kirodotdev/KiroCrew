@@ -660,7 +660,7 @@ class TestTheCapIsGovernedByTheSwitch:
     @pytest.mark.parametrize("fabric", ["1", "0"])
     @pytest.mark.parametrize(
         "previews, stored",
-        # B=41b3bb88f3c value: chat_runtime_sharing.chat_runtime_sharing_enabled(cfg) per row
+        # MAIN_BASE value: chat_runtime_sharing.chat_runtime_sharing_enabled(cfg) per row
         [
             ({}, False),
             ({"chat_runtime_sharing": False}, False),

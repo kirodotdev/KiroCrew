@@ -743,7 +743,7 @@ def test_the_cpu_reader_parses_utime_and_stime_from_a_stat_line(tmp_path, monkey
     assert turn_timing_fabric._cpu_ticks(4242) == -1
 
 
-# main 909a0fec0ae value: the keys of turn_timing.emit()'s line for the turn below
+# MAIN_BASE value: the keys of turn_timing.emit()'s line for the turn below
 _MAIN_LINE_KEYS = ["outcome", "slot", "origin", "total_ms", "exec_q0", "exec_q_claim", "handler_ms", "task_start_ms", "pre_admit_ms", "memory_wait_ms", "admit_prelude_ms", "pre_claim_ms", "claim_ms", "build_prompt_ms", "dispatch_prep_ms", "build_admission_ms", "replay_ms", "inputs_ms", "prewarm_ms", "context_build_ms", "build_finish_ms", "dispatch_gates_ms", "first_event_ms", "first_visible_ms", "cold_start_wait_ms", "spawn_admission_wait_ms", "session_new_wait_ms", "spawn_init_ms", "session_load_ms", "session_new_ms", "set_model_ms", "is_new", "resumed", "priority"]  # fmt: skip  # noqa: E501
 
 #: The mark and phase names main's own tables know (``_SPANS``, ``_PHASE_FIELDS``): with

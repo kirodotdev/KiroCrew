@@ -110,7 +110,7 @@ class TestShutdownBudget:
         from kiro_crew.mcp_gateway import shutdown_budget as sb
 
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
-        # B=41b3bb88f3c value: shutdown_budget.TOTAL_SHUTDOWN_BUDGET_SECS
+        # MAIN_BASE value: shutdown_budget.TOTAL_SHUTDOWN_BUDGET_SECS
         assert sb.TOTAL_SHUTDOWN_BUDGET_SECS == 20.0
         grace = manager._SHUTDOWN_GRACE_SECS + sb.copy_scope_stops_secs()
         assert grace == expected

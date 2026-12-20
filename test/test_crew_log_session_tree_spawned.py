@@ -828,7 +828,7 @@ def test_session_control_records_only_a_witnessed_mint_with_the_fabric_off(_floo
     assert calls == []
 
 
-# What the merge base (7c8d101d998) answered, from a run of it: ``<log> <self_parented>
+# What main at MAIN_BASE answered, from a run of it: ``<log> <self_parented>
 # <limit>: <held, oldest first> <cut> <hit_cap>``. With the runtime fabric off the read
 # holds the newest *limit* spawns of every child whatever *self_parented* says.
 _MAIN_SPAWNED_READS = """
@@ -1041,7 +1041,7 @@ def test_with_the_fabric_off_the_spawned_read_is_mains_for_every_input(monkeypat
     assert wrong == []
 
 
-# The merge base's (7c8d101d998) release and adopt decisions, from a run of it: L spawns the
+# MAIN_BASE's release and adopt decisions, from a run of it: L spawns the
 # children with the per-unit cap at 3, the listed ones have their own log naming L.
 # ``<input> <child>: <release by L> <adoption by X>``.
 _MAIN_TREE_DECISIONS = """
@@ -1132,7 +1132,7 @@ def test_with_the_fabric_off_release_and_adopt_read_the_tree_as_main(
     assert got == want
 
 
-# The merge base's (7c8d101d998) answers past the projection's total spawn cap, from a run
+# MAIN_BASE's answers past the projection's total spawn cap, from a run
 # of it: TREE_UNIT_CAP at 3, L spawns W1..W5, the listed children have their own log
 # naming L; live, and after a restart.
 _MAIN_TOTAL_CAP = """

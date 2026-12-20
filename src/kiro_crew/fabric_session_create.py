@@ -238,7 +238,7 @@ def birth_refusals(
     """The refusals main's ``create_session._persist_birth`` raises before it writes,
     asked once more before the creating edge so they rarely leave an edge behind.
 
-    shortcut: a copy of main's first lines of ``_persist_birth`` (41b3bb88f3c), which
+    shortcut: a copy of main's first lines of ``_persist_birth``, which
     still asks them itself; keep the two equal until the fabric's edge-first order
     becomes main's.
     """
@@ -325,7 +325,7 @@ def slot_tree_parent(slot_key: str, *walked: str) -> "tuple[bool, str, dict[str,
     of evicted spawns still answers for a chain it holds whole (:func:`tree_reading_known`,
     over *slot_key* and the other slots its caller walks from).
 
-    shortcut: main's body (41b3bb88f3c) with its ``reading.incomplete`` test swapped;
+    shortcut: main's body with its ``reading.incomplete`` test swapped;
     keep the two equal until the rule becomes main's.
     """
     try:

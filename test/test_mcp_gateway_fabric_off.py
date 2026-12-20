@@ -1,6 +1,6 @@
 """With the runtime fabric off, the MCP gateway behaves as main does.
 
-Each case pins main's (41b3bb88f3c) answer off: no caller origin on the wire, the
+Each case pins main's (MAIN_BASE) answer off: no caller origin on the wire, the
 oldest binding dropped past the bound with main's log lines, main's claim-table
 loops, a fresh /proc walk, ``select`` at every wait, the record written in place,
 and no fabric module loaded by the daemon. The fabric's own answers are pinned in
@@ -252,7 +252,7 @@ def test_the_automatic_process_ceiling_is_mains_memory_share(
             max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=memory_mb, max_backends=max_backends
         ).max_procs
 
-    # 41b3bb88f3c: memory // 150 MB, never below 16 nor the pool ceiling.
+    # MAIN_BASE: memory // 150 MB, never below 16 nor the pool ceiling.
     assert (procs(4096), procs(None), procs(1024), procs(1024, max_backends=20)) == (27, 16, 16, 20)
 
 
@@ -384,7 +384,7 @@ async def test_a_main_shaped_record_reaps_as_main_does(
         assert await backend_record.reap(record, reason="test") == 0
     assert not record.exists()
     assert "kiro_crew.session_scope_reap" not in sys.modules and copy_stops == []
-    # Main's one summary line (2497a43d4f5), nothing else.
+    # Main's one summary line (MAIN_BASE), nothing else.
     assert [r.getMessage().split(" from ")[0] for r in caplog.records] == [
         "mcp-gateway: reaped 0 orphaned backend tree(s)"
     ]

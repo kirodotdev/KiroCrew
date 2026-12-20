@@ -2,7 +2,7 @@
 
 Each runs in a fresh interpreter, so ``sys.modules`` shows what the seam imported:
 with the runtime fabric off it loads no fabric module and gives main's answer
-(B=41b3bb88f3c), with it on the fabric module is loaded.
+(MAIN_BASE), with it on the fabric module is loaded.
 
 - ``TranscriptReadProjection.note_tab_id`` and ``._rebuild_tab_id_index``: a key
   whose file joins as the only new one after the index was built. Off the index is
@@ -84,7 +84,7 @@ _SCRIPTS = {
     "heartbeat": _HEARTBEAT,
 }
 
-# B=41b3bb88f3c value: each script's ``answer`` on main, in a fresh interpreter
+# MAIN_BASE value: each script's ``answer`` on main, in a fresh interpreter
 _MAIN_ANSWER = {
     "tab_index": {"index": None, "names": False},
     "stateless_keys": ["_consolidate"],

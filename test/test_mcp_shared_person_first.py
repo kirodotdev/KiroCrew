@@ -148,7 +148,7 @@ def test_a_stub_of_a_conductor_registers_a_conductor_caller() -> None:
 
 def test_the_shared_queues_hold_a_fleet_of_conductors() -> None:
     """4 conductors x 1000 workers: a full queue refuses a call (17 conductors of
-    100 calls passed the old 1024; 64 parked calls refused a dispatch that had
+    100 calls pass a bound of 1024; 64 parked calls refuse a dispatch that has
     already acted). Both bounds sit past such a fleet, so calls wait."""
     from kiro_crew.mcp_shared_calls_fabric import (
         FABRIC_DEFERRED_PARKED_MAX,

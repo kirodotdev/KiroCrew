@@ -162,7 +162,7 @@ def _withdrawn_logs(caplog) -> list[str]:
 def test_on_a_failed_birth_logs_the_child_only_when_it_is_retracted(
     tmp_path, monkeypatch, caplog, kept
 ):
-    """The base 1118ae7d471's log: the slot key, and only for a slot really retracted."""
+    """The on log: the slot key, and only for a slot really retracted."""
     state = _make_state(tmp_path)
     caller = _caller(state)
     _agent_resolves(monkeypatch, "default")

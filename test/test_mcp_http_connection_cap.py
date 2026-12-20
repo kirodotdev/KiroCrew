@@ -32,7 +32,7 @@ def test_half_the_soft_limit_in_connections(monkeypatch, soft):
 def test_sessions_holding_pairs_do_not_lower_the_connections_accepted(monkeypatch):
     """No pair count exists: whatever the sessions hold, 512 connections fit at 1,024."""
     monkeypatch.setattr(platform_compat, "nofile_soft_limit", lambda: 1024)
-    monkeypatch.setitem(http_front._STATE, "pairs", 10_000)  # 418afa58424's counter
+    monkeypatch.setitem(http_front._STATE, "pairs", 10_000)  # a pair count, which nothing reads
     server, closed = _server(511), []
     server.connection_made(None, SimpleNamespace(close=lambda: closed.append(1)))
     assert closed == []

@@ -1,6 +1,6 @@
 """With the Runtime Fabric off, the parked-call table holds main's 64 calls.
 
-Main 7be16d2b480 refuses the 65th parked call with "Server busy: parked-call table is
+Main at MAIN_BASE refuses the 65th parked call with "Server busy: parked-call table is
 full; retry": off there is no ask watch, so each parked call holds its own whole-slice
 wait, which main sized the table for. On, the fabric's ``DEFERRED_PARKED_MAX`` admits it.
 """

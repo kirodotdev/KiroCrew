@@ -1,6 +1,6 @@
 """With the Runtime Fabric off, the spawn and continue routes ignore ``mcp_servers``.
 
-Main 7be16d2b480 is the oracle: it reads no ``mcp_servers`` on either route, so a
+Main at MAIN_BASE is the oracle: it reads no ``mcp_servers`` on either route, so a
 string, or a named list over a stale spec, starts the run as if the field were
 absent. On, the fabric reads it and refuses both, as before.
 """

@@ -572,7 +572,7 @@ def test_a_capped_reconcile_that_drops_only_spares_is_remembered(tmp_path):
 
 
 # ── With the runtime fabric off: the inputs of the tests above that run with it on ──
-# Each answer is a run of the merge base (7c8d101d998) on the same input: the reading's
+# Each answer is a run of main at MAIN_BASE on the same input: the reading's
 # ``incomplete``, then ``_slot_tree_parent`` (known/parent) and ``creator_of`` per cell.
 _MAIN_OFF_ANSWERS = {
     "adopt_release[False]": "incomplete=True release:chat-w=False/- adopt:chat-w=False/- creator:first=- creator:last=chat-c",

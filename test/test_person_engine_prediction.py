@@ -118,8 +118,9 @@ async def _prewarm(*, focus_resume: bool, allow_resume: bool, allowance: int) ->
 async def test_a_persons_start_beside_only_background_room_is_admitted_as_a_founding(
     allow_resume,
 ):
-    """Red before the fix: it was predicted to join the background engine, skipped the
-    memory admission, and its claim founded a person's engine at an allowance of 0."""
+    """Predicted to join the background engine, it would skip the memory admission and
+    its claim would found a person's engine at an allowance of 0: it founds, so it is
+    admitted as a founding, and at an allowance of 0 it does not start."""
     await _engine_with_room(person=False)
     sessions = await _prewarm(focus_resume=True, allow_resume=allow_resume, allowance=0)
     sessions.get_or_create.assert_not_awaited()
@@ -128,8 +129,8 @@ async def test_a_persons_start_beside_only_background_room_is_admitted_as_a_foun
 @_person_starts()
 @pytest.mark.asyncio
 async def test_a_persons_start_beside_a_persons_room_joins_without_a_permit(allow_resume):
-    """Red before the fix: it was predicted to found a background engine and waited for a
-    start permit, with every permit held, though a person's engine had room."""
+    """Predicted to found a background engine, it would wait for a start permit with every
+    permit held, though a person's engine has room: it joins that engine instead."""
     await _engine_with_room(person=True)
     for _ in range(chat_runner._EAGER_SPAWN_MAX_CONCURRENT):
         await chat_eager_spawn_fabric._SEM.acquire(StartPriority.BACKGROUND)
@@ -167,9 +168,9 @@ async def test_a_background_prewarm_predicts_as_before():
 
 @pytest.mark.asyncio
 async def test_a_background_prewarm_from_a_persons_task_predicts_its_own_class():
-    """Red before the fix: scheduled from a task at a person's priority, the
-    pre-warm predicted a person's engine, found none and was refused, though its claim joins
-    the background engine that had room."""
+    """Scheduled from a task at a person's priority, a pre-warm that predicted a person's
+    engine would find none and be refused, though its claim joins the background engine
+    that has room: it predicts its own class."""
     await _engine_with_room(person=False)
     previous = cpu_lane.PRIORITY.get()
     cpu_lane.PRIORITY.set(StartPriority.FOREGROUND)  # the scheduling turn's priority

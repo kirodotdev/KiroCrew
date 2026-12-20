@@ -98,7 +98,7 @@ class TestSchemaShape:
         assert emitted["max_memory_mb"] == 4096
         assert emitted["cpu_weight"] == 80
         # Every key is emitted, so a later reader sees the whole domain; with the
-        # runtime fabric off, its own key at its default is not (B=41b3bb88f3c keys).
+        # runtime fabric off, its own key at its default is not (MAIN_BASE keys).
         assert set(emitted) == set(_ALL_KEYS) - {"background_cpu_weight"}
 
     def test_a_fraction_survives_the_FULL_loader_path_and_truncates(self):

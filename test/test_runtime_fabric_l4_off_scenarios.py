@@ -8,7 +8,7 @@ Each test replaces the fabric-only modules (and the on-only names in shared modu
 that the family's on branches import with a tripwire: any attribute read raises and
 is recorded, so a seam whose switch read went the wrong way fails here even where its
 answer would happen to match. Every expected value in ``MAINS`` is what the same
-scenario gives on a ``git archive`` of main 41b3bb88f3c, which has no seam at all.
+scenario gives on a ``git archive`` of main at MAIN_BASE, which has no seam at all.
 """
 
 from __future__ import annotations
@@ -862,7 +862,7 @@ TRIPS = {
     "rest": _REST_TRIPS,
 }
 
-#: What each scenario gives on main 41b3bb88f3c (a ``git archive``, no seam).
+#: What each scenario gives on main at MAIN_BASE (a ``git archive``, no seam).
 MAINS: dict[str, Any] = json.loads(
     (Path(__file__).with_name("runtime_fabric_l4_off_mains.json")).read_text(encoding="utf-8")
 )

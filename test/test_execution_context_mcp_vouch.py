@@ -94,7 +94,7 @@ def test_a_real_grant_union_of_two_hundred_is_vouched(members, monkeypatch):
 
 def test_off_an_oversized_id_logs_mains_line(members, monkeypatch, caplog):
     # Off, the string bound's refusal is logged with main's call shape: the field and
-    # the bound as two arguments (B=41b3bb88f3c ``_vouch``).
+    # the bound as two arguments (MAIN_BASE ``_vouch``).
     from kiro_crew.validation import MAX_SHORT_STRING
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
