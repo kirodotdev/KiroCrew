@@ -699,6 +699,27 @@ async def test_a_cool_down_that_grows_past_the_wait_during_the_backoff_ends_the_
 
 
 @pytest.mark.asyncio
+async def test_a_gate_turned_off_during_the_backoff_sends_the_re_send_of_main(
+    gate, tmp_path, monkeypatch
+):
+    from test_chat_requeue_resolved_stop import _state
+
+    from kiro_crew.dashboard import chat_runner
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+
+    def _operator_turns_the_gate_off(_delay):
+        monkeypatch.setattr(rlg, "gate_enabled", lambda: False)
+
+    sent = await _throttled_once(state, slot, during_backoff=_operator_turns_the_gate_off)
+    assert sent == ["hello", "hello"]
+    assert not _ends_on_the_throttle_card(slot)
+
+
+@pytest.mark.asyncio
 async def test_with_the_gate_off_a_short_wait_keeps_the_attempts_of_main(
     gate, tmp_path, monkeypatch
 ):
