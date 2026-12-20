@@ -417,6 +417,10 @@ def _hold_back_security_settings(
     live: dict[str, dict] = {}
     cause = ""
     for name in ("config.json", "config.local.json"):
+        # Only a file this install has: the holdback loads a missing one the way the
+        # runtime does (an empty but present ``config.json`` still loads).
+        if not os.path.lexists(mc / name):
+            continue
         try:
             live[name] = read_config_for_update(mc / name)
         except ConfigReadError:
@@ -428,7 +432,7 @@ def _hold_back_security_settings(
         except holdback.Unsettled:
             cause = _KEPT_UNSETTLED
     # The overlay this install reads after the import: the archive's when installed.
-    overlay = live["config.local.json"]
+    overlay = live.get("config.local.json", {})
     if cause:
         # Nothing this install's own value is known for, or could be kept, is installed:
         # its config documents stay as they are, byte for byte.
@@ -1193,11 +1197,15 @@ def apply_import_zip(
                         vetted_settings["notification_settings.json"],
                     )
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
-                # Last, so it nests inside the other stores' writer locks.
-                # Both documents: a `config set --local` locks the overlay's own sidecar.
-                swap_guard.enter_context(config_write_lock(mc / "config.json"))
-                swap_guard.enter_context(config_write_lock(mc / "config.local.json"))
-                _hold_back_security_settings(snap, mc, vetted_settings, summary, mode)
+                # Last, so it nests inside the other stores' writer locks. Both
+                # documents (a `config set --local` locks the overlay's own sidecar),
+                # and only when this swap installs one: a Replace that leaves the config
+                # alone needs no lock, so a read-only config location does not fail it.
+                staged = ("config.json", "config.local.json")
+                if any(n in vetted_settings and (snap / n).is_file() for n in staged):
+                    swap_guard.enter_context(config_write_lock(mc / "config.json"))
+                    swap_guard.enter_context(config_write_lock(mc / "config.local.json"))
+                    _hold_back_security_settings(snap, mc, vetted_settings, summary, mode)
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:
                     # Every component but `dashboard`: this import adds the archive's

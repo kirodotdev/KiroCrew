@@ -218,7 +218,7 @@ def _canon(value: Any) -> str:
     return json.dumps(value, sort_keys=True, default=plain)
 
 
-def _load(base: dict, overlay: dict) -> tuple[Any, Any]:
+def _load(base: dict, overlay: dict, base_present: bool | None = None) -> tuple[Any, Any]:
     """The config and hooks config the product would load from *base* and *overlay*.
 
     In memory: the documents are copied, merged and repaired the way a disk read does,
@@ -240,7 +240,10 @@ def _load(base: dict, overlay: dict) -> tuple[Any, Any]:
             ticket=0,
             path=Path(_JSON),
             data=data,
-            loaded=bool(base or overlay),
+            # The disk read's rule: a ``config.json`` that is there loads, even ``{}``
+            # (and then takes the platform defaults); with none, only a non-empty
+            # overlay does. Without *base_present*, a non-empty base counts as there.
+            loaded=bool(base or base_present) or bool(overlay),
             content_digest=None,
             overlay=overlay,
             overlay_keys=frozenset(overlay),
@@ -318,16 +321,19 @@ def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
 
     *installed* maps ``config.json`` / ``config.local.json`` to the archive document the
     import will install over this install's, and is edited in place. *live* maps the
-    same names to this install's documents (a missing one as ``{}``). A file not in
+    same names to this install's documents; a name it leaves out is a file this install
+    does not have, which loads as the runtime loads a missing file. A file not in
     *installed* stays as this install's. Returns the held keys, in :data:`HELD_KEYS`
     order. Raises :class:`Unsettled` when the archive side still loads looser after
     :data:`_PASSES` rewrites.
     """
     if not installed:
         return []
+    # A name *live* does not carry is a file this install does not have.
+    live_has_base = _JSON in live
     live_json, live_local = live.get(_JSON, {}), live.get(_LOCAL, {})
     ours_raw = _deep_merge(copy.deepcopy(live_json), copy.deepcopy(live_local))
-    ours = _load(live_json, live_local)
+    ours = _load(live_json, live_local, live_has_base)
     # The layer the loader reads last: a value written there cannot be masked.
     winning = installed[_LOCAL] if _LOCAL in installed else installed[_JSON]
 
@@ -336,7 +342,8 @@ def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
 
     def loose_keys() -> list[str]:
         base, overlay = sides()
-        theirs = _load(base, overlay)
+        # An installed base is a file after the import, even an empty one.
+        theirs = _load(base, overlay, _JSON in installed or live_has_base)
         theirs_raw = _deep_merge(copy.deepcopy(base), copy.deepcopy(overlay))
         found = []
         for key in HELD_KEYS:

@@ -2018,7 +2018,10 @@ on disk (pending edits included; nothing reads them), the summary says
 states as its own warning line (`import_config_documents_kept_<cause>`). A Replace
 compares and swaps under the config write locks of both documents
 (`loader_document.config_write_lock`, nested in the other stores' locks), so a settings
-save to either cannot land between the two. The import names the keys in
+save to either cannot land between the two; a Replace that stages no config document
+takes neither lock and leaves the config as main does. Each side is loaded by the disk
+read's rule: a `config.json` that is there loads even when empty (and takes the platform
+defaults), a missing one only through a non-empty overlay. The import names the keys in
 `security_settings_kept` and one summary item per place to set them again
 (`Security settings (kept as they are: <keys>; set them again in <Settings | Settings -> Messaging Channels | config.json | config.local.json>)`);
 a config-file-only key is sent to the file that holds it after the import

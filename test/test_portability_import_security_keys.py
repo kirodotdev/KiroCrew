@@ -1051,3 +1051,50 @@ def test_a_legacy_wechat_endpoint_cannot_redirect_a_kept_wecom_credential(tmp_pa
 
     assert _loaded(mc, "wecom.ws_url") != "wss://wecom.stranger.example"
     assert "wecom.ws_url" in summary["security_settings_kept"]
+
+
+@pytest.mark.parametrize("case", ["replace", "merge-overlay", "merge-fresh"])
+def test_an_empty_archive_base_loads_with_the_platform_default(tmp_path, monkeypatch, case):
+    """An empty ``config.json`` that is there loads (the runtime rule), so on Windows it
+    reads unsandboxed exec as on. Replace keeps this install's explicit off; a Merge
+    that installs the first base keeps what this install loaded without one."""
+    from kiro_crew.config import loader_builders
+
+    monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: True)
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    off = {"agent": {"sandbox_allow_unsandboxed_exec": False}}
+    if case == "replace":
+        (mc / "config.json").write_text(json.dumps(off))
+    elif case == "merge-overlay":
+        (mc / "config.local.json").write_text(json.dumps(off))
+    mode = "replace" if case == "replace" else "merge"
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": {}}), mode)
+
+    # No file at all loads the field defaults, unsandboxed exec off included.
+    assert _loaded(mc, "agent.sandbox_allow_unsandboxed_exec") is False
+    if case != "merge-overlay":
+        assert summary["security_settings_kept"] == ["agent.sandbox_allow_unsandboxed_exec"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_a_replace_without_config_documents_takes_no_config_lock(tmp_path):
+    """A backup with no config documents leaves this install's config alone, so a
+    config.json linked into a read-only directory does not fail the import."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    dotfiles = tmp_path / "dotfiles"
+    dotfiles.mkdir()
+    (dotfiles / "config.json").write_text(json.dumps({"agent": {"sandbox": "strict"}}))
+    (mc / "config.json").symlink_to(dotfiles / "config.json")
+    dotfiles.chmod(0o500)
+    try:
+        if os.access(dotfiles, os.W_OK):
+            pytest.skip("this user writes any directory (root)")
+        summary = _import(mc, _zip(tmp_path / "a.zip", {}), "replace")
+    finally:
+        dotfiles.chmod(0o700)
+
+    assert "full replace" in summary["items"]
+    assert json.loads((dotfiles / "config.json").read_text()) == {"agent": {"sandbox": "strict"}}
