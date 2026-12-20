@@ -697,7 +697,13 @@ def _render_preview(preview: dict[str, Any]) -> str:
         f"{str(preview.get('title') or '')!r}."
     )
     if isinstance(fields, list) and fields:
-        lines.append(f"It shows: {', '.join(str(f) for f in fields)}.")
+        left_out = preview.get("left_out_count")
+        more = (
+            f", and {left_out} more fields not loaded"
+            if isinstance(left_out, int) and left_out > 0
+            else ""
+        )
+        lines.append(f"It shows: {', '.join(str(f) for f in fields)}{more}.")
     lines.append("")
     lines.append(
         f"dashboard_apply with template_id `{preview.get('template_id')}` puts it live. "

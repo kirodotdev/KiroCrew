@@ -1763,12 +1763,13 @@ class Preview:
         *member* is the exact crew name the link opens; a staged page is stored per
         slug and the slug alone does not name a crewmate.
         """
-        declared = self.manifest.get("fields")
+        names = [str(n) for n in d] if isinstance(d := self.manifest.get("fields"), dict) else []
         return {
             "template_id": self.template_id,
             "template_version": self.template_version,
             "title": str(self.manifest.get("title") or ""),
-            "fields": sorted(declared) if isinstance(declared, dict) else [],
+            "fields": sorted(names[:MAX_FIELDS]),  # the parser loads only these
+            "left_out_count": max(len(names) - MAX_FIELDS, 0),
             "html_bytes": len(self.html.encode("utf-8")),
             "staged_ms": self.staged_ms,
             "preview_url": preview_url(member),

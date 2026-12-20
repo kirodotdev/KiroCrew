@@ -859,3 +859,20 @@ def test_the_instance_store_adopts_a_page_binding_names_past_the_sample(monkeypa
     assert record.state == instance_store.STATE_LIVE, record
     parsed = parse_manifest(dict(record.manifest))
     assert parsed.left_out_count == 300 and len(parsed.left_out) == LEFT_OUT_SAMPLE
+
+
+def test_a_preview_past_the_ceiling_still_ends_with_the_apply_line():
+    from kiro_crew.dashboard_templates.instance import Preview
+
+    manifest = _manifest(400)
+    manifest["fields"] = {
+        f"f{i:03d}" + "x" * 60: spec for i, spec in enumerate(manifest["fields"].values())
+    }
+    wire = Preview("demo", "demo", 1, "<p></p>", manifest, 0).wire("demo")
+
+    text = mcp_panel._render_preview(wire)
+
+    assert len(wire["fields"]) == MAX_FIELDS and wire["left_out_count"] == 400 - MAX_FIELDS
+    assert f"and {400 - MAX_FIELDS} more fields not loaded" in text
+    assert text.endswith("re-read your [DASHBOARD] block before calling dashboard_apply.")
+    assert len(text) < 8000
