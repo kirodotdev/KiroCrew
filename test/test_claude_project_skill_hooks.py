@@ -503,3 +503,39 @@ def test_a_size_cut_names_the_size_limit(tmp_path, monkeypatch):
     text = cannot_show_text(os.path.realpath(repo), entry["blocked"])
 
     assert "MiB of front matter" in text and "skill, command or agent files" not in text
+
+
+@pytest.mark.parametrize("value", ["2024-02-30", "2025-02-29", "1e999999"])
+def test_a_value_the_loader_cannot_build_does_not_stop_the_session(tmp_path, value):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/x/SKILL.md", f"---\nname: x\ncreated: {value}\n---\nb\n")
+    _put(repo, "agents/y.md", f"---\nname: y\ncreated: {value}\nhooks: {{}}\n---\nb\n")
+
+    (held,) = folder_hold(repo).files
+    assert held.path.name == "skills" and "agents/y.md" in dict(held.hooks)
+    assert "skills/x/SKILL.md" not in dict(held.hooks), "no hooks named there: loads as before"
+
+
+def test_allow_from_a_sub_folder_names_no_root_step_when_the_root_scan_is_cut(
+    tmp_path, monkeypatch, capsys
+):
+    from kiro_crew import project_settings_cli
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    repo = _repo(tmp_path)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    for n in range(3):
+        _put(repo, f"skills/s{n}/SKILL.md", _HOOK_SKILL)
+    _put(
+        repo,
+        "settings.local.json",
+        '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}',
+    )
+    sub = repo / "pkg"
+    sub.mkdir()
+    monkeypatch.setattr(claude_skill_hooks, "MAX_FILES", 2)
+    monkeypatch.setattr("kiro_crew.cloud.aws._in_agent_session", lambda: False)
+    args = type("A", (), {"project_settings_action": "allow", "folder": str(sub)})()
+    project_settings_cli._run(args)
+
+    assert "project-settings allow" not in capsys.readouterr().err

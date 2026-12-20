@@ -145,6 +145,7 @@ def _run(args: argparse.Namespace) -> int:
         from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
 
         left = folder_hold(key).files
+        cut = {str(item.folder) for item in left if _cut_row(item)}
         if left:
             # A file of another folder (a repository root's), or one no yes can
             # cover (not a regular file, or past the size bound).
@@ -152,7 +153,7 @@ def _run(args: argparse.Namespace) -> int:
                 owner = project_hooks_consent.folder_key(item.folder) or str(item.folder)
                 fix = (
                     f" (run: kirocrew project-settings allow {_shown(shell_quoted(owner))})"
-                    if owner != key and not _cut_row(item)
+                    if owner != key and str(item.folder) not in cut
                     else ""
                 )
                 keys = ", ".join(_shown(k) for k in item.keys)

@@ -163,7 +163,10 @@ def _clean_mapping(text: str) -> tuple[Any, bool]:
         if node is not None:
             loader.construct_document(node)  # merge keys and escapes resolve here
         return node, True
-    except yaml.YAMLError:
+    except Exception:  # noqa: BLE001 - the repository's text picks the error
+        # A value no constructor can build (a date past the month's end raises
+        # ValueError) is read as text the loader refuses, never a reason to stop
+        # the session.
         return None, False
     finally:
         loader.dispose()
