@@ -212,3 +212,42 @@ def test_an_alias_a_bot_document_added_stays_hidden_after_its_source_goes(tmp_pa
         assert store.find_entity(SECRETS[1], scope=BOT_A)["name"] == "Driftwood"
     finally:
         store._close_all_for_tests()
+
+
+def test_text_from_a_document_whose_source_is_gone_reads_as_hidden(tmp_path):
+    """A writer whose audience can no longer be told is not recorded as Global."""
+    store = KnowledgeStore(str(tmp_path / "knowledge.db"))
+    try:
+        g = store.add_source("Global docs", "local_folder", "/g")
+        a = store.add_source("A docs", "local_folder", "/a", audience="member-a")
+        g_item = store.add_item("g note", "the g note", "chunk", g)
+        a_item = store.add_item("a note", "the a note", "chunk", a)
+        store.db.commit()
+        # The source goes between the item's commit and its entity pass.
+        store.db.execute("PRAGMA foreign_keys = OFF")
+        store.db.execute("DELETE FROM sources WHERE id = ?", (a,))
+        store.db.commit()
+        store.db.execute("PRAGMA foreign_keys = ON")
+        _ingest(store, a_item, {"name": "Driftwood", "type": "thing", "description": SECRETS[0]})
+        _ingest(store, g_item, {"name": "Driftwood", "type": "thing"})
+        entity = store.find_entity("Driftwood")
+        assert entity["description"] == SECRETS[0]
+        assert audience.visible_entities(store.db, APP) == {entity["id"]: False}
+    finally:
+        store._close_all_for_tests()
+
+
+def test_an_imported_bot_documents_text_stays_hidden_after_its_source_goes(tmp_path):
+    origin, _ids, _items = _library(tmp_path, "member-a")
+    target = KnowledgeStore(str(tmp_path / "target.db"))
+    try:
+        target.import_bundle(origin.export_all())
+        writer = target.db.execute("SELECT id FROM sources WHERE name = 'Writer docs'").fetchone()
+        target.delete_source_cascade(writer[0])
+        entity = target.find_entity("Driftwood")
+        assert entity["description"] == SECRETS[0]
+        assert audience.visible_entities(target.db, APP) == {entity["id"]: False}
+        assert audience.visible_entities(target.db, BOT_A) == {entity["id"]: True}
+    finally:
+        target._close_all_for_tests()
+        origin._close_all_for_tests()

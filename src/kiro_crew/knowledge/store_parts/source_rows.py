@@ -610,7 +610,6 @@ _SOURCE_COLUMNS = {
     "last_synced",
     "sync_status",
     "updated_at",
-    "audience",
 }
 
 

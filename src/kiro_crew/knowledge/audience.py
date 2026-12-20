@@ -386,15 +386,34 @@ def _has_text_writers(db: sqlite3.Connection) -> bool:
     )
 
 
+#: The writer audience recorded when a document's holder cannot be read: no
+#: bounded reader matches it, so such text reads as hidden to every bot and app.
+UNKNOWN_WRITER = "\x00unknown"
+
+
 def text_writer_audiences(db: sqlite3.Connection, item_id: str) -> set[str]:
     """The audiences to record for document *item_id* as a writer of entity text.
 
-    ``''`` is Global: an item with a Global holder, or with no holder at all, is
-    one every reader may read. Otherwise its holders' audiences (one, since a
-    holder may join only an item of its own audience: :func:`may_share_holder`).
+    ``''`` (Global) only for a stored item with a Global holder, or with no
+    holder at all. A missing item, or a holder whose source row is gone, is
+    :data:`UNKNOWN_WRITER`: the item's audience can no longer be told, so its
+    text stays hidden from bounded readers.
     """
-    held = holder_audiences(db, [item_id])
-    return {""} if not held or None in held else {a for a in held if a}
+    row = db.execute("SELECT source_id FROM items WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
+        return {UNKNOWN_WRITER}
+    holders = [row[0]] if row[0] else []
+    holders += [
+        r[0]
+        for r in db.execute(
+            "SELECT source_id FROM source_locations WHERE item_id = ?", (item_id,)
+        ).fetchall()
+    ]
+    writers: set[str] = set()
+    for source_id in holders:
+        source = db.execute("SELECT audience FROM sources WHERE id = ?", (source_id,)).fetchone()
+        writers.add(UNKNOWN_WRITER if source is None else normalize_audience(source[0]) or "")
+    return {""} if not holders or "" in writers else writers
 
 
 def entity_text_sql(db: sqlite3.Connection, scope: Scope) -> tuple[str, list[Any]]:
