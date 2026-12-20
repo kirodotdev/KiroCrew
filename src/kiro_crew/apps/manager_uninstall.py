@@ -354,8 +354,8 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             name=name,
             error=(
                 (
-                    f"A trust grant of {name} could not be removed ({exc}). Clear the cause,"
-                    " then press Uninstall again."
+                    f"A trust grant of {name} could not be removed ({exc}). Fix the cause,"
+                    " then retry the uninstall."
                 )
             ),
             error_code="trust_grant_not_removed",
