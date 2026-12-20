@@ -1241,7 +1241,7 @@ def test_the_backend_declares_the_verified_mechanism() -> None:
 def test_the_harness_names_the_tested_major() -> None:
     """The pin is a fact of this harness's own module, beside the probe that reads
     it -- the install advice in the launch table pins the same line."""
-    assert opencode_mod._OPENCODE_TESTED_MAJOR == 1
+    assert opencode_mod._OPENCODE_TESTED_MAJORS == (1,)
     assert "opencode-ai@1" in launch_for(ACP_BACKEND_OPENCODE).install_command
 
 
@@ -1288,6 +1288,25 @@ def test_a_tested_major_passes(tmp_path, monkeypatch) -> None:
     client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
     assert _version_refusal(client, "/opt/bin/opencode") == ("", "")
     assert calls["argv"] == ["/opt/run/launcher", "/opt/bin/opencode", "--version"]
+
+
+def test_the_gate_records_the_reported_major(tmp_path, monkeypatch) -> None:
+    _version_gate(monkeypatch, stdout="opencode 2.6.5")
+    client = AcpClient(work_dir=tmp_path, acp_backend=ACP_BACKEND_OPENCODE)
+    read_back = opencode_mod.HarnessReadBack()
+
+    async def _go():
+        return await opencode_mod._opencode_version_refusal(
+            client,
+            "/opt/bin/opencode",
+            sandbox_mode="standard",
+            hidden=(),
+            expose=(),
+            read_back=read_back,
+        )
+
+    asyncio.run(_go())
+    assert read_back.harness_major == 2
 
 
 def test_the_gate_is_probed_fresh_on_every_launch(tmp_path, monkeypatch) -> None:
