@@ -425,8 +425,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # unisolated `python -c` would let a decoy on the caller's
         # PYTHONPATH/CWD answer for the interpreter under test.
         "dep_sync.py::_probe_interpreter",
-        # The stale-asset watchdog's relaunch probe: `<python> -X utf8 -c "import
-        # kiro_crew.cli, kiro_crew.cli_server"` from `/`, a fixed literal. The interpreter is the one
+        # The relaunch probe behind dep_sync.imports_gateway_entry_point:
+        # `<python> -X utf8 -c "import kiro_crew.cli, kiro_crew.cli_server"`
+        # from `/`, a fixed literal. The interpreter is the one
         # the service manager's own loaded command names, run under that unit's
         # environment, which the supervisor's relaunch would execute anyway; it
         # is unisolated on purpose, because the relaunch is.

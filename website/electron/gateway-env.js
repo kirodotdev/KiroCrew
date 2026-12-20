@@ -7,8 +7,8 @@
 // best-effort repair.  Windows defaults redirected files/pipes to its ANSI code
 // page, while every platform permits PYTHONIOENCODING to override an otherwise
 // UTF-8 locale.  The gateway prints emoji during boot, so a hostile inherited
-// ascii/cp1252 value turns an ordinary in-app restart (Tailnet, update,
-// stale-assets, or the explicit restart API) into a fatal UnicodeEncodeError.
+// ascii/cp1252 value turns an ordinary in-app restart (Tailnet, update, or the
+// explicit restart API) into a fatal UnicodeEncodeError.
 //
 // Pinning the interpreter at this parent boundary covers both the first launch
 // and every Electron liveness respawn on Windows, macOS, and Linux.  The values
