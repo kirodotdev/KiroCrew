@@ -223,28 +223,73 @@ def test_pr_head_is_the_second_parent_of_cis_merge_and_nothing_else(seed) -> Non
 
 # ── M1: the guards across the landing of this PR ────────────────────────────────
 #
-# A second synthetic repo. Main ``m0`` holds ``f``; the PR (``pr``, from ``m0``) makes
-# ``f`` a seam and pins its Guard 4 row against ``m0`` (MAIN_BASE). Main then edits
-# ``f`` cleanly (``m1``) and lands an unrelated commit (``m2``), so the pins lag main by
-# one pinned-function edit when the PR lands as a squash (``land``). After it, main
-# edits the seam again (``seam_edit``), and GitHub tests the merge of a later PR into
-# landed main (``gh_after``: branched after the landing; ``gh_before``: branched
-# before it, so its head lacks the rows file).
+# A second synthetic repo. Main ``m0`` holds ``f``, ``u`` and ``t``; the PR (``pr``, from
+# ``m0``) makes ``f`` and ``t`` seams, pins ``f``'s Guard 4 row against ``m0``
+# (MAIN_BASE), writes the twin ``m_fabric.t_on`` from ``t`` and pins main's ``t`` at
+# ``m0`` in the twin table. Main then edits ``f`` cleanly (``m1``) and lands an unrelated
+# commit (``m2``), so the pins lag main by one pinned-function edit when the PR lands as
+# a squash (``land``). After it, main edits the seam again (``seam_edit``), and GitHub
+# tests the merge of a later PR into landed main (``gh_after``: branched after the
+# landing; ``gh_before``: branched before it, so its head lacks the rows file).
+#
+# D5, before the landing: ``main_t`` is a main that edits ``t`` after ``m0``. ``ci_t``
+# and ``ci_m2`` are GitHub's merges of ``pr`` into ``main_t`` and ``m2``; ``pr_merged`` is
+# the PR's own merge of ``main_t``, ``pr_merged_more`` a commit on it, ``ci_more`` GitHub's
+# merge of that into ``main_t``, and ``pr_repinned`` the merge with the twin ported and
+# re-pinned. After the landing, ``twin_edit`` edits ``t``'s off code without a re-pin,
+# ``twin_repinned`` does and re-pins, and ``twin_on_edit`` edits only ``t``'s on branch.
 
-_M_MAIN = "def f(a):\n    b = a + 1\n    return b\n\n\ndef u(a):\n    return a - 1\n"
+_M_MAIN = (
+    "def f(a):\n    b = a + 1\n    return b\n\n\ndef u(a):\n    return a - 1\n\n\n"
+    "def t(a):\n    c = a * 5\n    return c\n"
+)
 _M_SEAM = (
     "from kiro_crew.edition_locks import runtime_fabric_on\n\n\n"
     "def f(a):\n    if runtime_fabric_on():\n        return 0\n    b = a + 1\n    return b\n\n\n"
-    "def u(a):\n    return a - 1\n"
+    "def u(a):\n    return a - 1\n\n\n"
+    "def t(a):\n    if runtime_fabric_on():\n        from kiro_crew.m_fabric import t_on\n\n"
+    "        return t_on(a)\n    c = a * 5\n    return c\n"
 )
+_M_TWIN = "def t_on(a):\n    c = a * 5\n    return c + 1\n"
+_M_OWN = "def o(a):\n    return a\n"
 _SEAMS = {("kiro_crew.m", "f")}
 _DATA = SimpleNamespace(SWITCH_SEAMS={("kiro_crew.m", "f"): "L1"}, SWITCH_COPIES={}, OFF_PINNED={})
+_T = "kiro_crew.m:t"
+gt = _script("rf_switch_guards_twins")
 
 
 def _github_merge(repo: Path, branch: str, base: str, head: str) -> None:
     """GitHub's test merge of *head* into *base*: first parent *base*, its own message."""
+    base, head = _git(repo, "rev-parse", base), _git(repo, "rev-parse", head)
     _git(repo, "checkout", "-q", "-b", branch, base)
     _git(repo, "merge", "-q", "--no-ff", "-m", f"Merge {head} into {base}", head)
+
+
+def _edit(repo: Path, rel: str, old: str, new: str, message: str) -> str:
+    text = (repo / rel).read_text(encoding="utf-8")
+    assert old in text, (rel, old)
+    return _commit(repo, rel, text.replace(old, new), message)
+
+
+def _write_twin_tables(repo: Path, m0: str) -> None:
+    """The PR's twin tables: main's ``t`` at *m0*, and its own ``o``."""
+    row = gt.TwinRow(_T, "", ("kiro_crew.m_fabric:t_on",), m0[:12])
+    row.digest = gt.body_digest(g, gt.source_at(gm, repo, m0, "kiro_crew.m"), row, frozenset())[0]
+    own = gt.TwinRow("kiro_crew.own:o", "", ("kiro_crew.m_fabric:t_on",), own=True)
+    own.digest = gt.body_digest(g, gt.source_at(gm, repo, None, "kiro_crew.own"), own, frozenset())[
+        0
+    ]
+    gt.write_table(repo, [row], own=False)
+    gt.write_table(repo, [own], own=True)
+
+
+def _port_and_repin(repo: Path, pinned: str, message: str) -> None:
+    """Carry main's change into the twin (a person's step), re-pin ``t``, commit."""
+    twin = repo / "src/kiro_crew/m_fabric.py"
+    twin.write_text(twin.read_text(encoding="utf-8") + "\n# ported\n", encoding="utf-8")
+    assert gt.pin_twins(g, gm, repo, pinned, [_T], {})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
 
 
 @pytest.fixture
@@ -255,17 +300,35 @@ def landing(tmp_path: Path, monkeypatch) -> SimpleNamespace:
     m0 = _commit(repo, "src/kiro_crew/m.py", _M_MAIN, "m0")
     _git(repo, "checkout", "-q", "-b", "pr")
     (repo / "src/kiro_crew/m.py").write_text(_M_SEAM, encoding="utf-8")
+    (repo / "src/kiro_crew/m_fabric.py").write_text(_M_TWIN, encoding="utf-8")
+    (repo / "src/kiro_crew/own.py").write_text(_M_OWN, encoding="utf-8")
     monkeypatch.setattr(g, "REPO", repo)
     rows, _ = g.pin(_SEAMS, {}, _DATA, m0, repo)
     (repo / "test").mkdir()
     g.write_rows(rows, repo / gm.ROWS_FILE)
+    _write_twin_tables(repo, m0)
     _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "pr: f is a seam, its row pinned at m0")
+    _git(repo, "commit", "-q", "-m", "pr: f and t are seams, their rows pinned at m0")
     _git(repo, "checkout", "-q", "main")
     m1 = _commit(repo, "src/kiro_crew/m.py", _M_MAIN.replace("return b\n", "return b * 2\n"), "m1")
-    _commit(repo, "other.txt", "m2", "m2")
+    m2 = _commit(repo, "other.txt", "m2", "m2")
     _git(repo, "checkout", "-q", "-b", "before", "main")
     _commit(repo, "src/kiro_crew/u.py", "u = 1\n", "a PR branched before the landing")
+    _git(repo, "checkout", "-q", "-b", "main_t", m2)
+    main_t = _edit(
+        repo, "src/kiro_crew/m.py", "    return c\n", "    return c * 7\n", "main edits t"
+    )
+    _github_merge(repo, "ci_t", main_t, "pr")
+    _github_merge(repo, "ci_m2", m2, "pr")
+    _git(repo, "branch", "main_m2", m2)
+    _git(repo, "checkout", "-q", "-b", "pr_merged", "pr")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge main", main_t)
+    _git(repo, "checkout", "-q", "-b", "pr_merged_more", "pr_merged")
+    _commit(repo, "other2.txt", "x", "a commit on the merge, no re-pin")
+    _github_merge(repo, "ci_more", main_t, "pr_merged_more")
+    _git(repo, "checkout", "-q", "-b", "pr_repinned", "pr_merged")
+    _port_and_repin(repo, m0, "port t's change into t_on, re-pin")
+    _github_merge(repo, "ci_repinned", main_t, "pr_repinned")
     _git(repo, "checkout", "-q", "main")
     _git(repo, "merge", "-q", "--squash", "pr")
     _git(repo, "commit", "-q", "-m", "land")
@@ -274,20 +337,38 @@ def landing(tmp_path: Path, monkeypatch) -> SimpleNamespace:
     _git(repo, "checkout", "-q", "-b", "after", land)
     after = _commit(repo, "src/kiro_crew/m.py", _seam_edited(repo), "a PR branched after")
     _github_merge(repo, "gh_after", land, after)
-    _github_merge(repo, "gh_before", land, _git(repo, "rev-parse", "before"))
+    _github_merge(repo, "gh_before", land, "before")
     _git(repo, "checkout", "-q", "-b", "seam_edit", land)
     _commit(repo, "src/kiro_crew/m.py", _seam_edited(repo), "main edits the seam")
+    for branch, old, new in (
+        ("twin_edit", "    c = a * 5\n", "    c = a * 8\n"),
+        ("twin_on_edit", "return t_on(a)\n", "return t_on(a) or 0\n"),
+    ):
+        _git(repo, "checkout", "-q", "-b", branch, land)
+        _edit(repo, "src/kiro_crew/m.py", old, new, f"{branch}: main edits t")
+    # Re-pinned on a commit past the landing (at ``land`` itself the tree is still the
+    # landing squash, judged against its first parent), then pushed as one commit.
+    _git(repo, "checkout", "-q", "-b", "twin_repinned", land)
+    _edit(repo, "src/kiro_crew/m.py", "    c = a * 5\n", "    c = a * 8\n", "main edits t")
+    _port_and_repin(repo, m0, "port it and re-pin")
+    _git(repo, "reset", "-q", "--soft", land)
+    _git(repo, "commit", "-q", "-m", "twin_repinned: main edits t, ports it and re-pins")
+    _git(repo, "checkout", "-q", "main")
 
-    def clone(branch: str, depth: int | None = None) -> Path:
-        dest = tmp_path / f"{branch}-{depth}"
+    def clone(branch: str, depth: int | None = None, main: str | None = None) -> Path:
+        """*branch* cloned at *depth*; *main* (a branch) is where ``origin/main`` points,
+        and a push to main (``land``, ``seam_edit``, ``twin_*``) has it at HEAD."""
+        dest = tmp_path / f"{branch}-{depth}-{main}"
         more = ["--depth", str(depth)] if depth else []
         _git(tmp_path, "clone", "-q", *more, "--branch", branch, repo.as_uri(), str(dest))
-        if branch in ("land", "seam_edit"):  # a push to main: origin/main is HEAD
+        if main is not None:
+            _git(dest, "update-ref", "refs/remotes/origin/main", f"refs/remotes/origin/{main}")
+        elif branch in ("land", "seam_edit") or branch.startswith("twin_"):
             _git(dest, "update-ref", "refs/remotes/origin/main", "HEAD")
         monkeypatch.setattr(g, "REPO", dest)
         return dest
 
-    return SimpleNamespace(clone=clone, m0=m0, m1=m1, land=land)
+    return SimpleNamespace(clone=clone, m0=m0, m1=m1, land=land, main_t=main_t)
 
 
 def _seam_edited(repo: Path) -> str:
@@ -386,3 +467,116 @@ def test_m1_a_main_reading_cli_arm_after_the_landing_exits_zero_naming_it(
     landing.clone("seam_edit", 2)  # sets g.REPO
     assert g.main([guard]) == 0
     assert "not judged, landed:" in capsys.readouterr().out
+
+
+# ── D5 and M1: the twin pins across the same history ────────────────────────────
+
+
+def _twin_verdicts(repo: Path, pinned: str) -> list[tuple[str, object]]:
+    """Every twin row of *repo* as ``test_fabric_copies_follow_main.py`` judges it."""
+    how = gt.shape(gm, repo, pinned)
+    rows = gt.read_table(repo, False) + gt.read_table(repo, True)
+    return [(row.source, gt.judge(g, gm, repo, row, how, frozenset())) for row in rows]
+
+
+def _twin_red(repo: Path, pinned: str) -> list[str]:
+    """The failure messages of the twin rows of *repo*; a skip is itself a failure here."""
+    red = []
+    for source, verdict in _twin_verdicts(repo, pinned):
+        assert not verdict.skip, (source, verdict.why)
+        if not verdict.ok:
+            red.append(verdict.why)
+    return red
+
+
+@pytest.mark.parametrize(
+    "branch, depth",
+    [
+        ("land", 2),
+        ("land", None),
+        ("seam_edit", 2),
+        ("gh_after", 2),
+        ("twin_on_edit", 2),
+        ("twin_on_edit", None),
+    ],
+)
+def test_m1_the_twin_pins_hold_across_the_landing_and_a_later_seam_edit(
+    landing, branch: str, depth
+) -> None:
+    """The landing squash reads main's ``t`` at its first parent (main changed only
+    ``f``). After the landing, an edit of a seam (``f``, or ``t``'s on branch) changes no
+    twin source's switch-off code."""
+    assert _twin_red(landing.clone(branch, depth), landing.m0) == []
+
+
+@pytest.mark.parametrize("depth", [2, None])
+def test_m1_a_twin_source_edit_after_the_landing_without_a_re_pin_is_red(landing, depth) -> None:
+    (why,) = _twin_red(landing.clone("twin_edit", depth), landing.m0)
+    assert f"this change edits {_T}" in why and "does not re-pin it" in why, why
+    assert f"pin-twins {_T}" in why and gm.SPEC in why, why
+
+
+@pytest.mark.parametrize("depth", [2, None])
+def test_m1_a_twin_source_edit_after_the_landing_with_its_re_pin_is_green(landing, depth) -> None:
+    assert _twin_red(landing.clone("twin_repinned", depth), landing.m0) == []
+
+
+@pytest.mark.parametrize("depth", [2, None])
+def test_d5_cis_merge_is_red_once_main_changed_a_twin_source(landing, depth) -> None:
+    """CI's merge reads main's ``t`` at its first parent. Main changed it after the
+    reconcile sha, so the row is red, naming main's history of it, the twin, the pin
+    command and the spec."""
+    (why,) = _twin_red(landing.clone("ci_t", depth), landing.m0)
+    assert f"main changed {_T} after {landing.m0[:12]}" in why, why
+    assert "kiro_crew.m_fabric:t_on" in why and "re-pin after the merge of main" in why, why
+    assert "git log -L" in why and f"pin-twins {_T}" in why and gm.SPEC in why, why
+    if depth is None:
+        assert "main edits t" in why, why  # the history, run where the clone holds m0
+    else:
+        assert "(run it in a full clone)" in why, why
+
+
+@pytest.mark.parametrize("branch, depth, main", [("ci_m2", 2, None), ("pr", None, "main_m2")])
+def test_d5_the_prs_own_edit_of_a_twin_source_is_not_main_changing_it(
+    landing, branch: str, depth, main
+) -> None:
+    """The PR made ``t`` a seam. CI's merge into a main that did not edit ``t``, and the
+    PR's own tree, read main's function, so the PR's edit does not count."""
+    assert _twin_red(landing.clone(branch, depth, main), landing.m0) == []
+
+
+@pytest.mark.parametrize(
+    "branch, depth, main",
+    [("pr_merged", None, "main_t"), ("pr_merged_more", None, "main_t"), ("ci_more", 2, None)],
+)
+def test_d5_after_a_merge_of_a_main_that_changed_a_twin_source_it_asks_for_the_re_pin(
+    landing, branch: str, depth, main
+) -> None:
+    """The PR merged a main that edited ``t`` and did not re-pin. On that merge, on a
+    commit on it and in CI's merge of that commit, the row is red (never a skip that
+    blames the clone) and asks for the re-pin after the merge of main."""
+    (why,) = _twin_red(landing.clone(branch, depth, main), landing.m0)
+    assert "re-pin after the merge of main" in why, why
+
+
+@pytest.mark.parametrize(
+    "branch, depth, main", [("pr_repinned", None, "main_t"), ("ci_repinned", 2, None)]
+)
+def test_d5_the_re_pin_after_the_merge_of_main_is_green(landing, branch: str, depth, main) -> None:
+    assert _twin_red(landing.clone(branch, depth, main), landing.m0) == []
+
+
+def test_d5_a_main_row_where_no_main_is_named_skips_saying_why(landing) -> None:
+    """One commit, no main ref, no merge of main: main's side cannot be read, so the main
+    row skips naming why. An own row is the tree's, so it is still judged."""
+    verdicts = dict(_twin_verdicts(landing.clone("pr", 1), landing.m0))
+    main_row, own_row = verdicts[_T], verdicts["kiro_crew.own:o"]
+    assert main_row.skip and "is not judged here" in main_row.why and gm.SPEC in main_row.why
+    assert own_row.ok, own_row
+
+
+def test_d5_an_own_row_is_a_ratchet_on_the_tree(landing) -> None:
+    repo = landing.clone("pr", None, "main_m2")
+    (repo / "src/kiro_crew/own.py").write_text("def o(a):\n    return a + 1\n", "utf-8")
+    (why,) = _twin_red(repo, landing.m0)
+    assert "kiro_crew.own:o changed since" in why and "pin-twins kiro_crew.own:o" in why, why

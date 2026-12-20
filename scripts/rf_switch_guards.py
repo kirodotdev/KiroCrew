@@ -23,6 +23,10 @@ The guards, one data module (``test/runtime_fabric_guard_data.py``, the seam tab
 ``off-projection`` / ``pin`` (Guard 4, ``rf_switch_guards_g4.py``)
     Each seam's function folded off equals its pinned row in
     ``test/runtime_fabric_guard4_rows.tsv``; ``pin`` writes the rows.
+``pin-twins ROW...`` (the twin pins, ``rf_switch_guards_twins.py``)
+    Re-pins the named rows (``module:qual``, or ``all``) of
+    ``test/runtime_fabric_twin_sources.tsv`` and its own-source table, after their twins
+    carry main's change; ``test_fabric_copies_follow_main.py`` judges them.
 
 Each guard takes paths (``--paths``) or a lane (``--lane``) so a lane checks only its
 own files, and prints one line per finding: ``path:line: RULE: detail``.
@@ -768,6 +772,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "main-tests",
             "off-projection",
             "pin",
+            "pin-twins",
         ],
     )
     parser.add_argument(
@@ -775,7 +780,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="off-projection / pin: main's sha (default MAIN_BASE; pin refuses a MAIN_BASE "
         "that is not the main the tree holds)",
     )
-    parser.add_argument("--root", help="off-projection / pin: the tree to read (default this repo)")
+    parser.add_argument(
+        "--root", help="off-projection / pin / pin-twins: the tree to read (default this repo)"
+    )
     parser.add_argument(
         "--diff", action="store_true", help="off-projection: print each shaped row's diff"
     )
@@ -790,7 +797,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "-n", dest="workers", default="4", help="main-tests: xdist workers, 0 for none"
     )
     parser.add_argument(
-        "pytest_args", nargs="*", help="main-tests: extra pytest arguments after --"
+        "pytest_args",
+        nargs="*",
+        help="main-tests: extra pytest arguments after --; pin-twins: the rows to re-pin",
     )
     args = parser.parse_args(argv)
     data = load_data()
@@ -818,6 +827,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if args.guard in {"off-projection", "pin"}:
         return _projection_cli(args, data, paths)
+    if args.guard == "pin-twins":
+        return _pin_twins_cli(args, data)
     if args.guard == "switch-reads":
         found = [
             f
@@ -887,6 +898,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         + f" files={len(files)} pytest_exit={code}"
     )
     return 1 if verdict["must_be_zero"] or verdict["new"] else 0
+
+
+def _pin_twins_cli(args: argparse.Namespace, data: ModuleType) -> int:
+    """``pin-twins``: re-pin the twin rows named, printing one line per change."""
+    names = list(args.pytest_args)
+    if not names:
+        print(f"pin-twins: name the rows to re-pin (module:qual), or all ({_gm.SPEC})")
+        return 2
+    copies = {m: frozenset(v) for m, v in getattr(data, "SWITCH_COPIES", {}).items()}
+    root = Path(args.root).resolve() if args.root else REPO
+    try:
+        log = _sibling("rf_switch_guards_twins").pin_twins(
+            sys.modules[__name__], _gm, root, data.MAIN_BASE, names, copies
+        )
+    except RuntimeError as exc:
+        print(f"{exc} ({_gm.SPEC})")
+        return 2
+    for line in log:
+        print(line)
+    print(f"pin-twins: {len(log)} row(s) changed")
+    return 0
 
 
 def _report_lane(data: ModuleType, module: str) -> str:

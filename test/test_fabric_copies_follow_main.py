@@ -8,12 +8,15 @@ that hands the call to the fabric), and ``runtime_ownership.table()`` read as
 ``RUNTIME_OWNERSHIP`` (the one rewrite the copies carry).
 
 Every other fabric function written from a main function (a partial copy, an
-override, a twin that replaces main's call on the switch-on path) is bound to that
-main function by its switch-off projection's digest, the one Guard 4 reads
-(``scripts/rf_switch_guards.py``), pinned in ``runtime_fabric_twin_sources.tsv``.
-The switch guards prove only that the off side equals main, so a merge of main that
-edits such a function stays green there while the twin keeps main's old lines; this
-pin goes red until the twin is re-read and the new digest pinned.
+override, a twin that replaces main's call on the switch-on path) is bound to it by
+the digest of main's own function at the main commit the twin was last reconciled
+with, in ``runtime_fabric_twin_sources.tsv`` (a long function by the span the twin
+copied). A twin written from a function of this branch's own is bound by that
+function's switch-off digest in ``runtime_fabric_twin_own_sources.tsv``. The switch
+guards prove only that the off side equals main, so main's edit of such a function
+stays green there while the twin keeps main's old lines; this pin goes red until the
+twin is re-read and the row re-pinned (``scripts/rf_switch_guards.py pin-twins``).
+The contract: docs/system-specs/modules/platform-context.md#runtime-fabric-switch.
 """
 
 from __future__ import annotations
@@ -107,73 +110,57 @@ def test_the_fabric_copy_equals_mains_function(main, fabric, name):
     )
 
 
-# ── the main functions a fabric twin was written from ──────────────────────────
-
-_TWIN_SOURCES = Path(__file__).with_name("runtime_fabric_twin_sources.tsv")
+# ── the functions a fabric twin was written from ───────────────────────────────
 
 
-def _twin_rows() -> list[tuple[str, str, str]]:
-    lines = _TWIN_SOURCES.read_text(encoding="utf-8").splitlines()[1:]
-    return [(main, digest, twins) for main, digest, twins in (ln.split("\t") for ln in lines)]
-
-
-@functools.cache
-def _guards() -> ModuleType:
-    loaded = sys.modules.get("rf_switch_guards")
+def _script(name: str) -> ModuleType:
+    """A guard script by path, under the name its siblings load it by."""
+    loaded = sys.modules.get(name)
     if loaded is not None:
         return loaded
-    spec = importlib.util.spec_from_file_location(
-        "rf_switch_guards", REPO / "scripts" / "rf_switch_guards.py"
-    )
+    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    sys.modules["rf_switch_guards"] = module
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
 
+def _guards() -> ModuleType:
+    return _script("rf_switch_guards")
+
+
+def _twins() -> ModuleType:
+    return _script("rf_switch_guards_twins")
+
+
 @functools.cache
-def _switch_copies() -> dict[str, frozenset[str]]:
-    return dict(getattr(_guards().load_data(), "SWITCH_COPIES", {}))
-
-
-def _off_digest(module: str, qual: str, rev: str | None) -> str:
-    """Guard 4's digest of ``module:qual`` with the switch folded off: from this tree,
-    or from git at *rev*."""
+def _shape():
+    """How this clone judges the rows (``rf_switch_guards_twins.shape``), read once."""
     g = _guards()
-    copies = _switch_copies()
-    found = g._source_at(REPO if rev is None else None, rev, module)
-    if found is None and rev is not None:
-        pytest.skip(f"{module} is not readable at {rev} in this clone: the pin is not judged")
-    assert found is not None, f"{module} is gone: drop or move its row in {_TWIN_SOURCES.name}"
-    text = g.project(found[0], module, qual, frozenset(copies.get(module, ())), found[1])
-    return str(g.digest_of(text))
+    return _twins().shape(g._gm, REPO, g.load_data().MAIN_BASE)
 
 
-_ROWS = _twin_rows()
+@functools.cache
+def _copies() -> dict[str, frozenset[str]]:
+    return {m: frozenset(v) for m, v in getattr(_guards().load_data(), "SWITCH_COPIES", {}).items()}
 
 
-@pytest.mark.parametrize(("main", "digest", "twins"), _ROWS, ids=[r[0] for r in _ROWS])
-def test_a_twins_main_function_is_the_one_it_was_written_from(main, digest, twins):
-    """In CI's merge into main the PR head's own function is judged (the merge's second
-    parent, ``pr_head``), so main's later edit turns this red at the branch's next merge
-    of main, where the twin is re-read. Every other shape judges the tree: a branch's
-    own merge of main, whose second parent is main, a merge-queue squash and a plain
-    commit."""
-    from runtime_fabric_main_parent import pr_head, static_pin
+_ROWS = _twins().read_table(REPO, own=False) + _twins().read_table(REPO, own=True)
 
-    g = _guards()
-    for twin in twins.split(","):
-        twin_module, twin_qual = twin.split(":", 1)
-        path = REPO / "src" / Path(*twin_module.split(".")).with_suffix(".py")
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        assert g.find_function(tree, twin_qual) is not None, f"{twin} is gone: update its row"
-    module, qual = main.split(":", 1)
-    rev = pr_head()
-    ours = _off_digest(module, qual, rev)
-    pin = digest if rev is not None else static_pin(ours, digest, f"{main} off digest")
-    assert ours == pin, (
-        f"{main} changed since {twins} was written from it (off digest {ours}, pinned "
-        f"{digest}). Read main's change, carry it into each twin (or note why it does not "
-        f"apply), then pin {ours} in test/{_TWIN_SOURCES.name}."
-    )
+
+@pytest.mark.parametrize("row", _ROWS, ids=[("own:" if r.own else "") + r.source for r in _ROWS])
+def test_a_twins_source_is_the_function_it_was_written_from(row):
+    """A main row reads main's own function at the main the tree holds (the first parent
+    of CI's merge, the main a merge of main brought in), so main's edit is red at every
+    shape and the branch's own edit never is. An own row reads the tree. Once this PR
+    has landed, a row is judged only when the change edits its function, and must be
+    re-pinned in that change (``rf_switch_guards_twins``)."""
+    g, gt = _guards(), _twins()
+    gone = gt.twins_gone(g, REPO, row)
+    table = gt.OWN_TABLE if row.own else gt.MAIN_TABLE
+    assert not gone, f"{', '.join(gone)} is gone: update its row in {table} ({g._gm.SPEC})"
+    verdict = gt.judge(g, g._gm, REPO, row, _shape(), _copies().get(row.module, frozenset()))
+    if verdict.skip:
+        pytest.skip(verdict.why)
+    assert verdict.ok, verdict.why
