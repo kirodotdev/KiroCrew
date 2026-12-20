@@ -5844,7 +5844,9 @@ The rules below apply while it is on.
   `send_message_stream` has no callers and is not gated. Only the Kiro backends (`kas` and the kiro-cli harness, runtime id `""`)
   are counted or held.
 - **Report.** `_raise_acp_error` calls `pace_user_rate_limit`, which reports each
-  per-user throttle frame to the gate.
+  per-user throttle frame to the gate. With the switch off, the gate records the
+  throttle for the status snapshot and logs it at debug level, with no cool-down
+  warning.
 - **Cool-down.** A throttle outside an open cool-down opens one for the process: 30 s,
   doubled for each throttled window in a row up to 120 s, with equal jitter. The
   shared retry schedule draws it (`recovery/policy.py` `LayerPolicy`, base 30 s and
@@ -5855,13 +5857,20 @@ The rules below apply while it is on.
   the prompts in flight, never below 2. The cap grows by 1 per 60 s without a throttle
   while it holds work back, and is dropped after 900 s without a throttle and with no
   waiter. While it applies, non-interactive starts are at least 2 s apart. The cap is
-  soft: a prompt it alone has held for 180 s starts anyway, because a turn in flight can
-  wait on a sub-agent that waits at the gate. The cool-down is never soft.
+  soft: a prompt it alone has held for 180 s starts over it, because a turn in flight
+  can wait on a sub-agent that waits at the gate. That start still waits its turn and
+  the 2 s spacing. The cool-down is never soft.
 - **Priority.** Waiters start by priority, then arrival: a turn the session's own person
   sent (`_directive_user_origin`, bound by the chat runner) is never held by the cap,
   only by the cool-down; chat deliveries, fleet wakes, crons and app turns are
   `PRIORITY_NORMAL`; a sub-agent run (`run_lifecycle._run_impl`) is
-  `PRIORITY_BACKGROUND`.
+  `PRIORITY_BACKGROUND`. A typed turn queued in a cool-down is ahead of every other
+  waiter when it ends. A waiter whose event loop closed leaves the queue, so it holds
+  no waiter behind it.
+- **Switch read.** Admission reads `agent.request_limit_gate` from the config
+  watcher's snapshot (`config.live.snapshot`), an attribute read with no file access
+  on the event loop. Only a process with no watcher reads it through
+  `config.load_memo`, at most once per 5 s.
 - **Stop.** `AcpSessionProvider.cancel` and `AcpProvider.cancel` end a prompt's wait
   first (`abort_waiting`) and answer `acked`; the stream then ends on a `cancelled`
   completion with nothing sent.

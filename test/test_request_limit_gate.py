@@ -320,10 +320,12 @@ async def test_switched_off_the_gate_holds_nothing():
 
 
 def test_the_gate_is_off_unless_the_config_turns_it_on(monkeypatch):
-    from kiro_crew.config import load_memo
+    from kiro_crew.config import live, load_memo
     from kiro_crew.config.sections_agent import AgentConfig
 
     assert AgentConfig().request_limit_gate is False
+    # No config watcher in this process: the read goes through load_memo.
+    monkeypatch.setattr(live, "snapshot", lambda: None)
 
     def read(value):
         def memoized(name, load, derive):
@@ -338,6 +340,22 @@ def test_the_gate_is_off_unless_the_config_turns_it_on(monkeypatch):
     assert read(OSError("config.json unreadable")) is False
     assert read("yes") is False
     assert read(True) is True
+
+
+def test_a_gateway_reads_the_switch_from_the_watcher_snapshot(monkeypatch):
+    from types import SimpleNamespace
+
+    from kiro_crew.config import live, load_memo
+
+    def no_disk(*_a, **_kw):
+        raise AssertionError("admission must not load the config on the event loop")
+
+    monkeypatch.setattr(load_memo, "memoized", no_disk)
+    for value, enabled in ((True, True), (False, False), ("yes", False)):
+        snap = SimpleNamespace(agent=SimpleNamespace(request_limit_gate=value))
+        monkeypatch.setattr(live, "snapshot", lambda snap=snap: snap)
+        rlg._config_cache.clear()
+        assert rlg.gate_enabled() is enabled
 
 
 @pytest.mark.asyncio
@@ -425,5 +443,90 @@ async def test_the_cap_is_soft_after_a_long_hold():
     gate.poke()
     assert (await _admitted(task)).counted
     assert gate.in_flight == 5
+    for t in held:
+        t.release()
+
+
+@pytest.mark.asyncio
+async def test_a_long_hold_lifts_the_cap_but_keeps_the_spacing():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 4)
+    gate.note_throttle()
+    clock.t = gate.cool_until + 0.1
+    first = asyncio.create_task(gate.admit(object(), KAS, rlg.PRIORITY_BACKGROUND))
+    second = asyncio.create_task(gate.admit(object(), KAS, rlg.PRIORITY_BACKGROUND))
+    gate.poke()
+    await _settle()
+    assert not first.done() and not second.done(), "four in flight against a cap of two"
+    clock.t += rlg.MAX_CAP_HOLD_SECS
+    gate.poke()
+    await _admitted(first)
+    await _settle()
+    assert not second.done(), "both are overdue, but the second start waits its spacing"
+    clock.t += rlg.SPACING_SECS
+    gate.poke()
+    await _admitted(second)
+    for t in held:
+        t.release()
+
+
+@pytest.mark.asyncio
+async def test_a_typed_turn_queued_in_the_cool_down_goes_before_a_cron_queued_earlier():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 4)
+    gate.note_throttle()
+    assert gate.limit == 2
+    for _ in range(4):
+        held.pop().release()
+    order: list[str] = []
+
+    async def start(name: str, level: int) -> None:
+        held.append(await gate.admit(object(), KAS, level))
+        order.append(name)
+
+    cron = asyncio.create_task(start("cron", rlg.PRIORITY_NORMAL))
+    await _settle()
+    typed = asyncio.create_task(start("typed", rlg.PRIORITY_INTERACTIVE))
+    await _settle()
+    assert order == []
+    clock.t = gate.cool_until + 0.1
+    gate.poke()
+    await await_until(asyncio.gather(cron, typed), what="both start")
+    assert order == ["typed", "cron"]
+
+
+@pytest.mark.asyncio
+async def test_a_waiter_left_on_a_closed_loop_does_not_hold_the_queue():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 4)
+    gate.note_throttle()
+    for _ in range(3):
+        held.pop().release()
+    dead = asyncio.new_event_loop()
+    dead.close()
+    with gate._lock:
+        gate._waiters.append(
+            rlg._Waiter(rlg.PRIORITY_NORMAL, 0, object(), dead, asyncio.Event(), clock.t)
+        )
+    clock.t = gate.cool_until + 0.1
+    task = asyncio.create_task(gate.admit(object(), KAS, rlg.PRIORITY_BACKGROUND))
+    gate.poke()
+    assert (await _admitted(task)).counted
+    assert gate.snapshot()["waiting"]["normal"] == 0
+
+
+@pytest.mark.asyncio
+async def test_switched_off_the_gate_records_a_throttle_without_announcing_a_cool_down(caplog):
+    gate = _gate(_Clock(), enabled=False)
+    held = await _hold(gate, 4)
+    with caplog.at_level("DEBUG", logger=rlg.__name__):
+        gate.note_throttle()
+    assert gate.throttles_total == 1
+    warned = [r for r in caplog.records if r.name == rlg.__name__ and r.levelname == "WARNING"]
+    assert warned == []
+    assert any("the gate is off" in r.getMessage() for r in caplog.records)
     for t in held:
         t.release()

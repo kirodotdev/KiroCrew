@@ -28,7 +28,8 @@ rises by one (additive increase). After :data:`OPEN_AFTER_SECS` with no throttle
 nobody waiting, the gate forgets the cap and counts only.
 
 The cap is soft: a prompt it alone has held for :data:`MAX_CAP_HOLD_SECS` starts
-anyway, because a turn in flight can be waiting on a sub-agent that waits here.
+over it, because a turn in flight can be waiting on a sub-agent that waits here.
+Such a start still keeps its place in the order and the spacing.
 
 A throttle that lands inside an open cool-down came from a prompt that was already
 in flight. It does not cut the cap again, or the burst that one window ends would
@@ -97,9 +98,9 @@ OPEN_AFTER_SECS = 900.0
 SPACING_SECS = 2.0
 #: A hold this long tells the turn's listener once (a chat appends one notice row).
 NOTICE_AFTER_SECS = 3.0
-#: The cap is soft: a prompt the cap alone has held this long starts anyway. A turn
-#: in flight can wait on a sub-agent that waits at the gate, and a hard cap would
-#: hold both forever. The cool-down is never soft.
+#: The cap is soft: a prompt the cap alone has held this long starts over it, in
+#: its turn and spaced. A turn in flight can wait on a sub-agent that waits at the
+#: gate, and a hard cap would hold both forever. The cool-down is never soft.
 MAX_CAP_HOLD_SECS = 180.0
 #: The longest a waiter sleeps before it reads the state again.
 _RECHECK_SECS = 5.0
@@ -205,8 +206,8 @@ def unbind(tokens: tuple[Any, Any, Any]) -> None:
             logger.debug("request limit gate: token from another context", exc_info=True)
 
 
-#: How long one read of the gate's config keys is reused. Admission runs on the
-#: event loop for every prompt, and a read stats the config files.
+#: How long one read of the gate's config keys is reused where no config watcher
+#: runs. Such a read stats the config files and can rebuild the config.
 _CONFIG_TTL_SECS = 5.0
 _config_cache: dict[str, tuple[float, Any]] = {}
 
@@ -214,8 +215,21 @@ _config_cache: dict[str, tuple[float, Any]] = {}
 def _config_value(name: str, default: Any) -> Any:
     """``agent.<name>`` from the live config, or *default* when it cannot be read.
 
-    Read through ``config.load_memo`` at most once per :data:`_CONFIG_TTL_SECS`.
+    Admission asks for every prompt on the event loop. In a gateway the answer is
+    the config watcher's snapshot (``config.live``), an attribute read with no file
+    access; the watcher reloads the config off the loop. Only a process with no
+    watcher reads through ``config.load_memo``, at most once per
+    :data:`_CONFIG_TTL_SECS`.
     """
+    try:
+        from kiro_crew.config import live
+
+        snap = live.snapshot()
+    except Exception:
+        logger.debug("request limit gate: no config snapshot", exc_info=True)
+        snap = None
+    if snap is not None:
+        return getattr(getattr(snap, "agent", None), name, default)
     now = time.monotonic()
     cached = _config_cache.get(name)
     if cached is not None and now - cached[0] < _CONFIG_TTL_SECS:
@@ -333,6 +347,15 @@ class RequestLimitGate:
                 self.in_flight,
             )
             self._wake_all()
+        if not self._enabled():
+            # Switched off, the gate still records the throttle for the status
+            # snapshot, but holds nothing: no cool-down or cap to announce.
+            logger.debug(
+                "Kiro per-user request limit: throttled with %d prompt(s) in flight; "
+                "the gate is off, so nothing is held",
+                in_flight,
+            )
+            return
         logger.warning(
             "Kiro per-user request limit: %d prompt(s) in flight; cooling for %.0fs, "
             "then at most %d in flight (throttled window %d in a row)",
@@ -359,8 +382,9 @@ class RequestLimitGate:
         with self._lock:
             now = self._clock()
             self._maintain(now)
+            # A queued typed turn is ahead too: at a cool-down's end it goes first.
             queued_ahead = level != PRIORITY_INTERACTIVE and any(
-                w.priority != PRIORITY_INTERACTIVE and not w.aborted for w in self._waiters
+                not w.aborted for w in self._waiters
             )
             if not enabled or (not queued_ahead and self._eligible_now(level, now)):
                 self._admit_locked(now, level)
@@ -383,6 +407,8 @@ class RequestLimitGate:
                     if not enabled or self._may_go(waiter, now):
                         self._waiters.remove(waiter)
                         self._admit_locked(now, level)
+                        # The next in line reads the state now, not at its recheck.
+                        self._wake_all()
                         admitted = True
                         return Ticket(self, counted=True, waited_secs=now - waiter.since)
                     pause = self._next_check(waiter, now)
@@ -453,14 +479,21 @@ class RequestLimitGate:
         return self.in_flight < self.limit and now - self._last_admit_at >= SPACING_SECS
 
     def _may_go(self, waiter: _Waiter, now: float) -> bool:
-        if now >= self.cool_until and now - max(waiter.since, self.cool_until) >= MAX_CAP_HOLD_SECS:
-            return True
-        if not self._eligible_now(waiter.priority, now):
+        if now < self.cool_until:
             return False
         if waiter.priority == PRIORITY_INTERACTIVE:
             return True
-        ahead = [w for w in self._waiters if w.priority != PRIORITY_INTERACTIVE and not w.aborted]
-        return min(ahead, key=lambda w: (w.priority, w.seq)) is waiter
+        # Priority, then arrival. A queued typed turn is ahead of every other waiter.
+        queued = [w for w in self._waiters if not w.aborted]
+        if min(queued, key=lambda w: (w.priority, w.seq)) is not waiter:
+            return False
+        if self.limit is None:
+            return True
+        if now - self._last_admit_at < SPACING_SECS:
+            return False
+        # The soft cap: a long hold lifts the in-flight cap, never the order or spacing.
+        held_for = now - max(waiter.since, self.cool_until)
+        return self.in_flight < self.limit or held_for >= MAX_CAP_HOLD_SECS
 
     def _next_check(self, waiter: _Waiter, now: float) -> float:
         if now < self.cool_until:
@@ -477,6 +510,10 @@ class RequestLimitGate:
             self._last_admit_at = now
 
     def _maintain(self, now: float) -> None:
+        # A waiter whose event loop closed has no task left to take it off the queue,
+        # and the queue goes in order, so it would hold every waiter behind it.
+        if any(w.loop.is_closed() for w in self._waiters):
+            self._waiters = [w for w in self._waiters if not w.loop.is_closed()]
         if self.limit is None or now < self.cool_until:
             return
         last = self.last_throttle_at or 0.0
