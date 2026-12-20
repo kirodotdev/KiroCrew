@@ -11,8 +11,6 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from kiro_crew import turn_timing
-
 if TYPE_CHECKING:
     from types import TracebackType
 
@@ -204,6 +202,8 @@ async def _resolved_birth_bindings(
 
 async def api_chat_slot_create(request: web.Request) -> web.Response:
     """POST /api/chat/slots — create a new chat slot."""
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     state: DashboardState = request.app["state"]
     # Bench aid: None unless KIROCREW_TURN_TIMING=1 (turn_timing.stage_open).
     timing = turn_timing.stage_open()

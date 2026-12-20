@@ -47,7 +47,6 @@ from collections.abc import Collection
 from typing import Any, Optional
 
 from kiro_crew import platform_compat
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_gateway import transport
 from kiro_crew.mcp_gateway.claim_pool import warm_claim_pool
@@ -301,6 +300,8 @@ async def send_claim(
     next rekey. (With the runtime fabric on, a token-carrying stub waits for a
     later claim, and the warning says so.)
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
     try:
         return await asyncio.wait_for(
             _send_claim_inner(
@@ -506,6 +507,8 @@ def _remember_claim(stub_session_token: str, frame: dict) -> None:
     Past :data:`MAX_SESSION_BINDINGS` only a claim whose runtime process is gone
     is dropped, for the reason :func:`_evict_dead_bindings_over_cap` gives.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
     _SENT_CLAIMS.pop(stub_session_token, None)
     _SENT_CLAIMS[stub_session_token] = frame
     if runtime_fabric_on():
@@ -542,6 +545,8 @@ def _evict_dead_bindings_over_cap() -> None:
     daemon restart. If every entry over the cap is still live, they are kept and
     the overflow is logged once rather than evicting one of them.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
     if runtime_fabric_on():
         from kiro_crew.mcp_gateway.claim_fabric import _drop_dead_over_cap  # noqa: PLC0415
 

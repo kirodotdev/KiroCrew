@@ -66,7 +66,6 @@ from kiro_crew import sel_trust_root as _sel_trust_root
 from kiro_crew.atomic_write import atomic_write  # noqa: F401
 from kiro_crew.config.paths import config_dir
 from kiro_crew.credential_patterns import AWS_KEY_ID_PREFIXES
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.sel_chain_lock import _on_event_loop
 from kiro_crew.sel_request_provenance import current_request_forwarded
@@ -1095,6 +1094,8 @@ def _infer_source(session_key: str) -> str:
     honest bind target (``bind: {type: surface, id: host}``) instead of the
     accidental ``slack`` an empty key would otherwise classify to.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 -- not at import
+
     if not session_key:
         return "unknown"
     if session_key == "_host":

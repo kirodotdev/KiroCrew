@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Callable, NamedTuple
 
-from kiro_crew import turn_timing
 from kiro_crew.dashboard.chat_utils import _normalize_model, slot_history_key
 from kiro_crew.requested_start_agent import requested_start_agent
 
@@ -89,6 +88,8 @@ async def _settle_live_session(
     chat's session to run on it, so a switch there would discard the session it is
     about to claim.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     slot.model = _normalize_model(slot.model or "") or ""
     # The default a slot that pins nothing inherits, kept OUT of `slot.model`:
     # that field is persisted and re-sent as a `set_model` override on every

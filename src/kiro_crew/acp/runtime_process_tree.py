@@ -16,7 +16,6 @@ import asyncio
 import functools
 import logging
 import os as _kernel_os
-import pathlib as _pathlib
 
 # Bound for the spawn audit (``test/test_spawn_audit.py``), which finds a spawn through
 # the modules a file imports; the probes that spawn with it read the client's binding.
@@ -192,12 +191,15 @@ def _direct_children(pid: int) -> list[int]:
         # pgrep -P scans every /proc entry: 275 to 428 ms a call at about 3,000
         # processes, against about 0.2 ms for these files. Asked once per leaf, it
         # pushed a 6-leaf tree walked twice past the 3 s TREE_REFRESH_TIMEOUT.
-        if runtime_fabric_on() and Path is _pathlib.Path:
-            from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
-                _lean_task_children,
-            )
+        if runtime_fabric_on():
+            import pathlib  # noqa: PLC0415 -- on only
 
-            return _lean_task_children(pid)
+            if Path is pathlib.Path:
+                from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
+                    _lean_task_children,
+                )
+
+                return _lean_task_children(pid)
         tasks_dir = Path(f"/proc/{pid}/task")
         return _read_task_children(tasks_dir.iterdir, lambda tid: (tid / "children").read_text())
     # From the system directories, never PATH, like the ps spawns below: a PATH
@@ -256,12 +258,15 @@ def _read_basename(pid: int) -> bytes | None:
     if platform_compat.IS_WINDOWS:
         return None
     try:
-        if runtime_fabric_on() and sys.platform == "linux" and Path is _pathlib.Path:
-            from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
-                _lean_basename,
-            )
+        if runtime_fabric_on() and sys.platform == "linux":
+            import pathlib  # noqa: PLC0415 -- on only
 
-            return _lean_basename(pid)
+            if Path is pathlib.Path:
+                from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
+                    _lean_basename,
+                )
+
+                return _lean_basename(pid)
         if sys.platform == "linux":
             cmdline_path = Path(f"/proc/{pid}/cmdline")
             if not cmdline_path.exists():

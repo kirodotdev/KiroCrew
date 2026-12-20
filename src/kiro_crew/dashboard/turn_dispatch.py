@@ -28,7 +28,6 @@ from collections.abc import Awaitable, Callable, Coroutine
 from contextvars import ContextVar
 from typing import Any, Literal
 
-from kiro_crew import turn_timing
 from kiro_crew.acp.client import resolve_prompt_timeout
 from kiro_crew.config import load_memo
 from kiro_crew.config.loader import (
@@ -673,6 +672,8 @@ async def _bounded_turn(
     before cancelling the Python task. That ordering keeps ACP active-turn state
     available long enough for ``session/cancel`` to reach the native runtime.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     # ``spawn_guarded_turn`` uses this yield-free marker to distinguish a
     # wrapper that claimed its input coroutine from one cancelled before its
     # first event-loop step.  In the latter case this function's ``finally``

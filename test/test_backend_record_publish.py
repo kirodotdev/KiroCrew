@@ -14,7 +14,7 @@ import errno
 import sys
 import threading
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterator
+from typing import Any, AsyncIterator, Callable, Iterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -49,10 +49,13 @@ def _disk_full(path: Path, record: str) -> None:
 
 
 @contextlib.asynccontextmanager
-async def _writer(record: Path, pool: Any) -> AsyncIterator["asyncio.Task[None]"]:
-    """The record writer running for *pool*, with *record* as its target."""
+async def _writer(
+    record: Path, pool: Any, write: Callable[[Path, str], Any] | None = None
+) -> AsyncIterator["asyncio.Task[None]"]:
+    """The record writer running for *pool*, with *record* as its target, writing with
+    *write* (``atomic_write`` when ``None``)."""
     backend_record.set_target(record, pool)
-    task = asyncio.ensure_future(backend_record.write_loop(pool, record, 3600.0))
+    task = asyncio.ensure_future(backend_record.write_loop(pool, record, 3600.0, write))
     await async_wait_until(lambda: backend_record._WRITER.get("task") is task)
     try:
         yield task
@@ -73,13 +76,10 @@ async def test_a_good_write_is_on_disk_and_says_so(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_failed_write_says_so_and_leaves_the_old_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_failed_write_says_so_and_leaves_the_old_record(tmp_path: Path) -> None:
     record = tmp_path / "gw.sock.backends"
     record.write_text("1234 s", encoding="utf-8")
-    monkeypatch.setattr(backend_record, "atomic_write", _disk_full)
-    async with _writer(record, _pool([(1234, "s"), (5678, "t")])):
+    async with _writer(record, _pool([(1234, "s"), (5678, "t")]), _disk_full):
         assert await backend_record.publish() is False
     assert record.read_text(encoding="utf-8") == "1234 s"
 
@@ -140,9 +140,8 @@ async def test_a_writer_that_ends_while_an_ask_waits_answers_it_false(
         entered.set()
         assert release.wait(30), "the test never let the write go on"
 
-    monkeypatch.setattr(backend_record, "atomic_write", _held)
     try:
-        async with _writer(tmp_path / "gw.sock.backends", _pool([])) as task:
+        async with _writer(tmp_path / "gw.sock.backends", _pool([]), _held) as task:
             asked = asyncio.ensure_future(backend_record.publish())
             await async_wait_until(entered.is_set)
             task.cancel()
@@ -190,16 +189,15 @@ async def test_a_copy_start_cancelled_while_it_waits_leaves_no_ask_and_no_unit(
 
 @pytest.mark.asyncio
 async def test_a_write_that_fails_with_a_bug_ends_the_writer_and_refuses_the_ask(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ) -> None:
     def _bug(path: Path, record: str) -> None:
         raise ValueError("bug")
 
-    monkeypatch.setattr(backend_record, "atomic_write", _bug)
     pool = _pool([])
     backend_record.set_target(tmp_path / "gw.sock.backends", pool)
     task = asyncio.ensure_future(
-        backend_record.write_loop(pool, tmp_path / "gw.sock.backends", 3600.0)
+        backend_record.write_loop(pool, tmp_path / "gw.sock.backends", 3600.0, _bug)
     )
     await async_wait_until(lambda: backend_record._WRITER.get("task") is task)
     assert await backend_record.publish() is False
@@ -226,7 +224,6 @@ async def test_a_failed_write_starts_no_copy_and_the_chat_gets_the_error(
     )
     spawned = AsyncMock(side_effect=AssertionError("the copy was started unrecorded"))
     monkeypatch.setattr(sandbox, "create_subprocess_limited", spawned)
-    monkeypatch.setattr(backend_record, "atomic_write", _disk_full)
     launch = per_chat_copy.parse_launch(
         {
             "wrap": {"mode": "standard"},
@@ -249,7 +246,7 @@ async def test_a_failed_write_starts_no_copy_and_the_chat_gets_the_error(
         binary_version="1",
         os_uid=1000,
     )
-    async with _writer(tmp_path / "gw.sock.backends", _pool([])):
+    async with _writer(tmp_path / "gw.sock.backends", _pool([]), _disk_full):
         with pytest.raises(RuntimeError) as refused:
             await per_chat_copy.spawn_copy(
                 key, launch, "node", ["s.js"], {}, str(tmp_path), 10.0, "g", "a"

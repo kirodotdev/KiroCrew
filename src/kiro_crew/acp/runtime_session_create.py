@@ -36,7 +36,7 @@ from copy import copy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
-from kiro_crew import kas_registry_loopback, session_head, turn_timing
+from kiro_crew import kas_registry_loopback, session_head
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_cli_settings,
@@ -175,6 +175,8 @@ def _add_start_phase(phases: dict[str, float] | None, name: str, started: float)
     *phases* is the provider start's map, one ``kirocrew.session.startup.duration``
     point per entry, or a step map merged into it later; ``None`` times nothing.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     turn_timing.fabric_start_step(name, started)
     if phases is not None:
         phases[name] = phases.get(name, 0.0) + (time.monotonic() - started) * 1000.0
@@ -382,6 +384,8 @@ async def create_session(
     documents its context records;
     ``.agents`` and ``.steering`` are near zero on Kiro CLI, which does that work at spawn.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     if memory_mode not in {"persistent", "incognito", "temporary"}:
         raise ValueError("Invalid session memory mode")
     if self._harness.per_session_state and harness_state is None:
@@ -1418,6 +1422,8 @@ async def _finish_create_session(
     ``session_new.mode`` and ``.mcp_ready`` steps (:func:`create_session`); an
     adoption passes none.
     """
+    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+
     _t_register = time.monotonic()
     # Register the session's queue, and its MCP report with it: no await in
     # between, so a frame that reaches the queue has reached the report.
