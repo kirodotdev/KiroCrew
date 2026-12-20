@@ -115,7 +115,8 @@ def test_render_shows_the_column_and_the_list(tmp_path: Path) -> None:
     start = text.index("Taught again, 2 of 2:")
     assert [line.split()[0] for line in text[start + 1 : start + 3]] == [two, one]
     assert text[start + 1].split()[2] == "2x"
-    assert "'again' is a floor" in text[-1]
+    assert "'again' counts similarity matches" in text[-1]
+    assert "not an exact count" in text[-1]
 
     limited = mle.render_text(_report(tmp_path), limit=1)
     start = limited.index("Taught again, 1 of 2:")

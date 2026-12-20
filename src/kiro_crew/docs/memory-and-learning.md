@@ -262,8 +262,8 @@ sessions. `enforce` shows it; `off` turns it off again.
 To see which stored lessons no recorded prompt has carried, run
 `kirocrew memory shown`: per group it counts them stored, shown and never
 shown, and lists up to `--limit N` (default 20) of the never-shown ones.
-It also counts the stored lessons a person taught again and lists up to
-`--limit N` of them.
+It also counts, per stored lesson, how often a newly taught lesson came
+close to it (in any scope), and lists up to `--limit N` of them.
 `--since`, `--store` and `--json` work as above. Receipts: dashboard turns only.
 
 ## Memory Modes
