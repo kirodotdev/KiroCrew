@@ -281,6 +281,7 @@ from kiro_crew.dashboard.agent_admin.installed_agents import (  # noqa: F401
 from kiro_crew.dashboard.agent_admin.roster import (  # noqa: F401
     _agent_roster_row,
     _carries_mask,
+    _crew_model_settings,
     _name_would_be_masked,
     _roster_avatar,
     _roster_mask,
@@ -1677,7 +1678,7 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
             backend = None
         return resolve_agent_tier_model(cfg, name, backend=backend)
 
-    def _file_derived() -> tuple[set[str], dict[str, str]]:
+    def _file_derived() -> tuple[set[str], dict[str, str], dict[str, str | None]]:
         owners: set[str] = set()
         own_models: dict[str, str] = {}
         for name, agent_cfg in cfg.agents.items():
@@ -1686,9 +1687,10 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
             if owns_mate_file(name, agent_cfg.kiro_agent):
                 owners.add(name)
             own_models[name] = _own_model(name)
-        return owners, own_models
+        # The crew's default and fallback model, masked, or ``None`` where it cannot send one.
+        return owners, own_models, _crew_model_settings(cfg)
 
-    mate_owners, own_models = await asyncio.to_thread(_file_derived)
+    mate_owners, own_models, model_settings = await asyncio.to_thread(_file_derived)
     agents = []
     for name, agent_cfg in cfg.agents.items():
         if name in hidden:
@@ -1753,12 +1755,8 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
         except Exception:
             logger.warning("Failed to sort agents by usage; using config order", exc_info=True)
 
-    return web.json_response(
-        {
-            "agents": agents,
-            "default_agent": cfg.default_agent,
-        }
-    )
+    reply = {"agents": agents, "default_agent": cfg.default_agent, **model_settings}
+    return web.json_response(reply)
 
 
 _config_lock = LoopBoundLock()

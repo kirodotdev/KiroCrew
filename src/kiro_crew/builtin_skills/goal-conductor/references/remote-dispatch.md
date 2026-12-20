@@ -34,8 +34,9 @@ owner turn. Skip a remote item in the patrol drift check for the same reason.
 
 **Dispatch a remote item** (`work_dispatch` is local only). Call `crew_list`
 first (read-only): it shows each registered crew's id, state, version match,
-headroom, `open_workers`, tags, agent and model names, and the names of its
-user's own skills and MCP servers. `logins: true` also shows each crew's login
+headroom, `open_workers`, tags, agent and model names, its default model (the
+model a worker you start with no `agent` and no `model` runs on, and its
+fallback), and the names of its user's own skills and MCP servers. `logins: true` also shows each crew's login
 states (`gh`, `glab`, `az`: valid, expired or unknown), as `requires.logins`
 reads them, and `mcp: true` whether each MCP server connects (connected, failed
 or unknown); both are slower, because each crew checks first. Before you
