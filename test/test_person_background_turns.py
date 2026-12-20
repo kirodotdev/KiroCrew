@@ -8,17 +8,24 @@ failed teardown or a failed record kept from the caller.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from test_interaction_request_ids import _StubTelemetry, _TurnClient, _TurnSessions
 
 from kiro_crew import fabric_person_background_turns as pbt
 from kiro_crew import memory_stores
+from kiro_crew.acp.types import TurnUsage
 from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.agent_sdk import person_background as person_background_mod
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers import usage as usage_handlers
+from kiro_crew.llm_helpers import _TURN_BILLED_ATTR, background_turn
+from kiro_crew.platform import build_default_context
+from kiro_crew.platform.context import reset_context, set_context
 from kiro_crew.session import BACKGROUND_AGENT
 from kiro_crew.start_priority import StartPriority
 
@@ -205,9 +212,12 @@ async def test_a_failed_record_raises_nothing(monkeypatch) -> None:
 async def test_a_completed_billed_turn_reports_one_interaction_event(
     monkeypatch, billed, fails, events
 ) -> None:
-    _turn_deps(monkeypatch, {"credits": 1} if billed else None, billed=billed)
-    seen: list[tuple[Any, str, str]] = []
-    monkeypatch.setattr(pbt, "record_interaction_event", lambda *a: seen.append(a))
+    usage = {"credits": 1} if billed else None
+    _turn_deps(monkeypatch, usage, billed=billed)
+    seen: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        pbt, "record_interaction_event", lambda *a, **k: seen.append((*a, k.get("usage")))
+    )
     person = _person(AsyncMock())
     if fails:
         with pytest.raises(RuntimeError):
@@ -225,8 +235,79 @@ async def test_a_completed_billed_turn_reports_one_interaction_event(
                 raise RuntimeError("the turn failed")
     else:
         client = await _run_turn(person, MagicMock())
-        assert seen == [(client, "usage-key", "background")] * events
+        # The usage the turn accounted, as main's ``background_turn`` passes it.
+        assert seen == [(client, "usage-key", "background", usage)] * events
     assert len(seen) == events
+
+
+@pytest.fixture
+def telemetry():
+    stub = _StubTelemetry()
+    set_context(dataclasses.replace(build_default_context(KiroCrewConfig()), telemetry=stub))
+    yield stub
+    reset_context()
+
+
+def _retried(client: _TurnClient) -> None:
+    """Three attempts of one turn: the live stats hold the last attempt only, and the
+    turn's total (what ``stream_and_collect`` publishes) holds all three."""
+    client.begin_turn(("bg-3",))
+    total = TurnUsage(credits=6.0, request_ids=("bg-1", "bg-2", "bg-3"))
+    setattr(client, _TURN_BILLED_ATTR, (client.last_prompt_stats, total))
+
+
+def _no_effort() -> SimpleNamespace:
+    return SimpleNamespace(resolve_session_effort=lambda _agent: None)
+
+
+@pytest.mark.asyncio
+async def test_a_retried_turn_reports_every_attempts_request_ids(monkeypatch, telemetry) -> None:
+    """The consuming read takes the turn's total, so the event is handed that usage;
+    re-read, the event would see only the last attempt's live stats."""
+    client = _TurnClient()
+    monkeypatch.setattr(person_background_mod, "AcpSessionProvider", lambda *a, **k: client)
+    monkeypatch.setattr(usage_handlers, "persist_token_record_async", AsyncMock())
+    async with pbt.person_background_turn(
+        _person(AsyncMock()),
+        SimpleNamespace(_cfg=_no_effort()),
+        task="consolidation",
+        agent=None,
+        crew_log_owner="owner",
+        crew_log_kind="memory_consolidation",
+        crew_log_session_key="dashboard:chat-1",
+        usage_key="usage-key",
+        record_crew_log=MagicMock(),
+    ) as turn_client:
+        _retried(turn_client)
+
+    (event,) = telemetry.interactions()
+    assert event["request_ids"] == ["bg-1", "bg-2", "bg-3"]
+    assert event["credits"] == 6.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("ample_host_free_memory")
+async def test_a_chats_retried_background_turn_reports_every_attempts_request_ids(
+    monkeypatch, telemetry
+) -> None:
+    """``background_turn`` for one chat, on that chat's person's process, reports the
+    event main's shared-session turn reports."""
+    client = _TurnClient()
+    monkeypatch.setattr(person_background_mod, "AcpSessionProvider", lambda *a, **k: client)
+    monkeypatch.setattr(usage_handlers, "persist_token_record_async", AsyncMock())
+    person = _person(AsyncMock())
+    monkeypatch.setattr(pbt, "person_background_for_turn", AsyncMock(return_value=person))
+    sessions = _TurnSessions(client)
+    sessions._cfg = _no_effort()  # type: ignore[attr-defined]
+    async with background_turn(
+        sessions, task="consolidation", crew_log_session_key="dashboard:chat-1"
+    ) as turn_client:
+        _retried(turn_client)
+
+    person.destroy.assert_awaited_once()
+    (event,) = telemetry.interactions()
+    assert event["request_ids"] == ["bg-1", "bg-2", "bg-3"]
+    assert event["credits"] == 6.0
 
 
 class _CutHandle:

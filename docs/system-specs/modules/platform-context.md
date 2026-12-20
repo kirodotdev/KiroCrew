@@ -1166,12 +1166,14 @@ Wired sites:
   Slack handler's `completion_usage`, and the `TurnDriver.completion_usage` the
   channel, Telegram and Slack transport sites read); a sub-agent reports each prompt
   as it ends, so its live stats are that prompt's own;
-  the two background channels pass the usage they accounted. A turn with no
-  listed id, and every other backend (kiro-cli, Claude), carries neither field, so its
-  payload is unchanged. Core never invents an id: a model request the engine names no
-  id for (one that failed before its response opened, an engine-internal retry, a call
-  outside the owned turn) is not in `request_ids`, and an edition provider that wants
-  a row for it mints its own.
+  the two background channels pass the usage they accounted, as does the Runtime
+  Fabric's background turn on a person's own process
+  (`fabric_person_background_turns`). A turn with no listed id, and every other
+  backend (kiro-cli, Claude), carries neither field, so its payload is unchanged.
+  Core never invents an id: a model request the engine names no id for (one that
+  failed before its response opened, an engine-internal retry, a call outside the
+  owned turn) is not in `request_ids`, and an edition provider that wants a row for
+  it mints its own.
 - Preflight checks (`IdentityProvider.preflight_checks()`) —
   `kiro_crew.preflight.run_preflight_checks()` runs seam-supplied pre-launch
   checks at exactly two sites: the `gateway` dispatch in `cli.py` (before

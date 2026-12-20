@@ -126,7 +126,9 @@ async def person_background_turn(
                 close_cancelled = exc
             usage = provider_last_turn_usage(client, since=stats_before)
             if block_completed and usage_has_billing(usage):
-                record_interaction_event(client, usage_key, "background")
+                # The usage the read above consumed: read again, only the last
+                # attempt's live stats would be left for the event.
+                record_interaction_event(client, usage_key, "background", usage=usage)
             try:
                 from kiro_crew.dashboard.handlers.usage import persist_token_record_async
 
