@@ -19,6 +19,7 @@ every existing patch site.
 
 from __future__ import annotations
 
+import functools
 import importlib as _importlib
 import logging
 import os
@@ -862,7 +863,29 @@ def spawn_stop(name: str, args: dict[str, Any]) -> str:
     return f"Stop sent to run {agent_id}. The run's completion event carries its outcome."
 
 
-def _live_adaptive_state() -> dict[str, Any] | None:
+def _gateway_adaptive_payload() -> dict[str, Any] | None:
+    """One read of the gateway's ``/api/spawn/adaptive``; None when it fails.
+
+    Every failure is logged at debug. A silent degrade to the ceiling is exactly
+    what went unnoticed before, so the one line that explains it has to exist.
+    """
+    try:
+        payload = mcp_core._get("/api/spawn/adaptive", timeout=5)
+    except Exception:
+        logger.debug("adaptive state read failed in transport", exc_info=True)
+        return None
+    if not isinstance(payload, dict) or payload.get("error"):
+        logger.debug(
+            "adaptive state read refused: %s",
+            payload.get("error") if isinstance(payload, dict) else type(payload).__name__,
+        )
+        return None
+    return payload
+
+
+def _live_adaptive_state(
+    fetch: Callable[[], dict[str, Any] | None] = _gateway_adaptive_payload,
+) -> dict[str, Any] | None:
     """The adaptive controller's state, however this process can reach it.
 
     In the GATEWAY process the controller is a module-level registry read. A
@@ -879,22 +902,15 @@ def _live_adaptive_state() -> dict[str, Any] | None:
     also lists per-task session keys and lease owners). Reading it there would
     403 and leave the ceiling printed -- the defect this exists to fix.
 
-    Every failure is logged at debug. A silent degrade to the ceiling is exactly
-    what went unnoticed before, so the one line that explains it has to exist.
+    *fetch* makes that read (``_gateway_adaptive_payload``, which logs each
+    failure); ``resource_status`` passes one cached read that its request limit
+    lines share.
     """
     state = host_status.adaptive_state()
     if state:
         return state
-    try:
-        payload = mcp_core._get("/api/spawn/adaptive", timeout=5)
-    except Exception:
-        logger.debug("adaptive state read failed in transport", exc_info=True)
-        return None
-    if not isinstance(payload, dict) or payload.get("error"):
-        logger.debug(
-            "adaptive state read refused: %s",
-            payload.get("error") if isinstance(payload, dict) else type(payload).__name__,
-        )
+    payload = fetch()
+    if payload is None:
         return None
     remote = payload.get("adaptive")
     if isinstance(remote, dict) and remote:
@@ -903,19 +919,17 @@ def _live_adaptive_state() -> dict[str, Any] | None:
     return None
 
 
-def _live_request_limit_lines() -> list[str]:
+def _live_request_limit_lines(
+    fetch: Callable[[], dict[str, Any] | None] = _gateway_adaptive_payload,
+) -> list[str]:
     """The Kiro request limit gate's lines, read from the gateway over loopback.
 
     A tool server has no gate of its own; the gateway's ``/api/spawn/adaptive``
-    carries the snapshot. None when that read fails, logged at debug. It renders
-    with ``host_status``'s helper, so the gate's module never loads here.
+    carries the snapshot. No lines when *fetch* returns None. It renders with
+    ``host_status``'s helper, so the gate's module never loads here.
     """
-    try:
-        payload = mcp_core._get("/api/spawn/adaptive", timeout=5)
-    except Exception:
-        logger.debug("request limit state read failed in transport", exc_info=True)
-        return []
-    state = payload.get("request_limit") if isinstance(payload, dict) else None
+    payload = fetch()
+    state = payload.get("request_limit") if payload else None
     return host_status.request_limit_summary_lines(state if isinstance(state, dict) else None)
 
 
@@ -943,7 +957,10 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
     # it with the same helper rather than a second formatting of the same facts.
     have_block = any(line.startswith("Adaptive concurrency") for line in out)
     have_limit = any(line.startswith("Kiro request limit") for line in out)
-    state = None if have_block else _live_adaptive_state()
+    # One GET serves both blocks, so a gateway that takes the connection and
+    # never answers costs one 5 s timeout, not two.
+    fetch = functools.cache(_gateway_adaptive_payload)
+    state = None if have_block else _live_adaptive_state(fetch)
     if state:
         out.extend(host_status.adaptive_summary_lines(state))
     elif not have_block:
@@ -957,7 +974,7 @@ def resource_status(name: str, args: dict[str, Any]) -> str:
                 "force could not be read from the gateway)"
             )
     if not have_limit:
-        out.extend(_live_request_limit_lines())
+        out.extend(_live_request_limit_lines(fetch))
     out.extend(session_memory_lines())
     # The posture reads a looser figure than the spawn gate and knows nothing of
     # ``agent.spawn_min_memory_gb``, so it can read AMPLE while every start waits.

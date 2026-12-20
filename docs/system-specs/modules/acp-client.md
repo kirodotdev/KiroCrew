@@ -5897,7 +5897,9 @@ The rules below apply while it is on.
 - **Status.** `resource_status` renders `request_limit_summary_lines(snapshot())`
   (`resource_status.py`) in the gateway, where the gate's module is loaded; a tool server
   never loads it and renders the same snapshot from `GET /api/spawn/adaptive`
-  (`request_limit`) with the same helper.
+  (`request_limit`) with the same helper. One GET there serves this block and the
+  adaptive block (`_gateway_adaptive_payload`, cached per call), so a gateway that
+  never answers costs one 5 s timeout.
 - `agent.request_limit_gate = false`, the default, admits every prompt at once, and the
   ladder, the sub-agent scope and its `retry_at`, and the chat rows are as they were
   without the gate. The gate is per process: a pod or a second gateway on the host has
