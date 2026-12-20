@@ -146,7 +146,9 @@ def settle_task_runner_default() -> None:
         return  # the start creates a default config, which holds ``false``
 
     def _mutate(data: dict) -> dict | None:
-        section = data.get("taskrunner", {})
+        # A ``null`` section reads as every default, as those builds read it.
+        section = data.get("taskrunner")
+        section = {} if section is None else section
         if not isinstance(section, dict):
             return None  # a malformed section is the owner's to fix, never replaced
         if isinstance(section.get("enabled"), bool):
@@ -169,7 +171,7 @@ def settle_task_runner_default() -> None:
             if attempt + 1 == _LOCK_TRIES:
                 _log_unsettled(exc)
                 return
-            time.sleep(_LOCK_RETRY_SECONDS)
+            _sleep(_LOCK_RETRY_SECONDS)
         except (ValueError, ConfigReadError) as exc:
             _log_unsettled(exc)  # an unreadable file is left untouched; the load reports it
             return
@@ -178,6 +180,8 @@ def settle_task_runner_default() -> None:
 #: How often and how far apart a contended config lock is tried (about 5 s in all).
 _LOCK_TRIES = 10
 _LOCK_RETRY_SECONDS = 0.5
+#: This module's own sleep, so a test can skip the retry wait without the shared clock.
+_sleep = time.sleep
 
 
 def _log_unsettled(exc: Exception) -> None:

@@ -108,10 +108,11 @@ def test_a_stored_bool_is_never_touched(value: bool, earlier_build: bool) -> Non
     assert config_path().read_bytes() == before
 
 
-def test_a_malformed_section_is_never_replaced() -> None:
-    _write({**OLD, "taskrunner": ["x"]}, earlier_build=True)
+@pytest.mark.parametrize("section", [["x"], [], "", 0, False])
+def test_a_malformed_section_is_never_replaced(section: object) -> None:
+    _write({**OLD, "taskrunner": section}, earlier_build=True)
     settle_task_runner_default()
-    assert json.loads(config_path().read_text(encoding="utf-8"))["taskrunner"] == ["x"]
+    assert json.loads(config_path().read_text(encoding="utf-8"))["taskrunner"] == section
 
 
 def test_an_oversized_or_unreadable_marker_decides_nothing() -> None:
@@ -211,7 +212,7 @@ def test_a_contended_lock_is_retried_off_the_loop(monkeypatch: pytest.MonkeyPatc
         return real(*args, **kwargs)
 
     monkeypatch.setattr(loader, "update_config_locked", contended_twice)
-    monkeypatch.setattr(taskrunner_switch.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(taskrunner_switch, "_sleep", lambda _s: None)
     settle_task_runner_default()
     assert _stored() == {"enabled": True}
     # Each try is single-shot, so a holder that never lets go cannot park the worker.
@@ -232,7 +233,15 @@ def test_a_lock_held_throughout_gives_up_after_a_bounded_number_of_tries(
         raise OSError("config lock held")
 
     monkeypatch.setattr(loader, "update_config_locked", held)
-    monkeypatch.setattr(taskrunner_switch.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(taskrunner_switch, "_sleep", lambda _s: None)
     settle_task_runner_default()
     assert "taskrunner" not in json.loads(config_path().read_text(encoding="utf-8"))
     assert 1 < len(calls) <= 20
+
+
+@pytest.mark.parametrize(("earlier_build", "stored"), [(True, True), (False, False)])
+def test_a_null_section_is_settled_like_a_missing_one(earlier_build: bool, stored: bool) -> None:
+    # Those builds read ``taskrunner: null`` as every default, Task Runner on.
+    _write({**OLD, "taskrunner": None}, earlier_build=earlier_build)
+    settle_task_runner_default()
+    assert _stored() == {"enabled": stored}
