@@ -3570,6 +3570,46 @@ The Actions log then retains only the sampled summaries, not a complete trace.
 Diagnostic file I/O failures disable that stream without changing the test verdict.
 Linux child-process tests verify these mechanics, not native Windows performance.
 
+### Running main's tests with the runtime fabric on
+
+Every test starts with the switch off. The rootdir `conftest.py` pops
+`KIROCREW_RUNTIME_FABRIC` before it imports `kiro_crew`, and the autouse
+`_runtime_fabric_off` (`test/conftest_limits_on.py`) clears it again on
+`_floor_monkeypatch` before each test, so exporting `KIROCREW_RUNTIME_FABRIC=1` still
+runs the suite off. A test that pins behaviour with the switch on asks for the
+`runtime_fabric_on` fixture.
+
+To run tests as a gateway started on would, load the plugin with `-p`:
+`python -m pytest -p scripts.ci_runtime_fabric_on <files>`. Its autouse fixture sets the
+variable on `_floor_monkeypatch` after `_runtime_fabric_off` has run, and the floor's undo
+removes it before the next test. It never asks for the test's `monkeypatch`. A `-p`
+plugin's autouse fixture is set up before the rootdir floors, so a `monkeypatch` it asked
+for would be built before them and undone after them. `_clear_adoption_pin_caches` fills
+the adoption-pin caches again at its teardown; in that order it fills them from the
+test's patched pin table, and the later tests on the worker lose the deleted-copy
+built-ins' masks. The plugin skips the floor's own pins (`FLOOR_PINS`, in
+`test_runtime_fabric_switch.py`), because it overrides that floor on purpose.
+`--rf-on-report-dir DIR` makes every process write `probe-<worker>.json` (how many tests
+read the switch on, and off, at setup) and the controller write `outcomes.tsv` (each node
+id and its outcome). Nothing loads the plugin without `-p`.
+`test/test_ci_runtime_fabric_on.py` runs the same tests in a child pytest, with and
+without `-p`, both with `=1` in the environment, and pins both sides: without `-p` the
+floor still clears the switch; with it every other function fixture keeps its setup and
+teardown order.
+
+A test that fails with the switch on because the behaviour it pins differs on by design
+has one line in `test/runtime_fabric_on_differs.tsv`: its node id, the row of
+`test/runtime_fabric_on_rows.tsv` that says what differs and why, a class and a reason.
+`test/runtime_fabric_off_exceptions.tsv` lists what differs with the switch off, each with
+what pins it. No line may name a `NEVER_LEDGER` file (`scripts/ci_runtime_fabric_on_lane.py`):
+the sandbox and app ceiling pins, `test_denied_commands_security.py`, the harness-parity
+pins and `test_mcp_tool_modules_stateless.py`. A red in one of them is a defect to fix,
+never a line. `test/test_runtime_fabric_on_ledger.py` checks the three files' shape and
+needs no run with the switch on; whether each ledgered test still runs, and still fails
+on, is the check of the
+[Runtime Fabric On lane](../../ci/ci-and-reviews.md#mains-tests-run-with-the-runtime-fabric-on-in-their-own-advisory-lane),
+so a test main renames does not turn a pull request red.
+
 ### Running on a machine with little RAM
 
 **The Linux/Windows budget reserves 5 GiB per worker; the Linux wide-run

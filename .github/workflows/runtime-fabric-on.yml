@@ -1,0 +1,174 @@
+name: Runtime Fabric On (advisory)
+
+# Main's tests with the runtime fabric switch truly on, compared with the ledger.
+#
+# Every other lane runs the suite with the switch off: the test floor clears
+# KIROCREW_RUNTIME_FABRIC before every test. This lane loads
+# `-p scripts.ci_runtime_fabric_on`, which sets it on the floor's own patch stack
+# after that floor, so each test reads on as under a gateway started on. It runs
+# the files `scripts/ci_runtime_fabric_on_lane.py files` names (every test file
+# with `fabric` in its name, the NEVER_LEDGER pins and every file
+# test/runtime_fabric_on_differs.tsv names) and `compare` fails the job on a red
+# the ledger does not hold, a red in a NEVER_LEDGER pin, a ledgered test that
+# passed or did not run, or a process that read the switch off.
+#
+# ADVISORY BY CONSTRUCTION. It is its own workflow, absent from both of
+# pr-readiness.yml's lists (`on.workflow_run.workflows` and the lane specs), so a
+# red run here never reaches `PR Readiness` and never holds a merge.
+# test/test_runtime_fabric_on_workflow.py pins that absence.
+#
+# WHEN.
+#   pull_request -- the `scope` job diffs the merge commit with its first parent
+#                   and runs the lane only when a changed path is a `*fabric*`
+#                   source file, a module the switch guards' data names, the
+#                   ledger or its tables, the guard data, one of the lane's own
+#                   test files, the floor (conftest.py, test/conftest_limits_on.py,
+#                   edition_locks.py), the plugin, the lane script or this file.
+#                   The guard data names a few hundred modules, more than a
+#                   `paths:` filter should copy, so the job reads them instead.
+#   schedule     -- nightly on main. A red scheduled run reaches a human through
+#                   scheduled-failure-watch.yml, which lists this workflow.
+#   workflow_dispatch.
+
+on:
+  pull_request:
+    branches: [main]
+    # `ready_for_review`: both jobs skip a draft, so leaving draft must start a
+    # run on the same head.
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "src/kiro_crew/**"
+      - "test/**"
+      - "conftest.py"
+      - "scripts/ci_runtime_fabric_on.py"
+      - "scripts/ci_runtime_fabric_on_lane.py"
+      - "scripts/rf_switch_guards*.py"
+      - ".github/workflows/runtime-fabric-on.yml"
+  schedule:
+    - cron: "47 4 * * *" # 04:47 UTC, clear of the 06:00 nightly build
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-fabric-on-${{ github.event.pull_request.number || github.ref }}
+  # A newer push supersedes a pull request's run; a scheduled or manual run is
+  # never cancelled by another.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scope:
+    name: Decide whether the change needs the switch-on run
+    if: github.event.pull_request.draft != true
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and its first parent (the base tip), which is all
+          # the diff below reads.
+          fetch-depth: 2
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Decide
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "the lane runs: $EVENT"
+            exit 0
+          fi
+          git diff --name-only -z HEAD^1 HEAD | tr '\0' '\n' > "$RUNNER_TEMP/changed.txt"
+          python scripts/ci_runtime_fabric_on_lane.py scope "$RUNNER_TEMP/changed.txt"
+
+  on-lane:
+    name: Main's tests with the switch on
+    needs: [scope]
+    if: ${{ !cancelled() && needs.scope.outputs.run == 'true' }}
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # About 200 test files on four workers.
+    timeout-minutes: 60
+    env:
+      KIROCREW_TMP_RESIDUE_STRICT: "1"
+      KIROCREW_CREW_LOG_READ_BUDGET: raise
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # test_flake_pattern_ratchet.py compares a change with its parent.
+          fetch-depth: 2
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          # No uv.lock in this repository; key the cache on the dependency files.
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+
+      # The same install the Backend Tests shards run.
+      - name: Install dependencies
+        run: uv pip install --system -e ".[voice,desktop,otlp]" --group dev
+
+      # Tests run unprivileged, as in ci.yml's Backend Tests.
+      - uses: ./.github/actions/run-as-runner
+
+      - name: Run the lane's tests with the switch on
+        shell: /usr/local/bin/ci-shell {0}
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        # ci-shell may not write $GITHUB_OUTPUT, so the exit status goes into the
+        # report directory for the next step. The workers are sized as in
+        # ci.yml's Backend Tests: one per 2 GiB after 2 GiB for the host, capped
+        # at the core count.
+        # The report directory is spelt `--rf-on-report-dir=PATH`: as a token of its
+        # own, pytest's rootdir search would read it as a test path outside the
+        # checkout (test_ci_pytest_path_options.py).
+        run: |
+          set +e
+          report="$RUNNER_TEMP/rf-on-report"
+          mkdir -p "$report"
+          python scripts/ci_runtime_fabric_on_lane.py files > "$report/files.txt" || exit 1
+          mapfile -t files < "$report/files.txt"
+          echo "test files: ${#files[@]}"
+          mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
+          by_mem=$(( (mem_mib - 2048) / 2048 ))
+          WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
+          [ "$WORKERS" -ge 1 ] || WORKERS=1
+          echo "pytest workers: $WORKERS"
+          echo "::remove-matcher owner=python::"
+          python -m pytest -p scripts.ci_runtime_fabric_on --rf-on-report-dir="$report" \
+            -q -n "$WORKERS" --timeout=120 --no-cov \
+            -m "not ipv6_required and not real_venv" \
+            --junitxml="$report/junit.xml" ${files[@]+"${files[@]}"}
+          echo "$?" > "$report/pytest-exit"
+
+      - name: Compare the reds with the ledger
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/rf-on-report"
+          python scripts/ci_runtime_fabric_on_lane.py compare "$report" \
+            --pytest-exit "$(cat "$report/pytest-exit" 2>/dev/null || echo 2)"
+
+      - name: Keep the report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: runtime-fabric-on-report
+          path: ${{ runner.temp }}/rf-on-report
+          if-no-files-found: ignore
+          retention-days: 14
