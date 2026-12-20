@@ -742,13 +742,20 @@ land is a miss (below): it is tried again, and the bell rings from the
   turn is scheduled for the `restart` resume a restored worker gets, and one holding
   none is sent its stored seed again, behind `RESEED_PREFACE` (Kiro Crew restarted
   while starting the task; check work_brief and the files before repeating a step with
-  side effects), as the conductor, past the restart pass's session gate and fence (not
-  its tool gate: the item's start was approved, created and bound, and this is that
-  start's first message, as a resume carries on a cut turn), recorded in `starts.log`
-  before the send and audited as `reseed <item>`. A seed the engine had begun before
+  side effects), as the conductor, past the restart pass's session gate and fence and
+  the explicit rules of the conductor's tool gate (`_tool_gate_refusal`, the restart
+  pass's own question, below): it stops on a deny, a Bot hold or the close-only set
+  (`_RESEED_STOPS`), and goes on when the gate answers that a person is needed (or
+  "hook", or cannot answer), because the item's start was approved, created and bound
+  and this is that start's first message, as a resume carries on a cut turn. The reseed
+  resumes a bound session, not a new start; its tool calls meet the live PreToolUse
+  gate in the chat's current mode. The check writes one `work_dispatch.reseed_check`
+  SEL row; the send is recorded in `starts.log` before it is made and audited as
+  `reseed <item>`. A seed the engine had begun before
   the kill runs a second time. A one-item dispatch's item, `auto_resume` off, or a
   batch item that cannot go on (started `max_tries()` times, a refused session gate or
-  fence, a session that cannot be restored, a send that fails) keeps the report, with
+  fence, a deny or Bot hold the tool gate holds now, a session that cannot be restored,
+  a send that fails) keeps the report, with
   "Not started again: <why>." after it for a batch item. One orphan whose report
   raises is logged and the sweep goes on, and a raising sweep still lets the start
   pass below run.

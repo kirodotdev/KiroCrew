@@ -25,7 +25,8 @@ started and keeps today's path. After the restart :func:`restart_unstarted` star
 live conductor's unstarted items by the same rule, including one the conductor meant to
 leave unstarted but did not close; a pass the tool gate refuses tells the conductor's
 chat once. A start a gateway kill cut between its bind and its seed is carried on by the
-orphan sweep (:func:`carry_on`).
+orphan sweep (:func:`carry_on`) unless a deny or hold the conductor's tool gate holds
+now refuses it.
 """
 
 from __future__ import annotations
@@ -1063,25 +1064,32 @@ async def _tool_gate_refusal(
     return "needs a person"
 
 
-async def _restart_gate_refusal(state: Any, slot: Any, sk: str) -> str:
-    """:func:`_tool_gate_refusal`, recorded as the restart pass's own check.
+async def _restart_gate_refusal(
+    state: Any, slot: Any, sk: str, *, item_id: str = "", stops: frozenset[str] | None = None
+) -> str:
+    """:func:`_tool_gate_refusal`, recorded as the restart's own check.
 
     The gate is asked uncounted there, so it writes no governance row or counter as
     the conductor's; this one SEL row says what was checked, for whom, and why it
-    refused (the gate's own reason, bounded; the writer redacts it).
+    refused (the gate's own reason, bounded; the writer redacts it). With *item_id*
+    it is the check of that item's seed sent again (:func:`carry_on`), and only an
+    answer in *stops* refuses it.
     """
     seen: list[Any] = []
     why = await _tool_gate_refusal(state, slot, sk, answers=seen)
+    if stops is not None and why not in stops:
+        why = ""
     reason = str(getattr(seen and seen[-1], "reason", "") or "")[:300] if why == "denied" else ""
+    resources = f"agent={getattr(slot, 'agent', '')} tool={_DISPATCH_SERVER}/{_DISPATCH_TOOL}"
     try:
         from kiro_crew.sel import sel
 
         sel().log_api_access(
             caller=sk,
-            operation="work_dispatch.restart_check",
+            operation="work_dispatch.reseed_check" if item_id else "work_dispatch.restart_check",
             outcome="denied" if why else "allowed",
             source="background",
-            resources=f"agent={getattr(slot, 'agent', '')} tool={_DISPATCH_SERVER}/{_DISPATCH_TOOL}",
+            resources=f"{resources} item={item_id}" if item_id else resources,
             error=f"{why}: {reason}" if reason else why,
         )
     except Exception:  # noqa: BLE001 - the audit never changes the verdict
@@ -1146,6 +1154,11 @@ async def restart_unstarted(state: Any) -> int:
 #: :func:`carry_on`'s answer for an item no stored batch holds (a one-item dispatch).
 NOT_BATCH = "not a batch item"
 
+#: The tool gate's answers that stop a seed sent again: an explicit person or Bot rule
+#: (a deny, a hold, or a close-only refusal). "needs a person" does not, because the
+#: item's approval was spent at its start, and its worker's own calls meet the gate.
+_RESEED_STOPS = _CLOSE_ONLY | {"held"}
+
 #: Ahead of a batch seed sent again because a gateway stop cut its start.
 RESEED_PREFACE = (
     "Kiro Crew restarted while it was starting this task, so this first message is sent "
@@ -1176,10 +1189,13 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
     (the create recorded it before the bind). One that holds a turn is resumed as a
     restored worker is (``worker_recovery``'s ``restart`` resume, its own bound); one
     with none is sent its stored seed again, behind :data:`RESEED_PREFACE`, as the
-    conductor, past the restart pass's session gate and fence, and recorded in
-    ``starts.log`` first, so at ``worker_recovery.max_tries()`` starts it is not sent
-    again. ``""`` when it carried the item on, :data:`NOT_BATCH` for an item no stored
-    batch holds, else why not. Never raises an ``Exception``.
+    conductor, past the restart pass's session gate and fence and the conductor's tool
+    gate's explicit rules (:data:`_RESEED_STOPS`), and recorded in ``starts.log``
+    first, so at ``worker_recovery.max_tries()`` starts it is not sent again. It
+    resumes a bound session, not a new start: the worker's own tool calls meet the
+    live PreToolUse gate in the chat's current mode. ``""`` when it carried the item
+    on, :data:`NOT_BATCH` for an item no stored batch holds, else why not. Never
+    raises an ``Exception``.
     """
     from kiro_crew import session_ledger
     from kiro_crew.dashboard import session_control as sc
@@ -1218,6 +1234,11 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
         fence, why = None, await _session_refusal(state, sk)
         if not why:
             fence, why = await asyncio.to_thread(scope_fence, sk, state)
+        if not why:
+            why = await _restart_gate_refusal(
+                state, conductor, sk, item_id=item_id, stops=_RESEED_STOPS
+            )
+            why = _REFUSAL_WORDS.get(why, why)
         if why:
             return why
         async with STARTS.lane():
