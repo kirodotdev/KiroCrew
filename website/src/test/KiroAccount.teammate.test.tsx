@@ -76,7 +76,7 @@ const NOTHING_STORED: KasLoginSources = {
 }
 /** The words that offer a sign-in on this card, which a teammate cannot make. */
 const SIGN_IN_OFFERS = ["You don't need to sign in here", 'If you sign in below']
-const NAME_FAILED = "Couldn't load your name on this Crew, so your account icon shows no initials."
+const NAME_FAILED = "Couldn't load your name on this Crew. Press Try again."
 
 const SAM: PublicPrincipal = {
   id: 'tailnet:uid:7',

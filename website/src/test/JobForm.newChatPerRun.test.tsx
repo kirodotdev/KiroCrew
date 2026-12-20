@@ -79,10 +79,10 @@ describe('the new-chat-per-run switch', () => {
     // Off, the job opens no tab: the picker is refused and the save sends the clear.
     await userEvent.click(screen.getByLabelText(SWITCH))
     expect(screen.getByLabelText('Chat folder')).toBeDisabled()
-    expect(screen.getByText(/opens no chat tab, so there is nothing to file/)).toBeVisible()
+    expect(screen.getByText(/opens no chat tab to file/)).toBeVisible()
     // Hide in chat keeps a folder only for a job with a tab; this save still drops it.
     await userEvent.click(screen.getByLabelText('Hide in chat'))
-    expect(screen.getByText(/opens no chat tab, so there is nothing to file/)).toBeVisible()
+    expect(screen.getByText(/opens no chat tab to file/)).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2))
     expect(api.updateCron).toHaveBeenLastCalledWith('nc1', expect.objectContaining({ new_chat_per_run: false, chat_folder_id: '' }))

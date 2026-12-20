@@ -19,7 +19,6 @@
     "components.followUpCard.footer_worktree_start_sends",
     "components.instancesViewport.pane_port_unreachable",
     "components.issuePanel.jira_no_credentials",
-    "components.jobForm.chat_folder_needs_persistent_session",
     "components.jobForm.mode_advice_script",
     "components.kiroPrerequisiteGate.remedy_userns_denied",
     "components.kiroPrerequisiteGate.repair_rewrites_the_specs_kiro_crew_owns",

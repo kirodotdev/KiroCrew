@@ -175,7 +175,7 @@ describe('the chat-folder picker', () => {
     expect(picker).toBeEnabled()
 
     await userEvent.click(screen.getByLabelText('Hide in chat'))
-    expect(await screen.findByText(/nothing to file/)).toBeVisible()
+    expect(await screen.findByText(/no chat session to file/)).toBeVisible()
     expect(screen.getByLabelText('Chat folder')).toBeDisabled()
   })
 
@@ -187,7 +187,7 @@ describe('the chat-folder picker', () => {
       <JobForm layout="vertical" agents={[]} onSaved={() => {}} job={makeJob({ persistent_session: false })} />,
     )
     expect(await screen.findByLabelText('Chat folder')).toBeDisabled()
-    const hint = screen.getByText(/opens no chat tab, so there is nothing to file/)
+    const hint = screen.getByText(/opens no chat tab to file/)
     expect(hint).toBeVisible()
     // It names what a job needs to be filed, without promising this job can get it.
     expect(hint).toHaveTextContent(/keeps one conversation, or starts each run in a new chat/)

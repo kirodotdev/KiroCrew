@@ -353,7 +353,7 @@ def test_dropped_log_entries_are_never_added_into_a_board_total() -> None:
     assert "4" in derived["board_omitted"]
     assert "4" not in derived["items_open"]
     clean = build_crew_main(_reads(work={"items": [], "omitted": 0}))
-    assert clean["board_omitted"] == "no entries dropped, so these counts cover every log entry"
+    assert clean["board_omitted"] == "these counts cover every log entry, none dropped"
 
 
 @pytest.mark.parametrize(

@@ -189,7 +189,7 @@ describe('a canvas artifact', () => {
   it.each([
     ['masked_merge_copied', /copies or moves a hidden credential to another note/],
     ['masked_merge_restored', /brings back a note whose hidden credential was already deleted/],
-    ['masked_merge_edited', /only be edited before the first one or after the last one/],
+    ['masked_merge_edited', /can be edited only before the first one or after the last one/],
     ['masked_merge_refused', /touches a hidden credential in a way that can't be saved/],
   ])('a refusal with code %s names its own cause and offers Reload, not a retry', async (code, message) => {
     updateArtifact.mockRejectedValueOnce(new ApiError(400, 'raw server text', JSON.stringify({ code })))

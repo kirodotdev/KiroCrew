@@ -201,7 +201,7 @@ describe('ChatInput — ./ path completion', () => {
     mockApi.pathComplete.mockResolvedValue({ results: [], root: '', outside: true })
     renderWithProviders(<Host />)
     typeInto('read ../')
-    expect(await screen.findByText(/ends up outside the project/)).toBeInTheDocument()
+    expect(await screen.findByText(/leads outside the project/)).toBeInTheDocument()
     expect(screen.queryByText(/No matching files/)).not.toBeInTheDocument()
   })
 

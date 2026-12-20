@@ -67,7 +67,7 @@
     "fileTree": {
       "not_declared": "This app can't show the project's files: its permissions don't declare {{path}}.",
       "refresh_failed": "Couldn't refresh the file list; showing the last one.",
-      "status_failed": "Couldn't check which files changed, so changed files aren't marked."
+      "status_failed": "Could not check which files changed. Press Retry to mark them."
     },
     "projectPicker": {
       "not_declared": "This app can't show the project picker. Only its developer can turn this on. Developer: add {{path}} to the app's permissions."
@@ -76,7 +76,7 @@
       "not_declared": "This app can't show this chat's changes. Only its developer can turn this on. Developer: add {{path}} to the app's permissions.",
       "diff_not_declared": "This app can't show this file's changes. Only its developer can turn this on. Developer: add {{path}} to the app's permissions.",
       "pick_a_file": "Pick a file to see its changes.",
-      "diff_unavailable": "This chat didn't record the whole file before and after this change, so there's no diff to show."
+      "diff_unavailable": "This chat did not record the whole file before and after this change."
     },
     "issues": {
       "assigned_to": "Assigned to {{names}}",
@@ -154,7 +154,7 @@
       "note_not_saved": "Your note may not have reached the Bot, and this browser could not keep a copy. Copy it now: {{note}}",
       "not_granted": "This app may not show the browser yet. Approve its browser access on the app's page in Apps.",
       "note_not_sent_not_saved": "Your note was not sent to the Bot, and this browser could not keep a copy. Copy it now: {{note}}",
-      "tab_gone": "The Bot's tab is closed, so there is no live page to show.",
+      "tab_gone": "The bot's tab is closed.",
       "app_off": "This app is turned off, so it can't show the browser. Turn it on in Apps to see the page again.",
       "actions": "What the Bot did"
     },
@@ -163,7 +163,7 @@
       "add_asked_by": "{{app}} asks to add the site below to the pages its own agent may browse.",
       "add_app_details": "By {{author}} · app id {{id}}",
       "add_app_id": "App id {{id}}",
-      "add_star": "Each * in it matches any text, so it covers every page whose address fits.",
+      "add_star": "Each * matches any text. This entry covers every page whose address fits.",
       "add_risk": "Once allowed, the app's own agent can open, read, type and click on these pages in your browser, signed in as you, without asking each time. Allow only a site you trust. You can remove it later.",
       "add_allow": "Allow site"
     },
@@ -590,7 +590,7 @@
         "frame_width": "Frame W",
         "frames_short": "{{count}}f",
         "offset_y": "Y Offset",
-        "petdex_prefilled": "This sheet matches the petdex.dev layout, so the rows below were mapped for you. Check each one and change anything that looks wrong.",
+        "petdex_prefilled": "This sheet matches the petdex.dev layout. Check each mapped row below and change anything that looks wrong.",
         "preview": "Source Image",
         "row_n": "Row {{n}}",
         "rows": "Rows",
@@ -898,20 +898,20 @@
         "backup_start_no_drive": "This account has no drive yet. Create one, then start the backup.",
         "backup_nightly": "Back up every night",
         "backup_nightly_hint": "Runs a memory & workspace snapshot once a day.",
-        "backup_nightly_blocked_other_account": "Nightly snapshots only run for the default account, so nothing is backed up for this account.",
+        "backup_nightly_blocked_other_account": "Nightly snapshots run only for the default account, not for this one.",
         "backup_nightly_sessions": "Back up sessions every night",
         "backup_nightly_sessions_hint": "Uploads the sessions archive to this account's drive once a day. It carries your conversations as they are, with nothing removed.",
         "backup_nightly_sessions_destination": "That drive is S3 storage in this AWS account, and {{button}} sends the archive to the same place.",
-        "backup_nightly_sessions_blocked_host": "This computer cannot make the sessions archive, so nothing is uploaded.",
-        "backup_nightly_sessions_blocked_redaction": "Outbound redaction is on and the sessions archive cannot be redacted yet, so nothing is uploaded.",
-        "backup_nightly_sessions_blocked_other_account": "Nightly uploads only run for the default account, so nothing is uploaded for this one.",
-        "backup_nightly_sessions_blocked_other": "Nightly uploads are on hold on this computer, so nothing is uploaded.",
+        "backup_nightly_sessions_blocked_host": "Nightly session backups cannot run on this computer.",
+        "backup_nightly_sessions_blocked_redaction": "Outbound redaction is on, and the sessions archive cannot be redacted yet. Nightly session uploads are on hold.",
+        "backup_nightly_sessions_blocked_other_account": "Nightly session uploads run only for the default account, not for this one.",
+        "backup_nightly_sessions_blocked_other": "Nightly session uploads are on hold on this computer.",
         "backup_nightly_sessions_blocked_next": "You can still start the backup yourself.",
         "backup_nightly_sessions_blocked_next_redaction": "You can still start the backup yourself, but it uploads the sessions archive without redaction.",
         "backup_archive": "Stored backups",
         "backup_restore": "Restore",
         "backup_show_all_archives": "Show all ({{count}})",
-        "backup_restore_caveat": "Restore needs read access to the backup folder. The recommended least-privilege policy deliberately grants write only, so it will be denied unless the account's credentials are broader.",
+        "backup_restore_caveat": "Restore needs read access to the backup folder. The recommended least-privilege policy grants write only, and restore fails unless the account's credentials allow more.",
         "backup_remote_error": "Couldn't read the stored backups just now.",
         "backup_status_failed": "Couldn't read the backup status.",
         "backup_nightly_failed": "Couldn’t change “{{setting}}”. It is unchanged.",
@@ -919,7 +919,7 @@
         "backup_restored_note": "Your current data was not replaced. The backup was downloaded to a staging folder at the path below.",
         "backup_restore_recovered_note": "This install's own upload was downloaded and checked against what it recorded. Something else had written over it on the drive, and can do the same to your next upload. Start with the other installs this page lists as backing up to this drive.",
         "backup_install": "This install",
-        "backup_install_hint": "Each install stores its backups under its own name, so a restore can tell this install's archives from another install's.",
+        "backup_install_hint": "Renaming changes only this label. Backups stay tied to this install.",
         "backup_install_rename": "Rename",
         "backup_install_save": "Save name",
         "backup_install_rename_failed": "Couldn't save the install name. It is unchanged.",
@@ -937,8 +937,8 @@
         "backup_archives_truncated": "Some {{kind}} archives could not be listed. The newest may be missing.",
         "backup_shared_note": "One drive shared by two installs is not shared memory and not shared sessions. Each backup is a separate archive of one point in time, and a restore only downloads that file to a staging folder — you replace files yourself, with the gateway stopped.",
         "backup_restore_foreign_confirm": "This archive was uploaded by another install ({{install}}). Restoring it downloads that install's data, not this install's. Download it anyway?",
-        "backup_restore_unverified_confirm": "This archive is stored under this install's own folder, but this install has no record of uploading it. Anything that can write to the drive can create that folder, so it may not be this install's. Download it anyway?",
-        "backup_restore_unknown_confirm": "This archive was uploaded before installs were named, so which install wrote it is unknown. Download it anyway?",
+        "backup_restore_unverified_confirm": "This archive is in this install's folder, but this install has no record of uploading it. It may not be this install's. Download it anyway?",
+        "backup_restore_unknown_confirm": "This archive is older than install names, and the install that wrote it is unknown. Download it anyway?",
         "backup_restore_overwritten_confirm": "This install uploaded this archive, but the drive no longer holds what it uploaded — something else has written over it since. Download it anyway?",
         "backup_restore_overwritten_refused": "This install uploaded this archive, but the drive no longer holds what it uploaded. To download it anyway, open Stored backups and choose Download it.",
         "backup_restore_foreign_refused": "That archive belongs to another install. Confirm the restore to download it anyway.",
@@ -949,7 +949,7 @@
         "access_expires_in": "expires {{when}}",
         "access_forget": "Remove from list",
         "access_object_missing": "File deleted",
-        "access_unchecked": "These links were not checked against the drive, so a deleted file is not flagged here.",
+        "access_unchecked": "These links were not checked against the drive. A deleted file is not flagged here.",
         "access_footer": "Removing a link from this list does not revoke it — a shared link keeps working until it expires.",
         "access_list_failed": "Couldn't read the share links.",
         "access_forget_failed": "Couldn't remove that link from the list. It is still listed.",
@@ -1057,7 +1057,7 @@
         "empty_body": "Register one of this machine's AWS profiles under Add accounts below, and its account appears here.",
         "error_title": "Couldn't load your accounts.",
         "error_body": "Something went wrong reading the account list. Try again in a moment.",
-        "error_forbidden_body": "This dashboard session is not the owner's, so it cannot manage AWS accounts. Sign in as the owner, then try again.",
+        "error_forbidden_body": "Only the owner can manage AWS accounts. Sign in as the owner, then press Try again.",
         "retry": "Try again",
         "disabled_title": "AWS Control is turned off",
         "disabled_body": "Enable the app from the App Store to see your accounts.",
@@ -1154,12 +1154,12 @@
       "cause": "{{productName}} was probably started as root once, for example with sudo. Stop running it as root, then give the files back to your own account.",
       "check_failed": "Couldn't check who owns the {{productName}} files.",
       "help_link": "How to give the files back",
-      "owned_by": "Some {{productName}} files in {{home}} belong to {{owner}}, so {{productName}} can't read them.",
-      "unusable": "Some {{productName}} files in {{home}} can't be used by this account, so {{productName}} can't read them."
+      "owned_by": "Some {{productName}} files in {{home}} belong to {{owner}}, and {{productName}} can't read them.",
+      "unusable": "Some {{productName}} files in {{home}} are closed to this account, and {{productName}} can't read them."
     },
     "crewWakeSection": {
       "cancel_new_schedule": "Cancel new schedule",
-      "could_not_load_this_crew_s_schedules_so_what_wak": "Could not load this agent's schedules, so what wakes it is unknown.",
+      "could_not_load_this_crew_s_schedules_so_what_wak": "Could not load this agent's schedules. Press Retry to see what wakes it.",
       "new_schedule": "New schedule",
       "no_schedules_run_this_crew_automatically": "No schedules run this agent automatically.",
       "open_schedule": "Open Schedule",
@@ -1227,10 +1227,10 @@
       "try_again": "Try again",
       "we_could_not_scan_agent_setup": "We could not scan agent setup",
       "found_setup_kirocrew_could_not_read": "Found setup {{productName}} could not read",
-      "found_setup_but_could_not_read_it": "{{productName}} found {{sources}} but could not read the files, so nothing was imported.",
+      "found_setup_but_could_not_read_it": "{{productName}} could not read the files of {{sources}}. Press Try again, or ask the agent why.",
       "some_setup_could_not_be_read": "{{productName}} could not read {{sources}} — not listed below.",
       "files_could_not_be_read": "Files could not be read",
-      "skip_reason_credentials": "Holds credentials, so it stays with its source",
+      "skip_reason_credentials": "Holds credentials and stays with its source",
       "skip_reason_too_large": "Over a size or count limit",
       "skip_reason_unsupported": "Not supported yet",
       "skip_reason_excluded": "Left out on purpose",
@@ -1324,7 +1324,7 @@
       "don_t_show_again": "Don't show again",
       "enable": "Enable",
       "mode_disabled_by_policy": "Disabled by your organization's security policy",
-      "trust_default_tip_body": "New chats you start from the dashboard can open in Trust, so you don't have to switch each one.",
+      "trust_default_tip_body": "New chats you start from the dashboard can open in Trust. You don't have to switch each one.",
       "trust_default_tip_check_failed": "Couldn't check whether to show a tip about making Trust the default.",
       "trust_default_tip_open": "Open setting",
       "trust_default_tip_title": "Make Trust the default?"
@@ -1515,7 +1515,7 @@
       "add_files_options": "Add files & options",
       "allow_once": "Allow once",
       "attach_files": "Attach files",
-      "editor_unavailable_standard_input": "The upgraded editor could not load, so the standard input is active. Your draft is unchanged.",
+      "editor_unavailable_standard_input": "The upgraded editor could not load.",
       "click_again_to_force_stop": "Click again to force stop",
       "command": "Slash command",
       "context_usage": "Context usage",
@@ -1977,8 +1977,8 @@
     "jobForm": {
       "a_short_label_for_this_job": "A short label for this job",
       "agent": "Agent",
-      "agent_pinned_hint": "Created from this crew's editor, so the job runs as this crew.",
-      "member_pinned_hint": "Bound to this member, so the job runs as that member.",
+      "agent_pinned_hint": "Created from this crew's editor. The job runs as this crew.",
+      "member_pinned_hint": "Bound to this member. The job runs as that member.",
       "approval": "Approval",
       "approval_default": "Approval: default",
       "at": "at",
@@ -2056,7 +2056,7 @@
     },
     "kiroCliSignInInTerminal": {
       "copy_sign_in": "Copy the sign-in command",
-      "models_signed_out": "Kiro CLI isn't signed in, so the full model list can't load.",
+      "models_signed_out": "Sign in to Kiro CLI to load the full model list.",
       "sign_in": "Sign in to Kiro CLI"
     },
     "kiroPrerequisiteGate": {
@@ -2124,7 +2124,7 @@
       "close_last_copy_button": "Discard the contents",
       "close_last_copy_body": "{{name}} is not on disk; nothing else holds its contents. To keep it, download it first.",
       "close_unverified": "Close without checking the disk?",
-      "close_unverified_body": "{{name}} could not be read just now, so this tab may hold the file’s remaining contents. To keep them, download the file first.",
+      "close_unverified_body": "{{name}} could not be read just now, and this tab may hold its last contents. To keep them, press Download first.",
       "close_unverified_dirty_body": "{{name}} could not be read just now and this tab holds unsaved edits. To keep them, download the file first.",
       "close_unverified_button": "Close anyway",
       "copied": "Copied",
@@ -2180,11 +2180,11 @@
       "remote_media_loaded_from": "Loaded from <host/>",
       "remote_media_site": "Site: <host/>",
       "remote_media_sites": "Sites: <host/>",
-      "remote_media_gateway_refused": "Media not loaded: its address goes through this dashboard's own server, so the site it would reach can't be shown.",
+      "remote_media_gateway_refused": "This media's address goes through this dashboard's own server. The site it would reach can't be shown here.",
       "refused_link_destination": "Link not active: its destination can't be opened here.",
       "closed_session_open_failed": "Couldn't open {{name}}.",
       "closed_session_try_again": "Try again",
-      "unclosed_diff_warning": "The formatting broke here, so the rest of the reply may appear inside this diff."
+      "unclosed_diff_warning": "The formatting broke here. The rest of the reply may appear inside this diff."
     },
     "markdownToc": {
       "contents": "Contents",
@@ -2262,7 +2262,7 @@
       "filter_models": "Filter models",
       "model_list": "Model list",
       "models_failed": "Couldn't load the remote crew's models.",
-      "harness_models_failed": "Couldn't load {{harness}}'s models, so only “auto” is offered.",
+      "harness_models_failed": "Couldn't load {{harness}}'s models. Press Retry to see them, or keep “auto”.",
       "pin_model_unavailable": "<model/> isn't offered right now",
       "set_default_for_agent": "Pin <model/> to the <agent/> agent (overrides the global default)",
       "set_default_for_new_sessions": "Global default for new sessions…",
@@ -2273,7 +2273,7 @@
         "approve": "Approve",
         "close": "Close",
         "continue_in_chat": "Continue in Chat",
-        "could_not_load_the_whole_result_button_sends_the_cut_text": "Could not load the whole result, so {{button}} sends the text shown here, which is cut short.",
+        "could_not_load_the_whole_result_button_sends_the_cut_text": "Could not load the whole result. {{button}} sends only the cut text shown here.",
         "could_not_open_the_chat_click_button_to_retry": "Could not open the chat. Click {{button}} to retry.",
         "could_not_open_the_result_in_chat_click_button_to_retry": "Could not open the result in chat. Click {{button}} to retry.",
         "fix_with_crew": "Fix with Crew",
@@ -2314,7 +2314,7 @@
         "search": "Search…"
       },
       "crewmateNoteFace": {
-        "roster_load_failed": "Couldn't load bot details, so the sender's name and avatar aren't shown.",
+        "roster_load_failed": "Couldn't load bot details.",
         "retry": "Retry"
       }
     },
@@ -2652,7 +2652,7 @@
       "move_failed_inside": "Created “{{name}}” inside “{{parent}}”, but the session was not moved into it: {{error}}",
       "name_label": "Folder name",
       "retry_move": "Retry move",
-      "session_closed": "This session was closed, so there is nothing to move.",
+      "session_closed": "This session was closed.",
       "title": "New folder"
     },
     "sessionTurnLimit": {
@@ -3167,7 +3167,7 @@
     "awsConsentGate": {
       "confirm_title": "Confirm AWS usage before the first request",
       "confirmed_title": "AWS usage confirmed",
-      "account_changed": "This was confirmed for a different AWS account, so the confirmation was withdrawn. Review the account below and confirm again.",
+      "account_changed": "This was confirmed for a different AWS account. Review the account below and confirm again.",
       "service": "Service",
       "region": "Region",
       "credential_source": "Credential source",
@@ -3250,7 +3250,7 @@
       "copy_path": "Copy path",
       "path_copied": "Path copied",
       "reveal_blocked": "This path is protected and can’t be opened.",
-      "reveal_copied_instead": "Couldn’t open this path on the machine running {{productName}}, so it was copied instead.",
+      "reveal_copied_instead": "Couldn’t open this path on the machine running {{productName}}. The path was copied instead.",
       "reveal_failed": "Couldn’t open this path on the machine running {{productName}}."
     },
     "sketchDialog": {
@@ -3487,8 +3487,8 @@
       "popover_label": "{{app}}: {{title}}",
       "item_label": "{{title}}, from {{app}}",
       "item_from": "From {{app}}",
-      "text_unreadable": "Couldn't read this message, so nothing was sent to {{app}}. Scroll back to it and try again.",
-      "menu_load_failed": "Couldn't load app actions, so this menu may be missing some.",
+      "text_unreadable": "Couldn't read this message for {{app}}. Scroll back to it and pick the action again.",
+      "menu_load_failed": "Couldn't load app actions. This menu may be missing some.",
       "menu_load_retry": "Load app actions again",
       "close": "Close",
       "loading": "Opening {{app}}…",
@@ -3621,9 +3621,9 @@
       "conflict_reload": "Reload the canvas",
       "conflict_title": "This canvas changed somewhere else",
       "masked_copied_message": "Your last change copies or moves a hidden credential to another note, which isn't saved. Undo it (Ctrl+Z or ⌘Z) to keep editing, or reload the canvas.",
-      "masked_restored_message": "Your last change brings back a note whose hidden credential was already deleted, so it wasn't saved. Redo the deletion (Ctrl+Shift+Z or ⇧⌘Z) to keep editing, or reload the canvas.",
-      "masked_edited_message": "A note with several hidden credentials can only be edited before the first one or after the last one, so your last change wasn't saved. Undo it (Ctrl+Z or ⌘Z) to keep editing, or reload the canvas.",
-      "masked_refused_message": "Your last change touches a hidden credential in a way that can't be saved, so it wasn't saved. Undo it (Ctrl+Z or ⌘Z) to keep editing, or reload the canvas.",
+      "masked_restored_message": "Your last change brings back a note whose hidden credential was already deleted. Redo the deletion (Ctrl+Shift+Z or ⇧⌘Z), or press Reload the canvas.",
+      "masked_edited_message": "A note with several hidden credentials can be edited only before the first one or after the last one. Undo your last change (Ctrl+Z or ⌘Z), or press Reload the canvas.",
+      "masked_refused_message": "Your last change touches a hidden credential in a way that can't be saved. Undo it (Ctrl+Z or ⌘Z), or press Reload the canvas.",
       "masked_saved_note": "[REDACTED: credential] stands for a saved key. Edit the words around it and the key stays. Delete it to delete the key.",
       "masked_stale_message": "Another device or tab changed this canvas, and it holds a hidden credential, so your version can't be saved over it. Copy your edited notes first, then reload the canvas to keep working.",
       "custom_colour": "Custom colour",
@@ -3753,7 +3753,7 @@
       "tool_sticky": "Sticky note",
       "tool_text": "Text",
       "tools": "Canvas tools",
-      "unreadable_message": "Its content isn't a canvas the editor can read, so it isn't shown, and nothing will be saved over it.",
+      "unreadable_message": "Its content isn't a canvas the editor can read. Nothing will be saved over it.",
       "unreadable_title": "This canvas can't be opened",
       "weight_medium": "Medium",
       "weight_thick": "Thick",

@@ -308,7 +308,7 @@ describe('ApprovalModePicker — policy-disabled modes are hidden, not greyed', 
   })
 
   it.each([
-    ['mode_not_saved', /could not be saved, so it did not change/i],
+    ['mode_not_saved', /The mode was not saved/i],
     ['pick_superseded', /A newer mode pick in this chat replaced this one/i],
   ])('says so when the gateway refuses a pick with %s', async (code, text) => {
     const { ApiError } = await import('../api/apiError')

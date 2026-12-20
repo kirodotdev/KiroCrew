@@ -239,7 +239,7 @@ describe('CrewWakeSection', () => {
   it('says the answer is unknown when the fetch fails, not that nothing wakes it', async () => {
     H.crons.mockRejectedValue(new Error('gateway down'))
     wrap(<CrewWakeSection crew="kirocrew-autofix" memberId="kirocrew-autofix" isDefaultCrew={false} />)
-    expect(await screen.findByRole('alert')).toHaveTextContent(/what wakes it is unknown/i)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not load this agent's schedules\. Press Retry to see what wakes it/i)
     expect(screen.queryByText(/No schedules run this agent automatically/i)).toBeNull()
   })
 
@@ -305,7 +305,7 @@ describe('CrewWakeSection — inline schedule creation', () => {
     // every crew through `memberId`, so a hint derived from that binding once
     // called plain agents "members" here — the noun is a host choice, and this
     // host's is "crew".
-    expect(screen.getByText("Created from this crew's editor, so the job runs as this crew.")).toBeTruthy()
+    expect(screen.getByText("Created from this crew's editor. The job runs as this crew.")).toBeTruthy()
     expect(screen.queryByText(/runs as that member/i)).toBeNull()
     // A long crew name must wrap inside the pane instead of running past its
     // clipped edge at 320px: the chip is width-bounded and breaks anywhere,

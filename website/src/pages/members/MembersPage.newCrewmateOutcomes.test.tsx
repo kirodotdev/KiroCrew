@@ -812,7 +812,7 @@ describe('New mate dialog', () => {
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'radar' } })
     fireEvent.click(screen.getByTestId('crewmate-create-submit'))
     const notice = await screen.findByTestId('crewmate-create-error')
-    expect(notice).toHaveTextContent("Some Kiro Crew files in /srv/crew-data belong to root, so Kiro Crew can't read them.")
+    expect(notice).toHaveTextContent("Some Kiro Crew files in /srv/crew-data belong to root, and Kiro Crew can't read them.")
     expect(notice).not.toHaveTextContent('Details')
     const help = screen.getByTestId('crewmate-create-data-home-help')
     expect(help).toHaveTextContent('Stop running it as root')

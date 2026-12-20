@@ -736,7 +736,7 @@ describe('MarkdownPanel — diff chrome', () => {
     mountPanel({ content: 'standalone text\n', initialDiffMode: undefined })
     await waitFor(() => expect(api.fileDiff).toHaveBeenCalled())
     fireEvent.click(screen.getAllByLabelText('Toggle diff view')[0])
-    expect(await screen.findByText("This file isn't in a git repository, so there is no baseline to diff against")).toBeInTheDocument()
+    expect(await screen.findByText("This file isn't in a git repository and has no baseline to diff against")).toBeInTheDocument()
     expect(screen.queryByTestId('pierre-diff')).toBeNull()
     // The escape hatch back to the full file is the same as the zero-diff one.
     fireEvent.click(screen.getByText('Show full file'))
