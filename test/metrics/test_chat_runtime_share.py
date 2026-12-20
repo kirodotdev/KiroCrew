@@ -219,7 +219,6 @@ def _cfg(on: bool):
     from kiro_crew.config.loader import KiroCrewConfig
 
     cfg = KiroCrewConfig()
-    # Sharing is on unless the preview holds False, its debugging switch.
     cfg.dashboard.feature_previews = {CHAT_RUNTIME_SHARING_PREVIEW: on}
     return cfg
 
@@ -270,17 +269,18 @@ def _fabric_cfg(on: bool):
     return cfg
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")  # pins the fabric's buckets/counter
-def test_a_flip_of_the_stored_runtime_fabric_preview_counts_once_each_way(rec):
-    """The stored switch changed, though sharing follows it only from the next gateway
-    start: each flip counts once, and an unchanged value counts nothing."""
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_on_a_flip_of_the_stored_runtime_fabric_preview_counts_no_toggle(rec):
+    """On, the counter keeps main's meaning, a flip of the sharing in force: sharing
+    follows the fabric frozen at gateway start, so a stored edit of it moves nothing
+    and is not counted under the sharing preview's name."""
     from kiro_crew.config.live import ConfigChange
 
     apply = _toggle_applier()
     changed = frozenset({"dashboard.feature_previews.runtime_fabric"})
     for old, new in ((False, True), (True, True), (True, False)):
         apply(ConfigChange(old=_fabric_cfg(old), new=_fabric_cfg(new), changed=changed))
-    assert _named(rec, crs.TOGGLED) == [{"state": "on"}, {"state": "off"}]
+    assert _named(rec, crs.TOGGLED) == []
 
 
 # -- placement --------------------------------------------------------------------

@@ -599,13 +599,17 @@ length are bucket attributes, because the preset takes no histograms.
 | `kirocrew.voice.tts.replies` | `provider`, `outcome` (`ok` / `cancelled` / `busy` / `invalid` / `unavailable` / `sandbox_refused` / `error`), `first_audio` (`lt_500ms` … `gt_5s` / `none`) |
 
 The chat runtime sharing group (`src/kiro_crew/metrics/chat_runtime_share.py`)
-answers whether chat runtime sharing (the `runtime_fabric` preview, or the `chat_runtime_sharing` preview with Runtime Fabric off) is ready to be on by default:
-who changed the setting (it takes effect at the next gateway start), what it saved, whether a shared chat's turn starts later, and
+answers whether the `chat_runtime_sharing` preview is ready to be on by default:
+who turned it on, what it saved, whether a shared chat's turn starts later, and
 how many chats one crash takes down. Adoption is
 `kirocrew.inventory.config.toggle{key=preview_chat_runtime_sharing}`. `tenants` is
 the chat lease count on the process (`0` / `1` / `2` / `3` / `4-7` / `8-10` /
-`11-32` / `33-64` / `65+`; `33-64` holds the default per-process cap of 64); `2` and up is a shared
+`11+`; `8-10` holds the default per-process cap of 10); `2` and up is a shared
 process. Releases before this split reported every count from 4 up as `4+`.
+With Runtime Fabric on, sharing follows that switch, frozen at gateway start: such a
+gateway counts no `toggled` flip, whichever preview is edited, and its `tenants`
+above 10 read `11-32` / `33-64` / `65+` in place of `11+` (`33-64` holds its default
+cap of 64).
 
 | Metric | Attributes |
 |---|---|

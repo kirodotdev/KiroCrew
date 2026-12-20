@@ -1,10 +1,11 @@
 """``kirocrew.chat_runtime_share.*`` -- does chat runtime sharing help, and does it stall.
 
-Chat runtime sharing, which follows the ``runtime_fabric`` feature preview, places
-several dashboard chats on one agent process. Before it can be on by default, a week of numbers has to answer four
+The ``chat_runtime_sharing`` feature preview places several dashboard chats on one
+agent process. Before it can be on by default, a week of numbers has to answer four
 questions: how many gateways turned it on, how many processes and how much memory
 it saved, whether a chat's turn starts later when it shares a process, and how many
-chats one crash takes down. These instruments answer them and nothing else.
+chats one crash takes down. These instruments answer them and nothing else. With the
+runtime fabric on, sharing follows the fabric's switch, frozen at gateway start, instead.
 
 =================================================  =======  ======================================
 name                                               kind     attributes
@@ -31,8 +32,9 @@ way every other switch reports adoption.
 **Every attribute value is closed.** Each set is a tuple below, and every input
 outside it maps to :data:`OTHER`. No session key, pid, path, model id, prompt or
 config value reaches an attribute. ``tenants`` is the chat lease count on the
-process, bucketed to ``0`` / ``1`` / ``2`` / ``3`` / ``4-7`` / ``8-10`` / ``11+``:
-``0`` is a turn whose
+process, bucketed to ``0`` / ``1`` / ``2`` / ``3`` / ``4-7`` / ``8-10`` / ``11+`` (with
+the runtime fabric on, :data:`FABRIC_TENANT_BUCKETS`: ``11-32`` / ``33-64`` / ``65+`` in
+place of ``11+``): ``0`` is a turn whose
 session holds no chat lease on its process (a subagent on its host chat's process, or
 a background runtime), ``1`` is a chat
 alone on its process (unshared, or a shared process with one tenant left), and
@@ -307,8 +309,7 @@ def on_shared_process(runtime: Any) -> bool:
 
 
 def record_toggled(on: bool) -> None:
-    """The stored ``runtime_fabric`` preview moved to *on* (any writer: Settings, CLI, a
-    hand edit); sharing follows it from the next gateway start."""
+    """The preview moved to *on* (any writer: Settings, CLI, a hand edit)."""
     emit_counter(TOGGLED, {"state": "on" if on else "off"})
 
 
