@@ -30,6 +30,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import (
     LEDGER_EXCLUSION_UNWRITABLE_CODE,
     _AppOwnershipLost,
     _capture_history_delete_claim,
+    _claim_channel_links,
     _cron_ownership_unknown_refusal,
     _cron_store_refusal,
     _delete_history_session,
@@ -129,6 +130,7 @@ async def _delete_claimed_session(
     # rolled back, because those units belong to a session that still exists.
     from kiro_crew import session_ledger
 
+    delete_claim = await _claim_channel_links(state, key, delete_claim)
     # Resolve ambiguous slot ownership and read linked_session_key inside the
     # same canonical-plus-legacy lock set, before the unlink destroys either
     # piece of evidence. An unreadable owner claim refuses with the row intact.
@@ -201,9 +203,44 @@ async def _delete_claimed_session(
         except Exception:
             logger.warning("cleanup failed for session %s", key, exc_info=True)
         state.release_deleted_slot_keys(_history_delete_candidate_keys(key))
+    # Also for a row that is already gone: that is the retry of a delete whose save failed.
+    saved = await _session_map_saved(state, key)
+    if ok:
         state.push_slots_update()
+    if not saved:
+        return web.json_response({"ok": False, **_LINK_RELEASE_UNSAVED}, status=503)
+    if ok:
         state.push_refresh("history")
     return web.json_response({"ok": ok})
+
+
+#: The 503 body of a delete whose session-map changes did not reach the disk. The row stays
+#: listed until a retry lands them, so the history refresh is withheld with it.
+_LINK_RELEASE_UNSAVED = {
+    "error": (
+        "The session map could not be saved, so a channel link of the deleted chat may come "
+        "back after a restart. Delete again to retry."
+    ),
+    "code": "channel_link_release_unsaved",
+}
+
+
+async def _session_map_saved(state: DashboardState, context: str) -> bool:
+    """Land the session map's deferred save; False when it could not be written.
+
+    A delete drops the chat's row or its channel link in memory, and the write is
+    debounced. Reported before it lands, a restart would bring the link back and refuse
+    the conversation to every other chat. A failed write stays owed (``SessionMap.aflush``),
+    so the next delete, or any other change to the map, retries it.
+    """
+    if state.sessions is None:
+        return True
+    try:
+        await state.sessions.aflush()
+    except Exception:
+        logger.warning("History delete: session map not saved for %s", context, exc_info=True)
+        return False
+    return True
 
 
 async def api_sessions_clear(request: web.Request) -> web.Response:
@@ -279,6 +316,7 @@ async def _clear_history_rows(
         if refused:
             undeletable.append({"id": key, "code": WORKER_RELEASE_UNRECORDED_CODE})
             continue
+        delete_claim = await _claim_channel_links(state, key, delete_claim)
         # Per ROW, the same precondition the single delete applies: the ledger
         # exclusion is written before this row's transcript is unlinked, because a
         # failure after the unlink has nothing left to refuse and would leave this
@@ -363,9 +401,12 @@ async def _clear_history_rows(
             for cleanup_key, _claim in cleanup_claims
             for candidate in _history_delete_candidate_keys(cleanup_key)
         )
+    # Also with no row left to clear, as in the single delete.
+    saved = await _session_map_saved(state, "Delete all")
     if count:
         state.push_slots_update()
-        state.push_refresh("history")
+        if saved:
+            state.push_refresh("history")
     logger.info(
         "api_sessions_clear: cleared=%d skipped=%d failed=%d undeletable=%d",
         count,
@@ -375,15 +416,15 @@ async def _clear_history_rows(
     )
     # ``ok`` means nothing clearable was left behind: an undeletable row stays on
     # disk exactly as a failed one does, so either one makes the clear partial.
-    return web.json_response(
-        {
-            "ok": failed == 0 and not undeletable,
-            "cleared": count,
-            "skipped": skipped,
-            "failed": failed,
-            "undeletable": undeletable,
-        }
-    )
+    counts = {
+        "cleared": count,
+        "skipped": skipped,
+        "failed": failed,
+        "undeletable": undeletable,
+    }
+    if not saved:
+        return web.json_response({"ok": False, **_LINK_RELEASE_UNSAVED, **counts}, status=503)
+    return web.json_response({"ok": failed == 0 and not undeletable, **counts})
 
 
 #: ``work_ledger_conductor.CODE_WORKER_RELEASE_UNRECORDED``, spelled here so the handlers

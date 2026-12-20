@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Collection
+from typing import Any, Callable, Collection, NamedTuple
 
 from aiohttp import web
 
@@ -391,6 +391,19 @@ def _cron_ownership_unknown_refusal(crons: Any, owner_keys: Collection[str]) -> 
     )
 
 
+class _ChannelLinkClaim(NamedTuple):
+    """One channel link a deleted chat holds, as it stood before the unlink."""
+
+    #: The session-map row that stores the link.
+    row_key: str
+    #: The session the row belongs to, and its generation: one that moved other than by
+    #: this delete's own teardown means a later session took the key, and its link, over.
+    owner: str
+    generation: int
+    #: The stored binding (``SessionMap.mirror_rows``). Only this one is cleared.
+    binding: dict[str, Any]
+
+
 @dataclass(frozen=True)
 class _HistoryDeleteClaim:
     """Slot, manager, and exact cron ownership captured before transcript unlink."""
@@ -419,10 +432,8 @@ class _HistoryDeleteClaim:
     #: captured here for the same reason every other field is: after the
     #: teardown there is nothing left to ask.
     acp_session_id: str | None = None
-    #: The channel links this conversation holds: ``(session-map row key, key of the
-    #: session that owns the row, that session's generation)``. An unchanged generation
-    #: after the unlink proves no later session took the key, and its link, over.
-    channel_links: tuple[tuple[str, str, int], ...] = ()
+    #: The channel links this conversation holds (:func:`_claim_channel_links`).
+    channel_links: tuple[_ChannelLinkClaim, ...] = ()
 
 
 def _history_delete_candidate_keys(key: str) -> tuple[str, ...]:
@@ -447,41 +458,74 @@ def _history_delete_candidate_keys(key: str) -> tuple[str, ...]:
     )
 
 
-def _capture_channel_links(state: DashboardState, key: str) -> tuple[tuple[str, str, int], ...]:
-    """The :attr:`_HistoryDeleteClaim.channel_links` of the transcript named *key*.
+def _read_channel_links(
+    state: DashboardState, key: str, session_key: str | None
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """``(row key, owning session key, binding)`` per link of the transcript named *key*.
 
-    Rows are matched on the filename stem of the row's own key, never on the
-    transcript's metadata, which an agent can write. A row on the legacy ``dashboard:``
-    spelling of a channel conversation (``SessionMap._mirror_key``) is that
-    conversation's, so a leftover transcript under that spelling does not claim it.
-    An unreadable map claims nothing.
+    Blocking (the map lock, transcript probes): call it off the event loop, before the
+    unlink. Rows are matched on the filename stem of the row's own key, never on the
+    transcript's metadata, which an agent can write.
+
+    ``dashboard:telegram_…`` is either the legacy spelling of a channel chat's row
+    (``SessionMap._mirror_key``) or the row of a dashboard chat that was given such a
+    name. The row goes with the last transcript that can own it: with the channel chat's
+    only when no transcript has the row's own name, and with that own transcript when the
+    channel chat's is gone too or the binding has a nonce. Links are no longer made under
+    the legacy spelling, so a nonce there marks a dashboard chat's own link (one exception:
+    a resume pick that was rolled back re-creates the legacy row it displaced with one).
     """
     stems = set(transcript_stems(key))
+    log = state.conversation_log
+
+    def has_transcript(name: str) -> bool:
+        return log is not None and log.has_log(name)
+
     links = []
-    try:
-        for row_key in state.sessions.mirrored_keys():
-            row_stem = transcript_stem(row_key)
-            channel_stem = _orphan_target_stem(row_stem)
-            if (channel_stem or row_stem) not in stems:
+    for row_key, binding in state.sessions.mirror_rows().items():
+        row_stem = transcript_stem(row_key)
+        channel_stem = _orphan_target_stem(row_stem)
+        if stems.isdisjoint({row_stem, channel_stem}):
+            continue
+        owner = row_key
+        if channel_stem in stems:
+            if has_transcript(row_key):
                 continue
-            owner = row_key
-            if channel_stem:
+            # The claim's own session first: reading its id can prune the channel row.
+            if session_key and transcript_stem(session_key) == channel_stem:
+                owner = session_key
+            else:
                 owner = state.sessions.channel_key_for_stem(channel_stem) or row_key
-            links.append((row_key, owner, state.sessions.session_generation(owner)))
+        elif channel_stem and not binding.get("mirror_nonce") and has_transcript(channel_stem):
+            continue
+        links.append((row_key, owner, binding))
+    return links
+
+
+async def _claim_channel_links(
+    state: DashboardState, key: str, claim: _HistoryDeleteClaim
+) -> _HistoryDeleteClaim:
+    """*claim* with the channel links *key*'s conversation holds. Never raises.
+
+    Awaited inside the delete window, before the unlink. The map lock can be held across
+    a disk write, so the links are read in a worker thread; the generations are read back
+    on the loop, which owns them. An unreadable map claims nothing.
+    """
+    try:
+        links = await asyncio.to_thread(_read_channel_links, state, key, claim.session_key)
+        return replace(
+            claim,
+            channel_links=tuple(
+                _ChannelLinkClaim(row, owner, state.sessions.session_generation(owner), binding)
+                for row, owner, binding in links
+            ),
+        )
     except Exception:
         logger.warning("History delete: channel links unreadable for %s", key, exc_info=True)
-        return ()
-    return tuple(links)
+        return claim
 
 
 def _capture_history_delete_claim(state: DashboardState, key: str) -> _HistoryDeleteClaim:
-    """Capture the slot claim and the channel links of *key*'s conversation pre-unlink."""
-    return replace(
-        _capture_slot_claim(state, key), channel_links=_capture_channel_links(state, key)
-    )
-
-
-def _capture_slot_claim(state: DashboardState, key: str) -> _HistoryDeleteClaim:
     """Capture exact slot identity and monotonic manager generation pre-unlink."""
     deleted_stems = transcript_stems(key)
     deleted_identities = {ConversationLog._canonical_key(stem) for stem in deleted_stems}

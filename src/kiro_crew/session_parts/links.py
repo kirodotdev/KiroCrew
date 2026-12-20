@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import time
 from contextlib import AbstractContextManager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.messaging.link import (
     UNBIND_REASON_UNSPECIFIED,
@@ -277,9 +277,20 @@ def find_mirror_sessions(
     )
 
 
-def mirrored_keys(self: SessionManager) -> tuple[str, ...]:
-    """Every row key that stores an explicit mirror, as stored."""
-    return self._session_map.mirrored_keys()
+def mirror_rows(self: SessionManager) -> dict[str, dict[str, Any]]:
+    """Every row key that stores an explicit mirror, as stored, with its binding."""
+    return self._session_map.mirror_rows()
+
+
+def clear_mirror_row_if(
+    self: SessionManager,
+    key: str,
+    binding: dict[str, Any],
+    *,
+    reason: str = UNBIND_REASON_UNSPECIFIED,
+) -> bool:
+    """Clear exactly *key*'s row iff it still holds *binding*, as ``mirror_rows`` read it."""
+    return self._session_map.clear_mirror_row_if(key, binding, reason=reason)
 
 
 def mirror_claim_blockers(

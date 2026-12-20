@@ -96,6 +96,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "clear_mirror_link": ("function", False, "e17394b73cfb", "session_map_links"),
     "clear_mirror_link_if": ("function", False, "1dd34978d404", "session_map_links"),
     "clear_mirror_links_at": ("function", False, "daeb9edbe83d", "session_map_links"),
+    "clear_mirror_row_if": ("function", False, "d51e0e3fd960", "session_map_links"),
     "clear_native_fork": ("function", False, "958babeb61c8", "session_map"),
     "clear_cwd": ("function", False, "958babeb61c8", "session_map"),
     "clear_sid": ("function", False, "1eda252b53bd", "session_map"),
@@ -137,7 +138,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "mirror_accepts_inbound": ("function", False, "1eda252b53bd", "session_map_links"),
     "mirror_claim_blockers": ("function", False, "1d8651fc9ebe", "session_map_links"),
     "mirror_link_nonce": ("function", False, "f1d40e624ae4", "session_map_links"),
-    "mirrored_keys": ("function", False, "9d5ab4ea1828", "session_map_links"),
+    "mirror_rows": ("function", False, "cdf684221ac6", "session_map_links"),
     # The counter the slots projection keys its link memo on.
     "mutation_generation": ("function", False, "fa6cfecd5574", "session_map"),
     "privacy_flagged_entries": ("function", False, "d9cba8aba682", "session_map"),

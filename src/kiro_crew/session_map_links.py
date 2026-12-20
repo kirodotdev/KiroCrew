@@ -26,7 +26,7 @@ import asyncio
 import logging
 import secrets
 from contextlib import AbstractContextManager, nullcontext
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.messaging.link import (
     SLACK_NAMESPACE,
@@ -858,14 +858,55 @@ def slack_link_nonce(self: SessionMap, key: str) -> str:
     return str(entry.get("slack_link_nonce") or "")
 
 
+#: The fields that make up one stored mirror binding. ``mirror_paused`` is left out: a
+#: mute does not make it another binding.
+_BINDING_FIELDS = ("mirror", "mirror_nonce", "mirror_accepts_inbound")
+
+
+def _binding_fields(entry: dict) -> dict[str, Any]:
+    return {field: entry[field] for field in _BINDING_FIELDS if field in entry}
+
+
 @_guarded
-def mirrored_keys(self: SessionMap) -> tuple[str, ...]:
-    """Every row key that stores an explicit mirror, whatever else the row holds.
+def mirror_rows(self: SessionMap) -> dict[str, dict[str, Any]]:
+    """Every row key that stores an explicit mirror, with the binding it holds.
 
     The keys as stored, so a binding still on the legacy ``dashboard:`` spelling of a
-    channel conversation is listed under that spelling (see :meth:`_mirror_key`).
+    channel conversation is listed under that spelling (see :meth:`_mirror_key`). The
+    binding is what :meth:`clear_mirror_row_if` compares.
     """
-    return tuple(key for key, entry in self._data.items() if entry.get("mirror") is not None)
+    return {
+        key: _binding_fields(entry)
+        for key, entry in self._data.items()
+        if entry.get("mirror") is not None
+    }
+
+
+@_guarded
+def clear_mirror_row_if(
+    self: SessionMap,
+    key: str,
+    binding: dict[str, Any],
+    *,
+    reason: str = UNBIND_REASON_UNSPECIFIED,
+) -> bool:
+    """Clear the mirror stored under exactly *key* iff it is still *binding*.
+
+    *binding* is the row's value in :meth:`mirror_rows`. The compare covers the inbound
+    flag and the admission, which :func:`binding_token` does not: the same conversation
+    turned from one-way into two-way keeps its nonce, yet is a newer binding. Only this
+    row is touched, never the other spelling of its key. True iff it was cleared.
+    """
+    entry = self._data.get(key)
+    if not entry or entry.get("mirror") is None or _binding_fields(entry) != binding:
+        return False
+    inbound = self._inbound_binding(entry)
+    for field in (*_BINDING_FIELDS, "mirror_paused"):
+        entry.pop(field, None)
+    self._save()
+    if inbound is not None:
+        self._note_inbound_unbind(key, inbound, reason)
+    return True
 
 
 @_guarded
