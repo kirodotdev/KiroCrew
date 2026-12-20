@@ -189,10 +189,10 @@ describe('RemoteCrewPanel launch draft', () => {
     const first = renderWithProviders(<RemoteCrewPanel />)
 
     await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
-    expect(await screen.findByText(/Choose one below to enable Launch/)).toBeInTheDocument()
+    expect(await screen.findByText(/Choose an identity below to enable Launch/)).toBeInTheDocument()
     await u.click(screen.getByRole('radio', { name: /Company SSO/i }))
     // Once picked, the notice no longer asks for a choice that is on screen.
-    expect(screen.queryByText(/Choose one below to enable Launch/)).toBeNull()
+    expect(screen.queryByText(/Choose an identity below to enable Launch/)).toBeNull()
     expect(screen.getByText(/The new crew will sign in with the option you picked below\./)).toBeInTheDocument()
     first.unmount()
 

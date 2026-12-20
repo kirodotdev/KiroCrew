@@ -148,7 +148,7 @@ describe('Share Slack access', () => {
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
     await user.click(within(dialog).getByRole('button', { name: 'Let 1 person act as you' }))
     act(() => { answerFocus(data({ users: [ada] })) })
-    expect(await screen.findByText('The list changed while the confirm was open, so sharing stayed off. Turn it on again to see who gets access.')).toBeInTheDocument()
+    expect(await screen.findByText('The list changed while the confirm was open. Turn sharing on again to see who gets access.')).toBeInTheDocument()
     expect(get).toHaveBeenCalledTimes(3)
     expect(set).not.toHaveBeenCalled()
   })
@@ -462,7 +462,7 @@ describe('Share Slack access', () => {
     renderWithProviders(<SlackSharedAccess />)
     const user = userEvent.setup()
     await user.type(await screen.findByRole('textbox', { name: 'Email or Slack member ID to add' }), 'U0FRIEND01{Enter}')
-    expect(await screen.findByText('Save your Owner Slack member ID above first, so this list can tell you apart from the people you share with.')).toBeInTheDocument()
+    expect(await screen.findByText('Save your Owner Slack member ID above first. This list uses it to tell you apart from the people you share with.')).toBeInTheDocument()
   })
 
   it('says under the switch that sharing is still on when turning it off was saved but not applied', async () => {
@@ -477,7 +477,7 @@ describe('Share Slack access', () => {
     // A rejected request, so the error notice (errors-use-error-notice), not a status line.
     const notice = state.closest('[role="alert"]')
     expect(notice).not.toBeNull()
-    expect(notice).toHaveTextContent(/^Sharing is still on: turning it off is saved but not applied yet\.Slack still uses the earlier list and switch, so anyone who had access still has it\. Your change is saved in config\.json, but another setting still holds the earlier one, for example the same setting in config\.local\.json\. Check that file; the switch and the list show what is in effect\.$/)
+    expect(notice).toHaveTextContent(/^Sharing is still on: turning it off is saved but not applied yet\.Another setting overrides your saved change, for example the same setting in config\.local\.json, and anyone who had access still has it\. Check that file\.$/)
     // Under the switch, above the warning and the list, not at the foot of the section.
     expect(toggle().compareDocumentPosition(notice!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(notice!.compareDocumentPosition(screen.getByRole('note')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -506,7 +506,7 @@ describe('Share Slack access', () => {
     await userEvent.setup().click(await screen.findByRole('switch', { name: 'Share Slack access' }))
     // The raw section key stays out of the notice; it says which state is on screen.
     expect(await screen.findByText('Sharing is still on: turning it off is saved but not applied yet.')).toBeInTheDocument()
-    expect(screen.getByText("Kiro Crew could not read its Slack settings earlier, so Slack still uses the earlier list and switch, and anyone who had access still has it. Your change is saved; restart Kiro Crew to apply it (first check the slack section of config.local.json in the Kiro Crew data folder). The switch and the list show what is in effect.")).toBeInTheDocument()
+    expect(screen.getByText('Kiro Crew could not read its Slack settings earlier and still uses the earlier list and switch, and anyone who had access still has it. Check the slack section of config.local.json in the Kiro Crew data folder, then restart Kiro Crew to apply your saved change.')).toBeInTheDocument()
   })
 
   it('names the person in a list change that was saved but not applied', async () => {
