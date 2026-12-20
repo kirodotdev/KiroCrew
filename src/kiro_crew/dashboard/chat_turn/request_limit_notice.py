@@ -46,7 +46,7 @@ class _RequestLimitBinding:
     """
 
     turn: Any
-    tokens: tuple[Any, Any, Any] | None = None
+    tokens: Any = None
     row: dict | None = None
     notice_paused: bool = False
     waited_ms: float = 0.0

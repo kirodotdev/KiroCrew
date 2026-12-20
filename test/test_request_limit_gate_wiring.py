@@ -331,7 +331,7 @@ def _held_turn(monkeypatch, *, stopped: bool):
         slot=_Slot(), _prompt_depth=0, _directive_user_origin=True, _turn_emitted=False
     )
     binding = chat_runner._bind_request_limit(turn)
-    listener = rlg._hold_listener.get()
+    listener = rlg._current_listener()
     assert listener is not None
     listener(20.0)
     return chat_runner, turn, binding
@@ -414,6 +414,41 @@ async def test_a_gate_hold_holds_back_the_first_event_notice(gate):
         assert turn._first_event.ms == 2000, "first_event_ms starts at the send"
     finally:
         chat_runner._disarm_first_event_notice(turn)
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_a_bound_turn_starts_waits_as_a_normal_prompt(gate):
+    """A tool-risk check that a typed turn starts gets no priority, row or watch of it."""
+    from kiro_crew.dashboard import chat_runner
+
+    turn: Any = SimpleNamespace(
+        slot=_Slot(), _prompt_depth=0, _directive_user_origin=True, _turn_emitted=False
+    )
+    gate.note_throttle()
+    binding = chat_runner._bind_request_limit(turn)
+    try:
+        assert rlg.current_priority() == rlg.PRIORITY_INTERACTIVE
+
+        async def started_by_the_turn() -> Any:
+            ticket = await rlg.admit(object(), "kas")
+            ticket.release()
+            return rlg.current_priority(), rlg._current_listener(), rlg._current_watch()
+
+        task = asyncio.create_task(started_by_the_turn())
+        await async_wait_until(
+            lambda: gate._waiters, describe=lambda: "the task waits in the cool-down"
+        )
+        assert [w.priority for w in gate._waiters] == [rlg.PRIORITY_NORMAL]
+        gate.test_clock.t = gate.cool_until + 1.0
+        gate.poke()
+        await await_until(task, what="the gate admits the task's prompt")
+        assert task.result() == (rlg.PRIORITY_NORMAL, None, None)
+        assert turn.slot.messages == []
+        assert rlg.current_priority() == rlg.PRIORITY_INTERACTIVE, "the turn keeps its binding"
+        assert rlg._current_listener() is not None and rlg._current_watch() is not None
+    finally:
+        chat_runner._unbind_request_limit(binding)
+    assert rlg.current_priority() == rlg.PRIORITY_NORMAL
 
 
 def test_status_lines_name_the_state():
@@ -525,7 +560,7 @@ async def test_a_held_turn_that_kiro_throttles_shows_one_pending_row(gate, tmp_p
         if len(sent) == 1:
             # The gate held the first send long enough to show its row, then Kiro
             # throttled it before any token.
-            listener = rlg._hold_listener.get()
+            listener = rlg._current_listener()
             assert listener is not None
             listener(20.0)
             raise _raised(_LIVE_FRAME)
