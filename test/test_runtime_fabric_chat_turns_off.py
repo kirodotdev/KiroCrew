@@ -633,11 +633,11 @@ def _other_lanes_boot_lines(stmt: ast.stmt) -> bool:
 
 
 #: sha256 of main a0c32180523's function through ``_off_projection`` with the same drop;
-#: ``_turn_admit`` is main 892624ffafdc's (its last change is main e9a6161b97c), ``start_dashboard`` main 23fefc1c0e2's (its last change in the off digest is main d62a67a725f).
+#: ``_turn_admit`` is main a855578c9d8f's (its last change is main 19a751f224f), ``start_dashboard`` main 23fefc1c0e2's (its last change in the off digest is main d62a67a725f).
 #: In CI's merge into main, main's function at that first parent is projected instead.
 _MAIN_OFF_DIGESTS = {
     ("dashboard/chat_turn/turn_admission.py", "_turn_admit"): (
-        "dbd8d07759c7b27ed3b583a78ca452e370184ef324fbfa15ffd026ebd3bc75d7",
+        "9f6e964b6d2740dc72a3c1a28dd5630bb78ac219e3c33d52d808ff949c35a6b0",
         _timing_point,
     ),
     ("dashboard/chat_turn/turn_failures.py", "_on_acp_error_card"): (
