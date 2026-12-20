@@ -469,11 +469,12 @@ def _read_channel_links(
 
     ``dashboard:telegram_…`` is either the legacy spelling of a channel chat's row
     (``SessionMap._mirror_key``) or the row of a dashboard chat that was given such a
-    name. The row goes with the last transcript that can own it: with the channel chat's
-    only when no transcript has the row's own name, and with that own transcript when the
-    channel chat's is gone too or the binding has a nonce. Links are no longer made under
-    the legacy spelling, so a nonce there marks a dashboard chat's own link (one exception:
-    a resume pick that was rolled back re-creates the legacy row it displaced with one).
+    name. A transcript of the row's own name does not tell them apart: an upgraded
+    install can hold the channel chat's old tab copy under it. The binding's nonce does.
+    Links are no longer made under the legacy spelling, so one with a nonce is a
+    dashboard chat's own and goes with that chat's transcript (one exception: a resume
+    pick that was rolled back re-creates the legacy row it displaced with a nonce). One
+    without goes with the channel chat, or with the last transcript of the two.
     """
     stems = set(transcript_stems(key))
     log = state.conversation_log
@@ -489,7 +490,7 @@ def _read_channel_links(
             continue
         owner = row_key
         if channel_stem in stems:
-            if has_transcript(row_key):
+            if binding.get("mirror_nonce") and has_transcript(row_key):
                 continue
             # The claim's own session first: reading its id can prune the channel row.
             if session_key and transcript_stem(session_key) == channel_stem:

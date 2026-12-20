@@ -5352,26 +5352,27 @@ provider pop. The session-map entry is deleted before the awaited end metric.
 History deletion uses the explicit override-preserving mode; ordinary destroy
 continues to clear the old conversation's threshold.
 
-A permanent delete also releases the chat's channel link (`mirror`). `destroy_if`
-drops the whole session-map entry of a chat that was open. A chat closed earlier has
-no slot to destroy, and its close kept the entry, link included, so a channel message
-can bring it back; left in place after the delete, that link refuses the conversation
-to every other session (`conversation_occupied`). So the claim also captures, before the
-unlink and off the event loop (`SessionMap.mirror_rows` waits for the map lock), the
-entries whose own key's filename stem is the deleted transcript's
+A permanent delete also releases the chat's channel link (`mirror`). `destroy_if` drops
+the whole session-map entry of a chat that was open. A chat closed earlier has no slot
+to destroy, and its close kept the entry, link included, so a channel message can bring
+it back; left in place after the delete, that link refuses the conversation to every
+other session (`conversation_occupied`). So the claim also captures, before the unlink
+and off the event loop (`SessionMap.mirror_rows` waits for the map lock), the entries
+whose own key's filename stem is the deleted transcript's
 (`_HistoryDeleteClaim.channel_links`), never the transcript's metadata, each with its
 stored binding and its owning session's generation. The cleanup clears the link only
-(`clear_mirror_row_if`, reason `session_destroyed`); the entry and its settings stay. The
-link is kept when the entry holds another binding than the claim read, the generation
-moved other than by the delete's own teardown, a turn is running on the key, or a live
-slot owns it. A session that merely exists is no proof of a successor: a channel chat's
-session outlives its tab. A `dashboard:<channel stem>` entry can be the channel chat's
-older spelling or a dashboard chat of that name, so it goes with the last transcript that
-can own it. An inbound link released this way announces the detach in its channel, as the
-delete of an open chat does. The delete routes await the map's save before they answer; a
-save that fails answers 503 `channel_link_release_unsaved`, stays owed, and is retried by
-the next delete, also of the row already gone.
-Closing a chat never releases its link.
+(`clear_mirror_row_if`, reason `session_destroyed`); the entry and its settings stay.
+The link is kept when the entry holds another binding than the claim read, the
+generation moved other than by the delete's own teardown, a turn is running on the key,
+or a live slot owns it. A session that merely exists is no proof of a successor: a
+channel chat's session outlives its tab. A `dashboard:<channel stem>` entry can be the
+channel chat's older spelling or a dashboard chat of that name; the binding's nonce
+tells them apart, since links are no longer made under the older spelling. With one it
+goes with the dashboard chat's own transcript, without one with the channel chat's. An
+inbound link released this way announces the detach in its channel, as the delete of an
+open chat does. The delete routes await the map's save before they answer; a save that
+fails answers 503 `channel_link_release_unsaved`, stays owed, and is retried by the next
+delete, also of the row already gone. Closing a chat never releases its link.
 
 Chat pins, work ledgers, and per-session autocompact overrides are preserved.
 They are independent stores that can be claimed by a transcript created or

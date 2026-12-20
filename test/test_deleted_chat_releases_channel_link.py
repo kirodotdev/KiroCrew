@@ -304,16 +304,13 @@ async def test_the_links_are_read_off_the_event_loop(env, route, monkeypatch) ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("nonce", [True, False], ids=["current link", "link from before nonces"])
-async def test_a_dashboard_chat_named_like_a_channel_chat_keeps_its_link(env, nonce) -> None:
-    """Its name reads as the channel chat's older spelling; its own transcript says otherwise."""
+async def test_a_dashboard_chat_named_like_a_channel_chat_keeps_its_link(env) -> None:
+    """Its name reads as the channel chat's older spelling; its link's nonce says otherwise."""
     own_key = legacy_dashboard_mirror_key(CHANNEL_KEY)
     log = env.state.conversation_log
     await asyncio.to_thread(log.append, CHANNEL_KEY, "user", "hello")
     await asyncio.to_thread(log.append, own_key, "user", "a chat of its own")
     env.sessions.set_mirror_link(own_key, LINK, accepts_inbound=True)
-    if not nonce:
-        del env.sessions._session_map._data[own_key]["mirror_nonce"]
 
     async with TestClient(TestServer(env.app)) as client:
         await _ok(await client.delete(f"/api/sessions/{transcript_stem(CHANNEL_KEY)}"))
@@ -321,6 +318,21 @@ async def test_a_dashboard_chat_named_like_a_channel_chat_keeps_its_link(env, no
 
         await _ok(await client.delete(f"/api/sessions/{transcript_stem(own_key)}"))
         assert env.sessions.get_mirror_link(own_key) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closed", [True, False], ids=["closed", "open"])
+async def test_a_leftover_copy_of_the_old_tab_does_not_hold_the_link(env, closed) -> None:
+    """An upgraded install can keep the old tab's transcript beside the channel chat's."""
+    slot = await asyncio.to_thread(_open_linked_chat, env, CHANNEL_KEY)
+    legacy = _move_link_to_the_older_spelling(env)
+    await asyncio.to_thread(env.state.conversation_log.append, legacy, "user", "from the old tab")
+    async with TestClient(TestServer(env.app)) as client:
+        if closed:
+            await _ok(await client.delete(f"/api/chat/slots/{slot}"))
+        await _ok(await client.delete(f"/api/sessions/{transcript_stem(CHANNEL_KEY)}"))
+
+        assert await _connect_new_bot(client) == 200
 
 
 @pytest.mark.asyncio

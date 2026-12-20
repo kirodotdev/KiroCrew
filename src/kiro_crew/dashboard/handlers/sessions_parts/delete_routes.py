@@ -206,6 +206,7 @@ async def _delete_claimed_session(
     # Also for a row that is already gone: that is the retry of a delete whose save failed.
     saved = await _session_map_saved(state, key)
     if ok:
+        # Also unsaved: it reports the removed slot, which the session map does not hold.
         state.push_slots_update()
     if not saved:
         return web.json_response({"ok": False, **_LINK_RELEASE_UNSAVED}, status=503)
@@ -404,6 +405,7 @@ async def _clear_history_rows(
     # Also with no row left to clear, as in the single delete.
     saved = await _session_map_saved(state, "Delete all")
     if count:
+        # Also unsaved, as in the single delete.
         state.push_slots_update()
         if saved:
             state.push_refresh("history")

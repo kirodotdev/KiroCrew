@@ -337,7 +337,11 @@ def _release_channel_links(
     from kiro_crew.dashboard.session_owners import slot_owns_session
     from kiro_crew.messaging.link import UNBIND_REASON_SESSION_DESTROYED, canonical_key
 
-    for link in claim.channel_links:
+    # A legacy ``dashboard:`` row first, as ``clear_mirror_link`` does: a lock-free read
+    # between two clears then never answers the binding the channel row superseded.
+    for link in sorted(
+        claim.channel_links, key=lambda link: not link.row_key.startswith("dashboard:")
+    ):
         own_teardown = destroyed is not None and canonical_key(destroyed) == canonical_key(
             link.owner
         )
