@@ -23,6 +23,8 @@ const TEAM: Conversation = {
 }
 const OPS: Conversation = { ...TEAM, id: 'ops', name: 'ops' }
 const msg = (reacts: Msg['reacts']): Msg => ({ id: 7, by: 'momo', ts: 1500, text: 'hi', reacts })
+/** Momo's message as the server gives it while the owner has not read it. */
+const unreadMsg = (): Msg => ({ ...msg({}), unread: true })
 
 function renderIn(node: React.ReactNode) {
   return render(
@@ -49,6 +51,9 @@ beforeEach(() => {
 
 afterEach(() => {
   botMessagingView.close()
+  // A New channel dialog a test left open covers the next test's pane: nothing
+  // under it counts as shown, so that test's read mark never goes.
+  botMessagingView.setNewOpen(false)
   cleanup()
   // After cleanup: no box is mounted to hear it. A draft outlives its box by design.
   for (const id of ['team', 'ops']) {
@@ -554,7 +559,7 @@ describe('Bot messaging channel pane', () => {
     await screen.findByTestId('bot-messaging-read-error')
     expect(mark).not.toHaveBeenCalled()
     cleanup()
-    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([msg({})])
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([unreadMsg()])
     renderPane()
     expect(await screen.findByTestId('bot-messaging-mark-read-error')).toBeInTheDocument()
     // Up to the newest message on screen, not whatever arrived since.
@@ -563,6 +568,7 @@ describe('Bot messaging channel pane', () => {
 
   it('a reply that lands while the tab is hidden is marked read only once the owner is back', async () => {
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([unreadMsg()])
     const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue(undefined)
     const hidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
     renderPane()
@@ -574,7 +580,7 @@ describe('Bot messaging channel pane', () => {
   })
 
   it('unread messages above the latest page are loaded before the channel is marked read', async () => {
-    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
+    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {}, unread: true }))
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 250 }])
     const list = vi.spyOn(botMessagingApi, 'listMessages').mockImplementation(async (_id, before) => (before ? rows(51, 100) : rows(101, 300)))
     const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue(undefined)
@@ -722,7 +728,7 @@ describe('Bot messaging channel pane', () => {
   })
 
   it('older unread messages loaded above are not read until the pane shows them', async () => {
-    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
+    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {}, unread: true }))
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 250 }])
     vi.spyOn(botMessagingApi, 'listMessages').mockImplementation(async (_id, before) => (before ? rows(51, 100) : rows(101, 300)))
     const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue(undefined)
@@ -756,8 +762,8 @@ describe('Bot messaging channel pane', () => {
     const system = (id: number): Msg => ({ id, by: 'owner', ts: 1500 + id, text: '', reacts: {}, system: true, event: { type: 'member.added', member: 'momo', by: 'owner' } })
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
-      { id: 1, by: 'owner', ts: 1000, text: 'first', reacts: {} },
-      { id: 2, by: 'momo', ts: 1100, text: 'the reply', reacts: {} },
+      { id: 1, by: 'owner', ts: 1000, text: 'first', reacts: {}, unread: false },
+      { id: 2, by: 'momo', ts: 1100, text: 'the reply', reacts: {}, unread: true },
       ...Array.from({ length: 10 }, (_, k) => system(3 + k)),
     ])
     const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue(undefined)
@@ -778,7 +784,7 @@ describe('Bot messaging channel pane', () => {
   })
 
   it('a jump to the newest reply reads no reply it skipped', async () => {
-    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {} }))
+    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {}, unread: true }))
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 10 }])
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue(rows(1, 10))
     const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue(undefined)
@@ -803,8 +809,8 @@ describe('Bot messaging channel pane', () => {
   it('an unread reply below the fold is marked read only once the pane reaches it', async () => {
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
     vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
-      { id: 1, by: 'owner', ts: 1000, text: 'first', reacts: {} },
-      { id: 2, by: 'momo', ts: 2000, text: 'below the fold', reacts: {} },
+      { id: 1, by: 'owner', ts: 1000, text: 'first', reacts: {}, unread: false },
+      { id: 2, by: 'momo', ts: 2000, text: 'below the fold', reacts: {}, unread: true },
     ])
     const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue()
     // A 100px pane over two 100px rows: only the first is in view at the top.
@@ -842,7 +848,7 @@ describe('Bot messaging channel pane', () => {
     }
     renderIn(<Harness />)
     await screen.findByTestId('bot-messaging-conversation')
-    await act(async () => { land([msg({})]) })
+    await act(async () => { land([unreadMsg()]) })
     await screen.findByText('hi')
     expect(mark).not.toHaveBeenCalled()
     await act(async () => { uncover() })
@@ -857,7 +863,7 @@ describe('Bot messaging channel pane', () => {
     renderPane()
     await screen.findByTestId('bot-messaging-conversation')
     await act(async () => { botMessagingView.setNewOpen(true) })
-    await act(async () => { land([msg({})]) })
+    await act(async () => { land([unreadMsg()]) })
     await screen.findByText('hi')
     expect(mark).not.toHaveBeenCalled()
     await act(async () => { botMessagingView.setNewOpen(false) })
@@ -873,7 +879,7 @@ describe('Bot messaging channel pane', () => {
     const details = await screen.findByRole('button', { name: 'Channel details' })
     await act(async () => { details.click() })
     await screen.findByTestId('bot-messaging-info')
-    await act(async () => { land([msg({})]) })
+    await act(async () => { land([unreadMsg()]) })
     await screen.findByText('hi')
     expect(mark).not.toHaveBeenCalled()
     await act(async () => { screen.getByTestId('bot-messaging-info-close').click() })
@@ -974,12 +980,148 @@ describe('Bot messaging channel pane', () => {
 
   it('a refused read mark is not sent again until a newer message shows', async () => {
     vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 2 }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([unreadMsg()])
     const mark = vi.spyOn(botMessagingApi, 'markRead').mockRejectedValue(new Error('owner is not a member'))
     renderPane()
     await screen.findByTestId('bot-messaging-mark-read-error')
     // The failure refetches everything; the same message on screen sends no second mark.
     await waitFor(() => expect(vi.mocked(botMessagingApi.listMessages).mock.calls.length).toBeGreaterThan(1))
     expect(mark).toHaveBeenCalledTimes(1)
+  })
+
+  // #56006: the channel list (its unread count) is read before the timeline, so a
+  // reply can land between the two. What is unread comes with the rows themselves.
+  it('a reply that lands after the channel list was read stays unread until its own row shows', async () => {
+    // One reply was unread when the list was read; a second landed before the rows were.
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
+      { id: 1, by: 'owner', ts: 1000, text: 'question', reacts: {}, unread: false },
+      { id: 2, by: 'momo', ts: 1100, text: 'first reply', reacts: {}, unread: true },
+      { id: 3, by: 'momo', ts: 1200, text: 'second reply', reacts: {}, unread: true },
+    ])
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue()
+    // Three 100px rows in a 100px pane: one row on screen at a time.
+    const isPane = (el: HTMLElement) => el.dataset.testid === 'bot-messaging-messages'
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return isPane(this) ? 300 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return isPane(this) ? 100 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? (Number(this.dataset.msgId) - 1) * 100 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? 100 : 0 })
+    renderPane()
+    await screen.findByText('second reply')
+    const pane = screen.getByTestId('bot-messaging-messages')
+    let top = 0
+    Object.defineProperty(pane, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v } })
+    // Straight to the end: the second reply shows, the first never did. A run cut
+    // by the list's count of 1 is the second reply alone, and marks both read.
+    await act(async () => {
+      pane.scrollTop = 200
+      fireEvent.scroll(pane)
+    })
+    expect(mark).not.toHaveBeenCalled()
+    await act(async () => {
+      pane.scrollTop = 100
+      fireEvent.scroll(pane)
+    })
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 3))
+    expect(mark).toHaveBeenCalledTimes(1)
+  })
+
+  it('rows that say nothing is unread are not marked read, whatever the count says', async () => {
+    // The list still counts a reply that the rows, read after it, say is read.
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([{ ...msg({}), unread: false }])
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue()
+    renderPane()
+    await screen.findByText('hi')
+    await act(async () => {})
+    expect(mark).not.toHaveBeenCalled()
+  })
+
+  it('rows that are all unread are marked read once shown, with a count still at 0', async () => {
+    // TEAM's count is 0: the list was read before either reply landed.
+    vi.spyOn(botMessagingApi, 'listMessages').mockResolvedValue([
+      { id: 2, by: 'momo', ts: 1100, text: 'first reply', reacts: {}, unread: true },
+      { id: 3, by: 'momo', ts: 1200, text: 'second reply', reacts: {}, unread: true },
+    ])
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue()
+    renderPane()
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 3))
+  })
+
+  it('a full page of unread rows is not marked read until the newest read row above it is loaded', async () => {
+    const rows = (from: number, to: number, unread: boolean): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {}, unread }))
+    // The count is the page's 200 rows, but row 100, above the page, is unread too.
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 200 }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockImplementation(async (_id, before) => (before ? [...rows(51, 99, false), ...rows(100, 100, true)] : rows(101, 300, true)))
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue()
+    renderPane()
+    await screen.findByText('m300')
+    await act(async () => {})
+    // Every row loaded is unread and a page is left above: the oldest unread one may be there.
+    const older = screen.getByTestId('bot-messaging-show-older')
+    expect(older).toHaveTextContent('Show older unread messages')
+    expect(mark).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(older) })
+    await screen.findByText('m51')
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 300))
+  })
+
+  it('rows kept from a page above ask for no second mark once the newest row is read', async () => {
+    // The mark lands: the next read of the latest page says so. Rows 51-100 left
+    // that page, are not read again, and so keep the unread they came with.
+    let read = false
+    const rows = (from: number, to: number): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}${read ? ' seen' : ''}`, reacts: {}, unread: !read }))
+    vi.spyOn(botMessagingApi, 'listMessages').mockImplementation(async (_id, before) => (before ? rows(51, 100) : rows(101, 300)))
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockImplementation(async () => { read = true })
+    renderPane()
+    await screen.findByText('m300')
+    await act(async () => { fireEvent.click(screen.getByTestId('bot-messaging-show-older')) })
+    await screen.findByText('m51')
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 300))
+    // The mark refetches: the latest page is back with its rows read.
+    await screen.findByText('m300 seen')
+    await act(async () => {})
+    expect(mark).toHaveBeenCalledTimes(1)
+  })
+
+  it('rows with no unread kept beside rows that carry it leave the count in charge', async () => {
+    // The server gained the field while the page was open: the page above was read
+    // after, the latest page before. Rows 1-2 say nothing, and are unread too.
+    const rows = (from: number, to: number, unread?: boolean): Msg[] => Array.from({ length: to - from + 1 }, (_, k) => ({ id: from + k, by: 'momo', ts: 1500 + k, text: `m${from + k}`, reacts: {}, ...(unread === undefined ? {} : { unread }) }))
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 202 }])
+    vi.spyOn(botMessagingApi, 'listMessages').mockImplementation(async (_id, before) => (before ? rows(1, 2) : rows(3, 202, true)))
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue()
+    // 100px rows by id from 1, in a pane that holds 200 of them.
+    const isPane = (el: HTMLElement) => el.dataset.testid === 'bot-messaging-messages'
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) { return isPane(this) ? 20200 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) { return isPane(this) ? 20000 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? (Number(this.dataset.msgId) - 1) * 100 : 0 })
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.dataset.msgId ? 100 : 0 })
+    renderPane()
+    await screen.findByText('m202')
+    const pane = screen.getByTestId('bot-messaging-messages')
+    let top = 200
+    Object.defineProperty(pane, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => { top = v } })
+    await act(async () => { fireEvent.scroll(pane) })
+    await act(async () => { fireEvent.click(screen.getByTestId('bot-messaging-show-older')) })
+    await screen.findByText('m1')
+    // Rows 3-202 are on screen, rows 1-2 are above it: a run that stopped at the
+    // rows with no field would be marked read, and rows 1-2 with it.
+    await act(async () => { fireEvent.scroll(pane) })
+    expect(mark).not.toHaveBeenCalled()
+    await act(async () => {
+      pane.scrollTop = 0
+      fireEvent.scroll(pane)
+    })
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 202))
+  })
+
+  it('a server that sends no unread with its rows has its channel marked read by the count', async () => {
+    // An older server: the rows carry no `unread`, so the list's count says how many are.
+    vi.spyOn(botMessagingApi, 'listConversations').mockResolvedValue([{ ...TEAM, unread: 1 }])
+    const mark = vi.spyOn(botMessagingApi, 'markRead').mockResolvedValue()
+    renderPane()
+    await waitFor(() => expect(mark).toHaveBeenCalledWith('team', 7))
   })
 
   it('the reaction buttons stay reachable by keyboard and say what they do', async () => {

@@ -1492,6 +1492,7 @@ class _FakeChat:
             "ts": 1.5,
             "text": "hi",
             "system": False,
+            "unread": True,
             "reactions": [{"name": "eyes", "users": ["owner"], "count": 1}],
         }
         return {
@@ -1623,6 +1624,8 @@ class TestRoutes:
             "ts": 1500,
             "text": "hi",
             "reacts": {"eyes": ["owner"]},
+            # Read for the owner: the row says whether the owner has read it.
+            "unread": True,
         }
         users = await (await client.get("/v1/crew/bot-messaging/users")).json()
         assert users["me"] == "owner" and users["users"]["momo"]["kind"] == "bot"
@@ -1717,9 +1720,10 @@ class TestRoutes:
             r = await client.get(f"{path}?before={bad}")
             assert (r.status, (await r.json())["error"]["code"]) == (400, "invalid_request")
         reads = [a for t, a in client.chat.calls if t == "list_messages"]
+        # Each read is for the owner, so its rows say which ones the owner has not read.
         assert reads == [
-            {"conversation": "launch", "limit": 200},
-            {"conversation": "launch", "limit": 200, "before": 7},
+            {"conversation": "launch", "limit": 200, "person": "owner"},
+            {"conversation": "launch", "limit": 200, "person": "owner", "before": 7},
         ]
 
     @pytest.mark.asyncio
@@ -1750,6 +1754,15 @@ class TestRoutes:
         # And what a Bot's session reads is scrubbed as well.
         data = {"conversation_id": "c", "message_id": "3", "user_id": "momo", "text": f"t {secret}"}
         assert secret not in bot_messaging.event_text("bot-messaging", {"data": data})
+
+    def test_a_message_row_says_unread_only_when_the_server_does(self) -> None:
+        from kiro_crew.dashboard.crew_api_bot_messaging import message
+
+        row = {"message_id": "3", "user": "momo", "ts": 1.0, "text": "hi"}
+        # A row the server read for no person: the page gets no field, not a guess.
+        assert "unread" not in message(row)
+        assert message({**row, "unread": True})["unread"] is True
+        assert message({**row, "unread": False})["unread"] is False
 
     def test_a_system_row_carries_the_event_and_no_english_sentence(self) -> None:
         from kiro_crew.dashboard.crew_api_bot_messaging import message
