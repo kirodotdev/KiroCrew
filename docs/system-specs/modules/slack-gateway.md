@@ -748,6 +748,11 @@ task, so the check, a staging build and the restart never overlap:
   <version> tonight` when the record's `to` is the running version (the first run
   after the night's restart), and does not look again; a
   `restart_refusal()` or a `_resolve_restart_target` refusal ends the night.
+- settling: when `note_boot` finds the running version is the record's `to`, it
+  logs `Overnight update: now on <to> (from <from>, night <date>)` at INFO; the
+  record keeps `settled_at` and `result` (`installed`, or `not_installed` for a
+  restart that came back on the old version), which `status_fields` serves as
+  `overnight_update_last` (`null` with no result).
 - looking again: a night whose `run_night` found nothing to restart onto
   (`nothing`, or `changed`: `update_overnight.look_again_tonight`) runs it again
   every `RECHECK_SECS` (15 minutes) until the window ends
