@@ -125,6 +125,10 @@ _WORKER = textwrap.dedent("""\
         if depth == 2 and (directory / 'root-exit').exists():
             sys.exit(0)
         time.sleep(0.02)
+    if not (directory / 'finish').exists():
+        # The escape hatch, not a cleanup: a test that needs the tree reclaimed
+        # rejects a member that ended this way (``_assert_reclaimed``).
+        (directory / f'{depth}.deadline').write_text('', encoding='utf-8')
     if child is not None:
         child.wait(timeout=10)
     """)
@@ -264,6 +268,12 @@ def _register(pid):
 def _ledger_lines(home, name):
     path = home / name
     return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def _assert_reclaimed(directory):
+    """No member of the tree ended through its own 60 s escape hatch."""
+    hatched = sorted(path.name for path in directory.glob("*.deadline"))
+    assert not hatched, f"members exited on their own deadline, not by cleanup: {hatched}"
 
 
 async def _finish_left_pending(root_pid):
@@ -419,6 +429,7 @@ async def test_windows_owner_shutdown_reclaims_children_after_root_exit(tmp_path
             await _finish_left_pending(rt.pid)
 
             await _assert_exited(tree.identities)
+            _assert_reclaimed(tree.directory)
             assert _ledger_lines(tmp_path, "kiro_pids.txt") == []
             assert _ledger_lines(tmp_path, "kiro_session_pids.txt") == []
 

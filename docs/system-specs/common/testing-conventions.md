@@ -4511,7 +4511,9 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   that the owner call left the tree retired or pending under its root's pin, then
   drive `session_pid.cleanup_orphaned_session_roots` off the loop, as the cleanup
   loop does, until the pending registry is empty (`_finish_left_pending` in
-  `test/test_runtime_cleanup_windows.py`). An exited root that anchors its live
+  `test/test_runtime_cleanup_windows.py`). Then reject any member that ended through
+  the workers' own escape hatch (`_assert_reclaimed`): a sweep that finds the tree
+  already exited must not pass for one that reclaimed it. An exited root that anchors its live
   descendants, and a pass that ends pending and is finished by the sweep, stay pinned
   on a fake kernel in `test/test_windows_tree_reap.py`.
 - **A fixed drain ceiling over a batch of fsync-priced writes is a rate assertion.**
