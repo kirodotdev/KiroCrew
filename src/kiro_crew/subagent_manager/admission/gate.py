@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from .._component import ManagerComponent
 from . import gate_execution as _gate_execution
+from . import gate_memory_read as _gate_memory_read
 from . import gate_pressure as _gate_pressure
 from . import gate_reporting as _gate_reporting
 from .types import ClaimPoint, MemoryReadPoint, PreparedSpawn
@@ -41,13 +42,11 @@ if TYPE_CHECKING:
         _vet_parent_available_agents,
         _vet_spawn_governance,
         asyncio,
-        check_memory_available,
         logger,
         on_event_loop,
         parent_project_dirs,
         parent_spawn_policy,
         platform_compat,
-        pop_memory_check_cause,
         redact_credentials,
         redact_exfiltration_urls,
         sel,
@@ -79,6 +78,8 @@ class _GateMixin(ManagerComponent):
     # Spawn execution (store, identity, template, app), KAS price, floor: ``gate_execution``.
     resolve_spawn_execution = _gate_execution.resolve_spawn_execution
     lean_price, floor_lifted = _gate_execution.lean_price, _gate_execution.floor_lifted
+    # The floor's verdict and its host reading: ``gate_memory_read``.
+    floor_verdict = _gate_memory_read.floor_verdict
 
     def spawn_impl(
         self,
@@ -1216,47 +1217,24 @@ class _GateMixin(ManagerComponent):
                 settled_gb=settled,
                 claim_prices=[price for price, _ in self._manager._claim_prices.values()],
             )
-        # A disabled floor (``agent.spawn_min_memory_gb`` <= 0) takes no reading
-        # at all, so an unanswered read can never hold back a start it does not
-        # gate. ``min_mem`` is still the raw floor here: the reserve above is
-        # only added to a positive one.
+        # The floor's verdict and its host reading (``gate_memory_read``).
         adm, sp = self._manager._admission, (parent_session_key if starts_shared else None)
-        floor_off = min_mem <= 0 or adm.floor_lifted_for(execution, backend, sp)
-        # The per-lane memory share: while another lane waits for
-        # memory below its share, a root start of a lane already at or above its
-        # own waits too, whatever the host reads, so the memory goes to the
-        # starved lane next. No reading is taken for it. A nested start is never
-        # held by it: its parent is a running tree of that lane, which frees its
-        # memory only once its children have run.
-        lane_held = (
-            not _dispatch_now
-            and not floor_off
-            and not _is_child
-            and self._manager._admission.lane_share_holds(parent_session_key, agent_id)
+        read = self.floor_verdict(
+            min_mem=min_mem,
+            queue_params=queue_params,
+            execution=execution,
+            backend=backend,
+            shared_parent=sp,
+            parent_session_key=parent_session_key,
+            agent_id=agent_id,
+            dispatch_now=_dispatch_now,
+            child=_is_child,
+            memory_reading=_memory_reading,
+            stop_before_read=_stop_before_memory_read,
         )
-        if lane_held:
-            mem_ok, avail_gb, memory_cause = False, -1.0, self.MEMORY_CAUSE_LANE_SHARE
-        elif _dispatch_now or floor_off:
-            mem_ok, avail_gb, memory_cause = True, -1.0, ""
-        elif _memory_reading is not None:
-            # The second half of an off-loop read (``MemoryReadPoint``): the
-            # reading is the worker's, the fit is decided HERE, on the loop,
-            # against the bar recomputed above, so a start admitted while the
-            # read ran is charged. -1 is the reader's "unmeasurable": fail open.
-            # A worker that never answered read nothing at all: it waits.
-            avail_gb, memory_cause = _memory_reading
-            mem_ok = memory_cause != MEMORY_CAUSE_READ_UNANSWERED and (
-                avail_gb < 0 or avail_gb >= min_mem
-            )
-        elif _stop_before_memory_read:
-            # An event-loop caller: the reader walks cgroup files, so it is taken
-            # on a worker and this method re-entered with it. Nothing is reserved
-            # yet, so nothing leaks if the caller never comes back.
-            return MemoryReadPoint(min_gb=min_mem, params=dict(queue_params))
-        else:
-            pop_memory_check_cause()  # drop a cause left by any earlier reading
-            mem_ok, avail_gb = check_memory_available(min_gb=min_mem)
-            memory_cause = pop_memory_check_cause()
+        if isinstance(read, MemoryReadPoint):
+            return read
+        floor_off, lane_held, mem_ok, avail_gb, memory_cause = read
         # A non-durable start that does not fit waits in the in-memory window
         # (the capacity queue below), labelled and re-checked like a durable one.
         memory_wait: dict[str, Any] | None = None

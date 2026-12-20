@@ -1569,9 +1569,12 @@ Spawns a background agent. Accepted running or queued work returns a stable
 originating session for completion injection.
 
 The spawn gate is `_GateMixin` in `subagent_manager/admission/gate.py`, which holds
-`spawn_impl` and binds its other members by name from three sibling owners:
+`spawn_impl` and binds its other members by name from four sibling owners:
 `gate_execution.py` (`resolve_spawn_execution`, the execution a spawn runs under),
-`gate_pressure.py` (the macOS kernel memory-pressure hold) and `gate_reporting.py`
+`gate_memory_read.py` (`floor_verdict`: whether the floor is off for a start, the
+per-lane memory share, and the host reading, or the `MemoryReadPoint` that takes it
+off the loop), `gate_pressure.py` (the macOS kernel memory-pressure hold) and
+`gate_reporting.py`
 (the done-callback announce, the crew-log pin and entries of a dispatch, a start
 and a spawn approval prompt, and a first-pass spawn's origin pins). Each owner's member is a module-level function taking
 `self`, so its `__qualname__` is the bare function name and its `__module__` the

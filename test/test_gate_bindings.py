@@ -1,8 +1,8 @@
 """``_GateMixin`` keeps every member it had, each bound from the ``gate_*`` owner that holds it.
 
-The spawn gate's members other than ``spawn_impl`` live in three sibling owners of
-``kiro_crew.subagent_manager.admission``: ``gate_execution``, ``gate_pressure`` and
-``gate_reporting``. Each body is a module-level function whose first parameter is
+The spawn gate's members other than ``spawn_impl`` live in four sibling owners of
+``kiro_crew.subagent_manager.admission``: ``gate_execution``, ``gate_memory_read``,
+``gate_pressure`` and ``gate_reporting``. Each body is a module-level function whose first parameter is
 ``self``, and the class in ``admission/gate.py`` binds it by name, so ``_hoist_impls``,
 ``bind_component_globals`` and every test that reaches a member through the class see
 the object they always did. This file pins that contract:
@@ -60,7 +60,7 @@ SHARED_BINDINGS_CHECKS = (
 
 _PACKAGE = "kiro_crew.subagent_manager.admission"
 _GATE = f"{_PACKAGE}.gate"
-_OWNERS = ("gate_execution", "gate_pressure", "gate_reporting")
+_OWNERS = ("gate_execution", "gate_memory_read", "gate_pressure", "gate_reporting")
 _TEST_ROOT = Path(__file__).resolve().parent
 _REPO_ROOT = _TEST_ROOT.parent
 
@@ -81,6 +81,15 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "gate_execution",
     ),
     "floor_lifted": ("function", "(self) -> 'bool'", "gate_execution"),
+    "floor_verdict": (
+        "function",
+        "(self, *, min_mem: 'float', queue_params: 'dict[str, Any]', execution: 'Any',"
+        " backend: 'str | None', shared_parent: 'str | None', parent_session_key: 'str',"
+        " agent_id: 'str', dispatch_now: 'bool', child: 'bool',"
+        " memory_reading: 'tuple[float, str] | None', stop_before_read: 'bool')"
+        " -> 'MemoryReadPoint | tuple[bool, bool, bool, float, str]'",
+        "gate_memory_read",
+    ),
     "spawn_impl": ("function", "<kept>", "gate"),
     "_memory_pressure_hold_impl": (
         "function",

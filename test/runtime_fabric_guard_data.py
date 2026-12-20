@@ -140,6 +140,7 @@ BYTE_MOVE: dict[str, str] = {
     "kiro_crew.session_cleanup_idle": "L7b",
     "kiro_crew.session_cleanup_reconcile": "L7b",
     "kiro_crew.session_cleanup_sweeps": "L7b",
+    "kiro_crew.subagent_manager.admission.gate_memory_read": "L4",
     "kiro_crew.workflows.runner_errors": "L4",
 }
 
@@ -1394,6 +1395,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/subagent_manager/admission/fairness.py": "L4",
     "src/kiro_crew/subagent_manager/admission/gate.py": "L4",
     "src/kiro_crew/subagent_manager/admission/gate_execution.py": "L4",
+    "src/kiro_crew/subagent_manager/admission/gate_memory_read.py": "L4",
     "src/kiro_crew/subagent_manager/admission/gate_pressure.py": "L4",
     "src/kiro_crew/subagent_manager/admission/pump.py": "L4",
     "src/kiro_crew/subagent_manager/admission/start_backend.py": "L4",
