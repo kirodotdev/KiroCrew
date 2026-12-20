@@ -210,7 +210,12 @@ def pod_context(cfg: PodConfig, name: str) -> tuple[Path, dict[str, str]]:
     # a `pod exec` command is another process the host refuses, so it keeps the
     # pod's own sign-in instead of picking a bundle engine it cannot authenticate.
     env.pop(pod_host_sign_in.SOCKET_ENV, None)
-    env.update(env_overrides.overrides_from_env_data(env_data)[0])
+    applied, refused = env_overrides.overrides_from_env_data(
+        env_data, checkout=checkout, home=cfg.home_dir(name), base_env=env
+    )
+    if env_overrides.engine_root_unhonoured(env_data, applied):
+        raise PodError(env_overrides.engine_root_boot_refusal(name, refused))
+    env.update(applied)
     return bin_path, env
 
 
@@ -628,7 +633,14 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
     )
     # Applied after the scrub, which is safe because only allowlisted test-seam
     # keys are read; a hand-edited value that fails the check is named and dropped.
-    overrides, refused_overrides = env_overrides.overrides_from_env_data(env_data)
+    overrides, refused_overrides = env_overrides.overrides_from_env_data(
+        env_data, checkout=checkout, home=home_dir, base_env=pod_env
+    )
+    if env_overrides.engine_root_unhonoured(env_data, overrides):
+        # A kept fake root that does not resolve must not boot the real engine.
+        return _refuse(
+            cfg, name, 3, env_overrides.engine_root_boot_refusal(name, refused_overrides)
+        )
     for reason in refused_overrides:
         print(f"kirocrew-pod: ignoring env override: {reason}")
     pod_env.update(overrides)

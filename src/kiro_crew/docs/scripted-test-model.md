@@ -138,6 +138,10 @@ the host it can load a session, keeps each session as `<sid>.json` and
 or they land in `~/.kiro`), and answers `session/load` by
 replaying the earlier turns. That works after the stand-in's own process was
 replaced, so a gateway restart followed by a follow-up to an earlier
-conversation or sub-agent can be tried with no sign-in. A launcher is the way to
-choose it on a `pod_up` throwaway instance, which takes only `KIROCREW_KIRO_BIN`.
-Without it nothing changes: the stand-in still says it cannot load a session.
+conversation or sub-agent can be tried with no sign-in. On a `pod_up` throwaway
+instance, which takes no `KIROCREW_FAKE_ACP_RESUME`, write a fake engine root whose
+backend is the resume launcher,
+`kiro_crew.testing.fake_kas_engine.fake_kas_engine_root(dir, backend=<path to
+fake_acp_backend_resume.py>)`, and pass `--env KIROCREW_BUNDLED_KAS_DIR=<that root>`
+to `pod up`. Without it nothing changes: the stand-in still says it cannot load a
+session.
