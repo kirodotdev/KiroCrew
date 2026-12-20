@@ -12255,6 +12255,7 @@
         "open_in_editor_2": "{{path}} dosyasını düzenleyicide aç",
         "open_side_panel_tab": "Yan panel sekmesini aç",
         "pick_a_panel_to_view": "Görüntülenecek paneli seçin",
+        "reset_tab_order": "Sekme sırasını sıfırla",
         "resize_panel": "Paneli yeniden boyutlandır",
         "show_line_numbers": "Satır numaralarını göster",
         "switch_to_split_view": "Bölünmüş görünüme geç",

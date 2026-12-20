@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { PINNED_VIEWS, type ViewKind } from '../../hooks/usePanelTabs'
-import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
 
 /**
  * The order of the side panel's permanent pinned views (Changes / Artifacts /
@@ -92,6 +92,23 @@ export function writePinnedViewOrder(order: readonly ViewKind[]): void {
   const current = readOrder()
   if (next.every((k, i) => k === current[i])) return
   unsaved = safeSetItem(PINNED_VIEW_ORDER_KEY, JSON.stringify(next)) ? null : next
+  listeners.forEach(l => l())
+}
+
+/** `order` is Changes / Artifacts / Files, the order nobody has dragged. */
+export function isDefaultPinnedViewOrder(order: readonly ViewKind[]): boolean {
+  return order.length === PINNED_VIEWS.length && order.every((k, i) => k === PINNED_VIEWS[i])
+}
+
+/**
+ * Forget the dragged order, so the views go back to the default one. The key
+ * is removed rather than set to today's default, so a later build that changes
+ * the default applies here too. Other open tabs hear the removal through
+ * `storage`, as they hear a drag.
+ */
+export function resetPinnedViewOrder(): void {
+  unsaved = null
+  safeRemoveItem(PINNED_VIEW_ORDER_KEY)
   listeners.forEach(l => l())
 }
 

@@ -40,6 +40,7 @@ import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import type { usePanelTabs, ViewKind, PanelTab, TabKind } from '../../hooks/usePanelTabs'
 import { offerPanelView, PINNED_VIEWS, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
 import { usePinnedViews } from './usePinnedViews'
+import { resetPinnedViewOrder } from './pinnedViewOrder'
 import { usePanelTabDescriptors, isEditionPanelTabKind, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { appIcon } from '../../apps/appIcons'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
@@ -486,7 +487,7 @@ export default function SidePanel({
     return !!row && !row.messages && !row.crew_root
   })
   useEffect(() => { if (crewMode && slot) offerPanelView(slot, 'workers') }, [crewMode, slot])
-  const { pinnedViews, summaryPinned, reorderPinned } = usePinnedViews({
+  const { pinnedViews, summaryPinned, reorderPinned, pinnedOrderChanged } = usePinnedViews({
     tabsCtl, slot, panelHidden: !!panelHidden, pinSummary,
     summaryOn: summaryMeta ? summaryMeta.enabled === true : undefined, summaryWithheld: !!hiddenViews?.has('summary'),
     crewFirst: (crewMode || (freshChat && tabs.some(t => t.id === 'workers'))) && crewModeOffered && !hiddenViews?.has('workers'),
@@ -941,7 +942,9 @@ export default function SidePanel({
                   tab={t}
                   active={t.id === activeId}
                   instantLayout={resizing || slotSwitched || dimAnimating}
+                  orderChanged={pinnedOrderChanged}
                   onSelect={() => { void requestActive(t.id, activeId) }}
+                  onResetOrder={resetPinnedViewOrder}
                 />
               ))}
             </Reorder.Group>

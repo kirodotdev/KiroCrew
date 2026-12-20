@@ -8,7 +8,8 @@
  * this module never imports it.
  */
 import TabCloseMenu, { openTabCloseMenu } from '../../components/TabCloseMenu'
-import type { ReactNode } from 'react'
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '../../components/ui/context-menu'
+import { useRef, type ReactNode } from 'react'
 import { useLongPressReorder } from '../../hooks/useLongPressReorder'
 import { Reorder } from 'framer-motion'
 import { X } from 'lucide-react'
@@ -76,35 +77,53 @@ function DraggableTabItem({ tab, active, separator, instantLayout, onSelect, onC
 /** One reorderable chip in the pinned block (Changes / Artifacts / Files).
  *
  *  The dynamic chip's drag, so a mouse or pen drags on press and a touch after
- *  a hold, without its close menu: a pinned view cannot be closed, so a hold
- *  lifted in place does nothing. The value is the view's id, which is what
- *  the stored order (`pinnedViewOrder.ts`) holds. */
-function DraggablePinnedChip({ tab, active, instantLayout, onSelect }: {
+ *  a hold. A pinned view cannot be closed, so its menu holds only Reset tab
+ *  order, the way back from an accidental drag. It opens on right-click, or on
+ *  a touch hold lifted in place, as the dynamic chip's close menu does. The
+ *  value is the view's id, which is what the stored order
+ *  (`pinnedViewOrder.ts`) holds. */
+function DraggablePinnedChip({ tab, active, instantLayout, orderChanged, onSelect, onResetOrder }: {
   tab: PanelTab
   active: boolean
   /** Skip the layout spring while the panel is being resized, as the dynamic chips do. */
   instantLayout: boolean
+  /** The block is in a dragged order; Reset tab order is disabled otherwise. */
+  orderChanged: boolean
   onSelect: () => void
+  onResetOrder: () => void
 }) {
-  const { itemProps, dragging } = useLongPressReorder()
+  const { itemProps, dragging } = useLongPressReorder({ onHoldRelease: openTabCloseMenu })
+  // The pointer that started the current drag. A touch hold lifted in place
+  // opens the menu while `dragging` is still true, so only a mouse or pen
+  // drag may hold the menu shut.
+  const dragPointer = useRef<string | null>(null)
   return (
-    <Reorder.Item
-      as="div"
-      value={tab.id}
-      {...itemProps}
-      // A pinned chip has no menu of its own, so a `contextmenu` is swallowed
-      // while a drag holds the pointer, as the session tabs do.
-      // `useLongPressReorder` already swallows Android's long-press one for the
-      // whole touch, so what reaches this guard is a right-click during a mouse
-      // drag.
-      onContextMenu={e => { if (dragging) e.preventDefault() }}
-      data-testid={`side-panel-pinned-chip-${tab.id}`}
-      data-dragging={dragging ? 'true' : undefined}
-      className={`relative shrink-0 rounded-t-md rounded-b-none ${dragging ? 'ring-1 ring-accent' : ''}`}
-      transition={instantLayout ? { duration: 0 } : { type: 'spring', stiffness: 700, damping: 45 }}
-    >
-      <TabChip chipId={tab.id} tab={tab} active={active} closable={false} pinned onSelect={onSelect} onClose={() => {}} />
-    </Reorder.Item>
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <Reorder.Item
+          as="div"
+          value={tab.id}
+          {...itemProps}
+          onPointerDown={e => { dragPointer.current = e.pointerType; itemProps.onPointerDown(e) }}
+          // A right-click during a mouse drag would open the menu over the chip
+          // being dragged, so it is swallowed until the drop. A touch needs no
+          // guard here: `useLongPressReorder` swallows Android's long-press
+          // `contextmenu` for the whole touch.
+          onContextMenu={e => { if (dragging && dragPointer.current !== 'touch') e.preventDefault() }}
+          data-testid={`side-panel-pinned-chip-${tab.id}`}
+          data-dragging={dragging ? 'true' : undefined}
+          className={`relative shrink-0 rounded-t-md rounded-b-none ${dragging ? 'ring-1 ring-accent' : ''}`}
+          transition={instantLayout ? { duration: 0 } : { type: 'spring', stiffness: 700, damping: 45 }}
+        >
+          <TabChip chipId={tab.id} tab={tab} active={active} closable={false} pinned onSelect={onSelect} onClose={() => {}} />
+        </Reorder.Item>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="min-w-[190px]">
+        <ContextMenuItem className="[@media(pointer:coarse)]:min-h-11" disabled={!orderChanged} onSelect={onResetOrder}>
+          {i18nT('pages.chat.sidePanel.reset_tab_order')}
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }
 

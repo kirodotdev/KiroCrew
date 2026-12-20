@@ -4,7 +4,7 @@ import {
   type usePanelTabs, type ViewKind,
 } from '../../hooks/usePanelTabs'
 import { pinnedEditionPanelTabs } from '../../hooks/panelTabRegistry'
-import { usePinnedViewOrder } from './pinnedViewOrder'
+import { isDefaultPinnedViewOrder, usePinnedViewOrder } from './pinnedViewOrder'
 import './pinnedViews.css'
 
 /** Summary, pinned ahead of the permanent block by Pin Summary. A module
@@ -53,6 +53,8 @@ export function usePinnedViews({ tabsCtl, slot, panelHidden, pinSummary, summary
   summaryPinned: boolean
   /** Store a drag of the permanent block's chips: the visible ids in their new order. */
   reorderPinned: (visibleNext: readonly string[]) => void
+  /** The block is in a dragged order, so Reset tab order has something to undo. */
+  pinnedOrderChanged: boolean
 } {
   const { tabs, syncPinned, openView } = tabsCtl
   const [order, reorderPinned] = usePinnedViewOrder()
@@ -76,5 +78,5 @@ export function usePinnedViews({ tabsCtl, slot, panelHidden, pinSummary, summary
     () => [...leading, ...order, ...pinnedEditionPanelTabs().map(d => d.kind)],
     [leading, order],
   )
-  return { pinnedViews, summaryPinned, reorderPinned }
+  return { pinnedViews, summaryPinned, reorderPinned, pinnedOrderChanged: !isDefaultPinnedViewOrder(order) }
 }

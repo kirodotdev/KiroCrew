@@ -10866,6 +10866,7 @@
         "open_in_editor_2": "Abrir {{path}} en el editor",
         "open_side_panel_tab": "Abrir la pestaña del panel lateral",
         "pick_a_panel_to_view": "Elige un panel para ver",
+        "reset_tab_order": "Restablecer el orden de las pestañas",
         "resize_panel": "Redimensionar el panel",
         "show_line_numbers": "Mostrar los números de línea",
         "switch_to_split_view": "Cambiar a la vista dividida",

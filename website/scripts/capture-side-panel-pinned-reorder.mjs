@@ -6,6 +6,8 @@
  *   01-before    the panel open, pinned tabs in their first order
  *   02-dragging  Artifacts held over Changes
  *   03-after     Artifacts first, Changes and Files after it
+ *   04-reset-menu   after a reload, the pinned tab's menu with Reset tab order
+ *   05-after-reset  the default order back
  *
  * Chips are found by role and label, never by a test id this change adds, so
  * the same command shows a base build (the drag does nothing) and a head build.
@@ -90,8 +92,22 @@ try {
     await openPanel()
     const reloaded = await order()
     const stored = await page.evaluate(key => localStorage.getItem(key), ORDER_KEY)
-    console.log(theme, JSON.stringify({ before, after, reloaded, stored }))
+
+    // The way back: right-click a pinned tab, then Reset tab order.
+    await chip('Files').click({ button: 'right' })
+    const resetItem = page.getByRole('menuitem', { name: 'Reset tab order' })
+    await resetItem.waitFor()
+    await page.waitForTimeout(200)
+    await shot('04-reset-menu')
+    await resetItem.click()
+    await page.waitForTimeout(500)
+    const reset = await order()
+    const storedAfterReset = await page.evaluate(key => localStorage.getItem(key), ORDER_KEY)
+    await shot('05-after-reset')
+
+    console.log(theme, JSON.stringify({ before, after, reloaded, reset, stored, storedAfterReset }))
     if (after[0] !== 'Artifacts' || JSON.stringify(after) !== JSON.stringify(reloaded)) { console.error(`${theme}: the drag did not land or did not persist`); failed++ }
+    if (JSON.stringify(reset) !== JSON.stringify(PINNED) || storedAfterReset !== null) { console.error(`${theme}: Reset tab order did not bring back the default order`); failed++ }
     if (errors.length) { console.error(theme, errors); failed++ }
     await context.close()
   }

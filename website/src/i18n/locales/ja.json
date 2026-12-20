@@ -10454,6 +10454,7 @@
         "open_in_editor_2": "{{path}} をエディターで開く",
         "open_side_panel_tab": "サイドパネルのタブを開く",
         "pick_a_panel_to_view": "表示するパネルを選択",
+        "reset_tab_order": "タブの順序をリセット",
         "resize_panel": "パネルのサイズを変更",
         "show_line_numbers": "行番号を表示",
         "switch_to_split_view": "分割表示に切り替え",

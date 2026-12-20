@@ -4802,6 +4802,7 @@
         "open_in_editor": "Open in Editor",
         "open_side_panel_tab": "Open side panel tab",
         "pick_a_panel_to_view": "Pick a panel to view",
+        "reset_tab_order": "Reset tab order",
         "resize_panel": "Resize panel",
         "this_app_render_is_no_longer_available": "This app render is no longer available. Run the tool again to view it.",
         "turn_diff": "Turn Diff"

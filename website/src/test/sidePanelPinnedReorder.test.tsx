@@ -8,7 +8,7 @@
  * write a finished drag makes), the press that arms a drag on a pinned chip,
  * and the two checks that used to assume Changes is always first.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, renderHook, act } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -39,10 +39,12 @@ globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} 
 import SidePanel from '../pages/chat/SidePanel'
 import { PINNED_VIEWS, usePanelTabs, offerPanelView, __resetPanelTabs, type PanelTab } from '../hooks/usePanelTabs'
 import {
-  PINNED_VIEW_ORDER_KEY, applyVisiblePinnedOrder, resolvePinnedViewOrder, usePinnedViewOrder, writePinnedViewOrder,
+  PINNED_VIEW_ORDER_KEY, applyVisiblePinnedOrder, isDefaultPinnedViewOrder, resetPinnedViewOrder, resolvePinnedViewOrder,
+  usePinnedViewOrder, writePinnedViewOrder,
 } from '../pages/chat/pinnedViewOrder'
 import { usePinnedViews } from '../pages/chat/usePinnedViews'
 import { useDrawerSwipe } from '../hooks/useDrawerSwipe'
+import { LONG_PRESS_MS } from '../hooks/useLongPressReorder'
 
 function touch(type: 'touchstart' | 'touchmove', clientX: number, timeStamp: number): TouchEvent {
   const e = new TouchEvent(type, { bubbles: true, touches: [{ clientX, clientY: 0 } as Touch] })
@@ -72,6 +74,7 @@ const chipNames = () => screen.getAllByRole('tab').map(el => el.getAttribute('ar
 
 // The order store reads storage on every snapshot, so clearing it is a reset.
 beforeEach(() => { localStorage.clear(); __resetPanelTabs() })
+afterEach(() => { vi.useRealTimers() })
 
 describe('pinned view order helpers', () => {
   it('reads a missing or corrupt value as the default order', () => {
@@ -101,6 +104,16 @@ describe('pinned view order helpers', () => {
     act(() => a.result.current[1](['files', 'changes', 'artifacts']))
     expect(b.result.current[0]).toEqual(['files', 'changes', 'artifacts'])
     expect(JSON.parse(localStorage.getItem(PINNED_VIEW_ORDER_KEY) ?? 'null')).toEqual(['files', 'changes', 'artifacts'])
+  })
+
+  it('forgets a dragged order on reset, so every reader gets the default back', () => {
+    const a = renderHook(() => usePinnedViewOrder())
+    act(() => a.result.current[1](['files', 'changes', 'artifacts']))
+    expect(isDefaultPinnedViewOrder(a.result.current[0])).toBe(false)
+    act(() => resetPinnedViewOrder())
+    expect(a.result.current[0]).toEqual(PINNED_VIEWS)
+    expect(isDefaultPinnedViewOrder(a.result.current[0])).toBe(true)
+    expect(localStorage.getItem(PINNED_VIEW_ORDER_KEY)).toBeNull()
   })
 })
 
@@ -146,15 +159,17 @@ describe('the side panel strip follows the pinned order', () => {
     expect(item.querySelectorAll('button')).toHaveLength(0)
   })
 
-  it('swallows a contextmenu while a mouse drag holds a pinned chip', () => {
+  it('keeps the pinned menu shut on a right-click during a mouse drag', () => {
     renderPanel()
     const item = screen.getByTestId('side-panel-pinned-chip-files')
-    expect(fireEvent.contextMenu(item)).toBe(true) // no drag held: the event is left alone
     fireEvent.pointerDown(item, { clientX: 150, clientY: 10, pointerId: 1, button: 0, pointerType: 'mouse' })
     expect(item.getAttribute('data-dragging')).toBe('true')
-    // fireEvent returns false when a handler prevented the default.
-    expect(fireEvent.contextMenu(item)).toBe(false)
+    fireEvent.contextMenu(item)
+    expect(screen.queryByRole('menu')).toBeNull()
     fireEvent.pointerUp(window, { clientX: 150, clientY: 10, pointerId: 1, pointerType: 'mouse' })
+    // With the drag dropped, the same right-click opens the menu.
+    fireEvent.contextMenu(item)
+    expect(screen.getByRole('menu')).toBeTruthy()
   })
 
   it("holds Android's long-press contextmenu off a pinned chip before the drag arms", () => {
@@ -163,9 +178,37 @@ describe('the side panel strip follows the pinned order', () => {
     fireEvent.pointerDown(item, { clientX: 150, clientY: 10, pointerId: 1, button: 0, pointerType: 'touch' })
     expect(item.getAttribute('data-dragging')).toBeNull() // the 450 ms hold has not armed yet
     // Not swallowed, Android cancels the touch and the hold never arms a drag.
+    // fireEvent returns false when a handler prevented the default.
     expect(fireEvent.contextMenu(item)).toBe(false)
+    expect(screen.queryByRole('menu')).toBeNull()
     fireEvent.pointerUp(window, { clientX: 150, clientY: 10, pointerId: 1, pointerType: 'touch' })
-    expect(fireEvent.contextMenu(item)).toBe(true)
+    fireEvent.contextMenu(item)
+    expect(screen.getByRole('menu')).toBeTruthy()
+  })
+
+  it('offers Reset tab order disabled while the pinned tabs keep the default order', () => {
+    renderPanel()
+    fireEvent.contextMenu(screen.getByTestId('side-panel-pinned-chip-artifacts'))
+    expect(screen.getByRole('menuitem', { name: 'Reset tab order' })).toHaveAttribute('data-disabled')
+  })
+
+  it('puts a dragged order back to the default from a touch hold lifted in place', () => {
+    localStorage.setItem(PINNED_VIEW_ORDER_KEY, JSON.stringify(['files', 'changes', 'artifacts']))
+    renderPanel()
+    expect(chipNames()).toEqual([LABEL.files, LABEL.changes, LABEL.artifacts])
+    vi.useFakeTimers()
+    const item = screen.getByTestId('side-panel-pinned-chip-files')
+    fireEvent.pointerDown(item, { clientX: 20, clientY: 10, pointerId: 1, button: 0, pointerType: 'touch' })
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_MS) })
+    expect(item.getAttribute('data-dragging')).toBe('true')
+    expect(screen.queryByRole('menu')).toBeNull()
+    // The lift opens the menu while the drag is still armed.
+    fireEvent.pointerUp(window, { clientX: 20, clientY: 10, pointerId: 1, pointerType: 'touch' })
+    const reset = screen.getByRole('menuitem', { name: 'Reset tab order' })
+    expect(reset).not.toHaveAttribute('data-disabled')
+    fireEvent.click(reset)
+    expect(chipNames()).toEqual([LABEL.changes, LABEL.artifacts, LABEL.files])
+    expect(localStorage.getItem(PINNED_VIEW_ORDER_KEY)).toBeNull()
   })
 
   it('keeps the open panel still under a touch drag that starts on a pinned chip', () => {

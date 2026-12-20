@@ -10866,6 +10866,7 @@
         "open_in_editor_2": "Apri {{path}} nell’editor",
         "open_side_panel_tab": "Apri la scheda del pannello laterale",
         "pick_a_panel_to_view": "Scegli un pannello da visualizzare",
+        "reset_tab_order": "Ripristina l'ordine delle schede",
         "resize_panel": "Ridimensiona il pannello",
         "show_line_numbers": "Mostra i numeri di riga",
         "switch_to_split_view": "Passa alla vista divisa",

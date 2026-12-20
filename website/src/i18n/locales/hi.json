@@ -10660,6 +10660,7 @@
         "open_in_editor_2": "{{path}} को एडिटर में खोलें",
         "open_side_panel_tab": "साइड पैनल टैब खोलें",
         "pick_a_panel_to_view": "देखने के लिए एक पैनल चुनें",
+        "reset_tab_order": "टैब का क्रम रीसेट करें",
         "resize_panel": "पैनल का आकार बदलें",
         "show_line_numbers": "पंक्ति संख्याएँ दिखाएँ",
         "switch_to_split_view": "स्प्लिट व्यू पर स्विच करें",
