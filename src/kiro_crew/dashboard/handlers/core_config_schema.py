@@ -245,6 +245,17 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "pattern": _MODEL_PIN_PATTERN,
         "validate_fn": _validate_role_model,
     },
+    # A conductor or Bot chat's routine patrol turns; "" (default) keeps every turn
+    # on the chat's own model.
+    "agent.role_models.patrol": {
+        "type": "str",
+        "max_len": _MODEL_PIN_MAX_LEN,
+        "pattern": _MODEL_PIN_PATTERN,
+        "validate_fn": _validate_role_model,
+        # The patrol swap resolves the pin through ``resolve_pin_spelling_on``, so
+        # the card accepts what that fold serves (a bare Codex id).
+        "wire_folds": True,
+    },
     # The task-kind roles (spawn_run task_kind), one ``subagent_<kind>`` row per kind
     # in ``TASK_KINDS``, with the same grammar and validation as the rows above.
     **{

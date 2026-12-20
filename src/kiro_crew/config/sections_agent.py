@@ -123,7 +123,7 @@ class AgentConfig:
             "light, while Light Sub-agent Tier is on), 'subagent_coding', 'subagent_research', "
             "'subagent_writing' and 'subagent_review' (sub-agents a spawn names that kind of work "
             "for, spawn_run task_kind; each outranks 'subagent') and 'optimizer' (Optimize "
-            "prompt, which runs on the 'background' model while this is unset). An empty value or 'auto' defers to the chat default "
+            "prompt, which runs on the 'background' model while this is unset) and 'patrol' (a conductor's routine patrol turns). An empty value or 'auto' defers to the chat default "
             "(agent.model) and then to the provider default, so an unpinned "
             "role stays usable on every subscription tier. Pin a cheaper model "
             "here to run background / sub-agent work on it without changing the "

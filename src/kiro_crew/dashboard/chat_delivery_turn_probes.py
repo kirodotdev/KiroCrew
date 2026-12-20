@@ -106,3 +106,15 @@ def _native_turn_running(client: Any) -> bool:
     except Exception:  # noqa: BLE001 - an unreadable probe reads as not running
         logger.debug("native_turn_running probe failed", exc_info=True)
         return False
+
+
+def _patrol_turn_running(slot_key: str) -> bool:
+    """Whether *slot_key* runs a turn on ``agent.role_models.patrol`` right now.
+
+    Read without importing ``conductor_patrol_model``: until a turn has loaded it, no
+    patrol turn can be running, so the steer path adds no import of its own.
+    """
+    import sys
+
+    patrol = sys.modules.get("kiro_crew.conductor_patrol_model")
+    return patrol is not None and patrol.active(slot_key) is not None

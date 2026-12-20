@@ -1059,6 +1059,11 @@ The model a session will serve, and why it was chosen.
 **When written** — On a swap, such as a fallback. The session's starting model is
 not written here; it rides on [`session/opened`](#sessionopened).
 
+`source` is `fallback` for a throttle fallback. A routine patrol turn on
+`agent.role_models.patrol` writes `patrol` with its `turn` when it moves onto that model,
+then, after the turn's `turn/completed`, `patrol_handoff` when a write was refused and
+the wake runs again on the chat's own model, or `patrol_restore` when it was not.
+
 **Pairing** — None.
 
 | Field | Type | Required | Meaning | Enum |

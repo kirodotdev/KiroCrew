@@ -87,6 +87,7 @@ async def _floor_check_is_quiet(
         )
         verdict = ledger_floor_check.decide(facts)
     except Exception:
+        svc._floor_check_woke.add(loop.id)
         logger.warning(
             "AutoNudge: floor check raised for loop %s -- delivering the floor turn",
             loop.id,
@@ -99,4 +100,6 @@ async def _floor_check_is_quiet(
         "wake" if verdict.wake else "quiet, no turn",
         verdict.reason,
     )
+    if verdict.wake:
+        svc._floor_check_woke.add(loop.id)
     return not verdict.wake

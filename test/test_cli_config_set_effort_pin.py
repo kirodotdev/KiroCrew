@@ -21,7 +21,12 @@ import pytest
 from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config.loader_pipeline import ConfigDocument, build_config
 from kiro_crew.config.schema import SCHEMA_REGISTRY
-from kiro_crew.config.sections import BOT_BACKGROUND_ROLE, MEMBER_APPROVAL_MODES, ROLE_MODEL_KEYS
+from kiro_crew.config.sections import (
+    BOT_BACKGROUND_ROLE,
+    MEMBER_APPROVAL_MODES,
+    PATROL_ROLE,
+    ROLE_MODEL_KEYS,
+)
 from kiro_crew.effort import EFFORT_LEVELS
 
 BOT_KEY = "agents.default.reasoning_effort"
@@ -32,14 +37,23 @@ LEVEL = "must be one of: (empty), " + ", ".join(EFFORT_LEVELS)
 #: The roles each map's loader reads, and a value it keeps at one of them.
 ROLES = {
     "role_models": ROLE_MODEL_KEYS,
-    "role_efforts": (*ROLE_MODEL_KEYS, BOT_BACKGROUND_ROLE),
+    # The patrol role is model-only: its turn runs at the Bot's turn-kind effort.
+    "role_efforts": (*(r for r in ROLE_MODEL_KEYS if r != PATROL_ROLE), BOT_BACKGROUND_ROLE),
 }
 ROLE_VALUE = {"role_models": "model-x-1.5", "role_efforts": "low"}
 UNREAD = {
     name: "not a role the loader reads; roles: " + ", ".join(roles) for name, roles in ROLES.items()
 }
 #: Names tried in each map: the roles of both lists, and spellings that are in neither.
-ROLE_NAMES = (*ROLES["role_efforts"], "subagent-light", "Subagent", "nosuchrole", "a.b", "")
+ROLE_NAMES = (
+    *ROLES["role_efforts"],
+    PATROL_ROLE,
+    "subagent-light",
+    "Subagent",
+    "nosuchrole",
+    "a.b",
+    "",
+)
 #: The refusals two older checks of the same walk give, for a Bot whose name holds a dot.
 MODE = "approval_mode must be one of " + ", ".join(MEMBER_APPROVAL_MODES)
 PICKER = settings_value_error("agent.model", "auto:jev")

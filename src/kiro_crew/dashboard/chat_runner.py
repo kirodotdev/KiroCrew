@@ -234,6 +234,7 @@ from kiro_crew.dashboard.chat_turn.native_cards import (
     _on_subagent_activity,
     _on_subagent_list,
 )
+from kiro_crew.dashboard.chat_turn.patrol_model import settle_patrol_model
 from kiro_crew.dashboard.chat_turn.permission_prompt import _on_permission_prompt
 from kiro_crew.dashboard.chat_turn.prompt_assembly import (  # noqa: F401
     _expand_prompt_mention,
@@ -1081,6 +1082,10 @@ async def _run_chat(
     # deactivate a loop whose config advanced since (the A->B->A race that a
     # message-value key could not tell apart). Captured by the fire path.
     _directive_loop_gen: int = 0,
+    # The fire classed this wake as routine patrol (set only by
+    # ``_start_dashboard_wake_turn``): with ``agent.role_models.patrol`` set, the turn
+    # runs on it (``chat_turn.patrol_model``).
+    _patrol_wake: bool = False,
     # The drained synthetic-recovery entry was queued by a loop's own cycle (marked
     # by ``_queue_recovery``), or is a loop's requeued steered wake: that loop's
     # ``(id, config generation)``. It grants no wake authority; a fault that ends
@@ -1224,6 +1229,7 @@ async def _run_chat(
         _router_marker=_router_marker,
         _message_is_typed=_message_is_typed and not _app_wrote,
     )
+    turn._patrol_wake = _patrol_wake
     # Bench timing (KIROCREW_TURN_TIMING): top-level user prompts only, the
     # same population as the TTFT histogram.
     _timed = _prompt_depth == 0 and not _synthetic_payload and not _agent_started
@@ -1759,6 +1765,8 @@ async def _run_chat(
             cancelled=turn._crew_log_error == "CancelledError",
         )
         await _turn_close_crew_log(turn)
+        # After the closer, so the restore's crew log entry follows the turn it ran.
+        _patrol_cancel = await settle_patrol_model(turn)
         # Dead-turn bell, fired at this ONE choke point so every terminal arm --
         # stop-reason and exception alike -- rings through the same site, and a
         # future terminal arm is covered by setting `turn.died_notice` rather
@@ -1796,6 +1804,8 @@ async def _run_chat(
         await run_to_completion(_end_turn_tail(state, slot, turn_exit))
         if _held_flush_cancel is not None:
             raise _held_flush_cancel
+        if _patrol_cancel is not None:
+            raise _patrol_cancel
 
 
 # Every function the owners define runs on this module's globals, so a patch of

@@ -591,6 +591,14 @@ class AutoNudgeService:
         #: delivered. Same shape and same reason as the wake claim above: the charge
         #: belongs at the single point delivery is confirmed, never at the decision.
         self._pending_floor_tick: set[str] = set()
+        #: Loops whose last quiet-floor code check found an item that needs the
+        #: conductor. Read by the dashboard fire, which keeps that turn off the
+        #: patrol model (``conductor_patrol_model.routine_patrol_wake``), and
+        #: cleared once that turn is delivered, so a refused retry stays off it too.
+        self._floor_check_woke: set[str] = set()
+        #: Loops whose owed floor delivery this process decided. One owed from before
+        #: a restart is not in it, so the fire keeps that turn off the patrol model.
+        self._floor_decided: set[str] = set()
         #: Consecutive indeterminate re-probes of a delivered terminal, per loop.
         #: In memory on purpose: it only decides when the settlement-only branch
         #: hands the tick back to ordinary observation, and the delivered marker

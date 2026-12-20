@@ -1137,10 +1137,13 @@ its own once the cache refreshes with a list that carries it.
   that level before the setting write completes.
 - **Pin a cheaper model** for the worker roles only through
   `agent.role_models.<role>` (`background`, `subagent`, `subagent_light`, the
-  four task-kind roles `subagent_<kind>` below, `optimizer`), read by `AgentConfig.resolve_model(role)` in
+  four task-kind roles `subagent_<kind>` below, `optimizer`, `patrol`), read by `AgentConfig.resolve_model(role)` in
   `config/sections_agent.py`; the prompt optimizer reads its `optimizer` pin
   directly, and unset leaves it on the model the `kirocrew-lite` spec
-  resolves. Roles default to
+  resolves. `patrol` is the one role read straight from the map
+  (`conductor_patrol_model.configured_model`): unset keeps a conductor's or Bot's
+  routine patrol turns on the chat's own model, and set, those turns switch to it
+  and back (`dashboard/chat_turn/patrol_model.py`). Roles default to
   `"auto"` and deliberately do NOT inherit `agent.model`, so a user's chat model
   does not silently become the price of every background task. The sessions a
   Bot dispatches with `session_create` are the one decided exception

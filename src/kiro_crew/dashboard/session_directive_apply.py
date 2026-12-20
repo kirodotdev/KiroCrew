@@ -269,6 +269,11 @@ async def apply_session_directive_outcome(
     ``producer_reply_optional`` says nobody is owed this turn's reply, and
     ``producer_reply_owed`` that someone is whoever opened it (a Regenerate); only
     the quiet end reads either."""
+    patrol = _sys.modules.get("kiro_crew.conductor_patrol_model")  # loaded by a patrol turn
+    patrol_refusal = patrol.refuse_directive(session_key, kind) if patrol is not None else ""
+    if patrol_refusal:
+        _audit(session_key, kind, "denied")
+        return DirectiveOutcome(patrol_refusal)
     if kind in _DASHBOARD_ONLY_DIRECTIVES and (
         slot is None or not has_dashboard_surface(session_key)
     ):

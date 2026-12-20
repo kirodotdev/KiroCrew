@@ -722,6 +722,9 @@ async def _settle_fire_cycle(
         # carry. The clear may ride the delivered path's own write: losing it costs
         # one extra fire, which is the direction to be wrong in.
         loop.monitor.floor_fire_pending = False
+        # The floor marks the fire classed this turn by go with the turn they marked.
+        self._floor_check_woke.discard(loop.id)
+        self._floor_decided.discard(loop.id)
     if delivered and loop.monitor is not None:
         # A work-ledger watch remembers the revision this turn was delivered at, so
         # a later quiet floor can tell whether the ledger moved since. Rides the

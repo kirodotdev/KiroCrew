@@ -166,6 +166,8 @@ class _ChatTurn:
     _agent_spawn_context_sent: "bool"
     _answer_text: "str"
     _applied_turn_effort: "str"
+    _patrol_wake: "bool"
+    _patrol_turn: "Any"
     _auth_required: "bool"
     _batch_cascade_steered: "bool"
     _builtin_identity_trusted: "bool"
@@ -583,6 +585,10 @@ class _ChatTurn:
         self._prompt_hooks_fired = False
         self._agent_spawn_context_sent = False
         self._applied_turn_effort = ""
+        # The fire classed the wake as routine patrol; the patrol-model record
+        # while this turn runs on it (``chat_turn.patrol_model``).
+        self._patrol_wake = False
+        self._patrol_turn = None
         self._agent_cancel_event = None
         # No admission reservation until the context-builder branch opens one.
         self._admission_slot = None

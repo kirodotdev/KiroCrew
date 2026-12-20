@@ -264,6 +264,7 @@ def _install_dashboard_middlewares(
     )
     from kiro_crew.dashboard.entry_gate import entry_gate_middleware
     from kiro_crew.dashboard.headless import HEADLESS_KEY, api_only_middleware
+    from kiro_crew.dashboard.patrol_handoff_gate import patrol_handoff_middleware
     from kiro_crew.dashboard.redaction_audience import redaction_audience_middleware
     from kiro_crew.dashboard.shared_turn import (
         shared_turn_arrival_middleware,
@@ -357,6 +358,9 @@ def _install_dashboard_middlewares(
         # a turn started by a Dashboard card hands no work to another session or job
         # (dashboard/card_send.py).
         card_turn_delegation_middleware,
+        # Beside it, for the same reason: a routine patrol turn on the patrol model
+        # makes no write but closing a passed item (conductor_patrol_model.py).
+        patrol_handoff_middleware,
         # Inner to token auth (it reads ``internal_auth``): a session a Slack shared
         # user drives does not reach the owner's other conversations, memory,
         # artifacts, runs or schedules (dashboard/shared_turn.py).
@@ -462,6 +466,7 @@ def _install_api_middlewares(
                 raise
         return await handler(request)  # type: ignore[operator]
 
+    from kiro_crew.dashboard.patrol_handoff_gate import patrol_handoff_middleware
     from kiro_crew.dashboard.redaction_audience import redaction_audience_middleware
     from kiro_crew.dashboard.shared_turn import (
         shared_turn_arrival_middleware,
@@ -472,7 +477,7 @@ def _install_api_middlewares(
     strict_internal_paths = _strict_internal_api_paths()
     # Explicit ordering mirrors start_dashboard: latency → shared-user arrival →
     # relay rule → relay strip → deny-audit → host → compressed body → csrf → token →
-    # redaction audience → audit → shared-user refusal → slot ownership.
+    # redaction audience → audit → patrol refusal → shared-user refusal → slot ownership.
     app.middlewares[:] = [
         # Outermost: privacy-safe, bounded-cardinality per-route latency (rec #1).
         # The MCP routes are registered AFTER this assignment, so the middleware
@@ -510,6 +515,8 @@ def _install_api_middlewares(
         # Same audience rule as the dashboard chain, right after token auth.
         redaction_audience_middleware,
         sel_audit_middleware,
+        # Same patrol-turn write refusal as the dashboard chain.
+        patrol_handoff_middleware,
         # Same owner-data refusal as the dashboard chain.
         shared_turn_owner_data_middleware,
         # Same per-slot app-ownership checkpoint as the dashboard chain, so a

@@ -303,8 +303,9 @@ def _validate_role_model(
     pin, which the session start applies through ``apply_configured_model``) a
     literal miss is retried through the same spelling fold that start uses
     (:func:`resolve_pin_spelling_on`), so only a pin it would withhold is refused.
-    The config role pins leave it off together, since they share one validator
-    call site with no per-key choice and one of them, ``agent.refusal_fallback_model``,
+    A config role pin turns it on with its schema row's ``wire_folds`` flag, which
+    only ``agent.role_models.patrol`` sets (its swap resolves through that fold);
+    the others leave it off, since one of them, ``agent.refusal_fallback_model``,
     reaches the wire through an explicit ``set_model`` that on kiro-cli refuses a
     literal miss with no fold.
     No advertised set => accept (entitlement unknowable; don't accuse on no

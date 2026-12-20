@@ -292,12 +292,18 @@ def normalize_agent_model(model: object) -> str:
 # the owner's pin says what that kind runs on, so a spawn cannot reach a model or
 # effort the owner never set.
 TASK_KINDS: tuple[str, ...] = ("coding", "research", "writing", "review")
+#: The model a conductor or Bot chat's routine patrol turn runs on
+#: (``conductor_patrol_model``). Model-only: the turn runs at the Bot's turn-kind
+#: effort (``bot_background``), so the role has no effort of its own. Unset, every
+#: turn keeps the chat's own model.
+PATROL_ROLE = "patrol"
 ROLE_MODEL_KEYS: tuple[str, ...] = (
     "background",
     "subagent",
     "subagent_light",
     *(f"subagent_{_kind}" for _kind in TASK_KINDS),
     "optimizer",
+    PATROL_ROLE,
 )
 
 
@@ -306,6 +312,14 @@ ROLE_MODEL_KEYS: tuple[str, ...] = (
 # Effort-only and its own key, not ``background``: a level set for the background
 # worker agents must not reach a Bot's chat, so unset leaves every Bot as on main.
 BOT_BACKGROUND_ROLE = "bot_background"
+
+
+#: The roles ``agent.role_efforts`` reads: every model role but the model-only
+#: patrol role, plus the effort-only Bot role. One list for the loader and the CLI.
+ROLE_EFFORT_KEYS: tuple[str, ...] = (
+    *(role for role in ROLE_MODEL_KEYS if role != PATROL_ROLE),
+    BOT_BACKGROUND_ROLE,
+)
 
 
 def task_kind_role(task_kind: object) -> str:
@@ -353,7 +367,7 @@ def coerce_role_efforts(raw: object) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     out: dict[str, str] = {}
-    for role in (*ROLE_MODEL_KEYS, BOT_BACKGROUND_ROLE):
+    for role in ROLE_EFFORT_KEYS:
         val = raw.get(role)
         if isinstance(val, str) and val.strip() and is_valid_effort(val.strip()):
             out[role] = val.strip()

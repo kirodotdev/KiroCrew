@@ -74,6 +74,7 @@ if TYPE_CHECKING:
         _keep_background_open,
         _native_subagent_close_all,
     )
+    from kiro_crew.dashboard.chat_turn.patrol_model import patrol_swap_owed
     from kiro_crew.dashboard.chat_turn.recovery import _answer_text_only
     from kiro_crew.dashboard.chat_turn.stop_recovery import (
         _stale_replay_vetoed,
@@ -1030,6 +1031,10 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         # The session withheld the pin at spawn and runs on the backend default;
         # the pin is kept only for a re-upgrade (``_settle_session_model``), so
         # the row bills what served, as the cron path blanks a refused pin.
+        _crew_model = provider_active_model(client)
+    elif patrol_swap_owed(slot, client):
+        # A patrol turn ran on ``agent.role_models.patrol`` while the pin stays the
+        # chat's own (the swap never writes slot.model), so the row bills what served.
         _crew_model = provider_active_model(client)
     else:
         _crew_model = slot.model

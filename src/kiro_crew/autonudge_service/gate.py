@@ -1505,6 +1505,7 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
                 _PATROL_BACKSTOP_SECS,
             )
         floor_reached = monitor.quiet_streak >= _quiet_floor(loop, monitor)
+        self._floor_check_woke.discard(loop.id)  # the check below sets it again
         if (
             floor_reached
             and backstop == "clear"
@@ -1542,6 +1543,7 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
             # Two counters carry the same owed-charge shape through the same fire
             # cycle. They belong in one structure rather than a third set later.
             self._pending_floor_tick.add(loop.id)
+            self._floor_decided.add(loop.id)  # this process knows what earned it
             # And durably, because that claim is in memory while the reset above
             # is not: a process that stops between this decision and the turn
             # landing keeps the reset, so the next tick reads the subject as calm

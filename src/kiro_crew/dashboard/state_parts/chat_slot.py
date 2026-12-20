@@ -278,6 +278,7 @@ class _ChatSlot:
         "_refusal_fallback_attempted",
         "_refusal_pick_gen",
         "_refusal_client_pick_epoch",
+        "_patrol_swap",
         "replays",
         "_model_access_fallback_used",
         "_model_access_swap_unserved",
@@ -783,6 +784,7 @@ class _ChatSlot:
     _refusal_fallback_attempted: bool
     _refusal_pick_gen: int
     _refusal_client_pick_epoch: int
+    _patrol_swap: Any
     replays: RecoveryReplays
     _model_access_fallback_used: bool
     _model_access_swap_unserved: bool

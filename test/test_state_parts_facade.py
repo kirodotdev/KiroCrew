@@ -467,6 +467,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_background_waits": ("value", "0"),
     "_buffers": ("type", "kiro_crew.dashboard.slot_buffers.SlotBufferCoordinator"),
     "_carried_ttft_clock": ("value", "None"),
+    "_patrol_swap": ("value", "None"),
     "_prev_turn_ctx_used": ("value", "0"),
     "_prev_turn_ctx_session": ("value", "''"),
     "_prev_turn_ended_at": ("value", "0.0"),

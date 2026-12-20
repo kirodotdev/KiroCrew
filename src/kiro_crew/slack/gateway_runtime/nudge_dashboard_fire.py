@@ -333,12 +333,37 @@ async def _fire_dashboard_nudge(
             visible = f"{_terminal_line}\n\n{visible}"
     else:
         visible = tagged
+    # Routine patrol, classed from Kiro Crew's own wake text before the turn starts:
+    # the turn may run on ``agent.role_models.patrol`` (``conductor_patrol_model``).
+    from kiro_crew import conductor_patrol_model
+
+    # A quiet-floor turn stays off it when its code check woke it for an item, or
+    # when this process did not decide it (owed from before a restart). The marks
+    # are cleared only once the turn is delivered, so a refused retry is judged
+    # the same way.
+    _svc = self.autonudge_svc
+    _floor_turn = loop.id in getattr(_svc, "_pending_floor_tick", ())
+    _patrol_wake = self._work_ledger_wake_loop(
+        loop, wake_message
+    ) and conductor_patrol_model.routine_patrol_wake(
+        wake_text=_wake_text,
+        terminal_line=_terminal_line,
+        floor_check_woke=loop.id in getattr(_svc, "_floor_check_woke", ())
+        or (_floor_turn and loop.id not in getattr(_svc, "_floor_decided", ())),
+    )
     # Deferred import for the cycle the steer path documents.
     from kiro_crew.dashboard import session_deliver
 
     async def _start_turn() -> MonitorDispatchResult:
         return await self._start_dashboard_wake_turn(
-            loop, slot, wake_message, tagged, visible, trigger_text, _fired_generation
+            loop,
+            slot,
+            wake_message,
+            tagged,
+            visible,
+            trigger_text,
+            _fired_generation,
+            patrol_wake=_patrol_wake,
         )
 
     # The session picks idle vs running: an idle slot runs the wake through the
@@ -389,12 +414,16 @@ async def _start_dashboard_wake_turn(
     visible: str,
     trigger_text: str | None,
     fired_generation: int,
+    *,
+    patrol_wake: bool = False,
 ) -> MonitorDispatchResult:
     """Start *loop*'s wake turn on idle *slot*: the fire's turn starter.
 
     ``session_deliver.deliver`` calls it for an idle slot. *tagged* is the
     prompt, *visible* the nudge row, and *fired_generation* the config
-    generation the fire snapshotted with the message.
+    generation the fire snapshotted with the message. *patrol_wake* says the
+    fire classed the wake as routine patrol, so the turn may run on the patrol
+    model.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard.chat import (
@@ -587,6 +616,10 @@ async def _start_dashboard_wake_turn(
     # every self-wake fire passes its true generation here.
     run_kwargs["_directive_loop_gen"] = fired_generation
     run_kwargs["_skill_trigger_text"] = trigger_text
+    if patrol_wake:
+        # Only this fire sets it, so a recovery, a person's message or any other
+        # producer's turn never runs on the patrol model.
+        run_kwargs["_patrol_wake"] = True
     # Automation wake text is context, not the owner's words, so the whole prompt
     # goes out as injected context and a picture it names stays a path.
     run_kwargs["_text_injected"] = True

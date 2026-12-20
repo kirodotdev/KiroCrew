@@ -19,7 +19,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_last_turn_model_refused_loop_id``, ``_last_turn_structural_terminal``,
 ``_last_turn_structural_terminal_loop_gen``, ``_last_turn_structural_terminal_loop_id``,
 ``_model_access_fallback_used``, ``_model_access_swap_unserved``, ``_native_subagent_output``,
-``_native_subagent_tracker``, ``_notice_segment_cut``, ``_pending_steers``, ``_pending_subagent_failures``,
+``_native_subagent_tracker``, ``_notice_segment_cut``, ``_patrol_swap``, ``_pending_steers``, ``_pending_subagent_failures``,
 ``_pending_synthesis``, ``_poisoned_reset_used``, ``_posttoken_retry_used``,
 ``_prestream_exhausted_cycles``, ``_prev_turn_ctx_session``, ``_prev_turn_ctx_used``, ``_prev_turn_ended_at``, ``_promise_only_retries``, ``_prompt_busy_retries``,
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
@@ -213,6 +213,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # time: a pick through a session alias moves the client epoch without
     # touching this slot's generation, and the restore must see it.
     self._refusal_client_pick_epoch = 0
+    # The patrol-model swap a routine patrol turn made (agent.role_models.patrol,
+    # ``chat_turn.patrol_model.PatrolSwap``), kept until the chat's own model is
+    # back. None when the session runs its own model.
+    self._patrol_swap = None
     #: The recovery replays this slot queued for itself -- the model-access
     #: swap, the lost-session reconnect, the image-history recovery, the
     #: content-filter retry and the auto-continuations -- each with the queue

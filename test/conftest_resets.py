@@ -1232,6 +1232,7 @@ def _reset_live_execution_records():
             ("kiro_crew.subagent_persistence", "_LIVE_RUN_STATES"),
             ("kiro_crew.subagent_persistence_layout", "_LIVE_CLEANUP_IDENTITIES"),
             ("kiro_crew.running_bot_turns", "_RUNNING"),
+            ("kiro_crew.conductor_patrol_model", "_ACTIVE"),
             ("kiro_crew.apps.sandboxed_child_host", "_REGISTRY"),
         ):
             module = sys.modules.get(name)

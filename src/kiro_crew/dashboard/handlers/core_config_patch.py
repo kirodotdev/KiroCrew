@@ -528,7 +528,8 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 pending = await _revalidate_role_pin_evidence(value, request, backend=pin_backend)
                 if pending:
                     return _deny(pending, f"{path_key}={value}")
-                reason = validate_fn(value, request, provider, backend=pin_backend)
+                folds = {"wire_folds": True} if spec.get("wire_folds") else {}
+                reason = validate_fn(value, request, provider, backend=pin_backend, **folds)
             else:
                 provider = await asyncio.to_thread(_active_provider_name)
                 reason = validate_fn(value, request, provider)

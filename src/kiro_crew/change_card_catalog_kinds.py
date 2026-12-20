@@ -306,6 +306,8 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         "agent.role_efforts.subagent_light",
         "agent.role_models.background",
         "agent.role_models.optimizer",
+        # Which model a chat's routine patrol turns run on; it reaches no new tool.
+        "agent.role_models.patrol",
         "agent.role_models.subagent",
         "agent.role_models.subagent_light",
         # The task-kind roles: a value only changes which model a kind runs on,

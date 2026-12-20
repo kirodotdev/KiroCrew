@@ -28,6 +28,7 @@ from kiro_crew.config import live
 from kiro_crew.dashboard.chat_delivery_turn_probes import (
     _engine_has_no_prompt,
     _native_turn_running,
+    _patrol_turn_running,
     hold_until_prompt_in_flight,
 )
 from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY, paste_meta
@@ -647,9 +648,10 @@ async def steer_into_running_turn(
         else:
             logger.info("no prompt in flight for slot %s; queueing instead of steering", slot.key)
         return STEER_UNAVAILABLE
-    if getattr(slot, "_compact_command_turn", False) is True:
-        # The turn IS a manual /compact: no prompt runs that a steer could join.
-        logger.info("slot %s is compacting; queueing instead of steering", slot.key)
+    if getattr(slot, "_compact_command_turn", False) is True or _patrol_turn_running(slot.key):
+        # The turn IS a manual /compact, so no prompt runs that a steer could join, or
+        # it runs on the patrol model, which answers no person, peer or other wake.
+        logger.info("slot %s is compacting or on patrol; queueing instead of steering", slot.key)
         return STEER_UNAVAILABLE
 
     # Register as pending BEFORE the await: ``steer()`` suspends on

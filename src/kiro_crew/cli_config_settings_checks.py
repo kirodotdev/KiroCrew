@@ -176,11 +176,9 @@ def _unread_role_error(parts: list[str]) -> str | None:
     """
     if len(parts) != 3 or parts[0] != "agent" or parts[1] not in ("role_models", "role_efforts"):
         return None
-    from kiro_crew.config.sections import BOT_BACKGROUND_ROLE, ROLE_MODEL_KEYS
+    from kiro_crew.config.sections import ROLE_EFFORT_KEYS, ROLE_MODEL_KEYS
 
-    roles = ROLE_MODEL_KEYS
-    if parts[1] == "role_efforts":
-        roles = (*ROLE_MODEL_KEYS, BOT_BACKGROUND_ROLE)
+    roles = ROLE_EFFORT_KEYS if parts[1] == "role_efforts" else ROLE_MODEL_KEYS
     if parts[2] in roles:
         return None
     return "not a role the loader reads; roles: " + ", ".join(roles)

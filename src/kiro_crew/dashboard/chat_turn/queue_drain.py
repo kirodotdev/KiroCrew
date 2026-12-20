@@ -1823,7 +1823,9 @@ async def _start_next_queued_turn(
     # wake id, skip the stale-wake guard, and remove a paused loop record a
     # person kept. Read from the live entry only (the entry carries a `kind`, so
     # it never persists), so forged wake authority cannot ride in from disk.
-    if is_automation_notice:
+    # A patrol-model hand-off's rerun of its wake carries the same marks
+    # (``chat_turn.patrol_model._wake_provenance``).
+    if is_automation_notice or is_recovery:
         for item in consumed:
             _meta = item.get("meta")
             if isinstance(_meta, dict) and _meta.get(REFUSAL_SELF_WAKE_META_KEY) is True:
@@ -1831,6 +1833,11 @@ async def _start_next_queued_turn(
                 _loop_id = _meta.get(REFUSAL_WAKE_LOOP_ID_META_KEY)
                 if isinstance(_loop_id, str) and _loop_id:
                     _run_kwargs["_directive_loop_id"] = _loop_id
+                    # The rerun's own wake cycle names the generation it fired at.
+                    _cycle = _run_kwargs.get("_recovered_wake")
+                    if isinstance(_cycle, (list, tuple)) and len(_cycle) == 2:
+                        if _cycle[0] == _loop_id and isinstance(_cycle[1], int):
+                            _run_kwargs["_directive_loop_gen"] = _cycle[1]
                 break
     # Shared Crew: the drained turn is charged to the person who queued it, read
     # from the server-stamped author on the entries. Entries restored from disk

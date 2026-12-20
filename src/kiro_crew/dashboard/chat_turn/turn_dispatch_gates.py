@@ -60,6 +60,7 @@ if TYPE_CHECKING:
         _turn_approval_mode,
     )
     from kiro_crew.dashboard.chat_turn.model_fallback import _probe_fallback_restore_for_slot
+    from kiro_crew.dashboard.chat_turn.patrol_model import apply_patrol_model
     from kiro_crew.dashboard.chat_turn.prompt_assembly import (
         _checklist_resync,
         _expand_dollar_skills,
@@ -580,6 +581,11 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             prompt=full_message,
             retried=bool(regenerate_hint),
         )
+
+    # A routine patrol wake runs on ``agent.role_models.patrol`` when that is set, and a
+    # swap an earlier patrol turn left is put back first. Before the effort below,
+    # since a ``set_model`` can re-apply a stored level.
+    await apply_patrol_model(turn)
 
     # The session's effort for this turn's kind: a Bot's thread runs a turn no
     # person sent at the background role effort. After the fallback restore and

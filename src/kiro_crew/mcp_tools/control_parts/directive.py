@@ -102,6 +102,10 @@ def _emit_directive(kind: str, args: dict[str, Any], human: str, *, after_text: 
         )
     except Exception:
         reply = None
+    if isinstance(reply, dict) and reply.get("code") == "patrol_handoff":
+        # Refused on a patrol-model turn (``conductor_patrol_model``): nothing was
+        # parked, so the model gets the refusal and no marker to apply.
+        return f"Error: {reply.get('error') or 'refused on a patrol turn'}"
     if after_text and isinstance(reply, dict) and reply.get("turn_wrote_text") is True:
         out = f"{human} {after_text}{out[len(human):]}"
     # POSITIVE PROVENANCE: this is the one place a real marker is produced, so it
