@@ -380,7 +380,7 @@ def _has_text_writers(db: sqlite3.Connection) -> bool:
     """Whether the library records entity text writers (a read-only old one may not)."""
     return (
         db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entity_text_writers'"
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'entity_text_writers'"
         ).fetchone()
         is not None
     )
@@ -396,7 +396,7 @@ def text_writer_audiences(db: sqlite3.Connection, item_id: str) -> set[str]:
 
     ``''`` (Global) only for a stored item with a Global holder, or with no
     holder at all. A missing item, or a holder whose source row is gone, is
-    :data:`UNKNOWN_WRITER`: the item's audience can no longer be told, so its
+    :data:`UNKNOWN_WRITER`: nothing records the item's audience, so its
     text stays hidden from bounded readers.
     """
     row = db.execute("SELECT source_id FROM items WHERE id = ?", (item_id,)).fetchone()

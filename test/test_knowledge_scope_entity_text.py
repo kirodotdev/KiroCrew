@@ -215,7 +215,7 @@ def test_an_alias_a_bot_document_added_stays_hidden_after_its_source_goes(tmp_pa
 
 
 def test_text_from_a_document_whose_source_is_gone_reads_as_hidden(tmp_path):
-    """A writer whose audience can no longer be told is not recorded as Global."""
+    """A writer whose audience is unknown is not recorded as Global."""
     store = KnowledgeStore(str(tmp_path / "knowledge.db"))
     try:
         g = store.add_source("Global docs", "local_folder", "/g")
