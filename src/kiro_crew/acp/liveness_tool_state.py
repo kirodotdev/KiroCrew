@@ -83,6 +83,10 @@ class ToolCallState:
     # or overlap with another shell call can never later become safe merely
     # because an oracle generation was retired or a sibling exited.
     shell_cleanup_disqualified: bool = False
+    # Sticky: the oracle saw another session on this call's runtime at least once,
+    # so the call's shell root must name this session to be signalled
+    # (``liveness_cleanup._ShellCleanupMixin._root_names_this_session``).
+    shell_cleanup_shared: bool = False
     # ``boottime_now()`` at EVENT_TOOL_CALL — the SAME clock /proc dates process
     # start times against, so a child's start can be compared to its dispatch
     # without mixing clocks (see :func:`boottime_now`). Separate from

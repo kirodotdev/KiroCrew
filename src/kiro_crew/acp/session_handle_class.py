@@ -521,6 +521,7 @@ class AcpSessionHandle:
         self._oracle = LivenessOracle(
             sample_min_secs=self._watchdog.wellness_sample_secs,
             cleanup_tenancy=lambda: self._runtime.session_tenancy(self._session_id),
+            cleanup_session_id=lambda: self._session_id,
             sandbox_wrapped_by_crew=lambda: self._runtime.sandbox_wrapped_by_crew,
             engine_is_child=lambda: self._runtime.engine_is_child,
             server_launches=self._remote_flat_launches,

@@ -298,7 +298,8 @@ async def _is_stale(self: AcpRuntime) -> str | None:
 def session_tenancy(self: AcpRuntime, session_id: str) -> int | None:
     """Registered-session count only when *session_id* is a proven tenant.
 
-    Process cleanup needs a positive exclusivity statement. A session whose
+    Process cleanup needs a positive count: one, or more when the shell root
+    names its session (``liveness_cleanup.HARNESS_SESSION_ENV``). A session whose
     ``session/new`` or ``session/load`` is still running may already have
     spawned children before its queue is registered. A timed-out start collector
     represents the same window after its caller left. A native backend subagent

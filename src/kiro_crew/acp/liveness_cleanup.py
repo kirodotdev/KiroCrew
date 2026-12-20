@@ -1,8 +1,9 @@
 """Signal authority over a stalled shell tool's process tree.
 
 :class:`_ShellCleanupMixin` is the half of :class:`~kiro_crew.acp.liveness.LivenessOracle`
-that decides which processes a tool-stall recovery may signal: the exclusive-tenancy
-probe, the harness lineage proof (:class:`_CleanupLineage`) and
+that decides which processes a tool-stall recovery may signal: the tenancy probe, the
+session attribution a shared runtime needs (:data:`HARNESS_SESSION_ENV`), the harness
+lineage proof (:class:`_CleanupLineage`) and
 :meth:`~_ShellCleanupMixin.stalled_shell_tree`, the leaf-first ``(pid, start_id)``
 snapshot. The oracle's matcher records the tracked shell and its start identity; every
 read here fails closed. :mod:`kiro_crew.acp.liveness` re-exports every name here.
@@ -20,11 +21,19 @@ from kiro_crew.acp.liveness_proc import (
     DarwinProcessBackend,
     strict_descendants,
     strict_direct_children,
+    strict_environ_value,
 )
 from kiro_crew.acp.liveness_tool_state import ToolCallState
 
 #: The facade's logger: a record from this module keeps the name ``kiro_crew.acp.liveness``.
 logger = logging.getLogger("kiro_crew.acp.liveness")
+
+#: The variable kiro-cli sets, to the ACP session id, on each command its shell tool
+#: runs. On a runtime several sessions share it is what ties a shell root to one of
+#: them; the host memory guard reads the same variable to name a tree's chat
+#: (``session_memory_guard.SHELL_TOOL_MARKERS``). A harness that sets none leaves a
+#: shared runtime's shell call with no cleanup targets.
+HARNESS_SESSION_ENV = "KIRO_SESSION_ID"
 
 
 @dataclass(frozen=True)
@@ -52,25 +61,70 @@ class _ShellCleanupMixin:
     _tracked_child_start_id: str | None
     _tracked_tool: ToolCallState | None
     _cleanup_tenancy: Callable[[], int | None] | None
+    _cleanup_session_id: Callable[[], str | None] | None
     _sandbox_wrapped_by_crew: Callable[[], bool] | None
     _engine_is_child: Callable[[], bool] | None
     _cleanup_lineage: _CleanupLineage | None
 
-    def _cleanup_has_exclusive_tenancy(self) -> bool:
-        """Whether this runtime positively reports exactly one session."""
+    def _cleanup_tenant_count(self) -> int | None:
+        """How many sessions this runtime positively reports, or None when it cannot say."""
         if self._cleanup_tenancy is None:
-            return False
+            return None
         try:
             count = self._cleanup_tenancy()
         except Exception:
             logger.debug("liveness: cleanup tenancy probe failed", exc_info=True)
-            return False
-        return type(count) is int and count == 1
+            return None
+        return count if type(count) is int and count >= 1 else None
 
-    def _observe_cleanup_tenancy(self, tool: ToolCallState) -> None:
-        """Permanently deny this call's cleanup after any non-exclusive view."""
-        if not self._cleanup_has_exclusive_tenancy():
+    def _observe_cleanup_tenancy(self, tool: ToolCallState) -> bool:
+        """Latch what this view of the runtime's tenancy means for *tool*'s cleanup.
+
+        An unreadable count denies it for good: a tenant the count cannot see (a
+        session still starting, a native subagent, an unanswered teardown) may have
+        started the match. A count above one marks the call shared for good, so from
+        then on its root must name this session (:meth:`_root_names_this_session`);
+        a co-tenant leaving later does not make a match it could have started ours.
+        Returns whether the call may still have cleanup authority.
+        """
+        count = self._cleanup_tenant_count()
+        if count is None:
             tool.shell_cleanup_disqualified = True
+        elif count > 1:
+            tool.shell_cleanup_shared = True
+        return not tool.shell_cleanup_disqualified
+
+    def _cleanup_session(self) -> str | None:
+        """This session's ACP id from the caller, or None when it cannot attest one."""
+        if self._cleanup_session_id is None:
+            return None
+        try:
+            session = self._cleanup_session_id()
+        except Exception:
+            logger.debug("liveness: cleanup session probe failed", exc_info=True)
+            return None
+        return session if isinstance(session, str) and session else None
+
+    def _root_names_this_session(self, tool: ToolCallState, pid: int) -> bool:
+        """Whether *pid* may be *tool*'s root as far as the runtime's sessions go.
+
+        A call that never saw a co-tenant needs nothing more. A shared one needs
+        the harness's own word: *pid*'s exec-time environment holds exactly one
+        :data:`HARNESS_SESSION_ENV`, equal to this session's id. Only ``/proc``
+        exposes that environment to this reader, so a shared call on macOS, or on a
+        host without procfs, has no root. A co-tenant's command that sets the
+        variable to this session's id and execs the exact command text in place is
+        the one case it cannot tell apart; such a process ends only that
+        co-tenant's own work.
+        """
+        if not tool.shell_cleanup_shared:
+            return True
+        if self._darwin is not None or not os.path.isdir(self._proc):
+            return False
+        session = self._cleanup_session()
+        if session is None:
+            return False
+        return strict_environ_value(self._proc, pid, HARNESS_SESSION_ENV) == session
 
     def _crew_sandbox_wrap_status(self) -> bool | None:
         """Trusted runtime wrapper fact, or None when the caller cannot attest it."""
@@ -165,7 +219,11 @@ class _ShellCleanupMixin:
 
         This is cleanup authority, not another liveness verdict, so every
         uncertainty fails closed. The tool must have retained exact-command
-        attribution on an exclusively single-session runtime. Its root must be
+        attribution on a runtime whose tenancy was readable at every look. On a
+        runtime it ever saw shared with another session, the root's exec-time
+        environment must also name this session, read before the first subtree
+        read and again after the second, each read followed by a root
+        start-identity check (:meth:`_root_names_this_session`). Its root must be
         the direct child of the identity-pinned harness: normally the runtime
         itself, or the sole child of Kiro Crew's Linux namespace launcher; on
         the KAS relay route, the relay's sole engine child below that. The
@@ -186,8 +244,7 @@ class _ShellCleanupMixin:
         tracked_tool = self._tracked_tool
         if tracked_tool is None or tracked_tool.shell_cleanup_disqualified:
             return []
-        if not self._cleanup_has_exclusive_tenancy():
-            tracked_tool.shell_cleanup_disqualified = True
+        if not self._observe_cleanup_tenancy(tracked_tool):
             return []
         root = self._tracked_child
         root_start = self._tracked_child_start_id
@@ -197,6 +254,7 @@ class _ShellCleanupMixin:
             or root_start is None
             or lineage is None
             or runtime_pid != lineage.runtime_pid
+            or not self._root_names_this_session(tracked_tool, root)
             or platform_compat.get_process_start_id(root) != root_start
             or not self._cleanup_lineage_is_current(lineage, root)
         ):
@@ -216,6 +274,7 @@ class _ShellCleanupMixin:
         if (
             descendants_again is None
             or set(descendants_again) != set(descendants)
+            or not self._root_names_this_session(tracked_tool, root)
             or platform_compat.get_process_start_id(root) != root_start
             or not self._cleanup_lineage_is_current(lineage, root)
         ):
