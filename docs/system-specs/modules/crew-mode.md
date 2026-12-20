@@ -3864,7 +3864,21 @@ view: a stage opened for another of its sessions closes the older one.
   wording and the review ride only while `agent.crew_panel` mounts the page tools
   (`goal_reminder._page_tools_on`, off when unreadable); without them the daily
   reminder keeps its readings-led chat message, since there is no page to put
-  them on.
+  them on. A Bot whose chat mounts the work ledger
+  (`member_mate_tools.member_has_ledger_tools`) also gets, before it goes on
+  with its next task, the count of its open items
+  (`goal_reminder.open_item_count`; the store skips an unreadable item file, and
+  the count is left out only when the store raises) and
+  `goal_reminder.daily_retro`: a review of how it worked since the last reminder, read from the ledger and
+  from its own chat history (`search_chat_history`, `get_chat_session`, which
+  reach past its context window), looking for a stale or unanswered item acted
+  on late, a quiet turn that showed text, a ruling that replaced an earlier one
+  by mistake, a message to someone else with a wrong line, link or name, and
+  something told to the user that was wrong; one `learn_add` lesson per real
+  mistake when the chat mounts `learn_add`
+  (`member_mate_tools.member_has_learn_tool`), otherwise each lesson listed in
+  the reminder's one thread message. The review writes no text of its own: a mistake that reached the user
+  goes into the reminder's one thread message.
 - the **`crewmate.memory` card** (`propose_memory_changes`, `change_card_memory.py`):
   how a Bot cleans up its own facts, experiences and lessons on the user's word. It reads
   them first with `memory_list` (`POST /api/member/self/memory/list`,
