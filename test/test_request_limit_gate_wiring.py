@@ -641,7 +641,7 @@ async def test_a_wait_shorter_than_the_cool_down_ends_the_turn_unsent(gate, tmp_
 
     state = _state(tmp_path, monkeypatch)
     monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
-    monkeypatch.setattr(rlg, "wait_secs", lambda: 1.0)
+    monkeypatch.setattr(rlg, "wait_secs", lambda: 1.0)  # flake-ok: a test clock, no real wait
     slot = state.get_or_create_slot("s1")
     slot._titled = True
     sent = await _throttled_once(state, slot)
@@ -660,7 +660,7 @@ async def test_a_cool_down_that_grows_past_the_wait_during_the_backoff_ends_the_
 
     state = _state(tmp_path, monkeypatch)
     monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
-    monkeypatch.setattr(rlg, "wait_secs", lambda: 300.0)
+    monkeypatch.setattr(rlg, "wait_secs", lambda: 300.0)  # flake-ok: a test clock, no real wait
     slot = state.get_or_create_slot("s1")
     slot._titled = True
 
@@ -684,7 +684,7 @@ async def test_with_the_gate_off_a_short_wait_keeps_the_attempts_of_main(
     state = _state(tmp_path, monkeypatch)
     monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
     monkeypatch.setattr(rlg, "gate_enabled", lambda: False)
-    monkeypatch.setattr(rlg, "wait_secs", lambda: 1.0)
+    monkeypatch.setattr(rlg, "wait_secs", lambda: 1.0)  # flake-ok: a test clock, no real wait
     slot = state.get_or_create_slot("s1")
     slot._titled = True
     assert await _throttled_once(state, slot) == ["hello", "hello"]
