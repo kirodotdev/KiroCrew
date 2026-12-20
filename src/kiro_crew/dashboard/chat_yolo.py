@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import threading
 import time
 from contextlib import contextmanager
@@ -100,6 +99,10 @@ class _Store:
         self.trust_of: Callable[[str], bool] | None = None
         #: Whether the last record write kept what memory holds.
         self.saved = True
+        #: :attr:`gen` as the last write that kept memory read it: a change since
+        #: (:attr:`gen` moved on) is not on disk yet. -1 until the first such write
+        #: after the boot armed the store, so no generation reads as saved before it.
+        self.saved_gen = -1
         #: Serialises the record writes, which run outside :attr:`lock` so a slow
         #: disk never holds the lock the tool gate and the watch take on the loop.
         self.write_lock = threading.Lock()
@@ -113,6 +116,26 @@ class _Store:
 
 
 _store = _Store()
+
+
+class Saved:
+    """Whether one request's own record writes kept its change (``saved=``).
+
+    The caller that answers the request passes one and reads :attr:`ok` for the
+    not-saved notice, so the notice names this request's writes, not whichever
+    change wrote last (:func:`last_write_saved`). A request that wrote nothing
+    stays ``ok``.
+    """
+
+    __slots__ = ("ok",)
+
+    def __init__(self) -> None:
+        self.ok = True
+
+
+def _note(saved: Saved | None, ok: bool) -> None:
+    if saved is not None and not ok:
+        saved.ok = False
 
 
 @contextmanager
@@ -382,7 +405,12 @@ def _ttl() -> tuple[int, bool]:
 
 
 def arm(
-    session: str, slot: str, *, pick: int = 0, current: Callable[[], bool] | None = None
+    session: str,
+    slot: str,
+    *,
+    pick: int = 0,
+    current: Callable[[], bool] | None = None,
+    saved: Saved | None = None,
 ) -> bool:
     """Turn on YOLO for *session* only. Returns whether it is on.
 
@@ -393,8 +421,9 @@ def arm(
     refused turns nothing on and answers False, which the caller reports as a
     refusal to retry. *pick* is the generation of the chat pick that asks;
     *current*, read under the lock just before the grant goes in, refuses a pick a
-    newer one replaced. MAY BLOCK (the audit and the record write): call it off the
-    event loop.
+    newer one replaced. *saved* learns whether this arm's own writes kept what it
+    left (a refused audit writes nothing). MAY BLOCK (the audit and the record
+    write): call it off the event loop.
     """
     if not session or not per_chat_available():
         return False
@@ -437,7 +466,9 @@ def arm(
         _store.grants[session] = grant
         _changed()
 
-    return _commit_then_publish(lambda: {**_store.grants, session: grant}, _still, _publish)
+    return _commit_then_publish(
+        lambda: {**_store.grants, session: grant}, _still, _publish, saved=saved
+    )
 
 
 def end(
@@ -446,11 +477,13 @@ def end(
     reason: str = "picked",
     unless: Callable[[], bool] | None = None,
     after_pick: int | None = None,
+    saved: Saved | None = None,
 ) -> bool:
     """End *session*'s per-chat YOLO. Returns whether one was live. Never raises.
 
     Read under the lock, both keep the grant: *unless* when it answers True, and
     *after_pick* (the ending pick's generation) when a newer pick armed the grant.
+    *saved* learns whether this end's own write is on disk.
     """
     with _store.lock:
         if unless is not None and unless():
@@ -469,14 +502,16 @@ def end(
             # Before the boot read the previous record: the ``ends`` bump fences the
             # restore in this process, and the chat's row leaves the record too, so a
             # crash before the restore runs does not bring this chat's YOLO back.
-            _drop_unread_record(reason=reason, session=session)
+            _note(saved, _drop_unread_record(reason=reason, session=session))
+        elif armed:
+            _note_unsettled(saved)
         return False
-    _flush()
+    _note(saved, _flush())
     _audit("mode_change:yolo", "disabled", f"{grant.slot}, scope:chat, reason:{reason}")
     return True
 
 
-def end_all(*, reason: str, off_thread: bool = False) -> int:
+def end_all(*, reason: str, off_thread: bool = False, saved: Saved | None = None) -> int:
     """End every chat's own YOLO and keep YOLO per chat on. Returns how many ended.
 
     A mode picked for every chat (``/api/chat/mode`` with no chat) ends them, as it
@@ -485,7 +520,8 @@ def end_all(*, reason: str, off_thread: bool = False) -> int:
     restore read before it commits nothing. A grant a newer pick in one chat armed
     while an older pick for every chat was still running is ended too: the revoke
     wins (fewer grants, never more). *off_thread* moves the record write to a
-    worker, for a caller on the event loop. Never raises.
+    worker, for a caller on the event loop. *saved* learns whether the writes made
+    here, not on a worker, are on disk. Never raises.
     """
     with _store.lock:
         ended = _clear_all_locked()
@@ -501,14 +537,32 @@ def end_all(*, reason: str, off_thread: bool = False) -> int:
                 target=_drop_unread_record, kwargs={"reason": reason}, daemon=True
             ).start()
         else:
-            _drop_unread_record(reason=reason)
+            _note(saved, _drop_unread_record(reason=reason))
     if not ended:
+        if armed and not off_thread:
+            _note_unsettled(saved)
         return 0
     if not off_thread:
-        _flush()
+        _note(saved, _flush())
     for grant in ended:
         _audit("mode_change:yolo", "disabled", f"{grant.slot}, scope:chat, reason:{reason}")
     return len(ended)
+
+
+def _note_unsettled(saved: Saved | None) -> None:
+    """A revoke that changed nothing: answer by whether the record holds memory now.
+
+    An earlier change (often this same revoke, sent again, or one still writing) may
+    be in memory but not on disk, so the repeat is not answered as saved on the
+    strength of having written nothing. It only reads: the change that is still
+    unsaved is the one that writes, so no second write of the same state can fail and
+    remove a record the first one saved. Read under the writer lock, so a write still
+    running settles first. Called with the lock NOT held.
+    """
+    with _writing():
+        with _store.lock:
+            settled = not _store.armed or (_store.saved and _store.saved_gen == _store.gen)
+    _note(saved, settled)
 
 
 def _clear_all_locked() -> list[ChatGrant]:
@@ -554,13 +608,14 @@ def _on_policy_deny() -> None:
         ).start()
 
 
-def set_available(on: bool, *, reason: str = "settings") -> bool:
+def set_available(on: bool, *, reason: str = "settings", saved: Saved | None = None) -> bool:
     """Turn per-chat YOLO on or off in Settings. Returns whether it is now as asked.
 
     Off ends every chat's grant, takes effect at once and is then written. On is
     saved before it is published (:func:`_commit_then_publish`): a write the disk
     refused, or an off that came while it wrote (the ``offs`` fence, as an arm
-    reads it), leaves it off and answers False.
+    reads it), leaves it off and answers False. *saved* learns whether this
+    change's own writes are on disk.
     """
     if on:
         with _store.lock:
@@ -573,7 +628,11 @@ def set_available(on: bool, *, reason: str = "settings") -> bool:
             _changed()
 
         if not _commit_then_publish(
-            lambda: dict(_store.grants), lambda: _store.offs == fence, _publish, available=True
+            lambda: dict(_store.grants),
+            lambda: _store.offs == fence,
+            _publish,
+            available=True,
+            saved=saved,
         ):
             return False
         _audit("yolo_scope:chat", "enabled", f"reason:{reason}")
@@ -592,11 +651,12 @@ def set_available(on: bool, *, reason: str = "settings") -> bool:
         # Before the boot read the previous record: the restore is fenced by the
         # ``offs`` bump above, and the record goes too, so a crash before the
         # restore runs brings nothing back either.
-        _drop_unread_record()
+        _note(saved, _drop_unread_record())
     elif not changed:
+        _note_unsettled(saved)
         return True
     else:
-        _flush()
+        _note(saved, _flush())
     if not changed:
         return True
     _audit("yolo_scope:chat", "disabled", f"reason:{reason}")
@@ -605,17 +665,18 @@ def set_available(on: bool, *, reason: str = "settings") -> bool:
     return True
 
 
-def _drop_unread_record(*, reason: str = "", session: str = "") -> None:
+def _drop_unread_record(*, reason: str = "", session: str = "") -> bool:
     """Take an end's grants out of the record the boot has not read yet, durably.
 
-    Without *session* the whole record goes. With it, that chat's rows leave the
-    record and the rest is rewritten; a record it cannot read goes whole, and only
-    one that reads without such a row, or a lookup that finds no file, is left as it
-    is. A rewrite the disk refused removes the whole record instead, and so does
-    every later call while an earlier one left :func:`last_write_saved` False (the
-    record may still hold what that earlier change ended, a Settings off's
-    included): fewer grants after a restart, never more. A removal it refused leaves
-    that False.
+    Returns whether this call's change is on disk. Without *session* the whole
+    record goes. With it, that chat's rows leave the record and the rest is
+    rewritten; a record it cannot read goes whole (a removal whose directory sync
+    holds, also when the failed read already deleted the file), and only one that
+    reads without such a row is left as it is. A rewrite the disk refused removes the
+    whole record instead, and so does every later call while an earlier one left
+    :func:`last_write_saved` False (the record may still hold what that earlier
+    change ended, a Settings off's included): fewer grants after a restart, never
+    more. A removal it refused leaves that False.
     With *reason*, each kept grant it removes is audited as ended, as the restore
     would have audited it. It runs under the writer lock, which the restore holds
     until it armed the store (:func:`restore_at_boot`), and after the boot verdict, so
@@ -644,13 +705,9 @@ def _drop_unread_record(*, reason: str = "", session: str = "") -> None:
             removed = [g for g in rows if g.session not in left]
             if rewrite and not removed:
                 if body is not None:
-                    return  # this chat holds no kept grant
-                try:
-                    os.lstat(kept_grants.kept_dir() / kept_grants.CHAT_YOLO_RECORD)
-                except FileNotFoundError:
-                    return  # no record is left
-                except OSError:
-                    pass  # a lookup that failed may hide a record: remove it below
+                    return True  # this chat holds no kept grant
+                # Unread: a read that failed may have deleted the file without a
+                # directory sync, so the removal below runs, and syncs, either way.
             saved = rewrite and (
                 kept_grants.commit_then_publish(
                     kept_grants.CHAT_YOLO_RECORD,
@@ -668,9 +725,9 @@ def _drop_unread_record(*, reason: str = "", session: str = "") -> None:
             if not saved:
                 removed = []  # not cleared on disk: the not-saved notice says so, not an audit
     if armed:
-        _flush()
-        return
+        return _flush()
     _audit_kept_ended(removed, reason)
+    return saved
 
 
 def _remove_record_durably() -> bool:
@@ -732,6 +789,7 @@ def _commit_then_publish(
     publish: Callable[[], None],
     *,
     available: bool | None = None,
+    saved: Saved | None = None,
 ) -> bool:
     """Write the record a widening change leaves, then make the change. Returns whether it ran.
 
@@ -742,13 +800,18 @@ def _commit_then_publish(
     body was read. Before the boot read the previous record (:attr:`_Store.armed`),
     with no signing key, or with a write or sync the disk refused, nothing is
     published and the answer is False, so the caller reports a refusal the owner can
-    retry. Called with the store lock NOT held. MAY BLOCK (one write and two syncs).
+    retry. *saved* learns whether the record then matches memory. Called with the
+    store lock NOT held. MAY BLOCK (one write and two syncs).
     """
-    for _attempt in range(_COMMIT_ATTEMPTS):
-        outcome = _commit_once(held, still, publish, available)
-        if outcome is not None:
-            return outcome
-    _flush()  # given up: the record follows memory, not the last try's body
+    # One writer-lock hold for every try and the rollback after a refusal, so no
+    # reader of the record's state (:func:`_note_unsettled`) sees a refused change's
+    # body on disk while the lock is free.
+    with _writing():
+        for _attempt in range(_COMMIT_ATTEMPTS):
+            outcome = _commit_once(held, still, publish, available, saved)
+            if outcome is not None:
+                return outcome
+        _note(saved, _flush())  # given up: the record follows memory, not the last try's body
     return False
 
 
@@ -762,6 +825,7 @@ def _commit_once(
     still: Callable[[], bool],
     publish: Callable[[], None],
     available: bool | None,
+    saved: Saved | None = None,
 ) -> bool | None:
     """One try of :func:`_commit_then_publish`; ``None`` when another change came in between."""
     with _writing():
@@ -780,6 +844,7 @@ def _commit_once(
         with _store.lock:
             if outcome is True:
                 _store.saved = True
+                _store.saved_gen = gen + 1  # the one change *publish* made
                 return True
             refused = outcome is not kept_grants.STALE or not still()
         if not refused:
@@ -787,11 +852,11 @@ def _commit_once(
     # Refused (an end or an off since, or the disk said no) after the record may
     # already hold this change: write memory's state back, so no restart restores
     # a change that never went live.
-    _flush()
+    _note(saved, _flush())
     return False
 
 
-def _flush() -> None:
+def _flush() -> bool:
     """Make the record match memory, durably, before the change is reported. Never raises.
 
     For a change already in force (an end, an off, an expiry), through the same
@@ -802,15 +867,15 @@ def _flush() -> None:
     that leaves nothing to keep removes the record. A write or a sync the disk
     refused drops the record (an old one left in place could bring back a grant this
     change ended). Either, or every try finding a later change, leaves
-    :func:`last_write_saved` False, which the caller reports as the not-saved notice.
-    Called with :attr:`_Store.lock` NOT held.
+    :func:`last_write_saved` False and returns False, which the caller reports as the
+    not-saved notice. Called with :attr:`_Store.lock` NOT held.
     """
     with _writing():
         outcome: bool | None = kept_grants.STALE
         for _attempt in range(_COMMIT_ATTEMPTS):
             with _store.lock:
                 if not _store.armed:
-                    return
+                    return True
                 gen = _store.gen
             outcome = kept_grants.commit_then_publish(
                 kept_grants.CHAT_YOLO_RECORD,
@@ -826,6 +891,9 @@ def _flush() -> None:
             kept_grants.remove_record(kept_grants.CHAT_YOLO_RECORD)
         with _store.lock:
             _store.saved = outcome is True
+            if outcome is True:
+                _store.saved_gen = gen
+        return outcome is True
 
 
 def ended_unsynced(session: str) -> bool:
@@ -904,7 +972,12 @@ def mark_synced(sessions: set[str]) -> None:
 
 
 def last_write_saved() -> bool:
-    """Whether the last record write kept what memory holds (True before boot armed it)."""
+    """Whether the last record write kept what memory holds (True before boot armed it).
+
+    The record's state, never a request's answer: a caller deciding the not-saved
+    notice for its own change reads the :class:`Saved` it passed in, since another
+    change can write between its change and this read.
+    """
     with _store.lock:
         return _store.saved
 

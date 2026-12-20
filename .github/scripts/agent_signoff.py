@@ -110,7 +110,7 @@ def without_code(body: str) -> str:
 
     Only the plainest Markdown is read, so a misread keeps text and fails toward refusing, never
     toward hiding a real marker. A body holding anything ``_UNPLAIN_RE`` names, or an HTML
-    comment that runs past its line, is returned as it is. Otherwise only two shapes are code:
+    comment outside an inline span that runs past its line, is returned as it is. Otherwise only two shapes are code:
 
     - a fence opened at column 0, at the start of the body or after a blank line, and closed by
       a column-0 fence of the same character, at least as long, followed by nothing but spaces
@@ -142,16 +142,19 @@ def without_code(body: str) -> str:
                 i = close + 1
                 continue
         kept.append(line)
-        # An HTML comment left open past its line can end inside what looks like code, so a
-        # body with one is read whole.
-        if _comment_open_after(line, False):
-            return body or ""
         i += 1
     # A fence line left over is one GitHub may pair differently (it interrupts a paragraph, or
     # sits where a comment may have ended), so the body is read whole.
     if any(_FENCE_RE.match(line) for line in kept):
         return body or ""
-    return "\n".join(_without_spans(kept))
+    out = _without_spans(kept)
+    # An HTML comment left open past its line can end inside what looks like code, so a body
+    # with one is read whole. Read after the spans go: a span is taken out only when no `<`
+    # stands anywhere else in its paragraph, so its backtick opens before any comment could,
+    # and a `<!--` inside it is code, as GitHub shows it.
+    if any(_comment_open_after(line, False) for line in out):
+        return body or ""
+    return "\n".join(out)
 
 
 def _closing_fence(lines: list[str], start: int, fence: str) -> int | None:

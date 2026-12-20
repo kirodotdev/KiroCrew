@@ -4647,7 +4647,9 @@ the higher of its saved stop and this minimum, everywhere the stop is read.
 `PATCH /api/security/denied-commands/scope` refuses a named rule at a lower stop
 other than `off` with 409 `policy_min_stop`, Set all rules writes each rule's own
 minimum when it is higher, and the snapshot names each row's `scope_min`, which the
-Settings slider uses to snap up and show a lock line. It never turns a rule on and
+Settings slider uses to snap up and show a lock line, and its `scope_after` (the
+stop the row shows once Set all rules moved every rule to each stop, the strictest
+of every rule with its pattern), which the Set all rules dialog counts by. It never turns a rule on and
 never stops the owner turning one off: a policy that needs a rule on in every chat
 pins it with `commands`, which also takes its card away. Two tiers fold key by key
 to the higher stop, a key one tier names standing (the restriction class of

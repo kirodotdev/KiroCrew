@@ -193,6 +193,17 @@ class TestSensitiveChangeReviewComment:
         assert "started before agent sign-off was supported" in result.stdout, _proc_log(result)
         assert "Edit the PR title or body" in result.stdout
 
+    def test_a_malformed_marker_on_an_old_run_gets_no_fresh_run_guidance(
+        self, tmp_path: Path
+    ) -> None:
+        # The fresh run would name the malformed marker, so a fresh run is not the fix.
+        body = self.AGENT_BODY.replace("on_behalf_of=owner", "on_behalf_of=someone")
+        run = _run(400, "sensitive-change-review.yml", "pull_request_target", created_at="")
+        result, read = self._rerun(tmp_path, {400: run}, body=body)
+        assert result.returncode == 0, _proc_log(result)
+        assert f"repos/{REPO}/actions/runs/400/rerun" in read("rerun.txt"), _proc_log(result)
+        assert "started before agent sign-off was supported" not in result.stdout
+
     def test_a_body_too_large_for_the_environment_still_reaches_the_re_run(
         self, tmp_path: Path
     ) -> None:
