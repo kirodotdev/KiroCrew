@@ -847,6 +847,34 @@ async def test_two_first_wakes_at_once_take_one_place_under_the_session_ceiling(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_with_the_fabric_on_two_first_wakes_past_the_session_ceiling_both_start(
+    client, monkeypatch
+) -> None:
+    """The live-session ceiling only guards memory, so it is lifted where chats share
+    (``live_slot_cap``), as it is for a ``POST /v1/responses`` turn. The fixture's config
+    stub names no backend, so the gateway is told its chats share."""
+    from kiro_crew import limits_off
+
+    monkeypatch.setattr(limits_off, "_shares", lambda: True)
+    client.turn.release = asyncio.Event()
+    monkeypatch.setattr(bot_wake, "MAX_LIVE_SLOTS", client.state.live_slot_count() + 1)
+
+    answers = await await_until(
+        asyncio.gather(
+            _wake(client, BOT, body={"ref": "a"}), _wake(client, OTHER_BOT, body={"ref": "b"})
+        ),
+        what="both first wakes answering",
+    )
+
+    assert sorted(response.status for response, _ in answers) == [202, 202], answers
+    assert len([k for k in client.state._slots if k.startswith("resp-g-w")]) == 2
+    client.turn.release.set()
+    await async_wait_until(lambda: not bot_wake.wakes_of(client.state).pairs)
+    _no_wake_left(client)
+
+
+@pytest.mark.asyncio
 async def test_a_queued_turns_session_takes_its_predecessors_place(client, monkeypatch) -> None:
     client.turn.release = asyncio.Event()
     await _wake(client, body={"ref": "m1"})
