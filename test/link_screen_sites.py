@@ -85,6 +85,7 @@ DECLARED_SITES = frozenset(
         ("apps/builtins/auto_improvement/backend/clone_setup.py", "_retire_unsafe_clone"),
         ("apps/builtins/auto_improvement/backend/clone_setup.py", "_setup_safe_clone"),
         ("apps/builtins/auto_improvement/backend/pr_watchers.py", "setup_isolated_clone"),
+        ("apps/builtins/auto_improvement/spine/gate.py", "_junctions_leaving.ignore"),
         ("apps/builtins/auto_improvement/spine/pollute.py", "_hash_path"),
         ("apps/builtins/aws_control/backend/backup_parts/archive_inputs.py", "_add_tree"),
         (
@@ -167,6 +168,7 @@ DECLARED_SITES = frozenset(
         ("crewmate_worktree.py", "remove_run_worktree"),
         ("crewmate_worktree_disposable.py", "_holds_anything"),
         ("crewmate_worktree_disposable.py", "_own_git_folder"),
+        ("crewmate_worktree_history.py", "history_commits"),
         ("cron_inflight.py", "_read_own_file"),
         ("cron_inflight.py", "_readable_running_dir"),
         ("dashboard/appearances.py", "_pack_left_behind"),

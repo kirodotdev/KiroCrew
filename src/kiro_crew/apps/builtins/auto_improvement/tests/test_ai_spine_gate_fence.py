@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -34,7 +35,9 @@ from kiro_crew.apps.builtins.auto_improvement.spine.contracts import (
     Proposal,
 )
 from kiro_crew.apps.builtins.auto_improvement.spine.gate import Gate, self_clone_src
+from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.links import make_dir_link
 
 _SRC_BASE = "def f():\n    return 1  # bug\n"
 _SRC_FIX = "def f():\n    return 2\n"
@@ -323,6 +326,110 @@ class TestBugRun:
         assert fake.kwargs["base_src"] == main.parent / "linked__redbase" / "src"
         assert fake.base_has_git is False
         assert fake.base_files["src/pkg.py"] == _SRC_BASE
+
+    def test_a_junction_out_of_the_worktree_stays_a_link_in_the_red_base(
+        self, worktree, tmp_path
+    ) -> None:
+        # `copytree(symlinks=True)` copies a Windows junction's target as a real folder. One
+        # leading out of the worktree is made again as a link, which the cleanup removes
+        # without touching the target; one to another folder of the worktree is copied.
+        # On POSIX `make_dir_link` plants a symlink, which `symlinks=True` already keeps.
+        wt, _base = worktree
+        (wt / ".gitignore").write_text("node_modules/\n")
+        (wt / "packages" / "pkg").mkdir(parents=True)
+        (wt / "packages" / "pkg" / "index.js").write_text("module.exports = 1\n")
+        _git(wt, "add", "-A")
+        _git(wt, "commit", "-qm", "workspace")
+        base = _git(wt, "rev-parse", "HEAD")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "sentinel.txt").write_text("outside\n")
+        make_dir_link(wt / "test" / "fixtures", outside)
+        (wt / "node_modules").mkdir()
+        make_dir_link(wt / "node_modules" / "pkg", wt / "packages" / "pkg")
+        _apply_fix(wt)
+        seen: dict[str, Any] = {}
+        sentinel = os.path.realpath(outside / "sentinel.txt")
+
+        class _Look(_FakeBugGate):
+            def run(self, **kwargs: Any) -> BugGateResult:
+                root = Path(kwargs["base_src"]).parent
+                link = root / "test" / "fixtures"
+                seen["link"] = is_link_or_junction(link)
+                seen["target"] = os.path.realpath(link)
+                seen["copies"] = [
+                    p for p in root.rglob("sentinel.txt") if os.path.realpath(p) != sentinel
+                ]
+                seen["in_tree"] = (root / "node_modules" / "pkg" / "index.js").read_text()
+                return BugGateResult(passed=True, reason=BUG_FILED)
+
+        res = Gate(bug_gate=_Look()).run_bug(  # type: ignore[arg-type]
+            profile=_profile(_Allows(), bug_runner=object()), proposal=_proposal(wt), base_sha=base
+        )
+        assert res.reason == BUG_FILED
+        assert seen == {
+            "link": True,
+            "target": os.path.realpath(outside),
+            "copies": [],
+            "in_tree": "module.exports = 1\n",
+        }
+        assert not (wt.parent / "wt__redbase").exists()
+        assert (outside / "sentinel.txt").read_text() == "outside\n"
+
+    def test_a_junction_to_a_folder_it_sits_in_stays_a_link_in_the_red_base(self, worktree) -> None:
+        # `copytree` would walk such a Windows junction into itself until the copy fails.
+        wt, _base = worktree
+        (wt / ".gitignore").write_text("node_modules/\n")
+        _git(wt, "add", "-A")
+        _git(wt, "commit", "-qm", "ignore")
+        base = _git(wt, "rev-parse", "HEAD")
+        (wt / "node_modules").mkdir()
+        make_dir_link(wt / "node_modules" / "loop", wt / "node_modules")
+        _apply_fix(wt)
+        seen: dict[str, Any] = {}
+
+        class _Look(_FakeBugGate):
+            def run(self, **kwargs: Any) -> BugGateResult:
+                link = Path(kwargs["base_src"]).parent / "node_modules" / "loop"
+                seen["base_src"] = kwargs["base_src"]
+                seen["link"] = is_link_or_junction(link)
+                seen["target"] = os.path.realpath(link)
+                return BugGateResult(passed=True, reason=BUG_FILED)
+
+        res = Gate(bug_gate=_Look()).run_bug(  # type: ignore[arg-type]
+            profile=_profile(_Allows(), bug_runner=object()), proposal=_proposal(wt), base_sha=base
+        )
+        assert res.reason == BUG_FILED
+        assert seen == {
+            "base_src": wt.parent / "wt__redbase" / "src",
+            "link": True,
+            "target": os.path.realpath(wt / "node_modules"),
+        }
+        assert not (wt.parent / "wt__redbase").exists()
+
+    @pytest.mark.skipif(
+        sys.platform != "win32",
+        reason="the junction is the subject: git lists a symlink as one path",
+    )
+    def test_a_changed_source_file_behind_a_junction_out_of_the_worktree_takes_the_fallback(
+        self, worktree, tmp_path
+    ) -> None:
+        # git walks a junction, so it lists the outside folder's file as a new source file.
+        # The revert could only remove it through the link, so no RED base is built.
+        wt, base = worktree
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "sentinel.txt").write_text("outside\n")
+        make_dir_link(wt / "src" / "vendor", outside)
+        _apply_fix(wt)
+        fake = _FakeBugGate()
+        res = Gate(bug_gate=fake).run_bug(  # type: ignore[arg-type]
+            profile=_profile(_Allows(), bug_runner=object()), proposal=_proposal(wt), base_sha=base
+        )
+        assert res.reason == BUG_FILED
+        assert fake.kwargs["base_src"] == wt / "src"
+        assert not (wt.parent / "wt__redbase").exists()
+        assert (outside / "sentinel.txt").read_text() == "outside\n"
 
     def test_with_nothing_to_revert_the_worktree_src_is_used_and_kept(self, worktree) -> None:
         wt, base = worktree
