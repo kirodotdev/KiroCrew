@@ -27,7 +27,7 @@ no head and keeps every block in its message.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -66,6 +66,40 @@ def claimed_for(source: str) -> Iterator[None]:
 def claim_source() -> str:
     """The interface the current session claim was made for, ``""`` when not known."""
     return _CLAIM_SOURCE.get()
+
+
+async def reclaim_without_head(
+    sessions: Any,
+    session_key: str,
+    source: str,
+    claimed: tuple[Any, bool, bool],
+    claim: Callable[[], Awaitable[tuple[Any, bool, bool]]],
+    pending: Callable[[], Awaitable[bool]],
+) -> tuple[Any, bool, bool]:
+    """*claimed*, re-opened with no head when its turn's *source* is not the dashboard.
+
+    A turn typed in a linked Slack thread runs in the dashboard slot, so its claim
+    can be handed a session that already holds a head: the one the tab prefetched
+    for a dashboard turn, or one an earlier dashboard turn started. Called with the
+    lease held and *claim* claiming under :func:`claimed_for` this turn's source, so
+    the session loads again with no head and the resume message carries the agent
+    prompt and that interface's rules. Like a person's re-projection
+    (``spec_hooks_reproject.reproject_person_turn``) it never refuses the turn, and
+    it leaves a session whose sub-agent work is *pending* as it is.
+    """
+    if source == HEAD_SOURCE or getattr(claimed[0], "session_head_held", False) is not True:
+        return claimed
+    if await pending():
+        return claimed
+    logger.info("%s: re-opening the session with no head for a %s turn", session_key, source)
+    await sessions.reset(session_key)
+    claimed = await claim()
+    # The reset recorded this task as the holder of the permit it popped; this
+    # claim's permit is the one its release is for.
+    adopt = getattr(sessions, "adopt_turn", None)
+    if callable(adopt):
+        adopt(session_key)
+    return claimed
 
 
 #: Closes the head. The managed stub it replaces told the model its instructions
