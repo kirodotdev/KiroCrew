@@ -726,15 +726,24 @@ unit gets an `Environment=` line, the launchd plist an `EnvironmentVariables`
 entry, from the one `environment_vars` selection. Unset, nothing is emitted and a
 pod resolves the host's real `kiro-cli` exactly as before.
 
-`KIROCREW_POD_KIRO_BIN` covers every pod on the plane and is fixed at
-`pod install`. For ONE pod, use `kirocrew pod up <wt> --env
-KIROCREW_KIRO_BIN=/abs/path/fake-kiro-cli` (or the `pod_up` tool's `env` field).
+`KIROCREW_POD_KAS_ENGINE_DIR` covers every pod on the plane and is fixed at
+`pod install`. For ONE pod, write a fake engine root with `python -m
+kiro_crew.testing.fake_kas_engine DIR` and use `kirocrew pod up <wt> --env
+KIROCREW_BUNDLED_KAS_DIR=<the printed path>` (or the `pod_up` tool's `env` field).
 Only the keys in `env_overrides.ALLOWED_KEYS` are accepted, and each names a test
-seam, never a secret. The value lands in the pod's env file and is applied after
-the env scrub at boot. Each `pod up` replaces the overrides, so an `up` without
-`--env` clears them; `pod restart` keeps them. The boot never spawns the named
-binary itself: no harness runs kiro-cli, so a fake that fails to start never
-blocks the boot.
+seam, never a secret. A root the pod's gateway would not run is refused: the
+pod checkout's own interpreter is asked which engine its resolver picks with the
+pod's home and that root set, so a root with no complete engine for the
+checkout's pin, or one shadowed by an engine already in the package or the pod
+home, fails `up` before anything changes (asked with the service's engine pins,
+not the caller shell's). A recorded root that stops resolving later refuses the
+boot instead of starting the real engine; clear it with a `pod up` without that
+`--env`.
+`KIROCREW_KIRO_BIN` is refused with that migration: no chat runs kiro-cli, so a
+fake launcher would never start. The value lands in the pod's env file and is
+applied after the env scrub at boot. Each `pod up` replaces the overrides, so an
+`up` without `--env` clears them, a retired `KIROCREW_KIRO_BIN` line included;
+`pod restart` keeps them, and a boot names a retired line it ignores.
 
 ## Safety
 
@@ -813,6 +822,16 @@ launchd's `gui/<uid>`. So the Windows backend is Task Scheduler, and
   two backends serialise, then re-enters `kirocrew pod _run <name>`. Boot logic
   stays in Python; the wrapper is data. A pod-plane path containing a double
   quote or a newline is refused at `pod up`, because cmd.exe cannot express it.
+  The task runs in the user's logon session, so a task that ran the `.cmd`
+  itself would show a console window for as long as the pod runs, and closing
+  that window would end the gateway. The action is therefore `pythonw.exe`
+  beside the interpreter that ran `pod up`, which has no console and starts the
+  wrapper through the system `cmd.exe` with `CREATE_NO_WINDOW`. The boot and
+  the gateway inherit that hidden console, and the wrapper's redirections still
+  fill the pod's log files. With no `pythonw.exe` there, or a `%` in its path
+  or in `cmd.exe`'s (Task Scheduler expands `%NAME%` in an action and has no
+  escape for it), the action is the wrapper, as before, and `pod up` logs a
+  warning that the pod shows a window.
   The task is registered from a definition (`schtasks /Create /XML`), because
   only a definition can set its priority: 5, normal. Task Scheduler's default,
   7, is below normal with low I/O and memory priority, and every pod process

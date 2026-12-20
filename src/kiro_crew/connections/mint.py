@@ -1359,6 +1359,12 @@ async def start_oauth_mint(
             if getattr(exc, "kiro_cli_missing", False) is True
             else getattr(exc, "mint_reason", None) or "mint_" + type(exc).__name__.lower()[:32]
         )
+        if reason == "mint_kiro_cli_missing":
+            # With no kiro-cli, a Connect that only "Remember MCP sign-ins" keeps off
+            # the KAS engine names that setting, which the owner can turn on.
+            reason = (
+                await asyncio.to_thread(mint_kas.saved_sign_in_off_reason, slug, pinned) or reason
+            )
         if validation_failed and isinstance(
             exc, (_MintServerFailed, _MintProcessGone, TimeoutError)
         ):
@@ -1374,7 +1380,13 @@ async def start_oauth_mint(
         # off for the session, which a signed-out kiro-cli causes too.
         if (
             ready_wait_pending
-            and reason not in ("mint_kiro_cli_missing", "mint_grant_unproven")
+            and reason
+            not in (
+                "mint_kiro_cli_missing",
+                "mint_saved_sign_in_off",
+                "mint_saved_sign_in_off_local",
+                "mint_grant_unproven",
+            )
             and (getattr(exc, "mint_reason", None) is None or isinstance(exc, _MintMcpOff))
         ):
             # Local import: ``kiro_prerequisite`` pulls in the sandbox plane.

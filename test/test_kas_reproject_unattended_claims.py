@@ -2,8 +2,9 @@
 
 ``spec_hooks.reproject_unattended_claim`` runs after the turn's Stop snapshot,
 opens the replay gap before its first reset, and leaves it for the caller to
-close after its release. A batch still stale after two resets keeps the
-stale-batch fallback instead of refusing the turn. The shared channel pipeline is
+close after its release. The helper never refuses a batch still stale after two
+resets: a channel turn keeps the stale-batch fallback, and a cron turn's own hook
+check refuses it (``CronTurnHooks.prepare``). The shared channel pipeline is
 driven end to end through the channel-turn fakes.
 """
 

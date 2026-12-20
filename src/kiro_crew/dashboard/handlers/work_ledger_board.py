@@ -676,6 +676,21 @@ def closed_items(slot_key: str) -> list[dict[str, Any]]:
     return rows
 
 
+def open_item_count(slot_key: str) -> int | None:
+    """How many items on thread *slot_key*'s own ledger are still open.
+
+    The gateway-side reader behind a crewmate's daily goal reminder, keyed like
+    :func:`closed_items` by the crewmate's own goal binding, never by a request. A
+    thread that owns no ledger has none open, and the store skips an item file it
+    cannot read. ``None`` only when the store itself raises. Blocking file IO.
+    """
+    try:
+        items = work_ledger.list_work_items(session_ledger.ledger_key(slot_key))
+    except (work_ledger.WorkLedgerError, OSError):
+        return None
+    return sum(1 for item in items if not item.is_terminal)
+
+
 def _alive_of(state: DashboardState, worker_key: str, *, current: bool = True) -> str:
     """``running`` / ``idle`` / ``closed`` for a worker session key.
 

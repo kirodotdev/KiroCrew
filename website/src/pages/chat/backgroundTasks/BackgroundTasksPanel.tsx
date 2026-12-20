@@ -6,7 +6,7 @@
  * for an approval links to that card instead of repeating it.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CornerDownRight, FileText, Hand } from 'lucide-react'
+import { CornerDownRight, Eye, FileText, Hand } from 'lucide-react'
 import type { BackgroundTask } from '../../../api/client/backgroundTasks'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { closeActivityPanel, openActivityToTool, selectSlotMessages } from '../../../store/chatSlice'
@@ -15,13 +15,18 @@ import { Btn, PanelSectionHeader } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { fmtElapsed } from '../../../i18n/format'
 import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
+import { useFocusMode, useFocusModeOffered } from '../../../hooks/useFocusMode'
+import { useIsMobile } from '../../../hooks/useIsMobile'
 import type { ChatMessage } from '../../../types'
 import { isEndUnknown, isTaskRunning, useBackgroundTaskOutput, useBackgroundTasks, useBackgroundTasksRead, useLiveWakeTurn } from './backgroundTasksData'
 import { StopTaskBtn, TaskKindIcon, TaskStatusBadge, WakePausedNotice, smallBtn, taskLabel, taskRunMs, taskStopCause, useStopTask, useTick } from './BackgroundTaskParts'
 import { pendingWakeApproval, promptBeforeTool } from './wakeTurns'
 import { clearTaskFocus, useTaskFocus } from './taskFocus'
+import { useDockRestore } from './dockHidden'
+import { dockTasks } from './ActivityDock'
 
 const NO_MESSAGES: ChatMessage[] = []
+const NO_IDS: ReadonlySet<string> = new Set()
 
 
 /** The launcher tile's running count. */
@@ -161,12 +166,20 @@ export default function BackgroundTasksPanel({ slot, coversChat = false }: { slo
     clearTaskFocus(slot)
   }, [focused, slot])
   const { stop, pendingId, failed, reset } = useStopTask(slot ?? '')
+  const dockRestore = useDockRestore(slot ?? '')
   const tasks = useMemo(() => list?.tasks ?? [], [list])
   const running = tasks.filter(isTaskRunning)
   const ended = tasks.filter(t => !isTaskRunning(t))
   const now = useTick(running.some(t => !isEndUnknown(t)))
   const live = useLiveWakeTurn(slot)
   const approval = useMemo(() => pendingWakeApproval(messages, tasks, live), [messages, tasks, live])
+  // Offered only when Hide alone keeps the bar down: Focus mode puts it away on
+  // its own (unless an approval waits), and leaving Focus mode offers it again.
+  const focusOffered = useFocusModeOffered(useIsMobile())
+  const focusActive = useFocusMode().enabled && focusOffered
+  // And only while the bar would list a task once shown (one ended over ten
+  // minutes ago leaves it empty), or the click would bring back nothing.
+  const restorable = dockRestore.hidden && !(focusActive && !approval) && dockTasks(tasks, NO_IDS, Date.now()).length > 0
   const loadedCalls = useMemo(() => new Set(messages.map(m => m.meta?.tool_call_id).filter((id): id is string => typeof id === 'string')), [messages])
   if (readFailed && !list) {
     return (
@@ -205,8 +218,20 @@ export default function BackgroundTasksPanel({ slot, coversChat = false }: { slo
   return (
     <div className="absolute inset-0 overflow-y-auto" data-testid="background-tasks-panel">
       <div className="px-4 py-3 space-y-4">
+        {/* The undo of the dock's Hide: shown only while this chat's bar is hidden. */}
+        {restorable && (
+          <div className="flex justify-end">
+            {/* Closes this panel too: while it shows Background tasks the
+                composer leaves the bar to it, so the bar could not appear. */}
+            <Btn className={smallBtn} onClick={() => { dockRestore.show(); dispatch(closeActivityPanel()) }} title={i18nT('pages.chat.backgroundTasks.show_in_chat_hint')} data-testid="background-tasks-show-in-chat">
+              <Eye size={11} aria-hidden="true" /> {i18nT('pages.chat.backgroundTasks.show_in_chat')}
+            </Btn>
+          </div>
+        )}
         {/* A refresh that failed after a good read: the list shown is the last one. */}
-        {readFailed && <ErrorNotice variant="inline" impact="partial" message={i18nT('pages.chat.backgroundTasks.list_failed')} askAgent testId="background-tasks-refresh-error" />}
+        {/* Retry here too: with the bar hidden, the dock's Retry is gone. */}
+        {/* The boxed form: the inline one draws no actions. */}
+        {readFailed && <ErrorNotice impact="partial" message={i18nT('pages.chat.backgroundTasks.list_failed')} askAgent actions={<Btn className={smallBtn} onClick={refetch} data-testid="background-tasks-refresh-retry">{i18nT('pages.chat.backgroundTasks.retry')}</Btn>} testId="background-tasks-refresh-error" />}
         <WakePausedNotice list={list} />
         {failed && <ErrorNotice variant="inline" message={i18nT('pages.chat.backgroundTasks.stop_failed')} askAgent onDismiss={reset} testId="background-task-stop-error" />}
         {tasks.length === 0 && <div className="text-[13px] text-muted" data-testid="background-tasks-empty">{i18nT('pages.chat.backgroundTasks.empty')}</div>}

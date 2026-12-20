@@ -770,6 +770,67 @@ async def test_a_question_from_a_wake_waiting_on_the_session_opens_no_card(monke
     assert opened == 0
 
 
+class _AskRequest(dict):
+    """An ``/api/agent-ask/open`` request: a mapping, as aiohttp's is, plus its parts."""
+
+    def __init__(self, state, body):
+        super().__init__(internal_auth=True)
+        self.app = {"state": state}
+        self.headers = {"X-Session-Key": _THREAD}
+        self._body = body
+
+    async def json(self):
+        return self._body
+
+
+@pytest.mark.asyncio
+async def test_a_wake_question_still_waiting_when_the_wake_stops_opens_no_card(monkeypatch):
+    # The owner stops the wake and types while the wake's question waits on its
+    # attestation: the question is still the wake's, and the typed turn's is not.
+    import kiro_crew.dashboard.handlers.ask_question as h
+    from kiro_crew.dashboard.state_parts import dashboard_services
+
+    shown = AsyncMock(return_value=1)
+
+    class _Questions(dashboard_services.QuestionCoordinator):
+        open_agent_ask = shown
+
+    slot = _make_slot("member-alice")
+    provider = SimpleNamespace(agent_turn_pending=lambda: False)
+    state = SimpleNamespace(
+        _slots={"member-alice": slot},
+        _agent_asks={},
+        sessions=SimpleNamespace(get_provider=lambda _key: provider),
+        # The coordinator the state holds; ``_questions_for`` reads it from here.
+        _question_coordinator=_Questions(),
+    )
+    state.open_agent_ask = lambda *a: dashboard_services.open_agent_ask(state, *a)
+    stop_the_wake = {"now": False}
+
+    def attested(_request, session_key):
+        if stop_the_wake["now"]:
+            slot._turn_kas_wake_sid = ""  # Stop, then a typed turn opens
+        return session_key == _THREAD
+
+    monkeypatch.setattr(h, "session_key_is_attested", attested)
+    monkeypatch.setattr(h, "_slot_key_from_session", lambda _state, _sk: "member-alice")
+    monkeypatch.setattr(h, "sel", lambda: MagicMock())
+    from kiro_crew.notifications import bridge_question_note
+
+    monkeypatch.setattr(bridge_question_note, "schedule_pending_question", MagicMock())
+    state._AGENT_ASK_WINDOW_DEFAULT = 60.0
+    body = {"questions": [{"question": "Go?", "options": [{"label": "Yes"}, {"label": "No"}]}]}
+
+    typed = await h.api_agent_ask_open(_AskRequest(state, body))
+    assert json.loads(typed.body)["clients"] == 1
+
+    slot._turn_kas_wake_sid = "sid-bot"
+    stop_the_wake["now"] = True
+    wake = await h.api_agent_ask_open(_AskRequest(state, body))
+    assert json.loads(wake.body) == {"ask_id": "", "clients": 0}
+    assert shown.await_count == 1
+
+
 @pytest.mark.parametrize(
     "session,jobs_on",
     [

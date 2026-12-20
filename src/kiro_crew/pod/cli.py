@@ -563,6 +563,20 @@ def _up(cfg: PodConfig, args: argparse.Namespace) -> None:
                 f"  Or let pod do the full chain: kirocrew pod up {name} --provision"
             )
 
+    # With the checkout's venv in place: an engine root its own resolver would skip or
+    # shadow is refused here, before anything changes, not ignored at boot.
+    engine_root = env_overrides.get(pod_env_overrides.KAS_ENGINE_DIR_KEY)
+    if engine_root:
+        why = pod_env_overrides.engine_root_refusal(
+            engine_root,
+            checkout,
+            cfg.home_dir(name),
+            pod_env_overrides.pod_engine_env(cfg, os.environ),
+        )
+        if why:
+            _audit("pod.up", "denied", f"name={name}", error="invalid env override")
+            _die(why)
+
     port = rt.derive_port(cfg, name)
     if port == cfg.live_port:
         _audit("pod.up", "denied", f"name={name}", error="derived port is the live plane")
