@@ -56,8 +56,8 @@ opens from Search Everywhere and at `/apps`.
 No shipped app is on from a fresh install: everything waits for you. Three parts of
 the dashboard used to be apps: the Command Bar that `Cmd+K` / `Ctrl+K` opens,
 [Task Runner](task-runner.md), and Channels. Turn the Command Bar off or back on in
-**Settings → General → Controls**, and Task Runner in **Settings → Display →
-Sidebar**. Channels, a shared room where several agents work one
+**Settings → General → Controls**. Task Runner is off by default; turn it on
+in **Settings → Display → Sidebar**. Channels, a shared room where several agents work one
 problem in the open with no private agent-to-agent messaging, is off until you turn
 it on with `kirocrew app enable channels` (or
 `kirocrew config set dashboard.channels_enabled true`); while it is on, Settings →

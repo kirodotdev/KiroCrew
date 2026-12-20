@@ -2992,7 +2992,7 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "enabled": true,
+        "enabled": false,
         "max_parallel_steps": 0,
         "workspace_dir": "",
         "test_command": [],
@@ -3008,10 +3008,10 @@
       "sensitive": false,
       "tags": [],
       "label": "Enabled",
-      "help": "Show Task Runner in the sidebar and let new runs start. Off hides the sidebar row and refuses every new start (the page, the task_run tool, the task run command and a saved task-plan workflow); runs already going keep going and their pages stay open.",
+      "help": "Show Task Runner in the sidebar and let new runs start. Off by default. Off hides the sidebar row and refuses every new start (the page, the task_run tool, the task run command and a saved task-plan workflow); runs already going keep going and their pages stay open.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "taskrunner.max_parallel_steps",
