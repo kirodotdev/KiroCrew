@@ -193,7 +193,7 @@ const settleInAct = () => act(async () => { await new Promise(r => setTimeout(r,
 // An open chat draws three lazily loaded parts, and the first mount waits for them. That mount is this one.
 beforeAll(async () => {
   await Promise.all([import('../pages/chat/page/UnrestoredTabsNotice'), import('../pages/chat/ThinkingTip'), import('../components/chat/PreparingReplyBubbleView')])
-  renderChatPage({ activeSlot: 'chat-1-100', slots }); await settleInAct(); cleanup()
+  renderChatPage({ activeSlot: 'chat-1-100', slots }); await settleInAct(); cleanup(); vi.clearAllMocks()
 })
 
 beforeEach(() => {
