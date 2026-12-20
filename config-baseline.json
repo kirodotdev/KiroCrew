@@ -3393,7 +3393,7 @@
         "defer_unattended_consolidation": false,
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
-        "pinned_memory": "off",
+        "pinned_memory": "enforce",
         "lesson_topic_index": "off",
         "rule_authority_order": "enforce",
         "member_lesson_dedup": "enforce",
@@ -4195,13 +4195,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Pinned Memory",
-      "help": "Keeps the memories pinned to a chat in front of its agent for the whole chat; ask the agent in a chat to pin one. 'off' (default) sends and changes none; the pins already kept in each chat stay. 'enforce' keeps and sends them.",
+      "help": "Keeps the memories pinned to a chat in front of its agent for the whole chat; ask the agent in a chat to pin one. 'enforce' (default) keeps and sends them. 'off' sends and changes none; the pins already kept in each chat stay.",
       "hasChildren": false,
       "enumValues": [
         "off",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.lesson_topic_index",

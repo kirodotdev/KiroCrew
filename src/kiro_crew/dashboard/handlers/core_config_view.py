@@ -586,8 +586,10 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
 
     Where the security policy turns MCP registry mode on, ``agent.mcp_registry_mode``
     reads ``true`` here, as every reader of the mode takes it; the stored value is
-    left as it is.
+    left as it is. ``memory.pinned_memory`` reads as :func:`pinned_memory.effective_mode`
+    gives it, so ``off`` on a half-read config.
     """
+    from kiro_crew import pinned_memory
     from kiro_crew.edition_locks import feature_previews, locked_controls
     from kiro_crew.managed_env import settings as managed_env_settings
     from kiro_crew.platform.governance import registry_mode_set_by_policy
@@ -596,6 +598,10 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     agent = body.get("agent")
     if isinstance(agent, dict) and registry_mode_set_by_policy():
         agent["mcp_registry_mode"] = True
+    memory = body.get("memory")
+    if isinstance(memory, dict):
+        # The runtime's reading, so a half-read config shows off here too.
+        memory["pinned_memory"] = pinned_memory.effective_mode(cfg)
     if kas_in_use is not None:
         body["kas_in_use"] = kas_in_use
     # Whether Settings offers the Kiro Managed Environments preview: only the boolean,
