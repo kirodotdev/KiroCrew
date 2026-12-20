@@ -890,7 +890,7 @@ async def api_agent_ask_wait(request: web.Request) -> web.Response:
     ask = state._agent_asks.get(ask_id)
     if runtime_fabric_on():
         try:
-            body = await request.json() if request.can_read_body else {}
+            body = await request.json() if getattr(request, "can_read_body", False) else {}
         except (ValueError, UnicodeDecodeError):
             body = {}
         peek = isinstance(body, dict) and body.get("peek") is True
