@@ -26,7 +26,8 @@ from kiro_crew.context import ContextBuilder
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 from kiro_crew.memory import MemoryStore
 
-pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "ample_host_resources")
+# The route tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "ample_host_resources", "task_runner_on")
 
 DEFAULT = "kirocrew"
 

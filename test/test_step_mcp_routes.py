@@ -21,6 +21,9 @@ from handlers_taskrunner_coverage_helpers import (  # noqa: F401 -- the autouse 
 
 from kiro_crew.dashboard.handlers.taskrunner import api_taskrunner_start
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 
 @pytest.mark.asyncio
 async def test_the_task_route_forwards_a_named_list(tmp_path, runtime_fabric_on):

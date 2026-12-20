@@ -1,5 +1,5 @@
 {
- "_source": "main 41b3bb88f3c, a git archive; each scenario of test_runtime_fabric_l4_off_scenarios.py run there; the rest family re-recorded on main a22f1735424 (its manager reads agent.subagent_max_credits after agent.subagent_timeout_secs, where main 4564d7a1c89 and 1755f4d90e5 replaced agent.subagent_max_turns)",
+ "_source": "main 41b3bb88f3c, a git archive; each scenario of test_runtime_fabric_l4_off_scenarios.py run there; the rest family re-recorded on main a22f1735424 (its manager reads agent.subagent_max_credits after agent.subagent_timeout_secs, where main 4564d7a1c89 and 1755f4d90e5 replaced agent.subagent_max_turns); every family re-run on main a98e1758439 and equal, the task family with Task Runner turned on (main 1ca555956fe starts a new install with it off)",
  "admission": {
   "floor": {
    "done": false,

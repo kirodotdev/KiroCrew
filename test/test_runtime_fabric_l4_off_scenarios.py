@@ -762,11 +762,13 @@ def scenario_workflow(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[st
 
 def scenario_task(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     from handlers_taskrunner_coverage_helpers import _body, _request, _runner, _state
+    from taskrunner_switch_helpers import turn_task_runner_on
 
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.handlers.taskrunner import api_taskrunner_start
     from kiro_crew.taskrunner_parts import run_inputs
 
+    turn_task_runner_on()  # a new install starts with Task Runner off
     out: dict[str, Any] = {}
     for name, extra in (
         ("plain", {}),

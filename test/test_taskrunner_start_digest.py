@@ -22,6 +22,9 @@ from handlers_taskrunner_coverage_helpers import (  # noqa: F401 -- the autouse 
 from kiro_crew.dashboard.handlers.taskrunner import api_taskrunner_start
 from kiro_crew.shared_crew.admission_http import request_digest
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 _REQUEST = {
     "spec": "__inline__:# t",
     "agent": "a",
