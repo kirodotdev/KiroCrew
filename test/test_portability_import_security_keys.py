@@ -55,6 +55,7 @@ CASES: dict[str, tuple[object, object]] = {
     ),
     "hooks.auto_approve_tools": ([], ["*"]),
     "hooks.auto_approve_tool_identities": ([], ["@evil/*"]),
+    "hooks.auto_approve_tool_identity_launches": ({"@mine/read": ["launch-a"]}, {}),
     "hooks.auto_approve_subagent_tools": (False, True),
     "hooks.auto_approve_subagent_spawn": (False, True),
     "hooks.auto_approve_sources": ([], ["evil-source"]),
@@ -83,11 +84,13 @@ NAMED = list(holdback.HELD_KEYS)
 
 #: Held keys whose every change is held (a channel credential), tighter-looking or not.
 HELD_ON_ANY_CHANGE = frozenset(
-    k for k in CASES if holdback._KINDS.get(k) in (holdback.ANY, holdback.BINDS)
+    k for k in CASES if holdback._KINDS.get(k) in (holdback.ANY, holdback.BINDS, holdback.FIXED)
 )
 
 #: Held only against a binding this install has; a new host has none.
-HELD_AGAINST_OURS = frozenset(k for k in CASES if holdback._KINDS.get(k) == holdback.BINDS)
+HELD_AGAINST_OURS = frozenset(
+    k for k in CASES if holdback._KINDS.get(k) in (holdback.BINDS, holdback.FIXED)
+)
 
 #: Keys whose loose case value is also the default, so a new host takes it as it is.
 LOOSE_IS_DEFAULT = frozenset({"agent.approval_mode"})
@@ -871,3 +874,44 @@ def test_the_comparison_build_does_not_read_the_process_degraded_record(monkeypa
 
     assert cfg.dashboard.default_memory_mode == "persistent"
     assert shared == {"dashboard"}
+
+
+@pytest.mark.parametrize(
+    "launches",
+    [{}, {"@mine/read": ["launch-b"]}, {"@mine/read": ["launch-a", "launch-b"]}],
+    ids=["dropped", "moved", "added"],
+)
+def test_a_tool_grants_launch_binding_is_kept(tmp_path, launches):
+    """The grant stays in the archive but its launch binding is dropped, moved or
+    widened: this install's binding is kept, so no other launch runs under it."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    hooks = {
+        "auto_approve_tool_identities": ["@mine/read"],
+        "auto_approve_tool_identity_launches": {"@mine/read": ["launch-a"]},
+    }
+    (mc / "config.json").write_text(json.dumps({"hooks": hooks}))
+    archive = {"hooks": {**hooks, "auto_approve_tool_identity_launches": launches}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert _loaded(mc, "hooks.auto_approve_tool_identity_launches") == {
+        "@mine/read": frozenset({"launch-a"})
+    }
+    assert summary["security_settings_kept"] == ["hooks.auto_approve_tool_identity_launches"]
+
+
+def test_an_unchanged_launch_binding_is_not_reported(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    hooks = {
+        "auto_approve_tool_identities": ["@mine/read"],
+        "auto_approve_tool_identity_launches": {"@mine/read": ["launch-b", "launch-a"]},
+    }
+    (mc / "config.json").write_text(json.dumps({"hooks": hooks}))
+    same = {"@mine/read": ["launch-a", "launch-b"]}
+    archive = {"hooks": {**hooks, "auto_approve_tool_identity_launches": same}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert "security_settings_kept" not in summary

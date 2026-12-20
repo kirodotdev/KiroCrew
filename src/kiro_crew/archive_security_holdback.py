@@ -38,6 +38,9 @@ FLAG = "flag"
 GROWS = "grows"
 #: A mapping whose entry this install has may not change or go (a trust binding).
 BINDS = "binds"
+#: A loaded value an archive may not add to or change at all (a grant's launch
+#: bindings): any difference keeps this install's.
+FIXED = "fixed"
 #: A key whose every change can loosen (a channel's credential). Judged on the raw
 #: documents: the loader may fill a credential from the environment on both sides.
 ANY = "any"
@@ -78,6 +81,9 @@ _KINDS: dict[str, str] = {
     "agent.apps_trusted_repositories": BINDS,
     "hooks.auto_approve_tools": GROWS,
     "hooks.auto_approve_tool_identities": GROWS,
+    # The server launch each identity grant is bound to: dropping or moving a binding
+    # lets a launch the owner never approved run under the grant.
+    "hooks.auto_approve_tool_identity_launches": FIXED,
     # Auto-approve every subagent tool call or ``spawn_run``, or a source's calls: the
     # same effect ``auto_approve_tools: ["*"]`` has, through another key.
     "hooks.auto_approve_subagent_tools": FLAG,
@@ -187,7 +193,11 @@ def _set(doc: dict, path: list[str], value: Any) -> None:
 
 
 def _canon(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, default=str)
+    def plain(item: Any) -> Any:
+        # A loaded set (a grant's launches) compares by its members, in order.
+        return sorted(item, key=str) if isinstance(item, (set, frozenset)) else str(item)
+
+    return json.dumps(value, sort_keys=True, default=plain)
 
 
 def _load(base: dict, overlay: dict) -> tuple[Any, Any]:
@@ -265,6 +275,9 @@ def _looser(key: str, incoming: Any, current: Any) -> bool:
     kind = _KINDS[key]
     if kind == FLAG:
         return incoming is True and current is not True
+    if kind == FIXED:
+        # Unequal already (checked above): any addition or change is held.
+        return True
     if kind == BINDS:
         theirs = incoming if isinstance(incoming, dict) else {}
         ours = current if isinstance(current, dict) else {}
@@ -331,7 +344,7 @@ def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
             if attempt and _KINDS.get(key) != ANY:
                 # Still looser after this install's own spellings: name the value it
                 # loads where it wins (a legacy section, a masked parent, a default).
-                _set(winning, key.split("."), _loaded_value(ours, key))
+                _set(winning, key.split("."), json.loads(_canon(_loaded_value(ours, key))))
     if loose_keys():
         raise Unsettled([k for k in HELD_KEYS if k in held])
     return [k for k in HELD_KEYS if k in held]

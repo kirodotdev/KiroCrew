@@ -1981,7 +1981,8 @@ A vetted `config.json` or `config.local.json` never loosens a short list of secu
 settings (`portability._hold_back_security_settings`, table in
 `archive_security_holdback.HELD_KEYS`): permission skipping, the sandbox and its
 opt-outs, approval modes (Slack code channels too), app trust (names, local copies and
-the repository each trusted name is bound to), auto-approved tools
+the repository each trusted name is bound to), auto-approved tools (with the server
+launch each identity grant is bound to, which an archive may not add to or change)
 (subagent tools, `spawn_run` and sources too), preview origins, Tailscale sign-in, and
 every chat channel section's `enabled` plus each credential it reads from the config
 (`_CHANNEL_CREDENTIALS`: Telegram, Discord and Webex bot tokens, the Weixin token and
