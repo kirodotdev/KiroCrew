@@ -14761,6 +14761,7 @@
         "import_items_refused": "部分项目无法导入，已保持不变：{{names}}。",
         "import_settings_kept": "此安装保留了自己的{{files}}。如需改用归档中的，请把“选择文件”旁的“合并”改为“替换”，然后重新导入。“替换”会先备份此安装，再用归档中的设置覆盖它的设置。",
         "import_security_settings_kept": "此安装保留了自己的安全设置，备份无法放宽它们：{{keys}}。如需使用归档中的值，请重新设置：在“设置”中，聊天渠道在“设置 → {{channels}}”中，“设置”中没有的请在 config.json 中设置。",
+        "import_config_documents_kept": "此安装保留了自己的配置文件原样，因此归档中的设置未恢复。如果此安装的配置无法读取，请先修复，再重新导入。",
         "import_mcp_server_list_skipped": "此安装保留了自己的 MCP 服务器列表；归档中的列表未导入。请在“MCP Servers”页面添加服务器。",
         "import_reloading_display_settings": "导入完成——正在重新加载以应用你的显示设置…",
         "import_complete_restart_gateway_other": "导入完成（{{count}} 项）。要应用全部更改，请重启网关：设置 → 关于 → 重启网关。",

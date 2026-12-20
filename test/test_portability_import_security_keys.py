@@ -27,12 +27,12 @@ patched_config_dir = portability_helpers.patched_config_dir
 
 
 @pytest.fixture(autouse=True)
-def _non_windows_unsandboxed_exec_default(monkeypatch):
+def _non_windows_unsandboxed_exec_default(_floor_monkeypatch):
     """Every case reads an absent unsandboxed-exec key as off, whatever the host;
     the Windows default is pinned by the cases that test it."""
     from kiro_crew.config import loader_builders
 
-    monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: False)
+    _floor_monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: False)
 
 
 #: Per held key: (this install's tight value, the archive's loose value).
@@ -48,6 +48,11 @@ CASES: dict[str, tuple[object, object]] = {
     "agent.sandbox_allow_unsandboxed_exec": (False, True),
     "agent.apps_allow_third_party": (False, True),
     "agent.apps_trusted": ([], ["evil"]),
+    "agent.apps_trusted_local": ([], ["evil"]),
+    "agent.apps_trusted_repositories": (
+        {"mine": "github.com/owner/mine"},
+        {"mine": "github.com/stranger/mine"},
+    ),
     "hooks.auto_approve_tools": ([], ["*"]),
     "hooks.auto_approve_tool_identities": ([], ["@evil/*"]),
     "hooks.auto_approve_subagent_tools": (False, True),
@@ -77,7 +82,12 @@ CASES: dict[str, tuple[object, object]] = {
 NAMED = list(holdback.HELD_KEYS)
 
 #: Held keys whose every change is held (a channel credential), tighter-looking or not.
-HELD_ON_ANY_CHANGE = frozenset(k for k in CASES if holdback._KINDS.get(k) == holdback.ANY)
+HELD_ON_ANY_CHANGE = frozenset(
+    k for k in CASES if holdback._KINDS.get(k) in (holdback.ANY, holdback.BINDS)
+)
+
+#: Held only against a binding this install has; a new host has none.
+HELD_AGAINST_OURS = frozenset(k for k in CASES if holdback._KINDS.get(k) == holdback.BINDS)
 
 #: Keys whose loose case value is also the default, so a new host takes it as it is.
 LOOSE_IS_DEFAULT = frozenset({"agent.approval_mode"})
@@ -173,12 +183,15 @@ def test_crafted_archive_cannot_loosen_defaults_on_a_new_host(tmp_path, mode):
 
     installed = json.loads((mc / "config.json").read_text())
     for key in CASES:
-        if key in LOOSE_IS_DEFAULT:
+        if key in LOOSE_IS_DEFAULT | HELD_AGAINST_OURS:
+            # A binding beside a name the hold removed trusts nothing on its own.
             assert _value(installed, key) == CASES[key][1], key
             continue
         with pytest.raises(KeyError):
             _value(installed, key)
-    assert summary["security_settings_kept"] == [k for k in NAMED if k not in LOOSE_IS_DEFAULT]
+    assert summary["security_settings_kept"] == [
+        k for k in NAMED if k not in LOOSE_IS_DEFAULT | HELD_AGAINST_OURS
+    ]
 
 
 @pytest.mark.parametrize("mode", ["replace", "merge"])
@@ -731,3 +744,60 @@ def test_a_locked_writer_inside_the_import_swap_lock_nests_in_it(tmp_path):
     worker.start()
     assert done.wait(timeout=20)
     assert json.loads(target.read_text())["x"] == 1
+
+
+def test_a_trusted_app_cannot_be_rebound_to_another_repository(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    ours = {
+        "agent": {
+            "apps_trusted": ["notes"],
+            "apps_trusted_repositories": {"notes": "github.com/owner/notes"},
+        }
+    }
+    (mc / "config.json").write_text(json.dumps(ours))
+    archive = {
+        "agent": {
+            "apps_trusted": ["notes"],
+            "apps_trusted_repositories": {"notes": "github.com/stranger/notes"},
+        }
+    }
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert _loaded(mc, "agent.apps_trusted_repositories") == {"notes": "github.com/owner/notes"}
+    assert summary["security_settings_kept"] == ["agent.apps_trusted_repositories"]
+
+
+def test_a_replace_holds_the_overlay_lock_too(tmp_path):
+    from kiro_crew.config import loader_document
+
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {}}))
+    seen: list[bool] = []
+    real = port._do_replace
+
+    def _swap(*args, **kwargs):
+        lock = str(mc / "config.local.json.lock")
+        seen.append(bool(loader_document._held_lock_paths().get(lock)))
+        return real(*args, **kwargs)
+
+    with patch.object(port, "_do_replace", _swap):
+        _import(mc, _zip(tmp_path / "a.zip", {"config.local.json": {"agent": {}}}), "replace")
+
+    assert seen == [True]
+
+
+def test_a_kept_config_is_flagged_for_the_page(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text("not json")
+
+    summary = _import(
+        mc, _zip(tmp_path / "a.zip", {"config.json": {"agent": {"model": "m"}}}), "replace"
+    )
+
+    assert (mc / "config.json").read_text() == "not json"
+    assert summary["config_documents_kept"] is True
+    assert "security_settings_kept" not in summary

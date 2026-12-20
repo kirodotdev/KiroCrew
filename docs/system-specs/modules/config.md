@@ -1980,7 +1980,8 @@ field is dropped and counted).
 A vetted `config.json` or `config.local.json` never loosens a short list of security
 settings (`portability._hold_back_security_settings`, table in
 `archive_security_holdback.HELD_KEYS`): permission skipping, the sandbox and its
-opt-outs, approval modes (Slack code channels too), app trust, auto-approved tools
+opt-outs, approval modes (Slack code channels too), app trust (names, local copies and
+the repository each trusted name is bound to), auto-approved tools
 (subagent tools, `spawn_run` and sources too), preview origins, Tailscale sign-in, and
 every chat channel section's `enabled` plus each credential it reads from the config
 (`_CHANNEL_CREDENTIALS`: Telegram, Discord and Webex bot tokens, the Weixin token and
@@ -2004,10 +2005,13 @@ install's loaded value written into the layer the loader reads last
 (`config.local.json` when installed). When four passes do not settle it
 (`archive_security_holdback.Unsettled`), or when this install's own config cannot be
 read, the archive's config documents are not installed at all: this install's are
-staged back byte for byte, and the summary says `config (kept as it is: <reason>)`
-and names every held key the archive set. A Replace compares and swaps under the
-config write lock (`loader_document.config_write_lock`, nested in the other stores'
-locks), so a settings save cannot land between the two. The import names the keys in
+staged back as the loader reads them (the endorsed copy where the sandbox seals the
+file, so a pending edit is not installed), the summary says
+`config (kept as it is: <reason>)`, names every held key the archive set and sets
+`config_documents_kept`, which the dashboard shows as its own warning line
+(`import_config_documents_kept`). A Replace compares and swaps under the config write
+locks of both documents (`loader_document.config_write_lock`, nested in the other
+stores' locks), so a settings save to either cannot land between the two. The import names the keys in
 `security_settings_kept` and one summary item per place to set them again
 (`Security settings (kept as they are: <keys>; set them again in <Settings | Settings -> Messaging Channels | config.json>)`),
 and the dashboard shows one warning line (`import_security_settings_kept`), which

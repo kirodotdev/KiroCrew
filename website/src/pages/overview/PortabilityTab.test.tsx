@@ -507,6 +507,18 @@ describe('PortabilityTab restoring browser settings', () => {
     expect(screen.getByText(/Import complete \(1 item\)\./)).toBeTruthy()
   })
 
+  it('says on the page that this install kept its config files', async () => {
+    await importWith({
+      items: ["config (kept as it is: this install's config could not be read; fix it, then import again)", 'full replace'],
+      config_documents_kept: true,
+    })
+    const lines = await screen.findAllByTestId('portability-import-warning')
+    expect(lines.map((line) => line.textContent)).toEqual([
+      "This install kept its own config files as they are, so the archive's settings were not restored. "
+      + "If this install's config cannot be read, fix it, then import again.",
+    ])
+  })
+
   it('says on the page that the archive MCP server list was skipped', async () => {
     await importWith({
       items: ['MCP server list (skipped: add servers from MCP Servers)', 'full replace'],

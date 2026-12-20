@@ -36,6 +36,8 @@ from kiro_crew.platform.governance_parts.matching import _ORDINAL_SCALES
 FLAG = "flag"
 #: A list whose new entry loosens.
 GROWS = "grows"
+#: A mapping whose entry this install has may not change or go (a trust binding).
+BINDS = "binds"
 #: A key whose every change can loosen (a channel's credential). Judged on the raw
 #: documents: the loader may fill a credential from the environment on both sides.
 ANY = "any"
@@ -70,6 +72,10 @@ _KINDS: dict[str, str] = {
     "agent.sandbox_allow_unsandboxed_exec": FLAG,
     "agent.apps_allow_third_party": FLAG,
     "agent.apps_trusted": GROWS,
+    "agent.apps_trusted_local": GROWS,
+    # The repository each trusted app name is bound to: moving or dropping a binding
+    # trusts another source under the same name.
+    "agent.apps_trusted_repositories": BINDS,
     "hooks.auto_approve_tools": GROWS,
     "hooks.auto_approve_tool_identities": GROWS,
     # Auto-approve every subagent tool call or ``spawn_run``, or a source's calls: the
@@ -262,6 +268,10 @@ def _looser(key: str, incoming: Any, current: Any) -> bool:
     kind = _KINDS[key]
     if kind == FLAG:
         return incoming is True and current is not True
+    if kind == BINDS:
+        theirs = incoming if isinstance(incoming, dict) else {}
+        ours = current if isinstance(current, dict) else {}
+        return any(_canon(theirs.get(name)) != _canon(bound) for name, bound in ours.items())
     if kind == ANY:
         unset = (_ABSENT, None, "")
         return _canon(None if incoming in unset else incoming) != _canon(

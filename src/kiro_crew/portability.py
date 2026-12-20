@@ -432,6 +432,7 @@ def _hold_back_security_settings(
         _keep_live_config_documents(snap, mc, installed)
         held = [k for k in holdback.HELD_KEYS if holdback.sets_key(installed.values(), k)]
         summary["items"].append(f"config (kept as it is: {reason})")
+        summary["config_documents_kept"] = True
         for name in installed:
             vetted.pop(name, None)
     if not held:
@@ -447,13 +448,32 @@ def _keep_live_config_documents(snap: Path, mc: Path, names: Iterable[str]) -> N
     """Stage this install's own copy of each config document in *names* over the
     archive's, so a Replace installs it back unchanged; one this install lacks is not
     staged at all."""
+    from kiro_crew.config import loosening_provenance
+    from kiro_crew.config.loader_document import _config_text_bytes
+
     for name in names:
         live = mc / name
         staged = snap / name
         if os.path.lexists(staged):
             staged.unlink()
-        if live.is_file() and not live.is_symlink():
-            shutil.copy2(str(live), str(staged))
+        if not live.is_file() or live.is_symlink():
+            continue
+        # The bytes the loader reads: where the sandbox seals the file, the endorsed
+        # copy, so a pending edit on disk is not installed (and endorsed) by the import.
+        leaf = loosening_provenance.leaf_for(live)
+        try:
+            content = (
+                _config_text_bytes(live)
+                if leaf is None
+                else loosening_provenance.reconciled_bytes(leaf, live, _config_text_bytes)
+            )
+        except (OSError, UnicodeDecodeError):
+            content = None
+        # A file with no readable or endorsed copy is kept as it is on disk: an
+        # unstaged document would be cleared by the swap.
+        atomic_write(
+            staged, live.read_bytes() if content is None else content, restrict_to_owner=True
+        )
 
 
 #: What a Merge says about a settings document it left alone. Replace is the path
@@ -1177,7 +1197,9 @@ def apply_import_zip(
                     )
                     swap_guard.enter_context(channel_settings.replacing_file(channels))
                 # Last, so it nests inside the other stores' writer locks.
+                # Both documents: a `config set --local` locks the overlay's own sidecar.
                 swap_guard.enter_context(config_write_lock(mc / "config.json"))
+                swap_guard.enter_context(config_write_lock(mc / "config.local.json"))
                 _hold_back_security_settings(snap, mc, vetted_settings, summary, mode)
                 token = host_local_installable.set(frozenset({"workspace_dir"}))
                 try:
