@@ -137,16 +137,16 @@ export function renderBulkTitlesPanel(shell: SidebarScope): React.ReactNode {
             <ul data-testid="bulk-titles-failed-sessions" className="max-h-32 overflow-y-auto space-y-0.5">
               {run.failed_sessions.map(s => (
                 <li key={s.key}>
-                  <button
+                  <Btn
                     type="button"
-                    className="underline text-left hover:text-text-strong"
+                    className="rounded-none border-none bg-transparent p-0 text-left text-inherit text-[length:inherit] underline hover:bg-transparent hover:text-text-strong"
                     onClick={() => {
                       shell.dispatch(switchSlot({ key: s.key, announceOnMissing: true, gesture: true }))
                       shell.onSelectSlot?.(s.key)
                     }}
                   >
                     {s.title || i18nT('pages.chatSidebar.bulk_titles_failed_untitled')}
-                  </button>
+                  </Btn>
                 </li>
               ))}
             </ul>
