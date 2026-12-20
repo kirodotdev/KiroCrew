@@ -8848,7 +8848,7 @@
       "list_failed": "Impossible de lire les tâches en arrière-plan de cette exécution",
       "scope_note": "Stop arrête seulement cette tâche. L’exécution continue.",
       "stop_failed_named": "Impossible d’arrêter {{name}}",
-      "stop_unknown_named": "Impossible de savoir si {{name}} s’est arrêté",
+      "stop_unknown_named": "{{name}} est peut-être encore en cours. Appuie de nouveau sur Arrêter.",
       "stop_unconfirmed": "Arrêt en cours… pas encore confirmé"
     }
   },
@@ -8901,7 +8901,7 @@
       "next_prompt": "Prompt suivant de ce chat (hors des champs de texte)",
       "notifications_panel": "Panneau des notifications (hors des champs de texte)",
       "open_agent_monitor": "Ouvrir le moniteur d’agents (sous-agents)",
-      "move_running_commands_to_background": "Passer les commandes en cours en arrière-plan",
+      "move_running_tasks_to_background": "Passer les tâches en cours en arrière-plan",
       "open_settings": "Ouvrir les paramètres",
       "open_shortcuts_help": "Ouvrir l’aide des raccourcis",
       "previous_agent": "Agent précédent",
@@ -12111,11 +12111,12 @@
         "move_ended": "Elle s’est terminée avant de pouvoir passer",
         "move_not_movable": "Cet appel ne peut pas passer en arrière-plan",
         "move_failed": "Impossible de passer en arrière-plan",
-        "move_all_moved": "Les commandes en cours sont passées en arrière-plan.",
-        "move_all_partial": "Certaines commandes en cours sont passées en arrière-plan ; d’autres non.",
-        "move_all_none": "Aucune commande en cours ne peut passer en arrière-plan.",
-        "move_all_failed": "Impossible de passer les commandes en cours en arrière-plan.",
-        "panel_keys_tip": "X arrête la tâche qui a le focus. Maj+X arrête toutes les tâches."
+        "move_all_moved": "Les tâches en cours sont passées en arrière-plan.",
+        "move_all_partial": "Certaines tâches en cours sont passées en arrière-plan ; d'autres non.",
+        "move_all_none": "Aucune tâche en cours ne peut passer en arrière-plan.",
+        "move_all_waiting": "Une tâche qui attend ton approbation ne peut pas encore passer en arrière-plan.",
+        "move_all_failed": "Impossible de passer les tâches en cours en arrière-plan.",
+        "panel_keys_tip": "X arrête la tâche encadrée. Maj+X arrête toutes les tâches d'arrière-plan en cours de ce chat, même celles pas encore listées, et le tour de l'agent pour une tâche d'arrière-plan."
       }
     },
     "chatPage": {

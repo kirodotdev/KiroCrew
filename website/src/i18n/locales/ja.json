@@ -8526,7 +8526,7 @@
       "list_failed": "この実行のバックグラウンドタスクを読み込めませんでした",
       "scope_note": "Stop はそのタスクだけを止めます。実行は続きます。",
       "stop_failed_named": "{{name}} を停止できませんでした",
-      "stop_unknown_named": "{{name}} が停止したか確認できませんでした",
+      "stop_unknown_named": "{{name}} はまだ実行中の可能性があります。もう一度「停止」を押してください。",
       "stop_unconfirmed": "停止中… まだ確認されていません"
     }
   },
@@ -8579,7 +8579,7 @@
       "next_prompt": "このチャットの次のプロンプト（テキスト入力欄の外で）",
       "notifications_panel": "通知パネル（テキスト入力欄の外で）",
       "open_agent_monitor": "エージェントモニターを開く（サブエージェント）",
-      "move_running_commands_to_background": "実行中のコマンドをバックグラウンドへ移す",
+      "move_running_tasks_to_background": "実行中のタスクをバックグラウンドへ移動",
       "open_settings": "設定を開く",
       "open_shortcuts_help": "ショートカットヘルプを開く",
       "previous_agent": "前のエージェント",
@@ -11589,11 +11589,12 @@
         "move_ended": "移動する前に終了しました",
         "move_not_movable": "この呼び出しはバックグラウンドへ移動できません",
         "move_failed": "バックグラウンドへ移動できませんでした",
-        "move_all_moved": "実行中のコマンドをバックグラウンドへ移しました。",
-        "move_all_partial": "実行中のコマンドの一部はバックグラウンドへ移りましたが、移せなかったものもあります。",
-        "move_all_none": "バックグラウンドに移せる実行中のコマンドはありません。",
-        "move_all_failed": "実行中のコマンドをバックグラウンドへ移せませんでした。",
-        "panel_keys_tip": "X でフォーカスのあるタスクを停止します。Shift+X ですべてのタスクを停止します。"
+        "move_all_moved": "実行中のタスクをバックグラウンドへ移しました。",
+        "move_all_partial": "一部の実行中のタスクをバックグラウンドへ移しました。残りは移せませんでした。",
+        "move_all_none": "バックグラウンドへ移せる実行中のタスクはありません。",
+        "move_all_waiting": "承認待ちのタスクはまだバックグラウンドへ移せません。",
+        "move_all_failed": "実行中のタスクをバックグラウンドへ移せませんでした。",
+        "panel_keys_tip": "X で枠線のあるタスクを停止します。Shift+X でこのチャットの実行中のすべてのバックグラウンドタスク (まだ一覧にないものも含む) と、バックグラウンドタスクのためのエージェントのターンを停止します。"
       }
     },
     "chatPage": {

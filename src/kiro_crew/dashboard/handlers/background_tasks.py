@@ -349,28 +349,16 @@ async def _stop_wake(request: web.Request, state: Any, slot: Any, backend: str |
         return False
     if backend == bt.BACKEND_KAS and not getattr(slot, "_turn_kas_wake_sid", ""):
         return False
-    from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold
-    from kiro_crew.dashboard.chat_handlers import _cancel_target, stop_slot_turn
+    from kiro_crew.dashboard.chat_handlers import _cancel_target, stop_slot_turn_for_person
 
-    mate_thread_wakes.hold_after_stop(state, slot)
-    held = stop_report_hold.hold(state, slot)
-    before = (slot._stop_generation, slot._stop_state)
-    try:
-        answer = await stop_slot_turn(
-            state,
-            slot,
-            cancel_key=_cancel_target(slot),
-            source="dashboard:background_tasks",
-            escalate=False,
-        )
-    except BaseException:
-        if held is not None and (slot._stop_generation, slot._stop_state) == before:
-            stop_report_hold.undo(slot, held)
-        raise
-    if held is not None and answer.get("compacting"):
-        stop_report_hold.undo(slot, held)
-    if held is not None and len(slot._queue) < len(held):
-        state.push_slots_update()
+    answer = await stop_slot_turn_for_person(
+        state,
+        slot,
+        person=True,
+        cancel_key=_cancel_target(slot),
+        source="dashboard:background_tasks",
+        escalate=False,
+    )
     return (
         answer.get("ok") is True
         and not answer.get("already_stopping")

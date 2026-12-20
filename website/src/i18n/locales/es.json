@@ -8848,7 +8848,7 @@
       "list_failed": "No se pudieron leer las tareas en segundo plano de esta ejecución",
       "scope_note": "Stop solo termina esa tarea. La ejecución sigue.",
       "stop_failed_named": "No se pudo detener {{name}}",
-      "stop_unknown_named": "No se sabe si {{name}} se detuvo",
+      "stop_unknown_named": "Puede que {{name}} siga en curso. Pulsa Detener de nuevo.",
       "stop_unconfirmed": "Deteniendo… aún sin confirmar"
     }
   },
@@ -8901,7 +8901,7 @@
       "next_prompt": "Prompt siguiente de este chat (fuera de los campos de texto)",
       "notifications_panel": "Panel de notificaciones (fuera de los campos de texto)",
       "open_agent_monitor": "Abrir el monitor de agentes (subagentes)",
-      "move_running_commands_to_background": "Mover los comandos en curso a segundo plano",
+      "move_running_tasks_to_background": "Mover las tareas en curso a segundo plano",
       "open_settings": "Abrir los ajustes",
       "open_shortcuts_help": "Abrir la ayuda de atajos",
       "previous_agent": "Agente anterior",
@@ -12111,11 +12111,12 @@
         "move_ended": "Terminó antes de poder moverse",
         "move_not_movable": "Esta llamada no puede pasar a segundo plano",
         "move_failed": "No se pudo pasar a segundo plano",
-        "move_all_moved": "Los comandos en curso pasaron a segundo plano.",
-        "move_all_partial": "Algunos comandos en curso pasaron a segundo plano; otros no.",
-        "move_all_none": "Ningún comando en ejecución se puede mover a segundo plano.",
-        "move_all_failed": "No se pudieron mover los comandos en curso a segundo plano.",
-        "panel_keys_tip": "X detiene la tarea que tiene el foco. Mayús+X detiene todas las tareas."
+        "move_all_moved": "Las tareas en curso se movieron a segundo plano.",
+        "move_all_partial": "Algunas tareas en curso se movieron a segundo plano; otras no.",
+        "move_all_none": "Ninguna tarea en curso puede pasar a segundo plano.",
+        "move_all_waiting": "Una tarea que espera tu aprobación aún no puede pasar a segundo plano.",
+        "move_all_failed": "No se pudieron mover las tareas en curso a segundo plano.",
+        "panel_keys_tip": "X detiene la tarea resaltada. Mayús+X detiene todas las tareas en segundo plano en curso de este chat, también las que aún no aparecen, y el turno del agente para una tarea en segundo plano."
       }
     },
     "chatPage": {

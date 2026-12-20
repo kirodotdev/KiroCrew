@@ -8848,7 +8848,7 @@
       "list_failed": "Não foi possível ler as tarefas em segundo plano desta execução",
       "scope_note": "Stop encerra só essa tarefa. A execução continua.",
       "stop_failed_named": "Não foi possível parar {{name}}",
-      "stop_unknown_named": "Não foi possível saber se {{name}} parou",
+      "stop_unknown_named": "{{name}} pode ainda estar em execução. Pressione Parar de novo.",
       "stop_unconfirmed": "Parando… ainda não confirmado"
     }
   },
@@ -8901,7 +8901,7 @@
       "next_prompt": "Próximo prompt desta conversa (fora dos campos de texto)",
       "notifications_panel": "Painel de notificações (fora dos campos de texto)",
       "open_agent_monitor": "Abrir o monitor de agentes (subagentes)",
-      "move_running_commands_to_background": "Mover os comandos em execução para o segundo plano",
+      "move_running_tasks_to_background": "Mover as tarefas em execução para segundo plano",
       "open_settings": "Abrir as configurações",
       "open_shortcuts_help": "Abrir a ajuda de atalhos",
       "previous_agent": "Agente anterior",
@@ -12111,11 +12111,12 @@
         "move_ended": "Terminou antes de poder ser movida",
         "move_not_movable": "Esta chamada não pode ir para segundo plano",
         "move_failed": "Não foi possível mover para segundo plano",
-        "move_all_moved": "Os comandos em execução foram para o segundo plano.",
-        "move_all_partial": "Alguns comandos em execução foram para o segundo plano; outros não.",
-        "move_all_none": "Nenhum comando em execução pode ir para o segundo plano.",
-        "move_all_failed": "Não foi possível mover os comandos em execução para o segundo plano.",
-        "panel_keys_tip": "X interrompe a tarefa que tem o foco. Shift+X interrompe todas as tarefas."
+        "move_all_moved": "As tarefas em execução foram movidas para segundo plano.",
+        "move_all_partial": "Algumas tarefas em execução foram movidas para segundo plano; outras não.",
+        "move_all_none": "Nenhuma tarefa em execução pode ir para segundo plano.",
+        "move_all_waiting": "Uma tarefa que aguarda sua aprovação ainda não pode ir para segundo plano.",
+        "move_all_failed": "Não foi possível mover as tarefas em execução para segundo plano.",
+        "panel_keys_tip": "X interrompe a tarefa destacada. Shift+X interrompe todas as tarefas em segundo plano em execução deste chat, inclusive as ainda não listadas, e o turno do agente para uma tarefa em segundo plano."
       }
     },
     "chatPage": {

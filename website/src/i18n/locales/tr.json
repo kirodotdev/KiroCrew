@@ -8667,7 +8667,7 @@
       "list_failed": "Bu çalıştırmanın arka plan görevleri okunamadı",
       "scope_note": "Stop yalnızca o görevi bitirir. Çalıştırma sürer.",
       "stop_failed_named": "{{name}} durdurulamadı",
-      "stop_unknown_named": "{{name}} durdu mu anlaşılamadı",
+      "stop_unknown_named": "{{name}} hâlâ çalışıyor olabilir. Durdur'a yeniden basın.",
       "stop_unconfirmed": "Durduruluyor… henüz onaylanmadı"
     }
   },
@@ -8926,7 +8926,7 @@
       "no_recently_closed_session": "Yakın zamanda kapatılmış oturum yok.",
       "notifications_panel": "Bildirimler paneli (metin alanları dışında)",
       "open_agent_monitor": "Ajan izleyicisini aç (alt ajanlar)",
-      "move_running_commands_to_background": "Çalışan komutları arka plana taşı",
+      "move_running_tasks_to_background": "Çalışan görevleri arka plana taşı",
       "open_settings": "Ayarları aç",
       "open_shortcuts_help": "Kısayol yardımını aç",
       "outdent_list_line": "Liste satırının girintisini azalt",
@@ -12605,11 +12605,12 @@
         "move_ended": "Taşınamadan bitti",
         "move_not_movable": "Bu çağrı arka plana taşınamaz",
         "move_failed": "Arka plana taşınamadı",
-        "move_all_moved": "Çalışan komutlar arka plana taşındı.",
-        "move_all_partial": "Çalışan komutların bazıları arka plana taşındı, bazıları taşınamadı.",
-        "move_all_none": "Arka plana taşınabilecek çalışan komut yok.",
-        "move_all_failed": "Çalışan komutlar arka plana taşınamadı.",
-        "panel_keys_tip": "X, odaktaki görevi durdurur. Shift+X tüm görevleri durdurur."
+        "move_all_moved": "Çalışan görevler arka plana taşındı.",
+        "move_all_partial": "Çalışan görevlerin bir kısmı arka plana taşındı; diğerleri taşınamadı.",
+        "move_all_none": "Arka plana taşınabilecek çalışan görev yok.",
+        "move_all_waiting": "Onayınızı bekleyen bir görev henüz arka plana taşınamaz.",
+        "move_all_failed": "Çalışan görevler arka plana taşınamadı.",
+        "panel_keys_tip": "X, çerçeveli görevi durdurur. Shift+X, bu sohbette çalışan tüm arka plan görevlerini (henüz listelenmeyenler dahil) ve ajanın bir arka plan görevi için turunu durdurur."
       }
     },
     "chatPage": {
