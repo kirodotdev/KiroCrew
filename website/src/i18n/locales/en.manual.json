@@ -9383,7 +9383,7 @@
         "connect_error_invalid_auth": "Slack rejected the stored tokens (invalid_auth). Replace them below, then click Reconnect.",
         "connect_error_tokens_missing": "The bot token or the app-level token is missing. Add both below, then click Reconnect.",
         "connect_error_owner_id_missing": "The owner Slack member ID is missing. Add it below, then click Reconnect.",
-        "connect_error_enterprise_validation_failed": "This workspace's organization ID is not in Allowed enterprise orgs. Add the organization ID there, click Save Slack settings, then click Reconnect.",
+        "connect_error_enterprise_validation_failed": "Slack could not confirm that this workspace is in Allowed enterprise orgs. Check that the list has its workspace ID, or its organization ID on Enterprise Grid, click Save Slack settings, then click Reconnect.",
         "connect_error_denied_by_policy": "A channels policy on this machine does not allow Slack.",
         "connect_error_owner_change_needs_restart": "The saved owner Slack member ID is not the one this gateway uses. Restart the gateway to change the owner.",
         "connect_error_workspace_switch_needs_restart": "These tokens belong to a different Slack workspace than the one this gateway connected to, or that workspace could not be confirmed. Restart the gateway to switch workspaces.",
@@ -10507,7 +10507,7 @@
           "degraded": "{{productName}} could not read all of its settings, and these switches show what is in force. Fix the mistake in config.json or config.local.json (in ~/.kiro/crew by default), then restart {{productName}}.",
           "owner_only": "Only the dashboard owner can change these switches.",
           "read_failed": "Could not read the safety switches.",
-          "write_failed": "Could not save the change. Press the switch again to retry."
+          "write_failed": "Could not save the change. If the switch still shows the old setting, press it again."
         },
         "browserSection": {
           "section_title": "Browser",

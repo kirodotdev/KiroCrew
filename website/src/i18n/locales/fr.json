@@ -19083,7 +19083,7 @@
           "degraded": "{{productName}} n’a pas pu lire tous ses paramètres, et ces interrupteurs montrent ce qui est en vigueur. Corrige l’erreur dans config.json ou config.local.json (dans ~/.kiro/crew par défaut), puis redémarre {{productName}}.",
           "owner_only": "Seul le propriétaire du tableau de bord peut modifier ces interrupteurs.",
           "read_failed": "Impossible de lire les interrupteurs de sécurité.",
-          "write_failed": "Impossible d’enregistrer la modification. Appuie à nouveau sur l’interrupteur pour réessayer."
+          "write_failed": "Impossible d’enregistrer la modification. Si l’interrupteur affiche encore l’ancien réglage, appuie à nouveau dessus."
         },
         "browserSection": {
           "section_title": "Navigateur",
@@ -19340,7 +19340,7 @@
           "apply_all": "Régler les règles sur {{stop}}",
           "set_all_count": "Règles qui changent : {{changed}} sur {{total}}, vers « {{phrase}} » sauf indication ci-dessous. Règles inchangées : {{kept}}.",
           "slider_label": "Où s'applique {{name}}",
-          "disable_all_on": "Désactiver tous les refus intégrés est activé depuis une ancienne configuration et désactive toutes les règles intégrées. Appuie sur Désactiver pour l’effacer.",
+          "disable_all_on": "Désactiver tous les refus intégrés est activé depuis une ancienne configuration et désactive toutes les règles intégrées. Appuie sur Le désactiver pour l’effacer.",
           "disable_all_clear": "Le désactiver",
           "stricter": "Plus strict →",
           "stop_phrase_off": "Désactivée : la règle ne demande jamais",
@@ -19562,7 +19562,7 @@
         "connect_error_invalid_auth": "Slack a rejeté les jetons stockés (invalid_auth). Remplace-les ci-dessous, puis clique sur Reconnecter.",
         "connect_error_tokens_missing": "Le jeton du bot ou le jeton de niveau application manque. Ajoute les deux ci-dessous, puis clique sur Reconnecter.",
         "connect_error_owner_id_missing": "L’ID de membre Slack du propriétaire manque. Ajoute-le ci-dessous, puis clique sur Reconnecter.",
-        "connect_error_enterprise_validation_failed": "L’ID d’organisation de cet espace de travail ne figure pas dans Organisations Enterprise autorisées. Ajoute l’ID d’organisation à cet endroit, clique sur Enregistrer les paramètres Slack, puis sur Reconnecter.",
+        "connect_error_enterprise_validation_failed": "Slack n’a pas pu confirmer que cet espace de travail figure dans Organisations Enterprise autorisées. Vérifie que la liste contient son ID d’espace de travail, ou son ID d’organisation sur Enterprise Grid, clique sur Enregistrer les paramètres Slack, puis sur Reconnecter.",
         "connect_error_denied_by_policy": "Une stratégie de canaux sur cette machine n’autorise pas Slack.",
         "connect_error_owner_change_needs_restart": "L’ID de membre Slack du propriétaire enregistré n’est pas celui qu’utilise cette passerelle. Redémarre la passerelle pour changer de propriétaire.",
         "connect_error_workspace_switch_needs_restart": "Ces jetons appartiennent à un autre espace de travail Slack que celui auquel cette passerelle était connectée, ou cet espace de travail n’a pas pu être confirmé. Redémarre la passerelle pour changer d’espace de travail.",

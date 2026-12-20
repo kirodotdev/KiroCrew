@@ -19083,7 +19083,7 @@
           "degraded": "{{productName}} non è riuscito a leggere tutte le sue impostazioni, e questi interruttori mostrano ciò che è in vigore. Correggi l’errore in config.json o config.local.json (in ~/.kiro/crew per impostazione predefinita), poi riavvia {{productName}}.",
           "owner_only": "Solo il proprietario della dashboard può cambiare questi interruttori.",
           "read_failed": "Impossibile leggere gli interruttori di sicurezza.",
-          "write_failed": "Impossibile salvare la modifica. Premi di nuovo l’interruttore per riprovare."
+          "write_failed": "Impossibile salvare la modifica. Se l’interruttore mostra ancora la vecchia impostazione, premilo di nuovo."
         },
         "browserSection": {
           "section_title": "Browser",
@@ -19340,7 +19340,7 @@
           "apply_all": "Imposta le regole su {{stop}}",
           "set_all_count": "Regole che cambiano: {{changed}} su {{total}}, a «{{phrase}}» salvo diversa indicazione sotto. Regole che restano come sono: {{kept}}.",
           "slider_label": "Dove vale {{name}}",
-          "disable_all_on": "Disattiva tutti i blocchi integrati è attivo da una configurazione precedente e tiene disattivata ogni regola integrata. Premi Disattiva per rimuoverlo.",
+          "disable_all_on": "Disattiva tutti i blocchi integrati è attivo da una configurazione precedente e tiene disattivata ogni regola integrata. Premi Disattivalo per rimuoverlo.",
           "disable_all_clear": "Disattivalo",
           "stricter": "Più restrittivo →",
           "stop_phrase_off": "Disattivata: la regola non chiede mai",
@@ -19562,7 +19562,7 @@
         "connect_error_invalid_auth": "Slack ha rifiutato i token salvati (invalid_auth). Sostituiscili qui sotto, poi fai clic su Riconnetti.",
         "connect_error_tokens_missing": "Manca il token del bot o il token a livello di app. Aggiungili entrambi qui sotto, poi fai clic su Riconnetti.",
         "connect_error_owner_id_missing": "Manca l’ID membro Slack del proprietario. Aggiungilo qui sotto, poi fai clic su Riconnetti.",
-        "connect_error_enterprise_validation_failed": "L’ID organizzazione di questo workspace non è in Organizzazioni enterprise consentite. Aggiungi lì l’ID organizzazione, fai clic su Salva le impostazioni Slack, poi su Riconnetti.",
+        "connect_error_enterprise_validation_failed": "Slack non ha potuto confermare che questo workspace sia in Organizzazioni enterprise consentite. Controlla che l’elenco contenga il suo ID workspace, o il suo ID organizzazione su Enterprise Grid, fai clic su Salva le impostazioni Slack, poi su Riconnetti.",
         "connect_error_denied_by_policy": "Una policy dei canali su questa macchina non consente Slack.",
         "connect_error_owner_change_needs_restart": "L’ID membro Slack del proprietario salvato non è quello usato da questo gateway. Riavvia il gateway per cambiare proprietario.",
         "connect_error_workspace_switch_needs_restart": "Questi token appartengono a un workspace Slack diverso da quello a cui era connesso questo gateway, oppure non è stato possibile confermare quel workspace. Riavvia il gateway per cambiare workspace.",
@@ -20517,7 +20517,7 @@
         "sign_in_code_announce": "{{name}} attende il tuo accesso. Il tuo codice è {{code}}.",
         "sign_in_hint": "Conferma un codice nel browser per completare la configurazione. Il codice scade dopo pochi minuti.",
         "sign_in_hint_sso": "Conferma il codice con l'account della tua azienda. Quella conferma È l'accesso a Kiro: non ce n'è un secondo. Il codice scade dopo pochi minuti.",
-        "sign_in_needed": "Questa crew ha bisogno di un accesso Kiro prima che le sue chat possano funzionare. Premi Avvia accesso, poi approva il codice nel browser.",
+        "sign_in_needed": "Questa crew ha bisogno di un accesso Kiro prima che le sue chat possano funzionare. Premi Avvia l’accesso, poi approva il codice nel browser.",
         "sign_in_on_launch": "Accedi a Kiro sulla nuova crew",
         "sign_in_on_launch_hint": "Non serve per una crew che usa un altro harness per agenti.",
         "sign_in_preparing_code": "Recupero del tuo codice di accesso…",

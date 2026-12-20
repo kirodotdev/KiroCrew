@@ -18161,7 +18161,7 @@
           "degraded": "{{productName}} 无法读取全部设置，这些开关显示的是当前生效的值。修复 config.json 或 config.local.json（默认位于 ~/.kiro/crew）中的错误，然后重启 {{productName}}。",
           "owner_only": "只有仪表板所有者可以更改这些开关。",
           "read_failed": "无法读取安全开关。",
-          "write_failed": "无法保存更改。再按一次开关重试。"
+          "write_failed": "无法保存更改。如果开关仍显示旧设置，再按一次。"
         },
         "browserSection": {
           "section_title": "浏览器",
@@ -18630,7 +18630,7 @@
         "connect_error_invalid_auth": "Slack 拒绝了已存储的令牌（invalid_auth）。请在下方替换它们，然后点击“重新连接”。",
         "connect_error_tokens_missing": "缺少 Bot 令牌或应用级令牌。在下方添加两者，然后点击“重新连接”。",
         "connect_error_owner_id_missing": "缺少所有者的 Slack 成员 ID。在下方添加，然后点击“重新连接”。",
-        "connect_error_enterprise_validation_failed": "此工作区的组织 ID 不在“允许的企业组织”中。在那里添加组织 ID，点击“保存 Slack 设置”，然后点击“重新连接”。",
+        "connect_error_enterprise_validation_failed": "Slack 无法确认此工作区在“允许的企业组织”中。检查列表中是否有它的工作区 ID（Enterprise Grid 上则为组织 ID），点击“保存 Slack 设置”，然后点击“重新连接”。",
         "connect_error_denied_by_policy": "此机器上的频道策略不允许 Slack。",
         "connect_error_owner_change_needs_restart": "已保存的所有者 Slack 成员 ID 不是此网关使用的 ID。重启网关以更改所有者。",
         "connect_error_workspace_switch_needs_restart": "这些令牌属于另一个 Slack 工作区，而不是此网关之前连接的工作区，或者无法确认该工作区。重启网关以切换工作区。",
@@ -19018,7 +19018,7 @@
         "unavailable_extra_missing": "语音相关软件包未安装在 gateway 的 Python 环境中。",
         "unavailable_no_wheel": "这台电脑没有预编译的语音识别组件。请选择“Transcribe（AWS）”作为提供方（音频会发送到 AWS，并向 AWS 账户计费），或关闭语音功能。用 pip 而不是桌面应用安装了 {{productName}}？也可以改为先安装 C++ 编译器和 CMake，然后重新安装语音软件包。",
         "unavailable_import_failed": "语音识别组件已安装，但在本机上无法加载。",
-        "unavailable_unsupported_cpu": "语音识别器无法在这台电脑的处理器上运行。在下方“提供方”菜单中选择“Transcribe (AWS)”，它会把你的音频发送到 AWS 并向你的 AWS 账号计费；或关闭上方的“已启用”。如果你是用 pip 而不是桌面应用安装的 {{productName}}，也可以在本机从源码重新构建识别器。",
+        "unavailable_unsupported_cpu": "语音识别器无法在这台电脑的处理器上运行。在下方“提供方”菜单中选择“Transcribe（AWS）”，它会把你的音频发送到 AWS 并向你的 AWS 账号计费；或关闭上方的“已启用”。如果你是用 pip 而不是桌面应用安装的 {{productName}}，也可以在本机从源码重新构建识别器。",
         "unavailable_load_crashed": "上次加载语音模型时 {{productName}} 崩溃了。请重新安装语音包，或在下方的“提供方”菜单中选择其他提供方或“关闭”。",
         "unavailable_native_probe_crashed": "语音识别器在检查时崩溃了。请重新安装语音包，或在下方的“提供方”菜单中选择其他提供方或“关闭”。",
         "unavailable_model_missing": "本机上还没有语音模型。请在下方下载。",
@@ -19343,7 +19343,7 @@
         "confirm_unlink": "确认解除关联",
         "unlinked_restart_to_pair_again": "已解除关联。请重启 gateway 以重新配对设备。",
         "unlinked_but_the_session_file_was_kept": "已从 WhatsApp 解除关联，但无法删除本地会话文件。请在数据目录中删除它，然后再重新配对。",
-        "whatsapp_refused_the_unlink_still_linked": "WhatsApp 拒绝了取消关联，设备仍处于关联状态。再按一次“取消关联此设备”，或在手机的“已关联的设备”中将其撤销。",
+        "whatsapp_refused_the_unlink_still_linked": "WhatsApp 拒绝了取消关联，设备仍处于关联状态。再按一次“解除此设备的关联”，或在手机“已关联的设备”中撤销它。",
         "channel_not_running_so_nothing_was_unlinked": "频道未运行。已关联设备会一直保持关联，直到你在手机“已关联的设备”中将其撤销。",
         "could_not_unlink_the_device": "无法解除设备的关联。",
         "groups": "群组",

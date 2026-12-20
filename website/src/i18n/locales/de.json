@@ -18622,7 +18622,7 @@
           "degraded": "{{productName}} konnte nicht alle seine Einstellungen lesen, und diese Schalter zeigen, was gilt. Behebe den Fehler in config.json oder config.local.json (standardmäßig in ~/.kiro/crew) und starte {{productName}} dann neu.",
           "owner_only": "Nur der Dashboard-Eigentümer kann diese Schalter ändern.",
           "read_failed": "Die Sicherheitsschalter konnten nicht gelesen werden.",
-          "write_failed": "Die Änderung konnte nicht gespeichert werden. Drücke den Schalter erneut, um es noch einmal zu versuchen."
+          "write_failed": "Die Änderung konnte nicht gespeichert werden. Wenn der Schalter noch die alte Einstellung zeigt, drücke ihn erneut."
         },
         "browserSection": {
           "section_title": "Browser",
@@ -19096,7 +19096,7 @@
         "connect_error_invalid_auth": "Slack hat die gespeicherten Tokens abgelehnt (invalid_auth). Ersetze sie unten und klicke dann auf „Neu verbinden“.",
         "connect_error_tokens_missing": "Das Bot-Token oder das App-Level-Token fehlt. Füge unten beide hinzu und klicke dann auf „Neu verbinden“.",
         "connect_error_owner_id_missing": "Die Slack-Mitglieds-ID des Eigentümers fehlt. Füge sie unten hinzu und klicke dann auf „Neu verbinden“.",
-        "connect_error_enterprise_validation_failed": "Die Organisations-ID dieses Workspace steht nicht unter „Erlaubte Enterprise-Organisationen“. Füge die Organisations-ID dort hinzu, klicke auf „Slack-Einstellungen speichern“ und dann auf „Neu verbinden“.",
+        "connect_error_enterprise_validation_failed": "Slack konnte nicht bestätigen, dass dieser Workspace unter „Erlaubte Enterprise-Organisationen“ steht. Prüfe, ob die Liste seine Workspace-ID enthält (bei Enterprise Grid seine Organisations-ID), klicke auf „Slack-Einstellungen speichern“ und dann auf „Neu verbinden“.",
         "connect_error_denied_by_policy": "Eine Kanal-Richtlinie auf diesem Rechner erlaubt Slack nicht.",
         "connect_error_owner_change_needs_restart": "Die gespeicherte Slack-Mitglieds-ID des Eigentümers ist nicht die, die dieses Gateway verwendet. Starte das Gateway neu, um den Eigentümer zu ändern.",
         "connect_error_workspace_switch_needs_restart": "Diese Tokens gehören zu einem anderen Slack-Workspace als dem, mit dem dieses Gateway verbunden war, oder dieser Workspace ließ sich nicht bestätigen. Starte das Gateway neu, um den Workspace zu wechseln.",
@@ -19810,7 +19810,7 @@
         "confirm_unlink": "Aufheben bestätigen",
         "unlinked_restart_to_pair_again": "Verknüpfung aufgehoben. Starte das Gateway neu, um wieder ein Gerät zu koppeln.",
         "unlinked_but_the_session_file_was_kept": "Verknüpfung bei WhatsApp aufgehoben, aber die lokale Sitzungsdatei konnte nicht entfernt werden. Lösche sie im Datenverzeichnis, bevor du erneut koppelst.",
-        "whatsapp_refused_the_unlink_still_linked": "WhatsApp hat das Trennen abgelehnt, und das Gerät ist noch verknüpft. Drücke erneut auf „Dieses Gerät trennen“ oder entferne es auf deinem Telefon unter „Verknüpfte Geräte“.",
+        "whatsapp_refused_the_unlink_still_linked": "WhatsApp hat das Trennen abgelehnt, und das Gerät ist noch verknüpft. Drücke erneut auf „Verknüpfung dieses Geräts aufheben“ oder entferne es auf deinem Telefon unter „Verknüpfte Geräte“.",
         "channel_not_running_so_nothing_was_unlinked": "Der Kanal läuft nicht. Ein verknüpftes Gerät bleibt verknüpft, bis du es auf deinem Telefon unter „Verknüpfte Geräte“ entfernst.",
         "could_not_unlink_the_device": "Die Verknüpfung des Geräts konnte nicht aufgehoben werden.",
         "groups": "Gruppen",

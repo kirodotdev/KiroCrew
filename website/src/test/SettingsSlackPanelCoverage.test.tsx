@@ -1240,7 +1240,7 @@ describe('SlackPanel Reconnect', () => {
   it.each([
     ['owner_id_missing', /The owner Slack member ID is missing/],
     ['tokens_missing', /The bot token or the app-level token is missing/],
-    ['enterprise_validation_failed', /not in Allowed enterprise orgs/],
+    ['enterprise_validation_failed', /is in Allowed enterprise orgs/],
     ['denied_by_policy', /A channels policy on this machine does not allow Slack/],
     ['workspace_switch_needs_restart', /Restart the gateway to switch workspaces/],
     ['owner_change_needs_restart', /Restart the gateway to change the owner/],

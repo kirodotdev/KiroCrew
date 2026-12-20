@@ -20472,7 +20472,7 @@
           "hint_third_party_apps": "Üçüncü taraf uygulamaların çalışmasına izin verir.",
           "hint_unsandboxed_exec": "Ajanların korumalı alanın dışında komut çalıştırmasına izin verir.",
           "intro": "Bu düzenleme henüz yürürlükte değil. Kullanmak için uygulayın veya {{productName}} tarafından son kaydedilen sürümü geri yüklemek için atın.",
-          "invalid_json": "Düzenlenen dosya geçerli bir JSON değil. Dosyayı düzeltin veya Vazgeç'e basın.",
+          "invalid_json": "Düzenlenen dosya geçerli bir JSON değil. Dosyayı düzeltin veya Düzenlemeyi at'a basın.",
           "nav_dot": "{{productName}} dışında değiştirilen ayar dosyaları",
           "no_key_changes": "Hiçbir ayar değişmedi. Yalnızca dosyanın düzeni farklı.",
           "pending_changed": "Siz incelerken dosya yeniden değişti. Liste artık en son düzenlemeyi gösteriyor.",
@@ -20658,7 +20658,7 @@
           "saved_off": "Kaydedildi: kapalı",
           "saved_on": "Kaydedildi: açık",
           "section_title": "Güvenlik anahtarları",
-          "write_failed": "Değişiklik kaydedilemedi. Yeniden denemek için anahtara tekrar basın."
+          "write_failed": "Değişiklik kaydedilemedi. Anahtar hâlâ eski ayarı gösteriyorsa ona tekrar basın."
         },
         "sandbox_guide_link": "Korumalı alan kılavuzu",
         "sandbox_off": "Kapalı",
@@ -20954,7 +20954,7 @@
         "c0123abc456": "C0123ABC456",
         "cannot_load_slack_config_is_the_gateway_running": "Slack yapılandırması yüklenemiyor. Ağ geçidi çalışıyor mu?",
         "connect_error_denied_by_policy": "Bu makinedeki bir kanal ilkesi Slack'e izin vermiyor.",
-        "connect_error_enterprise_validation_failed": "Bu çalışma alanının kuruluş kimliği İzin verilen kurumsal kuruluşlar listesinde değil. Kuruluş kimliğini oraya ekleyin, Slack ayarlarını kaydet'e ve ardından Yeniden bağlan'a tıklayın.",
+        "connect_error_enterprise_validation_failed": "Slack bu çalışma alanının İzin verilen kurumsal kuruluşlar listesinde olduğunu doğrulayamadı. Listede çalışma alanı kimliğinin, Enterprise Grid'de ise kuruluş kimliğinin olduğunu kontrol edin, Slack ayarlarını kaydet'e ve ardından Yeniden bağlan'a tıklayın.",
         "connect_error_invalid_auth": "Slack kayıtlı belirteçleri reddetti (invalid_auth). Bunları aşağıda değiştirin, ardından “Yeniden bağlan” düğmesine tıklayın.",
         "connect_error_other": "Slack bağlantısı başarısız oldu ({{error}}). slack.com adresine ağ erişimini denetleyin, ardından “Yeniden bağlan” düğmesine tıklayın.",
         "connect_error_owner_change_needs_restart": "Kayıtlı sahip Slack üye kimliği, bu ağ geçidinin kullandığı kimlik değil. Sahibi değiştirmek için ağ geçidini yeniden başlatın.",

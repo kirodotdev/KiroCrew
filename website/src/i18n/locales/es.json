@@ -19083,7 +19083,7 @@
           "degraded": "{{productName}} no pudo leer toda su configuración, y estos interruptores muestran lo que está vigente. Corrige el error en config.json o config.local.json (en ~/.kiro/crew de forma predeterminada) y luego reinicia {{productName}}.",
           "owner_only": "Solo el propietario del panel puede cambiar estos interruptores.",
           "read_failed": "No se pudieron leer los interruptores de seguridad.",
-          "write_failed": "No se pudo guardar el cambio. Vuelve a presionar el interruptor para reintentarlo."
+          "write_failed": "No se pudo guardar el cambio. Si el interruptor sigue mostrando la configuración anterior, vuelve a presionarlo."
         },
         "browserSection": {
           "section_title": "Navegador",
@@ -19340,7 +19340,7 @@
           "apply_all": "Fijar reglas en {{stop}}",
           "set_all_count": "Reglas que cambian: {{changed}} de {{total}}, a «{{phrase}}» salvo que se indique abajo. Reglas que quedan igual: {{kept}}.",
           "slider_label": "Dónde se aplica {{name}}",
-          "disable_all_on": "Desactivar todas las denegaciones integradas está activado desde una configuración anterior y mantiene desactivadas todas las reglas integradas. Presiona Desactivar para quitarlo.",
+          "disable_all_on": "Desactivar todas las denegaciones integradas está activado desde una configuración anterior y mantiene desactivadas todas las reglas integradas. Presiona Desactivarlo para quitarlo.",
           "disable_all_clear": "Desactivarlo",
           "stricter": "Más estricto →",
           "stop_phrase_off": "Desactivada: la regla nunca pregunta",
@@ -19561,8 +19561,8 @@
         "verified_and_saved": "Verificado con Slack y guardado.",
         "connect_error_invalid_auth": "Slack rechazó los tokens guardados (invalid_auth). Reemplázalos abajo y luego haz clic en Reconectar.",
         "connect_error_tokens_missing": "Falta el token del bot o el token de nivel de app. Agrega ambos abajo y luego haz clic en Reconectar.",
-        "connect_error_owner_id_missing": "Falta el ID de miembro de Slack del propietario. Agrégalo abajo y luego haz clic en Volver a conectar.",
-        "connect_error_enterprise_validation_failed": "El ID de organización de este espacio de trabajo no está en Organizaciones enterprise permitidas. Agrega allí el ID de organización, haz clic en Guardar la configuración de Slack y luego en Volver a conectar.",
+        "connect_error_owner_id_missing": "Falta el ID de miembro de Slack del propietario. Agrégalo abajo y luego haz clic en Reconectar.",
+        "connect_error_enterprise_validation_failed": "Slack no pudo confirmar que este espacio de trabajo esté en Organizaciones enterprise permitidas. Comprueba que la lista tenga su ID de espacio de trabajo, o su ID de organización en Enterprise Grid, haz clic en Guardar la configuración de Slack y luego en Volver a conectar.",
         "connect_error_denied_by_policy": "Una política de canales en esta máquina no permite Slack.",
         "connect_error_owner_change_needs_restart": "El ID de miembro de Slack del propietario guardado no es el que usa este gateway. Reinicia el gateway para cambiar de propietario.",
         "connect_error_workspace_switch_needs_restart": "Estos tokens pertenecen a un workspace de Slack distinto del que usaba este gateway, o no se pudo confirmar ese workspace. Reinicia el gateway para cambiar de workspace.",
@@ -20517,7 +20517,7 @@
         "sign_in_code_announce": "{{name}} espera a que inicies sesión. Tu código es {{code}}.",
         "sign_in_hint": "Aprueba un código en tu navegador para terminar la configuración. El código caduca a los pocos minutos.",
         "sign_in_hint_sso": "Aprueba el código con la cuenta de tu empresa. Esa aprobación ES el inicio de sesión de Kiro; no hay un segundo paso. El código caduca a los pocos minutos.",
-        "sign_in_needed": "Este equipo necesita un inicio de sesión de Kiro antes de que sus chats puedan ejecutarse. Presiona Iniciar sesión y luego aprueba el código en tu navegador.",
+        "sign_in_needed": "Este equipo necesita un inicio de sesión de Kiro antes de que sus chats puedan ejecutarse. Presiona Iniciar el inicio de sesión y luego aprueba el código en tu navegador.",
         "sign_in_on_launch": "Iniciar sesión en Kiro en el nuevo crew",
         "sign_in_on_launch_hint": "No hace falta para un crew que usa otro arnés de agente.",
         "sign_in_preparing_code": "Obteniendo tu código de inicio de sesión…",
