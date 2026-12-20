@@ -116,10 +116,13 @@ All five hold, each a positive test (harness-parity H5, H6):
    (`session_head.claimed_for`), the same source the turn's message is built
    for: a turn in the dashboard slot names `dashboard`, except one typed in the
    chat's linked Slack thread, which names `slack`; the tab's prefetch names the
-   dashboard. Every other claim names no interface and keeps today's path: a
-   channel's own dispatcher resuming a dashboard chat, a cron run, a pre-warmed
-   session, and a Temporary or Incognito chat, which does not get its engine
-   session back when re-opened and so could not drop a head again. The head's `[CRITICAL RULES]` are the dashboard variant, which tells
+   dashboard. A chat with a linked Slack thread names no interface at its
+   prefetch and at its turns (`session_head.claim_source_for`): a reply in that
+   thread runs on the chat's own live session, and only ending the session
+   could take a head away again. Every other claim names no interface either
+   and keeps today's path: a channel's own dispatcher resuming a dashboard chat,
+   a cron run, a pre-warmed session. The head's `[CRITICAL RULES]` are the
+   dashboard variant, which tells
    the model not to repeat a built-in file edit as a diff block; a channel
    renders no diff cards and its turn's message asks for the diff, so a head
    there would put the opposite rule ahead of it.
@@ -149,9 +152,8 @@ crewmate workers, sub-agent targets, mode and model switches.
 | Re-open on the same route | the head is sent again; same bytes, the engine replays its first message from the cache |
 | Re-open where the head is not applied (a Kiro CLI or an engine of Kiro Crew's own below its floor, a build without this change) | **the agent prompt is re-sent in the resume message** (below) |
 | Re-open for a turn that is not the dashboard's (a linked Slack thread's turn, a channel's own dispatcher) | no head is sent (section 4.2, gate 5), so the same re-send applies, beside that channel's `[CRITICAL RULES]` |
-| A linked Slack thread's turn handed a live session that holds a head (the one the tab prefetched, or one an earlier dashboard turn started) | the turn's admission re-opens the session under its own claim before the turn runs (`session_head.reclaim_without_head`), so the row above applies. A session whose sub-agent work is pending is left as it is, and so is a chat turned Temporary or Incognito after its start, which would come back as a text replay without its tool history |
 | An MCP config reload in the middle of a conversation | the session keeps what it holds: a head is sent again, and a session with none gets none |
-| A channel's own dispatcher (not the dashboard slot) taking a turn on a live session that already holds a head | not covered: the gate is read when the session starts or loads, so the head stays in the agent prompt until the next load. On today's path the same blocks sit in the chat's first message |
+| A turn that is not the dashboard's on a live session that already holds a head: a Slack thread linked after the head was sent, or a channel's own dispatcher resuming the chat while its session is live | not covered. The gate is read when the session starts or loads and no live session is ended to change it, so the head stays in the agent prompt until the next load. On today's path the same blocks sit in the chat's first message |
 | Compaction | unchanged: Kiro Crew re-sends `[AGENT SYSTEM PROMPT]` and `[TOOL NAMES]` as today |
 | A host reading or the prompt file changed before a re-open | the engine rebuilds its first message once from the new head (its designed path for a changed client prompt) and caches that |
 

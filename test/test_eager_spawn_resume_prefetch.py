@@ -141,8 +141,9 @@ class TestResumePrefetchWiring:
             await chat_runner._eager_spawn(state, slot)
         assert seen == ["dashboard"]
         assert session_head.claim_source() == ""
-        # A Temporary chat does not resume natively, so its prefetch names no source.
-        slot.memory_mode = "temporary"
+        # A chat with a linked Slack thread may take its next turn from Slack, on
+        # this same session: its prefetch names no source, so it holds no head.
+        slot._slack_linked = True
         with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
             await chat_runner._eager_spawn(state, slot)
         assert seen == ["dashboard", ""]

@@ -681,8 +681,8 @@ older or unreadable release and every other harness
 build none and their first message is unchanged. The head is also built only for a
 session its claim names a dashboard turn's (`session_head.claimed_for`): the head
 carries the dashboard's `[CRITICAL RULES]`, so a dashboard chat started or loaded
-for a linked Slack thread's turn, or by a claim that names no interface, builds
-none. The same
+for a Slack reply's turn, a chat with a linked Slack thread, and a claim that names
+no interface build none. The same
 fact gates the
 record of that prompt (`template://<agent>#prompt`). The records
 it writes are read by an exact match, so a harness that writes none keeps every

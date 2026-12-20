@@ -146,19 +146,18 @@ def test_no_head_for_a_session_claimed_for_another_interfaces_turn(fixed_reading
 
 
 @pytest.mark.parametrize(
-    ("mode", "named"),
+    ("source", "linked", "named"),
     [
-        ("persistent", DASHBOARD),
-        ("", DASHBOARD),
-        (None, DASHBOARD),
-        ("temporary", ""),
-        ("incognito", ""),
+        (DASHBOARD, False, DASHBOARD),
+        (DASHBOARD, True, ""),
+        ("slack", False, "slack"),
+        ("slack", True, ""),
     ],
 )
-def test_a_chat_that_does_not_resume_natively_names_no_source(mode, named):
-    """A Temporary or Incognito chat is never claimed for the dashboard, so it never
-    holds a head a later channel turn would have to drop."""
-    assert session_head.claim_source_for(DASHBOARD, mode) == named
+def test_a_chat_with_a_linked_slack_thread_names_no_source(source, linked, named):
+    """A linked thread's reply runs on the chat's own live session, so the chat is
+    never claimed for the dashboard: it gets no head a Slack turn could meet."""
+    assert session_head.claim_source_for(source, slack_linked=linked) == named
 
 
 def test_a_claim_names_its_source_only_while_it_runs():
@@ -288,26 +287,25 @@ def test_a_channel_resume_of_a_head_started_chat_gets_its_prompt_and_the_channel
     assert session_head.fold(output_contract._DIFF_RULE_DASHBOARD) not in resumed
 
 
+_SLACK_REPLY = {"_directive_channel_origin": True, "_directive_source_channels": ("C1",)}
+
+
 @pytest.mark.parametrize(
-    ("run_kwargs", "mode", "source"),
+    ("run_kwargs", "linked", "source"),
     [
-        ({}, "persistent", DASHBOARD),
-        (
-            {"_directive_channel_origin": True, "_directive_source_channels": ("C1",)},
-            "persistent",
-            "slack",
-        ),
-        ({}, "temporary", ""),
-        ({}, "incognito", ""),
+        ({}, False, DASHBOARD),
+        (_SLACK_REPLY, False, "slack"),
+        ({}, True, ""),
+        (_SLACK_REPLY, True, ""),
     ],
-    ids=["typed-in-the-dashboard", "linked-slack-thread", "temporary", "incognito"],
+    ids=["typed-in-the-dashboard", "slack-reply", "linked-chat-typed", "linked-chat-slack-reply"],
 )
 def test_a_dashboard_turn_claims_its_session_for_the_interface_that_carries_it(
-    monkeypatch, run_kwargs, mode, source
+    monkeypatch, run_kwargs, linked, source
 ):
     """A real dashboard turn claims inside ``claimed_for``, naming the source its
-    message is built for: a linked Slack thread's turn runs in the dashboard slot
-    and is not a dashboard turn. A Temporary or Incognito chat names none."""
+    message is built for: a Slack reply runs in the dashboard slot and is not a
+    dashboard turn. A chat with a linked Slack thread names none, whoever typed."""
     import asyncio
     import contextlib
 
@@ -322,89 +320,38 @@ def test_a_dashboard_turn_claims_its_session_for_the_interface_that_carries_it(
         with real(claimed):
             yield
 
+    def link(ctx):
+        ctx.slot._slack_linked = linked
+        ctx.slot._slack_channel = "C1" if linked else ""
+
     monkeypatch.setattr(session_head, "claimed_for", recording)
-    record = asyncio.run(
-        run_turn(TurnScript(run_kwargs=run_kwargs), slot=SlotSpec(memory_mode=mode))
-    )
+    record = asyncio.run(run_turn(TurnScript(run_kwargs=run_kwargs, setup=link), slot=SlotSpec()))
     assert record.allocations and named and set(named) == {source}
 
 
-@pytest.mark.parametrize(
-    ("source", "held", "pending", "mode", "reopened"),
-    [
-        ("slack", True, False, "persistent", True),
-        (DASHBOARD, True, False, "persistent", False),
-        ("slack", False, False, "persistent", False),
-        ("slack", True, True, "persistent", False),
-        ("slack", True, False, "temporary", False),
-        ("slack", True, False, "incognito", False),
-    ],
-    ids=[
-        "channel-turn-on-a-head",
-        "dashboard-turn",
-        "no-head",
-        "sub-agents-pending",
-        "temporary",
-        "incognito",
-    ],
-)
-def test_only_a_channel_turn_on_a_head_session_is_re_opened(source, held, pending, mode, reopened):
-    """A turn that is not the dashboard's re-opens the session it was handed when
-    that session holds a head, under its own claim, and adopts the new permit; a
-    dashboard turn, a session with no head and one with sub-agent work keep theirs,
-    and so does a Temporary or Incognito chat, which would come back without its
-    tool history."""
-    import asyncio
-
-    calls: list[str] = []
-    first = (SimpleNamespace(session_head_held=held, memory_mode=mode), True, False)
-    again = (SimpleNamespace(session_head_held=False), True, True)
-
-    class _Sessions:
-        async def reset(self, key):
-            calls.append(f"reset {key}")
-
-        def adopt_turn(self, key):
-            calls.append(f"adopt {key}")
-
-    async def claim():
-        calls.append("claim")
-        return again
-
-    async def is_pending():
-        return pending
-
-    got = asyncio.run(
-        session_head.reclaim_without_head(_Sessions(), KEY, source, first, claim, is_pending)
-    )
-    assert got is (again if reopened else first)
-    assert calls == ([f"reset {KEY}", "claim", f"adopt {KEY}"] if reopened else [])
-
-
-@pytest.mark.parametrize(
-    ("run_kwargs", "claims"),
-    [
-        ({"_directive_channel_origin": True, "_directive_source_channels": ("C1",)}, 2),
-        ({}, 1),
-    ],
-    ids=["linked-slack-thread", "typed-in-the-dashboard"],
-)
-def test_a_linked_slack_turn_does_not_run_on_the_session_the_tab_prefetched(run_kwargs, claims):
-    """The prefetch starts its session for a dashboard turn, so it holds a head. A
-    real turn from the chat's linked Slack thread, handed that session, resets it and
-    claims again before it runs; a turn typed in the dashboard runs on it."""
+@pytest.mark.parametrize("held", [True, False], ids=["session-holds-a-head", "no-head"])
+def test_a_linked_slack_reply_resets_no_session(held):
+    """A real reply from a chat's linked Slack thread runs on the session it is
+    handed and ends nothing, so a KAS background job that session runs is not
+    stopped: one claim, no reset, whether or not the session holds a head (a thread
+    linked after the head was sent is the gap the decision states)."""
     import asyncio
 
     from turn_harness import ScriptedProvider, SlotSpec, TurnScript, run_turn
 
-    class _Headed(ScriptedProvider):
-        session_head_held = True
+    class _Provider(ScriptedProvider):
+        session_head_held = held
 
+    def link(ctx):
+        ctx.slot._slack_linked = True
+        ctx.slot._slack_channel = "C1"
+
+    reply = {"_directive_channel_origin": True, "_directive_source_channels": ("C1",)}
     record = asyncio.run(
-        run_turn(TurnScript(run_kwargs=run_kwargs, provider=_Headed), slot=SlotSpec())
+        run_turn(TurnScript(run_kwargs=reply, provider=_Provider, setup=link), slot=SlotSpec())
     )
-    resets = [call for call in record.session_calls if call.name == "reset"]
-    assert (len(record.allocations), len(resets)) == (claims, claims - 1)
+    ended = [call.name for call in record.session_calls if call.name in ("reset", "remove")]
+    assert (len(record.allocations), ended) == (1, [])
 
 
 @pytest.mark.parametrize("held", [True, False], ids=["head", "no-head"])
