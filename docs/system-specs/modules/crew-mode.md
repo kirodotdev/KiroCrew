@@ -3864,7 +3864,12 @@ view: a stage opened for another of its sessions closes the older one.
   wording and the review ride only while `agent.crew_panel` mounts the page tools
   (`goal_reminder._page_tools_on`, off when unreadable); without them the daily
   reminder keeps its readings-led chat message, since there is no page to put
-  them on.
+  them on. A Bot whose chat mounts the work ledger
+  (`member_mate_tools.member_has_ledger_tools`): its Heartbeat says its silent end over the open ledger items as
+  well as the goals (`_HEARTBEAT_QUIET_END_LEDGER`), and its hand-off line
+  starts with a read of the whole open board: every stale item and unanswered
+  report gets its pull request (when it has one), the worker's last lines and the
+  Bot's own past turns about it read, then a ruling or a close in that wake.
 - the **`crewmate.memory` card** (`propose_memory_changes`, `change_card_memory.py`):
   how a Bot cleans up its own facts, experiences and lessons on the user's word. It reads
   them first with `memory_list` (`POST /api/member/self/memory/list`,
@@ -4285,7 +4290,9 @@ view: a stage opened for another of its sessions closes the older one.
   tab); hand long work to a
   worker session (`session_create`, `session_send`, then
   `session_read_message` on later wakes) rather than a sub-agent when the thread
-  holds the `session_*` tools (`goal_reminder.member_has_session_tools`: the
+  holds the `session_*` tools (the live session's `member_dispatch_mounted`,
+  read by `mate_thread_wakes.dispatch_mounted`, when it reported one; otherwise
+  `goal_reminder.member_has_session_tools`: the
   answer the context builder gives a member turn without session evidence when
   it decides on the operating-mode block, `context._member_dispatch_held(None,
   cfg)` -- the configured member backend mounts session control per session --
@@ -6611,7 +6618,14 @@ gets `worker_report.dashboard_fields`, naming those fields and asking for them
 to be written with `dashboard_write` before the turn ends; a tab still on the
 suggestions page gets `dashboard_agentic.SUGGESTIONS_LINE`; no line with
 `agent.crew_panel` off, or for a
-page whose every field is folded. A thread closed (`is_closing`), removed or
+page whose every field is folded. Above that Dashboard line, a Bot whose chat
+mounts the work ledger and whose session holds the dispatch tools gets
+`worker_report.board` (`board_line`, read off the loop beside it; the live
+session's `member_dispatch_mounted` decides, the configured
+`member_has_session_tools` only when the session reported none, so a session
+that withheld the mount is not sent to a patrol rule it was never taught): before it ends, it reads its whole open board and acts on every
+stale row and every report it has not answered, since a wake names only the item it is about
+and a busy Bot's turns are mostly worker reports. A thread closed (`is_closing`), removed or
 replaced while that read runs gets no wake, and its reports stay pending.
 After a restart or a revive, when the in-memory witness is gone, the crew
 log's session tree (gateway-written at the child's first turn,

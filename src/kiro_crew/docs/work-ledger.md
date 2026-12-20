@@ -282,9 +282,11 @@ does not, which is what makes a pause cheap: a worker that stops to wait reports
 `progress` and its conductor spends no turn hearing it. A worker turn that ends
 having reported nothing wakes nobody, and neither does a worker's session
 closing. What covers a worker that crashed or went silent is the item's own
-`stale` and `orphaned` flags, read on the conductor's ordinary patrol tick;
-those also cover a worker whose process died with its session still open, which
-no wake ever did.
+`stale` and `orphaned` flags, which the patrol reads, and a `reason=stall`
+wake; those also cover a worker whose process died with its session still open.
+A wake names only the item it is about, so the conductor reads its whole open
+board in every turn it gets, and acts on each stale row and each report it has
+not answered in that turn.
 
 **A report the harness never delivered is not silence.** When a worker's
 `work_report` or `work_brief` call fails before it reaches the ledger (KAS

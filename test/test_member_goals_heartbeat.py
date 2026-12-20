@@ -379,6 +379,25 @@ def test_a_wake_is_one_hidden_turn_whose_handoff_follows_the_session_tools(
         assert word not in prompt.lower()
 
 
+@pytest.mark.parametrize("mounted", [True, False])
+def test_the_live_dispatch_mount_outranks_the_configured_answer(
+    _floor_monkeypatch, mounted: bool
+) -> None:
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    sent: list[str] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda _s, _slot, prompt, **_k: sent.append(prompt)
+    )
+    # The configuration says the opposite of what the live session mounted.
+    _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: not mounted)
+    _floor_monkeypatch.setattr(mate_thread_wakes, "dispatch_mounted", lambda _st, _sl: mounted)
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert ("session_create" in sent[0]) is mounted
+
+
 def test_with_the_ledger_a_heartbeat_handoff_is_a_tracked_item() -> None:
     rec = {"goals": [{"id": "g1", "text": "Keep docs current"}], "key_results": [], "schedules": {}}
     plain = goal_reminder.heartbeat_prompt(rec, has_session_tools=True)

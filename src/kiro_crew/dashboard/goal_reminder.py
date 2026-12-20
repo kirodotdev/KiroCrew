@@ -557,6 +557,12 @@ _HEARTBEAT_WORKERS_V2 = (
 #: The same hand-off for a crewmate whose chat mounts the work ledger
 #: (``member_mate_tools.member_has_ledger_tools``): every task it hands off is an item.
 _HEARTBEAT_WORKERS_LEDGER = (
+    "First read your whole open work ledger (work_ledger_read with state=open and "
+    "compact=true, then each id in omitted_items by item_id). For every stale item "
+    "and every blocked, question or done report you have not answered, read its "
+    "pull request when it has one, the worker's last lines (when you can) and your "
+    "own past turns "
+    "about it (search_chat_history), then rule on it or close it in this wake. "
     "Long or heavy work belongs to your worker, not this thread: track it as an "
     "item in your work ledger, open the worker with session_create, bind it to "
     "the item, then give it a self-contained brief with session_send, so this "
@@ -587,6 +593,17 @@ _HEARTBEAT_NEW_MILESTONES = "new milestones proposed with set_key_results, "
 _HEARTBEAT_MILESTONES_WAITING = (
     "A milestones card you proposed already waits on the user, so this wake "
     "proposes no new milestones. "
+)
+
+
+#: The heartbeat's silent end, said before the wake's own work. With a work ledger
+#: the open items count too: a quiet goals block is no reason to skip a stale item.
+_HEARTBEAT_QUIET_END = (
+    "When nothing above can move forward, call nothing_to_do at once, with no text before it.\n\n"
+)
+_HEARTBEAT_QUIET_END_LEDGER = (
+    "When nothing above and no open item in your work ledger can move forward, call "
+    "nothing_to_do at once, with no text before it.\n\n"
 )
 
 
@@ -655,8 +672,7 @@ def heartbeat_prompt(
         + _PREAMBLE
         + f"{member_goals.progress_block(rec)}\n\n"
         + (f"{stale} {HEARTBEAT_STALE_COUNTS}\n\n" if stale else "")
-        + "When nothing above can move forward, call nothing_to_do at once, with no "
-        "text before it.\n\n"
+        + (_HEARTBEAT_QUIET_END_LEDGER if ledger and has_session_tools else _HEARTBEAT_QUIET_END)
         + f"This is your heartbeat, a wake every {every}{active_hours_line(rec)} that lets you keep your "
         "work moving while the user is away. Look at your goals and milestones "
         "above and at the open items in your work ledger, then move forward "
@@ -862,7 +878,16 @@ async def fire(state: Any, job: Any) -> str:
         if again is not slot:
             return "skipped: the Bot's thread is not open"
     if cadence == member_goals.CADENCE_HEARTBEAT:
-        has_tools = await asyncio.to_thread(member_has_session_tools, member)
+        from kiro_crew.dashboard.mate_thread_wakes import dispatch_mounted
+
+        # The live session's own mount answer wins, as for the operating-mode
+        # block; the configured one decides only when the session reported none.
+        mounted = dispatch_mounted(state, slot)
+        has_tools = (
+            mounted
+            if mounted is not None
+            else await asyncio.to_thread(member_has_session_tools, member)
+        )
         from kiro_crew.member_mate_tools import member_has_ledger_tools
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
