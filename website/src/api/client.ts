@@ -75,6 +75,7 @@ import { createChatOrganizationEndpoints } from './client/chatOrganization'
 import { createNotificationsEndpoints } from './client/notifications'
 import { createSubagentsEndpoints } from './client/subagents'
 import { createBackgroundTasksEndpoints } from './client/backgroundTasks'
+import { createRunBackgroundJobsEndpoints } from './client/runBackgroundJobs'
 import { createApprovalsEndpoints } from './client/approvals'
 import { createTaskRunnerEndpoints } from './client/taskRunner'
 import { createWorkflowsEndpoints } from './client/workflows'
@@ -1760,6 +1761,7 @@ const chatOrganization = createChatOrganizationEndpoints(transport)
 const notifications = createNotificationsEndpoints(transport)
 const subagents = createSubagentsEndpoints(transport)
 const backgroundTasks = createBackgroundTasksEndpoints(transport)
+const runBackgroundJobs = createRunBackgroundJobsEndpoints(transport)
 const approvals = createApprovalsEndpoints(transport)
 const taskRunner = createTaskRunnerEndpoints(transport)
 const workflows = createWorkflowsEndpoints(transport)
@@ -1878,6 +1880,7 @@ export const api = {
   ...chat.composerAutocomplete,
   ...subagents.spawned,
   ...backgroundTasks.backgroundTasks,
+  ...runBackgroundJobs.runBackgroundJobs,
   ...approvals.requests,
   ...system.logs,
   ...taskRunner.runs,
