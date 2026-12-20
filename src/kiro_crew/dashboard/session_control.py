@@ -71,6 +71,7 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.app_reach",
     "kiro_crew.dashboard.session_control_parts.code_channel_exemption",
     "kiro_crew.dashboard.session_control_parts.slack_owner_dm_clause",
+    "kiro_crew.dashboard.session_control_parts.session_create_memory_mode",
     "kiro_crew.dashboard.session_control_parts.target_authorization",
     "kiro_crew.dashboard.session_control_parts.turn_control",
     "kiro_crew.dashboard.session_control_parts.model_switch",
@@ -321,6 +322,10 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _unnamed_backend,
         judge_create_backend,
         say_create_line,
+    )
+    from kiro_crew.dashboard.session_control_parts.session_create_memory_mode import (  # noqa: F401
+        is_creator_first_message,
+        requested_memory_mode,
     )
     from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
         _child_model_pin,
@@ -599,6 +604,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.stop_retry import allow_escalation  # noqa: F401
     from kiro_crew.effort import EFFORT_LEVELS  # noqa: F401
     from kiro_crew.effort import is_valid_effort  # noqa: F401
+    from kiro_crew.execution_context import MEMORY_MODES  # noqa: F401
     from kiro_crew.execution_context import ExecutionContext  # noqa: F401
     from kiro_crew.execution_context import MemoryStoreRef  # noqa: F401
     from kiro_crew.execution_context import bind_session_execution  # noqa: F401

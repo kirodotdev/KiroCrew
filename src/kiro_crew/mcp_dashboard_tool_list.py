@@ -51,11 +51,8 @@ _MEMORY_MODE_PROPERTY = {
     "type": "string",
     "enum": list(MEMORY_MODES),
     "description": (
-        "The new session's memory mode. Omit to keep yours (persistent). incognito: "
-        "it reads memory but saves none. temporary: it reads and saves no memory. "
-        "An incognito or temporary session is private: only its first message, from "
-        "you, reaches it, and after that you cannot session_send, steer, read or "
-        "stop it; it reaches you only through its own work_report."
+        "Omit to keep yours. incognito saves no memory; temporary reads and saves none. "
+        "Private after its first message: no send, read or stop; it reports by work_report."
     ),
 }
 
@@ -1335,11 +1332,7 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 },
                 "memory_mode": {
                     **_MEMORY_MODE_PROPERTY,
-                    "description": (
-                        "As session_create takes it. The seed is the first message "
-                        "an incognito or temporary worker gets, and the last you can "
-                        "send it; read its progress from work_report."
-                    ),
+                    "description": "As session_create takes it.",
                 },
                 "guidance": {
                     "type": "string",

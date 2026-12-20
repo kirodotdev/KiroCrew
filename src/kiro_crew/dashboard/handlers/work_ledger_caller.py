@@ -12,6 +12,7 @@ import and patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -127,15 +128,21 @@ async def _caller_key(
         return None, internal
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
-    bound_private = private_worker and await _is_bound_private_worker(state, sk)
-    if bound_private:
-        _audit(sk, operation, "allowed", resources="bound_private_worker")
-    else:
-        refusal = await _recognize_session(
-            state, sk, operation, blocks_persisted_mode=is_incognito_transcript
-        )
-        if refusal is not None:
-            return None, refusal
+    # Judged only once a refusal stands, so every other caller reaches the same
+    # gates in the same order it always did.
+    bound_private = False
+    refusal = await _recognize_session(
+        state, sk, operation, blocks_persisted_mode=is_incognito_transcript
+    )
+    if private_worker and (
+        _refused_as_restricted(refusal)
+        or (refusal is None and _is_restricted_session(state, request))
+    ):
+        bound_private = await _is_bound_private_worker(state, sk)
+        if bound_private:
+            _audit(sk, operation, "allowed", resources="bound_private_worker")
+    if refusal is not None and not bound_private:
+        return None, refusal
     if _is_restricted_session(state, request) and not bound_private:
         _audit(
             sk,
@@ -436,6 +443,16 @@ async def _worker_binding(
             "only that session can use the worker tools.",
         )
     return binding, None
+
+
+def _refused_as_restricted(refusal: web.Response | None) -> bool:
+    """Whether recognition refused this caller for its private mode, and nothing else."""
+    if refusal is None or refusal.status != 403:
+        return False
+    try:
+        return json.loads(refusal.text or "{}").get("code") == "restricted_session"
+    except ValueError:
+        return False
 
 
 async def _is_bound_private_worker(state: DashboardState, sk: str) -> bool:

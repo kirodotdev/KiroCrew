@@ -389,9 +389,6 @@ LIST_SESSIONS_SCHEMA = ToolSchema(
     ],
 )
 
-#: ``memory_mode`` on ``session_create`` and ``work_dispatch``; absent keeps the caller's.
-_MEMORY_MODE_FIELD = FieldSpec("memory_mode", str, required=False, allowed=frozenset(MEMORY_MODES))
-
 #: ``skills`` on ``session_create`` and ``work_dispatch``: a worker's trigger list.
 _TRIGGER_SKILLS_FIELD = FieldSpec(
     "skills",
@@ -480,7 +477,8 @@ SESSION_CREATE_SCHEMA = ToolSchema(
         # ``default``: an absent switch keeps its group, and only ``False`` is sent.
         FieldSpec("include_memory", bool, required=False),
         FieldSpec("include_lessons", bool, required=False),
-        _MEMORY_MODE_FIELD,
+        # Absent keeps the caller's mode (``session_create_memory_mode``).
+        FieldSpec("memory_mode", str, required=False, allowed=frozenset(MEMORY_MODES)),
     ],
 )
 
@@ -688,7 +686,8 @@ WORK_DISPATCH_SCHEMA = ToolSchema(
         FieldSpec("reasoning_effort", str, required=False, max_len=32),
         FieldSpec("backend", str, required=False, max_len=MAX_SHORT_STRING),
         _TRIGGER_SKILLS_FIELD,
-        _MEMORY_MODE_FIELD,
+        # Absent keeps the caller's mode (``session_create_memory_mode``).
+        FieldSpec("memory_mode", str, required=False, allowed=frozenset(MEMORY_MODES)),
         # A worker guidance file's name (``kiro_crew.worker_guidance``). Accepted here
         # whatever the ``conductor_worker_guidance`` preview says, so the tool answers
         # a call carrying it with the typed ``guidance_preview_off`` rather than this
