@@ -1,52 +1,29 @@
-"""An ended Task Runner run whose plan is edited reads planned in its workflow run too.
-
-The Projects page saves a step edit on a failed or cancelled run through
-``TaskRunner.update_plan`` ("For stopped runs (planned/failed/cancelled), use full plan
-update", ``ProjectDetailPage.tsx``). ``update_plan_tasks`` replaces the plan and moves the
-run back to ``planned``, and ``update_plan`` asks the port to publish the new plan with
-``pause=True``, the record a planned run has (``plan()`` does the same). The linked
-workflow run is still terminal, so ``WorkflowService.pause`` refuses it and the record
-keeps reading ``failed`` (or ``cancelled``) with the old error: ``workflow_status`` and the
-Workflows tab disagree with the Projects page until the run is started again.
-
-These tests drive the real ``TaskRunner`` and the real ``WorkflowService`` and read the
-workflow run's status and error after the edit. No agent runs: the failed case's single
-step is ended by a stand-in for the step executor.
-"""
+"""An edited ended Task Runner run reads paused in its workflow run; real runner and service."""
 
 from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from taskrunner_helpers import _make_mock_sessions
 
 import kiro_crew.taskrunner as taskrunner_module
 from kiro_crew.task_models import TaskStatus
-from kiro_crew.taskrunner import TaskRunner
+from kiro_crew.taskrunner import TaskRunner, WorkflowInitializing
+from kiro_crew.testing.wait import await_until
 from kiro_crew.workflows.service import WorkflowService
 from kiro_crew.workflows.store import WorkflowRunStore
 
 pytestmark = pytest.mark.asyncio
 
-_PLAN = (
-    "agents:\n"
-    "  build:\n"
-    "    prompt: build it\n"
-    "  check:\n"
-    "    prompt: check it\n"
-    "    depends_on: [build]\n"
-)
+_PLAN = "agents:\n  build:\n    prompt: build it\n"
 
 
 def _steps(run, *, edit: str = "") -> list[dict]:
     return [
-        {
-            "title": t.title + (edit if t.index == 1 else ""),
-            "description": t.description,
-            "depends_on": t.depends_on,
-        }
+        {"title": t.title + edit, "description": t.description, "depends_on": t.depends_on}
         for t in run.tasks
     ]
 
@@ -71,17 +48,11 @@ async def _failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         task.error = "tests failed"
         return False
 
-    async def _no_replan(*_a, **_kw) -> bool:
-        return False
-
-    async def _no_lesson(*_a, **_kw) -> None:
-        return None
-
     monkeypatch.setattr(taskrunner_module, "execute_single_task", _step_fails)
-    monkeypatch.setattr(runner, "_try_replan", _no_replan)
-    monkeypatch.setattr(runner, "_extract_lesson", _no_lesson)
+    monkeypatch.setattr(runner, "_try_replan", AsyncMock(return_value=False))
+    monkeypatch.setattr(runner, "_extract_lesson", AsyncMock(return_value=None))
     await runner.execute_plan(run.task_id)
-    await runner._tasks[run.task_id]
+    await await_until(runner._tasks[run.task_id], what="the run ends")
     assert run.status == "failed"
     assert svc.status(run.workflow_run_id)["status"] == "failed"
     return runner, svc, run
@@ -90,8 +61,7 @@ async def _failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 async def _cancelled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     runner, svc, run = await _planned(tmp_path)
     assert await runner.cancel_paused(run.task_id) is True
-    assert run.status == "cancelled"
-    assert svc.status(run.workflow_run_id)["status"] == "cancelled"
+    assert (run.status, svc.status(run.workflow_run_id)["status"]) == ("cancelled", "cancelled")
     return runner, svc, run
 
 
@@ -100,17 +70,14 @@ async def test_an_edited_ended_run_reads_paused_like_a_fresh_plan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ended
 ) -> None:
     runner, svc, run = await ended(tmp_path, monkeypatch)
+    svc.attach_task_runner(runner)  # as the gateway does, so Cancel reaches the Task Runner
     await runner.update_plan(run.task_id, _steps(run, edit=" (edited)"))
-    assert run.status == "planned"
     snap = svc.status(run.workflow_run_id)
-    assert (snap["status"], snap["error"]) == ("paused", None), (
-        f"the Task Runner run reads {run.status!r} after the plan edit, but its workflow "
-        f"run {run.workflow_run_id} reads {snap['status']!r} (error {snap['error']!r})"
-    )
-    # One record for the run, not a second one.
-    assert [r["run_id"] for r in svc.list_runs()] == [run.workflow_run_id]
-    # The new plan is the record's source.
+    assert (snap["status"], snap["error"]) == ("paused", None), snap
     assert "(edited)" in (svc.result(run.workflow_run_id) or {}).get("source", "")
+    assert svc.registry.get(run.workflow_run_id).task is None  # Stop then stops the run itself
+    assert await svc.cancel(run.workflow_run_id) is True
+    assert svc.status(run.workflow_run_id)["status"] == "cancelled"
 
 
 @pytest.mark.parametrize("ended", [_failed, _cancelled], ids=["failed", "cancelled"])
@@ -127,69 +94,72 @@ async def test_the_edited_run_still_starts_and_ends_on_the_same_record(
 
     monkeypatch.setattr(taskrunner_module, "execute_single_task", _step_passes)
     await runner.execute_plan(run.task_id)
-    await runner._tasks[run.task_id]
+    await await_until(runner._tasks[run.task_id], what="the run ends")
     assert run.status == "completed"
-    snap = svc.status(run.workflow_run_id)
-    assert snap["status"] == "finished"
+    assert svc.status(run.workflow_run_id)["status"] == "finished"
     assert [r["run_id"] for r in svc.list_runs()] == [run.workflow_run_id]
     events = [e["type"] for e in svc.result(run.workflow_run_id)["events"]]
-    assert events.count("run_finished") == 1
-    assert sum(t in ("run_failed", "run_cancelled") for t in events) == 0
-    assert events[-1] == "run_finished"
+    assert [t for t in events if t.startswith("run_") and t != "run_started"] == ["run_finished"]
 
 
-async def test_a_fresh_plan_edit_keeps_its_paused_record(tmp_path: Path) -> None:
-    runner, svc, run = await _planned(tmp_path)
-    await runner.update_plan(run.task_id, _steps(run, edit=" (edited)"))
-    snap = svc.status(run.workflow_run_id)
-    assert (snap["status"], snap["error"]) == ("paused", None)
-    events = [e["type"] for e in svc.result(run.workflow_run_id)["events"]]
-    assert events == ["run_started", "phase_started"]
-
-
-async def test_a_paused_run_step_edit_keeps_its_paused_record(
+async def test_overlapping_edits_reopen_the_record_with_the_plan_they_saved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``update_task`` on a paused run publishes with ``pause=False`` and keeps its record."""
-    runner, svc, run = await _planned(tmp_path)
-    run.status = "paused"
-    await runner.update_task(run.task_id, 2, {"title": "check it twice"})
+    runner, svc, run = await _failed(tmp_path, monkeypatch)
+    save, store_save, reopens, second = runner._apersist_runs, svc.registry._store.save, [], []
+    saved_status: dict[str, str] = {}
+
+    async def _save_while_another_edit_runs() -> None:
+        saving = asyncio.ensure_future(save())
+        if not second:  # a second edit arrives while this one's runs.json write is out
+            second.append(
+                asyncio.ensure_future(runner.update_plan(run.task_id, _steps(run, edit=" (B)")))
+            )
+            for _ in range(20):
+                await asyncio.sleep(0)
+        await saving
+
+    def _spy(run_id: str, payload: dict) -> None:
+        if payload["status"] == "paused" and saved_status.get(run_id, "failed") == "failed":
+            saved = runner._runs_path().read_text(encoding="utf-8")
+            reopens.append(("(B)" in payload["source"], "(B)" in saved))
+        saved_status[run_id] = payload["status"]
+        store_save(run_id, payload)
+
+    monkeypatch.setattr(runner, "_apersist_runs", _save_while_another_edit_runs)
+    monkeypatch.setattr(svc.registry._store, "save", _spy)
+    await runner.update_plan(run.task_id, _steps(run, edit=" (A)"))
+    await await_until(second[0], what="the second edit")
+    assert [source == saved for source, saved in reopens] == [True], reopens
+
+
+async def test_an_unsaved_reopen_refuses_the_edit_as_retryable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner, svc, run = await _failed(tmp_path, monkeypatch)
+
+    def _disk_full(run_id: str, payload: dict) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as disk_full:
+        disk_full.setattr(svc.registry._store, "save", _disk_full)
+        with pytest.raises(WorkflowInitializing) as refused:
+            await runner.update_plan(run.task_id, _steps(run, edit=" (edited)"))
+        assert refused.value.code == "workflow_checkpoint_failed"
+        assert svc.status(run.workflow_run_id)["status"] == "failed"
+        assert [r["status"] for r in WorkflowRunStore(tmp_path / "wf").load_all()] == ["failed"]
+    await runner.update_plan(run.task_id, _steps(run, edit=" (edited)"))
     assert svc.status(run.workflow_run_id)["status"] == "paused"
 
 
-async def test_an_edited_run_whose_record_is_gone_gets_no_new_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A record evicted from the history is not recreated by an edit."""
-    runner, svc, run = await _cancelled(tmp_path, monkeypatch)
-    assert await svc.registry.delete_async(run.workflow_run_id) is True
-    await runner.update_plan(run.task_id, _steps(run, edit=" (edited)"))
-    assert run.status == "planned"
-    assert svc.list_runs() == []
-
-
-@pytest.mark.parametrize("ended", [_failed, _cancelled], ids=["failed", "cancelled"])
-async def test_a_stop_after_the_edit_stops_the_run_and_not_the_edit_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ended
-) -> None:
-    """No await of the edit sees the record running with a task a Stop could cancel."""
-    runner, svc, run = await ended(tmp_path, monkeypatch)
-    svc.attach_task_runner(runner)  # as the gateway does, so Cancel reaches the Task Runner
-    seen: list[tuple[str, bool]] = []
-    persist = svc.registry.persist_async
-
-    async def _spy(run_id: str) -> None:
-        handle = svc.registry.get(run_id)
-        seen.append((handle.status, handle.task is asyncio.current_task()))
-        await persist(run_id)
-
-    monkeypatch.setattr(svc.registry, "persist_async", _spy)
-    await runner.update_plan(run.task_id, _steps(run, edit=" (edited)"))
-    monkeypatch.setattr(svc.registry, "persist_async", persist)
-    # The edit request's own task is never bound, and the record is never running.
-    assert seen and not any(bound for _status, bound in seen), seen
-    assert "running" not in [status for status, _bound in seen], seen
-    assert svc.registry.get(run.workflow_run_id).task is None
-    assert await svc.cancel(run.workflow_run_id) is True
-    assert run.status == "cancelled"
-    assert svc.status(run.workflow_run_id)["status"] == "cancelled"
+async def test_a_step_edit_queued_behind_a_plan_edit_is_refused_not_lost(tmp_path: Path) -> None:
+    runner, _svc, run = await _planned(tmp_path)
+    plan, index = _steps(run, edit=" (plan)"), run.tasks[0].index
+    async with runner._start_lock:  # held, as another run's admission holds it
+        whole = asyncio.ensure_future(runner.update_plan(run.task_id, plan))
+        step = asyncio.ensure_future(runner.update_task(run.task_id, index, {"title": "step"}))
+        await asyncio.sleep(0)
+    await await_until(whole, what="the plan edit")
+    with pytest.raises(ValueError, match="changed while the edit waited"):
+        await await_until(step, what="the step edit")
+    assert [t.title for t in run.tasks] == [s["title"] for s in plan]

@@ -600,7 +600,7 @@ are allowed** so a journal stays forward-compatible.
 | `log` | `message` | from `ctx.log()`, from authoring progress, from nudge outcomes, and from a `schema=` step's refused person-only directive (`agent a<N> "<label>": <refusal>`) |
 | `budget_update` | `spent`, `remaining` | **builder exists, nothing emits it** (see the Budget open question) |
 | `approval_requested` | `prompt`, `approval_id` | **builder exists, nothing emits it**; `ctx.approve` delegates straight to its port |
-| `run_finished` | `result`, `duration_s` | terminal. `result` is the script's return value; `duration_s` is host `time.monotonic()` elapsed. For a TaskRunner run the driver passes it to `finish`: seconds since its port last bound the attempt in this process (a retry or resume starts again); a run ended with no bind in this process writes 0.0 |
+| `run_finished` | `result`, `duration_s` | terminal. `result` is the script's return value; `duration_s` is host `time.monotonic()` elapsed. For a TaskRunner run the driver passes it to `finish`: the attempt's age from `started_at` on the awake clock, as the watchdog reads it, taken when `finished_at` is stamped (a retry or resume starts again) |
 | `run_failed` | `error`, `where` | terminal. `where` is one of `author`, `validate`, `ceiling`, `exec`, `interrupted`. On a wall-clock `ceiling` the `error` text names the agent call(s) still running and how long the run had been silent (e.g. `run exceeded 3600s; agent a3 "compose" still running, no event for 3540s`), or `no agent call in flight` when the run was stuck in its own code |
 | `run_cancelled` | `reason` | terminal |
 
@@ -1651,10 +1651,11 @@ sequence number and reopens the same identity when TaskRunner resumes it. One th
 ends without resuming (a plan cancelled while it waits for approval) rebuilds it the
 same way for its terminal event. Reopening a
 terminal host run first removes its trailing terminal event, so the retried attempt
-still has one terminal event at the end of a contiguous journal. A plan edit that makes an
-ended TaskRunner run planned again reopens its terminal record the same way and pauses
-it in the same step (`pause(..., reopen_task_id=...)`), so it reads `paused` with the new
-source and no driver task is ever bound to it. Host drivers keep
+still has one terminal event at the end of a contiguous journal. A plan edit (under the Task Runner's start lock) that makes an ended TaskRunner run planned
+again reopens its terminal record the same way once `runs.json` holds the edit, paused with no
+driver task (`pause(..., reopen_task_id=...)`). The paused record is written before memory
+shows it and is not evicted meanwhile; a failed write keeps it ended and answers the saved
+edit with `workflow_checkpoint_failed` (HTTP 503), to be sent again. Host drivers keep
 their own completion/reporting path by setting `completion_injection=false`.
 Off-loop checkpoints are serialized per run. When parallel host steps queue
 multiple snapshots behind an active write, superseded intermediate snapshots are

@@ -7,8 +7,8 @@ way to build or edit a plan goes here.
 Instance fields written: ``_planning_runs``, ``_run_session_keys``, ``_runs``,
 ``_start_ids_in_flight``.
 
-Instance fields read: ``_ctx``, ``_plan_task``, ``_sessions``, ``_start_lock``, ``_tasks``,
-``_work_dir``, ``_workspace_dir``.
+Instance fields read: ``_ctx``, ``_plan_task``, ``_sessions``, ``_start_lock``, ``_stop_settles``,
+``_tasks``, ``_work_dir``, ``_workspace_dir``.
 """
 
 from __future__ import annotations
@@ -328,21 +328,32 @@ def cancel_plan(self: TaskRunner) -> None:
 
 
 async def update_plan(self: TaskRunner, task_id: str, tasks: list[dict]) -> Project:
-    self._require_workflow_ready()
-    run = self._runs.get(task_id)
-    if not run:
-        raise ValueError(f"Run {task_id} not found")
-    if run.status in ("running", "cancelling"):
-        raise ValueError(f"Cannot update plan while {run.status}")
-    previous_source = plan_to_yaml(run.tasks) if run.tasks else ""
-    result = update_plan_tasks(run, tasks)
-    await self._workflow_set_plan(
-        run,
-        pause=run.status == "planned",
-        modified=plan_to_yaml(run.tasks) != previous_source,
-    )
-    await self._apersist_runs()
-    return result
+    """Replace a run's steps; one edit at a time, so a reopen publishes the plan it saved."""
+    async with self._start_lock:
+        self._require_workflow_ready()
+        run = self._runs.get(task_id)
+        if not run:
+            raise ValueError(f"Run {task_id} not found")
+        busy = (self._tasks.get(task_id), self._stop_settles.get(task_id))
+        if task_id in self._start_ids_in_flight or any(t and not t.done() for t in busy):
+            raise ValueError("Cannot update plan while the run is starting, running or stopping")
+        if run.status in ("running", "cancelling"):
+            raise ValueError(f"Cannot update plan while {run.status}")
+        previous_source, before = plan_to_yaml(run.tasks) if run.tasks else "", dict(vars(run))
+        result = update_plan_tasks(run, tasks)
+        modified = plan_to_yaml(run.tasks) != previous_source or bool(run.derived_from_workflow_id)
+        if modified:
+            self._mark_workflow_adapted(run)
+        try:
+            await self._apersist_runs()  # plan and lineage (once adapted, always) saved, then published
+        except Exception:  # not a cancel: _apersist_runs raises it once its write has settled
+            vars(run).update(before)  # an edit that is not saved leaves the run as it was
+            raise
+        await self._workflow_set_plan(run, pause=run.status == "planned", modified=modified)
+        await self._workflow_reopen_ended(run)
+        if self._runs.get(task_id) is not run:  # deleted while the edit was being published
+            raise ValueError(f"Run {task_id} not found")
+        return result
 
 
 async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict) -> dict:
@@ -386,16 +397,20 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
         # workflow gate, not an access control mechanism. The gate re-triggers on resume
         # regardless, so removing it is an explicit user decision.
         changes["force_approval"] = approval_flag(updates["force_approval"])
-    previous_source = plan_to_yaml(run.tasks)
-    # Apply atomically
-    for key, value in changes.items():
-        setattr(task, key, value)
-    await self._workflow_set_plan(
-        run,
-        pause=run.status == "planned",
-        modified=plan_to_yaml(run.tasks) != previous_source,
-    )
-    await self._apersist_runs()
+    async with self._start_lock:  # not between a plan edit's save and its reopen
+        stale = all(t is not task for t in run.tasks)  # a plan edit replaced the steps meanwhile
+        if self._runs.get(run.task_id) is not run or stale or task.status != TaskStatus.PENDING:
+            raise ValueError(f"Task {index} changed while the edit waited")
+        previous_source = plan_to_yaml(run.tasks)
+        # Apply atomically
+        for key, value in changes.items():
+            setattr(task, key, value)
+        await self._workflow_set_plan(
+            run,
+            pause=run.status == "planned",
+            modified=plan_to_yaml(run.tasks) != previous_source,
+        )
+        await self._apersist_runs()
     return {
         "index": task.index,
         "title": task.title,

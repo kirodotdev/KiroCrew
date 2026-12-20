@@ -567,7 +567,7 @@ class WorkflowService:
 
     async def pause(self, run_id: str, *, reopen_task_id: Optional[str] = None) -> bool:
         if reopen_task_id is not None:  # a plan edit holds an ended run paused, no task bound
-            self.registry.reopen_host_run(run_id, task_id=reopen_task_id, persist=False)
+            return await self.registry.reopen_host_run_paused_async(run_id, task_id=reopen_task_id)
         handle = self.registry.get(run_id)
         if handle is not None:
             handle.task = None
