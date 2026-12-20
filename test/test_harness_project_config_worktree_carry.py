@@ -45,7 +45,11 @@ def _store(_floor_monkeypatch, tmp_path):
 
 
 def _git(*args: str | Path) -> None:
-    subprocess.run([*_GIT, *map(str, args)], check=True, capture_output=True)
+    # Every call names a folder under tmp_path; start the child next to it, never in
+    # the source checkout.
+    first = next(a for a in args if isinstance(a, Path))
+    cwd = next(p for p in (first, *first.parents) if p.is_dir())
+    subprocess.run([*_GIT, *map(str, args)], check=True, capture_output=True, cwd=cwd)
 
 
 def _put_config(folder: Path, backend: str) -> None:
@@ -307,6 +311,22 @@ def test_a_bad_off_entry_makes_the_record_unreadable(tmp_path, _store):
     doc["harness_project_off"] = {str(repo): ["codexx"]}
     _store.write_text(json.dumps(doc), encoding="utf-8")
     assert _held(repo), "an unknown backend in the off list fails closed"
+
+
+def test_a_cli_hold_with_no_config_now_still_keeps_the_folder_off(tmp_path):
+    repo = _repo(tmp_path)
+    _approve(repo)
+    wt = _worktree(repo, tmp_path / "wt")
+    plugin = wt / ".opencode"
+    saved = tmp_path / "saved-opencode"
+    plugin.rename(saved)
+    (wt / "opencode.json").rename(tmp_path / "saved-opencode.json")
+
+    consent.set_choice(wt, False)
+
+    saved.rename(plugin)
+    (tmp_path / "saved-opencode.json").rename(wt / "opencode.json")
+    assert _refused(wt), "a hold given while the config was absent still holds it"
 
 
 def test_a_malformed_off_entry_is_unreadable_not_a_crash(tmp_path, _store):

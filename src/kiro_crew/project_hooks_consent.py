@@ -1051,13 +1051,12 @@ def _same_repo_harness_keys(
     return [] if here is None else [k for k in others if checkout_of(k) == here]
 
 
-def _drop_carried_harness_on(key: str, backend: str, harness: dict[str, dict[str, str]]) -> bool:
+def _drop_carried_harness_on(key: str, backend: str, harness: dict[str, dict[str, str]]) -> None:
     """Pop *backend*'s ``on`` of every other checkout whose yes carries to *key*.
 
     A Turn off of *key* must stop its config, and a carried yes would otherwise keep it
     on, so Off covers what On covered. The other folders keep their other backends.
-    Returns whether *key* has *backend* config Crew can digest now. Blocking: digests
-    *key*'s files and reads ``.git`` entries.
+    Blocking: digests *key*'s files and reads ``.git`` entries.
     """
     digest = _harness_project_prints(key, only=backend).get(backend, "")
     for other in _same_repo_harness_keys(key, backend, digest, harness):
@@ -1066,7 +1065,6 @@ def _drop_carried_harness_on(key: str, backend: str, harness: dict[str, dict[str
             harness[other] = cur
         else:
             harness.pop(other, None)
-    return bool(digest)
 
 
 def _mark_harness_off(off: dict[str, list[str]], key: str, backend: str) -> None:
@@ -1360,8 +1358,9 @@ def set_choice(
                     harness.pop(key, None)
             else:
                 for b in sorted(_HARNESS_BACKENDS):
-                    if _drop_carried_harness_on(key, b, harness):
-                        _mark_harness_off(harness_off, key, b)
+                    # Marked even with no config now: one that returns stays held.
+                    _drop_carried_harness_on(key, b, harness)
+                    _mark_harness_off(harness_off, key, b)
                 harness.pop(key, None)
         doc["folders"] = folders
         doc["hook_fingerprints"] = prints

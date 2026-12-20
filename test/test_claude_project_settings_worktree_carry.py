@@ -65,7 +65,11 @@ def _store(_floor_monkeypatch, tmp_path):
 
 
 def _git(*args: str | Path) -> None:
-    subprocess.run([*_GIT, *map(str, args)], check=True, capture_output=True)
+    # Every call names a folder under tmp_path; start the child next to it, never in
+    # the source checkout.
+    first = next(a for a in args if isinstance(a, Path))
+    cwd = next(p for p in (first, *first.parents) if p.is_dir())
+    subprocess.run([*_GIT, *map(str, args)], check=True, capture_output=True, cwd=cwd)
 
 
 def _put(folder: Path, rel: str, text: str) -> None:
@@ -298,7 +302,7 @@ def test_a_kas_only_on_does_not_undo_a_claude_off(tmp_path):
 
 
 def test_the_record_keeps_the_shape_an_older_crew_reads(tmp_path):
-    """The carry is read from the record; only a new top-level off list is written."""
+    """The carry is read from the record; only new top-level off lists are written."""
     repo = _repo(tmp_path)
     consent.set_choice(repo, True)
     path = consent.project_hooks_consent_path()
@@ -308,7 +312,7 @@ def test_the_record_keeps_the_shape_an_older_crew_reads(tmp_path):
     consent.set_choice(wt, False)
 
     doc = json.loads(path.read_text(encoding="utf-8"))
-    assert set(doc) == before | {"claude_project_off"}
+    assert set(doc) == before | {"claude_project_off", "harness_project_off"}
     assert doc["claude_project_off"] == [os.path.realpath(wt)]
     claude = doc["claude_settings_fingerprints"]
     # An older Crew refuses the record on any other name here.

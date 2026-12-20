@@ -1700,7 +1700,10 @@ same way, through the same `checkout_of`, per backend
 (`_same_repo_harness_keys`): an opencode repo with a plugin dir no longer refuses its
 run worktrees. Its record has no per-folder `off`, so a folder turned off for a backend
 is listed under the top-level `harness_project_off` (`{folder: [backend]}`, ignored and
-kept by an older Crew) and takes no carried yes until its own. That list never drops
+kept by an older Crew) and takes no carried yes until its own; `kirocrew
+project-settings hold` lists every backend, even one with no config there now, so
+config that comes back later stays held. The Claude Turn on row says the yes covers
+other worktrees of the repository with the same files. That list never drops
 an entry: a new folder's `off` at the folder cap is refused with `StoreFull`, as
 `folders` is.
 
