@@ -222,7 +222,7 @@ provider.
 
 | Value | Harness | Notes |
 |-------|---------|-------|
-| absent or `""` | Kiro Agent (KAS) | No choice: the default. Falls back to kiro-cli when KAS is unavailable. |
+| absent or `""` | Kiro Agent (KAS) | No choice: the default. On a host the engine cannot run on, a KAS spawn is refused; pick another harness in Settings → Agent Harness. |
 | `kas` | Kiro Agent (KAS) | Runs Kiro Crew's own bundled engine with Kiro Crew's own sign-in; a saved `kiro` runs on it too. |
 | `kiro` | kiro-cli | The removed Kiro CLI choice. A saved `kiro` runs on KAS, Kiro Crew's own engine, and needs no kiro-cli. The value is kept as written, and the Agent Harness panel says which harness new sessions use. |
 | `strands` | Strands | Runs the Strands CLI (`strands --agent <project> --acp-server`) on Kiro Crew's bundled Python project, or on yours from `agent.strands_project`; Kiro Crew adds a gate that asks before every tool call. The project runs with the Python environment `<crew home>/pi-gate/strands/.venv`: in Settings > Agent Harness, the Strands row's details hold a **Python environment** card whose **Set up Python environment** button creates it with the gateway's own Python and installs the pinned Strands packages, from PyPI or from one optional `https` package index (a mirror), and whose **Upgrade Python environment** button moves it to newer pins. The button shows only while the environment is missing, too old or behind the pins, or the last run failed; the card is hidden from a Shared Crew teammate. The Strands CLI itself is installed with the `npm i -g` command the Strands card prints. Provider keys come from `agent.strands_env`. |
@@ -264,57 +264,40 @@ The non-default harnesses are offered only when this build registers them. A
 host governance policy can narrow that list further, and the dashboard reports
 missing harness components with their install command. `kirocrew doctor` reports
 backend-specific setup failures. An unselectable or unrecognized value logs a
-warning and falls back to the governance floor: Kiro CLI on a public build, KAS
-on an LTS build.
+warning and falls back to the governance floor, KAS. Outside an LTS build a
+policy may deny KAS by name (`kas`, or `kiro`, which reads as `kas`); a choice
+then lands on the first harness the policy leaves selectable. When a policy
+denies every harness, KAS stays listed and every KAS spawn is refused.
 
-KAS is not a separate executable: Kiro Crew starts a sufficiently recent
-kiro-cli ACP relay. When Kiro Crew owns KAS authentication, the relay asks the
-gateway for access tokens and the encrypted refresh token stays in Kiro Crew;
-otherwise `--auth-method cli` uses kiro-cli's existing login. A sign-in or
-sign-out takes effect on the next KAS process.
-
-When the gateway starts with KAS as the selected main or member backend, it runs the
-same `kiro-cli acp --help` check `kirocrew doctor` reports, in the background, so
-startup does not wait for it. If that kiro-cli has no
-`--agent-engine` flag, or does not offer engine `v3`, Kiro Crew logs a warning and
-runs kiro-cli instead; the dashboard's KAS row lists `kiro-cli acp --agent-engine
-v3` as missing. `config.json` keeps `kas`, so updating kiro-cli and restarting
-returns to KAS. A check that cannot run leaves KAS selected.
-
-KAS can also run with **no kiro-cli at all**. `kirocrew kas install` downloads
-the `@kiro/agent` version this Kiro Crew release pins, plus its own Node runtime,
-from a sha256-pinned manifest (`agent.kas_bundle_url`) into
-`<data home>/engines/kas/<version>/`. Each Kiro Crew release runs exactly one
+KAS always runs Kiro Crew's own engine: the `@kiro/agent` version this Kiro Crew
+release pins, plus its own Node runtime, under
+`<data home>/engines/kas/<version>/`. It never runs kiro-cli, and kiro-cli's
+login is not consulted: Kiro Crew is always the credential owner, so sign in
+from the dashboard (Sign in) or with `kirocrew kas login`. A sign-in or sign-out
+takes effect on the next KAS process. If the engine is not installed yet, the
+gateway downloads it the first time a chat needs it, and the dashboard shows the
+download (and, when it fails, why and the `kirocrew kas install` command to
+retry). `kirocrew kas install` fetches it ahead of time from a sha256-pinned
+manifest (`agent.kas_bundle_url`). Each Kiro Crew release runs exactly one
 engine version, and `kirocrew update` (like the dashboard's Update and the
-automatic update) installs the new release's engine before it switches over,
-with `agent.kas_bundle` on or off (off, a failed download only prints the
-retry, `kirocrew kas install`, and the update goes on);
-the previous version stays on disk. And
-`agent.kas_bundle: true` makes the `kas` backend spawn that engine directly. On
-this route Kiro Crew is always the credential owner: sign in from the dashboard
-(Sign in) — kiro-cli's login is not consulted. The chat model picker lists the
-models the engine serves, with their credit multipliers, once a chat has started
-on this route (the engine reports them when a session opens; before that the
-picker offers `auto`). `kirocrew kas status` shows what is
-installed and whether the route is on; `kirocrew doctor` reports it under
-"KAS backend". The engine directory is read-only inside the agent sandbox and
-fenced from the agent's file tools, so a session cannot rewrite the code its next
-session runs; only the install command (your own terminal) and the gateway's own
-install write there.
+automatic update) installs the new release's engine before it switches over; a
+failed engine install fails the update, so no release switches without its
+engine. The previous version stays on disk. On a host the engine cannot run on,
+the gateway still starts, KAS says it has no Kiro harness there, and a KAS spawn
+is refused: pick another harness in Settings → Agent Harness. The chat model
+picker lists the models the engine serves, with their credit multipliers, once a
+chat has started (the engine reports them when a session opens; before that the
+picker offers `auto`). `kirocrew kas status` shows what is installed;
+`kirocrew doctor` reports it under "KAS backend". The engine directory is
+read-only inside the agent sandbox and fenced from the agent's file tools, so a
+session cannot rewrite the code its next session runs; only the install command
+(your own terminal) and the gateway's own install write there.
 
-Choosing KAS means Kiro Crew's own engine and Kiro Crew's own sign-in, so the
-switch is not the only way onto this route. When KAS is the backend and
-kiro-cli's relay cannot run -- kiro-cli is not installed, or it is not signed in
-and your Kiro Crew sign-in cannot reach the engine through it -- the `kas`
-backend runs Kiro Crew's own engine instead. If that engine is not installed
-yet, the gateway downloads it the first time a chat needs it, and the dashboard
-shows the download (and, when it fails, why and the `kirocrew kas install` command
-to retry). The switch is logged in the gateway log, shown on the KAS engine card
-under Settings → Agent Harness, and printed by `kirocrew doctor` as the `route:`
-row. A stored Kiro CLI pick (`"kiro"`) is not moved: it stays on kiro-cli. A
-session that runs on its Bot's own harness pin (`agents.<name>.acp_backend`) is
-judged by that pin, every other session by `agent.acp_backend`; doctor's
-`route:` row and `kirocrew kas route` describe the `agent.acp_backend` case.
+`agent.kas_bundle` no longer decides anything: a saved value is loaded and
+saved back as written, and the gateway logs once that it is ignored. A stored
+Kiro CLI pick (`"kiro"` in `agent.acp_backend`, `agent.member_acp_backend`, a
+Bot pin, or a session or spawn pick) reads as KAS, with one warning per
+process; no file is rewritten.
 
 Harness capabilities differ: agent-spec projection, MCP transport, model
 selection, permission routing, resume, compaction, and subagent continuation are
@@ -324,14 +307,12 @@ contract](../../../docs/system-specs/modules/agent-host-contract.md) for the
 per-harness capability matrix.
 
 Set a registered value with, for example,
-`kirocrew config set agent.acp_backend kiro`. `agent.member_acp_backend`, the
-harness for crew-member DM sessions, reads the same values, except that `kiro`
-there selects KAS: Bots run on KAS as their Kiro backend, because their
-work-dispatch tools need a backend that takes them per session.
+`kirocrew config set agent.acp_backend claude`. `agent.member_acp_backend`, the
+harness for crew-member DM sessions, reads the same values; `kiro` selects KAS
+there as everywhere.
 
 One Bot can run on its own harness: `agents.<name>.acp_backend` takes the
-same values as `agent.acp_backend` (`kiro` here means kiro-cli, and runs through
-KAS once Kiro Crew confirms your kiro-cli offers v3, as it does there) and applies to
+same values as `agent.acp_backend` (`kiro` here reads as KAS, as it does there) and applies to
 that Bot's chat and the worker sessions it opens. Empty inherits
 `agent.member_acp_backend`. A dashboard chat you switch to the Bot with the
 agent picker keeps its own harness, and says so once when it is not the one the
@@ -456,14 +437,14 @@ key-based route: see the `agent.strands_provider`, `agent.strands_model` and
 | `agent.default_agent` | Default agent name for new sessions. Empty resolves from the agent config | `""` |
 | `agent.crew_mode_agent` | The agent template a chat runs when conductor mode is turned on: the conductor unless set. Empty falls back to the default. Takes effect live for new chats; no gateway restart | `"kirocrew-conductor"` |
 | `agent.member_branch_prefix` | The start of the git branch the gateway cuts for a bot's new worktree of a repository, before `<bot>/<repo>`: `"alice/"` gives `alice/reviewer/myservice`, so each person's bots can follow a shared remote's naming rules. Each part between slashes may use only letters, digits, `.`, `_` and `-`, may not start or end with `.` or `-`, has no `..` and no `.lock` ending, and is at most 40 characters; an empty value uses `crew/`, and so does a rejected one, with a warning. The first part must not be the name of a branch the repository has, such as `main`: git cannot cut a branch under it, and the bot gets no worktree there. Takes effect live for the next new worktree; one that already exists keeps its branch, and one made again after its folder was deleted takes the current prefix (its old branch stays) | `"crew/"` |
-| `agent.kas_bundle` | Run the `kas` backend from Kiro Crew's own installed engine bundle (`kirocrew kas install`) with its bundled Node, instead of kiro-cli's ACP relay. kiro-cli is not needed; the engine signs in through Kiro Crew's own login only. With nothing installed the gateway installs the pinned engine at the first spawn; a failed install refuses the spawn and names the install command. With `false`, KAS still takes this route when kiro-cli's relay cannot run on the host. Unset, every build (the desktop app, a wheel, an image or a source checkout) prefers this route: KAS uses it once you are signed in to Kiro Crew, and stays on a signed-in kiro-cli until then; if that first move fails, the chat runs on kiro-cli. Settings → Agent Harness → KAS shows the choice | unset |
-| `agent.kas_api_key_sign_in` | Let Kiro Crew's own engine bundle (`agent.kas_bundle`, or the route KAS takes when kiro-cli's relay cannot run) sign in with `KIRO_API_KEY` when Kiro Crew's own sign-in holds no identity, for hosts that cannot finish a browser sign-in such as CI and test machines. The key is read from the gateway's environment or the data home's `.env`. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with `kirocrew kas logout`) unless `agent.kas_api_key_first` is on, and with `false` a key that only sits in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the `kiro` backend. `kirocrew doctor` and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); `kirocrew kas whoami` reports a usable stored Kiro Crew sign-in when there is one, even while the key comes first; with none it reports no Kiro Crew sign-in, and its text output names the key only when the engine signs in with it. In machine mode (`agent.kas_auth` `machine`) `whoami` checks only that the `agent.kas_token_path` file is readable and not empty, and reports a `machine` sign-in when it is. Sign out does not turn the key off: set this to `false` and restart to stop using it, or on the **Kiro account** tab of Settings press **Remove key** for a key saved there (which also takes it out of the data home's `.env`) or **Stop using key** for a key set in the gateway's own environment while the engine uses it. Takes effect when a KAS process starts | `false` |
+| `agent.kas_bundle` | Deprecated: ignored. KAS always runs Kiro Crew's own engine (the `@kiro/agent` build under the data home's `engines/kas/`, installed by the gateway when it is missing) on Kiro Crew's own sign-in, and never kiro-cli. A saved value is still loaded and saved back as written, so no config file is rewritten; the gateway logs once that it is ignored | `false` |
+| `agent.kas_api_key_sign_in` | Let Kiro Crew's own engine sign in with `KIRO_API_KEY` when Kiro Crew's own sign-in holds no identity, for hosts that cannot finish a browser sign-in such as CI and test machines. The key is read from the gateway's environment or the data home's `.env`. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with `kirocrew kas logout`) unless `agent.kas_api_key_first` is on, and with `false` a key that only sits in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the `kiro` backend. `kirocrew doctor` and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); `kirocrew kas whoami` reports a usable stored Kiro Crew sign-in when there is one, even while the key comes first; with none it reports no Kiro Crew sign-in, and its text output names the key only when the engine signs in with it. In machine mode (`agent.kas_auth` `machine`) `whoami` checks only that the `agent.kas_token_path` file is readable and not empty, and reports a `machine` sign-in when it is. Sign out does not turn the key off: set this to `false` and restart to stop using it, or on the **Kiro account** tab of Settings press **Remove key** for a key saved there (which also takes it out of the data home's `.env`) or **Stop using key** for a key set in the gateway's own environment while the engine uses it. Takes effect when a KAS process starts | `false` |
 | `agent.kas_api_key_first` | With `agent.kas_api_key_sign_in` on and `KIRO_API_KEY` set, Kiro Crew's own engine signs in with the key even when a Kiro Crew sign-in is stored. The stored sign-in is kept, and turning this off uses it again. Machine mode (`agent.kas_auth: machine`) and a workload identity still win over the key. The **Use this key instead of my sign-in** box of **Use a Kiro API key** on the **Kiro account** tab of Settings sets it; the box shows only while you are signed in and neither of those is in use. A saved key that is not in use shows **Use this key** on the same tab, unless machine mode or a workload identity is in use, which turns it on without replacing the key or signing out. Takes effect when a KAS process starts | `false` |
 | `agent.kas_persist_mcp_sign_in` | Keep a remote MCP server's OAuth sign-in across `kas` sessions, subagents, crons and gateway restarts. Kiro Crew stores the server's client registration and tokens in a dedicated encrypted vault under the data home (`kas/mcp-grants/`); it is not the Secrets vault, is not listed there, cannot be granted to a cron, and the agent cannot read it. `false` keeps each sign-in in the engine's memory, so every new session asks again. Only a JSON `true` turns it on; any other stored value, or a config file that cannot be read, keeps sign-ins in memory. The vault belongs to the gateway, so every session on it, a Shared Crew collaborator's included, reuses the sign-in, as with the `kiro` backend's own sign-in cache. An install that stored the old default `false` is moved to the new default once, at its next config load; a `false` set after that is kept. To forget stored sign-ins: set the key to `false`, stop the gateway, delete `kas/mcp-grants/` under the data home, and start it again. Takes effect when a KAS process starts. Also set in Settings → Connections → **Remember MCP sign-ins across sessions** | `true` |
-| `agent.kas_repair_kiro_cli_extract` | When a `kas` start through kiro-cli's relay exits with `failed to canonicalize KAS server path` (kiro-cli's unpacked engine under its data directory's `kas/<version>` is incomplete, for example after a home directory was copied to another machine; kiro-cli 3.10's `runtime/<version>` layout is not moved), move that directory out of `kas/` to `<version>.kas-broken-<UTC time>` in kiro-cli's data directory (kiro-cli deletes untracked entries inside `kas/`) and start once more, so kiro-cli unpacks a fresh copy. Nothing is deleted; a moved `<version>.kas-broken-*` copy is never used again and can be deleted by hand. A directory changed in the last minute, or reached through a link, is left alone. With `false`, or when the second start fails the same way, the start fails with one message naming the directory and the `mv` command, and the warm pool stops respawning until the directory is moved | `true` |
+| `agent.kas_repair_kiro_cli_extract` | When a `kas` start through kiro-cli's relay exits with `failed to canonicalize KAS server path` (kiro-cli's unpacked engine under its data directory's `kas/<version>` is incomplete, for example after a home directory was copied to another machine; kiro-cli 3.10's `runtime/<version>` layout is not moved), move that directory out of `kas/` to `<version>.kas-broken-<UTC time>` in kiro-cli's data directory (kiro-cli deletes untracked entries inside `kas/`) and start once more, so kiro-cli unpacks a fresh copy. Nothing is deleted; a moved `<version>.kas-broken-*` copy is never used again and can be deleted by hand. A directory changed in the last minute, or reached through a link, is left alone. With `false`, or when the second start fails the same way, the start fails with one message naming the directory and the `mv` command, and the warm pool stops respawning until the directory is moved. KAS now always runs Kiro Crew's own engine and never kiro-cli's relay, so this setting no longer has a start to repair | `true` |
 | `agent.kas_refuse_plain_http_mcp_headers` | On the `kas` backend, stop relaying an MCP server's `headers` to a plain `http://` url on another host, so they are never sent unencrypted. The server then does not run, and the session-start notice names it. Off by default: Kiro Crew's local bridge sends the headers to that url, as before. A script cron's `ctx.call_tool` honours it too, refusing such a server by name. Only a JSON `true` turns it on. Read when a session starts; on while `config.json` or `config.local.json` cannot be read or the `agent` section is discarded, so a broken config does not drop it; a fixed `agent` section takes effect once Kiro Crew restarts | `false` |
 | `agent.kas_fail_closed_web_fetch_blocked` | On the `kas` backend, a `toolsSettings.web_fetch.blocked` entry KAS cannot apply (one naming a scheme or path, other regex syntax, or one too long) makes that agent refuse every web fetch until the entry is fixed, and the session-start notice says so. Off by default: a plain-URL entry (a URL, or a URL followed by `.*`) is applied by Kiro Crew's own gate, which refuses a fetch it matches; any other such entry is named in the notice and refuses nothing. Only a JSON `true` turns it on. Read when a session starts; on while `config.json` or `config.local.json` cannot be read or the `agent` section is discarded, so a broken config does not drop it | `false` |
-| `agent.kas_auth` | How Kiro Crew's own engine bundle gets its credential. `acp-callback` asks Kiro Crew, which answers from its Kiro sign-in. `machine` starts the engine with `--auth=machine`: it reads the token file in `agent.kas_token_path` itself, and Kiro Crew never opens that file. Honoured only while the `crew_client` feature preview is on; off, `machine` reads as `acp-callback`. Machine mode needs `agent.kas_bundle` `true` and the cell keys below, and has no default service: a missing or non-https endpoint refuses the spawn (`machine_cell_missing`) | `"acp-callback"` |
+| `agent.kas_auth` | How Kiro Crew's own engine bundle gets its credential. `acp-callback` asks Kiro Crew, which answers from its Kiro sign-in. `machine` starts the engine with `--auth=machine`: it reads the token file in `agent.kas_token_path` itself, and Kiro Crew never opens that file. Honoured only while the `crew_client` feature preview is on; off, `machine` reads as `acp-callback`. Machine mode needs the cell keys below, and has no default service: a missing or non-https endpoint refuses the spawn (`machine_cell_missing`) | `"acp-callback"` |
 | `agent.kas_token_path` | Machine mode: absolute path of the token file the engine reads. Kiro Crew only checks it exists, is readable and is not empty (`machine_token_missing` otherwise) | unset |
 | `agent.kas_endpoint`, `agent.kas_control_plane_endpoint` | Machine mode: the engine's runtime and control plane endpoints, `https://` urls. Required | none |
 | `agent.kas_region` | Machine mode: the region the endpoints serve. Required | none |
@@ -1203,7 +1184,7 @@ On the `kas` backend, a background helper whose agent mounts no tool
 | `knowledge.doc_ingest_hosts` | Exact hostnames whose pages Kiro Crew itself may fetch for a Web Page source (Knowledge → Add Source). `https://` only, default port only, no subdomain matching; the host must also resolve to public addresses, and a redirect to another host is refused. Empty fetches nothing, and a source naming an unlisted host is refused when added and when synced | `[]` |
 | `knowledge.folder_ingest_chunk_budget` | Chunks a folder you add by hand may ingest per watcher sweep, including the first scan started by confirming the source. Nothing is skipped — newest files land first and the rest continue on later sweeps — so this paces spend rather than limiting what is ingested. 0 removes the bound; a per-source `chunk_budget` property overrides it for one folder | `300` |
 | `knowledge.dedup_every_n_sweeps` | Run a full duplicate-collapsing pass every Nth watcher sweep (the per-write gate only catches byte-identical documents). 0 disables | `12` |
-| `knowledge.extraction_backend` | The agent harness Knowledge Library extraction runs on, in `agent.acp_backend`'s spelling (Kiro CLI is `kiro`). Empty (Default) follows `agent.acp_backend`, except that a stored `kiro` runs Kiro CLI here even where chats run it on KAS. A pick moves extraction only: chats, background turns and Research Lab keep `agent.acp_backend`. A harness that cannot run a tool-less worker falls back to Kiro CLI (an LTS build refuses the ingest instead), and `kas` runs only where chats run on KAS. With a pick, an empty `knowledge.extraction_model` runs the picked harness's own default model. The Knowledge page's Settings tab lists the harnesses it can use now and names the one Default runs. A change applies at the next idle boundary | `""` |
+| `knowledge.extraction_backend` | The agent harness Knowledge Library extraction runs on, in `agent.acp_backend`'s spelling (Kiro CLI is `kiro`). Empty (Default) follows `agent.acp_backend`; a stored `kiro` reads as KAS here too. A pick moves extraction only: chats, background turns and Research Lab keep `agent.acp_backend`. A harness that cannot run a tool-less worker refuses the ingest (`knowledge_harness_unavailable`): there is no Kiro CLI harness to fall back to, and nothing runs on another harness in its place. With a pick, an empty `knowledge.extraction_model` runs the picked harness's own default model. The Knowledge page's Settings tab lists the harnesses it can use now and names the one Default runs. A change applies at the next idle boundary | `""` |
 | `knowledge.extraction_pool_size` | Concurrent LLM workers for document extraction, clamped 1–10. A change applies at the next idle boundary: the pool keeps its width until it scales to zero after five idle minutes, so a running ingest is never resized | `3` |
 | `knowledge.extraction_effort` | Reasoning effort for the document-extraction LLM pool: `""`, `low`, `medium`, `high`, `xhigh` or `max`. Empty runs the default, `high`. Only applies on reasoning-capable models. Restart required | `""` |
 | `knowledge.embed_rate_limit` | Maximum embedding generations per minute across all sources. `0` removes the bound | `120` |
