@@ -29,10 +29,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from kiro_crew import kept_grants
 from kiro_crew.safety_override import add_policy_deny_listener
@@ -93,11 +95,16 @@ class _Store:
         #: after one puts nothing back (:func:`restore_at_boot`).
         self.offs = 0
         self.on_change: Callable[[], None] | None = None
+        #: Whether a chat's own Trust also writes its stored ``"auto"`` (the dashboard's
+        #: read, :func:`set_trust_reader`); with none installed, no Trust is counted.
+        self.trust_of: Callable[[str], bool] | None = None
         #: Whether the last record write kept what memory holds.
         self.saved = True
         #: Serialises the record writes, which run outside :attr:`lock` so a slow
         #: disk never holds the lock the tool gate and the watch take on the loop.
         self.write_lock = threading.Lock()
+        #: The thread holding :attr:`write_lock` (:func:`_writing`), or ``None``.
+        self.write_owner: int | None = None
         #: Sessions whose grant ended since the stored session policies were last
         #: re-derived: their stored ``"auto"`` is stale (:func:`ended_unsynced`).
         self.unsynced: set[str] = set()
@@ -106,6 +113,26 @@ class _Store:
 
 
 _store = _Store()
+
+
+@contextmanager
+def _writing() -> Iterator[None]:
+    """Hold :attr:`_Store.write_lock`; on the thread that already holds it, go on.
+
+    The restore holds the lock from its read until it armed the store, and a change
+    the restore's own thread makes meanwhile (a callback it runs) must not wait on
+    itself: it lands inside the restore, which its fences already account for.
+    """
+    store, me = _store, threading.get_ident()
+    if store.write_owner == me:
+        yield
+        return
+    with store.write_lock:
+        store.write_owner = me
+        try:
+            yield
+        finally:
+            store.write_owner = None
 
 
 def _audit(operation: str, outcome: str, resources: str, *, critical: bool = False) -> None:
@@ -433,10 +460,17 @@ def end(
             return False
         _store.ends[session] = _store.ends.get(session, 0) + 1
         grant = _store.grants.pop(session, None)
-        if grant is None:
-            return False
-        _store.unsynced.add(session)
-        _changed()
+        armed = _store.armed
+        if grant is not None:
+            _store.unsynced.add(session)
+            _changed()
+    if grant is None:
+        if not armed and session:
+            # Before the boot read the previous record: the ``ends`` bump fences the
+            # restore in this process, and the chat's row leaves the record too, so a
+            # crash before the restore runs does not bring this chat's YOLO back.
+            _drop_unread_record(reason=reason, session=session)
+        return False
     _flush()
     _audit("mode_change:yolo", "disabled", f"{grant.slot}, scope:chat, reason:{reason}")
     return True
@@ -571,21 +605,64 @@ def set_available(on: bool, *, reason: str = "settings") -> bool:
     return True
 
 
-def _drop_unread_record(*, reason: str = "") -> None:
-    """Remove the record the boot has not read yet, durably. Never raises.
+def _drop_unread_record(*, reason: str = "", session: str = "") -> None:
+    """Take an end's grants out of the record the boot has not read yet, durably.
 
+    Without *session* the whole record goes. With it, that chat's rows leave the
+    record and the rest is rewritten; a record it cannot read goes whole, and only
+    one that reads without such a row, or a lookup that finds no file, is left as it
+    is. A rewrite the disk refused removes the whole record instead, and so does
+    every later call while an earlier one left :func:`last_write_saved` False (the
+    record may still hold what that earlier change ended, a Settings off's
+    included): fewer grants after a restart, never more. A removal it refused leaves
+    that False.
     With *reason*, each kept grant it removes is audited as ended, as the restore
-    would have audited it. Once the boot armed the store, memory (which the fence
-    already kept the ended grants out of) is written instead (:func:`_flush`), so
-    the change is on disk before the caller answers either way.
+    would have audited it. It runs under the writer lock, which the restore holds
+    until it armed the store (:func:`restore_at_boot`), and after the boot verdict, so
+    a record a stop the user chose cleared is never written back. Once the boot armed
+    the store, memory (which the fence already kept the ended grants out of) is
+    written instead (:func:`_flush`), so the change is on disk before the caller
+    answers either way. Never raises.
     """
+    kept_grants.boot_verdict()
     removed: list[ChatGrant] = []
-    with _store.write_lock:
+    with _writing():
         with _store.lock:
             armed = _store.armed
+            # An earlier change to the unread record that was not saved may have left
+            # what it ended there, so the whole record goes then.
+            failed = not _store.saved
         if not armed:
-            removed = _unread_grants() if reason else []
-            saved = _remove_record_durably()
+            body = (
+                kept_grants.read_record(kept_grants.CHAT_YOLO_RECORD, _RECORD_KIND)
+                if reason or session
+                else None
+            )
+            available, rows = _parse(body) if body else (False, [])
+            rewrite = bool(session) and not failed
+            left = {g.session: g for g in rows if g.session != session} if rewrite else {}
+            removed = [g for g in rows if g.session not in left]
+            if rewrite and not removed:
+                if body is not None:
+                    return  # this chat holds no kept grant
+                try:
+                    os.lstat(kept_grants.kept_dir() / kept_grants.CHAT_YOLO_RECORD)
+                except FileNotFoundError:
+                    return  # no record is left
+                except OSError:
+                    pass  # a lookup that failed may hide a record: remove it below
+            saved = rewrite and (
+                kept_grants.commit_then_publish(
+                    kept_grants.CHAT_YOLO_RECORD,
+                    _RECORD_KIND,
+                    lambda: _body(left, available) if available or left else None,
+                    lock=_store.lock,
+                    still=lambda: True,
+                )
+                is True
+            )
+            if not saved:
+                removed, saved = rows, _remove_record_durably()
             with _store.lock:
                 _store.saved = saved
             if not saved:
@@ -608,12 +685,6 @@ def _remove_record_durably() -> bool:
         logger.warning("Could not sync the per-chat YOLO record removal", exc_info=True)
         saved = False
     return saved
-
-
-def _unread_grants() -> list[ChatGrant]:
-    """The grants the record the boot has not read yet holds. Never raises."""
-    body = kept_grants.read_record(kept_grants.CHAT_YOLO_RECORD, _RECORD_KIND)
-    return _parse(body)[1] if body else []
 
 
 def _audit_kept_ended(ended: list[ChatGrant], reason: str) -> None:
@@ -681,7 +752,8 @@ def _commit_then_publish(
     return False
 
 
-#: Tries of :func:`_commit_then_publish` while other changes keep landing in between.
+#: Tries of :func:`_commit_then_publish` and :func:`_flush` while other changes keep
+#: landing in between.
 _COMMIT_ATTEMPTS = 3
 
 
@@ -692,7 +764,7 @@ def _commit_once(
     available: bool | None,
 ) -> bool | None:
     """One try of :func:`_commit_then_publish`; ``None`` when another change came in between."""
-    with _store.write_lock:
+    with _writing():
         with _store.lock:
             if not _store.armed:
                 return False
@@ -725,26 +797,30 @@ def _flush() -> None:
     For a change already in force (an end, an off, an expiry), through the same
     ``kept_grants.commit_then_publish`` with nothing left to publish: the body is
     read under :attr:`_Store.lock`, written and synced outside it, and put in place
-    only while no later change came. A change that leaves nothing to keep removes
-    the record. A write or a sync the disk refused drops the record (an old one left
-    in place could bring back a grant this change ended) and leaves
+    only while no later change came; when one came, memory (which holds this change
+    too) is read and written again, up to :data:`_COMMIT_ATTEMPTS` tries. A change
+    that leaves nothing to keep removes the record. A write or a sync the disk
+    refused drops the record (an old one left in place could bring back a grant this
+    change ended). Either, or every try finding a later change, leaves
     :func:`last_write_saved` False, which the caller reports as the not-saved notice.
     Called with :attr:`_Store.lock` NOT held.
     """
-    with _store.write_lock:
-        with _store.lock:
-            if not _store.armed:
-                return
-            gen = _store.gen
-        outcome = kept_grants.commit_then_publish(
-            kept_grants.CHAT_YOLO_RECORD,
-            _RECORD_KIND,
-            lambda: _body() if (_store.available or _store.grants) else None,
-            lock=_store.lock,
-            still=lambda: _store.gen == gen,
-        )
-        if outcome is kept_grants.STALE:
-            return  # a later change is the one to write; its flush follows
+    with _writing():
+        outcome: bool | None = kept_grants.STALE
+        for _attempt in range(_COMMIT_ATTEMPTS):
+            with _store.lock:
+                if not _store.armed:
+                    return
+                gen = _store.gen
+            outcome = kept_grants.commit_then_publish(
+                kept_grants.CHAT_YOLO_RECORD,
+                _RECORD_KIND,
+                lambda: _body() if (_store.available or _store.grants) else None,
+                lock=_store.lock,
+                still=lambda: _store.gen == gen,
+            )
+            if outcome is not kept_grants.STALE:
+                break
         if outcome is False:
             logger.warning("Could not record per-chat YOLO; dropping the kept record")
             kept_grants.remove_record(kept_grants.CHAT_YOLO_RECORD)
@@ -775,6 +851,8 @@ def refuses_auto(session: str) -> bool:
     ``"auto"`` (``approval_mode_policy.stored_auto_permitted``), so a spawn inside
     an install's resolve is not auto-approved on it even when the incoming ceiling
     still permits ``trust``; a resolved deny ends the grant, which keeps it refused.
+    False while the chat's own Trust, which the policy permits now, also writes that
+    ``"auto"`` (:func:`set_trust_reader`): masking the YOLO does not hide the Trust.
     A memory read; safe on the loop.
     """
     if not session:
@@ -785,7 +863,32 @@ def refuses_auto(session: str) -> bool:
         held = session in _store.grants or session in _store.unsynced
         if live(session):
             return False
-        return held or session in _store.grants or session in _store.unsynced
+        refused = held or session in _store.grants or session in _store.unsynced
+        trust_of = _store.trust_of
+    if not refused or trust_of is None:
+        return refused
+    from kiro_crew.approval_mode_policy import session_mode_permitted
+
+    try:
+        return not (session_mode_permitted("trust") and trust_of(session))
+    except Exception:  # a reader that fails keeps the refusal (fail closed)
+        logger.debug("Could not read the chat's own Trust", exc_info=True)
+        return True
+
+
+def held(session: str) -> bool:
+    """:func:`live` without the policy check: *session*'s grant, live or masked.
+
+    The stored-policy re-derive's read (``effective_mode.chat_yolo_reaches``): a
+    ceiling install's mask is not a withdrawal, so the ``"auto"`` such a grant wrote
+    stays, and :func:`refuses_auto` refuses it until the grant reads live again. A
+    resolved deny reads held too until its end runs, whose re-derive then writes
+    ``""``. A lapsed grant is ended by this read.
+    """
+    if not session or not _store.available:
+        return False
+    with _store.lock:
+        return _live_grant(session) is not None
 
 
 def take_unsynced() -> set[str]:
@@ -862,8 +965,20 @@ def restore_at_boot() -> int:
     """Put back the previous process's per-chat YOLO, then start recording.
 
     Nothing comes back after a stop the user chose, or when the policy denies
-    ``yolo`` now. Returns how many chat grants came back. Never raises.
+    ``yolo`` now. Returns how many chat grants came back. The writer lock is held
+    until the store is armed, so an end before the restore (which changes the unread
+    record under that lock, :func:`_drop_unread_record`) lands wholly before the
+    read or wholly after the arm; one the restore's own thread makes meanwhile goes
+    on under the lock that thread holds (:func:`_writing`). Never raises.
     """
+    with _writing():
+        restored = _restore_and_arm()
+    _flush()
+    return restored
+
+
+def _restore_and_arm() -> int:
+    """:func:`restore_at_boot`'s read and publish, with :attr:`_Store.write_lock` held."""
     restored = 0
     try:
         if kept_grants.boot_verdict() != kept_grants.VERDICT_KEPT:
@@ -923,7 +1038,6 @@ def restore_at_boot() -> int:
     finally:
         with _store.lock:
             _store.armed = True
-        _flush()
     return restored
 
 
@@ -981,6 +1095,15 @@ async def watch() -> None:
 def set_change_callback(callback: Callable[[], None] | None) -> None:
     """Call *callback* after every change (the dashboard pushes its slot list)."""
     _store.on_change = callback
+
+
+def set_trust_reader(reader: Callable[[str], bool] | None) -> None:
+    """Install *reader*: whether a chat's own Trust writes its stored ``"auto"`` now.
+
+    The dashboard installs it at boot (``approval_posture.session_trust_writes_auto``)
+    for :func:`refuses_auto`. Called outside the store lock.
+    """
+    _store.trust_of = reader
 
 
 #: Also called after every change, from any thread and maybe under the lock

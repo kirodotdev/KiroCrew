@@ -104,8 +104,8 @@ def _store_harnesses(
     agent: dict[str, str] | None = None, pins: dict[str, str] | None = None
 ) -> None:
     """Store harness choices in ``config.json`` the way the operator writes
-    them: *agent* into the ``agent`` section (``"kiro"`` is the Kiro CLI
-    choice), *pins* as each crewmate's own ``acp_backend``."""
+    them: *agent* into the ``agent`` section (``"codex"`` loads JSON specs
+    alone), *pins* as each crewmate's own ``acp_backend``."""
     path = config_dir() / "config.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data.setdefault("agent", {}).update(agent or {})
@@ -599,7 +599,7 @@ async def test_a_hidden_duplicate_is_offered_for_delete_only_when_the_listed_fil
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("harnesses", "offered"),
-    [({"agent": {"acp_backend": "kiro"}}, False), ({}, True)],
+    [({"agent": {"acp_backend": "codex"}}, False), ({}, True)],
     ids=["json_only_host", "every_host_reads_markdown"],
 )
 async def test_a_hidden_json_copy_is_offered_for_delete_only_where_the_listed_markdown_keeps_it(
@@ -674,14 +674,14 @@ async def test_a_pin_through_a_link_to_a_hidden_file_keeps_the_guard_of_its_name
 @pytest.mark.asyncio
 async def test_a_markdown_spec_does_not_keep_the_name_on_a_host_that_loads_json_only(agents_dir):
     """``atlas.md`` declares ``atlas`` beside ``atlas_v2.json``, the only JSON
-    spec of that name, and ``agent.acp_backend`` selects Kiro CLI, which loads
+    spec of that name, and ``agent.acp_backend`` selects Codex, which loads
     JSON specs alone. Once ``atlas_v2.json`` goes, no spec that host can load is
     named ``atlas``, so a crew bound to it still refuses the delete of
     ``atlas_v2``."""
     _write_markdown(agents_dir, "atlas.md", "atlas")
     _write(agents_dir, "atlas_v2.json", name="atlas", prompt="the only JSON copy")
     _seed_config({"reviewer": "atlas"})
-    _store_harnesses(agent={"acp_backend": "kiro"})
+    _store_harnesses(agent={"acp_backend": "codex"})
 
     resp = await api_agent_template_delete(_request("DELETE", "atlas_v2"))
     assert resp.status == 409, resp.text
@@ -696,7 +696,7 @@ async def test_a_markdown_spec_does_not_keep_the_name_on_a_host_that_loads_json_
     "harnesses",
     [
         {"agent": {"member_acp_backend": "codex"}},
-        {"pins": {"reviewer": "kiro"}},
+        {"pins": {"reviewer": "codex"}},
         {"pins": {"reviewer": "no-such-harness"}},
     ],
     ids=["member_backend", "crewmate_pin", "unstartable_pin"],
@@ -746,14 +746,14 @@ async def test_a_markdown_spec_keeps_the_name_when_every_configured_host_reads_m
 
 @pytest.mark.asyncio
 async def test_a_json_spec_beside_a_markdown_one_keeps_the_name_on_a_json_only_host(agents_dir):
-    """On a Kiro CLI host ``atlas-notes.md`` holds nothing, but the real
+    """On a Codex host ``atlas-notes.md`` holds nothing, but the real
     ``atlas.json`` declares ``atlas`` too and survives the delete of
     ``atlas_v2``, so a folder pinned to ``atlas`` does not refuse it."""
     _write_markdown(agents_dir, "atlas-notes.md", "atlas")
     _write(agents_dir, "atlas.json", prompt="the original")
     _write(agents_dir, "atlas_v2.json", name="atlas", prompt="my edited copy")
     _seed_config()
-    _store_harnesses(agent={"acp_backend": "kiro"})
+    _store_harnesses(agent={"acp_backend": "codex"})
 
     pinned_to_name = [{"id": "f-1", "name": "Atlas work", "default_agent": "atlas"}]
     resp = await api_agent_template_delete(_request("DELETE", "atlas_v2", folders=pinned_to_name))

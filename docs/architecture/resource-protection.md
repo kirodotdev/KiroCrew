@@ -158,6 +158,13 @@ carries the claim instead, through `--ctty-fd=`, which brings the loop-side cost
 **0.5ms**: the interpreter startup it adds is paid by the CHILD after `exec`, not by the
 loop waiting for it.
 
+`--group-anchor-fd=` (`create_subprocess_limited(group_anchor_fd=...)`, passed by script
+hooks only) makes the shim fork, after its session step and before the limits, a process
+that stays in the child's process group until a pipe the caller keeps reads EOF. The
+caller can then still signal the group by its id after the command was reaped
+([memory-skills-hooks](../system-specs/modules/memory-skills-hooks.md)). It is the only
+process the shim leaves running, and it is forked twice, so it is never the command's child.
+
 ### Defaults: one safe blanket limit, three opt-in knobs
 
 - **`RLIMIT_NOFILE = 1024` (default-on)**, max open file descriptors. It is
@@ -612,6 +619,17 @@ gateway started after the logout takes; it bounds spawns again once the manager 
 flip is logged, the loss as a SECURITY warning naming the remedy, `loginctl enable-linger
 $USER`, which keeps the manager and the ceiling across logouts (it needs sudo on a managed
 host such as a Cloud Desktop).
+
+An install made before `service install` turned linger on gets that step once from
+the gateway where polkit allows it (`service/linger_keep.py`), and never again. While the
+manager's exit runs, and for a moment after it, no new scope can be made. A start that
+died during scope admission while the manager was not up (read from
+`systemctl --user is-system-running`, never from systemd-run's words) is retried once,
+after the exit, through the same probe (`acp/user_manager_exit.py`). That retry starts
+unscoped only when the probe already reports no manager. Shared Crew's hard-limit mode
+(`dashboard.shared_crew.hard_limits`) fails closed instead: a refused start is not
+retried, and the launch itself refuses any argv that came back without a scope
+(`acp/launch.py`).
 
 ### macOS: a reaper, not a ceiling
 

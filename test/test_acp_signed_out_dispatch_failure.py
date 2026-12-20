@@ -21,6 +21,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 
 from kiro_crew import kiro_prerequisite
 from kiro_crew.acp.client import AcpAuthRequired, AcpError

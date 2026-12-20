@@ -105,6 +105,20 @@ def _agents_dir_never_the_real_home(
     )
 
 
+@pytest.fixture(autouse=True)
+def _kiro_cli_runs_here(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin a host where something still runs kiro-cli, so the probe reads it.
+
+    Where nothing runs kiro-cli (the default KAS config) the probe spawns nothing,
+    first run included; ``test_kas_bundle_runs_no_kiro_cli.py`` pins that. Autouse
+    only where a module imports it: a module that tests the kiro-cli probe itself.
+    A class fixture or a test that pins the rule itself runs later and wins.
+    """
+    _floor_monkeypatch.setattr(
+        "kiro_crew.kiro_prerequisite_probe._kiro_cli_outside_installation", lambda: False
+    )
+
+
 async def _wait_for_operation(service: KiroPrerequisiteService) -> None:
     task = service._task
     assert task is not None

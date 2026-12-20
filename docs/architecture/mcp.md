@@ -1823,7 +1823,9 @@ own spec. One record keyed by template name.
   spawn for every template Kiro Crew does not write (`merge_at_spawn`, never written
   to the file): in every branch of the KAS read (user level, Bot folder, project
   checkout after its key filter, keeping only its switch-off keys for an approved
-  server, a bound app agent) and in the array hosts' read.
+  server, a bound app agent's attended session) and in the array hosts' read. An app's
+  unattended task runs only what the app declared, so its session gets none
+  (`agent_launch.read_bound_app_spec`).
 - **Where it reaches.** A conductor is supported on every backend that runs a spec's
   servers (`agent_sdk.drivers.acp.backend_delivers_spec_servers`) and refused with
   `NO_SPEC_SERVERS_REASON` on pi, whose projection is broker-only. A template Kiro
@@ -4551,9 +4553,9 @@ stays within `MAX_INSTRUCTIONS_CHARS` (4,096), measured 2026-10-27:
 | pi | nowhere for a `direct` server (only the first line, for `deferred`/`codemode`) | 250 chars |
 | kiro-cli, v2 engine (`acp` without `--agent-engine v3`) | nowhere | — |
 
-The v2 engine is deprecated and gets no fallback: a session on it, including one a
-KAS default or member backend degrades to (`apply_kas_cli_floor`), runs without these
-servers' usage text. That is a recorded maintainer decision.
+The v2 engine is deprecated and gets no fallback: a session on it runs without
+these servers' usage text. That is a recorded maintainer decision. No selection
+reaches it any more (the Kiro CLI harness is removed; a stored `"kiro"` runs on KAS).
 
 So pi is handed the text by Crew: `pi_mcp_handoff_payload` seals the entries of the
 servers the session mounts beside the servers themselves, and the pi gate extension
@@ -7682,9 +7684,10 @@ is read from the `tool_call` frame only; a backend that sends it on a later
 `tool_call_update` (opencode, Claude) is not claimed on a channel turn.
 
 The route's reply also carries `turn_wrote_text`: whether the caller's running
-turn has already streamed reply text, read from the session's dashboard tab
-(`_ChatSlot._turn_wrote_text`, set by a non-blank text chunk and reset at each
-outermost turn's open and exit; a session with no tab reports False). It is the
+turn has already streamed reply text, read from the open tab showing the session
+(`_displaying_slot`, so a Task Runner result chat and a workflow result tab are
+found; `_ChatSlot._turn_wrote_text`, set by a non-blank text chunk and reset at
+each outermost turn's open and exit; a session with no tab reports False). It is the
 one way the stateless tool learns what the turn wrote. `nothing_to_do` passes
 `QUIET_END_AFTER_TEXT_REMINDER` as `_emit_directive`'s `after_text`, so a quiet
 end called after text tells the model, in its own tool result, that the text was
@@ -7930,6 +7933,17 @@ inline-image budget (`imaging.downscale_image_block`), the same budget the MCP
 gateway's relay holds a brokered server's image blocks to (`mcp_gateway/image_budget.py`).
 The chat's tool row shows the text: when the harness reports the result as its raw MCP
 envelope, `acp/_dispatch_parts/tool_result_events._mcp_content_text` skips the image block.
+Where either tool-result parser serialises a result object it does not otherwise read
+(a kiro-cli `rawOutput.items[].Json` MCP result, the `json` item of kiro-cli's session
+JSONL that `AcpClient._jsonl_tool_results` reads back, KAS's flat
+`{response, imageBase64Urls, message}` `rawOutput`, codex's `rawOutput.result`),
+`_without_image_data` first replaces each image block's `data` and each
+`imageBase64Urls` entry with `[image data omitted]`. Everything that reads the parsed
+`tool_output` gets that text: the Output tab, the transcript row, and a PostToolUse
+hook's `tool_response.output`, so a user hook sees `[image data omitted]` where the
+base64 was. A result with no image field is serialised byte for byte as before
+(`test/test_tool_result_image_data.py`). The scrub does not touch the harness's own
+session files (kiro-cli's replay transcript under `<kiro home>/sessions/cli`).
 
 ### The one allowed exception: caller-agnostic process caches
 

@@ -60,6 +60,7 @@ from kiro_crew.sandbox_seals import (
     _materialize_kiro_mcp_registry,
     _materialize_mate_ledger,
     _materialize_sealable_ceilings,
+    _refuse_if_symlink_leaf,
     _refuse_linked_models_leaf,
     _resolved_kiro_hooks_targets,
     _resolved_kiro_mcp_registry_targets,
@@ -900,8 +901,29 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
             if os.path.lexists(parent)
         )
     )
+    # On the namespace backend a mask is a mount, which moves with a renamed folder above
+    # it, so the NEXT spawn would read the desktop app's cookie jar under the new name:
+    # each existing data folder that holds one is pinned like a hidden leaf's parent.
+    # Call-time import, as for ``dataclasses`` below.
+    from kiro_crew.security.paths_lists import _DESKTOP_COOKIE_DIRS
+
+    cookie_jar_parents = (
+        tuple(
+            parent
+            for rel in tier_dirs
+            if rel in _DESKTOP_COOKIE_DIRS
+            for target in (os.path.join(home, rel),)
+            if not sandbox_plan.hidden_path_contains_visible_path(
+                target, request.extra_visible_dirs
+            )
+            for parent in (os.path.dirname(target),)
+            if os.path.lexists(parent)
+        )
+        if namespace
+        else ()
+    )
     readonly_ancestor_guards = (
-        _renameable_ancestor_guards((*seal_parents, *hidden_leaf_parents), uid)
+        _renameable_ancestor_guards((*seal_parents, *hidden_leaf_parents, *cookie_jar_parents), uid)
         if namespace
         else _literal_ancestor_guards((*seal_parents, *hidden_leaf_parents, *tier_mask_parents))
     )
@@ -1114,11 +1136,14 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         unlink_exempt_dirs=tuple(_UNLINK_EXEMPT_DIRS),
         crew_readonly_targets=(*_CREW_READONLY_TARGETS, *app_readonly),
         # The vault's $HOME spellings come from the tier lists, not the hidden leaves, so
-        # they join here: Seatbelt write-seals them as it does a relocated vault.
+        # they join here: Seatbelt write-seals them as it does a relocated vault. The
+        # desktop app's cookie jars join too, so a rename cannot carry one, or a file in
+        # it, out from under its read deny.
         crew_hidden_dirs=(
             *_CREW_HIDDEN_DIRS,
             *_crew_home_entries(_RELOCATED_CREW_HIDDEN_LEAVES),
             *app_hidden,
+            *_DESKTOP_COOKIE_DIRS,
         ),
         sealed_mask_dirs=sealed_mask_dirs,
         unreadable_mask_leaves=tuple(_CREW_UNREADABLE_MASK_LEAVES),
@@ -1390,7 +1415,30 @@ def namespace_argv(
     # import, so the facade's census of this module's names is unchanged.
     from kiro_crew import sandbox_run_later
 
-    sandbox_run_later.materialize_run_later_dirs(str(sandbox_run_later._DEFAULT_RUN_LATER_HOME))
+    run_later_home = str(sandbox_run_later._DEFAULT_RUN_LATER_HOME)
+    sandbox_run_later.materialize_run_later_dirs(run_later_home)
+    # The desktop app's Linux cookie folders too, so their masks hold for a session
+    # started before the app's first launch. Logged, never a refusal.
+    from kiro_crew.security.paths_lists import _DESKTOP_COOKIE_DIRS
+
+    real_home = os.path.realpath(run_later_home)
+    for rel in _DESKTOP_COOKIE_DIRS:
+        if not rel.startswith(".config/") or not os.path.isdir(run_later_home):
+            continue
+        target = os.path.join(run_later_home, rel)
+        # Not through a link out of the home, such as a ``~/.config`` kept elsewhere.
+        if os.path.commonpath((os.path.realpath(target), real_home)) != real_home:
+            logger.debug("not creating %s: it is outside the home", safe_terminal_line(target))
+            continue
+        try:
+            # Twice, as ``makedirs`` gives only the leaf its mode.
+            for path in (os.path.dirname(target), target):
+                os.makedirs(path, 0o700, exist_ok=True)
+        except OSError:
+            logger.warning(
+                "could not create %s for its sandbox mask",
+                safe_terminal_line(target),
+            )
     # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
     _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden
@@ -1641,6 +1689,9 @@ def sandbox_exec_argv(
 
     # A Seatbelt deny on a linked models name covers the link, not the tree it points at.
     _refuse_linked_models_leaf()
+    # Likewise for ``channel-host``: a sandboxed process could plant a link there before
+    # the folder was sealed, and the rule would leave the state it points at writable.
+    _refuse_if_symlink_leaf(os.path.join(str(config_dir()), "channel-host"))
     # A pre-upgrade md-notebook staging temp holding the PAT sits at a name this profile
     # never denies (it names the state leaves and the staging directory, not an arbitrary
     # ``*.tmp`` sibling), so removing it is NOT Linux-only work. File materialisation

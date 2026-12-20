@@ -307,6 +307,17 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/owner/cards/{card_id}/decision"): RouteAccess(
         "crew_api.owner_cards.decide", PREVIEW
     ),
+    # Owner gate, then the machine owner alone (crew_api_owner_bot_config): the twins of
+    # the Bot profile's /api/members and /api/agents routes, same handlers. The Crew API
+    # RFC marks the Owner tier experimental.
+    # Contract test: test_crew_api_owner_bot_config.py.
+    # Not `.read`: the roster it reads may record a Bot's config drift (reconcile_member_config).
+    ("GET", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.resolve", PREVIEW),
+    ("PATCH", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.update", PREVIEW),
+    ("DELETE", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.delete", PREVIEW),
+    ("POST", "/v1/crew/owner/bots/{slug}/avatar"): RouteAccess(
+        "crew_api.owner_bots.avatar", PREVIEW
+    ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
     # Contract test: test_crew_api_owner_goals.py.
@@ -807,6 +818,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # built-in engine signs in with, with its settings, or take it out again.
     ("POST", "/api/kas-login/api-key"): RouteAccess("kas_login.api_key_save", UNSTABLE),
     ("POST", "/api/kas-login/api-key/remove"): RouteAccess("kas_login.api_key_remove", UNSTABLE),
+    # Owner dashboard only (handlers/kas_bundle.py). Writes the data home's one marker
+    # that the Kiro CLI removal notice was read (kiro_cli_removed_notice).
+    ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"): RouteAccess(
+        "kas_bundle.kiro_cli_notice.dismiss", UNSTABLE
+    ),
     # The gateway's Do Not Disturb (messaging_api/notifications.py): the read is open
     # like the channel list; the write takes the channel settings gate (owner or
     # teammate, never another dashboard session).

@@ -40,10 +40,8 @@ things that registry deliberately does not decide, plus the cap:
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import os
-import sys
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -85,31 +83,6 @@ CHAT_RUNTIME_SHARING_PREVIEW: Final[str] = "chat_runtime_sharing"
 #: Measured on a pod, bundle route, three shared chats on 0.66.104: all three
 #: answered in parallel, and while one ran ``sleep 60`` the other two answered.
 KAS_CHAT_SHARING_MIN_ENGINE: Final[tuple[int, int, int]] = (0, 66, 104)
-
-#: The engine package's manifest below one kiro-cli engine extract
-#: (``kas_extract_repair.SERVER_ENTRY_PARTS`` names its server entry).
-_RELAY_ENGINE_PACKAGE_PARTS: Final = ("node_modules", "@kiro", "agent", "package.json")
-
-#: Where kiro-cli unpacks its engine below its data dir, as ``(folder, below the
-#: version folder)``: ``kas/<version>-<sha256>/`` through 3.9, and
-#: ``runtime/<version>-<sha256>/kas/`` from 3.10, whose version folder also holds
-#: kiro-cli's own node and bun.
-_RELAY_ENGINE_LAYOUTS: Final = (("kas", ()), ("runtime", ("kas",)))
-
-
-def _relay_engine_extracts(data_dir: Path, prefix: str) -> list[Path]:
-    """Every engine extract under kiro-cli's *data_dir* whose version folder starts
-    with *prefix* (``"3.10.2-"``), in both layouts. Files beside the version
-    folders (kiro-cli's ``.lock``) are not extracts."""
-    extracts: list[Path] = []
-    for folder, below in _RELAY_ENGINE_LAYOUTS:
-        root = data_dir / folder
-        if not root.is_dir():
-            continue
-        for entry in root.iterdir():
-            if entry.name.startswith(prefix) and entry.is_dir():
-                extracts.append(entry.joinpath(*below))
-    return extracts
 
 
 def chat_runtime_sharing_enabled(cfg: Any) -> bool:
@@ -163,76 +136,21 @@ def _bundle_engine_version() -> str | None:
     return installed.version if installed is not None else None
 
 
-def relay_engine_version(cli: tuple[int, int, int] | None = None) -> str | None:
-    """The engine kiro-cli's relay runs, or ``None`` when it cannot be known.
-
-    *cli* is the kiro-cli version when the caller already read it; else it is read
-    here (``installed_kiro_cli_version``).
-
-    kiro-cli unpacks its embedded engine into ``<data dir>/kas/<version>-<sha256>/``
-    (through 3.9, :mod:`kiro_crew.acp.kas_extract_repair`) or
-    ``<data dir>/runtime/<version>-<sha256>/kas/`` (from 3.10) and runs it from
-    there; kiro-cli's ``--version`` names no engine and the relay's ``initialize``
-    carries no ``agentInfo``. So the version is that extract's ``@kiro/agent``
-    manifest, for the kiro-cli version Crew spawns. No extract yet (kiro-cli never
-    ran v3 here), or a manifest that does not read, is unknown. Several extracts for
-    one kiro-cli version, in either layout, answer the OLDEST, so a stale one can
-    only refuse.
-    """
-    from kiro_crew.identity_stores import state_db_candidates  # noqa: PLC0415
-    from kiro_crew.kiro_cli import installed_kiro_cli_version  # noqa: PLC0415
-    from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
-
-    if cli is None:
-        cli = installed_kiro_cli_version()
-    if cli is None:
-        return None
-    prefix = ".".join(str(n) for n in cli) + "-"
-    found: list[tuple[tuple[int, int, int], str]] = []
-    data_dirs = {db.parent for db in state_db_candidates(sys.platform, Path.home(), os.environ)}
-    for data_dir in data_dirs:
-        for extract in _relay_engine_extracts(data_dir, prefix):
-            manifest = extract.joinpath(*_RELAY_ENGINE_PACKAGE_PARTS)
-            try:
-                data = json.loads(manifest.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return None
-            raw = data.get("version") if isinstance(data, dict) else None
-            if not isinstance(raw, str):
-                return None
-            parsed = parse_kiro_cli_version(raw)
-            if parsed is None:
-                return None
-            found.append((parsed, raw))
-    return min(found)[1] if found else None
-
-
-def relay_engine_shares_chats() -> bool:
-    """Whether the engine kiro-cli's relay runs may host several chats. Blocking; never raises."""
-    try:
-        return engine_shares_chats(relay_engine_version())
-    except Exception:  # noqa: BLE001 - an unreadable extract is not a shareable engine
-        return False
-
-
 def kas_chat_sharing_ready(pin: str = "") -> bool:
     """Whether the next KAS spawn runs an engine that may host several chats.
 
     True only when the engine that route will run is at or above
-    :data:`KAS_CHAT_SHARING_MIN_ENGINE`: on the bundle route the installed
-    pinned bundle (:func:`_bundle_engine_version`), on the relay the engine
-    kiro-cli unpacked (:func:`relay_engine_version`). A kiro-cli version alone
-    is not enough: kiro-cli 3.1.0 through 3.2.1 ship engines that queue chats.
-    With the preview on the route is the bundle (``kas_route`` rule
-    ``REASON_SHARING_PREVIEW``); until the first spawn has installed it, there is
-    no installed engine and the chat keeps its own process. *pin* is the
-    session's own Bot pin, which decides the route as the spawn decides it.
+    :data:`KAS_CHAT_SHARING_MIN_ENGINE`: the installed pinned bundle
+    (:func:`_bundle_engine_version`), since every KAS spawn runs Crew's own engine
+    (``acp/kas_route.py``). Until the first spawn has installed it, there is no
+    installed engine and the chat keeps its own process. *pin* is the session's
+    own Bot pin, passed to the route as the spawn passes it.
     An unreadable version or route answers False: absence of evidence keeps the
     session on its own process. KAS machine mode (``agent_sdk/kas_machine.py``)
     answers False too: the sharing key does not carry its token file and cell, so
     a start under it neither founds nor joins a shared process. Each refusal is
-    logged with its cause. Blocking (reads config and files, may run
-    ``kiro-cli --version`` once); call it off the event loop.
+    logged with its cause. Blocking (reads config and files); call it off the
+    event loop.
     """
     try:
         from kiro_crew.acp.kas_route import resolve_kas_route
@@ -243,10 +161,7 @@ def kas_chat_sharing_ready(pin: str = "") -> bool:
             return False
 
         route = resolve_kas_route(pin=pin)
-        if route.bundle:
-            version = _bundle_engine_version()
-        else:
-            version = relay_engine_version()
+        version = _bundle_engine_version()
     except Exception:  # noqa: BLE001 - a failed probe keeps the unshared path
         logger.info(
             "chat-runtime-sharing: KAS engine readiness unreadable; not sharing", exc_info=True
@@ -1133,8 +1048,6 @@ __all__ = [
     "engine_shares_chats",
     "kas_chat_sharing_ready",
     "member_scope_of",
-    "relay_engine_shares_chats",
-    "relay_engine_version",
     "share_tree_root_of",
     "spec_grants_native_subagents",
 ]

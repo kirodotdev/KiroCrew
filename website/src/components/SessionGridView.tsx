@@ -22,6 +22,7 @@ import { requestSlotFolderOpen } from '../store/chatSlice'
 import { crewModeView } from '../lib/crewMode'
 import { isSplitChord } from '../hooks/splitChord'
 import { platformShortcut } from '../utils/platform'
+import type { PaneDraftHost } from '../utils/chatPaneDrafts'
 type Slot = {
   key: string
   /** Set on a Crew Mode worker: the root it works for. */
@@ -63,6 +64,7 @@ export default function SessionGridView({
   paneDropRef,
   noSignIn,
   carryHostDraft,
+  draftHost,
 }: {
   /** Leave split mode entirely (everything closed, or a lone empty placeholder). */
   onClose: () => void
@@ -100,6 +102,8 @@ export default function SessionGridView({
   noSignIn?: boolean
   /** Every pane's `carryHostDraft` (the host page's own drafts). */
   carryHostDraft?: (from: string, next: string) => void
+  /** Every pane's `draftHost` (the host page's own drafts). */
+  draftHost?: PaneDraftHost
 }) {
   const grid = useSessionGrid(seedSlot)
   const { fillLeaf, setFocused } = grid
@@ -227,6 +231,7 @@ export default function SessionGridView({
           // A memory-mode switch's replacement session takes this pane's place.
           onReplaceSession={(slot) => grid.fillLeaf(leaf.id, { slot })}
           carryHostDraft={carryHostDraft}
+          draftHost={draftHost}
           onSessionOpen={(slot) => onCollapse(slot, undefined, undefined, true)}
           openSideChat={openSideChat}
           leading={paneLeading}

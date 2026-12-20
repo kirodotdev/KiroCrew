@@ -1,10 +1,9 @@
-"""The knowledge pool never falls back to Kiro CLI in an LTS build (RFC D6).
+"""The knowledge pool never falls back to Kiro CLI, in any build.
 
-In ``oss`` the pool runs on Kiro CLI whenever the selected backend cannot carry its
-zero-tool session (KAS included). In an LTS build that automatic fallback is
-gone: Kiro CLI runs the pool only when it is picked (``agent.acp_backend`` ``"kiro"``)
-and the remote ``agent_backend`` policy allows it, and every other case refuses
-before any process exists.
+The pool once ran on Kiro CLI whenever the selected backend could not carry its
+zero-tool session (KAS outside the gateway included), except in an LTS build
+(RFC D6). The Kiro CLI harness is removed, so every build refuses those cases
+before any process exists, and a stored ``"kiro"`` reads as KAS.
 """
 
 from __future__ import annotations
@@ -41,9 +40,10 @@ def _registry(_floor_monkeypatch):
     acp_backends._selectable.update(selectable)
 
 
-@pytest.fixture
-def lts(monkeypatch):
-    monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+@pytest.fixture(params=["oss", "lts"])
+def edition(request, monkeypatch):
+    monkeypatch.setattr("kiro_crew.edition.EDITION", request.param)
+    return request.param
 
 
 def _selectable(monkeypatch, *backends):
@@ -59,42 +59,24 @@ KIRO_PICK = {"agent": {"acp_backend": acp_backends.STORED_BACKEND_KIRO}}
 
 class TestTheBackendChoice:
     @pytest.mark.parametrize("config", CONFIGS, ids=["default", "kas", "codex"])
-    def test_lts_never_falls_back_even_when_kiro_is_allowed(self, lts, monkeypatch, config):
-        _selectable(monkeypatch, KIRO, KAS, acp_backends.ACP_BACKEND_CODEX)
-        with pytest.raises(KnowledgeHarnessUnavailable):
-            _get_acp_backend(config)
-
-    def test_lts_explicit_kiro_pick_the_policy_allows_runs(self, lts, monkeypatch):
-        _selectable(monkeypatch, KIRO, KAS)
-        assert _get_acp_backend(KIRO_PICK) == KIRO
-
-    def test_lts_explicit_kiro_pick_the_policy_denies_refuses(self, lts, monkeypatch):
-        # The denied pick resolves to the KAS floor, which cannot run the pool.
-        _selectable(monkeypatch, KAS)
-        with pytest.raises(KnowledgeHarnessUnavailable):
-            _get_acp_backend(KIRO_PICK)
-
-    @pytest.mark.parametrize("config", CONFIGS, ids=["default", "kas", "codex"])
-    def test_lts_with_kiro_denied_refuses(self, lts, monkeypatch, config):
-        _selectable(monkeypatch, KAS)
+    def test_no_build_falls_back_to_kiro_cli(self, edition, monkeypatch, config):
+        _selectable(monkeypatch, KAS, acp_backends.ACP_BACKEND_CODEX)
         with pytest.raises(KnowledgeHarnessUnavailable) as exc:
             _get_acp_backend(config)
         message = str(exc.value)
         assert message.startswith("knowledge_harness_unavailable:")
-        assert "does not fall back to the Kiro CLI harness" in message
-        assert "kiro-cli update" in message
-        assert "--agent-engine v3" in message
         assert "Nothing runs on another harness" in message
+        assert "kiro-cli" not in message
 
-    @pytest.mark.parametrize("config", CONFIGS, ids=["default", "kas", "codex"])
-    def test_oss_falls_back_to_kiro_whatever_is_selectable(self, monkeypatch, config):
+    def test_a_stored_kiro_pick_reads_as_kas_and_needs_the_gateway(self, edition, monkeypatch):
         _selectable(monkeypatch, KAS)
-        assert _get_acp_backend(config) == KIRO
+        with pytest.raises(KnowledgeHarnessUnavailable):
+            _get_acp_backend(KIRO_PICK)
 
 
 class TestThePoolSpawnsNothingWhenRefused:
     @pytest.mark.asyncio
-    async def test_lts_denied_worker_starts_no_client(self, lts, monkeypatch, tmp_path):
+    async def test_a_refused_worker_starts_no_client(self, edition, monkeypatch, tmp_path):
         _selectable(monkeypatch, KAS)
         with (
             patch("pathlib.Path.home", return_value=tmp_path),
@@ -109,8 +91,8 @@ class TestThePoolSpawnsNothingWhenRefused:
         assert worker._client is None
 
     @pytest.mark.asyncio
-    async def test_lts_denied_unconfirmed_spec_does_not_restart_on_kiro(
-        self, lts, monkeypatch, tmp_path
+    async def test_an_unconfirmed_spec_does_not_restart_on_kiro(
+        self, edition, monkeypatch, tmp_path
     ):
         _selectable(monkeypatch, KAS, OPENCODE)
         first = _zero_tool_client()
@@ -129,48 +111,9 @@ class TestThePoolSpawnsNothingWhenRefused:
         assert worker._client is None
 
     @pytest.mark.asyncio
-    async def test_lts_allowed_unconfirmed_spec_still_does_not_restart_on_kiro(
-        self, lts, monkeypatch, tmp_path
+    async def test_a_worker_left_on_kiro_cli_never_restarts_on_it(
+        self, edition, monkeypatch, tmp_path
     ):
-        _selectable(monkeypatch, KIRO, KAS, OPENCODE)
-        first = _zero_tool_client()
-        first.is_ready = True
-        first.backend = OPENCODE
-        first.spec_zero_tools = False
-        with (
-            patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", side_effect=[first]) as mk,
-        ):
-            worker = AcpWorker(acp_backend=OPENCODE)
-            with pytest.raises(KnowledgeHarnessUnavailable):
-                await worker.start()
-        assert mk.call_count == 1
-        assert worker._client is None
-
-    @pytest.mark.asyncio
-    async def test_oss_unconfirmed_spec_restarts_on_kiro(self, monkeypatch, tmp_path):
-        _selectable(monkeypatch, KAS, OPENCODE)
-        first = _zero_tool_client()
-        first.is_ready = True
-        first.backend = OPENCODE
-        first.spec_zero_tools = False
-        second = _zero_tool_client()
-        second.is_ready = True
-        second.backend = KIRO
-        second.spec_zero_tools = False
-        with (
-            patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", side_effect=[first, second]) as mk,
-        ):
-            worker = AcpWorker(acp_backend=OPENCODE)
-            await worker.start()
-        assert mk.call_args_list[1].kwargs["acp_backend"] == KIRO
-        assert worker._client is second
-
-    @pytest.mark.asyncio
-    async def test_a_worker_restart_rechecks_the_policy(self, lts, monkeypatch, tmp_path):
-        # A worker that chose Kiro CLI while it was allowed restarts with that
-        # choice; a policy that removed Kiro CLI since then refuses the restart.
         _selectable(monkeypatch, KAS)
         with (
             patch("pathlib.Path.home", return_value=tmp_path),
@@ -183,39 +126,3 @@ class TestThePoolSpawnsNothingWhenRefused:
             with pytest.raises(KnowledgeHarnessUnavailable):
                 await worker.start()
         assert worker._client is None
-
-    @pytest.mark.asyncio
-    async def test_oss_worker_restart_on_kiro_is_unchanged(self, monkeypatch, tmp_path):
-        _selectable(monkeypatch, KAS)
-        client = _zero_tool_client()
-        client.is_ready = True
-        client.backend = KIRO
-        with (
-            patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", side_effect=[client]) as mk,
-        ):
-            worker = AcpWorker(acp_backend=KIRO)
-            try:
-                await worker.start()
-            except RuntimeError as exc:
-                # The zero-tool spec check may refuse here; only the harness matters.
-                assert "knowledge_harness_unavailable" not in str(exc)
-        assert mk.call_args_list[0].kwargs["acp_backend"] == KIRO
-
-    @pytest.mark.asyncio
-    async def test_lts_restart_of_an_allowed_kiro_pick_starts(self, lts, monkeypatch, tmp_path):
-        _selectable(monkeypatch, KIRO, KAS)
-        client = _zero_tool_client()
-        client.is_ready = True
-        client.backend = KIRO
-        with (
-            patch("pathlib.Path.home", return_value=tmp_path),
-            patch("kiro_crew.knowledge.llm_pool.AcpClient", side_effect=[client]) as mk,
-        ):
-            worker = AcpWorker(acp_backend=KIRO)
-            try:
-                await worker.start()
-            except RuntimeError as exc:
-                # The zero-tool spec check may refuse here; only the harness matters.
-                assert "knowledge_harness_unavailable" not in str(exc)
-        assert mk.call_args_list[0].kwargs["acp_backend"] == KIRO

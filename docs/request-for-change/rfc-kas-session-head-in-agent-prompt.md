@@ -177,6 +177,9 @@ apply the prompt, a chat there would lose the three blocks, as a Bot's worker wo
 already lose its prompt. An engine release that cannot be read keeps the
 first-message path.
 
+Since #55007 Kiro Crew runs KAS on this engine only: the relay named in sections
+3 and 4.2 is gone, so this engine is the one route that carries a head.
+
 ## 5. Not decided here
 
 - Channels, sub-agents, cron and custom agents.

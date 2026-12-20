@@ -53,7 +53,8 @@ class Sink:
     *redact*, when given, is the audience's credential pass for a writer that
     builds a value whole and then escapes it (a workbook cell, an archive
     member's name): the escaped text does not read as the credential, so the
-    writer masks the value first, through :meth:`masked`.
+    writer masks the value first, through :meth:`masked`. *checksum_key* keys
+    the checksums a writer shows that audience (``fingerprint.shown``).
     """
 
     def __init__(
@@ -63,11 +64,13 @@ class Sink:
         max_chars: int = OUTPUT_MAX_CHARS,
         *,
         redact: Callable[[str], str] | None = None,
+        checksum_key: bytes | None = None,
     ):
         self._out = out
         self._deadline = deadline
         self._left = max_chars
         self.redact = redact
+        self.checksum_key = checksum_key
 
     def masked(self, value: str, escaped: tuple[str, ...]) -> str:
         """*value* through the credential pass when the writer will escape one of *escaped* in it."""

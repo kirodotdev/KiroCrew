@@ -939,7 +939,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert data["permissions"] == {"rules": []}
         assert data["allowedTools"] == []
 
-    def test_the_permissions_field_is_gated_on_the_installed_kiro_cli(self, tmp_path, monkeypatch):
+    def test_the_permissions_field_ignores_the_installed_kiro_cli(self, tmp_path, monkeypatch):
         """Written on an accepting release, withheld on a refusing or unknown one.
 
         The generated conductor spec gates its ``permissions`` write on the
@@ -957,9 +957,11 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         )
         assert accepting["allowedTools"], "the grant list is never withheld"
 
+        # No harness runs kiro-cli, so an old or unknown one left installed is not
+        # a reader: the block is written whatever it reports.
         for refusing in ("refuses", "unknown"):
             data = self._install(tmp_path, monkeypatch, cli_version=refusing)
-            assert "permissions" not in data, f"{refusing} CLI must get no block"
+            assert data["permissions"] == accepting["permissions"]
             assert data["allowedTools"], "the grant list is never withheld"
 
     def test_withholding_a_grant_is_audit_logged(self, tmp_path, monkeypatch):

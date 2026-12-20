@@ -23,6 +23,10 @@ Windows      owning-process token SID              ``GetNamedPipeClientProcessId
 macOS        ``LOCAL_PEERCRED`` xucred uid          ``LOCAL_PEERPID``
 ===========  ====================================  =========================
 
+A Windows client also checks the other direction before it writes
+(:func:`check_server_is_self`): the pipe server's token SID must be ours, and its
+integrity level must not be below both Medium and the client's own.
+
 All three platforms now fail closed: every one of them is in
 :data:`PEER_IDENTITY_SUPPORTED`, so an ``UNVERIFIABLE`` lookup is refused rather
 than waved through. macOS was the last holdout, and the reason it waited is worth
@@ -74,6 +78,10 @@ logger = logging.getLogger(__name__)
 # Any-typed alias so a POSIX mypy run does not flag call sites that are already
 # inside Windows-only code paths.
 _ct: Any = ctypes
+
+#: ``SECURITY_MANDATORY_MEDIUM_RID``: a pipe server of our own user below this level
+#: and below ours is not the gateway daemon (:func:`check_server_is_self`).
+_MEDIUM_INTEGRITY_RID = 0x2000
 
 # ``struct ucred`` on Linux is three native unsigned ints: pid, uid, gid.
 # ``@`` keeps the platform's native byte order and alignment so the size
@@ -511,6 +519,14 @@ def check_server_is_self(transport_or_pipe: Any) -> PeerCredResult:
     this refuses to talk to it at all, and reaching them would mean replacing
     asyncio's private ``connect_pipe`` on the connect path.
 
+    The same user's SID is not enough on its own. A process of ours at a lower
+    integrity level, such as a child of a harness the Windows mask runs at Low,
+    carries that SID and can create the name while no daemon holds it (after a
+    daemon crash, before the respawn binds). The daemon runs at the level of the
+    gateway that started it, and a gateway below Medium cannot start the mask, so
+    a server below Medium AND below this client's own level is refused too. The
+    level comes from the token the SID is read from.
+
     Returns UNVERIFIABLE (never MATCH) when any step fails; the caller refuses
     the connection, which degrades to a per-session MCP server rather than
     trusting an unattributable endpoint.
@@ -535,18 +551,32 @@ def check_server_is_self(transport_or_pipe: Any) -> PeerCredResult:
     if server_pid is None:
         return PeerCredResult.UNVERIFIABLE
 
-    server_sid = platform_compat.process_owner_sid(server_pid)
-    if not server_sid:
-        logger.debug("check_server_is_self: server owner SID unavailable")
+    server = platform_compat.process_owner_sid_and_integrity(server_pid)
+    if server is None:
+        logger.debug("check_server_is_self: server owner SID or integrity level unavailable")
         return PeerCredResult.UNVERIFIABLE
+    server_sid, server_level = server
 
-    if server_sid.casefold() == ours.casefold():
-        return PeerCredResult.MATCH
-    logger.warning(
-        "check_server_is_self: pipe server sid=%s != our sid=%s -- refusing",
-        server_sid, ours,
-    )
-    return PeerCredResult.MISMATCH
+    if server_sid.casefold() != ours.casefold():
+        logger.warning(
+            "check_server_is_self: pipe server sid=%s != our sid=%s -- refusing",
+            server_sid, ours,
+        )
+        return PeerCredResult.MISMATCH
+    if server_level < _MEDIUM_INTEGRITY_RID:
+        own = platform_compat.process_owner_sid_and_integrity(None)
+        if own is None:
+            logger.debug("check_server_is_self: own integrity level unavailable")
+            return PeerCredResult.UNVERIFIABLE
+        if server_level < own[1]:
+            logger.warning(
+                "check_server_is_self: pipe server integrity 0x%x is below Medium "
+                "and below ours (0x%x) -- refusing",
+                server_level,
+                own[1],
+            )
+            return PeerCredResult.MISMATCH
+    return PeerCredResult.MATCH
 
 
 # --- Handle / socket resolution ----------------------------------------------

@@ -15,6 +15,7 @@ describe('resolveInternalNav', () => {
     ['/artifacts', '/artifacts'],
     ['/artifacts/q3-report', '/artifacts/q3-report'],
     ['/members?member=beehive', '/members?member=beehive'],
+    [`/members?member=beehive&session=${KEY}`, `/members?member=beehive&session=${KEY}`],
     ['/chat', '/chat'],
     [`/chat?sid=${KEY}`, `/chat?sid=${KEY}`],
     [`/chat/some-title?slot=${KEY}`, `/chat?sid=${KEY}`],

@@ -610,7 +610,7 @@ with a message before any request, and a given N always reads that version.
 | `DELETE` | `/api/apps/{name}/artifacts/{slug}` | An app's delete of an artifact its own token created (`apps/own_artifacts_routes.py`): the same delete, for the app's own token only, and only for an artifact whose `created_by_app` is `{name}`. See [app-kit-platform § 56](app-kit-platform.md#56-an-app-deletes-only-the-artifacts-it-created-no-seam-level) |
 | `PATCH` | `/api/artifacts/{slug}/pin` | Star/unstar — body `{pinned: bool}` (strictly boolean; non-booleans rejected). Metadata-only, no version bump |
 | `PATCH` | `/api/artifacts/{slug}/relocate` | Point a file-backed artifact at a validated `source_path`; dashboard HTTP surface only (the `artifact_move` MCP tool moves folders instead) |
-| `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`. Registered before the `/{slug}` dynamic route |
+| `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`, and `updated_at`, its session's last write as ISO 8601 UTC with `+00:00` (empty when unknown). Registered before the `/{slug}` dynamic route |
 | `POST` | `/api/artifacts/materialize` | Turn a recorded chat document into a real, pinned file-backed artifact — body `{path}`. The path MUST be a document recorded in chat `file_changes` (authorization allowlist); the read goes through `hooks.safe_read_file_bytes_with_identity(..., canonical_gate=True)` (the sensitive-path gate + `O_NOFOLLOW` + the opened file's inode in the allowlist + `MAX_FILE_BYTES` cap), on the artifact store's worker, so a resolver stall cannot refuse a healthy document ([security: `is_sensitive_resolved_path`](security.md)). Idempotent by `source_path` |
 | `GET` | `/api/artifacts/{slug}/versions` | `{slug, versions: [int]}` |
 | `GET` | `/api/artifacts/{slug}/docx` | A `markdown` or `text` artifact as a Word file attachment (`artifact_docx.build`), the live text or `?version=N`; the text is the detail route's redacted text. Coded errors: `bad_version` and `bad_slug` and `unsupported_kind` 400, `not_found` 404, `too_large` 413, `read_failed` 500. The redaction and the build run off the event loop. Same headers as `/api/artifact-downloads/{id}` |
@@ -983,6 +983,32 @@ reads it from where it lives:
   passes `safeHttpUrl`, not only when the artifact is a fork or the remote copy
   is ahead.
 
+When the artifact carries a `publication`, expired or not, `PublishHub` shows it
+above the destination list with an **Unpublish** button (#54400). The button asks
+first through `useConfirm`, and the question names the link that stops working, or
+the destination when the copy has expired. On an expired copy the button and the
+confirm read "Remove expired copy" (title "Remove the expired copy?"). Confirming calls
+`DELETE /api/artifacts/{slug}/publish?publication_id=…&published_at=…` with the
+publication the user confirmed; when the slug now carries a different one (withdrawn
+and published again from another tab), the route answers 409 and removes nothing.
+A refusal keeps the publication on screen with the reason and the next step, as the
+withdrawal rule below requires; the destination-reachability step shows only on a 502 or
+503, since a 409 or a failure that never reached the gateway contacted no destination.
+A successful withdrawal drops an open publish preview, and a failed publish (such as a
+switch refused with "unpublish first") keeps the card on screen. The card and the refusal render outside destination discovery and above
+the switch between the destination list and a destination's step, so a failed or empty
+provider listing or a preselected destination does not hide them, and while the withdrawal is pending
+the destinations and the publish buttons are disabled. The withdrawal is a react-query
+mutation keyed `['artifact-unpublish', slug]` and read back with `useMutationState`, so
+it lives in the app's query client rather than the panel: closing and reopening the
+panel mid-DELETE still shows it pending, and then its refusal. A successful publish drops
+those cached withdrawal outcomes. A withdrawal and a core publish both invalidate every
+cached view of the publication: `['artifact', slug]`, `['artifacts']`,
+`['upstream-status', slug]`, `['artifact-comments', slug]`, `['artifact-by-source-path']`
+and `['remote-artifacts']`. This is also how a user
+moves an artifact to another destination, since a publish to a different provider
+is refused while the publication exists.
+
 The detail page does not call `/api/deploy/list`: that listing reads every
 registered profile's account, which is a cost paid when the Publish panel
 opens rather than on every detail view.
@@ -1229,8 +1255,8 @@ table and gallery badges say "Expired" (label, tooltip and a muted tone, over an
 or notice), and the row or card shows no stored sync error. The Publish panel treats an expired publication as not yet published:
 it opens on that publication's own destination, says the previous link expired, and offers a
 first publish's visibility and expiry choices, so its request carries `expires_in_days`.
-The dashboard has no Unpublish control; `DELETE /api/artifacts/{slug}/publish` still
-withdraws an expired record.
+The panel's Unpublish control (`DELETE /api/artifacts/{slug}/publish`) also withdraws an
+expired record, which is how the artifact moves to another destination.
 
 ## Widget auto-registration
 
@@ -1354,7 +1380,9 @@ inputs, distinguished by the leading **star** column:
   with it: bytes the backend marks binary render an **undecodable** status (no
   Retry, since a refetch cannot make them text), and a 404 at render time shows a
   missing-file placeholder. In the table view the session documents sit under a
-  "From your chats · N" divider.
+  "From your chats · N" divider, after every artifact; a sort by Name, Kind,
+  Source or Updated orders them among themselves, and any other sort or none
+  keeps the gateway's newest-session-first order.
   A document recorded with a **relative path is refused client-side** (no
   request is sent): `resolve=1` would resolve it against the gateway's
   *current* project directory, not the project it was recorded under, so a

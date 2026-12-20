@@ -19,8 +19,7 @@ Instance fields read: ``_bound_cwd``, ``_config_options``, ``_runtime``,
 ``_tool_call_harness_tool_name``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
 ``_tool_call_is_shell``, ``_tool_call_mcp_server``, ``_tool_call_raw_params``,
 ``_tool_call_tool_name``, ``kas_spec_denies``, ``mirror_used``, ``spec_denied_tools``,
-``spec_zero_tools``, ``undelivered_host_refusals``, ``kas_bundle_engine_version``,
-``kas_relay_engine_version``.
+``spec_zero_tools``, ``undelivered_host_refusals``, ``kas_bundle_engine_version``.
 
 The session agent's limits and grants a KAS request carries are read off the handle
 by the stamping functions (``stamp_session_agent_rules`` and the helpers it shares
@@ -1175,7 +1174,6 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
         # The engine's own shell tool only: an MCP server's command runs elsewhere.
         event.shell_loads_no_profile = not event.mcp_server_name and engine_shell_loads_no_profile(
             getattr(self, "kas_bundle_engine_version", "")
-            or getattr(self, "kas_relay_engine_version", "")
         )
     if frame_sid and frame_sid != self._session_id:
         event.sub_session_id = frame_sid

@@ -3557,6 +3557,7 @@ jobs:
             test/test_app_sources_seal_real_sandbox.py \
             test/test_pinned_order_real_sandbox.py \
             test/test_update_approval_real_sandbox.py \
+            test/test_channel_host_state_real_sandbox.py \
             test/test_md_notebook_real_sandbox.py \
             test/test_app_backend_secret_files_real_sandbox.py \
             test/test_app_backend_spawns_real_sandbox_secret_files.py \
@@ -5355,10 +5356,12 @@ jobs:
         # full picture; skipped only if the run itself was cancelled. The blob
         # carries this shard's results AND its coverage data; the merge job
         # unions them. .vitest-reports is a dot dir -> include-hidden-files.
+        # The attempt in the name keeps a re-run shard's blob apart from the
+        # failed attempt's, which stays in the run; the merge job keeps the newest.
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: frontend-blob-${{ matrix.shard }}
+          name: frontend-blob-${{ matrix.shard }}-${{ github.run_attempt }}
           path: website/.vitest-reports/*
           include-hidden-files: true
           if-no-files-found: error
@@ -5409,9 +5412,27 @@ jobs:
       - name: Download shard blob reports
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: website/.vitest-reports
+          path: ${{ runner.temp }}/frontend-blobs
           pattern: frontend-blob-*
-          merge-multiple: true
+
+      - name: Keep each shard's newest attempt
+        # One folder per artifact, frontend-blob-<shard>-<attempt>: copy only the
+        # highest attempt of each shard, so a passing re-run replaces the failed
+        # blob. A lone artifact is unpacked without its folder: copy it as is.
+        env:
+          BLOBS: ${{ runner.temp }}/frontend-blobs
+          REPORTS: ${{ github.workspace }}/website/.vitest-reports
+        run: |
+          mkdir -p "$REPORTS"
+          cd "$BLOBS"
+          shopt -s nullglob
+          blobs=(frontend-blob-*/)
+          [ "${#blobs[@]}" -gt 0 ] || { cp -R . "$REPORTS/"; exit 0; }
+          printf '%s\n' "${blobs[@]%/}" | sort -t- -k3,3n -k4,4nr | awk -F- '!seen[$3]++' |
+            while read -r name; do
+              echo "Using $name"
+              cp -R "$name/." "$REPORTS/"
+            done
 
       - name: Normalize blob paths to this runner's workspace
         # A blob stores every path absolute, and vitest's coverage map is keyed

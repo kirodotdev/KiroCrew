@@ -115,135 +115,15 @@ It needs only
 an Apple-Silicon host with Rosetta 2; the script fails fast with instructions
 otherwise, and `UNIVERSAL=0` is the opt-out.)
 
-### Bundled kiro-cli — an opt-in, off by default
+### No kiro-cli in the app
 
-The shipped app carries **no** kiro-cli. It detects the one the user installed
-(`kiro_cli.known_kiro_cli_dirs`), and the first-run gate shows the install and
-sign-in commands until it finds one; the KAS bundle route (next section) needs
-no kiro-cli at all. Bundling is off for three reasons. A bundled copy ranks above
-every system install, so the gate reads it as "installed" and its users never
-install kiro-cli themselves. The copy is frozen at `packaging/kiro-cli-version`
-instead of following upstream, so kiro-cli fixes reach it only when someone bumps
-the pin. And it is the largest single payload: ~250 MB of the macOS universal
-update zip, within ~50 MiB of the 1 GiB Squirrel cliff, 100-200 MB on every other
-platform. Everything
-below describes the `BUNDLE_KIRO_CLI=1` opt-in; the code paths it names stay in
-the tree and are exercised only by such a build.
-
-With `BUNDLE_KIRO_CLI=1`, the build stages a pinned, sha256-verified
-kiro-cli into the app's resources at `backend-dist/kiro-cli/`. On macOS and
-Linux, the staged payload is the single `kiro-cli-chat` binary, not upstream's
-layout: the `kiro-cli` launcher resolves `kiro-cli-chat` through `$HOME/.local/bin` and
-`PATH` and never through its own directory, so a bundle entered through the
-launcher would silently run whatever copy the user has installed (or fail on a
-clean machine) while still answering `--version` and `whoami` itself.
-`kiro-cli-chat` is the process every session is anyway and carries every
-subcommand the app uses. The Windows build administratively extracts the
-upstream MSI without installing it or writing PATH/registry state, then stages
-`kiro-cli.exe` plus the four Visual C++ runtime DLLs it imports
-(`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`),
-taken from Microsoft's Visual C++ 2015-2022 x64 redistributable and never from
-the build host. `packaging/vc-runtime-pin.json` pins that installer's immutable
-download URL, its sha256 and each DLL's sha256; `packaging/vc_runtime.py`
-unpacks the four without running the installer, fails the build on any
-mismatch, and records the version in `VC-RUNTIME-VERSION` beside
-`BUNDLED-VERSION`. DirectML (`directml.dll`) is deliberately not bundled: it is
-an OS component on desktop Windows, the same dependency upstream's own
-installer has, so a Windows Server Core build host must supply it.
-`kiro_cli.bundled_kiro_cli_entry` owns
-the platform split. The release is pinned in two files that travel together:
-`packaging/kiro-cli-version`
-names the version and `packaging/kiro-cli-sha256` holds the sha256 of each
-artifact the build stages (the universal macOS DMG, the two Linux gnu zips, and
-the Windows x64 MSI) in
-`sha256sum` format keyed by the artifact's release path, `<version>/<file>`.
-Upstream hosts every release under that prefix but publishes a manifest for
-`latest` alone, so a pinned build fetches the
-pinned version's own artifact URL and verifies it against the committed sha: it
-never reads the mutable manifest, a hotfix rebuild of an older tag keeps working
-after upstream releases, and a version bump without matching sha lines fails
-closed with the bump procedure in the error. The Docker image reads the same two
-files: `docker/Dockerfile` bind-mounts them from the build context (admitted by
-`.dockerignore`), installs that version's Linux zip after checking it against
-its `kirocli-<arch>-linux.zip` sha line, and never reads the manifest, and
-`publish-docker.yml` labels the image with the pinned version. A
-`BUNDLE_KIRO_CLI=1` desktop build reads them too. `KIRO_CLI_VERSION=latest`
-resolves the manifest instead and takes the version and sha it names, for a local
-build that wants the newest release (still sha256-verified). Bumping both files,
-after testing against the new release, is the whole procedure for
-shipping a newer kiro-cli in such a build ([release](release.md), step 1). On macOS the binary is
-extracted from the universal `Kiro CLI.dmg` (one Mach-O serves both arches; the
-DMG download is ~375 MB for kiro-cli 2.37.1); Linux uses the matching per-arch zip
-(~165 MB); Windows uses the x64 MSI (~385 MB). Downloads are cached per user
-under `~/.cache/kirocrew-build/kiro-cli`,
-so a rebuild against the same pin fetches nothing. A `BUNDLED-VERSION` file
-beside the payload records provenance; a clean-room smoke — empty `HOME`, minimal
-`PATH`, so no install on the build host can answer for the staged binary — runs
-three probes: `--version`, `login --help`, and one ACP `initialize` round trip
-over stdio, the call every
-Kiro Crew session opens with, so the lane log on each platform proves the staged
-payload is self-contained there before it is sealed into the app; and a layout
-gate refuses a payload that carries a nested `.app`/`.framework` under
-`Resources/`, which the signing manifest cannot seal per file.
-
-At runtime the Electron shell (`gateway-env.js`, `bundledKiroCliEnvironment`)
-exports the directory as `KIROCREW_BUNDLED_KIRO_DIR` when it spawns the
-gateway, and only when the directory shipped; the backend resolver
-(`kiro_cli.known_kiro_cli_dirs`) ranks it **above** any system install (the app
-was built against that exact version) but **below** the `KIROCREW_KIRO_BIN`
-operator override. That override is the escape when the pinned release must be
-swapped without waiting for an app update, and a Finder- or Dock-launched app
-does not read the user's shell profile, so it is set the way
-[macos-troubleshooting](../guides/macos-troubleshooting.md) sets `PATH` for the
-app: `launchctl setenv KIROCREW_KIRO_BIN /absolute/path/to/kiro-cli`, then
-relaunch the app (the Electron shell spawns the gateway with its own
-environment, `main.js`, so a launchd-session variable reaches the resolver); on
-Linux the equivalent is `systemctl --user set-environment` for a
-desktop-session launcher. The same ranking feeds the pinned off-`PATH` spawns
-(`pin_kiro_cli`), so the version check, the readiness probe and every ACP
-session all run the bundled copy. The shell hands the directory over only after
-the staged entry has answered `--version` on the user's machine (one bounded
-`spawnSync` in `gateway-env.js`): a copy that is present but does not run there
--- a glibc below the binary's floor, a quarantine flag, a truncated payload --
-is logged and NOT exported, so discovery falls through to the user's own
-kiro-cli exactly as an unbundled build does instead of every session failing
-on a binary the user never chose. Beside the directory, the shell sets
-`KIRO_NO_AUTO_UPDATE=1` once for the whole gateway process tree, so every child
-that runs the bundled copy — ACP sessions, the model listing, `whoami`, the
-usage scrape, `kirocrew doctor`, the readiness probes — inherits kiro-cli's
-documented switch for its startup update check by construction, rather than
-each spawn site remembering to merge it. Upstream compiles that check for
-Windows (the upstream chat-cli crate's `cli/mod.rs` at v2.24.0 gates the
-whole block on `target_os = "windows"`; upstream's auto-update guide documents
-the variable), so it stops the bundled Windows copy from self-updating. It also
-guards upstream's stated "FUTURE: re-enable for all platforms", which would
-otherwise write into the signed, sealed bundle. Accepted side effect: a system
-kiro-cli an operator forces through `KIROCREW_KIRO_BIN` also skips the check
-while running as a child of the app (its own terminal use is unaffected), and
-the user's `app.disableAutoupdates` setting is never written. The setup gate
-serves the copy's quoted absolute path as the click-to-copy sign-in command (it
-is not on the user's shell `PATH`) with a one-line hint that the path is the
-app's built-in kiro-cli (`bundled_cli` in the status payload). On Windows that
-command also sets `KIRO_NO_AUTO_UPDATE` for itself (`Set-Item Env:…` inside the
-`powershell.exe -Command` string, which an interactive PowerShell would
-interpolate away if it were `$env:`): the user's terminal is outside the
-gateway tree, and it is the Windows copy that compiles the self-update. The
-gate refuses the
-in-place **Update** (and the gateway auto-update's `kiro-cli update`
-step, and `kirocrew update`'s) because the copy is replaced by the next app
-update. `kiro-cli login` is still the user's own step — bundling covers the
-binary, never the credential.
-
-The install smokes check the INSTALLED tree either way. By default (no bundle)
-both refuse a tree that carries `backend-dist/kiro-cli/`, so a payload the build
-was not asked for cannot ship unnoticed. With `BUNDLE_KIRO_CLI=1` set for the
-smoke as well, the Windows smoke (`scripts/smoke-windows-install.ps1`) checks that the staged `kiro-cli.exe` runs from where the installer put it and reports the pinned version, and that the installed `kirocrew doctor` resolves that copy when `KIROCREW_BUNDLED_KIRO_DIR` names its directory; the macOS smoke (`scripts/smoke-macos-install.sh`, job `smoke-install-macos` in `build-desktop.yml`) runs the installed `kiro-cli-chat`, then launches the REAL app and reads the gateway child's environment back: `KIROCREW_BUNDLED_KIRO_DIR` and `KIRO_NO_AUTO_UPDATE=1` present, no probe fall-through line in `gateway-launch.log`, and the installed doctor resolving the bundled copy. That launch is the only place the shell's hand-off runs against a shipped bundle. Without the flag both smokes still mount or install the artifact, run the installed launcher, launch the app and wait for `/api/health`.
-
-The payload adds one Mach-O of a few hundred MB to the macOS signing zip (about
-1 GB in total), which is what `packaging/signing/sign.sh`'s poll window was sized
-for; the Windows installer grows by about 190 MB before outer installer
-compression.
-
+The app carries **no** kiro-cli, and the build has no switch to stage one: every
+chat runs Kiro Crew's own KAS engine, which the build stages (next section). The
+install smokes check the INSTALLED tree: both `scripts/smoke-macos-install.sh` and
+`scripts/smoke-windows-install.ps1` refuse a tree that carries
+`backend-dist/kiro-cli/`, and the Electron shell exports no kiro-cli directory to
+the gateway (`website/electron/gateway-env.js`). A kiro-cli the user installed
+themselves is still found by the backend while the Kiro CLI harness exists.
 
 ### Bundled KAS engine — the `agent.kas_bundle` route with no download
 
@@ -335,8 +215,7 @@ tree (`sandbox_tiers._resolved_install_root_targets`; the rules are in the
 The backend (`acp.kas_bundle.installed_bundle`) reads the exported root as a
 SECOND root after the data home's `engines/kas`: an operator's own `kirocrew kas
 install` (or a `--unpinned` test install) wins over the copy the app was built
-with, the same precedence `KIROCREW_KIRO_BIN` has over the bundled kiro-cli.
-`kirocrew kas status` and `kirocrew doctor` say which one answered (`built into
+with. `kirocrew kas status` and `kirocrew doctor` say which one answered (`built into
 the app`), the status payload carries `installed.bundled`, and the Settings card
 reads "Built-in engine … (included with the app)" for the
 app's copy, plain "Built-in engine …" for the data home's.
@@ -359,13 +238,11 @@ smoke reads the shell's export off a real gateway child, so a build whose root
 electron-builder moved or dropped fails there rather than on an opted-in user's
 first prompt.
 
-Bundling the engine does not save `agent.kas_bundle`: unset, the packaged app
-prefers the built-in engine once Kiro Crew is signed in, and a host signed in
-only to kiro-cli keeps the relay until then (`acp/kas_build_default`). Nothing in
-the build, the installer or the shell saves the switch; the KAS row of Settings →
-Agent Harness is where the user chooses. `BUNDLE_KAS=0 make desktop` opts a build out (the payload is ~55 MB
-compressed, ~370 MB extracted per architecture); the switch then needs
-`kirocrew kas install` first, exactly as a pure-wheel pip install does. CI refuses
+Bundling the engine saves no setting: every KAS chat runs Kiro Crew's own
+engine (`acp/kas_route.py`), and `agent.kas_bundle` is ignored.
+`BUNDLE_KAS=0 make desktop` opts a build out (the payload is ~55 MB
+compressed, ~370 MB extracted per architecture); the gateway then installs the
+pinned engine at its first start, exactly as for a pure-wheel pip install. CI refuses
 `BUNDLE_KAS=0` (`GITHUB_ACTIONS=true`), so no released artifact ships without the
 engine (the engine guarantee, #39623); the opt-out is for local builds. `KAS_BUNDLE_URL`
 names another manifest host (a mirror serving the same bytes; the pin refuses
@@ -441,10 +318,6 @@ Two properties are load-bearing and worth knowing before you touch that lane:
   than assuming it equals the runner's glibc. The AppImage links against
   it, which is why both Linux legs stay on 22.04 (glibc 2.35) rather than moving
   to 24.04 (2.39) — the newer floor would exclude AL2023, Debian 12 and RHEL 9.
-  A `BUNDLE_KIRO_CLI=1` build adds kiro-cli to that floor: at 2.37.1
-  `kiro-cli-chat` requires `GLIBC_2.34` on x86_64 and `GLIBC_2.30` on aarch64, so
-  it does not narrow the supported distro set. Re-measure both pinned zips when
-  updating the CLI pin.
 
 **Building your own package locally.** `make desktop` needs no arch flags: it
 detects the host and emits an AppImage for it, so running it on an ARM box
@@ -717,8 +590,6 @@ The script honors these environment flags:
 | `TARGET_ARCH=arm64` / `TARGET_ARCH=x86_64` | macOS, with `UNIVERSAL=0`: build the single-arch app for the NAMED arch rather than the host's (x86_64 on Apple Silicon runs under Rosetta 2). Arch-gates the backend and the shell; the artifact always carries `-arm64` / `-x64`. Refused outside macOS or with any other value |
 | `SKIP_FRONTEND=1` | Reuse an already-built `website/dist` |
 | `SKIP_ELECTRON=1` | Stop after the bundled backend (no electron-builder) |
-| `BUNDLE_KIRO_CLI=1` | Stage a pinned kiro-cli into the app (default `0`: the app detects the user's own install; see [Bundled kiro-cli](#bundled-kiro-cli--an-opt-in-off-by-default)) |
-| `KIRO_CLI_VERSION=<version>` / `latest` | With `BUNDLE_KIRO_CLI=1`: override the `packaging/kiro-cli-version` pin; `latest` resolves the upstream manifest instead (still sha256-verified) |
 | `KIROCREW_MANAGED_INSTALL_MARKER=<file>` | Bake that JSON file into the app as the externally-managed marker; a missing or malformed file fails the build (see [Baking the marker into the app](#baking-the-marker-into-the-app-editions)) |
 | `KIROCREW_AUTH_SERVER_ALLOWLIST=<list>` | Bake a comma-separated host list (`*.example.com,intranet.example.org`) into the app so its web contents, the Browser panel included, answer Kerberos/Negotiate challenges from those hosts; Electron gets it as its integrated-auth server switch before app ready. The switch is process-wide, so a page the agent drives in the Browser panel also signs in to those hosts as the user; list only hosts the agent may read as the user. Credential delegation is never enabled. A malformed list fails the build. Unset, the app appends no switch: on macOS and Linux it answers integrated auth for no host, and on Windows Chromium follows the Windows security-zone policy, answering NTLM and Negotiate for hosts in the Intranet zone or set to automatic logon. A baked list replaces that zone check on Windows |
 
@@ -1448,8 +1319,7 @@ so a `node`-less build environment still produces a bundle (unvalidated).
 The gateway-hosted dashboard then checks both prerequisites needed by the ACP
 provider:
 
-1. It discovers the app's own bundled copy — `kiro-cli-chat` in
-   `KIROCREW_BUNDLED_KIRO_DIR`, only for a `BUNDLE_KIRO_CLI=1` build — then `kiro-cli` on the inherited
+1. It discovers `kiro-cli` on the inherited
    `PATH`, `~/.local/bin`, `~/.cargo/bin`, Homebrew locations, or the macOS
    `Kiro CLI.app` bundle.
 2. It verifies the first candidate selected by the shared ACP resolver with

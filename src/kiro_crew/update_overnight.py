@@ -260,16 +260,19 @@ async def retry_in_window(delay: float, window_end: float) -> float | None:
 
 
 def status_fields() -> dict[str, object]:
-    """``overnight_update_next_at``, ``overnight_update_tz`` and ``overnight_update_applies``.
+    """``overnight_update_next_at``, ``overnight_update_tz``, ``overnight_update_applies`` and
+    ``overnight_update_last`` (the record's ``result``, :func:`note_boot`; else ``None``).
 
-    BLOCKING (a file read, and the update effect's derivation).
+    BLOCKING (file reads, and the update effect's derivation).
     """
     name, zone = overnight_zone()
     trigger, _end = next_trigger(_wall(), zone, jitter_secs())
+    last = read_record().get("result")
     return {
         "overnight_update_next_at": datetime.fromtimestamp(trigger, tz=zone).isoformat(),
         "overnight_update_tz": name,
         "overnight_update_applies": applies(),
+        "overnight_update_last": last if isinstance(last, str) else None,
     }
 
 
@@ -334,17 +337,26 @@ def note_boot(running: str) -> str:
     on the version it left), else ``""``. That version is kept in the record's
     ``failed`` list, which the About page and the bell entry read; the next night
     tries it again, and a person's own restart or Update brings it in sooner.
+    The record also keeps ``settled_at`` and the ``result`` (``installed``, which
+    is logged, or ``not_installed``; none for a start on a third version).
     """
     record = read_record()
     target, source = record.get("to"), record.get("from")
     if not isinstance(target, str) or not target or record.get("settled"):
         return ""
     record["settled"] = True
+    record["settled_at"] = _wall()
     lost = ""
     if running == source and running != target:
         lost = target
+        record["result"] = "not_installed"
         record["failed"] = [v for v in _failed(record) if v != target][-_MAX_FAILED_VERSIONS + 1 :]
         record["failed"].append(target)
+    elif running == target:
+        record["result"] = "installed"
+        logger.info(
+            "Overnight update: now on %s (from %s, night %s)", target, source, record.get("night")
+        )
     try:
         _write_record(record)
     except OSError:
@@ -587,9 +599,16 @@ async def run_night(
     if not await asyncio.to_thread(overnight_enabled):
         return "off"
     running = kiro_crew.__version__
-    version = await asyncio.to_thread(waiting_version, running)
     record = await asyncio.to_thread(read_record)
     night = _night_key(deadline)
+    # One restart a night, so a spent night has nothing to look for. A record an
+    # older build wrote for its same-version relaunch (``relaunched``) did not
+    # spend it.
+    if record.get("night") == night and not record.get("relaunched"):
+        if record.get("to") == running:
+            return f"restarted onto {running} tonight"
+        return "done_tonight"
+    version = await asyncio.to_thread(waiting_version, running)
     # A gateway that runs through the stable link cannot build beside itself, and
     # a headless Windows desktop install cannot replace the files it runs from
     # (``relaunch_first``): its one restart arms the update, and the next start
@@ -607,10 +626,6 @@ async def run_night(
             note = update_restart_ready.current()
             # Says whether an update was found but nothing staged, the case a person asks about.
             return f"nothing (ready: {note.reason if note else 'none'})"
-    # One restart a night. A record an older build wrote for its same-version
-    # relaunch (``relaunched``) did not spend it.
-    if record.get("night") == night and not record.get("relaunched"):
-        return "done_tonight"
     refusal = update_ownership.restart_refusal()
     target_refusal = None if refusal else (await updates._resolve_restart_target())[2]
     if refusal or target_refusal:

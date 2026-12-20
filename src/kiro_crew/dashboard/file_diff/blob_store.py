@@ -10,8 +10,8 @@ id is 64 lowercase hex digits. Two kinds of id share the directory and cannot
 collide:
 
 * :func:`put_file` / :func:`put_text`: the SHA-256 of the stored bytes.
-* :func:`put_captured_text` / :func:`queue_captured_text`: the SHA-256 of a
-  domain tag plus the UTF-8 of the CAPTURED text, while the file holds
+* :func:`put_captured_text` / :func:`queue_captured_text`: the keyed SHA-256 of a
+  domain tag plus the bytes of the CAPTURED text, while the file holds
   ``transform(text)`` (the turn record's capture-time redaction). The id is
   known before the redaction runs, so the turn can record it at once and the
   redaction runs on the store's own worker thread, outside the turn's bounded
@@ -22,14 +22,21 @@ collide:
   owner's switch OFF inside an output seam) is stored as written and the
   transform never runs; a redacted one runs the transform with the credential
   pass forced on, so the owner changing the setting before the store's thread
-  gets to it cannot change what an id holds.
+  gets to it cannot change what an id holds. A captured side is text read with
+  ``surrogateescape`` where its file holds a byte that is not UTF-8, and each such
+  surrogate is written back as that byte (:func:`_side_bytes`), so two sides that
+  differ only in such a byte are two blobs that differ there.
 
 Writes are atomic (a temp file in the same directory, then a rename), so a
 reader never sees half a blob. The directory is bounded by
 ``files.snapshot_store_max_bytes``: after each write the least recently used
 blobs (oldest mtime; :func:`open_blob` and a repeated put refresh it) are
 removed until the total fits. A blob larger than the whole budget is not
-stored. A removed or never-finished blob reads as expired (``open_blob`` returns
+stored. A copy's last budget read, its rename and its prune run under
+``_publish_lock``, and so does every prune a lowered budget starts, so a budget
+set to ``0`` while a copy is in flight leaves no copy on disk: either the prune
+runs first and the copy then reads ``0`` and clears the store itself, or the
+copy is published first and the prune removes it. A removed or never-finished blob reads as expired (``open_blob`` returns
 None); callers say so rather than show a partial side.
 
 Every function here does disk IO and refuses to run on an event loop thread.
@@ -129,8 +136,20 @@ def captured_text_id(text: str, *, raw: bool | None = None) -> str:
     # Keyed: the id reaches a redacted audience beside text the pass masked, and a plain hash
     # of the unmasked text would be a fingerprint of it.
     return fingerprint.keyed(
-        _CAPTURE_TAG + (b"raw\0" if raw else b"redacted\0") + text.encode("utf-8", errors="replace")
+        _CAPTURE_TAG + (b"raw\0" if raw else b"redacted\0") + _side_bytes(text)
     )
+
+
+def _side_bytes(text: str) -> bytes:
+    """The bytes a captured side stands for: UTF-8, with each ``surrogateescape`` surrogate as its byte.
+
+    A text holding a surrogate no byte stands for (outside U+DC80 to U+DCFF) is
+    encoded with replacement, as every side was before.
+    """
+    try:
+        return text.encode("utf-8", errors="surrogateescape")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", errors="replace")
 
 
 def _refuse_on_loop() -> None:
@@ -165,6 +184,16 @@ class _OverBudget(Exception):
     pass
 
 
+#: Joins a copy's last budget read, rename and prune with every prune a lowered
+#: budget starts (see the module docstring). Never held while a copy is written.
+_publish_lock = threading.Lock()
+
+
+def _prune_locked(root: Path, budget: int, *, keep: str | None) -> int:
+    with _publish_lock:
+        return _prune_dir(root, budget, keep=keep)
+
+
 def _publish(chunks: Iterable[bytes], blob_id: str | None, root: Path, budget: int) -> str | None:
     """Write *chunks* to a temp file in *root*, then rename it to its id.
 
@@ -187,18 +216,6 @@ def _publish(chunks: Iterable[bytes], blob_id: str | None, root: Path, budget: i
                 out.write(chunk)
             out.flush()
             os.fsync(out.fileno())
-        # The budget of this moment, which may have been lowered while the copy was
-        # built (a redaction pass can take a while).
-        budget = min(budget, budget_bytes())
-        if size > budget or budget <= 0:
-            raise _OverBudget()
-        final_id = blob_id or digest.hexdigest()
-        target = root / final_id
-        if _usable(target):
-            os.unlink(tmp)
-            _touch(target)
-        else:
-            replace_with_retry(tmp, target)
     except _OverBudget:
         _unlink_quietly(tmp)
         logger.info("Not storing a %d+ byte file snapshot: the store budget is %d", size, budget)
@@ -207,7 +224,29 @@ def _publish(chunks: Iterable[bytes], blob_id: str | None, root: Path, budget: i
         _unlink_quietly(tmp)
         logger.warning("Could not store a file snapshot", exc_info=True)
         return None
-    _prune_dir(root, budget, keep=final_id)
+    with _publish_lock:
+        # The budget of this moment, which may have been lowered while the copy was
+        # built (a redaction pass can take a while).
+        budget = min(budget, budget_bytes())
+        if size > budget or budget <= 0:
+            _unlink_quietly(tmp)
+            if budget <= 0:
+                _prune_dir(root, 0, keep=None)  # ``0`` keeps nothing, older copies too
+            logger.info("Not storing a %d byte file snapshot: the store budget is %d", size, budget)
+            return None
+        final_id = blob_id or digest.hexdigest()
+        target = root / final_id
+        try:
+            if _usable(target):
+                os.unlink(tmp)
+                _touch(target)
+            else:
+                replace_with_retry(tmp, target)
+        except Exception:
+            _unlink_quietly(tmp)
+            logger.warning("Could not store a file snapshot", exc_info=True)
+            return None
+        _prune_dir(root, budget, keep=final_id)
     return final_id
 
 
@@ -237,7 +276,7 @@ def put_file(src: Path) -> str | None:
 def put_text(text: str) -> str | None:
     """Store *text* as UTF-8; the SHA-256 of those bytes, or None when it could not be stored."""
     _refuse_on_loop()
-    data = text.encode("utf-8", errors="replace")
+    data = _side_bytes(text)
     return _publish(_slices(data), None, store_dir(), budget_bytes())
 
 
@@ -259,6 +298,11 @@ def put_captured_text(
     _refuse_on_loop()
     root = store_dir() if root is None else root
     budget = budget_bytes() if budget is None else budget
+    if min(budget, budget_bytes()) <= 0:
+        # ``0`` keeps nothing: a capture that meets it (queued before the owner set
+        # it) clears the store before either return below can skip that.
+        _prune_locked(root, 0, keep=None)
+        return None
     blob_id = captured_text_id(text, raw=raw)
     target = root / blob_id
     if _usable(target):
@@ -272,10 +316,10 @@ def put_captured_text(
     # stored as written: no scan and no rewrite run over it. Otherwise the pass is
     # forced on, so the bytes match the verdict the id was made with.
     if raw:
-        data = text.encode("utf-8", errors="replace")
+        data = _side_bytes(text)
     else:
         with always_scan():
-            data = transform(text).encode("utf-8", errors="replace")
+            data = _side_bytes(transform(text))
     return _publish(_slices(data), blob_id, root, budget)
 
 
@@ -309,7 +353,7 @@ def queue_captured_text(text: str, transform: Callable[[str], str]) -> str | Non
             # A budget set lower than what the store holds (``0`` keeps nothing) is
             # applied here, at the next capture it refuses: the store drops the copies
             # the budget does not allow and stops serving them.
-            _prune_dir(store_dir(), budget, keep=None)
+            _prune_locked(store_dir(), budget, keep=None)
         return None
     root = store_dir()
     raw = credential_pass_bypassed()
@@ -402,7 +446,7 @@ def open_blob(blob_id: str, *, wait: float = DEFAULT_OPEN_WAIT_SECS) -> Path | N
     root = store_dir()
     if budget_bytes() <= 0:
         # A budget of ``0`` keeps and serves nothing, whenever it was set.
-        _prune_dir(root, 0, keep=None)
+        _prune_locked(root, 0, keep=None)
         return None
     with _lock:
         waiting = _pending.get((root, blob_id))
@@ -423,7 +467,7 @@ def prune(max_bytes: int | None = None, *, keep: str | None = None) -> int:
     leftover, is removed too.
     """
     _refuse_on_loop()
-    return _prune_dir(store_dir(), budget_bytes() if max_bytes is None else max_bytes, keep=keep)
+    return _prune_locked(store_dir(), budget_bytes() if max_bytes is None else max_bytes, keep=keep)
 
 
 def _prune_dir(root: Path, budget: int, *, keep: str | None) -> int:

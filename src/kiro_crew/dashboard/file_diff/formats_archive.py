@@ -110,7 +110,12 @@ def _zip_attrs(info: zipfile.ZipInfo) -> str:
     if info.create_system != 3 or not mode:
         return ("d" if info.is_dir() else "-") + " -"
     # A writer that stores the permission bits alone leaves the type to the name.
-    fallback = "d" if info.is_dir() else ("-" if not stat.S_IFMT(mode) else "?")
+    if info.is_dir():
+        fallback = "d"
+    elif not stat.S_IFMT(mode):
+        fallback = "-"
+    else:
+        fallback = "?"
     letter = next((ch for test, ch in _ZIP_TYPE_LETTERS if test(mode)), fallback)
     return f"{letter} {stat.S_IMODE(mode):04o}"
 
@@ -129,7 +134,7 @@ def _zip_entries(src: Path, sink: Sink) -> list[_Entry]:
         (
             info.filename,
             info.file_size,
-            fingerprint.shown(f"{info.CRC:08x}", redacted=redacted),
+            fingerprint.shown(f"{info.CRC:08x}", redacted=redacted, key=sink.checksum_key),
             _zip_attrs(info),
         )
         for info in infos
@@ -404,6 +409,7 @@ def _tar_entries(src: Path, sink: Sink) -> list[tuple[str, int, str, str, str]]:
                             fingerprint.shown(
                                 _member_crc(archive, member, sink) if _is_hashable(member) else "-",
                                 redacted=sink.redact is not None,
+                                key=sink.checksum_key,
                             ),
                             _tar_attrs(member),
                             target,

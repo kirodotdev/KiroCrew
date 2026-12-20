@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import { refocusWindow } from './focusBarrier'
+import { i18nT } from '../i18n/t'
 
 const H = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
@@ -245,6 +246,24 @@ describe('with an app picked', () => {
     expect(onOpenTerminal).not.toHaveBeenCalled()
   })
 
+  it('names no desktop-app step when the window may not launch apps for another reason', async () => {
+    installBridge()
+    pick('kitty')
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({ code: 'owner_only' }),
+    })
+    const { onOpenTerminal, onExternalTerminalFailed } = mount()
+    openProjectActions()
+    fireEvent.click(await screen.findByText(EXTERNAL_ROW, undefined, EXTERNAL_ROW_WAIT))
+    await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
+    expect(onExternalTerminalFailed).toHaveBeenCalledWith({
+      message: i18nT('pages.chat.filesHome.external_terminal_fell_back_no_access'),
+      offerSettings: false,
+    })
+  })
+
   it('falls back to the integrated terminal when the gateway refuses', async () => {
     installBridge()
     pick('kitty')
@@ -259,12 +278,50 @@ describe('with an app picked', () => {
     await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
     expect(bridge!.open).not.toHaveBeenCalled()
     expect(onExternalTerminalFailed).toHaveBeenCalledWith({
-      message: "This window can't open apps on this computer, so the built-in terminal opened in a new tab instead.",
+      message: 'This window cannot open apps on this computer. Use the desktop app on the computer that runs this crew.',
       offerSettings: false,
     })
   })
 
-  it('falls back to the integrated terminal when the launch fails', async () => {
+  it('says the project folder is gone when the gateway finds no such directory', async () => {
+    installBridge()
+    pick('kitty')
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ code: 'external_terminal_bad_cwd' }),
+    })
+    const { onOpenTerminal, onExternalTerminalFailed } = mount()
+    openProjectActions()
+    fireEvent.click(await screen.findByText(EXTERNAL_ROW, undefined, EXTERNAL_ROW_WAIT))
+    await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
+    expect(bridge!.open).not.toHaveBeenCalled()
+    expect(onExternalTerminalFailed).toHaveBeenCalledWith({
+      message: "This chat's project folder could not be opened. Check that it exists and that you can open it.",
+      offerSettings: false,
+    })
+  })
+
+  it('says the terminal is turned off, with no retry, when the gateway refuses it as disabled', async () => {
+    installBridge()
+    pick('kitty')
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 403,
+      json: async () => ({ code: 'terminal_disabled' }),
+    })
+    const { onOpenTerminal, onExternalTerminalFailed } = mount()
+    openProjectActions()
+    fireEvent.click(await screen.findByText(EXTERNAL_ROW, undefined, EXTERNAL_ROW_WAIT))
+    await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
+    expect(bridge!.open).not.toHaveBeenCalled()
+    expect(onExternalTerminalFailed).toHaveBeenCalledWith({
+      message: 'The terminal is turned off in config.json or by a security policy.',
+      offerSettings: false,
+    })
+  })
+
+  it('sends the user to the picker, not to a retry, when the picked app cannot start', async () => {
     installBridge({ ok: false, error: 'launch-failed' })
     pick('kitty')
     const { onOpenTerminal, onExternalTerminalFailed } = mount()
@@ -273,7 +330,35 @@ describe('with an app picked', () => {
     await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
     expect(bridge!.open).toHaveBeenCalledWith(GRANT)
     expect(onExternalTerminalFailed).toHaveBeenCalledWith({
-      message: "kitty didn't start, so the built-in terminal opened in a new tab instead.",
+      message: 'kitty could not start. Pick another terminal app in Settings → Display → Terminal.',
+      offerSettings: true,
+    })
+  })
+
+  it('offers another try when the gateway did not honour the grant', async () => {
+    installBridge({ ok: false, error: 'no-grant' })
+    pick('kitty')
+    const { onOpenTerminal, onExternalTerminalFailed } = mount()
+    openProjectActions()
+    fireEvent.click(await screen.findByText(EXTERNAL_ROW, undefined, EXTERNAL_ROW_WAIT))
+    await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
+    expect(bridge!.open).toHaveBeenCalledWith(GRANT)
+    expect(onExternalTerminalFailed).toHaveBeenCalledWith({
+      message: 'kitty did not open. Choose Open in kitty on the Files tab to try again.',
+      offerSettings: false,
+    })
+  })
+
+  it('says the project folder is gone when the desktop shell finds no such directory', async () => {
+    installBridge({ ok: false, error: 'bad-directory' })
+    pick('kitty')
+    const { onOpenTerminal, onExternalTerminalFailed } = mount()
+    openProjectActions()
+    fireEvent.click(await screen.findByText(EXTERNAL_ROW, undefined, EXTERNAL_ROW_WAIT))
+    await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
+    expect(bridge!.open).toHaveBeenCalledWith(GRANT)
+    expect(onExternalTerminalFailed).toHaveBeenCalledWith({
+      message: "This chat's project folder could not be opened. Check that it exists and that you can open it.",
       offerSettings: false,
     })
   })
@@ -291,7 +376,7 @@ describe('with an app picked', () => {
     fireEvent.click(await screen.findByText(EXTERNAL_ROW, undefined, EXTERNAL_ROW_WAIT))
     await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
     expect(onExternalTerminalFailed).toHaveBeenCalledWith({
-      message: 'kitty was turned off in Settings after this menu opened, so the built-in terminal opened in a new tab instead. To use it, pick it again in Settings → Display → Terminal.',
+      message: 'kitty was turned off in Settings after this menu opened. Pick it again in Settings → Display → Terminal.',
       offerSettings: true,
     })
   })
@@ -305,7 +390,7 @@ describe('with an app picked', () => {
     await waitFor(() => expect(onOpenTerminal).toHaveBeenCalledTimes(1), EXTERNAL_ROW_WAIT)
     expect(bridge!.open).toHaveBeenCalledWith(GRANT)
     expect(onExternalTerminalFailed).toHaveBeenCalledWith({
-      message: 'kitty is no longer installed on this computer, so the built-in terminal opened in a new tab instead. Install it again, or pick another app in Settings → Display → Terminal.',
+      message: 'kitty is no longer installed on this computer. Install it again, or pick another app in Settings → Display → Terminal.',
       offerSettings: true,
     })
   })
@@ -326,7 +411,7 @@ describe('with an app picked', () => {
     pick('kitty')
     mount()
     expect(await screen.findByTestId('files-home-external-terminal-check-error', undefined, EXTERNAL_ROW_WAIT)).toHaveTextContent(
-      "Couldn't load your terminal app setting, so the option to open it is hidden for now.",
+      'Kiro Crew could not check the terminal apps on this computer. Press Retry to check again.',
     )
     openProjectActions()
     expect(await menuRows()).toHaveLength(1)

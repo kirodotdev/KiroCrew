@@ -464,7 +464,9 @@ class TestHandleYolo:
         _yolo_env.activate.return_value = SimpleNamespace(active=False)
         respond = AsyncMock()
         await ev._handle_yolo(_make_orch(), "U_OWNER", "on", respond)
-        assert "Failed to activate YOLO mode" in respond.call_args[0][0]
+        from kiro_crew.safety_override import ARM_REFUSED_TEXT
+
+        assert respond.call_args[0][0] == ARM_REFUSED_TEXT
 
     @pytest.mark.asyncio
     async def test_on_success_pushes_slots_update(

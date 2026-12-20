@@ -214,15 +214,47 @@ async def test_the_decide_route_refuses_an_override_for_a_plain_card(state, monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("others_wrote", "stop"), [(False, "trust"), (True, "trust"), (True, "yolo"), (False, "yolo")]
+    ("others_wrote", "recorded", "saved"),
+    [
+        (False, "trust", "trust"),
+        (True, "trust", "trust"),
+        (True, "yolo", "yolo"),
+        (False, "yolo", "yolo"),
+        # The rule moved after the card was drawn: the stop saved now decides
+        # (https://github.com/kirodotdev/KiroCrew/issues/55136, item 1).
+        (False, "trust", "yolo"),
+        (False, "yolo", "trust"),
+        # A key shown redacted is read by its real rule (here at the YOLO stop).
+        (False, "trust", "redacted"),
+    ],
+    ids=[
+        "below",
+        "others-wrote",
+        "others-wrote-at-yolo",
+        "at-yolo",
+        "raised",
+        "lowered",
+        "redacted",
+    ],
 )
 async def test_turning_yolo_on_answers_an_override_card_yolo_would_have_passed(
-    state, monkeypatch, others_wrote, stop
+    state, monkeypatch, others_wrote, recorded, saved
 ):
     """The decision on cards YOLO would not have drawn: turning YOLO on answers Allow once, by YOLO, a card
-    a live YOLO would have drawn no card for; a chat other work reached keeps it
-    open. (``apply_approval_mode`` runs on the chat handlers' globals, so its
-    imports are local ones.)"""
+    a live YOLO would have drawn no card for, by its rule's stop as saved now; a
+    chat other work reached keeps it open. (``apply_approval_mode`` runs on the
+    chat handlers' globals, so its imports are local ones.)"""
+    from kiro_crew.security import deny_scope
+
+    redacted = saved == "redacted"
+    saved = "trust" if redacted else saved
+    looked_up: list[bool] = []
+
+    def _stops(_key: str, shown: bool = False) -> str:
+        looked_up.append(shown)
+        return "yolo" if redacted else saved
+
+    monkeypatch.setattr(deny_scope, "rule_stops_now", lambda: _stops)
     # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
     monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     from kiro_crew.dashboard import child_deny_override as cdo
@@ -232,7 +264,9 @@ async def test_turning_yolo_on_answers_an_override_card_yolo_would_have_passed(
     monkeypatch.setattr(cdo, "slot_is_owners", lambda _slot: True)
     state.get_slot(SLOT)._others_wrote = others_wrote
     # A rule at the YOLO stop applies under YOLO too: its card stays open.
-    card = dict(_CARD, deny_override_stop=stop)
+    card = dict(_CARD, deny_override_stop=recorded)
+    if redacted:
+        card["deny_override_key_redacted"] = "1"
     task, _ = await _card(state, "a1", card)
     app = web.Application(middlewares=[_as(BOB)])
     app["state"] = state
@@ -240,13 +274,63 @@ async def test_turning_yolo_on_answers_an_override_card_yolo_would_have_passed(
     async with TestClient(TestServer(app)) as client:
         resp = await client.post("/api/chat/mode", json={"mode": "yolo", "slot": SLOT})
         assert resp.status == 200
-    if others_wrote or stop == "yolo":
+    if redacted:
+        assert looked_up == [True]
+    if others_wrote or saved == "yolo" or redacted:
         assert not task.done()
         state.resolve_state_approval("a1", False)
         assert await asyncio.wait_for(task, 30) is False
         return
     assert await asyncio.wait_for(task, 30) is True
     assert (card["scope"], card["by"]) == ("once", "yolo")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("drawn_by", "answered"), [(0, True), (1, False)], ids=["trust", "yolo"])
+async def test_turning_yolo_on_reads_a_card_by_the_rule_that_drew_it(
+    state, tmp_path, monkeypatch, drawn_by, answered
+):
+    """Two custom rules that differ only by a redacted value show one key, one at
+    Trust and one at YOLO. Turning YOLO on answers the Trust rule's card Allow once,
+    by YOLO, and leaves the YOLO rule's card waiting; the record never carries the
+    exact key."""
+    import json
+
+    from kiro_crew.dashboard.chat_handlers import api_chat_mode
+    from kiro_crew.testing.synthetic_credentials import github_classic
+
+    keys = [f"curl -H {github_classic(seed=seed)}" for seed in (1, 2)]
+    rules = [{"id": "u1", "pattern": keys[0]}, {"id": "u2", "pattern": keys[1]}]
+    (tmp_path / "denied_commands.json").write_text(
+        json.dumps({"user_added": rules, "scope": {"u1": "trust", "u2": "yolo"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
+    monkeypatch.setattr(child_deny_override, "deny_override_enabled", lambda: True)
+    monkeypatch.setattr(child_deny_override, "slot_is_owners", lambda _slot: True)
+    ask = SimpleNamespace(
+        request_id=7,
+        event=SimpleNamespace(title="curl", tool_input='{"command": "curl https://example.com"}'),
+    )
+    task = asyncio.get_running_loop().create_task(
+        child_deny_override._ask_owner(
+            state, state.get_slot(SLOT), ask, keys[drawn_by], "denied", None, "trust"
+        )
+    )
+    await async_wait_until(lambda: state._pending_approvals, describe=lambda: "no card")
+    [(approval_id, record)] = state._pending_approvals.items()
+    assert keys[drawn_by] not in json.dumps(record)
+    future = state._approval_futures[approval_id]
+    app = web.Application(middlewares=[_as(BOB)])
+    app["state"] = state
+    app.router.add_post("/api/chat/mode", api_chat_mode)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post("/api/chat/mode", json={"mode": "yolo", "slot": SLOT})
+        assert resp.status == 200
+    assert future.done() is answered
+    if not answered:
+        state.resolve_state_approval(approval_id, False)
+    assert await asyncio.wait_for(task, 30) == (("once", "yolo") if answered else ("", ""))
 
 
 # -- the sub-agent's side: child_deny_override.spawned_child_override --------------

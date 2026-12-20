@@ -17,8 +17,8 @@ For installation and the first run, see
 Three layers sit beneath Kiro Crew, and the distinction matters:
 
 1. **An ACP harness** is an agent *runtime*, not an agent. The default is KAS,
-   kiro-cli's v3 engine (`kiro-cli acp --agent-engine v3`), and the Kiro CLI
-   harness is the selectable floor. A harness owns the LLM connection, tool execution
+   Kiro Crew's own bundled engine (`acp/kas_route.py`), which is also the
+   selectable floor; a saved Kiro CLI pick runs on it. A harness owns the LLM connection, tool execution
    (bash, file read/write, grep, glob), MCP server management, session
    persistence, context compaction, and **ACP** (the Agent Client Protocol): a
    JSON-RPC 2.0 stdio interface any orchestrator can drive. Other selectable
@@ -470,7 +470,8 @@ Outer to inner:
 4. **OS sandbox** (`sandbox.py`). `agent.sandbox` defaults to `auto`, engaging
    OS-level isolation (user namespaces on Linux, `sandbox-exec`/Seatbelt on
    macOS) at the **standard** tier, which masks `~/.gnupg`, `~/.docker`,
-   `~/.azure`, `~/.config/gcloud` and the crew vault but deliberately leaves
+   `~/.azure`, `~/.config/gcloud`, the crew vault and the desktop app's cookie
+   jar but deliberately leaves
    `~/.aws`, `~/.ssh` and `~/.kube` visible so the `aws` CLI,
    `credential_process`, git-over-SSH and `kubectl` work inside the agent. Set
    `strict` to also mask those (at the cost of those tools); set `off` to skip

@@ -43,7 +43,8 @@ import inspect
 import json
 import logging
 import re
-from collections.abc import Iterator
+import weakref
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -72,6 +73,46 @@ DENY_OVERRIDE_SESSION = "deny_override_session"
 DENY_OVERRIDE_ACTIONS = frozenset({DENY_OVERRIDE_ONCE, DENY_OVERRIDE_SESSION})
 #: The permission-row field that marks a card as an override card.
 DENY_OVERRIDE_META_KEY = "deny_override_rule"
+#: Set on an override card whose rule key the card shows redacted: a YOLO sweep with
+#: no exact key held for the card (:func:`override_card_stop`) maps the shown key back
+#: to its rule (``deny_scope.rule_stops_now``, ``shown=True``) and leaves the card for
+#: a person when it cannot.
+DENY_OVERRIDE_KEY_SHOWN_AS = "deny_override_key_redacted"
+
+#: The exact refusal key of each waiting override card, by the future its answer
+#: settles: in memory only, as the card's own fields (shown, saved, served) carry the
+#: key redacted, and it goes with the future.
+_EXACT_KEYS: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
+
+
+def hold_exact_key(future: Any, key: str) -> None:
+    """Keep refusal *key* with the override card that waits on *future*."""
+    _EXACT_KEYS[future] = key
+
+
+def override_card_stop(
+    stop_of: Callable[..., str], future: Any, shown_key: str, *, shown: bool
+) -> str:
+    """The stop as saved now (*stop_of*, ``deny_scope.rule_stops_now``) of the rule that
+    drew the override card waiting on *future*: read by the refusal key held for it
+    (:func:`hold_exact_key`), else by the key the card shows (*shown_key*, mapped
+    back to its rule when *shown*)."""
+    exact = _EXACT_KEYS.get(future, "") if future is not None else ""
+    return stop_of(exact) if exact else stop_of(shown_key, shown=shown)
+
+
+def deny_override_key_fields(key: str, shown: str) -> dict[str, str]:
+    """An override card's rule field for refusal *key*, shown as *shown* (redacted).
+
+    Never empty. When the shown key differs from *key*,
+    :data:`DENY_OVERRIDE_KEY_SHOWN_AS` is set too.
+    """
+    fields = {DENY_OVERRIDE_META_KEY: shown or "?"}
+    if fields[DENY_OVERRIDE_META_KEY] != key:
+        fields[DENY_OVERRIDE_KEY_SHOWN_AS] = "1"
+    return fields
+
+
 #: Slot origins (``SlotOrigin``) no person at the dashboard created: an app, a
 #: cron job or the gateway itself. An untagged slot (``""``) and ``"user"`` remain.
 _NOT_A_PERSON_ORIGINS = frozenset({"app", "cron", "system"})

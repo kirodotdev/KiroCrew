@@ -157,6 +157,20 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         await asyncio.sleep(0)
 
         # ── Cancelled check: suppress response if message was deleted mid-flight ──
+        # A job-end turn has no router task for a Stop to cancel: read its count here,
+        # after the yield and before the first answer send.
+        _stopped_wake = False
+        if turn._wake:
+            from kiro_crew.slack import wake_turns
+
+            _stopped_wake = wake_turns.stop_pressed(turn)
+        if _stopped_wake:
+            # Stopped, not deleted: what the thread already saw stays, as on a typed
+            # turn stopped mid-stream; no final send and no transcript row follow.
+            await wake_turns.seal_stopped(turn)
+            await turn.clear_working_indicators()
+            turn.release_permit()
+            return
         if sessions.is_cancelled(session_key, msg_ts):
             logger.info("Message %s cancelled (deleted) — suppressing response", msg_ts)
             # A clean model completion whose reply the user then deleted is a
@@ -491,6 +505,15 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             # An answer-carrying send failed: the reader received no answer.
             logger.exception("Slack answer delivery failed for %s", session_key)
             await turn.book_failure()
+            if turn._wake and conversation_log and not _is_slack_restricted(session_key):
+                # A job's result has no other record: keep it in the transcript even
+                # though Slack refused it (``slack.wake_turns``).
+                from kiro_crew.slack import wake_turns
+
+                try:
+                    await wake_turns.save_wake_reply(turn)
+                except Exception:
+                    logger.debug("wake reply row not written", exc_info=True)
             try:
                 await slack.post_message(
                     channel,
@@ -626,7 +649,12 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         _skip_writes = _is_slack_restricted(session_key) or _unsent
         _turn_row_ts: str | None = None
         _row_text = text
-        if conversation_log and not _skip_writes:
+        if conversation_log and not _skip_writes and turn._wake:
+            # A background job's end opened it: its reply alone (``slack.wake_turns``).
+            from kiro_crew.slack import wake_turns
+
+            _turn_row_ts = await wake_turns.save_wake_reply(turn)
+        elif conversation_log and not _skip_writes:
             _pictures = linked_thread_row_pictures(session_key)
             if _pictures:
                 # A dashboard chat's row outlives the handler task's temp files. Stored
@@ -819,7 +847,12 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         # background task fails or returns SKIP, it unclaims the key so the next
         # message retries. A message arriving between claim and unclaim is
         # intentionally skipped (no duplicate).
-        if not turn._had_error and not _skip_writes and not auto_title.is_titled(session_key):
+        if (
+            not turn._had_error
+            and not _skip_writes
+            and not turn._wake
+            and not auto_title.is_titled(session_key)
+        ):
             # The ``is_titled`` peek skips the pin's thread hop for an already-named
             # conversation. Pin BEFORE claiming: the pin awaits a thread, and a
             # ``!stop`` there would strand a process-wide claim until restart. The

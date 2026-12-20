@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { FileText, FilePen, Diff, FolderTree } from 'lucide-react'
 import type { SessionFile } from '../../api/client/files'
 import { refetchWhileFailed } from '../../api/queryClient'
 import { isSnapshotBackedDiff, recordedChangeId, useSessionFilesClient } from './sessionFilesClient'
 import ErrorNotice from '../../components/ErrorNotice'
+import { invalidateSnapshotSummaries } from '../../components/largeDiff/fileDiffQueries'
 import { EmptyState } from '../../components/ui'
 import Clickable from '../../components/Clickable'
 import { fmtRelative } from '../../i18n/format'
@@ -68,6 +69,7 @@ export default function SessionFilesList({ slot, projectDir, active, onFileOpen,
 }) {
   const { t } = useTranslation()
   const client = useSessionFilesClient()
+  const qc = useQueryClient()
   const filesRead = useSessionFiles(slot, active)
   const { data, isPending, refetch } = filesRead
   // Held through the 30s re-read of a failed list, which clears `error` and
@@ -104,6 +106,9 @@ export default function SessionFilesList({ slot, projectDir, active, onFileOpen,
       // Stored sides that expired: the snapshot view says so, where a
       // working-tree diff would show another change, or none once committed.
       if (isSnapshotBackedDiff(diff) || diff.reason === 'snapshot_expired') {
+        // The same change id opens the same tab, whose summary was cached while
+        // the sides were there: it asks again, and says they expired.
+        if (diff.reason === 'snapshot_expired') invalidateSnapshotSummaries(qc, path, slot)
         // The change's identity rides along, so a newer edit of this file
         // opens a fresh diff instead of the tab's earlier one.
         if (onOpenSnapshotDiff) { onOpenSnapshotDiff(path, recordedChangeId(files.find(f => f.path === path)?.ts, diff)); return }

@@ -99,7 +99,6 @@ def _crews_own_engine(monkeypatch, tmp_path, version: str) -> None:
         acp_server=engine / "acp-server.js",
         root=engine,
     )
-    monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(acp_kas_bundle, "installed_bundle", lambda: bundle)
     monkeypatch.setattr(acp_kas_bundle, "engine_roots", lambda: [engine])
     monkeypatch.setattr(kas_harness, "ensure_engine_bundle_cache", lambda argv, **_kw: None)
@@ -199,9 +198,9 @@ async def test_a_default_chat_on_crews_own_engine_is_sent_its_head_from_the_floo
     crew_agent, fixed_readings, tmp_path, monkeypatch, version, key, headed  # noqa: F811
 ):
     """An engine that applies a client prompt is sent the session head in the managed
-    stub's place, as the relay is, and the first message of a session that recorded
-    that prompt carries none of its blocks; an older or unreadable release is sent
-    the stub, so the blocks stay in the first message."""
+    stub's place, and the first message of a session that recorded that prompt
+    carries none of its blocks; an older or unreadable release is sent the stub, so
+    the blocks stay in the first message."""
     _default_agent_on_the_managed_stub(crew_agent)
     _crews_own_engine(monkeypatch, tmp_path, version)
     harness = kas_harness.KasHarness()

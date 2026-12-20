@@ -851,6 +851,35 @@ describe('each sibling capability refusal routes to its own fix, never Resume', 
   }
 })
 
+describe('the project switch is offered only on the newest unresolved project-changed row', () => {
+  const opts = { slot: 's1', onSwitchProject: () => undefined, onOpenProjectPicker: () => undefined }
+  const card = () => msg('error', { content: 'project_identity_changed: x', meta: { code: 'project_identity_changed', member: 'reviewer', project: '/work/p' } })
+
+  it('offers both fixes on the newest unresolved row', () => {
+    const row = card()
+    const messages = [msg('user'), row]
+    const el = render(row, opts, { index: 1, messages }) as ReactElement
+    expect(el.props.onSwitchProject).toBeTypeOf('function')
+    expect(el.props.onOpenProjectPicker).toBeTypeOf('function')
+  })
+
+  it('withholds them once a later turn answered past the row', () => {
+    const row = card()
+    const messages = [msg('user'), row, msg('user', { content: 'again' }), msg('assistant', { content: 'ok' })]
+    const el = render(row, opts, { index: 1, messages }) as ReactElement
+    expect(el.props.onSwitchProject).toBeUndefined()
+    expect(el.props.onOpenProjectPicker).toBeUndefined()
+  })
+
+  it('withholds them on an older row when a newer error row follows', () => {
+    const older = card()
+    const messages = [msg('user'), older, msg('user', { content: 'again' }), card()]
+    const el = render(older, opts, { index: 1, messages }) as ReactElement
+    expect(el.props.onSwitchProject).toBeUndefined()
+    expect(el.props.onOpenProjectPicker).toBeUndefined()
+  })
+})
+
 describe('rows the defaults already draw correctly are left to them', () => {
   it('keeps the default entry for the rows this module does not claim', () => {
     expect(idFor(msg('user'))).toBe('user')

@@ -121,14 +121,34 @@ describe('AgentBackendTab list', () => {
     expect(row('Kiro Agent')).toBeInTheDocument()
   })
 
-  it('puts KAS first, Kiro CLI second, Strands third, and sorts adapters after', async () => {
+  it('puts KAS first, Strands second, sorts adapters after, and lists no Kiro CLI', async () => {
+    kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'kas' } })
     acpBackendsMock.mockResolvedValue({
       backends: [probeRow('kiro'), probeRow('claude'), probeRow('strands'), probeRow('kas'), probeRow('zephyr')],
     })
     schemaMock.mockReturnValue(schemaWith(['kiro', 'claude', 'strands', 'kas', 'zephyr']))
     wrap()
-    await waitFor(() => expect(screen.getAllByRole('radio')).toHaveLength(5))
-    expect(rows()).toEqual(['Kiro Agent', 'Kiro CLI', 'Strands', 'Claude Code', 'zephyr'])
+    await waitFor(() => expect(screen.getAllByRole('radio')).toHaveLength(4))
+    expect(rows()).toEqual(['Kiro Agent', 'Strands', 'Claude Code', 'zephyr'])
+  })
+
+  it('shows the policy refusal, not an installed harness, where a policy denies every harness', async () => {
+    // KAS stays listed and selectable only as the policy's placeholder.
+    kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'kas' } })
+    schemaMock.mockReturnValue(schemaWith(['kas']))
+    acpBackendsMock.mockResolvedValue({
+      backends: [{
+        ...probeRow('kas'),
+        policy_denied: true,
+        policy_refusal: 'policy_denies_every_harness: ask the administrator.',
+      }],
+    })
+    wrap()
+    await waitFor(() => expect(rowLabel('Kiro Agent')).toHaveTextContent('Blocked by policy'))
+    expect(await screen.findByTestId('agent-policy-denied')).toHaveTextContent(
+      'policy_denies_every_harness: ask the administrator.',
+    )
+    expect(rowLabel('Kiro Agent')).not.toHaveTextContent('Installed')
   })
 
   it('marks the configured backend as the current one', async () => {
@@ -386,13 +406,13 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     // The two facts are independent and an operator needs them at once. One mark with
     // a precedence can only ever show the winner, which is why they are two things on
     // the row: a harness that is the one running AND missing its binary has to read
-    // as "in use, and broken" rather than as one or the other. Kiro Agent is not
-    // offered, so the healthy Kiro CLI row is listed beside it.
+    // as "in use, and broken" rather than as one or the other. The healthy
+    // Kiro Agent row is listed beside it.
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
-    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
+    schemaMock.mockReturnValue(schemaWith(['kas', 'claude']))
     acpBackendsMock.mockResolvedValue({
       backends: [
-        probeRow('kiro', card()),
+        probeRow('kas', card()),
         probeRow('claude', {
           installed: 'missing',
           missing_components: ['claude-agent-acp'],
@@ -411,7 +431,7 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
 
     // A healthy row that is NOT current says neither.
     const other = document.getElementById(
-      row('Kiro CLI').getAttribute('aria-describedby') as string,
+      row('Kiro Agent').getAttribute('aria-describedby') as string,
     )
     expect(other?.textContent).not.toContain('In use.')
   })
@@ -422,12 +442,10 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     await act(async () => { await i18next.changeLanguage('ja') })
     try {
       kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
-      // Kiro Agent is not offered, so Kiro CLI keeps its row and its sentence, which
-      // is the one here that already names its agent.
-      schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
+      schemaMock.mockReturnValue(schemaWith(['kas', 'claude']))
       acpBackendsMock.mockResolvedValue({
         backends: [
-          probeRow('kiro', { installed: 'installed', ...card() }),
+          probeRow('kas', { installed: 'installed', ...card() }),
           probeRow('claude', { installed: 'missing', missing_components: ['claude-agent-acp'], ...card() }),
         ],
       })
@@ -440,9 +458,9 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
       const block = document
         .getElementById(row('Claude Code').getAttribute('aria-describedby') as string)
         ?.closest('.sr-only') as HTMLElement
-      // A sentence that already names its agent is not led by the name again.
+      // Each paragraph is led by its agent's name, in the catalog's own separator.
       expect([...block.children].map(p => `${p.tagName} ${p.textContent}`)).toEqual([
-        'P Kiro CLI はインストール済みで、すぐに使用できます。',
+        'P Kiro Agent：推奨。新しくインストールすると、このエージェントで始まります。',
         'P Claude Code：使用中。このマシンにありません: claude-agent-acp',
       ])
     } finally {
@@ -452,13 +470,13 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
 
   it('marks in-use independently of readiness, so a broken active row keeps its word', async () => {
     // The regression this guards: an earlier single-glyph row let a readiness problem
-    // hide which backend was running. Kiro Agent is not offered, so Kiro CLI is
+    // hide which backend was running. Kiro Agent is
     // the non-current row listed beside it.
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
-    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
+    schemaMock.mockReturnValue(schemaWith(['kas', 'claude']))
     acpBackendsMock.mockResolvedValue({
       backends: [
-        probeRow('kiro', card()),
+        probeRow('kas', card()),
         probeRow('claude', { installed: 'missing', missing_components: ['x'], ...card() }),
       ],
     })
@@ -469,8 +487,8 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     await waitFor(() => expect(rowLabel('Claude Code').textContent).toContain('Not installed'))
     expect(rowLabel('Claude Code').textContent).toContain('In use')
     // A non-current row carries only the badge.
-    expect(rowLabel('Kiro CLI').textContent).toContain('Installed')
-    expect(rowLabel('Kiro CLI').textContent).not.toContain('In use')
+    expect(rowLabel('Kiro Agent').textContent).toContain('Installed')
+    expect(rowLabel('Kiro Agent').textContent).not.toContain('In use')
   })
 
   it('calls a harness on an unverified release "Wrong version", with the fix on the row', async () => {
@@ -800,7 +818,6 @@ describe('AgentBackendTab switching', () => {
     kirocrewConfigMock.mockResolvedValue({})
     acpBackendsMock.mockResolvedValue({
       backends: ['kas', 'kiro', 'claude', 'codex', 'opencode'].map(id => probeRow(id)),
-      kiro_cli_runs_on_kas: true,
     })
     wrap()
     await waitFor(() => expect(row('Kiro Agent')).toHaveAttribute('aria-current', 'true'))
@@ -809,22 +826,22 @@ describe('AgentBackendTab switching', () => {
     expect(patchConfigMock).not.toHaveBeenCalled()
   })
 
-  it('stores an explicit Kiro CLI choice as "kiro" when Kiro Agent is not offered', async () => {
+  it('offers no switch to Kiro CLI even when an older schema still names it', async () => {
+    // The Kiro CLI harness is removed; a saved choice runs on Kiro Agent.
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
     schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
     wrap()
     await waitFor(() => expect(row('Claude Code')).toHaveAttribute('aria-current', 'true'))
-    highlight('Kiro CLI')
-    fireEvent.click(useButton('Kiro CLI'))
-    // "kiro", never "": on disk an empty value means "no choice", which is KAS.
-    await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('agent.acp_backend', 'kiro'))
+    expect(screen.queryByRole('radio', { name: 'Kiro CLI' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Use Kiro CLI' })).toBeNull()
+    expect(patchConfigMock).not.toHaveBeenCalled()
   })
 
   it('reads a stored empty harness as no choice: KAS is in use, not Kiro CLI', async () => {
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: '' } })
     wrap()
     await waitFor(() => expect(row('Kiro Agent')).toHaveAttribute('aria-current', 'true'))
-    expect(row('Kiro CLI')).not.toHaveAttribute('aria-current')
+    expect(screen.queryByRole('radio', { name: 'Kiro CLI' })).toBeNull()
     expect(screen.queryByRole('radio', { name: '' })).toBeNull()
   })
 
@@ -866,13 +883,12 @@ describe('AgentBackendTab switching', () => {
 
   it('names the agent actually running as the switch-from, not the default', async () => {
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
-    // Kiro Agent is not offered, so Kiro CLI keeps a row to switch to.
-    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
+    schemaMock.mockReturnValue(schemaWith(['kas', 'claude']))
     wrap()
-    await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
-    highlight('Kiro CLI')
-    expect(panel().getByTitle('New sessions switch from Claude Code to Kiro CLI.')).toBeInTheDocument()
-    expect(panel().queryByTitle(/from Kiro CLI to/)).toBeNull()
+    await waitFor(() => expect(row('Kiro Agent')).toBeInTheDocument())
+    highlight('Kiro Agent')
+    expect(panel().getByTitle('New sessions switch from Claude Code to Kiro Agent.')).toBeInTheDocument()
+    expect(panel().queryByTitle(/from Kiro Agent to/)).toBeNull()
   })
 
   it('says nothing about switching on the row that is already in use', async () => {
@@ -981,9 +997,7 @@ describe('AgentBackendTab switching', () => {
   })
 
   it.each([
-    // Kiro CLI has a row to switch to only while Kiro Agent is not offered.
-    ['Kiro CLI', 'kiro', 'claude', ['kiro', 'claude']],
-    ['Kiro Agent', 'kas', 'kiro', ['kiro', 'claude', 'kas']],
+    ['Kiro Agent', 'kas', 'claude', ['claude', 'kas']],
     ['Claude Code', 'claude', 'kiro', ['kiro', 'claude', 'kas']],
   ])('says in words that the switch to %s was saved, on the row now in use', async (name, id, from, enumValues) => {
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: from } })
@@ -1055,9 +1069,9 @@ describe('AgentBackendTab status strip', () => {
     expect(screen.queryByText(/OS sandbox|Anthropic|steered mid-turn/)).toBeNull()
   })
 
-  it('tags DEFAULT_ACP_BACKEND Recommended, not Kiro CLI', async () => {
-    // New installs run KAS. A page that called Kiro CLI the default and tagged KAS
-    // Experimental would tell a new user the harness they are on is the risky one.
+  it('tags DEFAULT_ACP_BACKEND Recommended and every other harness Experimental', async () => {
+    // New installs run KAS. A page that tagged KAS Experimental would tell a new
+    // user the harness they are on is the risky one.
     // An installed default reads like any installed harness plus the tag: a bare
     // "Default." under the agent the user already picked explained nothing.
     acpBackendsMock.mockResolvedValue({
@@ -1082,17 +1096,6 @@ describe('AgentBackendTab status strip', () => {
       'Recommended. New installs start on this agent.',
     )
 
-    // Kiro CLI is the stable floor: neither the default nor Experimental.
-    highlight('Kiro CLI')
-    await waitFor(() =>
-      expect(detail().textContent).toContain('Kiro CLI is installed and ready to use.'),
-    )
-    expect(detail().textContent).not.toContain('Recommended')
-    expect(detail().textContent).toContain('Kiro CLI is the kiro-cli program on this computer. It uses the sign-in you made with kiro-cli login.')
-    expect(panel().queryByText('Experimental')).toBeNull()
-    const kiroStatus = document.getElementById('agent-backend-row-status-kiro')?.textContent ?? ''
-    expect(kiroStatus).not.toMatch(/Recommended|Experimental/)
-
     // Any other harness is still Experimental.
     highlight('Claude Code')
     await waitFor(() => expect(panel().getByText('Experimental')).toBeInTheDocument())
@@ -1105,11 +1108,12 @@ describe('AgentBackendTab status strip', () => {
     )
   })
 
-  it('says neither Recommended nor Experimental for Kiro CLI with no probe answer', async () => {
+  it('tags Kiro CLI Experimental when an older gateway still reports it as current', async () => {
+    // Only the default is stable now; a leftover Kiro CLI row is not the floor.
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
     highlight('Kiro CLI')
-    expect(detail().textContent).not.toMatch(/Recommended|Experimental/)
+    expect(detail().textContent).not.toMatch(/Recommended/)
   })
 
   it('says what to install and offers the install command to copy', async () => {
