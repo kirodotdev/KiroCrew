@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 # Nothing in this version writes the directory; this is the collector it never
 # had.
 _LEGACY_PID_BINDING_DIR = ("member-memory-bindings", "pids")
-_LEGACY_PID_BINDING_NAME_RE = re.compile(r"^(\d+)\.(?:json|namespace\.json)$")
+_LEGACY_PID_BINDING_NAME_RE = re.compile(r"^(\d+)\.(?:json|namespace\.json)\Z")
 # A record is only ever removed when it is BOTH older than this AND names no
 # live process. Age alone would race a just-written record; a dead pid alone
 # would delete a record whose pid number has been recycled away from the process
@@ -72,7 +72,7 @@ def prune_legacy_member_pid_bindings(
         for entry in scan:
             if removed >= max(0, int(budget)):
                 break
-            match = _LEGACY_PID_BINDING_NAME_RE.match(entry.name)
+            match = _LEGACY_PID_BINDING_NAME_RE.fullmatch(entry.name)
             if match is None:
                 # An unrecognised name is left alone: this sweep owns exactly the
                 # record shape it can attribute to a pid, and a directory the

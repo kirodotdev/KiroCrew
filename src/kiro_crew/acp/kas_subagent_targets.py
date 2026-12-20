@@ -72,6 +72,7 @@ from typing import Any
 from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp import kas_env_launch
 from kiro_crew.acp.kas_permissions import (
+    APPROVED_MCP_SERVER_PREFIX,
     CREW_ANSWERED_BUILTINS_KEY,
     CREW_ANSWERED_COMMANDS_KEY,
     CREW_ANSWERED_HOOK_HELD_KEY,
@@ -1325,7 +1326,9 @@ def registered_unprompted(active: Any, custom_agents: Any) -> list[Any]:
 
     *active* is the answer recorded for the agent the session runs
     (``kas_auto_approved``), then each entry's of the registered batch
-    (``unprompted_capabilities``), each once and none empty. Never their union:
+    (``unprompted_capabilities``), each once and none empty. An answer that only
+    names servers (``mcp-server:``) lets KAS decide nothing, so it counts as empty.
+    Never their union:
     an ``mcp-held:`` pattern, or the servers an entry's ``mcp`` grant is confined
     to, says nothing about another entry's grant. KAS keeps the whole batch for
     the session's life, and a registered target's calls run under its own entry
@@ -1338,7 +1341,11 @@ def registered_unprompted(active: Any, custom_agents: Any) -> list[Any]:
         active,
         *(unprompted_capabilities(a.get("permissions")) for a in entries if isinstance(a, dict)),
     ):
-        if part and part not in parts:
+        decides = any(
+            not (isinstance(e, str) and e.startswith(APPROVED_MCP_SERVER_PREFIX))
+            for e in part or ()
+        )
+        if decides and part not in parts:
             parts.append(part)
     return parts
 
@@ -1477,20 +1484,18 @@ def _excluding_switched_off(entry: dict[str, Any], muted: frozenset[str]) -> dic
     own agent, or an ``mcp.json`` server. Crew's servers and KAS's always-started
     ones are not exempt, as they are in ``kas_settings_mcp.excluded_whole``: that
     spares servers an agent never named, and the target named these and switched
-    them off. Its existing exclusions keep their order. A server whose ``@<name>``
-    KAS reads as its own tag or tool (``default_crew_servers.kas_tag_names``:
-    ``@mcp`` is on every MCP tool, ``@subagent`` selects the sub-agent tool) is
-    excluded as ``@<name>/*``, which only its own tools carry; one named
-    ``builtin`` gets no ref, since built-in tools answer to ``@builtin/...`` too.
+    them off. Its existing exclusions keep their order. Each ref is
+    ``default_crew_servers.kas_server_exclusion``'s: ``@<name>/*`` for a name KAS
+    reads as its own tag (``@mcp`` is on every MCP tool). One named ``builtin``
+    gets no ref, since built-in tools answer to ``@builtin/...`` too.
     """
     if not muted:
         return entry
-    from kiro_crew.acp.default_crew_servers import kas_tag_names
+    from kiro_crew.acp.default_crew_servers import kas_server_exclusion
 
-    tags = kas_tag_names()
     current = entry.get("excludedTools")
     kept = current if isinstance(current, list) else []
-    refs = [f"@{n}/*" if n in tags else f"@{n}" for n in sorted(muted) if n != _BUILTIN_TAG_NAME]
+    refs = [kas_server_exclusion(n) for n in sorted(muted) if n != _BUILTIN_TAG_NAME]
     return {**entry, "excludedTools": list(dict.fromkeys([*kept, *refs]))}
 
 

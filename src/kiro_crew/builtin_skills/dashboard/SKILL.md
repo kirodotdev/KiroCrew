@@ -18,7 +18,9 @@ its declared fields. The page, the values and the frame have different jobs:
 ## 1. Save, check, apply
 
 Read `dashboard_fields` for the page in force and its fields, and
-`dashboard_types` for the available folds and row keys. Tell the person what
+`dashboard_types` for the available folds and row keys. Before writing one or
+two fields, pass `dashboard_fields` their `names` to read only those fields and
+their mistake-book rows. Tell the person what
 changed when the new page is live. Work that has grown a lot -- more workstreams, a
 longer history, a new kind of reading -- is a good reason to redesign the page
 once; it is never a reason to redraw it every turn.
@@ -28,6 +30,9 @@ holds the markup, CSS and script; it is the only view, and a stored view of
 blocks is read back as `view.html`. Every field read by a binding or a script belongs in `model`.
 The gateway derives `kind` and `bound_to` from the caller. Saving stores a
 draft; `dashboard_apply` with no arguments makes it a new live version.
+For a page too large to send in one call, write the HTML to a file in your
+working directory or `$KIROCREW_SCRATCH` and pass its absolute path as
+`view_file` instead of `view`.
 
 The save runs the page once, offline, over a synthetic copy of the current
 record: the same fields, list lengths, nulls and types, with invented values.

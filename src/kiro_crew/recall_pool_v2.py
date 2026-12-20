@@ -67,6 +67,7 @@ import dataclasses
 import functools
 import logging
 import os
+import subprocess
 import threading
 import time
 import weakref
@@ -75,8 +76,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from kiro_crew import recall_pool
+from kiro_crew import platform_compat, recall_pool
 from kiro_crew.consolidation_write_child import ChildUnavailable, _Conn
+from kiro_crew.embeddings_child import _CHILD_STOP_WAIT_SECS
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
 logger = logging.getLogger("kiro_crew.vector_memory")
@@ -119,6 +121,9 @@ CHILD_MAX_RSS_MB = 2048
 _REAP_EVERY_SECS = 5.0
 #: How often an idle child catches its index up with the change log.
 _FOLLOW_EVERY_SECS = 5.0
+#: The terminal status checked after a marked child ends: ``-SIGKILL``, or 1 on Windows,
+#: where ``Popen.kill()`` ends the process with exit code 1.
+_KILLED = 1 if platform_compat.IS_WINDOWS else -platform_compat.SIGKILL
 
 #: Off in the test suite (``test/conftest_resets_recall_pool.py``), where a recall
 #: must not start real children; tests of this module turn it back on.
@@ -158,6 +163,13 @@ class _Child:
     @property
     def alive(self) -> bool:
         return self.conn.proc.poll() is None
+
+    def killed(self) -> bool:
+        """Whether the process ended with the kill's status; waits, bounded, for it to end."""
+        try:
+            return self.conn.proc.wait(_CHILD_STOP_WAIT_SECS) == _KILLED
+        except subprocess.TimeoutExpired:
+            return False
 
     def close(self) -> None:
         """Stop the process and hand its slot back, once, whichever thread asks."""
@@ -203,6 +215,9 @@ class StorePool:
         self._reaper: threading.Thread | None = None
         #: Children still warming up, so close() can stop them too.
         self._warming: set[_Conn] = set()
+        #: The busy and warming children this pool's close began to stop while alive.
+        self._stopped_busy: set[_Child] = set()
+        self._stopped_warming: set[_Conn] = set()
         self.spawns = 0
 
     # sizing
@@ -237,19 +252,26 @@ class StorePool:
             if self._closed or _now() < self._down_until:
                 return
             missing = min(wanted, self.ceiling) - self._live() - self._starting
-        if missing <= 0:
-            return
-        granted = _budget.take(missing)
-        if granted < missing:
-            granted += _reclaim_for(self, missing - granted)
-        if not granted:
-            return
+            if missing <= 0:
+                return
+            # Counted as starting before the lock is dropped: a caller that grows this
+            # store meanwhile sees them, so it asks the machine and the quieter stores
+            # only for what these do not cover.
+            self._starting += missing
+        try:
+            granted = _budget.take(missing)
+            if granted < missing:
+                granted += _reclaim_for(self, missing - granted)
+        except BaseException:
+            with self._cond:
+                self._starting -= missing
+            raise
         with self._cond:
-            # Another caller may have started some meanwhile: hand back the rest.
-            room = 0 if self._closed else min(wanted, self.ceiling) - self._live() - self._starting
-            start = max(0, min(granted, room))
-            self._starting += start
-            if self._reaper is None or not self._reaper.is_alive():
+            # What the machine did not grant stops counting, and so does everything
+            # once the pool has closed.
+            start = 0 if self._closed else granted
+            self._starting -= missing - start
+            if granted and (self._reaper is None or not self._reaper.is_alive()):
                 self._reaper = threading.Thread(
                     target=self._reap_loop, name="kc-recall2-reap", daemon=True
                 )
@@ -279,6 +301,8 @@ class StorePool:
 
     def _bring_up(self) -> None:
         conn: _Conn | None = None
+        closed = False
+        refused = False
         try:
             conn = recall_pool.spawn_child(
                 CHILD_MAX_RSS_MB,
@@ -296,16 +320,24 @@ class StorePool:
                 conn, self._warm_job(), 0, timeout=WARM_TIMEOUT_SECS, serve={}
             )
             if not frame.get("ok"):
+                refused = True
                 raise ChildUnavailable(str(frame.get("message") or "warm-up failed"))
         except Exception as exc:  # noqa: BLE001 - any failure hands the slot back
+            own_stop = False
             if conn is not None:
                 with self._cond:
+                    marked = conn in self._stopped_warming
                     self._warming.discard(conn)
                 conn.close()
+                # No backoff: the pool was closed before warm-up, or the connection was marked
+                # and its terminal status is ``_KILLED``. A warm-up the child itself refused
+                # always backs off, whatever stopped it later.
+                own_stop = not refused and (closed or (marked and conn.proc.returncode == _KILLED))
             _budget.give()
             with self._cond:
                 self._starting -= 1
-                self._backoff_locked(f"could not start: {exc}")
+                if not own_stop:
+                    self._backoff_locked(f"could not start: {exc}")
                 self._cond.notify_all()
             return
         child = _Child(conn)
@@ -381,9 +413,11 @@ class StorePool:
         self._busy.add(child)
         return child
 
-    def release(self, child: _Child, outcome: str) -> None:
+    def release(self, child: _Child, outcome: str, *, own: bool = False) -> None:
         """Return *child* after a job: ``ok``, ``recycled`` (it is exiting past its
-        memory limit) or ``lost`` (it died or hung; starts the backoff)."""
+        memory limit) or ``lost`` (it died or hung; starts the backoff). A lost recall
+        avoids a backoff only when its child was marked by close and its terminal status
+        is ``_KILLED``. *own* is true for a job that failed before the mark."""
         with self._cond:
             self._busy.discard(child)
             if outcome == "ok" and child.alive and not self._closed:
@@ -395,8 +429,9 @@ class StorePool:
                 self._cond.notify()
                 return
         child.close()
+        killed = outcome == "lost" and not own and child.killed()
         with self._cond:
-            if outcome == "lost":
+            if outcome == "lost" and not (killed and child in self._stopped_busy):
                 self._backoff_locked("a recall was lost")
             # Waiters re-check: with no live child left they go to the gateway.
             self._cond.notify_all()
@@ -417,7 +452,9 @@ class StorePool:
         try:
             frame = recall_pool.exchange(child.conn, job, job_id, timeout=timeout, serve=serve)
         except BaseException:
-            self.release(child, "lost")
+            with self._cond:
+                own = child not in self._stopped_busy
+            self.release(child, "lost", own=own)
             raise
         self.release(child, "recycled" if frame.get("recycle") else "ok")
         return frame
@@ -468,13 +505,23 @@ class StorePool:
             self._closed = True
             children = [*self._idle, *self._busy]
             warming = list(self._warming)
+            busy = set(self._busy)
             self._idle = []
             self._busy = set()
             self._cond.notify_all()
+        # Each live busy or warming child is marked just before close asks it to stop. A
+        # failure that surfaced earlier, or a child that ends by itself with a status other
+        # than ``_KILLED``, still backs off.
         for child in children:
+            if child in busy and child.alive:
+                with self._cond:
+                    self._stopped_busy.add(child)
             child.close()
         # A warming child's own thread hands its slot back when its warm-up fails.
         for conn in warming:
+            if conn.proc.poll() is None:
+                with self._cond:
+                    self._stopped_warming.add(conn)
             conn.close()
         _forget(self)
 

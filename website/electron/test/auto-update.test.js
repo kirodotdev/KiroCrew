@@ -658,16 +658,19 @@ test("guard: a channel flip mid-check does not authorize a stale-feed downgrade 
 });
 
 test("guard: a stage armed for a downgrade is discarded and disarmed", async () => {
-  // A 0.3.0 stage carried over (from before the fix, or a race): a later check
-  // that re-reports 0.3.0 on the same channel must drop it so it cannot install
-  // on the next quit.
+  // A 0.3.0 stage the insider switch legitimately downloaded: once the user
+  // switches back to the default lane, a check that re-reports 0.3.0 on that
+  // same channel must drop it so it cannot install on the next quit.
+  let pref = "insider";
   const { deps, emit, states, appRemoved } = makeDeps({ appVersion: "0.5.0" });
   deps.getAutoDownloadPreference = () => true;
+  deps.getChannelPreference = () => pref;
   const u = initAutoUpdate(deps);
   await u.check();
-  // Force a staged state by driving the downloaded event directly.
   emit("update-downloaded", { version: "0.3.0" });
   assert.strictEqual(u.isReady(), true, "precondition: a stage exists");
+  pref = "";
+  await u.check();
   states.length = 0;
   emit("update-available", { version: "0.3.0" });
   assert.strictEqual(u.isReady(), false, "the downgrade stage must be discarded");
@@ -1096,7 +1099,7 @@ test("the update runtime loads without Electron and without load-time effects", 
   const owners = nodeFs.readdirSync(runtimeDir).filter((name) => name.endsWith(".js")).sort();
   assert.deepStrictEqual(owners, [
     "armed-apply.js", "feed-lane.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
-    "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "overnight.js", "policy-channel.js",
+    "install-retry.js", "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "overnight.js", "policy-channel.js",
     "policy-source.js", "startup-apply.js", "state-reporter.js", "update-arm.js",
   ]);
   // Who composes whom: the facade composes the two lanes and the reporter; the
@@ -1123,6 +1126,8 @@ test("the update runtime loads without Electron and without load-time effects", 
     // start-time apply reads the policy file through the policy source.
     "gateway-probe.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/gateway-probe" },
     "install-splash.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/install-splash" },
+    // main.js runs the start-time retry; the IPC registrar records each install for it.
+    "install-retry.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/install-retry" },
     "policy-source.js": { file: nodePath.join(runtimeDir, "startup-apply.js"), path: "./policy-source" },
     "policy-channel.js": {
       file: nodePath.join(electronDir, "ipc-registrar.js"),
@@ -1202,7 +1207,7 @@ test("every lane hands back the handle shape its callers read", () => {
     { keys: stub, disabled: "externally-managed" });
   assert.deepStrictEqual(keys({ isPackaged: false }), { keys: stub, disabled: "dev" });
   assert.deepStrictEqual(keys({ osPlatform: "freebsd" }), { keys: stub, disabled: "platform" });
-  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "relaunch", "getInfo", "isReady", "pendingVersion", "flags"]);
+  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "relaunch", "getInfo", "isReady", "pendingVersion", "offeredVersion", "flags"]);
 
   const restoreTimers = (() => {
     const originalSetTimeout = global.setTimeout;

@@ -203,7 +203,7 @@ html[data-font-family="custom"][data-custom-ligatures="off"] body{font-variant-l
    ('KC Straight Quotes' stays first), pinned by composerImeFonts.test.ts. Only Lexical
    holds U+200B, so the shared [data-composer-typo] hook keeps --font-body. */
 :is(html:not([data-font-family]),html[data-font-family="sans"]) [data-lexical-composer]{font-family:var(--theme-font-sans, 'KC Straight Quotes','Space Grotesk',var(--script-fallbacks),-apple-system,BlinkMacSystemFont,sans-serif)}
-html[data-font-family="mono"] [data-lexical-composer],html:not([data-font-family="opendyslexic"]) [data-lexical-composer] .font-mono{font-family:var(--theme-font-mono, 'JetBrains Mono',var(--script-fallbacks-mono),ui-monospace,SFMono-Regular,monospace)}
+html[data-font-family="mono"] [data-lexical-composer],html:not([data-font-family="opendyslexic"]):not([data-font-family="atkinson"]) [data-lexical-composer] .font-mono{font-family:var(--theme-font-mono, 'JetBrains Mono',var(--script-fallbacks-mono),ui-monospace,SFMono-Regular,monospace)}
 
 /* ── Code in messages ── */
 .msg-content code{font-family:var(--mono);font-size:.9em}

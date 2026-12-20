@@ -386,7 +386,7 @@ class ArtifactStore:
     _write_text = _artifacts_disk._write_text
     _read_bytes = _artifacts_disk._read_bytes
     _read_image_asset_bytes = _artifacts_disk._read_image_asset_bytes
-    _refuse_write_outside_root = _artifacts_disk._refuse_write_outside_root
+    _refuse_outside_root = _artifacts_disk._refuse_outside_root
     _write_bytes = _artifacts_disk._write_bytes
     _prune_versions = _artifacts_disk._prune_versions
     _iter_meta_paths = _artifacts_disk._iter_meta_paths
@@ -523,7 +523,8 @@ class ArtifactStore:
                 # The last save found the file held open: retry the mirror now,
                 # and persist an outcome that changed the record (written, or
                 # demoted to a copy). A failed persist still serves the read.
-                current = _artifacts_source_link.pending_save_text(self, slug)
+                current = _artifacts_source_link.pending_save_text(self, meta)
+                old_form = _artifacts_source_link.holds_old_form(meta)
                 before = (meta.source_copy_only, meta.source_mirror_pending)
                 _artifacts_source_link.mirror_to_source(self, meta, current)
                 if (meta.source_copy_only, meta.source_mirror_pending) != before:
@@ -533,10 +534,13 @@ class ArtifactStore:
                         logger.warning(
                             "artifact %s: could not record the mirror outcome", slug, exc_info=True
                         )
+                    else:
+                        if old_form:
+                            _artifacts_source_link.rewrite_ended_hold(self, meta, current)
             if meta.source_path and not meta.source_copy_only and meta.source_mirror_pending:
                 # Still held: the file has the text the save replaced, so serve
                 # the store's copy, which holds the save.
-                meta.content = _artifacts_source_link.pending_save_text(self, slug)
+                meta.content = _artifacts_source_link.pending_save_text(self, meta)
                 meta.content_token = None
             elif meta.source_path and not meta.source_copy_only:
                 live = self._try_read_source_path(meta.source_path, meta.source_root)
@@ -571,8 +575,17 @@ class ArtifactStore:
             # versions/vN.html (an artifact from before snapshots), not dirty.
             latest_vfile = self._artifact_dir(slug) / "versions" / f"v{meta.version}.html"
             if latest_vfile.exists():
-                latest_snapshot = self._read_text(latest_vfile)
-                meta.live_dirty = (meta.content or "") != latest_snapshot
+                if meta.source_path and not meta.source_copy_only:
+                    # A linked read keeps the file's line endings. It is clean when it
+                    # equals the version as written, the version as an older Windows
+                    # store wrote it (os.linesep undone), or with every line ending as
+                    # "\n" (another machine's write).
+                    raw = self._read_bytes(latest_vfile).decode("utf-8", errors="replace")
+                    folded = raw.replace("\r\n", "\n").replace("\r", "\n")
+                    snapshots: tuple[str, ...] = (raw, raw.replace(os.linesep, "\n"), folded)
+                else:
+                    snapshots = (self._read_text(latest_vfile),)
+                meta.live_dirty = (meta.content or "") not in snapshots
             else:
                 meta.live_dirty = False
             if meta.source_missing:

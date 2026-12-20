@@ -172,6 +172,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 | 403 | `entitlement_required`, `insufficient_scope`, `approval_requires_first_party`, `tool_not_registered`, `connector_definition_changed`, `use_responses_api`, `grant_paused` | 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers. |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 413 | `payload_too_large` | 413: payload_too_large. For embed-credential endpoints: no quota headers. |
+| 429 | `rate_limited`, `concurrency_limit`, `quota_exhausted`, `notification_limited` | 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers. |
 | 503 | `instance_unavailable` | 503: instance_unavailable. For embed-credential endpoints: no quota headers. |
 
 ## GET /v1/crew/grant
@@ -210,6 +211,7 @@ Response body fields (`application/json`), [GrantSelf](schemas.md#grantself):
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `workspace_roots` | array of string | no | The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `\<workspace root>/apps/\<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed). |
 | `id` | string | yes |  |
 | `object` | `grant` | yes |  |
 | `client_id` | string | yes |  |
@@ -222,6 +224,7 @@ Response body fields (`application/json`), [GrantSelf](schemas.md#grantself):
 | `pause` | object or null | no | Only when paused: who paused it, a reason a person can read, and when. The app uses it to tell the user why it stopped. |
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `memory_global` | boolean | no |  |
+| `rate_limit_per_minute` | integer (at least 1) | no | The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed). |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 
 Errors. The response body is [Error](schemas.md#error); its `error.code` field holds the code.

@@ -39,6 +39,40 @@ def test_the_setting_is_stated_on_or_off_never_left_out():
         "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True}
     }
     assert jobs.jobs_settings(False) == {"universalBackgroundTool": {"enabled": False}}
+    # The person's Auto background switch off: jobs on, nothing moves on its own.
+    assert jobs.jobs_settings(True, auto_move=False) == {
+        "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": False}
+    }
+    assert jobs.jobs_settings(False, auto_move=False) == {
+        "universalBackgroundTool": {"enabled": False}
+    }
+
+
+@pytest.mark.parametrize(
+    "stored,run,expected",
+    [
+        (True, False, True),
+        (False, False, False),
+        # A cron run or a sub-agent has no person to move its calls.
+        (False, True, True),
+    ],
+)
+def test_auto_background_follows_the_switch_except_for_a_run(monkeypatch, stored, run, expected):
+    monkeypatch.setattr(jobs, "run_reads_jobs", lambda _key: run)
+    cfg = SimpleNamespace(agent=SimpleNamespace(kas_auto_background=stored))
+    assert jobs.auto_background_on("dashboard:chat-1", cfg) is expected
+
+
+def test_auto_background_is_on_when_the_config_cannot_be_read(monkeypatch):
+    monkeypatch.setattr(jobs, "run_reads_jobs", lambda _key: False)
+    assert jobs.auto_background_on("dashboard:chat-1", SimpleNamespace()) is True
+
+
+def test_the_auto_background_config_key_defaults_on_and_reads_false():
+    from kiro_crew.config.loader_builders import _agent_section_fields
+
+    assert _agent_section_fields({}).kas_auto_background is True
+    assert _agent_section_fields({"kas_auto_background": False}).kas_auto_background is False
 
 
 @pytest.mark.parametrize(
@@ -47,20 +81,31 @@ def test_the_setting_is_stated_on_or_off_never_left_out():
         ("dashboard:chat-1", "default", True),
         ("dashboard_chat-1", "kirocrew", True),
         ("cron:nightly", "default", False),
+        # A native Slack thread no typed turn recorded as unbound: a channel's session.
         ("slack:123.4", "default", False),
         ("subagent:abc", "default", False),
-        ("dashboard:chat-1", "kirocrew-worker", False),
+        ("dashboard:chat-1", "kirocrew-worker", True),
+        ("dashboard:member-ada", "kirocrew", False),
     ],
 )
-def test_only_a_plain_dashboard_chat_gets_jobs(key, agent, expected):
-    assert jobs.is_plain_chat(key, agent) is expected
+def test_a_plain_chat_a_worker_and_a_conductor_get_jobs(key, agent, expected):
+    # Every kind of chat: test_kas_background_jobs_workers.py and
+    # test_kas_background_jobs_one_classifier.py.
+    assert jobs.chat_gets_jobs(key, agent) is expected
 
 
-def test_a_conductor_chat_gets_no_jobs(monkeypatch):
+def test_a_native_slack_thread_its_typed_turn_ran_unbound_gets_jobs(monkeypatch):
+    monkeypatch.setattr(bt, "_SLACK_BINDINGS", {})
+    bt.note_slack_binding("slack:123.4", bound=False)
+    assert jobs.chat_kind("slack:123.4", "default") == jobs.CHAT_SLACK_THREAD
+    assert jobs.chat_gets_jobs("slack:123.4", "default") is True
+
+
+def test_a_conductor_chat_gets_jobs(monkeypatch):
     import kiro_crew.crew_mode as crew_mode
 
     monkeypatch.setattr(crew_mode, "conductor_agents", lambda: frozenset({"kirocrew-conductor"}))
-    assert jobs.is_plain_chat("dashboard:chat-1", "kirocrew-conductor") is False
+    assert jobs.chat_gets_jobs("dashboard:chat-1", "kirocrew-conductor") is True
 
 
 def test_the_engine_must_list_all_three_job_methods():
@@ -896,11 +941,14 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
 def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
     import kiro_crew.shared_crew.preview as shared
 
+    def chat(others_wrote: bool) -> SimpleNamespace:
+        return SimpleNamespace(key="chat-1", linked_session_key="", _others_wrote=others_wrote)
+
     monkeypatch.setattr(shared, "preview_enabled", lambda: False)
-    assert dash_bt.wake_follows_chat_mode(SimpleNamespace(_others_wrote=False)) is True
-    assert dash_bt.wake_follows_chat_mode(SimpleNamespace(_others_wrote=True)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(False)) is True
+    assert dash_bt.wake_follows_chat_mode(chat(True)) is False
     monkeypatch.setattr(shared, "preview_enabled", lambda: True)
-    assert dash_bt.wake_follows_chat_mode(SimpleNamespace(_others_wrote=False)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(False)) is False
 
 
 def test_rss_relief_stops_the_oldest_job_when_no_job_could_be_measured(monkeypatch, _fresh_store):
@@ -1197,6 +1245,95 @@ def test_a_card_a_timed_yolo_answered_ties_its_job_to_the_grant(monkeypatch, _fr
     assert stopped == []
     assert dash_bt.on_timed_grant_expired(state) == 1
     assert stopped == ["req-yolo"]
+
+
+def _chat_yolo_left(monkeypatch, left: dict[str, int]) -> None:
+    """Chat *key*'s own YOLO has ``left[key]`` seconds (-1: until shutdown); no gateway grant."""
+    monkeypatch.setattr(dash_bt, "_chat_yolo_left", lambda key: left.get(key, 0))
+    monkeypatch.setattr(dash_bt, "_timed_grant_active", lambda: False)
+    monkeypatch.setattr(dash_bt, "_permanent_grant_active", lambda: False)
+
+
+def test_a_card_a_chats_own_yolo_answered_keeps_its_job_running(monkeypatch, _fresh_store):
+    """A card the chat's own timed YOLO swept is that grant's, not an ended gateway grant's."""
+    slot = _slot()
+    slot.messages = [
+        {"role": "permission", "cls": json.dumps({"request_id": "req", "resolved": "yolo"})}
+    ]
+    state = _State(slot)
+    stopped: list[str] = []
+    monkeypatch.setattr(
+        dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
+    )
+    _chat_yolo_left(monkeypatch, {"dashboard:chat-1": 120})
+    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
+    dash_bt.note_card_call(SimpleNamespace(tool_call_id="c", request_id="req"), slot.key)
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job", status=bt.STATUS_RUNNING)
+    _fresh_store.bind("s", "dashboard:chat-1", None)
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job", tool_call_id="c")
+    assert stopped == []
+    assert [t.id for _sid, t in _fresh_store.under_timed_grant()] == ["job"]
+
+
+@pytest.mark.asyncio
+async def test_a_job_a_chats_own_yolo_approved_stops_when_that_yolo_ends(monkeypatch, _fresh_store):
+    """The call the chat's own YOLO approved ties its job to that grant; its end stops it."""
+    from kiro_crew.dashboard import chat_yolo
+
+    state = _State(_slot())
+    stopped: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        dash_bt,
+        "crew_stop",
+        lambda _s, _sid, task, reason, _n: stopped.append((task.id, reason)) or True,
+    )
+    left = {"dashboard:chat-1": 120}
+    _chat_yolo_left(monkeypatch, left)
+    dash_bt.install(state)
+    try:
+        _fresh_store.add_global_listener(dash_bt._on_any_change(state))
+        dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id="c"), True, "dashboard:chat-1")
+        _fresh_store.upsert("s", bt.BACKEND_KAS, "job", status=bt.STATUS_RUNNING)
+        _fresh_store.bind("s", "dashboard:chat-1", None)
+        _fresh_store.upsert("s", bt.BACKEND_KAS, "job", tool_call_id="c")
+        dash_bt._on_chat_yolo_change(state)  # a change that leaves the grant on stops nothing
+        assert stopped == []
+        left.clear()
+        chat_yolo._notify()
+        await async_wait_until(lambda: bool(stopped))
+        assert stopped == [("job", bt.STOP_TRUST_EXPIRED)]
+    finally:
+        dash_bt.uninstall()
+
+
+def test_a_timed_yolo_replaced_by_one_with_no_end_keeps_its_job(monkeypatch, _fresh_store):
+    """A chat's timed YOLO, then the whole gateway's until-shutdown one: YOLO never
+    stopped holding the job, so neither the scope move nor a late call id stops it."""
+    state = _State(_slot())
+    stopped: list[str] = []
+    monkeypatch.setattr(
+        dash_bt, "crew_stop", lambda _s, _sid, task, _r, _n: stopped.append(task.id) or True
+    )
+    left = {"dashboard:chat-1": 120}
+    _chat_yolo_left(monkeypatch, left)
+    _fresh_store.add_global_listener(dash_bt._on_any_change(state))
+    dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id="c"), True, "dashboard:chat-1")
+    dash_bt.note_timed_grant_call(SimpleNamespace(tool_call_id="late"), True, "dashboard:chat-1")
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job", status=bt.STATUS_RUNNING)
+    _fresh_store.bind("s", "dashboard:chat-1", None)
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job", tool_call_id="c")
+    # Whole gateway, until shutdown: the gateway grant is armed, then the chat's ends.
+    monkeypatch.setattr(dash_bt, "_permanent_grant_active", lambda: True)
+    left.clear()
+    dash_bt._on_chat_yolo_change(state)
+    # A job whose call id arrives only now, after the replacement.
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job2", status=bt.STATUS_RUNNING)
+    _fresh_store.upsert("s", bt.BACKEND_KAS, "job2", tool_call_id="late")
+    assert stopped == []
+    # With no YOLO left at all, the job the timed grant approved stops.
+    monkeypatch.setattr(dash_bt, "_permanent_grant_active", lambda: False)
+    dash_bt._on_chat_yolo_change(state)
+    assert stopped == ["job"]
 
 
 @pytest.mark.asyncio

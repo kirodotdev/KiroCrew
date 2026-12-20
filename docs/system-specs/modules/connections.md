@@ -180,7 +180,14 @@ carrying a second policy in the warm engine or dashboard handler.
 A cold mint whose kiro-cli cannot start names the cause for the card. A failure
 with no reason of its own records the coarse `mint_<exception type>` (for example
 `mint_acperror`), which the card shows as its generic setup failure. A spawn
-refused with the `kiro_cli_missing` tag records `mint_kiro_cli_missing`. Any
+refused with the `kiro_cli_missing` tag records `mint_kiro_cli_missing`, or
+`mint_saved_sign_in_off` when "Remember MCP sign-ins across sessions"
+(`agent.kas_persist_mcp_sign_in`) is all that kept the Connect off the KAS
+engine (`mint_kas.only_saving_keeps_off_kas`: not pre-registered, an entry the
+engine is sent bare, chats on KAS, persistence off by a healthy read,
+`mcp_grant_kas.persistence_setting`; a degraded config keeps the missing reason), or
+`mint_saved_sign_in_off_local` when `config.local.json` sets that switch, whose
+Settings toggle cannot save over it, so the card names the file and the key. Any
 other such failure of the readiness wait (an `ensure_ready` error, for example,
 or the `_MINT_READY_TIMEOUT_SECONDS` deadline) then asks kiro-cli whether it is
 signed out, through `kiro_prerequisite.kiro_signed_out_confirmed()` (its
@@ -192,8 +199,16 @@ below), and the outcomes of the wait for the server's report,
 `mint_server_failed` and `mint_process_gone`, come after kiro-cli started:
 none of them is asked about, except kiro-cli turning MCP off for the session
 (below). The
-card shows the same `mint_failure_kiro_cli_missing` sentence for the missing and
-the signed-out reason: Connect needs kiro-cli installed and signed in. The
+card shows `mint_failure_kiro_cli_missing` (Connect needs kiro-cli installed and
+signed in) for the signed-out reason only, where kiro-cli is installed. Kiro Crew
+ships no kiro-cli, so the missing reason names no install step: on a card that
+"MCP sign-in by Kiro Crew" would serve (`crewSignInOffered`) it names that
+preview with its link (`mint_failure_turn_on_crew_sign_in`), and otherwise says
+plainly that Kiro Crew cannot sign in to that server on this machine yet
+(`mint_failure_sign_in_unsupported`). `mint_saved_sign_in_off` names the
+"Remember MCP sign-ins across sessions" setting. A pre-registered provider, an
+entry with an `oauth` block or headers, and a chat backend other than KAS have
+no sign-in path without kiro-cli outside that preview (#55278). The
 verdict comes from kiro-cli, never from the error's text: a remote server's own
 401 can sit in the same stderr tail. A failure anywhere else in the mint (the
 spec write, the URL gate) keeps its coarse reason.
@@ -1787,7 +1802,9 @@ guesses an endpoint. Crew registers its own client (`client_name` "Kiro Crew",
 or the entry's `dcr_client_name`) once per card in the vault entry
 `CONNECTIONS_<SLUG>_OAUTH_CLIENT`, with the token auth method the AS lists
 (`none` first), and registers again when the redirect or issuer differs, the
-secret has expired, or after `invalid_client` (the card then asks to reconnect).
+secret has expired, the entry does not decrypt (a vault key that opens no entry
+raises instead, and nothing is written), or after `invalid_client` (the card then
+asks to reconnect).
 Every authorize, token and refresh call sends `resource`; `offline_access` is
 asked for when listed; the callback's `iss` is checked (one that does not parse
 is a mismatch). A pre-registered provider's callback `iss` is checked the same way when its

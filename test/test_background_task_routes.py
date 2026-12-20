@@ -86,6 +86,31 @@ def test_list_with_the_preview_on_shows_the_record_and_actions(wired, monkeypatc
     assert [t["id"] for t in body["tasks"]] == ["j"] and body["wake_paused_until"] is None
 
 
+@pytest.mark.parametrize("route", ["list", "cancel", "cancel_all"])
+def test_a_slot_replaced_while_its_binding_is_read_answers_not_found(
+    wired, monkeypatch, _fresh_store, route
+):
+    """The jobs check awaits a binding read: a chat reopened under the key meanwhile is
+    another session, and nothing of it is read for the request admitted on the first."""
+    state, slot = wired
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+
+    def _reopened_meanwhile(_key: str, _agent: str) -> bool:
+        state._slots[slot.key] = _slot(slot.key)
+        return True
+
+    monkeypatch.setattr(bt, "chat_gets_jobs", _reopened_meanwhile)
+    match = {"slot": slot.key, "task_id": "j"}
+    handler = {
+        "list": routes.api_background_tasks,
+        "cancel": routes.api_background_task_cancel,
+        "cancel_all": routes.api_background_task_cancel_all,
+    }[route]
+    resp = asyncio.run(handler(_request(state, "/x", match)))
+    assert resp.status == 404
+
+
 def test_list_says_why_a_chat_that_is_not_plain_gets_no_jobs(wired, monkeypatch):
     state, slot = wired
     monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
@@ -94,6 +119,32 @@ def test_list_says_why_a_chat_that_is_not_plain_gets_no_jobs(wired, monkeypatch)
         asyncio.run(routes.api_background_tasks(_request(state, "/x", {"slot": slot.key})))
     )
     assert body["enabled"] is False and body["unavailable_reason"]
+    # Workers, conductors and a Bot's own thread get jobs, so the reason never says
+    # they are left out.
+    assert "workers" not in body["unavailable_reason"]
+
+
+def test_the_reason_beside_a_restored_job_claims_nothing_about_the_list(
+    wired, monkeypatch, _fresh_store
+):
+    """A chat that gets no jobs (a Bot thread after a restart) still lists the job a
+    gateway stop interrupted, so its reason says why no new job starts, nothing else."""
+    state, slot = wired
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    monkeypatch.setattr(bt, "chat_gets_jobs", lambda _k, _a: False)
+    state.provider = None
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("", ""))
+    _fresh_store.restore_interrupted(
+        {"dashboard:chat-1": [{"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}]}
+    )
+    body = _json(
+        asyncio.run(routes.api_background_tasks(_request(state, "/x", {"slot": slot.key})))
+    )
+    assert [(t["id"], t["status"]) for t in body["tasks"]] == [("j", bt.STATUS_OUTCOME_UNKNOWN)]
+    reason = body["unavailable_reason"].lower()
+    assert reason and "list" not in reason and "shows" not in reason
+    # Nor a promise of when jobs turn on: that depends on how the session starts.
+    assert "next message" not in reason and "when" not in reason
 
 
 def test_output_lines_are_redacted_and_the_poll_is_rate_capped(wired, monkeypatch, _fresh_store):
@@ -175,6 +226,87 @@ def test_cancel_asks_the_engine_to_stop_the_job_and_reports_its_answer(
     assert resp.status == 202
     assert sent == [(bt.METHOD_JOB_CANCEL, {"jobId": "j"})]
     assert _json(resp)["results"] == [{"job_id": "j", "was_running": True, "confirmed": True}]
+
+
+def test_cancel_all_sends_one_all_true_cancel_and_reports_each_job(
+    wired, monkeypatch, _fresh_store
+):
+    """Stop all is one ``_kiro/job/cancel`` with ``all: true``: KAS stops every job
+    running when it arrives, also one the dashboard has not listed yet."""
+    state, slot = wired
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    sent: list[tuple[str, dict]] = []
+
+    async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
+        sent.append((method, params))
+        return {
+            "jobs": [
+                {"jobId": "j1", "wasRunning": True, "confirmed": True},
+                {"jobId": "j2", "wasRunning": True, "confirmed": False},
+            ]
+        }
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    resp = asyncio.run(
+        routes.api_background_task_cancel_all(_request(state, "/x", {"slot": slot.key}))
+    )
+    assert resp.status == 202
+    assert sent == [(bt.METHOD_JOB_CANCEL, {"all": True})]
+    assert _json(resp)["results"] == [
+        {"job_id": "j1", "was_running": True, "confirmed": True},
+        {"job_id": "j2", "was_running": True, "confirmed": False},
+    ]
+
+
+def test_cancel_all_refuses_where_one_cancel_would(wired, monkeypatch, _fresh_store):
+    """The preview off, a backend without cancel, no session and an engine error each
+    answer as the one-task cancel does, and none of them reaches the engine."""
+    state, slot = wired
+    sent: list[Any] = []
+
+    async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
+        sent.append(params)
+        raise bt.JobCallError("no")
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+
+    def status() -> tuple[int, str]:
+        resp = asyncio.run(
+            routes.api_background_task_cancel_all(_request(state, "/x", {"slot": slot.key}))
+        )
+        return resp.status, _json(resp).get("code", "")
+
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
+    assert status() == (409, "background_jobs_off")
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_CLAUDE))
+    assert status() == (409, "action_unsupported")
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("", bt.BACKEND_KAS))
+    assert status() == (503, "no_session")
+    assert sent == []
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_KAS))
+    assert status() == (502, "engine_refused")
+
+
+def test_a_stop_the_engine_never_answered_says_so(wired, monkeypatch, _fresh_store):
+    """An engine that does not answer in time is not an empty result: both stop routes
+    name it, so the dashboard can show that the stop was never confirmed."""
+    state, slot = wired
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+
+    async def call(_p: Any, _m: str, _params: dict, _t: float) -> dict:
+        raise bt.JobCallError("slow", timed_out=True)
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    one = asyncio.run(
+        routes.api_background_task_cancel(_request(state, "/x", {"slot": slot.key, "task_id": "j"}))
+    )
+    every = asyncio.run(
+        routes.api_background_task_cancel_all(_request(state, "/x", {"slot": slot.key}))
+    )
+    assert (one.status, _json(one)) == (202, {"task_id": "j", "results": [], "timed_out": True})
+    assert (every.status, _json(every)) == (202, {"results": [], "timed_out": True})
 
 
 def test_move_sends_the_tool_call_and_answers_each_outcome(wired, monkeypatch, _fresh_store):
@@ -419,3 +551,94 @@ def test_a_launched_claude_shell_is_listed_as_running(wired, monkeypatch, _fresh
         ("t", bt.STATUS_RUNNING, bt.BACKEND_CLAUDE)
     ]
     assert _fresh_store.tasks("sid-1")[0].status == bt.STATUS_LAUNCHED
+
+
+def _wake_wired(monkeypatch, state: Any, slot: Any, *, agent_started: bool) -> list[dict]:
+    """*slot* runs a turn (the agent's own when *agent_started*); the stops it takes."""
+    from kiro_crew.dashboard import chat_handlers, mate_thread_wakes, stop_report_hold
+
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    slot.running = True
+    slot._turn_agent_started = agent_started
+    slot._turn_kas_wake_sid = "sid-1" if agent_started else ""
+    slot._queue = [{"content": "queued prompt"}]
+    slot._stop_generation, slot._stop_state = 0, "idle"
+
+    async def body(_request: Any, max_bytes: Any = None, **_kw: Any) -> tuple[Any, Any]:
+        return {"wake": True}, None
+
+    monkeypatch.setattr(chat_handlers, "read_bounded_json", body)
+    stops: list[dict] = []
+
+    async def stop(_state: Any, _slot: Any, **kw: Any) -> dict:
+        stops.append(kw)
+        return {"ok": True}
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", stop)
+    monkeypatch.setattr(chat_handlers, "_cancel_target", lambda _s: "sid-key")
+    monkeypatch.setattr(stop_report_hold, "hold", lambda _st, _sl: None)
+    monkeypatch.setattr(
+        mate_thread_wakes, "hold_after_stop", lambda _st, _sl: stops.append({"held": True})
+    )
+    return stops
+
+
+def test_stop_all_stops_the_agents_turn_once_and_never_as_a_hard_stop(
+    wired, monkeypatch, _fresh_store
+):
+    """``wake: true`` stops the running turn the agent started, in the same request,
+    with the escalation withheld: a Stop already pending does not become a hard kill
+    that would discard the chat's queue."""
+    state, slot = wired
+    stops = _wake_wired(monkeypatch, state, slot, agent_started=True)
+    seen_by_engine: list[int] = []
+
+    async def call(_p: Any, _m: str, _params: dict, _t: float) -> dict:
+        await asyncio.sleep(0)
+        # The turn is stopped without waiting on the engine's (slow) job answer.
+        seen_by_engine.append(len(stops))
+        return {"jobs": []}
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    resp = asyncio.run(
+        routes.api_background_task_cancel_all(_request(state, "/x", {"slot": slot.key}))
+    )
+    assert (resp.status, _json(resp)) == (202, {"results": [], "wake_stopped": True})
+    assert stops == [
+        {"held": True},
+        {"cancel_key": "sid-key", "source": "dashboard:background_tasks", "escalate": False},
+    ]
+    assert seen_by_engine == [2]
+
+
+def test_stop_all_leaves_a_persons_turn_alone_and_needs_no_job_cancel_for_the_wake(
+    wired, monkeypatch, _fresh_store
+):
+    """A queued prompt that took over once the agent's turn ended is not stopped; and
+    an engine that cannot cancel a job still stops the agent's turn, with no engine call."""
+    state, slot = wired
+    stops = _wake_wired(monkeypatch, state, slot, agent_started=False)
+    sent: list[Any] = []
+
+    async def call(_p: Any, _m: str, params: dict, _t: float) -> dict:
+        sent.append(params)
+        return {"jobs": []}
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    resp = asyncio.run(
+        routes.api_background_task_cancel_all(_request(state, "/x", {"slot": slot.key}))
+    )
+    assert _json(resp) == {"results": [], "wake_stopped": False} and stops == []
+    # On KAS another turn the agent started is not a job's wake either.
+    slot._turn_agent_started = True
+    resp = asyncio.run(
+        routes.api_background_task_cancel_all(_request(state, "/x", {"slot": slot.key}))
+    )
+    assert _json(resp) == {"results": [], "wake_stopped": False} and stops == []
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-1", bt.BACKEND_CLAUDE))
+    sent.clear()
+    resp = asyncio.run(
+        routes.api_background_task_cancel_all(_request(state, "/x", {"slot": slot.key}))
+    )
+    assert (resp.status, _json(resp)) == (202, {"results": [], "wake_stopped": True})
+    assert sent == [] and len(stops) == 2

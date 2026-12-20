@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """check_harness_parity.py — keep the Kiro harness first-class on lines a change adds.
 
-Kiro Crew drives one first-class agent harness, ``kiro-cli``
-(``ACP_BACKEND_KIRO``, spelled ``""``), plus adapted ones: the
-``ACP_BACKEND_CLAUDE`` seam, KAS, and whatever a bring-your-own adapter
-registers next. An added harness may only adapt itself to the seams the Kiro
-harness already runs through; it may not move, widen, or generalize them.
+Kiro Crew drives one first-class agent harness, KAS on Kiro Crew's own engine
+(``ACP_BACKEND_KAS``; the removed Kiro CLI harness's stored ``"kiro"`` reads as
+KAS, per the docs/decisions entry that drops kiro-cli), plus adapted ones: the
+``ACP_BACKEND_CLAUDE`` seam and whatever a bring-your-own adapter registers
+next. An added harness may only adapt itself to the seams the Kiro harness
+already runs through; it may not move, widen, or generalize them.
 
 The defect class this gate catches is *silent capture*: a call site that spells
 "this is Kiro" as the ABSENCE of another harness. It reads correctly with two
@@ -567,6 +568,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
         "standard ACP: session/cancel naming a subagents-form child that granted cancel"
     ),
     "ACP_BACKENDS_TOOL_TITLE_REFINEMENT": "standard ACP: a tool_call_update's title",
+    "ACP_BACKENDS_SETTLED_TOOL_CALL": "standard ACP: a tool_call's own terminal status",
     "ACP_BACKENDS_COMPACTION_SUMMARY": (
         "standard ACP: compaction_summary_chunk and a completed compaction_update's summary"
     ),

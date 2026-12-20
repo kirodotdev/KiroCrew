@@ -686,15 +686,24 @@ def _self_protection_floor_hit(
     # A Windows backslash path to the CLI (``.\kirocrew.exe restart``) is judged again with
     # those backslashes read as ``/``, only once the line as written refused nothing.
     # Each escape reading of the command as submitted is judged as well (``escape_views``).
+    # Each reading is paired with the text it lower-cases, where there is one, so a
+    # ``python -`` body's declared codec decodes the bytes as submitted.
     readings = (
-        lower,
-        _argv._with_backslash_path_separators(lower),
-        *(view.lower() for view in escape_views(raw_text)),
+        (lower, raw_text),
+        (_argv._with_backslash_path_separators(lower), None),
+        *((view.lower(), view) for view in escape_views(raw_text)),
     )
-    for text in dict.fromkeys(readings):
-        for rule_id, predicate in floors:
-            if predicate(text):
-                return rule_id, None
+    first: "dict[str, str | None]" = {}
+    for text, submitted in readings:
+        first.setdefault(text, submitted)  # the first pairing of a text wins, in order
+    for text, submitted in first.items():
+        token = _argv._SUBMITTED_TEXT.set(submitted)
+        try:
+            for rule_id, predicate in floors:
+                if predicate(text):
+                    return rule_id, None
+        finally:
+            _argv._SUBMITTED_TEXT.reset(token)
     return None
 
 
@@ -1018,7 +1027,13 @@ def is_denied(
             ungated_pattern = _rules._GIT_PUBLISH_FLOOR_BY_ID.get(
                 "git-publish-push-brace-expansion-refspec", _argv._GIT_PUBLISH_DENY_LABEL
             )
-            _emit_deny_event(tool_name, ungated_pattern, lower)
+            _emit_deny_event(
+                tool_name,
+                ungated_pattern,
+                lower,
+                rule="git-publish-target-unverifiable",
+                component="git-publish-floor",
+            )
             return _reason(
                 ungated_pattern,
                 "Matched structurally on the command's argv, not by the pattern text above: "
@@ -1050,7 +1065,13 @@ def is_denied(
                     "have drifted apart.",
                     tag,
                 )
-                _emit_deny_event(tool_name, fallback, lower)
+                _emit_deny_event(
+                    tool_name,
+                    fallback,
+                    lower,
+                    rule="git-publish-tag-unresolved",
+                    component="git-publish-floor",
+                )
                 return _reason(
                     fallback,
                     "A protected-branch push shape was recognised but its rule "
@@ -1071,7 +1092,9 @@ def is_denied(
             # actual toggle identity, so it tells the operator exactly which row to
             # switch off; the regex stays available on the note line below, which
             # the chip parser deliberately ignores.
-            _emit_deny_event(tool_name, gated_pattern, lower)
+            _emit_deny_event(
+                tool_name, gated_pattern, lower, rule=tag, component="git-publish-floor"
+            )
             note = _rules._GIT_PUBLISH_FLOOR_NOTES.get(tag, "")
             return _reason(
                 tag,
@@ -1120,7 +1143,7 @@ def is_denied(
         # bare identifier reads as a false explanation.  An ungated hit reports
         # its id.
         refusal_key = floor_pattern if floor_pattern is not None else rule_id
-        _emit_deny_event(tool_name, refusal_key, lower)
+        _emit_deny_event(tool_name, refusal_key, lower, rule=rule_id, component="argv-floor")
         note = _rules._SELF_PROTECTION_FLOOR_NOTES.get(rule_id, "")
         if refused_for_case_names(rule_id, tool_name, floor_enabled):
             note += _diag.CASE_NAME_HINT
@@ -1152,7 +1175,7 @@ def is_denied(
         for kind in sorted(rm_targets & _rm.RM_UNGATED_FLOOR_IDS.keys()):
             floor_id = _rm.RM_UNGATED_FLOOR_IDS[kind]
             # The raw input, not ``lower``: see the audit note below.
-            _emit_deny_event(tool_name, floor_id, tool_name)
+            _emit_deny_event(tool_name, floor_id, tool_name, rule=floor_id, component="argv-floor")
             return _reason(floor_id, note, rule=floor_id, component="argv-floor")
     # ── Pattern passes (shared with the synthesized tier's ``segments=True``) ──
     # The shipped ``rm -rf /.*`` and ``rm -rf ~.*`` rows match every path under the root
@@ -1210,7 +1233,7 @@ def is_denied(
         if waive(pattern):
             argv_enabled = argv_enabled - {pattern}
             continue
-        _emit_deny_event(tool_name, pattern, tool_name)
+        _emit_deny_event(tool_name, pattern, tool_name, rule=argv_rule_id, component="argv-floor")
         return _reason(
             pattern,
             _argv_rules.ARGV_RULE_NOTE,
@@ -1545,7 +1568,13 @@ def _split_segments(command_lower: str) -> list[str]:
 
 
 def _emit_deny_event(
-    tool_name: str, deny_pattern: str, segment: str, raw_segment: str = ""
+    tool_name: str,
+    deny_pattern: str,
+    segment: str,
+    raw_segment: str = "",
+    *,
+    rule: str = "",
+    component: str = "",
 ) -> None:
     """Emit a SEL audit event when a command is denied.
 
@@ -1563,6 +1592,12 @@ def _emit_deny_event(
     ``operation``; this pins WHICH segment of it normalized into the match, which
     a multi-segment command otherwise leaves the reader to re-derive.  Omitted
     when the two are equal, so an ordinary denial's event does not grow.
+
+    *rule* and *component* are set only by the argv-structural floors, the same two
+    values their refusal text carries as its diagnostic line.  Such a floor refuses
+    on the shape of the command, so *deny_pattern* is a catalog regex the input does
+    not match; without them the row names a cause the reader can disprove.  A
+    pattern-tier denial leaves both out, its *deny_pattern* being the cause.
 
     Best-effort: SEL logging failures are logged at WARNING and do not
     affect the deny decision (denials are inherently fail-closed; the
@@ -1586,6 +1621,9 @@ def _emit_deny_event(
         }
         if raw_segment and raw_segment != segment:
             metadata["raw_segment"] = _audit_clip(raw_segment)
+        if rule and component:
+            metadata["rule"] = rule
+            metadata["component"] = component
         sel.log(
             SecurityEvent(
                 event_id=uuid.uuid4().hex[:16],

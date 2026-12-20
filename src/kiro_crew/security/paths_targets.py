@@ -55,6 +55,7 @@ from .paths_resolver import (
     _resolved_forms_bounded,
     _resolved_spellings_inline,
     _run_resolution_bounded,
+    _spelling_joins,
     _stall_prefix,
     _trim_windows_name_ends,
     gate_expands_spelling,
@@ -147,15 +148,13 @@ def _spelling_forms(
     """The candidate forms of one expanded spelling (see :func:`_candidate_forms`)."""
     # Fold before resolving (a ``\\?\`` spelling would skip resolution as UNC-shaped);
     # the raw spelling stays a lexical candidate, so folding only adds candidates.
-    expanded = _fold_windows_alias(raw)
-
+    # The namespace-only fold ``unfolded`` stays a candidate too (see _spelling_joins).
     # Anchor a relative input against the supplied workspace dir so it resolves
     # to the real file rather than the gateway's CWD.  Absolutize base_dir
     # itself first — if a caller passes a relative base_dir, os.path.join would
     # re-anchor against the process CWD (the very thing the parameter exists to
     # avoid), giving zero protection when CWD is unrelated to the workspace.
-    if base_dir and not os.path.isabs(expanded):
-        expanded = os.path.join(os.path.abspath(base_dir), expanded)
+    expanded, unfolded = _spelling_joins(raw, base_dir)
 
     # Build the candidate forms.  Symlink-resolved forms defeat a link bypass;
     # the lexical forms are the fail-safe fallback when resolution FAILS
@@ -165,17 +164,19 @@ def _spelling_forms(
     # A resolution that does not COMPLETE raises PathResolutionStalled through
     # here, and every gate turns that into a refusal: no lexical-only matching
     # of a path whose canonical form is unknown.
-    candidates: set[str]
-    if resolve_inline:
-        candidates = _resolved_spellings_inline(expanded)
-    else:
-        candidates = set() if pre_resolved else _resolved_forms_bounded(expanded)
-    candidates.add(os.path.normpath(expanded))
-    candidates.add(expanded)
+    candidates: set[str] = set()
+    for form in dict.fromkeys((expanded, unfolded)):
+        if resolve_inline:
+            candidates |= _resolved_spellings_inline(form)
+        elif not pre_resolved:
+            candidates |= _resolved_forms_bounded(form)
+    candidates.update((os.path.normpath(expanded), expanded, os.path.normpath(unfolded), unfolded))
     if raw != expanded:
         candidates.update((os.path.normpath(raw), raw))
-    # Win32 drops a final name's trailing dots and spaces on open, so judge each form trimmed too.
-    candidates.update([_trim_windows_name_ends(form) for form in candidates])
+    # Fold again (a loopback-share CWD or base_dir shows only here); trim the name ends Win32 drops.
+    candidates.update([_fold_windows_alias(form) for form in candidates])
+    trims = [_trim_windows_name_ends(f, loopback=lb) for f in candidates for lb in (True, False)]
+    candidates.update(trims)
     return candidates
 
 

@@ -600,7 +600,7 @@ class _MemorySectionNotObject(Exception):
 
 async def api_memory_settings(request: web.Request) -> web.Response:
     """GET/PUT /api/memory/settings — memory consolidation config."""
-    from kiro_crew.config.memory_sections import pinned_memory_mode_from
+    from kiro_crew import pinned_memory
 
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if request.method == "PUT":
@@ -719,7 +719,8 @@ async def api_memory_settings(request: web.Request) -> web.Response:
             "history_idle_hours": cfg.memory.history_idle_hours,
             "history_max_days": cfg.memory.history_max_days,
             "migrated": cfg.memory.migrated,
-            "pinned_memory": pinned_memory_mode_from(getattr(cfg.memory, "pinned_memory", None)),
+            # The runtime's reading, so a half-read config shows off here too.
+            "pinned_memory": pinned_memory.effective_mode(cfg),
         }
     )
 
@@ -1712,6 +1713,7 @@ async def api_memory_graph(request: web.Request) -> web.Response:
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.memory_embeddings import (  # noqa: F401
         _MODEL_LOAD_TIMEOUT_SECS,
+        _PIP_OWN_LINE_STARTS,
         _PIP_STDERR_LOG_CHARS,
         _SETUP_STEP_LEGACY,
         _STORE_OPEN_TIMEOUT_SECS,
@@ -1722,6 +1724,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _faiss_install_lock,
         _ollama_provider_refusal,
         _open_unopened_stores,
+        _pip_reason_line,
+        _pip_verdict,
         _probe_model_path,
         _redact_pip_stderr,
         _store_progress_adapter,

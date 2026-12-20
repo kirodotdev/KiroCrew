@@ -105,17 +105,52 @@ export const PREVIEW_ARTIFACT_DEPLOY = `${PREVIEW_FLAG_PREFIX}artifact-deploy`
 export const PREVIEW_BRIDGE_APPROVALS = `${PREVIEW_FLAG_PREFIX}bridge-approvals`
 
 /**
- * Channel servers (Slack v2): chat apps served as channel MCP servers to the Bots
- * named in `channel_servers.servers` (`kiro_crew/channel_host`). Server-only: the
- * gateway reads `dashboard.feature_previews.channel_servers` once at start, so a
- * change needs a gateway restart and nothing in the dashboard reads this key.
- * Default OFF, and OFF starts no channel server; the built-in channels work as
- * before either way.
+ * MCP events: the base every native MCP integration needs. For a Bot whose harness
+ * has no MCP events, a server in the Bot's kit that offers them wakes the Bot, for
+ * each subscription `channel_servers.auto_event_subscriptions` lists
+ * (`kiro_crew/channel_host/auto_boot.py`). It knows no chat app. Server-only and
+ * read at gateway start. Default OFF, and OFF runs nothing.
  */
-export const PREVIEW_CHANNEL_SERVERS = `${PREVIEW_FLAG_PREFIX}channel-servers`
+export const PREVIEW_MCP_EVENTS = `${PREVIEW_FLAG_PREFIX}mcp-events`
 
-/** The config doc's Channel servers section: how to add a bot, linked from the row. */
-export const CHANNEL_SERVERS_DOC = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#channel-servers'
+/**
+ * Slack v2: chat apps served as channel MCP servers to the Bots named in
+ * `channel_servers.servers` (`kiro_crew/channel_host`), plus Slack v2's control
+ * plane here. Requires {@link PREVIEW_MCP_EVENTS} (`PREVIEW_REQUIRES`). Server-only:
+ * the gateway reads `dashboard.feature_previews.slack_v2` once at start, so a change
+ * needs a gateway restart. Default OFF, and OFF starts no channel server; the
+ * built-in channels work as before either way.
+ */
+export const PREVIEW_SLACK_V2 = `${PREVIEW_FLAG_PREFIX}slack-v2`
+
+/**
+ * Bot messaging: channels in the Bot list where the owner and Bots talk
+ * (`channel_host/bot_messaging.py`). The gateway reads
+ * `dashboard.feature_previews.bot_messaging` to start the chat server and its event
+ * delivery (at start; it needs no other preview, {@link PREVIEW_MCP_EVENTS} included),
+ * answer its `/v1/crew/bot-messaging` routes and grant its tools; the Bot page reads this
+ * key to show the Channels section. Default OFF.
+ */
+export const PREVIEW_BOT_MESSAGING = `${PREVIEW_FLAG_PREFIX}bot-messaging`
+
+/**
+ * Previews that work only while each preview they name is on. The person turns
+ * the prerequisite on; nothing turns it on for them, and a dependent whose
+ * prerequisite is off keeps its saved value but is off (its switch is disabled
+ * and says what it needs). `FEATURE_PREVIEW_REQUIRES` in
+ * `config/sections_dashboard.py` is the gateway's copy, pinned equal to this one.
+ */
+export const PREVIEW_REQUIRES: Readonly<Record<string, readonly string[]>> = {
+  [PREVIEW_SLACK_V2]: [PREVIEW_MCP_EVENTS],
+}
+
+/** The prerequisites of *flag* that are off, by the *isOn* reading. */
+export function previewMissing(flag: string, isOn: (flag: string) => boolean): string[] {
+  return (PREVIEW_REQUIRES[flag] ?? []).filter(req => !isOn(req))
+}
+
+/** The config doc's Slack v2 section: how to add a bot, linked from the row. */
+export const SLACK_V2_DOC = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#channel-servers'
 
 /**
  * Creating a chat that RUNS ON a connected remote crew — the "New chat on crew"
@@ -314,6 +349,17 @@ export const PREVIEW_USAGE_LIMIT_WINDOWS = `${PREVIEW_FLAG_PREFIX}usage-limit-wi
 export const PREVIEW_USAGE_LIMIT_PAUSE = `${PREVIEW_FLAG_PREFIX}usage-limit-pause`
 
 /**
+ * Background compaction (KAS): on KAS dashboard chats (not cron chats) the
+ * conversation summary is written in the background before the context fills up,
+ * and the chat moves to a fresh session between two turns; Crew's own threshold
+ * compaction does not run on those chats. Server-only: the gateway reads
+ * `dashboard.feature_previews.background_compaction` through
+ * `edition_locks.preview_on("background_compaction")`. Default OFF, and OFF is
+ * compaction as before.
+ */
+export const PREVIEW_BACKGROUND_COMPACTION = `${PREVIEW_FLAG_PREFIX}background-compaction`
+
+/**
  * Worker guidance for conductor chats (rfc-conductor-worker-profiles.md v0): named
  * text files under `~/.kiro/crew/workers/` and `<workspace>/.kiro/crew/workers/`
  * that a conductor hands one kind of worker, and `conductor.md` rules after the
@@ -399,11 +445,13 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_SESSION_ENVIRONMENTS,
   PREVIEW_EXPLORE,
   PREVIEW_CREW_OAUTH,
+  PREVIEW_BOT_MESSAGING,
   PREVIEW_DASHBOARD_STALE_FIELDS,
   PREVIEW_SESSION_HARNESS,
   PREVIEW_DASHBOARD_STALE_WAKE,
   PREVIEW_BRIDGE_APPROVALS,
-  PREVIEW_CHANNEL_SERVERS,
+  PREVIEW_MCP_EVENTS,
+  PREVIEW_SLACK_V2,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_KAS_BACKGROUND_JOBS,
@@ -419,6 +467,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_USAGE_LIMIT_WINDOWS,
   PREVIEW_CREW_API_DATA,
   PREVIEW_USAGE_LIMIT_PAUSE,
+  PREVIEW_BACKGROUND_COMPACTION,
 ]
 
 /**

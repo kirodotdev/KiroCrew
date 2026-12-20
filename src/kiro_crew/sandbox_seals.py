@@ -231,6 +231,41 @@ def _resolved_kiro_hooks_targets() -> list[str]:
     return list(dict.fromkeys(spellings))
 
 
+# The link warnings this process has logged. Every plan build (each chat, cron and
+# subagent spawn) reads the hooks and run-later folders again, so an unchanged link is
+# reported once. At most ``_LINK_WARNED_MAX`` are kept, the least recent forgotten first,
+# so a link repointed on every dotfiles update cannot grow the record without bound.
+_LINK_WARNED: dict[tuple[str, ...], None] = {}
+_LINK_WARNED_MAX = 512
+
+
+def _warn_link_once(message: str, *paths: str, key: tuple[str, ...] = ()) -> None:
+    """Log a link *message* naming *paths* at WARNING the first time this process meets
+    it, then at DEBUG.
+
+    The paths are passed as they are on disk and shown through ``safe_terminal_line``.
+    The repeat check keys on them before that cut, plus *key* (what the message does not
+    name, such as the file a link reaches), so a changed link warns again. A warning the
+    sandbox logger would drop is not recorded, so it still warns once the level allows.
+    """
+    if not logger.isEnabledFor(logging.WARNING):
+        return
+    situation = (message, *paths, *key)
+    seen = _LINK_WARNED.pop(situation, False) is None
+    # Insertion order is recency: the first key is the least recent.
+    _LINK_WARNED[situation] = None
+    while len(_LINK_WARNED) > _LINK_WARNED_MAX:
+        # Plans are also built on worker threads, so another build can drop the same
+        # oldest key first, or change the record between ``iter`` and ``next``.
+        with contextlib.suppress(KeyError, RuntimeError, StopIteration):
+            del _LINK_WARNED[next(iter(_LINK_WARNED))]
+    logger.log(
+        logging.DEBUG if seen else logging.WARNING,
+        message,
+        *(safe_terminal_line(path) for path in paths),
+    )
+
+
 def _linked_kiro_hook_files(
     folders: list[str],
     walk: Callable[[str], list[str]],
@@ -276,11 +311,12 @@ def _linked_kiro_hook_files(
     * Each chain is walked with *walk* (``sandbox_workspace._resolution_entries``: every
       entry a name's resolution steps on, passed in because it lives above this module).
       A chain that ends at a missing file, a loop or a non-file through a link outside
-      the folder is logged. Every link outside the folder on the chain is returned in
-      *links* whatever the chain ends at, so the agent cannot break the chain with a
-      hook file of its own: Seatbelt denies writing each one, and the namespace launcher
-      pins each link itself without following it. That launcher seals only a file that
-      exists, so there a missing target can still be created (a known limit).
+      the folder is logged, naming which, once per process. Every link outside the
+      folder on the chain is returned in *links* whatever the chain ends at, so the
+      agent cannot break the chain with a hook file of its own: Seatbelt denies writing
+      each one, and the namespace launcher pins each link itself without following it.
+      That launcher seals only a file that exists, so there a missing target can still
+      be created (a known limit).
     * A hook file, or the file a hook link reaches, with a second hard link is logged:
       its other name cannot be found to seal, so it stays writable (a known limit).
 
@@ -288,6 +324,36 @@ def _linked_kiro_hook_files(
     """
     # Call-time import, so the facade's census of this module's names is unchanged.
     from kiro_crew.project_mcp_files import _sealable
+
+    def end_warning(path: str) -> str:
+        # Why the chain of the link *path* cannot be sealed as a file, as the kernel
+        # opens it, so the person can tell which cause applies.
+        try:
+            os.stat(path)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return (
+                    "%s links to %s, which loops or passes the kernel's link limit; "
+                    "the links on the way are guarded, nothing is sealed for it"
+                )
+            if exc.errno == errno.ENOTDIR:
+                return (
+                    "%s links to %s through a name on the way that is not a folder; the "
+                    "links on the way are guarded, nothing is sealed for it"
+                )
+            if exc.errno != errno.ENOENT:
+                return (
+                    "%s links to %s, which cannot be read; the links on the way are "
+                    "guarded, nothing is sealed for it"
+                )
+            return (
+                "%s links to %s, which does not exist; the links on the way are guarded, "
+                "the Linux seal binds only a file that exists"
+            )
+        return (
+            "%s links to %s, which is not a file (a device, fifo, socket or folder); the "
+            "links on the way are guarded, nothing is sealed for it"
+        )
 
     def is_dir(entry: os.DirEntry[str]) -> bool:
         # A name that cannot be followed (a link loop) reads as not a folder, so one bad
@@ -345,14 +411,13 @@ def _linked_kiro_hook_files(
                         # The hook name is checked by the kernel too: it gives up after
                         # 40 links where ``os.path.realpath`` does not, and the Linux seal
                         # refuses the spawn on a name it cannot open.
-                        sealable = _sealable(path) and _sealable(resolved)
+                        seal = "link target seal"
+                        sealable = _sealable(path, seal=seal) and _sealable(resolved, seal=seal)
                         if not exists or (outside_way and not sealable):
-                            logger.warning(
-                                "%s links to %s, which does not exist, loops or is "
-                                "not a file; the links on the way are guarded, the Linux "
-                                "seal binds only a file that exists",
-                                safe_terminal_line(path),
-                                safe_terminal_line(resolved),
+                            _warn_link_once(
+                                end_warning(path),
+                                path,
+                                resolved,
                             )
                         if sealable:
                             # The written spelling pins the links before the file, unless
@@ -365,18 +430,18 @@ def _linked_kiro_hook_files(
                     path = resolved
                     info = os.stat(resolved) if os.path.exists(resolved) else info
                 if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
-                    logger.warning(
+                    _warn_link_once(
                         "%s has another hard link; it stays writable through that name",
-                        safe_terminal_line(path),
+                        path,
                     )
             except (OSError, ValueError):
                 continue
             except RecursionError:
                 # ``os.path.realpath`` recurses once per link and does not stop at the
                 # kernel's hop limit, so a chain of a thousand links ends here.
-                logger.warning(
+                _warn_link_once(
                     "%s links through too many names to follow; nothing is sealed for it",
-                    safe_terminal_line(path),
+                    path,
                 )
                 continue
     return (
@@ -831,7 +896,7 @@ def _refuse_if_dangling_symlink(target: str) -> None:
         f"the governance ceiling {safe_terminal_line(target)} is a DANGLING symlink -> "
         f"{_symlink_target_display(target)}. "
         "mount(2) cannot seal it and it would leave the path writable inside the "
-        "sandbox. Remove or repoint it, or lower agent.sandbox to run without the seal "
+        "sandbox. Remove the link, or lower agent.sandbox to run without the seal "
         "deliberately."
     )
 
@@ -862,7 +927,8 @@ def _refuse_if_symlink_leaf(target: str) -> None:
             f"{_symlink_target_display(target)}. The mask would "
             "bind over the link's target, not the name, leaving the leaf replaceable in a "
             "writable parent so a sandboxed process could point the pre-created staging "
-            "directory at a tree it controls. Remove or repoint it."
+            "directory at a tree it controls. Remove the link. To keep what it points at, "
+            "put a real directory at this name instead."
         )
 
 

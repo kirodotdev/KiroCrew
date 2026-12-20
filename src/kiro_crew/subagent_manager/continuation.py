@@ -1428,17 +1428,35 @@ class ContinuationCoordinator(ManagerComponent):
         # inside its deadline. Polling is already this watcher's ownership
         # model; shutdown cancels the manager-owned task, and a terminal run
         # needs no capture to dispatch.
-        while info.timeout_secs == 0 and not info.done and self._manager._default_timeout > 0:
+        # A captured deadline can be 0 (none), so the capture's own mark is read beside
+        # the value: waiting on a nonzero value alone would start this clock at once
+        # while the default is 0, ahead of a run that captures a deadline set meanwhile.
+        while not (info._deadline_captured or info.timeout_secs) and not info.done:
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
         # Re-read each poll: a wait for a usage limit's reset moves ``timeout_secs`` out.
         started = time.monotonic()
-        while (
-            time.monotonic() < started + (info.timeout_secs or self._manager._default_timeout) + 300
-        ):
+        finished_at: float | None = None
+        expired = False
+        while True:
             if info.done and info.id not in self._manager._tasks:
                 break
+            now = time.monotonic()
+            grace = self._manager._FOLLOWUP_TEARDOWN_GRACE_SECS
+            if info.done and finished_at is None:
+                finished_at = now
+            # A run with a deadline is given it plus the grace. A run with none is
+            # waited for as long as it runs (the watcher is manager-owned and
+            # ``cancel_all()`` ends it); once it is done its teardown gets the same
+            # grace, so a task entry that is never popped cannot keep the watcher.
+            window = info.timeout_secs
+            if window:
+                expired = now >= started + window + grace
+            elif finished_at is not None:
+                expired = now >= finished_at + grace
+            if expired:
+                break
             await asyncio.sleep(self._manager._FOLLOWUP_POLL_SECS)
-        else:
+        if expired:
             dropped = list(info.pending_followups)
             logger.warning(
                 "follow_up watcher for %s timed out before the run completed — "

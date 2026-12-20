@@ -39,7 +39,7 @@ const USE_ZOOM = read('hooks/useZoom.ts')
 const SANS_SELECTORS = [':is(html:not([data-font-family]),html[data-font-family="sans"]) [data-lexical-composer]']
 const MONO_SELECTORS = [
   'html[data-font-family="mono"] [data-lexical-composer]',
-  'html:not([data-font-family="opendyslexic"]) [data-lexical-composer] .font-mono',
+  'html:not([data-font-family="opendyslexic"]):not([data-font-family="atkinson"]) [data-lexical-composer] .font-mono',
 ]
 
 /** Split a CSS value on its top-level commas (commas inside `var(...)` stay). */

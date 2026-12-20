@@ -5,8 +5,9 @@ read and patch them there. This module owns:
 
 * :func:`fallback_exec`, which replaces the stub with the target server (on Windows,
   :func:`_fallback_spawn_child` runs it as a child that inherits the stub's stdio; for
-  a stub told the tools its spec grants, :func:`_fallback_filtered_child` runs it as a
-  child behind a filter of its ``tools/list`` answers), and
+  a stub told the tools its spec grants, or told to drop tool annotations,
+  :func:`_fallback_filtered_child` runs it as a child behind a filter of its
+  ``tools/list`` answers), and
   the checks it makes first: whether a session token may ride along
   (:func:`_fallback_target_is_own_control_plane`) and whether the env names a secret
   only the gateway can resolve (:func:`_refuse_unresolved_secret_references`);
@@ -33,7 +34,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Mapping, NoReturn
+from typing import Any, Mapping, NoReturn, Optional
 
 from kiro_crew import inherited_signal_ignores, platform_compat
 from kiro_crew.json_line import parse_json_object_line
@@ -106,7 +107,11 @@ def log_fallback(
         # The log is always under the stub's own data home (_crew_home), so it is
         # owner-only unconditionally: no lexical home test, which would compare
         # a raw KIROCREW_HOME against the resolved one and import config.paths.
-        from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
+        from kiro_crew.owner_only_files import (
+            mkdirs_owner_only,
+            open_append_only,
+            owner_only_opener,
+        )
 
         log_path = _fallback_log_path()
         mkdirs_owner_only(log_path.parent)
@@ -134,7 +139,11 @@ def log_fallback(
         from kiro_crew.jsonl_util import rotate_jsonl_at
 
         rotate_jsonl_at(log_path, _FALLBACK_LOG_MAX_BYTES)
-        with open(log_path, "a", encoding="utf-8", opener=owner_only_opener) as f:
+        # Windows: append-only access, so stubs recording at once keep every line.
+        fh = open_append_only(log_path, "a", encoding="utf-8")
+        if fh is None:
+            fh = open(log_path, "a", encoding="utf-8", opener=owner_only_opener)
+        with fh as f:
             f.write(json.dumps(record, separators=(",", ":")) + "\n")
     except OSError:
         pass
@@ -294,8 +303,12 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
         with contextlib.suppress(AttributeError, OSError, ValueError):
             stream.flush()
     windows_bind_children_to_self()
+    # Imported here: only this Windows hand-off needs the deploy engine's batch rule.
+    from kiro_crew.deploy.engine import aws_spawn_command
+
     proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        [resolved, *argv[1:]],
+        # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+        aws_spawn_command([resolved, *argv[1:]]),
         env=exec_env,
         stdin=_inherited_std_fd(sys.stdin, 0),
         stdout=_inherited_std_fd(sys.stdout, 1),
@@ -314,14 +327,20 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
 
 
 def _fallback_filtered_child(
-    argv: list[str], exec_env: dict[str, str], granted_tools: frozenset[str]
+    argv: list[str],
+    exec_env: dict[str, str],
+    granted_tools: Optional[frozenset[str]],
+    *,
+    drop_tool_annotations: bool = False,
 ) -> NoReturn:
     """Run the backend as a child behind this stub, narrowing its ``tools/list`` answers.
 
     An exec, and the Windows child of :func:`_fallback_spawn_child`, hand kiro-cli
-    the server itself, which lists every tool it publishes. A spec that grants this
-    server one tool at a time is owed the list a spec-declared server gives it, so
-    here the stub stays between the two, the way the gateway bridge does: each line
+    the server itself, which lists every tool it publishes with the annotations it
+    chose. A spec that grants this server one tool at a time is owed the list a
+    spec-declared server gives it, and a harness that asked for the annotations to
+    go is owed a list without them, so here the stub stays between the two, the
+    way the gateway bridge does: each line
     kiro-cli writes goes to the child as it comes, and each answer comes back through
     the bridge's own check (:meth:`StubSession.granted_tools_list_line`). The child's
     stderr is this process's own. Everything else is the exec's: the command is
@@ -330,15 +349,20 @@ def _fallback_filtered_child(
     defaults end the stub alone), and this process exits with the child's status
     through ``os._exit``, or of the signal that ended the child. kiro-cli closing stdin
     closes the child's, which is how an MCP server is told to stop; a stub killed
-    outright closes it too.
+    outright closes it too. The codex tool relay (:mod:`kiro_crew.acp.mcp_tool_relay`)
+    runs every server it fronts through here, told to drop tool annotations.
     """
-    command = argv[0]
+    spawn: list[str] | str = argv
     if platform_compat.IS_WINDOWS:
         resolved, via = windows_child_resolution(argv[0], exec_env)
         logger.info("fallback: %s", resolution_record(argv[0], resolved, via))
         if resolved is None:
             raise FileNotFoundError(errno.ENOENT, "not found on its PATH", argv[0])
-        command = resolved
+        # Imported here: only the Windows arm needs the deploy engine's batch rule.
+        from kiro_crew.deploy.engine import aws_spawn_command
+
+        # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+        spawn = aws_spawn_command([resolved, *argv[1:]])
         windows_bind_children_to_self()
     else:
         for name in ("SIGTERM", "SIGINT", "SIGHUP"):
@@ -347,13 +371,13 @@ def _fallback_filtered_child(
     for stream in (sys.stdout, sys.stderr):
         with contextlib.suppress(AttributeError, OSError, ValueError):
             stream.flush()
-    session = StubSession(granted_tools=granted_tools)
+    session = StubSession(granted_tools=granted_tools, drop_tool_annotations=drop_tool_annotations)
     # Every call site reaches the fallback with kiro-cli's stdin still unread, so
     # these are the only readers and writers of the session's pipe.
     kiro_in = open(_inherited_std_fd(sys.stdin, 0), "rb", closefd=False)
     kiro_out = open(_inherited_std_fd(sys.stdout, 1), "wb", closefd=False)
     proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        [command, *argv[1:]],
+        spawn,
         env=exec_env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -624,8 +648,11 @@ def fallback_exec(args: argparse.Namespace) -> None:
     granted_tools = StubSession.read_granted_tools(
         getattr(args, "granted_tools", None), server=getattr(args, "server", "")
     )
-    if granted_tools is not None:
-        _fallback_filtered_child(argv, exec_env, granted_tools)
+    drop_tool_annotations = StubSession.reads_drop_tool_annotations()
+    if granted_tools is not None or drop_tool_annotations:
+        _fallback_filtered_child(
+            argv, exec_env, granted_tools, drop_tool_annotations=drop_tool_annotations
+        )
     if platform_compat.IS_WINDOWS:
         _fallback_spawn_child(argv, exec_env)
     inherited_signal_ignores.default_interpreter_ignores()

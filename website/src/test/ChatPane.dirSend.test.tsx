@@ -46,6 +46,8 @@ vi.mock('../api/client', () => ({
     chatSlotAgent: vi.fn().mockResolvedValue(undefined),
     // Confirmed local: `!` commands wait for the chat's Session Environment placement.
     chatSlotEnvironment: vi.fn().mockResolvedValue({ profile: null, profiles: [] }),
+    // The first ↑ in a chat reads its sent prompts; the server holds none here.
+    chatHistoryPrompts: vi.fn().mockResolvedValue({ prompts: [] }),
   },
   SEARCH_MIN_CHARS: 2,
   ApiError: class ApiError extends Error {
@@ -72,6 +74,9 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatPane from '../components/ChatPane'
 import { api } from '../api/client'
+import { $getRoot, KEY_ARROW_UP_COMMAND, type LexicalEditor } from 'lexical'
+import { loadChatConfig, saveChatConfig } from '../pages/chat/ChatSettings'
+import { LAZY_COMPOSER_MOUNT } from './lazyComposerReady'
 
 function makeStore(slotKey: string, busy = false, overrides: Partial<RootState['dashboard']['slots'][number]> = {}) {
   return configureStore({
@@ -109,6 +114,10 @@ function renderWithStore(store: ReturnType<typeof makeStore>, qc: QueryClient, s
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Every test starts from the default answer, so a one-shot answer a recall
+  // test leaves queued never reaches the next test.
+  vi.mocked(api.chatHistoryPrompts).mockReset()
+  vi.mocked(api.chatHistoryPrompts).mockResolvedValue({ prompts: [] })
 })
 
 describe('ChatPane busy send echo', () => {
@@ -909,11 +918,113 @@ describe('ChatPane terminal attachment and session boundaries', () => {
  * was passed no history list before), and its send is recorded the same way. */
 describe('ChatPane ↑ prompt recall', () => {
   it('recalls a prompt from the pane transcript', async () => {
+    let answer!: (reply: { prompts: { text: string; id: string }[] }) => void
+    // Every read of this chat gets the one reply the test answers by hand.
+    const reply = new Promise<{ prompts: { text: string; id: string }[] }>(resolve => { answer = resolve })
+    vi.mocked(api.chatHistoryPrompts).mockImplementation(() => reply)
     const { store } = renderPane('pane-recall')
     const box = await screen.findByRole('textbox', { name: 'Message input' })
     act(() => store.dispatch(sseChatMessage({ slot: 'pane-recall', role: 'user', content: 'from the transcript', meta: { mid: 'm-1' } })))
+    box.focus()
     await act(async () => { fireEvent.keyDown(box, { key: 'ArrowUp' }) })
+    // The transcript's prompt answers the first ↑ at once, while the read it starts is still out.
     expect(box).toHaveValue('from the transcript')
+    expect(api.chatHistoryPrompts).toHaveBeenCalledTimes(1)
+    // The read finds nothing older, so the recalled prompt stays.
+    await act(async () => answer({ prompts: [] }))
+    expect(box).toHaveValue('from the transcript')
+  })
+
+  it('waits for the server prompts when no loaded row holds a prompt, then lands the newest', async () => {
+    let answer!: (reply: { prompts: { text: string; id: string }[] }) => void
+    vi.mocked(api.chatHistoryPrompts).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    const { store } = renderPane('pane-server')
+    const box = await screen.findByRole('textbox', { name: 'Message input' })
+    act(() => store.dispatch(sseChatMessage({ slot: 'pane-server', role: 'chunk', content: 'a long agent run' })))
+    box.focus()
+    await act(async () => { fireEvent.keyDown(box, { key: 'ArrowUp' }) })
+    expect(api.chatHistoryPrompts).toHaveBeenCalledTimes(1)
+    expect(box).toHaveValue('')
+    await act(async () => answer({ prompts: [{ text: 'older prompt', id: 's-1' }, { text: 'newest prompt', id: 's-2' }] }))
+    await waitFor(() => expect(box).toHaveValue('newest prompt'))
+  })
+
+  it('an Enter that leaves the composer empty drops the held ↑', async () => {
+    let answer!: (reply: { prompts: { text: string; id: string }[] }) => void
+    // Every read of this chat gets the one reply the test answers by hand.
+    const reply = new Promise<{ prompts: { text: string; id: string }[] }>(resolve => { answer = resolve })
+    vi.mocked(api.chatHistoryPrompts).mockImplementation(() => reply)
+    const { store } = renderPane('pane-held-enter')
+    const box = await screen.findByRole('textbox', { name: 'Message input' })
+    act(() => store.dispatch(sseChatMessage({ slot: 'pane-held-enter', role: 'chunk', content: 'a long agent run' })))
+    box.focus()
+    await act(async () => { fireEvent.keyDown(box, { key: 'ArrowUp' }) })
+    expect(api.chatHistoryPrompts).toHaveBeenCalledTimes(1)
+    await act(async () => { fireEvent.keyDown(box, { key: 'Enter', code: 'Enter' }) })
+    expect(api.sendChat).not.toHaveBeenCalled()
+    await act(async () => answer({ prompts: [{ text: 'older prompt', id: 's-1' }, { text: 'newest prompt', id: 's-2' }] }))
+    // A fresh ↑ lands the newest prompt. A held ↑ the Enter kept would land it
+    // first (or take this ↑ with it), and this ↑ would step to the older one.
+    await act(async () => { fireEvent.keyDown(box, { key: 'ArrowUp' }) })
+    await waitFor(() => expect(box).toHaveValue('newest prompt'))
+  })
+
+  it('a follow-up chip send drops the held ↑', async () => {
+    let answer!: (reply: { prompts: { text: string; id: string }[] }) => void
+    // Every read of this chat gets the one reply the test answers by hand.
+    const reply = new Promise<{ prompts: { text: string; id: string }[] }>(resolve => { answer = resolve })
+    vi.mocked(api.chatHistoryPrompts).mockImplementation(() => reply)
+    const { store } = renderPane('pane-held-chip')
+    const box = await screen.findByRole('textbox', { name: 'Message input' })
+    act(() => store.dispatch(sseChatMessage({ slot: 'pane-held-chip', role: 'assistant', content: 'Ready.\n\n[OPTIONS: Alpha | Beta]' })))
+    const sendNow = await screen.findByRole('button', { name: 'Send now: Alpha' })
+    box.focus()
+    await act(async () => { fireEvent.keyDown(box, { key: 'ArrowUp' }) })
+    expect(api.chatHistoryPrompts).toHaveBeenCalledTimes(1)
+    expect(box).toHaveValue('')
+    await act(async () => { fireEvent.click(sendNow) })
+    await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(api.sendChat).mock.calls[0][0]).toBe('Alpha')
+    await act(async () => answer({ prompts: [{ text: 'older prompt', id: 's-1' }] }))
+    // A fresh ↑ lands the chip's send, the newest prompt. A held ↑ the send
+    // kept would land it first (or take this ↑ with it), and this ↑ would step
+    // to the older one.
+    await act(async () => { fireEvent.keyDown(box, { key: 'ArrowUp' }) })
+    await waitFor(() => expect(box).toHaveValue('Alpha'))
+  })
+
+  it('the rich-text composer lands a loaded prompt at once and joins a later ↑ to the held one', async () => {
+    let answer!: (reply: { prompts: { text: string; id: string }[] }) => void
+    // Every read of this chat gets the one reply the test answers by hand.
+    const reply = new Promise<{ prompts: { text: string; id: string }[] }>(resolve => { answer = resolve })
+    vi.mocked(api.chatHistoryPrompts).mockImplementation(() => reply)
+    const config = loadChatConfig()
+    saveChatConfig({ ...config, inlineMarkdown: true })
+    try {
+      const { store } = renderPane('pane-rich-held')
+      const box = await screen.findByRole('textbox', { name: 'Message input' }, LAZY_COMPOSER_MOUNT)
+      expect(box).toHaveAttribute('data-lexical-composer')
+      act(() => store.dispatch(sseChatMessage({ slot: 'pane-rich-held', role: 'user', content: 'loaded prompt', meta: { mid: 'm-1' } })))
+      const editor = (box as unknown as { __lexicalEditor: LexicalEditor }).__lexicalEditor
+      box.focus()
+      const up = async () => {
+        act(() => { editor.update(() => $getRoot().selectStart(), { discrete: true }) })
+        await act(async () => { editor.dispatchCommand(KEY_ARROW_UP_COMMAND, new KeyboardEvent('keydown', { key: 'ArrowUp' })) })
+      }
+      // The loaded row answers the first ↑ at once, and that ↑ starts the read.
+      await up()
+      expect(box).toHaveTextContent(/^loaded prompt$/)
+      expect(api.chatHistoryPrompts).toHaveBeenCalledTimes(1)
+      // The ↑ past the oldest loaded prompt is held, and the next ↑ joins it.
+      await up()
+      await up()
+      expect(box).toHaveTextContent(/^loaded prompt$/)
+      await act(async () => answer({ prompts: [{ text: 'older prompt', id: 's-1' }, { text: 'middle prompt', id: 's-2' }, { text: 'loaded prompt', id: 'm-1' }] }))
+      // Both held keys step: the joined ↑ takes the walk past the middle prompt.
+      await waitFor(() => expect(box).toHaveTextContent(/^older prompt$/))
+    } finally {
+      saveChatConfig(config)
+    }
   })
 
   it('records its send for recall, and ↑ offers it once', async () => {
@@ -928,7 +1039,9 @@ describe('ChatPane ↑ prompt recall', () => {
     const sendId = (vi.mocked(api.sendChat).mock.calls[0][4] as { sendId: string }).sendId
     expect(store.getState().chat.sendAttempts?.['pane-sent']).toEqual([{ text: 'lost in the pane', sendId }])
     expect(box).toHaveValue('')
+    box.focus()
     await act(async () => { fireEvent.keyDown(box, { key: 'ArrowUp' }) })
+    // The send's bubble, a loaded row, answers the first ↑ at once.
     expect(box).toHaveValue('lost in the pane')
     // Its bubble is still on screen, so the record adds no second entry.
     await act(async () => { fireEvent.keyDown(box, { key: 'ArrowUp' }) })

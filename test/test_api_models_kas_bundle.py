@@ -324,19 +324,23 @@ class TestDispatchFromApiModels:
         assert resp.status == 200
         assert [r["model_name"] for r in _body(resp)] == ["auto", "model-x"]
 
-    async def test_kas_through_kiro_cli_still_takes_the_kiro_cli_gate(self):
-        """The relay route is unchanged: the gate runs before any catalog read."""
-        sentinel = web.json_response({"error": "gate", "code": "gate"}, status=503)
+    async def test_a_saved_kas_bundle_off_still_never_reaches_the_kiro_cli_gate(self, ready):
+        """agent.kas_bundle is ignored: KAS runs Crew's own engine, so the kiro-cli
+        gate, its spawn and its narrowing never run whatever the saved value is."""
+        _record({"id": "auto", "rate": 1}, {"id": "model-x", "rate": 2})
 
-        async def _gate(*args, **kwargs):
-            return sentinel
+        async def _must_not_run(*args, **kwargs):
+            raise AssertionError("a kiro-cli step ran on a KAS turn")
 
         with (
             patch.object(agents.KiroCrewConfig, "load", return_value=_cfg(ACP_BACKEND_KAS, False)),
-            patch.object(agents, "reject_if_kiro_unverified", _gate),
+            patch.object(agents, "reject_if_kiro_unverified", _must_not_run),
+            patch.object(agents, "_fetch_kiro_catalog", _must_not_run),
+            patch.object(agents, "_entitled_kiro_models", _must_not_run),
         ):
             resp = await agents.api_models(_request())
-        assert resp is sentinel
+        assert resp.status == 200
+        assert [r["model_name"] for r in _body(resp)] == ["auto", "model-x"]
 
     async def test_the_kiro_backend_with_the_flag_on_still_takes_the_kiro_cli_gate(self):
         sentinel = web.json_response({"error": "gate", "code": "gate"}, status=503)

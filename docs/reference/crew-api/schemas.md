@@ -588,7 +588,7 @@ Type: `mentions`, `all`.
 
 ## ChatItemList
 
-One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed.
+One page of a chat's message and tool call items. Amendment, 2026-12-15, proposed; tool calls amended 2026-12-16, proposed. Row times and tool call ids amended 2026-12-17, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -728,6 +728,14 @@ Type: [MessageItem](schemas.md#messageitem) or [FunctionCallItem](schemas.md#fun
 | `last_id` | string or null | no |  |
 | `has_more` | boolean | yes |  |
 
+## ConversationWorkspace
+
+The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `workdir` | string | yes | An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`). |
+
 ## CreateArtifactRequest
 
 The `webapp` and `dashboard` kinds are not open to third parties.
@@ -762,6 +770,7 @@ Create a helper Bot. The prompt and tools come from a template in the manifest t
 |---|---|---|---|
 | `metadata` | [Metadata](schemas.md#metadata) | no | At most 16 pairs; keys up to 64 characters, values up to 512 (same as OpenAI). |
 | `items` | array of any | no | Initial items are not accepted (they would put a conversation that never happened into history). |
+| `crew` | [ConversationWorkspace](schemas.md#conversationworkspace) | no |  |
 
 ## CreateEntryGrantRequest
 
@@ -795,7 +804,7 @@ Dashboard bell only; the panel always labels it "from \<app name>" and the app c
 
 ## CreateResponseRequest
 
-Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
+Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1007,6 +1016,7 @@ Client-side tool. Needs the `client_tools` capability and must match the tool of
 | `pause` | object or null | no | Only when paused. |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 | `last_used_at` | integer or null | no |  |
+| `rate_limit_per_minute` | integer (at least 1) | no | The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH (request limit amendment, 2026-12-18, proposed). |
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `usage_7d` | array of object | no |  |
 | `monitor` | object | no |  |
@@ -1055,7 +1065,7 @@ The owner's recorded Bot selection, returned by the grants list; GET /v1/crew/bo
 | `decided_by` | object or null | no | Who answered: the kind of caller, never a token (amendment, accepted by a maintainer on 2026-12-02) |
 | `granted_scopes` | array of string | no | Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02) |
 | `granted_entitlements` | array of [Entitlement](schemas.md#entitlement) | no | Only when approved; the entitlements the owner gave, which may be none (proposed amendment, 2026-12-07). |
-| `scope_notices` | object | no | What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global; and that how often an app searches is not limited yet (amendment, 2026-12-16, proposed). |
+| `scope_notices` | object | no | What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list, knowledge:read and memory:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses (amendment, 2026-12-14, proposed), and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). The memory:read text says that with the Global memory switch on the app reads the facts and short conversation summaries that match a search, that a fact or summary that holds a credential, including one inside a link, is withheld whole and other text and links come back as stored, that it never reads a Bot's private memory, the lessons or the memory files, and changes nothing; that the switch is off unless the owner turns it on at approval and needs memory.global (amendment, 2026-12-16, proposed); and that the app can search at most 600 times a minute, its grant's request limit (RFC section 4.3, request limit, proposed 2026-12-18). |
 | `granted_memory` | `read`, `read_write`, `none`, `null` | no | Only when approved; the memory setting given with bots:chat, null when that scope was not given (amendment, accepted by a maintainer on 2026-12-03) |
 | `sample_titles` | array of string | no | Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them, so the owner sees what titles show (amendment, 2026-12-06, proposed). |
 | `granted_chat_titles` | boolean or null | no | Only when approved; whether chat rows carry titles, null when chats:list was not given (amendment, 2026-12-06, proposed) |
@@ -1095,6 +1105,7 @@ The app's view of its own grant: which scopes it has, which Bots it may use, its
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `workspace_roots` | array of string | no | The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `\<workspace root>/apps/\<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed). |
 | `id` | string | yes |  |
 | `object` | `grant` | yes |  |
 | `client_id` | string | yes |  |
@@ -1107,6 +1118,7 @@ The app's view of its own grant: which scopes it has, which Bots it may use, its
 | `pause` | object or null | no | Only when paused: who paused it, a reason a person can read, and when. The app uses it to tell the user why it stopped. |
 | `quota` | [Quota](schemas.md#quota) | no |  |
 | `memory_global` | boolean | no |  |
+| `rate_limit_per_minute` | integer (at least 1) | no | The requests this grant may make in any 60 seconds: 600, or fewer when the owner lowered it with PATCH /v1/crew/owner/grants/{grant_id} (request limit amendment, 2026-12-18, proposed). |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
 
 ## GrantStatus
@@ -1117,9 +1129,9 @@ Type: `active`, `throttled`, `paused`, `revoked`.
 
 ## IncompleteReason
 
-Open enum.
+Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema.
 
-Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`.
+Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`.
 
 ## InputContentPart
 
@@ -1246,6 +1258,16 @@ Arguments and output are summaries only, as in the crew log. A delegated credent
 | `arguments` | string | no | Summary. |
 | `output` | string or null | no | Summary. |
 | `error` | string or null | no |  |
+| `crew` | [McpCallItemCrew](schemas.md#mcpcallitemcrew) | no |  |
+
+## McpCallItemCrew
+
+Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ts` | string or null | no | Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row that opened this call carries (`ts`, ISO 8601), copied unchanged; null when the row has none. |
+| `tool_call_id` | string or null | no | Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The id the engine gave this call (the dashboard row's `meta.tool_call_id`), the key the dashboard gives a tool row's live state; null when the call names none. An engine may number the calls of a later turn afresh, so it is unique only within one turn. |
 
 ## McpTool
 
@@ -1278,6 +1300,15 @@ Content is a string, or a list of content parts: `input_text` (phase 1), `input_
 | `role` | `user`, `assistant`, `developer`, `system` | yes | Amendment, 2026-11-25, accepted by a maintainer on 2026-12-02: `developer` and `system`, the roles an input item can be sent with, so that GET /v1/responses/{response_id}/input_items can list such an item. |
 | `status` | `in_progress`, `completed`, `incomplete` | yes |  |
 | `content` | array of [OutputText](schemas.md#outputtext) or [InputText](schemas.md#inputtext) | yes |  |
+| `crew` | [MessageItemCrew](schemas.md#messageitemcrew) | no |  |
+
+## MessageItemCrew
+
+Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ts` | string or null | no | Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none. |
 
 ## Metadata
 
@@ -1412,6 +1443,91 @@ The version numbers an artifact keeps, oldest first (GET /api/artifacts/{slug}/v
 | `slug` | string | yes |  |
 | `versions` | array of integer | yes |  |
 
+## OwnerBotAvatarStaged
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | boolean | yes |  |
+| `staged` | boolean | yes |  |
+| `token` | string | no |  |
+
+## OwnerBotAvatarUpload
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `file` | string (binary) | yes |  |
+
+## OwnerBotConfig
+
+One Bot's row of the roster (GET /api/members). A value that reads like a credential is shown masked.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `slug` | string | yes |  |
+| `kiro_agent` | string | no |  |
+| `model` | string | no |  |
+| `reasoning_effort` | string | no |  |
+| `worker_model` | string | no |  |
+| `worker_reasoning_effort` | string | no |  |
+| `max_workers` | integer | no |  |
+| `worker_conducts` | boolean | no |  |
+| `autocompact_pct` | number | no |  |
+| `approval_mode` | string | no |  |
+| `workspace` | string | no |  |
+| `memory_store` | string | no |  |
+| `display_name` | string | no |  |
+| `description` | string | no |  |
+| `acp_backend` | string | no | The harness the Bot's chats start on; empty follows the default. Not in the roster row. |
+| `session_color` | string | no | Not in the roster row. |
+| `source` | string | no | The Bot's stored source, the value PATCH writes, not the roster row's display category. |
+| `starters` | array of string | no | The prompts the Bot's empty chat offers. Left out when starters_masked is true. |
+| `starters_masked` | boolean | no | Present and true when a stored starter is masked, so starters is left out and PATCH refuses a starters list (409 starters_masked). |
+
+## OwnerBotConfigSaved
+
+The answer of PUT /api/agents/{name}.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | boolean | yes |  |
+| `name` | string | yes |  |
+| `memory_store` | string | no |  |
+| `warnings` | array of string | no |  |
+| `starters` | array of string | no | The starters saved, when the body carried a starters list. |
+| `starters_left_out` | array of object | no | Each starter value left out or cut, when the body carried a starters list. |
+
+## OwnerBotConfigUpdate
+
+The fields to change (PUT /api/agents/{name}); a field left out keeps its value. Any other field is 400 invalid_request.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `display_name` | string | no |  |
+| `description` | string | no |  |
+| `starters` | array of string | no |  |
+| `triggers` | string | no |  |
+| `source` | string | no |  |
+| `avatar` | object | no | The face; {} resets it to the one made from the name, and null is 400 invalid_request. To put a picture staged by POST .../avatar in place: {"kind": "image", "promote": true, "token": \<the upload's token>}. |
+| `model` | string | no | A model id; an empty string follows the default, and null is 400 invalid_request. |
+| `reasoning_effort` | string | no |  |
+| `worker_model` | string | no |  |
+| `worker_reasoning_effort` | string | no |  |
+| `max_workers` | integer | no |  |
+| `worker_conducts` | boolean | no |  |
+| `acp_backend` | string | no |  |
+| `autocompact_pct` | number | no |  |
+| `workspace` | string | no | A workspace name; a blank one is 400 invalid_request. |
+| `kiro_agent` | string | no |  |
+| `expected_kiro_agent` | string | no | The template the caller last read; 409 stale_binding when it changed since. Only with kiro_agent as the one other field. |
+| `approval_mode` | `normal`, `trust_reads`, `trust` | no |  |
+| `expected_approval_mode` | string | no | The mode the caller last read; 409 approval_mode_conflict when it changed since. Only beside approval_mode. |
+| `session_color` | string | no |  |
+| `starred` | boolean | no |  |
+| `star_order` | integer | no |  |
+| `dashboard_card_send` | boolean | no |  |
+| `show_sessions_in_list` | boolean | no |  |
+
 ## OwnerBotGoals
 
 A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
@@ -1431,6 +1547,55 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `dropped_characters` | array of string | no |  |
 | `spend` | object or null | no |  |
 | `limits` | object | yes |  |
+
+## OwnerBotRemoved
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ok` | boolean | yes |  |
+
+## OwnerCard
+
+One change card, as the dashboard reads it. A card that is running a step also has step_running; one whose run stopped part way has resume or undo_resume. A capabilities card applied with a server this gateway cannot serve until it restarts has gateway_restart_required.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | yes |  |
+| `slot_key` | string | no |  |
+| `kind` | string | yes | What the card changes, such as crewmate.goal or crewmate.capabilities. |
+| `revision` | integer | yes |  |
+| `status` | `pending`, `applying`, `applied`, `partial`, `failed`, `cancelled`, `expired`, `undone` | yes |  |
+| `title` | string | no |  |
+| `risk` | string | no | normal, tighten, widen (the Bot may do more without asking) or code_exec. |
+| `widen` | boolean | no |  |
+| `changes` | array of object | no |  |
+| `reason` | string | no |  |
+| `params` | object | no |  |
+| `plan` | object | yes |  |
+| `error` | object or null | no |  |
+| `result` | object or null | no |  |
+| `progress` | object or null | no |  |
+| `step_running` | boolean | no |  |
+| `gateway_restart_required` | boolean | no | The applied change adds an MCP server this gateway serves only after a restart. |
+| `resume` | object | no | Where a run that stopped part way goes on. |
+| `undo_resume` | object | no | Where an undo that stopped part way goes on. |
+
+## OwnerCardDecision
+
+The owner's answer to one change card.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `decision` | `apply`, `undo`, `dismiss` | yes |  |
+| `revision` | integer or null (at least 0) | no | The card revision the owner saw; the card's own revision when left out or null. |
+
+## OwnerCardList
+
+The change cards as GET /api/cards/pending returns them.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cards` | array of [OwnerCard](schemas.md#ownercard) | yes |  |
 
 ## OwnerGoalMember
 
@@ -1637,7 +1802,7 @@ Changing content creates a new version.
 
 ## UpdateGrantRequest
 
-Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume.
+Tighten only: quota and wake limits can only go down, bots can only be removed, and status can only be set to paused. Raising a limit or adding a Bot is 403 insufficient_scope (the app has to start a new consent); resuming is POST /v1/crew/owner/grants/{grant_id}/resume. rate_limit_per_minute may also be set back up, to at most 600, and a value above 600 is 400 invalid_request (request limit amendment, 2026-12-18, proposed).
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1646,6 +1811,7 @@ Tighten only: quota and wake limits can only go down, bots can only be removed, 
 | `quota` | object | no |  |
 | `monitor` | object | no |  |
 | `notify_per_hour` | integer (at least 0) | no |  |
+| `rate_limit_per_minute` | integer (1 to 600) | no | The grant's requests in any 60 seconds from its next request, a whole number from 1 to 600; any other value is 400 invalid_request and changes nothing. Setting it back up to 600 is allowed: every grant gets 600 until the owner lowers it, so that gives the app no more than its consent did (request limit amendment, 2026-12-18, proposed). |
 | `entitlements` | array of [Entitlement](schemas.md#entitlement) | no | The new full list; it may only drop entitlements the grant holds. Naming one the grant does not hold is 422 entitlement_not_held, and the grant is not changed. Dropping one keeps the scope it unlocks: the app's next call that needs it is 403 entitlement_required (proposed amendment, 2026-12-07). |
 | `bots` | object | no | Bots can be removed only with mode selected; changing the mode needs a new consent. |
 
@@ -1655,8 +1821,18 @@ Tighten only: quota and wake limits can only go down, bots can only be removed, 
 |---|---|---|---|
 | `name` | string | no |  |
 | `message` | string | no |  |
-| `schedule` | [ScheduleSpec](schemas.md#schedulespec) | no |  |
+| `schedule` | [UpdateScheduleSpec](schemas.md#updateschedulespec) | no |  |
 | `status` | `active`, `paused` | no |  |
+
+## UpdateScheduleSpec
+
+Exactly one of these. at cannot be set by an update; delete the schedule and create a new one.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `every_secs` | integer (at least 60) | no |  |
+| `cron` | string | no | Five-field cron expression. |
+| `timezone` | string | no | IANA time zone. Keeps the schedule's own when omitted. |
 
 ## Usage
 

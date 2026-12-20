@@ -57,7 +57,6 @@ from kiro_crew.config.loader import (
     SOFT_STOP_BUDGET_MAX,
     SOFT_STOP_BUDGET_MIN,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     SWEEP_CHUNK_BUDGET_MAX,
     ConfigReadError,
     ConfigWriteRefused,
@@ -118,6 +117,7 @@ from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.executors import discovery_executor
 from kiro_crew.external_text import redact_external_text as _redact_external
 from kiro_crew.gateway_identity import cached_gateway_id, gateway_id
+from kiro_crew.log_gate import info_past_default_gate
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self
 from kiro_crew.security_posture import build_posture_snapshot_async, posture_counts_async
 from kiro_crew.session_workspace import is_valid_id
@@ -615,7 +615,7 @@ async def api_theme_config(request: web.Request) -> web.Response:
         # stored choice.
         if not isinstance(language, str):
             raise web.HTTPBadRequest(text="language must be a string")
-        if language and not _LANGUAGE_TAG_RE.match(language):
+        if language and not _LANGUAGE_TAG_RE.fullmatch(language):
             raise web.HTTPBadRequest(
                 text="language must be '' or a BCP-47 tag (e.g. 'en', 'zh-CN')"
             )
@@ -1292,7 +1292,12 @@ async def api_shutdown(request: web.Request) -> web.Response:
         from kiro_crew import kept_grants
 
         await asyncio.to_thread(kept_grants.mark_user_stop, "desktop")
-    logger.info("shutdown requested via /api/shutdown — triggering graceful stop")
+    info_past_default_gate(
+        logger,
+        "shutdown requested via /api/shutdown — triggering graceful stop: restart=%s user_stop=%s",
+        restart,
+        user_stop,
+    )
 
     # Fire the shutdown only AFTER this 200 has flushed to the client, so the
     # desktop app receives a definitive ack before the gateway tears down.

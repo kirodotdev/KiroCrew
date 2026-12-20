@@ -69,6 +69,10 @@ class _RunClaim:
     started_monotonic: float | None = None
     #: Jitter seconds the run slept before executing; the reaper's allowance.
     jitter: float | None = None
+    #: ``platform_compat.awake_now()`` at which the execution deadline ends the run, set
+    #: when ``_execute_with_timeout`` arms it; a run waiting for its background jobs
+    #: stops them before it (``held_fires.background_jobs_until``). None until armed.
+    deadline_awake: float | None = None
     #: Epoch time the run's jitter wait ends, while it is in that wait; None before
     #: the wait and from the moment it ends. A run that holds this has executed
     #: nothing yet, so a reader shows it as waiting, not running.
@@ -251,8 +255,7 @@ class RunClaims:
         """Return the epoch start time of a running job, or None.
 
         Silent for a run ``cancel()`` or the reaper has taken: its terminal row
-        is being written and the badge clears, as it did when they popped the
-        run's start stamp ahead of their kill awaits.
+        is being written and the badge clears.
         """
         claim = self.claims.get(job_id)
         if claim is None or claim.taken:

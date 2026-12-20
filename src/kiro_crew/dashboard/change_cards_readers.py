@@ -95,6 +95,9 @@ def _cron_job_revision(job: Any) -> str:
     for key in ("channel_type", "target_id"):
         if getattr(job, key, None):
             fields[key] = getattr(job, key)
+    # Default-valued jobs keep revisions recorded before this switch existed.
+    if getattr(job, "wait_for_host_sign_in", True) is False:
+        fields["wait_for_host_sign_in"] = False
     return _revision_digest(fields)
 
 
@@ -812,7 +815,11 @@ def _sync_read_state(
             raw_disabled = entry.get("disabledTools")
             disabled = raw_disabled if isinstance(raw_disabled, list) else []
             return {"exists": exists, "enabled": p["tool"] not in disabled}
-        return {"exists": exists, "enabled": not bool(entry.get("disabled"))}
+        from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+        from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+
+        store_off = mcp_handlers._kirocrew_entry_is_muted(server)
+        return {"exists": exists, "enabled": not (mcp_entry_is_muted(entry) or store_off)}
     if kind == catalog.KIND_SECRET_SAVE:
         from kiro_crew.config.loader import config_dir
         from kiro_crew.secrets import SecretVault

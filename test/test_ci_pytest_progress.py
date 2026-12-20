@@ -207,8 +207,14 @@ class TestCIProgress(unittest.TestCase):
         result = self.run_pytest("-n2", "-p", "pytest_split.plugin", "--splits=4", "--group=3")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         logs = self.records()
+        # The child's output and every record file show which process wrote no collection_end.
+        detail = result.stdout + result.stderr + json.dumps(logs, indent=1)
         for rows in logs.values():
-            self.assertEqual(next(r["selected"] for r in rows if r["event"] == "collection_end"), 2)
+            self.assertEqual(
+                next((r["selected"] for r in rows if r["event"] == "collection_end"), None),
+                2,
+                detail,
+            )
         starts = [r for rows in logs.values() for r in rows if r["event"] == "test_start"]
         self.assertEqual(len(starts), 2)
         self.assertEqual({r["case"] for r in starts}, {0, 1})

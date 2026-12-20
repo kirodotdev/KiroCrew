@@ -25,8 +25,8 @@ hold:
 1. **Independent** — it does not consume another item's output. Two pieces that
    hand off to each other are one item.
 2. **Assertable** — you can name its completion condition before it starts.
-3. **Long-running** — judged for each line: long enough that you would
-   plausibly want to watch it.
+3. **Long-running** — judged for each line: long enough that a worker of
+   its own pays off.
 
 A goal of one line is one item, so one long session is the better shape, and
 a conductor would only add overhead.
@@ -69,7 +69,10 @@ person's hold ("wait for my next instruction") is not an answer: the conductor
 leaves the ask standing and the item open, records no `decide` and sends the
 worker nothing until the person gives that instruction. A patrol
 cycle reads it with `compact=true`
-(status columns and derived flags only); `item_id`, `state`, `since` and
+(status columns and derived flags only). Among the flags, `awaits_person` is the
+Board's own "needs you" test: the conductor's `ask` still stands (no report and
+no person's `steer` after it) and the worker's turn is not running, so a patrol
+tells an ask it passed to a person from a report nobody answered; `item_id`, `state`, `since` and
 `events` narrow a full read. A compact or `item_id` read carries only the goal's
 first line, at most 200 characters and ending in `…` when cut; a read without
 either carries the whole goal, and `goal_id` / `goal_version` say whether it
@@ -282,9 +285,11 @@ does not, which is what makes a pause cheap: a worker that stops to wait reports
 `progress` and its conductor spends no turn hearing it. A worker turn that ends
 having reported nothing wakes nobody, and neither does a worker's session
 closing. What covers a worker that crashed or went silent is the item's own
-`stale` and `orphaned` flags, read on the conductor's ordinary patrol tick;
-those also cover a worker whose process died with its session still open, which
-no wake ever did.
+`stale` and `orphaned` flags, which the patrol reads, and a `reason=stall`
+wake; those also cover a worker whose process died with its session still open.
+A wake names only the item it is about, so the conductor reads its whole open
+board in every turn it gets, and acts on each stale row and each report it has
+not answered in that turn.
 
 **A report the harness never delivered is not silence.** When a worker's
 `work_report` or `work_brief` call fails before it reaches the ledger (KAS
@@ -341,6 +346,11 @@ it. Evidence goes in `artifacts` as pointers — a branch, a commit, a path, a
 pull request number. A `done` with no `artifacts` and no `pr` is refused
 `done_without_evidence`; a check that could not run is still an artifact when
 it says so, e.g. `{"tests": "not run: harness unavailable"}`.
+A `done` from a session whose KAS background job still runs is refused
+`background_jobs_running` (409): the job is live work, and closing the item would
+close the session and stop it. Report `progress` instead; the turn the job's end
+starts sends the next report. A report from such a turn on an item already
+accepted or closed is dropped and logged (`dropped: true`), not refused.
 `artifacts`, `pr` and `status` are still refused when they
 are wrong or oversized: a truncated pointer is a broken pointer, while prose cut
 at the cap still reads.

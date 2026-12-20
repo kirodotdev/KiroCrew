@@ -124,6 +124,8 @@ const isConclusion = (it: TurnItem) => it.kind === 'single' && (it.msg.role === 
  * memory_change: the Shared Crew notice naming who replaced a Crew preference
  * or lesson lands mid-turn, beside the "Lesson saved" card; folded, the chat
  * keeps the card and loses the only line that says who changed the rule.
+ * lesson_contradiction_removed: the row naming a lesson the contradiction check
+ * removed lands after the saving turn's reply; a recovery's later reply would fold it.
  * agent_welcome: the agent's greeting (`welcomeMessage`) lands in the turn that
  * activated the agent, after the prompt, and is written for the user to read,
  * so it never folds with the steps.
@@ -144,7 +146,7 @@ const isAlwaysVisible = (it: TurnItem) => it.kind === 'single' && (
   it.msg.role === 'mcp_oauth' || it.msg.role === 'error' || it.msg.role === 'card' ||
   it.msg.role === 'section_marker' ||
   it.msg.meta?.kind === 'crew_dispatch_notice' || it.msg.meta?.kind === 'crew_paused_notice' ||
-  it.msg.meta?.kind === 'memory_change' ||
+  it.msg.meta?.kind === 'memory_change' || it.msg.meta?.kind === 'lesson_contradiction_removed' ||
   it.msg.meta?.kind === 'agent_welcome' || it.msg.meta?.kind === 'agent_no_tools' ||
   it.msg.meta?.kind === 'mcp_sign_in_unsupported' || it.msg.meta?.kind === 'mcp_servers_left_out' ||
   it.msg.meta?.kind === 'mcp_client_secret_needed' || it.msg.meta?.kind === 'mcp_organization_sign_in_needed' ||

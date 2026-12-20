@@ -59,6 +59,7 @@ from kiro_crew.dashboard.state import (
     DashboardState,
     _safe_folder_tree,
     request_slot_origin,
+    row_mid,
 )
 from kiro_crew.dashboard.token_auth_callers import folder_principal
 from kiro_crew.dashboard.transcript_snapshot import (
@@ -775,6 +776,9 @@ def _shape_fork_child(
 
         new_slot.backend = slot.backend
         note_session_backend_pick(new_slot.key, slot.backend)
+    # A worker's conductor-chosen trigger list goes with the worker template the
+    # child keeps: set once at birth like the pick, so the birth save writes it too.
+    new_slot.trigger_skills = slot.trigger_skills
     new_slot.reasoning_effort = slot.reasoning_effort
     # Inherited beside the model it belongs to: the constructor takes `model` and
     # the routing choice is the other half of the same answer, so a fork of an
@@ -1585,6 +1589,15 @@ async def fork_slot(
             # a property of the message, not of the file, so a copied inbound
             # channel turn keeps the origin it actually had.
             carry_provenance(new_slot.messages[-1], m)
+        # An ordinary fork ends its own copy. Keeping a chat preserves its
+        # existing boundary only if it identifies exactly one of the kept rows.
+        marker = fork_point_text(
+            slot.fork_copy_end_mid if _promote_from_ephemeral else row_mid(new_slot.messages[-1])
+        )
+        if marker and sum(row_mid(r) == marker for r in new_slot.messages) == 1:
+            new_slot.fork_copy_end_mid = marker
+        elif not _promote_from_ephemeral:
+            new_slot.fork_copy_end_mid = ""
         new_slot.drain()
         # The fork keeps its fork name until a person sends it a message
         # (chat_title_fork). Spend the refresh milestones the copied turns

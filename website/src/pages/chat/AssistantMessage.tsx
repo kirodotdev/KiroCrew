@@ -580,6 +580,9 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
             title={i18nT('pages.chat.assistantMessage.more_actions')}
             aria-label={i18nT('pages.chat.assistantMessage.more_actions')}
             data-testid="assistant-more-actions"
+            onPointerDown={overflowLayer.rememberOpener}
+            onKeyDown={overflowLayer.rememberOpener}
+            onClick={overflowLayer.rememberOpener}
           >
             <MoreHorizontal size={14} />
           </button>
@@ -668,8 +671,11 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
             </DropdownMenuItem>
           )}
           {hasSpeak && <SpeakMenuItem onSelect={() => onSpeak?.(extractInlineThinking(content).cleaned)} />}
+          {/* Opened after the menu has closed: once the dialog is loaded it would
+              mount while the menu still holds the page's click lock, and put that
+              lock back when it closes. */}
           {oldMenuContext && shareEnabled && (
-          <DropdownMenuItem className="[@media(hover:none)]:min-h-10" data-testid="share-message" onSelect={() => setShareOpen(true)}>
+          <DropdownMenuItem className="[@media(hover:none)]:min-h-10" data-testid="share-message" onSelect={() => overflowLayer.openLayer(() => setShareOpen(true))}>
             <span className="flex items-center gap-2">
               <Share2 size={13} className="shrink-0" />
               <span>{i18nT('pages.chat.assistantMessage.share_message')}</span>
@@ -1048,7 +1054,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
         the menu (and the entry), but must not unmount the dialog with the
         user's edits in it — the modal shows a notice and withdraws its actions
         instead, and the user closes it when ready. */}
-    {shareOpen && <LazyShareMessageModal onClose={() => setShareOpen(false)} messageText={steerCleaned} prevUserText={prevUserText} shareEnabled={shareEnabled} />}
+    {shareOpen && <LazyShareMessageModal onClose={() => setShareOpen(false)} onCloseAutoFocus={overflowLayer.onDialogCloseAutoFocus} messageText={steerCleaned} prevUserText={prevUserText} shareEnabled={shareEnabled} />}
   </div>
 // The roster reaches only the markdown, which draws `content` or a browsed
 // variant, so a sidebar change that names neither leaves the reply as it was.

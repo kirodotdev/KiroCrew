@@ -310,6 +310,12 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # standalone single-user owner; a governing policy can pin it off. Data row only —
     # CONTRACT_VERSION and the evaluator are untouched (mirrors theme_persona).
     "capabilities.theme_install": ScopeSpec(CAPABILITY, capability_default=True),
+    # A Bot's own goal and milestone changes applied without the owner's card,
+    # for the Bots whose owner listed them in ``agents.<name>.self_apply``
+    # (``dashboard.handlers.member_self_apply``). Default True: the owner's
+    # per-Bot list is the opt-in; a governing policy can pin it off, and every
+    # Bot's change is then a card again. Data row only (mirrors theme_install).
+    "capabilities.bot_self_apply": ScopeSpec(CAPABILITY, capability_default=True),
     # The anonymous heartbeat (``beacon.py``) and official-app install receipt
     # (``apps/install_receipt.py``) are the repo's only default-on egress family.
     # Both use fixed anonymous payloads and the same effective consent gate. A
@@ -454,6 +460,18 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     "capabilities.social_share": ScopeSpec(
         CAPABILITY, capability_default=True, scope_matchers={"sites": "identifier"}
     ),
+    # Bot export and import. A ``.kirobot`` file carries a Bot's rules, goals, cron
+    # jobs with their scripts and the skills its sender wrote: exporting one moves
+    # that off the machine in a download, importing one creates an agent from a file
+    # the organisation did not author. Both are owner-only dashboard actions with no
+    # other control, so a managed fleet may forbid them wholesale. Default True:
+    # naming the row without ``enabled`` keeps both for the standalone user; a
+    # governing ceiling withdraws them (``dashboard/bot_share.py``: evaluated on the
+    # pinned ``dashboard:ui`` surface through ``vet_and_audit``, fail-closed, in
+    # front of ``POST /api/members/{slug}/export``, ``POST /api/members/import``, the
+    # press of the ``crewmate.import`` card and ``CrewmateSDK.propose``).
+    # Data row only -- CONTRACT_VERSION and the evaluator are untouched.
+    "capabilities.bot_share": ScopeSpec(CAPABILITY, capability_default=True),
     # Hosted feature-video clips: the gateway fetches a signed manifest from a
     # vendor CDN and then downloads media from it into the data home
     # (``feature_videos_manifest`` / ``feature_videos_cache``). That is outbound

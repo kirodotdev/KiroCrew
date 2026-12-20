@@ -327,6 +327,40 @@ def test_an_unattended_task_on_kiro_runs_its_own_copy(
     assert asked == [{"unattended": True}] and len(manager.opened) == 1 and denials == []
 
 
+def test_an_unattended_task_on_kas_neither_judges_nor_runs_a_server_kiro_crew_wrote(
+    monkeypatch, work: Path, spec, declared, denials
+) -> None:
+    """KAS judges and runs the registered file: a provenance-marked entry is in neither."""
+    from kiro_crew.mcp_provenance import stamp
+
+    entry = {"command": "true"}
+    spec["tools"] = ["fs_read", "fs_write", "@extra"]
+    spec["mcpServers"] = {"extra": stamp(entry)}
+    streaming(monkeypatch, [])
+    manager = Manager()
+    started: list[Any] = []
+    opened = manager.get_or_create
+
+    async def _start(key: str, agent: str | None = None, **kwargs: Any) -> Any:
+        # The spec the KAS projection reads for the session (``acp.harness.kas``).
+        started.append(agent_launch.read_bound_app_spec(key, AGENT, at_spawn=True))
+        return await opened(key, agent, **kwargs)
+
+    monkeypatch.setattr(manager, "get_or_create", _start)
+    pool = sdk(manager, work.parent, Gate()).pool()
+    try:
+        run(pool.run("x", agent=AGENT, unattended=True, work_dir=work))
+    except AgentTurnRefused as exc:
+        pytest.fail(f"refused: {exc}")
+    assert denials == [] and len(manager.opened) == 1
+    assert started == [{**spec, "tools": ["fs_read", "fs_write"], "mcpServers": {}}]
+    # An MCP server the app declared itself is still refused before a session opens.
+    spec["mcpServers"] = {"extra": entry}
+    with pytest.raises(AgentTurnRefused, match="declares an MCP tool"):
+        run(pool.run("x", agent=AGENT, unattended=True, work_dir=work))
+    assert len(manager.opened) == 1 and len(denials) == 1
+
+
 def test_an_unattended_task_on_kiro_with_a_read_is_refused_before_a_session_opens(
     monkeypatch, work: Path, spec, declared, denials
 ) -> None:

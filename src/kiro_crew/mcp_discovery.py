@@ -1006,6 +1006,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _lists_before_handlers,
         _probe_on_private_loop,
         _read_stdio_jsonrpc_response,
+        _reap_windows_tree,
         _redact_temp_refusal_text,
         _served_by_gateway,
         _stderr_text,

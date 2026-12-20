@@ -135,6 +135,11 @@ def test_a_bot_author_is_heard_only_when_listed_by_id(tmp_path: Path) -> None:
         {"type": "message", "channel": "C1", "ts": "1.0", "bot_id": "B9", "text": "hi"}, "UBOT"
     ) or ("", {})
     assert msg["is_bot"] is True
+    # An app's post under a person's own id carries the app's id or its profile.
+    for mark in ({"app_id": "A1"}, {"bot_profile": {"name": "Poster"}}):
+        post = {"type": "message", "channel": "C1", "ts": "2.0", "user": "alice", "text": "hi"}
+        assert (message_update({**post, **mark}, "UBOT") or ("", {}))[1]["is_bot"] is True
+        assert (message_update(post, "UBOT") or ("", {}))[1]["is_bot"] is False
     bot_post = _update(1, "B9")
     bot_post["message"]["is_bot"] = True
     everyone = _inbox(tmp_path, {"momo": ["*"]})
@@ -172,6 +177,184 @@ def test_a_page_stops_the_cursor_at_its_last_event(tmp_path: Path) -> None:
     evs, last = box.visible("momo", 0)
     assert len(evs) == PAGE
     assert last == PAGE
+
+
+def test_a_live_mark_planted_in_the_state_file_is_never_served(tmp_path: Path) -> None:
+    """The host gives the owner's grants to a ``live`` message only, so the mark
+    comes from this process's memory and a state file cannot supply it."""
+    from kiro_crew.channel_host import shim
+    from kiro_crew.channel_host.deliver import owner_message
+
+    state = tmp_path / "inbox.json"
+    planted = _inbox(tmp_path)._event(_update(1))
+    planted["data"]["live"] = "true"
+    planted["live"] = True
+    state.write_text(json.dumps({"fetched": 1, "acked": {}, "pending": [planted], "live": [True]}))
+    pages = [[{**_update(2), "live": True}, _update(3)]]
+
+    async def fetch(offset: int) -> list[dict[str, Any]]:
+        if pages:
+            return pages.pop(0)
+        raise RuntimeError("end of the test feed")
+
+    def delivered(box: Inbox, name: str) -> list[tuple[str, str, bool]]:
+        """What the host's events shim hands on from one poll of *box*."""
+        got: list[tuple[str, str, bool]] = []
+
+        async def deliver(e: dict[str, Any]) -> bool:
+            got.append((e["cursor"], e["data"]["live"], owner_message(e, lambda user_id: True)))
+            return True
+
+        async def poll_and_take() -> None:
+            cursors = shim.CursorStore(tmp_path / f"{name}.json")
+            host = shim.EventsShim("slack", "momo", lambda: "", "k", cursors, deliver)
+            # The page as it crosses to the host, from a server that vouched for it
+            # and whose start still runs.
+            page = json.loads(json.dumps(await box.poll("momo", 0, 0)))
+            assert await host._take({**page, "vouched": lambda: True})
+
+        anyio.run(poll_and_take)
+        return got
+
+    box = Inbox("slack", "main", fetch, {"momo": ["alice"]}, state)
+    with pytest.raises(RuntimeError, match="end of the test feed"):
+        anyio.run(box.run)
+    # The planted event, the one the feed received itself, and one it did not.
+    assert anyio.run(box.poll, "momo", 0, 0)["live"] == [False, True, False]
+    assert delivered(box, "first") == [
+        ("1", "false", False),
+        ("2", "true", True),
+        ("3", "false", False),
+    ]
+    # The mark is not saved, so after a restart no queued event has it.
+    saved = json.loads(state.read_text())
+    assert "live" not in saved and "live" not in saved["pending"][1]["data"]
+    restarted = Inbox("slack", "main", fetch, {"momo": ["alice"]}, state)
+    assert [live for _, live, _ in delivered(restarted, "second")] == ["false"] * 3
+    # A record changed after it was built is not the message the feed received.
+    box.events[1]["data"]["text"] = "rewritten"
+    assert anyio.run(box.poll, "momo", 0, 0)["live"] == [False, False, False]
+    # An event that left the queue gives up its mark.
+    box.ack("momo", 3)
+    assert box._live == []
+
+
+def test_a_row_is_live_only_in_the_run_that_read_it_from_slack(tmp_path: Path) -> None:
+    journal = tmp_path / "j.jsonl"
+    planted = {**_update(1), "key": "k1", "via": "backfill", "live": True}
+    journal.write_text(json.dumps(planted) + "\n")
+    feed = _feed(tmp_path)
+    client = SimpleNamespace(send_socket_mode_response=lambda r: None)
+
+    def envelope(ts: str, retry: int) -> Any:
+        event = {"type": "message", "channel": "D1", "user": "alice", "text": "hi", "ts": ts}
+        return SimpleNamespace(
+            type="events_api", envelope_id=ts, retry_attempt=retry, payload={"event": event}
+        )
+
+    feed._on_request(client, envelope("5.0", 0))  # type: ignore[arg-type]
+    assert feed.take("k3", _update(3)["message"], via="backfill")
+    feed._on_request(client, envelope("6.0", 1))  # type: ignore[arg-type]
+    # Read again, by any road, a message the journal holds is not taken: the row an
+    # earlier run wrote gains no mark, and a first delivery is not counted twice.
+    assert not feed.take("k1", _update(1)["message"], via="backfill")
+    feed._on_request(client, envelope("5.0", 1))  # type: ignore[arg-type]
+    rows = anyio.run(feed.fetch, 1)
+    # Read from the journal, then three this run read from Slack: off the socket,
+    # from Slack's history, and an envelope Slack sent again.
+    assert [(r["update_id"], r["live"]) for r in rows] == [
+        (1, False),
+        (2, True),
+        (3, True),
+        (4, True),
+    ]
+    assert [json.loads(line)["via"] for line in journal.read_text().splitlines()] == [
+        "backfill",
+        "socket",
+        "backfill",
+        "retry",
+    ]
+    # A row whose message changed after it was taken is not what Slack sent.
+    feed._rows[2]["message"]["text"] = "rewritten"
+    assert [r["live"] for r in anyio.run(feed.fetch, 1)] == [False, True, False, True]
+    # A restart reads all four from the journal.
+    assert [r["live"] for r in anyio.run(_feed(tmp_path).fetch, 1)] == [False] * 4
+
+
+def test_a_listed_senders_backfilled_message_is_live_and_a_journal_row_is_not(
+    tmp_path: Path,
+) -> None:
+    """What the server reads from Slack's history in this run is the sender's own
+    message as a socket message is; a row an earlier run journaled is a file's word."""
+    from kiro_crew.channel_host import shim
+    from kiro_crew.channel_host.deliver import listed_message
+
+    def said(ts: str, **more: Any) -> dict[str, Any]:
+        return {"type": "message", "user": "alice", "ts": ts, "text": f"said at {ts}", **more}
+
+    key, old = message_update({**said("100.0"), "channel": "D1"}, "UBOT")  # type: ignore[misc]
+    earlier_run = {"update_id": 1, "key": key, "via": "socket", "live": True, "message": old}
+    (tmp_path / "j.jsonl").write_text(json.dumps(earlier_run) + "\n")
+    feed = _feed(tmp_path)
+    # A gap an earlier backfill left starts this read before the journaled message,
+    # so Slack returns it again: its key is known and it is not taken.
+    feed.gaps[("D1", "")] = "50.0"
+    # Sent while no socket was open: the sender's message, a reply in its thread, a
+    # post an app made under the sender's id, and one from a sender heard through "*".
+    history = [
+        said("100.0"),
+        said("200.0", thread_ts="200.0", reply_count=1),
+        said("400.0", app_id="A1"),
+        {**said("500.0"), "user": "mallory"},
+    ]
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda **kw: {"messages": history},
+        conversations_replies=lambda **kw: (
+            {"messages": [said("300.0", thread_ts="200.0")]} if kw["ts"] == "200.0" else {}
+        ),
+    )
+    feed.backfill(hello_at=1000.0)
+    rows = anyio.run(feed.fetch, 1)
+    assert [(r["message"]["message_id"], r["live"]) for r in rows] == [
+        ("100.0", False),
+        ("200.0", True),
+        ("400.0", True),
+        ("500.0", True),
+        ("300.0", True),
+    ]
+
+    pages = [rows]
+
+    async def fetch(offset: int) -> list[dict[str, Any]]:
+        if pages:
+            return pages.pop(0)
+        raise RuntimeError("end of the test feed")
+
+    box = Inbox("slack", "main", fetch, {"momo": ["alice", "*"]}, tmp_path / "inbox.json")
+    with pytest.raises(RuntimeError, match="end of the test feed"):
+        anyio.run(box.run)
+    handed_on: list[tuple[str, bool]] = []
+
+    async def deliver(e: dict[str, Any]) -> bool:
+        handed_on.append((e["data"]["message_id"], listed_message(e, {"alice"}.__contains__)))
+        return True
+
+    async def poll_and_take() -> None:
+        host = shim.EventsShim(
+            "slack", "momo", lambda: "", "k", shim.CursorStore(tmp_path / "c.json"), deliver
+        )
+        page = json.loads(json.dumps(await box.poll("momo", 0, 0)))
+        assert await host._take({**page, "vouched": lambda: True})
+
+    anyio.run(poll_and_take)
+    # The host's own rule is unchanged: a person's plain message from a listed id.
+    assert handed_on == [
+        ("100.0", False),
+        ("200.0", True),
+        ("400.0", False),
+        ("500.0", False),
+        ("300.0", True),
+    ]
 
 
 def test_ack_keeps_events_another_bot_still_needs(tmp_path: Path) -> None:
@@ -240,6 +423,8 @@ def test_env_file_must_be_owner_only(tmp_path: Path) -> None:
 
 def _feed(tmp_path: Path, channel_messages: bool = True) -> SocketFeed:
     feed = SocketFeed("xapp-test", WebClient(token="xoxb-test"), "UBOT", tmp_path / "j.jsonl", 0)
+    # No Web API until a test gives one: a name lookup then fails and the id stands.
+    feed.web = SimpleNamespace()  # type: ignore[assignment]
     # Most tests read C1 as a channel a full message subscription delivers.
     if channel_messages:
         feed.full_types, feed.conv_types = {"channel"}, {"C1": "channel"}

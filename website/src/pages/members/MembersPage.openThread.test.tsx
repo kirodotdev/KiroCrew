@@ -666,6 +666,23 @@ describe('MembersPage identity pill and Profile entry', () => {
     expect(line).toHaveAttribute('data-activity', 'idle')
   })
 
+  it('the pill prioritizes an approval on the second concurrent wake', async () => {
+    const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    const thread = { key: 'member-oncall', mode: 'member', agent: 'oncall', running: false, messages: 0 }
+    const working = { key: 'resp-g-wabc', agent: 'oncall', running: true, messages: 1 }
+    const approving = { key: 'resp-g-wdef', agent: 'oncall', running: true, messages: 1, pending_approval: true }
+    act(() => { store.dispatch(sseSlots([thread, working, approving])) })
+
+    const line = screen.getByTestId('member-pill-activity')
+    expect(line.textContent).toBe('Approval needed')
+    expect(screen.getByTestId('member-pill-activity-sr').textContent).toBe('Approval needed')
+
+    act(() => { store.dispatch(sseSlots([thread, working, { ...approving, pending_approval: false }])) })
+    expect(line.textContent).toBe('Working')
+  })
+
   it.each(['streaming', 'tool'] as const)('preparing shows Working instead of a stale %s status', async (kind) => {
     const slot = 'member-oncall'
     const { store } = await renderPage([row({ bound: true, slot_key: slot })])

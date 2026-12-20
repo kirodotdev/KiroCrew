@@ -29,6 +29,8 @@ import { Btn } from '../../components/ui'
 import { CrewMemberMark } from '../../components/CrewMemberMark'
 import { useTranslation } from 'react-i18next'
 import { api, type MemberRosterRow } from '../../api/client'
+import { RosterChannelRows } from './botMessaging/BotMessagingRosterChannels'
+import { closeOpenChannel, useBotMessagingOn, useOpenChannel } from './botMessaging/useBotMessaging'
 import { crewDisplayName } from '../../components/AgentSelector'
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
@@ -465,6 +467,10 @@ interface MembersPageRosterColumnProps {
   scrollActiveRowIntoView: (el: HTMLButtonElement | null) => void
   gone: GoneNotice | null
   createOpen: boolean
+  /** The open Bot's thread failed to open (a failed POST, or a slug collision):
+   *  a click on its row retries the open instead of showing or hiding the side
+   *  panel, as on the session row. */
+  threadFailed: boolean
   openAdvanced: () => void
   openQuick: () => void
   postCreateError: PostCreateFailure | null
@@ -483,7 +489,7 @@ interface MembersPageRosterColumnProps {
 export function MembersPageRosterColumn({
   rosterRead, teamsRead, layout, drawers, rosterView, rosterSignals, profileFlight, navigation, teamView,
   activeName, scrollActiveRowIntoView, gone, createOpen, openAdvanced, openQuick, postCreateError, createHeld,
-  importHeld, ownerCheckFailed, slotKeyOf, faceOnStageFor,
+  importHeld, ownerCheckFailed, slotKeyOf, faceOnStageFor, threadFailed,
 }: MembersPageRosterColumnProps) {
   const { t } = useTranslation()
   const [importing, setImporting] = useState(false)
@@ -506,6 +512,12 @@ export function MembersPageRosterColumn({
   } = rosterSignals
   const { reduceMotion } = profileFlight
   const { openMember, pickFromRosterDrawer } = navigation
+  // bot messaging (with its bot_messaging Feature Preview on): channels above the Bots. A Bot row closes
+  // an open channel; while one is open, the channel row is the lit one.
+  const openChannel = useOpenChannel()
+  const botMessagingOn = useBotMessagingOn()
+  const pickRow = rosterDrawerAvailable ? pickFromRosterDrawer : openMember
+  const pickBot = botMessagingOn ? (m: MemberRosterRow) => { closeOpenChannel(); pickRow(m) } : pickRow
   const { openTeam, rosterGroups, grouped } = teamView
   const countUnknown = !!loadError || postCreateError?.kind === 'roster' || !rowsReady
   // The pause menu's Bots: the listed ones (`shownMembers`) in the order the list
@@ -583,7 +595,7 @@ export function MembersPageRosterColumn({
                 ? 'flex h-full'
                 : rosterFolded && !activeTeam
                   ? 'hidden'
-                  : activeName || activeTeam || createOpen || postCreateError
+                  : activeName || activeTeam || openChannel || createOpen || postCreateError
                     ? 'hidden md:flex'
                     : 'flex'
             } ${LIST_SHELL_CLS} relative w-full md:w-[var(--roster-w)] shrink-0 flex-col min-h-0`}
@@ -1024,6 +1036,7 @@ export function MembersPageRosterColumn({
                   group hides its rows; the fold persists per team. A group's
                   starred rows lead it under a Starred label (none under the
                   Starred filter) and move among themselves only. */}
+              {rowsReady && <RosterChannelRows onOpened={rosterDrawerAvailable ? closeRosterDrawer : undefined} />}
               {rowsReady && rosterGroups.map((group) => {
                 const collapsed = grouped && collapsedTeams.has(group.id)
                 const starredNames = starredByGroup.get(group.id) ?? []
@@ -1050,10 +1063,10 @@ export function MembersPageRosterColumn({
                         <MemberRow
                           key={m.name}
                           m={m}
-                          activeName={activeName}
+                          activeName={openChannel ? '' : activeName}
                           // In the drawer a pick closes it first, so the switch
                           // lands on the entry below the drawer's duplicate.
-                          openMember={rosterDrawerAvailable ? pickFromRosterDrawer : openMember}
+                          openMember={pickBot}
                           toggleStar={toggleStar}
                           starPending={starPending}
                           slotKeyOf={slotKeyOf}
@@ -1068,6 +1081,7 @@ export function MembersPageRosterColumn({
                           faceOnStage={faceOnStageFor === m.name}
                           place={(groupStarts.get(group.id) ?? 0) + i}
                           reorderable={!isMobile && !!m.starred}
+                          reclickPanel={!isMobile && !createOpen && !threadFailed}
                           onStarMove={m.starred ? moveStar : undefined}
                         />
                       ))}

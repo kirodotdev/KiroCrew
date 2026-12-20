@@ -890,6 +890,8 @@ def _run_stdio_dispatch_loop(
                         _refusal += f" Gateway reason: {_safe_detail}"
                 respond(req_id, _tool_response(_refusal))
             elif _policy.excludes(server_name, tool_name):
+                # An explicit exclude refuses even this session's own result tool, as
+                # ``mcp_shared_listing.within_policy`` leaves it unlisted.
                 sel().log_tool_invocation(
                     session_key=_policy_session,
                     source="mcp",
@@ -902,13 +904,16 @@ def _run_stdio_dispatch_loop(
                     req_id,
                     _tool_response(f"Error: tool '{tool_name}' is not available for this agent"),
                 )
-            elif (_included := _policy.include_for(server_name)) is not None and (
-                tool_name not in _included
+            elif (
+                (_included := _policy.include_for(server_name)) is not None
+                and tool_name not in _included
+                and not _policy.gives_result_tool(server_name, tool_name)
             ):
                 # The agent's spec grants this server tool by tool and opted in
                 # to having those refs honoured; a tool it did not name is not
                 # this agent's, listed or not. An EMPTY include is a server the
-                # spec withholds whole (``managedToolPolicy.excludeServers``).
+                # spec withholds whole (``managedToolPolicy.excludeServers``), and
+                # ``gives_result_tool`` withholds the result tool with it.
                 _whole = not _included
                 sel().log_tool_invocation(
                     session_key=_policy_session,

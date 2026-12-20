@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import _share_as_drive, validate_file_path
+    from kiro_crew.dashboard.chat_turn.file_change_blobs import _snapshot_before_blob
     from kiro_crew.dashboard.chat_turn.file_changes import (
         _MAX_SNAPSHOT_PATH_CHARS,
         _disk_before_snapshot,
@@ -169,7 +170,8 @@ def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
         diff_path=_in_session(getattr(event, "diff_path", "") or "", cwd),
     )
     if snapshot:
-        return [_marked_if_missing(snapshot)]
+        diff_old_text = getattr(event, "diff_old_text", None)
+        return [_marked_if_missing(_snapshot_before_blob(snapshot, raw_params, diff_old_text))]
     if getattr(event, "mcp_server_name", ""):
         return []
     if isinstance(raw_params, dict):
@@ -191,5 +193,6 @@ def _snapshot_tool_writes(event: Any, cwd: str = "") -> list[dict[str, Any]]:
             continue
         canonical = validate_file_path(_share_as_drive(anchored))
         if canonical is not None:
-            snapshots.append(_marked_if_missing(_disk_before_snapshot(anchored, canonical)))
+            snapshot = _snapshot_before_blob(_disk_before_snapshot(anchored, canonical), None, None)
+            snapshots.append(_marked_if_missing(snapshot))
     return snapshots

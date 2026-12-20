@@ -187,8 +187,12 @@ def start_session_command(target: Target, port: int) -> str:
 
 
 def local_url(port: int) -> str:
-    """Where the teammate's browser opens once the forward is up."""
-    return f"http://localhost:{port}/"
+    """Where the teammate's browser opens once the forward is up.
+
+    The Session Manager plugin's forward listens on ``127.0.0.1`` only, so the link
+    names that address: ``localhost`` can reach ``::1``, which another process may hold.
+    """
+    return f"http://127.0.0.1:{port}/"
 
 
 def invite_url(port: int, credential: str) -> str:

@@ -135,8 +135,17 @@ _SMALL = (
     "pysqlite3",
     "sqlite3",
 )
-#: And by the servers that never read a schedule: the cron engine and its date stack.
-_NO_SCHEDULE = ("croniter", "dateutil", "kiro_crew.cron", "kiro_crew.sandbox", "pytz", "zoneinfo")
+#: And by the servers that never read a schedule: the cron engine, its date stack, and the
+#: sandbox planner (``sandbox_tiers`` imports ``sandbox_plan`` only where it builds a plan).
+_NO_SCHEDULE = (
+    "croniter",
+    "dateutil",
+    "kiro_crew.cron",
+    "kiro_crew.sandbox",
+    "kiro_crew.sandbox_plan",
+    "pytz",
+    "zoneinfo",
+)
 
 FORBIDDEN_AFTER_THE_FIRST_CALLS: dict[str, tuple[str, ...]] = {
     "mcp-core": _NEVER,

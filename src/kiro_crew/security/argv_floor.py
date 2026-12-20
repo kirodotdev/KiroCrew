@@ -149,6 +149,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SHELL_RESERVED_WORDS,
         _git_publish_floor_tags,
         _git_push_args,
+        _git_push_name_may_run,
         _git_push_view,
         _git_push_views,
         _has_git_push_word_pair,
@@ -378,15 +379,23 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.argv_floor_self_python import (  # noqa: F401
         _PYTHON_ACCEPTED_NAMES,
         _PYTHON_BODY_NODE_CAP,
+        _PYTHON_COMMENT_LINE_RE,
+        _PYTHON_COOKIE_RE,
         _PYTHON_INERT_CALL_NAMES,
         _PYTHON_INERT_CTORS,
         _PYTHON_WRITE_METHODS,
+        _SUBMITTED_TEXT,
         _assign_target_rebinds,
         _ast_arg_is_constant,
         _ast_call_is_inert,
         _ast_expr_is_inert,
         _import_rebinds_accepted_name,
         _python_body_is_data,
+        _python_declared_coding,
+        _python_decoded_texts,
+        _python_normal_coding_name,
+        _python_text_is_inert,
+        _submitted_body,
     )
     from kiro_crew.security.argv_floor_self_service import (  # noqa: F401
         _AMBIGUOUS_SHORTS,
@@ -581,7 +590,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.security import inline_payload as _inline_payload  # noqa: F401
     from kiro_crew.security import shell_commands as _shell_commands  # noqa: F401
     from kiro_crew.security import shell_normalizer as _shell_normalizer  # noqa: F401
-    from kiro_crew.security.call_views import substitution_budget  # noqa: F401
+    from kiro_crew.security.call_views import once_per_call, substitution_budget  # noqa: F401
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _GIT_PUBLISH_UNGATED,
     )

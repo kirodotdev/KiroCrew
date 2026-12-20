@@ -7,12 +7,10 @@ import type { BotChannelConnection, BotChannelSave, BotChannelsRead } from '../.
 import { apiErrorCode } from '../../api/apiError'
 import { Btn, Input, PanelSectionHeader } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
-import StatusNotice from '../../components/StatusNotice'
-import { uiLocationCopies } from '../../guide/liveRegistry'
 import { ChannelBrandIcon } from '../../components/ChannelBrandIcon'
 import { Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui/dialog'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
-import { PREVIEW_CHANNEL_SERVERS } from '../../utils/previewFlags'
+import { PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2 } from '../../utils/previewFlags'
 import { Row, RowGroup, RowIcon, RowText } from './profileRow'
 import { slackChannelCreateAppUrl } from './slackChannelManifest'
 
@@ -20,6 +18,8 @@ type TFn = ReturnType<typeof useTranslation>['t']
 
 /** A chat user id's shape, as the fields' placeholder: an id, not copy. */
 const ID_EXAMPLE = 'U0123ABC'
+/** A channel id's shape, as its field's placeholder. */
+const CHANNEL_ID_EXAMPLE = 'C0123ABC'
 
 /** The chat apps the page can set up, with the tokens each takes, in row order.
  *  The server's catalog (`kiro_crew/bot_channels.py`) is the authority; a type it
@@ -54,6 +54,8 @@ function saveErrorText(e: unknown, t: TFn): string {
   if (code.endsWith('bot_token')) return t('pages.membersPage.bot_channels_err_bot_token')
   if (code.endsWith('app_token')) return t('pages.membersPage.bot_channels_err_app_token')
   if (code.endsWith('allow_senders')) return t('pages.membersPage.bot_channels_err_senders')
+  if (code.endsWith('allow_conversations')) return t('pages.membersPage.bot_channels_err_conversations')
+  if (code.endsWith('owner_id')) return t('pages.membersPage.bot_channels_err_owner')
   return t('pages.membersPage.bot_channels_err_generic')
 }
 
@@ -73,7 +75,10 @@ function statusLine(c: BotChannelConnection, t: TFn): string {
  * A hand-written `config.json` entry is listed, not edited.
  */
 export default function BotChannelsSection({ slug, member, name }: { slug: string; member: string; name: string }) {
-  const on = usePreviewFlag(PREVIEW_CHANNEL_SERVERS)
+  // Slack v2 is in force only while MCP events, which it requires, is on too.
+  const slackV2 = usePreviewFlag(PREVIEW_SLACK_V2)
+  const mcpEvents = usePreviewFlag(PREVIEW_MCP_EVENTS)
+  const on = slackV2 && mcpEvents
   const { t } = useTranslation()
   const queryKey = botChannelsQueryKey(slug, member)
   const read = useQuery({
@@ -99,24 +104,6 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
         message={read.isError ? t('pages.membersPage.bot_channels_load_error') : null}
         askAgent
         testId="bot-channels-load-error"
-      />
-      {/* The channel host holds every message for a chat that trusts all tools, and
-          a Bot with no approval mode opens its chat in Trust: say so, and open the
-          Settings page on this card where that mode is changed. */}
-      <StatusNotice
-        message={read.data?.trust_holds_messages
-          ? t('pages.membersPage.bot_channels_trust_holds', { trust: t('components.approvalModePicker.trust_label') })
-          : null}
-        testId="bot-channels-trust-holds"
-        footer={
-          <Btn
-            className="mt-2"
-            onClick={() => uiLocationCopies('members.settings')[0]?.click()}
-            data-testid="bot-channels-open-settings"
-          >
-            {t('pages.membersPage.bot_channels_open_settings')}
-          </Btn>
-        }
       />
       {read.isSuccess && (
         <RowGroup caption={t('pages.membersPage.bot_channels_restart_caption')} testId="bot-channels-group">
@@ -157,6 +144,7 @@ export default function BotChannelsSection({ slug, member, name }: { slug: strin
           name={name}
           kind={editing.kind}
           connection={editing.connection}
+          savedOwnerId={read.data?.saved_owner_id ?? ''}
           onClose={() => setEditing(null)}
         />
       )}
@@ -169,12 +157,16 @@ function senderList(text: string): string[] {
   return text.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
 }
 
-function BotChannelDialog({ slug, member, name, kind, connection, onClose }: {
+function BotChannelDialog({ slug, member, name, kind, connection, savedOwnerId, onClose }: {
   slug: string
   member: string
   name: string
   kind: string
   connection: BotChannelConnection | null
+  /** The built-in Slack's saved owner id, offered for the owner field. It is a
+   *  member id of the built-in Slack's workspace, which may not be this app's, so
+   *  it is never filled in unasked. */
+  savedOwnerId: string
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -182,7 +174,12 @@ function BotChannelDialog({ slug, member, name, kind, connection, onClose }: {
   const form = CHANNEL_FORMS[kind]
   const creating = connection === null
   const [tokens, setTokens] = useState<Record<string, string>>({})
+  // Empty on a new connection: the saved owner id is the built-in Slack's, which may
+  // not be this app's workspace.
   const [senders, setSenders] = useState((connection?.allow_senders ?? []).join(', '))
+  const savedConversations = (connection?.allow_conversations ?? []).join(', ')
+  const [conversations, setConversations] = useState(savedConversations)
+  const [ownerId, setOwnerId] = useState(connection?.owner_id ?? '')
   const [confirming, setConfirming] = useState(false)
   const channel = form.label(t)
   const settle = (data: BotChannelsRead) => {
@@ -199,12 +196,26 @@ function BotChannelDialog({ slug, member, name, kind, connection, onClose }: {
   })
   const busy = save.isPending || remove.isPending
   const missingToken = creating && form.tokens.some((f) => !(tokens[f.id] ?? '').trim())
+  // The owner id goes out on a create, and on an edit only when it changed: as with
+  // the channels, an id saved from another tab since this dialog opened is kept.
+  const ownerSent = creating || ownerId.trim() !== (connection?.owner_id ?? '').trim()
   const canSave = !busy && !missingToken && senderList(senders).length > 0
+  const conversationIds = new Set(senderList(conversations))
+  // Untouched text sends nothing. Edited text is compared with the stored
+  // entries as the host reads them, each trimmed and none split: spacing, order
+  // and separators are not a change, and splitting a two-id entry is one.
+  const savedIds = new Set((connection?.allow_conversations ?? []).map((id) => id.trim()).filter(Boolean))
+  const conversationsChanged = conversations !== savedConversations
+    && (conversationIds.size !== savedIds.size || [...conversationIds].some((id) => !savedIds.has(id)))
   const submit = () => save.mutate({
     member,
     create: creating,
     tokens: Object.fromEntries(Object.entries(tokens).filter(([, v]) => v.trim())),
     allow_senders: senderList(senders),
+    ...(ownerSent ? { owner_id: ownerId.trim() } : {}),
+    // An edit that leaves the set of ids unchanged sends no list, so the stored
+    // one is kept: a list saved from another tab since this dialog opened survives.
+    ...(creating || conversationsChanged ? { allow_conversations: senderList(conversations) } : {}),
   })
   const error = save.error ?? remove.error
   // Remove asks in this same dialog, as its second step: a second modal over a
@@ -293,6 +304,47 @@ function BotChannelDialog({ slug, member, name, kind, connection, onClose }: {
               />
               <span id="bot-channel-senders-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_hint')}</span>
             </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[13px] text-text">{t('pages.membersPage.bot_channels_conversations')}</span>
+              <Input
+                value={conversations}
+                spellCheck={false}
+                placeholder={CHANNEL_ID_EXAMPLE}
+                aria-describedby="bot-channel-conversations-hint"
+                onChange={(e) => { save.reset(); setConversations(e.target.value) }}
+                data-testid="bot-channel-allow_conversations"
+              />
+              <span id="bot-channel-conversations-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_conversations_hint')}</span>
+            </label>
+            {/* A div, not a label: the Use button must not be the label's first
+                labelable element, or a click on the label text would press it. */}
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="bot-channel-owner-input" className="text-[13px] text-text">
+                  {t('pages.membersPage.bot_channels_owner')}
+                </label>
+                {savedOwnerId && ownerId.trim() !== savedOwnerId && (
+                  <Btn
+                    type="button"
+                    className="border-0 bg-transparent hover:bg-transparent px-0 py-0 text-[12px] text-accent hover:underline"
+                    onClick={() => { save.reset(); setOwnerId(savedOwnerId) }}
+                    data-testid="bot-channel-owner-use-saved"
+                  >
+                    {t('pages.membersPage.bot_channels_owner_use_saved', { id: savedOwnerId })}
+                  </Btn>
+                )}
+              </div>
+              <Input
+                id="bot-channel-owner-input"
+                value={ownerId}
+                spellCheck={false}
+                placeholder={ID_EXAMPLE}
+                aria-describedby="bot-channel-owner-hint"
+                onChange={(e) => { save.reset(); setOwnerId(e.target.value) }}
+                data-testid="bot-channel-owner_id"
+              />
+              <span id="bot-channel-owner-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_owner_hint')}</span>
+            </div>
             {/* No hand-off: the tokens typed above live only in this dialog, and
                 the hand-off navigates to /chat and would discard them. */}
             <ErrorNotice

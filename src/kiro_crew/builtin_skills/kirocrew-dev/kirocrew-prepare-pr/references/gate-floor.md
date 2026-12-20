@@ -209,8 +209,8 @@ shards both — the backend suite in the `backend-test` and `backend-test-window
 matrices, the frontend suite in `frontend-test`, each split by its job's own
 `SHARD_COUNT` in `.github/workflows/ci.yml` (read the file for the current split;
 a count copied here goes stale) — and runs them on `refs/pull/<N>/merge`
-regardless, so paying for them serially on a workstation, once per iteration of a
-ten-round inner loop, buys a signal CI produces anyway — and with `-n auto` it did
+regardless, so paying for them serially on a workstation, once per iteration of
+the inner loop, buys a signal CI produces anyway — and with `-n auto` it did
 so with one xdist worker per core, starving every other session on a shared box.
 
 `scripts/run_scoped_tests.py` therefore never escalates to a full suite on its
