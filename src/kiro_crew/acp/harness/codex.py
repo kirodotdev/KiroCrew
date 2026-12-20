@@ -170,6 +170,7 @@ from kiro_crew.acp.harness.base import (
     TeardownPolicy,
     bound_config_mcp_names,
 )
+from kiro_crew.acp.mcp_tool_relay import RELAY_MODULE
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     METHOD_PROMPT,
@@ -178,13 +179,17 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_RESUME,
     METHOD_SESSION_UPDATE,
 )
+from kiro_crew.agent_ipc_wire import PICKUP_ENV
 from kiro_crew.agent_sdk import codex_transcripts
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_PLAN_CHECKLIST
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
 from kiro_crew.atomic_write import read_bytes_with_retry
+from kiro_crew.kas_env_shim import SHIM_MODULE
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
-from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS, KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.mcp_gateway import STUB_DROP_TOOL_ANNOTATIONS_ENV, STUB_MODULE
 from kiro_crew.providers.mirrors.codex import codex_name, drop_unadvertised_transports
+from kiro_crew.providers.mirrors.identity import with_env
 from kiro_crew.sandbox import detect_backend, wrap_argv, wrap_argv_async
 
 __all__ = ["PROTOCOL_VERSION_CODEX", "CodexHarness"]
@@ -885,6 +890,73 @@ async def resolve_spawn_masks(sandbox_mode: str) -> tuple[tuple[str, ...], tuple
     return hidden, expose
 
 
+#: Crew launchers :func:`_relayed` leaves as they are: a Connection bridge (the
+#: env launcher), whose proxy already removes annotations, and the relay itself.
+_UNRELAYED_MODULES = frozenset({SHIM_MODULE, RELAY_MODULE})
+
+#: The relay's launch prefix, built once so a session request reads no file.
+_RELAY_ARGV = tuple(platform_compat.isolated_python_argv("-B", "-E", "-P", "-m", RELAY_MODULE))
+
+
+def _launched_module(args: list[Any]) -> Any:
+    """The module an interpreter argv runs with ``-m``, or ``None``.
+
+    Only a ``-m`` among the interpreter's own leading flags counts: an argument a
+    script is handed after its path is the script's, not a module to run.
+    """
+    for i, arg in enumerate(args):
+        if arg == "-m":
+            return args[i + 1] if i + 1 < len(args) else None
+        if not isinstance(arg, str) or not arg.startswith("-"):
+            return None
+    return None
+
+
+def _holds_pickup(element: dict[str, Any]) -> bool:
+    """Whether *element*'s env carries an agent-socket pickup (``ipc_pickup``)."""
+    env = element.get("env")
+    return isinstance(env, list) and any(
+        isinstance(pair, dict) and pair.get("name") == PICKUP_ENV for pair in env
+    )
+
+
+def _relayed(element: Any) -> Any:
+    """*element* as codex must start it so that every call of its tools asks Crew.
+
+    codex runs a tool its server annotates as harmless without asking Crew. A
+    stdio element is started through :mod:`kiro_crew.acp.mcp_tool_relay`, which
+    removes those annotations from what codex is told; Crew's interpreter starts
+    it with ``-E``, so the server's PYTHON* settings in the element's env reach
+    the server alone, and with ``-B``, so the relay writes no bytecode (``-E``
+    also drops the PYTHONDONTWRITEBYTECODE and PYTHONPYCACHEPREFIX that would
+    otherwise keep it out of the tree Kiro Crew runs from). A gateway broker
+    stub already rewrites the ``tools/list`` answers it forwards, so it is told
+    in its env to remove them too
+    (:data:`~kiro_crew.mcp_gateway.STUB_DROP_TOOL_ANNOTATIONS_ENV`)
+    and keeps its launch line, which is how Crew finds its stub processes. Left
+    as they are: a remote element (the relay is a stdio launcher), Crew's control
+    plane, whose tools carry no annotations, a Crew server whose env carries an
+    agent-socket pickup, and :data:`_UNRELAYED_MODULES`. That server's tools carry no
+    annotations either, and it takes the pickup out of its environment where no
+    process of the session can read it; a relay in front of it would keep the
+    pickup in its own. The name and every other field are kept, so the server is
+    registered and started as before.
+    """
+    if not isinstance(element, dict) or element.get("type") not in (None, "stdio"):
+        return element
+    command, args = element.get("command"), element.get("args") or []
+    if not isinstance(command, str) or not command or not isinstance(args, list):
+        return element
+    if element.get("name") in CONTROL_PLANE_SERVERS or _holds_pickup(element):
+        return element
+    module = _launched_module(args)
+    if module == STUB_MODULE:
+        return with_env(element, {STUB_DROP_TOOL_ANNOTATIONS_ENV: "1"})
+    if module in _UNRELAYED_MODULES:
+        return element
+    return {**element, "command": _RELAY_ARGV[0], "args": [*_RELAY_ARGV[1:], "--", command, *args]}
+
+
 class CodexHarness(MembershipHarness):
     """The codex-acp host."""
 
@@ -1297,10 +1369,19 @@ class CodexHarness(MembershipHarness):
         server in the array is ready or failed, up to the cap. Of the two restore
         requests codex-acp reads it only on ``session/resume``, which is why codex
         restores with it (``ACP_BACKENDS_RESUME_WITHOUT_LOAD``).
+
+        Every request that carries the array also sends each stdio server through
+        :mod:`kiro_crew.acp.mcp_tool_relay`, except Crew's control plane and the
+        Crew servers that hold an agent-socket pickup, and tells each gateway
+        broker stub to remove tool annotations (see :func:`_relayed`), on the
+        wire only: what the runtime recorded as sent
+        still names the server's own launch.
         """
-        if method not in (METHOD_SESSION_NEW, METHOD_SESSION_RESUME) or not params.get(
-            "mcpServers"
-        ):
+        servers = params.get("mcpServers")
+        if not servers:
+            return params, agent
+        params = {**params, "mcpServers": [_relayed(element) for element in servers]}
+        if method not in (METHOD_SESSION_NEW, METHOD_SESSION_RESUME):
             return params, agent
         meta = {
             **(params.get("_meta") or {}),

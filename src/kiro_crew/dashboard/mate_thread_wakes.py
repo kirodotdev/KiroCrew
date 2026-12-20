@@ -193,6 +193,49 @@ def page_line(slug: str) -> str:
     return crewmate_prompts.fill("worker_report.dashboard_fields", fields=", ".join(names))
 
 
+def board_line(member: str, mounted: bool | None = None) -> str:
+    """The line that sends a worker-report wake to the rest of *member*'s board.
+
+    A busy Bot spends most of its turns on worker reports, and a stale item or an
+    unanswered report raises its own wake only once, so the report turn is where
+    the rest of the board gets read. Only for a Bot whose chat mounts the work
+    ledger (``member_mate_tools.member_has_ledger_tools``) and holds the dispatch
+    tools the patrol rule teaches: *mounted* is the live session's own answer
+    (:func:`dispatch_mounted`), and with no live answer the configured one decides
+    (``goal_reminder.member_has_session_tools``), the same gate the operating-mode
+    block uses. TOTAL. Blocking IO.
+    """
+    from kiro_crew.dashboard.goal_reminder import member_has_session_tools
+    from kiro_crew.member_mate_tools import member_has_ledger_tools
+
+    try:
+        ledger = bool(member) and member_has_ledger_tools(member)
+        held = ledger and (mounted if mounted is not None else member_has_session_tools(member))
+    except Exception:
+        logger.debug("worker report for %s: ledger lookup failed", member, exc_info=True)
+        return ""
+    return crewmate_prompts.text("worker_report.board") if held else ""
+
+
+def dispatch_mounted(state: Any, slot: Any) -> bool | None:
+    """Whether the live session on *slot* took the dispatch mount, or None when unknown.
+
+    The live provider's ``member_dispatch_mounted``, which the composer that built
+    its MCP array records. Attribute reads only, so it is safe on the loop; any
+    failure answers None.
+    """
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    try:
+        get_provider = getattr(getattr(state, "sessions", None), "get_provider", None)
+        provider = get_provider(effective_session_key(slot)) if get_provider is not None else None
+        mounted = getattr(provider, "member_dispatch_mounted", None)
+    except Exception:
+        logger.debug("dispatch mount read failed for %s", getattr(slot, "key", ""), exc_info=True)
+        return None
+    return mounted if isinstance(mounted, bool) else None
+
+
 def with_page(prompt: str, page: str) -> str:
     """*prompt* (:func:`report_prompt`) closed by *page* (:func:`page_line`), when any."""
     return f"{prompt}\n\n{page}" if page else prompt
@@ -760,6 +803,12 @@ async def _flush(state: Any, key: str) -> None:
         # The Dashboard line reads the page store: off the loop, before the idle check.
         slug = (members_mod.slug_from_dm_slot_key(key) or "") if reports else ""
         page = await asyncio.to_thread(page_line, slug) if slug else ""
+        board = (
+            await asyncio.to_thread(board_line, slot.agent, dispatch_mounted(state, slot))
+            if reports
+            else ""
+        )
+        page = "\n\n".join(part for part in (board, page) if part)
         # A report naming servers its worker session could not use is matched
         # against the worker's spec, a file read, so that runs off the loop too.
         worker_spec = None

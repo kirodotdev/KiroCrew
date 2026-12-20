@@ -1282,8 +1282,15 @@ refusal and also when it is the only refused copy: the install puts that link
 back in the same folder. A refused copy in another folder, such as a cask link
 in `/opt/homebrew/bin`, keeps the prompt. With more than one refused copy, the
 one reported is the first with the ownership fix, else that link, else the
-first found. With no prompt, the command prints the refusal with its step and
-exits non-zero. Where there
+first found. The ownership fix (`sudo chown -R root:<group>
+/usr/local/sessionmanagerplugin`) is offered only when every file and folder the
+check refuses on the way is that folder or inside it, refused for its owner; when
+another one is refused too, such as the `/usr/local/bin` that holds the link, no
+command is offered and the step is the one for another account's file. A copy
+refused because another account owns it or a folder above it, that resolves into
+that folder while another account owns part of it, gets no installer prompt, with
+or without the command. With no prompt, the command
+prints the refusal with its step and exits non-zero. Where there
 is no built-in install (Windows, or Linux with neither `dpkg` nor `rpm`) neither
 command prompts; each says so. The install steps run as they are; when one fails
 with no terminal for sudo to ask on and `sudo -n true` fails too, the installer

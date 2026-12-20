@@ -435,10 +435,13 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   entry bound to a `"session"` key by hand gives no grant, as the decision covers
   a Bot's own chat), the sender's id is written in the
   Bot's `allow_senders` (a sender heard only through `*` does not count), it is
-  a person's plain message, and the running Slack server received it itself. The
+  a person's plain message, and the running Slack server read it from Slack
+  itself: off its socket, or from Slack's history when it reads what was said
+  while no socket was open (a backfill). The
   gateway runs on Linux and the Slack server is the Python one: elsewhere, and
-  with the Rust build, no message is proven live. Anything else, a restart in
-  between included, still arrives, as an untrusted turn (Delivery, below).
+  with the Rust build, no message is proven live. Anything else, a message the
+  server journaled before a restart included, still arrives, as an untrusted
+  turn (Delivery, below).
   The chat's Trust counts however it was set: a Bot that has no mode set opens
   its chat in Trust, as its Settings page shows, and that Trust counts for such
   a turn too. Nothing about the Trust is judged when the message is delivered;
@@ -498,21 +501,30 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
     nothing, since the server could as well exit just after it while the turn
     runs on. A message the session cannot take yet is held, and the shim takes
     it again from a new poll under the start then running.
-  - **`live: [bool, ...]`**, one per event in the page's order: the server took
-    that message off its own connection to the chat app in this process. No
+  - **`live: [bool, ...]`**, one per event in the page's order: the server read
+    that message from the chat app itself in this process. No
     list, one of another length, or a value that is not `true` marks none; a Stop
     press is never marked. The Python Slack server keeps the mark in memory only:
-    `SocketFeed._live` holds, by `update_id`, the message of each row it took off
-    the socket on its first delivery, and `Inbox._live` holds each event object
+    `SocketFeed._live` holds, by `update_id`, the message of each row
+    `SocketFeed.take` journaled in this process (a socket envelope, one Slack
+    sent again whose first delivery was not journaled, a message a backfill read
+    from Slack's history), and `Inbox._live` holds each event object
     built from one with its record as built. A row or an event whose record
     differs from the kept one is not live. Nothing is saved, and nothing is read
     from `inbox.json` or the journal, which a chat outside Kiro Crew's own sandbox
-    can still write.
+    can still write. Such a chat can also write the backfill marks
+    (`socket-journal.jsonl.marks`) and the journal: with both changed and the
+    server restarted, a backfill reads an old message again from Slack and marks
+    it. That replays a listed sender's own earlier words to the Bot once more; it
+    names no sender Slack did not. No time limit guards it: a message sent while
+    the server was down must follow the Bot's Trust too. The host's
+    events shim drops an event id among the last 2,000 it handed on
+    (`EventsShim._seen`, kept in memory only).
   - **`workspace`**: the organization, else the workspace, the server's token
     signed in to (its own `auth.test`).
 
-  So a message read back after a server restart, one read from Slack's history
-  (a backfill), an envelope Slack sent again, and every event of a server that
+  So a message read back from the journal or `inbox.json` after a server
+  restart, and every event of a server that
   hands over no secret (the Rust build, any server off Linux) starts an
   untrusted turn. So does an entry that does not talk to the chat app itself
   (no `CHANNEL_REAL=1`): one pointed at a loopback stand-in hears whatever

@@ -193,11 +193,13 @@ arm a loop on your own session with
 `monitor_start`, carrying the cycle
 instructions AND the exit condition, then end the turn. **Always pass
 `watch="work-ledger"`**: a quiet cycle then costs no turn, and a worker
-reporting `blocked`, `question` or `done` wakes you within seconds. Only those
-three do. A worker reporting `progress`, parking itself in a wait, ending a
-turn, or closing its session leaves your interval alone, so a worker that
-crashed or went silent reaches you as an item flagged `stale` or `orphaned` on
-an ordinary cycle rather than as a wake — read those flags every cycle. A loop
+reporting `blocked`, `question` or `done` wakes you within seconds. A worker
+that went silent raises a `reason=stall` wake when a patrol check finds it
+stale. A worker reporting
+`progress`, parking itself in a wait, ending a turn, or closing its session
+leaves your interval alone. A wake names only the item it is about and says
+nothing about the rest of the board, so every turn you get reads the whole open
+board, whatever woke it. A loop
 without the watch must be fixed with
 `monitor_update(watch="work-ledger")` before anything else. """,
     "patrol_bounds": """Pass no
@@ -226,18 +228,21 @@ steer does not withdraw an older queued message, so name any instruction it
 supersedes.
 
 """,
-    "act_by_status": """Read the ledger first, every cycle. A cycle a worker's report woke you for
+    "act_by_status": """Read the ledger first, every cycle: the whole open board, in every turn you
+get. A cycle a worker's report woke you for
 arrives with a `[work-ledger wake]` line naming each item that moved and a
 `[work-ledger]` line telling you what to call. The wake is a notification, not the
 state — it names the item that moved and says nothing about the rest of the
-board — so read before acting: `work_ledger_read` with `item_id=<id>` for an
-item a wake named, or with `compact=true` for the whole board. A wake naming a
-`done` item needs no read: the call below reads that item's bar and returns the
-worker's report. The compact read
-returns every item's status columns and the derived `orphaned` and `stale`
-flags — small enough to read every round. The full read (events, acceptance,
+board — so read before acting: `work_ledger_read` with `state=open` and
+`compact=true` for the whole board, and with `item_id=<id>` for an item that
+needs its events. A reply that lists `omitted_items` left those rows out to fit:
+read each of them by `item_id` before you count the board as read. A wake
+naming a `done` item needs no read of that item: the call below reads its bar
+and returns the worker's report. The compact read
+returns every item's status columns and the derived `orphaned`, `stale` and
+`awaits_person` flags — small enough to read every round. The full read (events, acceptance,
 `accept_batch`) is for the item that needs it. Then act by status, and only on
-three of them:
+three of them, plus the rows the last bullet names:
 
 - **`done`** — a CLAIM, never an acceptance. Call the `accept_eval` tool with
   no arguments, or with `item_id` for the one item a wake named: it reads the
@@ -267,6 +272,23 @@ three of them:
   instruction") is not an answer: leave the ask standing and the item open,
   send the worker nothing and record no `decide`.
 - **`progress`** — informational. Do nothing.
+- **A `stale` row, or a `blocked` / `question` / `done` report you have not
+  answered** (no `decide` or verdict recorded after it, and its row reads
+  `awaits_person: false`) — yours, in THIS turn, whatever woke you. A wake about
+  another item or a report on one is no reason to leave it. Before you rule,
+  read its pull request live when it has one and the worker's newest lines
+  (`session_read_message`, `limit: 10`; when that read is refused, as in a code
+  channel, its ledger row and any pull request are enough). For a `stale` item
+  you chase, also read your own past turns about it (`search_chat_history` with
+  the item id or the pull-request number, then `get_chat_session`) when you have
+  that tool: that history goes back past what you remember, so it shows the
+  ruling you gave and what you promised. When the search would need an approval
+  and nobody is there to give it, skip it and rule from the ledger. Then steer
+  the worker with its next step and record `action=decide`, answer its report
+  as its bullet above says, dispatch it again, or close the item with its state.
+  A row that reads `awaits_person: true` (an ask you recorded still waits on a
+  person), or a person's hold, is answered for now: leave that item alone until
+  the person speaks.
 
 """,
     "claimed_pr": """**A claimed `pr` is not an acceptance condition.** When a worker reports a pull

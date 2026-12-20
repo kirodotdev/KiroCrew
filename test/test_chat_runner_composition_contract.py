@@ -504,6 +504,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_card_origin",
         "_prompt_on_channel",
         "_mirror_reply_only",
+        "_goal_checkin",
         "_slack_voice",
         "_turn_actor",
         "_sound_automation",

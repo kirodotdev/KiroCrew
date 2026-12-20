@@ -214,6 +214,10 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   written in the Bot's `allow_senders`, starts a turn whose tool calls follow the
   chat's Trust, a live YOLO and the saved always-allow patterns
   ([2026-12-18](docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md)).
+  Proven live is every message that server read from Slack itself in its current
+  run: off the socket, from an envelope Slack sent again, or from Slack's history
+  on a backfill; one it read back from its own files is not
+  ([2026-12-20](docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md)).
   An override card, confirm-only ask or Approve-for-me answered on that turn, a new
   "Always allow" saved by anything but the owner's own click in the dashboard, and a
   grant for what that entry keeps untrusted (a `*` sender, an app's post, a message

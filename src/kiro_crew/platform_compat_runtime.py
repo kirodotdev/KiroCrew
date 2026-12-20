@@ -340,7 +340,7 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     :func:`_disarm_process_alarm_before_exec`).
     """
     # Publish UTF-8 before exec so in-app gateway restarts (Tailnet, update,
-    # stale-assets, explicit restart) cannot create a successor that inherits a
+    # explicit restart) cannot create a successor that inherits a
     # Windows ANSI stream or a hostile POSIX PYTHONIOENCODING and crashes on the
     # first emoji printed during boot.
     _ensure_utf8_process_environment()

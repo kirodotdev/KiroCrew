@@ -9260,7 +9260,14 @@
         "armed_why_host": "Only someone on the gateway host can approve this update. Once it is approved, progress appears here.",
         "overnight_update": "Update overnight",
         "overnight_update_description": "When an update is ready, {{productName}} restarts onto it shortly after midnight in your time zone. Chats that were running pick up where they stopped, and every chat keeps its settings. When off, updates wait for you to restart.",
-        "overnight_update_did_not_come_in": "Version {{version}} did not come in overnight. It is tried again the next night, or it installs the next time you quit {{productName}}."
+        "overnight_update_did_not_come_in": "Version {{version}} did not come in overnight. It is tried again the next night, or it installs the next time you quit {{productName}}.",
+        "install_stage_checking": "Checking that {{version}} is still the newest version.",
+        "install_stage_stopping": "Stopping the gateway.",
+        "install_stage_preparing": "Preparing the update.",
+        "install_stage_closing": "Closing to install.",
+        "install_reopens": "{{productName}} closes, installs the update and opens again by itself.",
+        "install_retry_failed": "Update {{version}} did not install.",
+        "install_again": "Install again"
       },
       "crewmatesSection": {
         "reply_threads": "Reply threads on bot chat messages",
@@ -10355,6 +10362,7 @@
         "gov_scope_social_share": "Share as image",
         "gov_scope_telemetry": "Anonymous telemetry",
         "gov_scope_theme_install": "Theme install",
+        "gov_scope_bot_self_apply": "Bots apply their own goal changes",
         "gov_scope_theme_persona": "Theme persona",
         "gov_scope_tools": "Tools",
         "layer_auth": "Auth",

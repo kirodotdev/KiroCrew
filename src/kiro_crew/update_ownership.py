@@ -2,29 +2,35 @@
 
 Some update steps leave the served bundle missing while they run: a policy
 ``apply_command`` replacing the install in place, and a frontend build while ``static/dist`` is still the dev-mode link
-into ``website/dist`` (Vite empties its output directory first). If the
-stale-asset watchdog shuts the gateway down then, the shutdown cancels the step
-mid-write, and a cancelled installer leaves a venv without its console scripts.
+into ``website/dist`` (Vite empties its output directory first). That gap is
+the step's to close, not an update for the stale-asset watchdog to announce. A
+restart in the middle of it cancels the step mid-write, and a cancelled
+installer leaves a venv without its console scripts.
 
 So each such step registers here for as long as it rewrites the install
 (:func:`step`, :func:`owning`), and so does the dashboard's ``_restart_gateway``,
-which owns it for as long as it runs. The stale-asset watchdog stands down while any entry is
-live. Each kind carries a generous maximum duration: an entry past it stops
-counting, with a WARNING, so a step wedged on an unbounded wait cannot switch
-the watchdog off for good.
+which owns it for as long as it runs. While any entry is live the stale-asset
+watchdog stands down, and the overnight update and the bind refresh read the
+gateway as busy and do not restart it. Each kind carries a generous maximum
+duration: an entry past it stops counting, with a WARNING, so a step wedged on
+an unbounded wait cannot switch the watchdog off for good.
 
 A restart the update deliberately deferred is owned for a while too
-(:func:`note_restart_deferred`), so the watchdog does not force the restart the
-update just put off. That window opens once per pending update and is not
-renewed by the coordinator's retries; it ends at its deadline, when a restart
-commits (:func:`restart_committed`), or when a restart finds no usable
-interpreter (:func:`clear_restart_deferral`): the pruned tree took the bundle
-too, and the watchdog's exit is what lets the supervisor relaunch.
+(:func:`note_restart_deferred`), so the watchdog posts no restart notice, and
+neither the overnight update nor the bind refresh takes the restart the update
+just put off. That window
+opens once per pending update and is not renewed by the coordinator's retries;
+it ends at its deadline, when a restart commits (:func:`restart_committed`), or
+when a restart finds no usable interpreter (:func:`clear_restart_deferral`): the
+pruned tree took the bundle too, and the watchdog's restart notice is what tells
+a person to relaunch.
 
 One more answer lives here because the update code is what knows it: an update
 that decided to stay up rather than restart (a dependency sync that failed after
-the tree moved) records why (:func:`refuse_restart`), and the watchdog will not
-take the relaunch that update declined.
+the tree moved) records why (:func:`refuse_restart`). The overnight update then
+will not take the relaunch that update declined, and the bind refresh, which
+must not keep listening on a refused address, stops the gateway (exit 77)
+rather than restart it in place.
 
 In-process only, and deliberately so: a shutdown can cancel only this
 process's own steps, never another process's installer. Everything here runs
@@ -71,8 +77,8 @@ class Step(enum.Enum):
 
 #: How long a restart the update deferred keeps owning a missing bundle,
 #: counted from the FIRST deferral. The coordinator retries it every few minutes
-#: and a retry does not extend it; past this the watchdog's own confirm, drain and
-#: exit take over.
+#: and a retry does not extend it; past this the watchdog's own confirm and
+#: restart notice take over.
 DEFERRED_RESTART_MAX_SECS = 900.0
 
 
@@ -88,7 +94,7 @@ class _Entry:
 _live: list[_Entry] = []
 _deferred_restart_until: float | None = None
 _restart_refusal: str | None = None
-#: Whether the stale-asset watchdog's import probe may clear the refusal.
+#: Whether an import probe's :func:`clear_restart_refusal` may clear the refusal.
 _refusal_probe_clears = True
 #: Bumped by every :func:`refuse_restart`, so evidence gathered before a
 #: refusal was recorded cannot clear it.
@@ -175,7 +181,7 @@ def clear_restart_deferral() -> None:
 
     The no-interpreter refusal clears it rather than leave it standing, because
     a deferral armed by an earlier drain would otherwise keep the watchdog from
-    the exit that lets the supervisor relaunch through its own command.
+    the restart notice that tells a person to relaunch.
     """
     global _deferred_restart_until
     _deferred_restart_until = None
@@ -207,11 +213,11 @@ def clear_restart_refusal(*, recorded_by: int | None = None) -> None:
     """A later update synced the dependencies of the tree it moved.
 
     Not when that update starts: one that fails before replacing anything
-    leaves the state the refusal describes on disk. The stale-asset watchdog
-    clears it too, with *recorded_by*, when a probe of the supervisor's own
-    command proved the relaunch would start: an install repaired out of band.
-    That clears only a refusal recorded before the probe began, and never one
-    recorded with ``import_probe_clears=False``.
+    leaves the state the refusal describes on disk. *recorded_by* is for a
+    probe of the supervisor's own command that proved the relaunch would start
+    (an install repaired out of band): with it, this clears only a refusal
+    recorded before the probe began, and never one recorded with
+    ``import_probe_clears=False``.
     """
     global _restart_refusal
     if recorded_by is None:

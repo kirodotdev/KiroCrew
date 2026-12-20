@@ -44,6 +44,7 @@ from kiro_crew.dashboard import chat_cards, member_self_changes
 from kiro_crew.dashboard.guide_runs import GuideError
 from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
 from kiro_crew.dashboard.handlers.guide import (
+    REQ_CHECKIN_TURN,
     REQ_OWN_GOAL_TURN,
     _audit,
     _deny,
@@ -327,6 +328,26 @@ async def api_member_self_propose(request: web.Request) -> web.Response:
                 400, "invalid_params", f"'{name}' takes only " + ", ".join(sorted(allowed))
             )
         params = {"name": member, "fields": fields}
+    from kiro_crew.dashboard.handlers.member_self_apply import propose_and_apply
+
+    # The owner's ``agents.<name>.self_apply`` list: a listed goal or milestones
+    # request is applied for this Bot at once, audited, with the card's Undo, but
+    # only in one of its own check-in turns nobody, the owner included, steered into
+    # (``REQ_CHECKIN_TURN``).
+    # Any other turn or request, or none listed, is the card below, unchanged.
+    applied = await propose_and_apply(
+        request,
+        slot_key,
+        sk,
+        member=member,
+        request_name=name,
+        kind=kind,
+        params=params,
+        reason=body.get("reason"),
+        unattended=request.get(REQ_OWN_GOAL_TURN) is True and request.get(REQ_CHECKIN_TURN) is True,
+    )
+    if applied is not None:
+        return applied
     extra = {"claim": _page_offer_claim(member)} if name == "dashboard_page" else {}
     return await propose_for_caller(
         request, slot_key, sk, kind=kind, params=params, reason=body.get("reason"), **extra

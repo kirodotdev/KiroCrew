@@ -508,6 +508,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # session reads (`handlers_instances_crew_reads`), whose peer transcripts
     # only the owner may see.
     self._turn_owner_sent = False
+    # One of a Bot's own check-ins; set at the turn's open, cleared at every exit.
+    self._turn_goal_checkin = False
     # Set by every outermost turn's open, so it describes the turn running now.
     self._turn_agent_started = False
     self._turn_kas_wake_sid = ""
