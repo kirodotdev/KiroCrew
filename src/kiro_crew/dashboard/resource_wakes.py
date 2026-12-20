@@ -288,15 +288,19 @@ class ResourceWakeDispatcher:
     # -- windows -------------------------------------------------------------
 
     def _arm(self, key: Key, pending: _Pending, *, delay_secs: Optional[float] = None) -> None:
+        # The deadline is read here, when the delay was measured, not when the task
+        # first runs: a host suspended in between would otherwise push it past the
+        # resume by the whole delay.
+        due = None if delay_secs is None else self._now() + timedelta(seconds=delay_secs)
         task = asyncio.create_task(
-            self._window_then_fire(key, delay_secs=delay_secs), name="mcp-resource-wake"
+            self._window_then_fire(key, delay_secs=delay_secs, due=due), name="mcp-resource-wake"
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         pending.task = task
 
-    async def _sleep_to_wall_clock(self, delay_secs: float) -> None:
-        """Sleep *delay_secs*, or until the wall clock reaches the time that delay ends.
+    async def _sleep_to_wall_clock(self, delay_secs: float, due: datetime) -> None:
+        """Sleep *delay_secs*, or until the wall clock reaches *due*, the time that delay ends.
 
         The loop's sleep counts awake time only on Linux and macOS, so one long
         sleep begun before a host suspend waits out its whole remainder after the
@@ -308,19 +312,22 @@ class ResourceWakeDispatcher:
         its coarser loop clock each sleep can end a little early, which many
         stretches would add up.
         """
-        due = self._now() + timedelta(seconds=delay_secs)
         while True:
+            if delay_secs > 0 and self._now() >= due:
+                return
             stretch = delay_secs if IS_WINDOWS else min(delay_secs, WALL_CHECK_SECS)
             await self._sleep(stretch)
             delay_secs -= stretch
-            if delay_secs <= 0 or self._now() >= due:
+            if delay_secs <= 0:
                 return
 
-    async def _window_then_fire(self, key: Key, *, delay_secs: Optional[float] = None) -> None:
-        if delay_secs is None:
+    async def _window_then_fire(
+        self, key: Key, *, delay_secs: Optional[float] = None, due: Optional[datetime] = None
+    ) -> None:
+        if delay_secs is None or due is None:
             await self._sleep(self._window)
         else:
-            await self._sleep_to_wall_clock(delay_secs)
+            await self._sleep_to_wall_clock(delay_secs, due)
         self._firing.add(key)
         try:
             await self._fire(key)

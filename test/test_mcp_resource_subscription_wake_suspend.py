@@ -4,7 +4,8 @@
 until the next UTC day. The loop's sleep counts awake time only on Linux and macOS,
 so the delay is slept in stretches of at most ``WALL_CHECK_SECS``, each ending on a
 look at the wall clock. Pinned here: after a host suspend across the UTC midnight the
-wake is delivered within one stretch of the resume and charges the new day; an awake
+wake is delivered within one stretch of the resume and charges the new day, even when
+the suspend falls before the delay's task first runs; an awake
 host gets it exactly at the midnight; the stretches add up to the delay on a clock
 that stands still or steps back; Windows keeps one sleep; a close during a stretch
 sends nothing. Every wait goes through the dispatcher's own ``sleep`` seam.
@@ -54,6 +55,12 @@ DELAY_SECS = 14340.0
 RUNAWAY_SLEEPS = 1000
 #: One stretch fewer than the delay holds when it is cut into whole stretches.
 WHOLE_STRETCHES = 239
+
+
+@pytest.fixture(autouse=True)
+def _posix_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every case takes the stretched path; the Windows case selects its own."""
+    monkeypatch.setattr(rw, "IS_WINDOWS", False)
 
 
 @pytest.fixture
@@ -209,6 +216,34 @@ async def test_an_owed_wake_arrives_within_one_stretch_of_a_resume_past_the_midn
         assert len(host.delivered_at) == 1
         late_bound = max(RESET, resumed) + timedelta(seconds=STRETCH_SECS)
         assert RESET <= host.delivered_at[0] <= late_bound
+
+
+@pytest.mark.asyncio
+async def test_a_suspend_before_the_owed_delay_starts_keeps_the_midnight_deadline(
+    tmp_path: Path, wake_state: Any
+) -> None:
+    async with _spent_budget(tmp_path, wake_state) as world:
+        host = world.host
+        report = world.dispatcher._report_budget_pause
+
+        async def suspend_then_report(*args: Any) -> None:
+            # The lid closes after the delay is measured, before its task first runs.
+            host.suspend(11 * 3600.0)
+            await report(*args)
+
+        world.dispatcher._report_budget_pause = suspend_then_report  # type: ignore[method-assign]
+        world.dispatcher.handle(_updated())
+        await async_wait_until(
+            lambda: host.requests == [rw.COALESCE_WINDOW_SECS],
+            describe=lambda: f"window sleep not requested: {host.requests}",
+        )
+        resumed = START + timedelta(seconds=rw.COALESCE_WINDOW_SECS + 11 * 3600.0)
+        await host.stay_awake(rw.COALESCE_WINDOW_SECS)
+        await host.stay_awake(8 * 3600.0)
+
+        assert len(host.delivered_at) == 1
+        assert resumed <= host.delivered_at[0] <= resumed + timedelta(seconds=STRETCH_SECS)
+        assert world.wakes_charged() == (NEW_DAY, 1)
 
 
 @pytest.mark.asyncio
