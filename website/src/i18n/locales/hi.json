@@ -8788,6 +8788,10 @@
       "recent_filter_day": "हाल का फ़िल्टर: पिछला 1 दिन",
       "recent_filter_week": "हाल का फ़िल्टर: पिछले 7 दिन",
       "recent_filter_off": "हाल का फ़िल्टर: बंद",
+      "quote_last_reply": "नवीनतम जवाब उद्धृत करो",
+      "copy_last_reply_markdown": "नवीनतम जवाब Markdown के रूप में कॉपी करो",
+      "copy_last_reply_rich": "नवीनतम जवाब रिच टेक्स्ट के रूप में कॉपी करो",
+      "copy_last_reply_command": "नवीनतम जवाब के कमांड कॉपी करो, हर दबाव पर एक",
       "clear_terminal": "टर्मिनल साफ़ करो",
       "toggle_dictation_mute": "डिक्टेशन म्यूट या अनम्यूट करो"
     },

@@ -39,7 +39,9 @@ export const PANEL_TOGGLE_SHORTCUTS_EVENT = 'mc-panel-toggle-shortcuts-changed'
 
 export type PanelToggleId = 'left-sidebar' | 'session-panel' | 'side-panel' | 'terminal' | 'terminal-new'
   | 'terminal-close' | 'terminal-prev' | 'terminal-next' | 'side-terminal' | 'stop-turn'
-  | 'recent-day' | 'recent-week' | 'recent-off' | 'terminal-clear'
+  | 'recent-day' | 'recent-week' | 'recent-off'
+  | 'quote-last-reply' | 'copy-last-reply-markdown' | 'copy-last-reply-rich' | 'copy-last-reply-command'
+  | 'terminal-clear'
 
 /**
  * The rebindable panel commands, in display order. All but the terminal tab
@@ -59,11 +61,15 @@ export type PanelToggleId = 'left-sidebar' | 'session-panel' | 'side-panel' | 't
  * filter to its 1 day or 1 week preset, or turn it off (see
  * {@link requestRecentFilter}); they ship unbound, so a person can put them on a
  * free key (#49980).
+ * `quote-last-reply`, `copy-last-reply-markdown`, `copy-last-reply-rich` and
+ * `copy-last-reply-command` act on the open main chat's latest finished reply,
+ * as its Quote, Copy as Markdown, Copy as rich text and inline copy chips do
+ * (see {@link requestReplyAction}); they ship unbound, like the Recent keys.
  * `terminal-clear` is VS Code's "Terminal: Clear" (see
  * {@link TERMINAL_FOCUS_PANEL_TOGGLE_IDS}). It is last so it never shadows
  * another id bound to the same chord in the first-match walk.
  */
-export const PANEL_TOGGLE_IDS: readonly PanelToggleId[] = ['left-sidebar', 'session-panel', 'side-panel', 'terminal', 'terminal-new', 'terminal-close', 'terminal-prev', 'terminal-next', 'side-terminal', 'stop-turn', 'recent-day', 'recent-week', 'recent-off', 'terminal-clear']
+export const PANEL_TOGGLE_IDS: readonly PanelToggleId[] = ['left-sidebar', 'session-panel', 'side-panel', 'terminal', 'terminal-new', 'terminal-close', 'terminal-prev', 'terminal-next', 'side-terminal', 'stop-turn', 'recent-day', 'recent-week', 'recent-off', 'quote-last-reply', 'copy-last-reply-markdown', 'copy-last-reply-rich', 'copy-last-reply-command', 'terminal-clear']
 
 /** The ids that act on the docked terminal — hidden wherever the terminal is disabled. */
 export const TERMINAL_PANEL_TOGGLE_IDS: ReadonlySet<PanelToggleId> = new Set<PanelToggleId>(['terminal', 'terminal-new', 'terminal-close', 'terminal-prev', 'terminal-next', 'side-terminal', 'terminal-clear'])
@@ -125,6 +131,12 @@ export const DEFAULT_PANEL_TOGGLE_BINDINGS: Record<PanelToggleId, Chord | null> 
   'recent-day': null,
   'recent-week': null,
   'recent-off': null,
+  // Unbound: the reply's own buttons are the default way, and the free chords
+  // left (#56008 names none) differ per layout.
+  'quote-last-reply': null,
+  'copy-last-reply-markdown': null,
+  'copy-last-reply-rich': null,
+  'copy-last-reply-command': null,
   // Unbound: ⌘K is Search Everywhere's default and Ctrl+K is the shell's kill-line.
   'terminal-clear': null,
 }
@@ -210,6 +222,10 @@ export function resolvePanelToggleBindings(overrides: PanelToggleOverrides): Rec
     'recent-day': resolvePanelToggleBinding('recent-day', overrides),
     'recent-week': resolvePanelToggleBinding('recent-week', overrides),
     'recent-off': resolvePanelToggleBinding('recent-off', overrides),
+    'quote-last-reply': resolvePanelToggleBinding('quote-last-reply', overrides),
+    'copy-last-reply-markdown': resolvePanelToggleBinding('copy-last-reply-markdown', overrides),
+    'copy-last-reply-rich': resolvePanelToggleBinding('copy-last-reply-rich', overrides),
+    'copy-last-reply-command': resolvePanelToggleBinding('copy-last-reply-command', overrides),
     'terminal-clear': resolvePanelToggleBinding('terminal-clear', overrides),
   }
 }
@@ -324,5 +340,38 @@ export const RECENT_FILTER_SHORTCUT_WINDOWS: Readonly<Partial<Record<PanelToggle
 export function requestRecentFilter(windowMs: number | null): boolean {
   if (typeof window === 'undefined') return false
   const event = new CustomEvent<RecentFilterRequest>(RECENT_FILTER_EVENT, { cancelable: true, detail: { windowMs } })
+  return !window.dispatchEvent(event)
+}
+
+/** What a reply shortcut asks of the open main chat's latest finished reply. */
+export type ReplyAction = 'quote' | 'copy-markdown' | 'copy-rich' | 'copy-command'
+
+/** Window event, `detail` a {@link ReplyActionRequest}, answered by the open main
+ *  chat's latest finished reply. */
+export const REPLY_ACTION_EVENT = 'mc:reply-action'
+
+export interface ReplyActionRequest {
+  action: ReplyAction
+  /** The keydown is a held key's auto-repeat: claim it, but act only once. */
+  repeat: boolean
+}
+
+/** The reply action each reply shortcut asks for. */
+export const REPLY_ACTION_SHORTCUTS: Readonly<Partial<Record<PanelToggleId, ReplyAction>>> = {
+  'quote-last-reply': 'quote',
+  'copy-last-reply-markdown': 'copy-markdown',
+  'copy-last-reply-rich': 'copy-rich',
+  'copy-last-reply-command': 'copy-command',
+}
+
+/**
+ * Ask the open main chat's latest finished reply to run one of its own actions,
+ * as a press on that button or chip would. Returns whether a reply claimed the
+ * request (it calls `preventDefault()` on the event), so the caller claims the
+ * keystroke only then: with no such reply the chord stays the page's.
+ */
+export function requestReplyAction(action: ReplyAction, repeat: boolean): boolean {
+  if (typeof window === 'undefined') return false
+  const event = new CustomEvent<ReplyActionRequest>(REPLY_ACTION_EVENT, { cancelable: true, detail: { action, repeat } })
   return !window.dispatchEvent(event)
 }

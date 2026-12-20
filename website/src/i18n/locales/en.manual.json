@@ -5124,6 +5124,10 @@
       "recent_filter_day": "Recent filter: last day",
       "recent_filter_week": "Recent filter: last 7 days",
       "recent_filter_off": "Recent filter: off",
+      "quote_last_reply": "Quote the latest reply",
+      "copy_last_reply_markdown": "Copy the latest reply as Markdown",
+      "copy_last_reply_rich": "Copy the latest reply as rich text",
+      "copy_last_reply_command": "Copy the latest reply's commands, one per press",
       "clear_terminal": "Clear terminal",
       "toggle_dictation_mute": "Mute or unmute dictation"
     },

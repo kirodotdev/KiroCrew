@@ -8951,6 +8951,10 @@
       "recent_filter_day": "Filtro Recenti: ultimo giorno",
       "recent_filter_week": "Filtro Recenti: ultimi 7 giorni",
       "recent_filter_off": "Filtro Recenti: disattivato",
+      "quote_last_reply": "Cita l'ultima risposta",
+      "copy_last_reply_markdown": "Copia l'ultima risposta come Markdown",
+      "copy_last_reply_rich": "Copia l'ultima risposta come testo formattato",
+      "copy_last_reply_command": "Copia i comandi dell'ultima risposta, uno per pressione",
       "clear_terminal": "Pulisci il terminale",
       "toggle_dictation_mute": "Disattiva o riattiva il microfono della dettatura"
     },

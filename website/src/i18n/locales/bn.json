@@ -8788,6 +8788,10 @@
       "recent_filter_day": "সাম্প্রতিক ফিল্টার: শেষ 1 দিন",
       "recent_filter_week": "সাম্প্রতিক ফিল্টার: শেষ 7 দিন",
       "recent_filter_off": "সাম্প্রতিক ফিল্টার: বন্ধ",
+      "quote_last_reply": "সর্বশেষ উত্তর উদ্ধৃত করো",
+      "copy_last_reply_markdown": "সর্বশেষ উত্তর Markdown হিসেবে কপি করো",
+      "copy_last_reply_rich": "সর্বশেষ উত্তর রিচ টেক্সট হিসেবে কপি করো",
+      "copy_last_reply_command": "সর্বশেষ উত্তরের কমান্ডগুলো কপি করো, প্রতি চাপে একটি",
       "clear_terminal": "টার্মিনাল পরিষ্কার করো",
       "toggle_dictation_mute": "ডিক্টেশন মিউট বা আনমিউট করো"
     },

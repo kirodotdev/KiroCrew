@@ -8625,6 +8625,10 @@
       "recent_filter_day": "최근 필터: 지난 1일",
       "recent_filter_week": "최근 필터: 지난 7일",
       "recent_filter_off": "최근 필터: 끄기",
+      "quote_last_reply": "최신 답변 인용",
+      "copy_last_reply_markdown": "최신 답변을 Markdown으로 복사",
+      "copy_last_reply_rich": "최신 답변을 서식 있는 텍스트로 복사",
+      "copy_last_reply_command": "최신 답변의 명령 복사(누를 때마다 하나씩)",
       "clear_terminal": "터미널 지우기",
       "toggle_dictation_mute": "받아쓰기 음소거 전환"
     },
