@@ -20755,7 +20755,7 @@
       "profile_harness_cannot_start": "여기서는 시작할 수 없습니다.",
       "profile_harness_unavailable_value": "{{harness}} (사용 불가)",
       "profile_harness_saved": "저장했습니다. 다음 메시지부터 {{name}}이(가) 이 하네스에서 실행됩니다.",
-      "profile_harness_unavailable": "{{name}}은(는) {{harness}}에서 실행되도록 설정되었지만 여기서 시작할 수 없어 채팅과 워커도 시작되지 않습니다. 다른 에이전트 하네스나 상속을 선택하세요.",
+      "profile_harness_unavailable": "{{name}}은(는) {{harness}}에서 실행되도록 설정되었지만 여기서 시작할 수 없어 채팅과 워커도 시작되지 않습니다. 다른 에이전트 하네스나 ‘상속됨’을 선택하세요.",
       "profile_harness_not_supported": "{{name}}은(는) {{harness}}(으)로 설정되어 있지만, 여기서는 Bot이 그 위에서 실행될 수 없습니다. 다른 에이전트 하네스나 상속됨을 선택하세요.",
       "profile_harness_choose": "에이전트 하네스 선택",
       "member_count_filtered_other": "Bot {{n}}개 중 {{shown}}개",

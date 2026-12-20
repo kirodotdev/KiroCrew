@@ -20755,7 +20755,7 @@
       "profile_harness_cannot_start": "ここでは起動できません。",
       "profile_harness_unavailable_value": "{{harness}}（利用不可）",
       "profile_harness_saved": "保存しました。次のメッセージから {{name}} はこのハーネスで動きます。",
-      "profile_harness_unavailable": "{{name}} は {{harness}} で実行するよう設定されていますが、ここでは起動できず、そのチャットとワーカーも起動しません。別のエージェントハーネスか「継承」を選んでください。",
+      "profile_harness_unavailable": "{{name}} は {{harness}} で実行するよう設定されていますが、ここでは起動できず、そのチャットとワーカーも起動しません。別のエージェントハーネスか「継承済み」を選んでください。",
       "profile_harness_not_supported": "{{name}} は {{harness}} に設定されていますが、ここでは Bot はそれで動けません。別のエージェントハーネスか「継承済み」を選んでください。",
       "profile_harness_choose": "エージェントハーネスを選ぶ",
       "member_count_filtered_other": "{{n}} 個中 {{shown}} 個の Bot",
