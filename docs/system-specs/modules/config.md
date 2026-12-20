@@ -5714,9 +5714,13 @@ the scrubbed block would be rewritten too. The genuine frame is therefore
 minted only after the scrub, exactly as the post-compaction skills index is.
 
 Every follow-up turn that is not a post-compaction re-injection also carries a
-short frame holding only `## Reply language`
-(`sections.py::reply_language_refresh`): `_reply_language_rule` when a language
-is set, the Auto line above otherwise. Either body keeps the "only when the user
+short frame (`sections.py::reply_language_refresh`): a one-line reminder of a
+non-default `dashboard.verbosity` level (`_REPLY_STYLE_REMINDERS`, headed
+`## Reply style: <level> (still on)`; none for `default`, none for a Bot whose
+Soul sets its voice) and `## Reply language`: `_reply_language_rule` when a
+language is set, the Auto line above otherwise. Without the style line a Bot's
+Slack turns and worker reports after the first carried no style rule and ran
+long. Either body keeps the "only when the user
 asks" exception: a user who asks for another language mid-conversation is not
 overruled by the next turn's reminder. A long session's
 later turns -- auto-nudge and monitor cycles, work-ledger wakes, worker reports
