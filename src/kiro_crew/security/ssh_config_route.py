@@ -537,26 +537,16 @@ def _plain_proxy_command(value: str) -> bool:
     return True
 
 
-def _hop_reached_by_plain_proxy(hop: str, snapshot: str, mode: str) -> bool:
-    """Prove a hop whose own route is one plain ProxyCommand, with the checks a final host gets.
+def _final_host_is_not_self(hostname: str) -> bool:
+    """True for a literal name or IP that is not this machine by name or by any address.
 
-    The hop's effective route must be a plain ProxyCommand and nothing else, dialing a
-    literal network name. That name must not be this machine by name or by any address
-    DNS gives it; a name with no local DNS answer is left for the proxy to resolve.
-    shortcut: one hop level only (the hop's own route is never another ``ssh -W``).
+    A temporary or unknown resolver failure proves nothing, so it refuses. A name with
+    no DNS answer passes: a proxy resolves it.
     """
     from .argv_floor_hosts import _host_is_self
 
-    if not _is_literal_host(hop) or _host_is_self(hop.lower(), dns_fallback=False):
-        return False
-    route = _ssh_g(hop, snapshot, mode)
-    if route is None:
-        return False
-    hostname = route.get("hostname", "")
-    proxyjump = route.get("proxyjump", "").lower()
-    if proxyjump not in ("", "none") or not _is_literal_host(hostname):
-        return False
-    if not _is_network_name(hostname) or _host_is_self(hostname.lower(), dns_fallback=False):
+    # A known own name refuses even when only the hop's DNS resolves it.
+    if not _is_literal_host(hostname) or _host_is_self(hostname.lower(), dns_fallback=False):
         return False
     try:
         addrs = [ipaddress.ip_address(hostname)]
@@ -565,9 +555,27 @@ def _hop_reached_by_plain_proxy(hop: str, snapshot: str, mode: str) -> bool:
         if found is None:
             return False
         addrs = found
-    if any(_host_is_self(str(ip)) for ip in addrs):
+    return not any(_host_is_self(str(ip)) for ip in addrs)
+
+
+def _hop_reached_by_plain_proxy(hop: str, snapshot: str, mode: str) -> bool:
+    """Prove a hop whose own route is one plain ProxyCommand, with the checks a final host gets.
+
+    The hop's effective route must be a plain ProxyCommand and nothing else, dialing a
+    literal network name that is not this machine.
+    shortcut: one hop level only (the hop's own route is never another ``ssh -W``).
+    """
+    if not _final_host_is_not_self(hop):
         return False
-    return _plain_proxy_command(route.get("proxycommand", ""))
+    route = _ssh_g(hop, snapshot, mode)
+    if route is None or route.get("proxyjump", "").lower() not in ("", "none"):
+        return False
+    hostname = route.get("hostname", "")
+    return (
+        _is_network_name(hostname)
+        and _final_host_is_not_self(hostname)
+        and _plain_proxy_command(route.get("proxycommand", ""))
+    )
 
 
 def _ssh_g(host: str, snapshot: str, mode: str) -> "dict[str, str] | None":
@@ -615,24 +623,8 @@ def route_is_not_self(host: str) -> bool:
         proxycommand = route.get("proxycommand", "")
         has_jump = proxyjump.lower() not in ("", "none")
         has_command = proxycommand.lower() not in ("", "none")
-        if has_jump or has_command:
-            from .argv_floor_hosts import _host_is_self
-
-            # A known own name refuses even when only the hop's DNS resolves it.
-            if not _is_literal_host(hostname) or _host_is_self(
-                hostname.lower(), dns_fallback=False
-            ):
-                return False
-            try:
-                addrs = [ipaddress.ip_address(hostname)]
-            except ValueError:
-                # A temporary or unknown resolver failure proves nothing; refuse.
-                found = _addresses(hostname)
-                if found is None:
-                    return False
-                addrs = found
-            if any(_host_is_self(str(ip)) for ip in addrs):
-                return False
+        if (has_jump or has_command) and not _final_host_is_not_self(hostname):
+            return False
         if has_jump:
             return not has_command and _hop_is_remote(_hop_host(proxyjump), blocks)
         if has_command:
