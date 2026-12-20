@@ -1098,7 +1098,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                 sys.exit(1)
             kwargs["agent_id"] = agent_val
         if getattr(args, "approval_mode", None) is not None:
-            kwargs["approval_mode"] = "" if args.approval_mode == "default" else args.approval_mode
+            kwargs["approval_mode"] = args.approval_mode  # the store translates every spelling
         if getattr(args, "project_path", None) is not None:
             kwargs["project_path"] = args.project_path.strip()
         # "" is no caption; None (``--header=``) is back to the default caption.

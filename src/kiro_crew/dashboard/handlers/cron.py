@@ -83,6 +83,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_BATCH_DELETE,
         _MAX_CRON_BODY_BYTES,
         _T,
+        _approval_write_refusal,
         _channel_target_kwargs,
         _ChatFolderGone,
         _coerce_bool_flag,

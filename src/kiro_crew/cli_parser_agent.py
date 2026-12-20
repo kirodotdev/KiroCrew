@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import cli_help
 from kiro_crew.cli_arg_types import interval_secs, non_negative_int, positive_int
+from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_MAX,
@@ -456,9 +457,13 @@ Examples:
     cron_add.add_argument(
         "--approval-mode",
         dest="approval_mode",
-        choices=["auto"],
+        # Every accepted spelling, plus approve_for_me so the store refuses it by code.
+        choices=list(job_modes.SCHEMA_VALUES),
         default="",
-        help='Tool approval mode ("auto" to auto-approve all tools)',
+        help="Tool approval mode, as in a chat: normal (the default: read-only commands "
+        "run, other calls ask), trust_reads (also Kiro Crew's own read-only tools run), "
+        "trust (every tool runs; alias auto). "
+        "approve_for_me is refused for a job",
     )
     cron_add.add_argument(
         "--managed-by",
@@ -521,9 +526,10 @@ Examples:
     cron_update.add_argument(
         "--approval-mode",
         dest="approval_mode",
-        choices=["auto", "default"],
+        choices=list(job_modes.SCHEMA_VALUES),
         default=None,
-        help='Tool approval mode ("auto" to auto-approve, "default" to reset)',
+        help="Tool approval mode, as in a chat: normal (alias default), trust_reads, "
+        "trust (alias auto). approve_for_me is refused for a job",
     )
     cron_update.add_argument(
         "--folder",

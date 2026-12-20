@@ -47,13 +47,16 @@ if TYPE_CHECKING:
         effective_job_approval_mode,
         effective_wake_budget,
         inject_cron_run_ending_to_dashboard,
+        job_session_approval_policy,
         live,
         logger,
         provider_model_pin_refused,
+        reads_job_holds,
         redact,
         redact_credentials,
         redact_exfiltration_urls,
         sel,
+        settle_job_session_policy,
         work_holders,
     )
 
@@ -82,6 +85,10 @@ class _CronCapture(NamedTuple):
     # (``cron_deny_allow.run_view``): an edit while the run awaits cannot lend
     # it another version's waivers. None: no waiver applies.
     deny_view: Any = None
+    # Whether the job's own Reads held when the prompt was taken. A turn may only
+    # lose it later (``reads_job_holds`` per request), never gain it, so an edit
+    # while the run awaits cannot lend the old prompt a new grant.
+    reads_at_capture: bool = False
 
 
 def _cron_extra_env(job: CronJob) -> dict[str, str] | None:
@@ -595,6 +602,7 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
 
     # Taken with the prompt, before any await, so the waivers match what runs.
     deny_view = run_view(job)
+    reads_at_capture = reads_job_holds(job)
     # A single-agent retry runs on the key of the run it retries (``_cron_run_single``).
     retry_key = getattr(job, "_cron_retry_session_key", None)
     if isinstance(retry_key, str) and retry_key:
@@ -818,6 +826,7 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
     # The capture awaited above: a job edited meanwhile runs with no waiver.
     if not same_work(deny_view, job):
         deny_view = None
+        reads_at_capture = False
     return _CronCapture(
         session_key,
         msg,
@@ -830,6 +839,7 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
         _gate_alias or cron_agent,
         _bot_member_id,
         deny_view,
+        reads_at_capture,
     )
 
 
@@ -1205,11 +1215,13 @@ async def _acquire_with_model_fallback(
             agent=agent_id,
             crew_agent=crew_agent,
             channel_id=job.channel,
-            approval_policy=effective_job_approval_mode(job.approval_mode),
+            approval_policy=job_session_approval_policy(job.approval_mode),
             model=job.model or None,
             extra_env=_cron_extra_env(job),
             cwd=cwd,
         )
+        # A retained session keeps an earlier fire's Trust otherwise.
+        settle_job_session_policy(self.sessions, key, job.approval_mode)
         # Minted the instant the claim returns, BEFORE the rebind await below: a
         # hard Stop and a successor claim during that await cannot make the token
         # name the successor. See spec_hooks re-projection.
@@ -1247,10 +1259,11 @@ async def _acquire_with_model_fallback(
             agent=agent_id,
             crew_agent=crew_agent,
             channel_id=job.channel,
-            approval_policy=effective_job_approval_mode(job.approval_mode),
+            approval_policy=job_session_approval_policy(job.approval_mode),
             extra_env=_cron_extra_env(job),
             cwd=cwd,
         )
+        settle_job_session_policy(self.sessions, key, job.approval_mode)
         # Minted before the rebind await, as on the primary arm.
         _token = _claim_token(self.sessions, key)
         await asyncio.to_thread(note_stateless_run_session, key, client)

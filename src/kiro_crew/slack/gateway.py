@@ -170,6 +170,9 @@ from kiro_crew.cron_service.fields import (  # noqa: F401
     auto_job_approver,
     cancelled_wait_raises,
     effective_job_approval_mode,
+    job_session_approval_policy,
+    reads_job_holds,
+    settle_job_session_policy,
 )
 from kiro_crew.cron_service.grant_resurface import resurface_stale_grant
 from kiro_crew.cron_service.schedule import jitter_bound

@@ -706,22 +706,36 @@ _ENABLED_IGNORED_WARNING = (
 )
 
 
+def _approval_write_refusal(value: object) -> web.Response | None:
+    """The 400 answer to an invalid or ``approve_for_me`` job approval mode, else None."""
+    from kiro_crew.cron_service.approval_modes import write_refusal
+
+    bad = write_refusal(value)
+    if bad is None:
+        return None
+    return web.json_response({"error": bad["error"], "code": bad["code"]}, status=400)
+
+
 def _refuse_app_auto_approval(
     request: web.Request, approval_mode: object, operation: str
 ) -> web.Response | None:
-    """Refuse an app token setting ``approval_mode="auto"`` on a cron job.
+    """Refuse an app token setting a grant (Trust or Reads) on a cron job.
 
-    ``auto`` approves every tool call the job's turns make with no person asked.
-    That is the person's call, so only the owner may set it; an app's job keeps
-    waiting for a human. The test is the same truthy ``app`` claim that skips the
-    owner gate, so no caller that skipped that gate can reach ``auto`` here.
+    Trust (``auto``) approves every tool call the job's turns make with no person
+    asked, and Reads its read-only ones. That is the person's call, so only the
+    owner may set either, in any spelling (``approval_modes.requests_grant``); an
+    app's job keeps waiting for a human. The test is the same truthy ``app`` claim
+    that skips the owner gate, so no caller that skipped that gate can reach a
+    grant here.
     """
-    if not request.get("app") or approval_mode != "auto":
+    from kiro_crew.cron_service.approval_modes import requests_grant
+
+    if not request.get("app") or not requests_grant(approval_mode):
         return None
-    _audit_app_cron(_app_caller(request), operation, "denied", "approval_mode=auto")
+    _audit_app_cron(_app_caller(request), operation, "denied", f"approval_mode={approval_mode}")
     return web.json_response(
         {
-            "error": "approval_mode 'auto' can only be set by the owner, not an app",
+            "error": "approval_mode Trust and Reads can only be set by the owner, not an app",
             "code": "app_auto_approval_refused",
         },
         status=403,
@@ -891,13 +905,21 @@ async def api_crons_create(request: web.Request) -> web.Response:
     # (.strip() on a non-str) -> HTTP 500. validate_string_field enforces
     # isinstance(str), sanitizes, and bounds length, mirroring the MCP
     # CRON_ADD_SCHEMA so the REST + tool paths validate identically.
+    # A malformed approval mode (not a string, or longer than any mode) gets its own
+    # code, as PATCH gives it; any other string is sanitized below and checked
+    # after, and a null is omitted, as before.
+    _raw_mode = body.get("approval_mode")
+    if _raw_mode is not None and (not isinstance(_raw_mode, str) or len(_raw_mode) > 16):
+        return web.json_response(
+            {"error": "invalid approval_mode", "code": "invalid_approval_mode"}, status=400
+        )
     try:
         name = validate_string_field(body, "name", required=True, max_len=MAX_SHORT_STRING)
         message = validate_string_field(body, "message", max_len=MAX_CRON_MESSAGE)
         schedule = validate_string_field(body, "schedule", max_len=100)
         cron_expr = validate_string_field(body, "cron", max_len=100) or None
         channel = validate_string_field(body, "channel", max_len=CHANNEL_MAX_LEN) or None
-        approval_mode = validate_string_field(body, "approval_mode", max_len=10)
+        approval_mode = validate_string_field(body, "approval_mode", max_len=16)
         timezone_val = validate_string_field(body, "timezone", max_len=50)
         agent_id = validate_string_field(body, "agent", max_len=MAX_SHORT_STRING)
         source_preset = validate_string_field(body, "source_preset", max_len=MAX_SHORT_STRING)
@@ -934,8 +956,8 @@ async def api_crons_create(request: web.Request) -> web.Response:
     channel_target, channel_target_err = await _channel_target_kwargs(request, state, body)
     if channel_target_err is not None:
         return channel_target_err
-    if approval_mode and approval_mode not in {"", "auto"}:
-        return web.json_response({"error": "invalid approval_mode"}, status=400)
+    if (bad_mode := _approval_write_refusal(approval_mode)) is not None:
+        return bad_mode
     if (refused := _refuse_app_auto_approval(request, approval_mode, "crons.create")) is not None:
         return refused
     silent = body.get("silent", False)
@@ -1504,6 +1526,9 @@ async def api_cron_update(request: web.Request) -> web.Response:
                 status=400,
             )
         kwargs["wait_for_host_sign_in"] = body["wait_for_host_sign_in"]
+    if "approval_mode" in kwargs:
+        if (bad_mode := _approval_write_refusal(kwargs["approval_mode"])) is not None:
+            return bad_mode
     refused = _refuse_app_auto_approval(request, kwargs.get("approval_mode"), "crons.update")
     if refused is not None:
         return refused
