@@ -81,7 +81,7 @@ def mains_bytes(name: str, text: str) -> str:
     taken out: each declared prompt text put back to main's, and the grant removed.
 
     Raises ``AssertionError`` when a declared part is not where the fabric puts it,
-    so a declaration that no longer holds fails instead of passing unchecked.
+    so a declaration that does not hold fails instead of passing unchecked.
     """
     if name not in FABRIC_SPECS:
         return text
