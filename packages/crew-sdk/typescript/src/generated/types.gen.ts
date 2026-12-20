@@ -621,14 +621,20 @@ export type CreateResponseRequest = {
         format?: {
             type: 'text';
         } | {
+            /**
+             * What the result is; the agent reads it with the tool.
+             */
             description?: string;
             name: string;
             /**
-             * JSON Schema; at most 100 properties and 5 levels.
+             * JSON Schema; at most 100 properties and 5 levels. Amendment, 2026-12-18, proposed: the root is an object schema, and every subschema uses only type, required, properties, additionalProperties, items, enum, const, pattern (at most 508 characters, each `$` counted as two, each `.` as seven, each `\s` as 17, each `\S` as 18, each `\B` as six, each `(?<name>` as one more, and each `[`, `&`, `|`, `~` and `-` that is not a range operator inside a character class as two; read as ECMAScript without the `u` flag, so `\d` and `\w` match ASCII, `\s` the ECMAScript whitespace set, `$` only the end and `.` no line terminator; a pattern outside this subset is refused with 400: literal characters up to U+FFFF, `^ $ . |`, groups `( (?: (?= (?! (?<= (?<!` and `(?<name>` with an ASCII name, the quantifiers `* + ?`, `{n}`, `{n,}` and `{n,m}`, each maybe lazy, after something other than a lookaround, the escapes `\d \D \w \W \s \S \b \B \t \n \r \f \v`, `\xHH`, `\uHHHH` other than a surrogate, `\0` before no digit and a backslash before ASCII punctuation, and character classes of those characters and escapes other than `\S` and `\B`, and not `[]` or `[^]`; back-references, inline flags and a `{` that starts no quantifier are refused), minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems, maxItems and uniqueItems, beside annotations such as title, description, default and format. When a subschema lists properties, a property it does not list is accepted unless additionalProperties is false or a subschema that refuses it. Every `type` names a JSON Schema type and a `type` list is not empty, length and item limits are non-negative integers, and no value in the schema nests deeper than 32 levels. The schema and the description take at most 64 KiB together as JSON (a proposed limit).
              */
             schema: {
                 [key: string]: unknown;
             };
+            /**
+             * Amendment, 2026-12-18, proposed: accepted and changes nothing; the result is always checked against the schema.
+             */
             strict?: boolean;
             type: 'json_schema';
         };
@@ -1142,9 +1148,9 @@ export type GrantSelf = {
 export type GrantStatus = 'active' | 'throttled' | 'paused' | 'revoked';
 
 /**
- * Open enum.
+ * Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema.
  */
-export type IncompleteReason = 'turn_token_limit' | 'tool_call_limit' | 'turn_time_limit' | 'grant_unverified';
+export type IncompleteReason = 'turn_token_limit' | 'tool_call_limit' | 'turn_time_limit' | 'grant_unverified' | 'output_schema_mismatch';
 
 export type InputContentPart = InputText | InputImage | InputFile;
 

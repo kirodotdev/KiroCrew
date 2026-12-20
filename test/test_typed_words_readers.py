@@ -228,6 +228,11 @@ READERS: dict[str, Reader] = {
         0,
         "passes False: the prompt is composed, not typed",
     ),
+    "src/kiro_crew/dashboard/crew_api_responses.py::_start_nudge": Reader(
+        {"_message_is_typed": 1},
+        0,
+        "passes False: the retry prompt is composed, not typed",
+    ),
     "src/kiro_crew/dashboard/crew_api_schedule_runs.py::_turn": Reader(
         {"_message_is_typed": 1},
         0,

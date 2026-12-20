@@ -367,8 +367,12 @@ components:
                 - type
                 - name
                 - schema
-                description: The crew validates the last reply against this schema; when it does not conform the
-                  whole turn is failed with error.code structured_output_invalid.
+                description: 'Amendment, 2026-12-18, proposed, in place of a failed turn with error.code structured_output_invalid:
+                  the turn''s session is given one tool, submit_result, whose input schema is `schema`, and the agent
+                  hands its result in it. Arguments that do not match are answered as the tool''s error, so the agent
+                  can call again in the same turn. The answer''s output_text is the last matching arguments, as JSON.
+                  A turn that ends without a result is asked once more; with still none it is incomplete with reason
+                  output_schema_mismatch and no output. A schema outside the subset the gateway checks is 400 invalid_request.'
                 properties:
                   type:
                     const: json_schema
@@ -378,13 +382,23 @@ components:
                     pattern: ^[A-Za-z0-9_-]+$
                   description:
                     type: string
+                    description: What the result is; the agent reads it with the tool.
                   schema:
                     type: object
                     additionalProperties: true
-                    description: JSON Schema; at most 100 properties and 5 levels.
+                    description: 'JSON Schema; at most 100 properties and 5 levels. Amendment, 2026-12-18, proposed:
+                      the root is an object schema, and every subschema uses only type, required, properties,
+                      additionalProperties, items, enum, const, pattern (at most 508 characters, each `$` counted as two, each `.` as seven, each `\s` as 17, each `\S` as 18, each `\B` as six, each `(?<name>` as one more, and each `[`, `&`, `|`, `~` and `-` that is not a range operator inside a character class as two; read as ECMAScript without the `u` flag, so `\d` and `\w` match ASCII, `\s` the ECMAScript whitespace set, `$` only the end and `.` no line terminator; a pattern outside this subset is refused with 400: literal characters up to U+FFFF, `^ $ . |`, groups `( (?: (?= (?! (?<= (?<!` and `(?<name>` with an ASCII name, the quantifiers `* + ?`, `{n}`, `{n,}` and `{n,m}`, each maybe lazy, after something other than a lookaround, the escapes `\d \D \w \W \s \S \b \B \t \n \r \f \v`, `\xHH`, `\uHHHH` other than a surrogate, `\0` before no digit and a backslash before ASCII punctuation, and character classes of those characters and escapes other than `\S` and `\B`, and not `[]` or `[^]`; back-references, inline flags and a `{` that starts no quantifier are refused), minimum, maximum,
+                      exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems, maxItems and uniqueItems,
+                      beside annotations such as title, description, default and format. When a subschema lists
+                      properties, a property it does not list is accepted unless additionalProperties is false or a subschema that refuses it. Every `type` names a JSON
+                      Schema type and a `type` list is not empty, length and item limits are non-negative integers, and no value in the schema nests deeper than 32 levels. The schema and the
+                      description take at most 64 KiB together as JSON (a proposed limit).'
                   strict:
                     type: boolean
                     default: true
+                    description: 'Amendment, 2026-12-18, proposed: accepted and changes nothing; the result is
+                      always checked against the schema.'
         reasoning:
           type: object
           description: 'Reasoning summary (phase 2), off by default: without this field no reasoning item is returned.
@@ -620,7 +634,9 @@ components:
       - tool_call_limit
       - turn_time_limit
       - grant_unverified
-      description: Open enum.
+      - output_schema_mismatch
+      description: 'Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn
+        ended without a result that matches its schema.'
     Response:
       type: object
       required:
