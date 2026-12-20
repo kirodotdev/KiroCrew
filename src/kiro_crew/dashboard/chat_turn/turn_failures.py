@@ -192,6 +192,14 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
     slot.append("error", _auth_msg, "msg msg-err", meta=_terminal_error_meta(exc))
     _mark_kiro_signed_out(state)
     turn.died_notice = "chat_stopped_signed_out"
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        # After ``died_notice``: a bound worker whose start met the sign-out is parked by
+        # the worker recovery, or reported ``blocked`` at once with automatic resume off.
+        from kiro_crew.dashboard.setup_failure_report import note_turn_failure  # noqa: PLC0415
+
+        note_turn_failure(turn, redact(_auth_msg))
     await _deliver_linked_slack_message(state, slot, sessions, session_key, _auth_msg)
 
 

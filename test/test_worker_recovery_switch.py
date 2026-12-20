@@ -161,6 +161,107 @@ def test_off_a_failed_start_is_reported_blocked_at_once(monkeypatch, switch) -> 
     assert seen == ["MCP timeout"]
 
 
+class _ChatSlot(_Slot):
+    """A worker's chat that takes the sign-in arm's error row."""
+
+    __slots__ = ()
+
+    def append(self, role: str, content: str, *_a: Any, meta: Any = None, **_kw: Any) -> None:
+        self.messages.append({"role": role, "content": content, "meta": meta or {}})
+
+
+def stub_sign_in_arm_helpers(monkeypatch) -> None:
+    """Everything the sign-in arm does besides deciding the death: queue, row, Slack.
+
+    The turn owners run on ``chat_runner``'s globals (``chat_turn.compose``), so the
+    names are replaced there.
+    """
+    from kiro_crew.dashboard import chat_runner
+
+    async def nothing(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    # Each name literal: the composition contract scans these patches by name.
+    monkeypatch.setattr(chat_runner, "_requeue_auth_retry", nothing)
+    monkeypatch.setattr(chat_runner, "_persist_partial_reply", nothing)
+    monkeypatch.setattr(chat_runner, "_deliver_linked_slack_message", nothing)
+    monkeypatch.setattr(chat_runner, "mark_signout_retained", lambda *_a, **_k: None)
+    monkeypatch.setattr(chat_runner, "_mark_kiro_signed_out", lambda *_a, **_k: None)
+    monkeypatch.setattr(chat_runner, "_prompt_hooks_ran", lambda *_a, **_k: False)
+    monkeypatch.setattr(chat_runner, "_terminal_error_meta", lambda *_a, **_k: {})
+
+
+def cold_start_turn(state: Any) -> SimpleNamespace:
+    """A bound worker's turn whose session claim raised: it never got a ``client``."""
+    return _turn(
+        WORKER,
+        state=state,
+        slot=_ChatSlot("chat-w"),
+        client=None,
+        sessions=None,
+        died_notice=None,
+        _current_message="do the task",
+        _synthetic_payload=None,
+        _synthetic_recovery_turn=False,
+        _turn_actor=None,
+        _message_without_merge_cards="do the task",
+        _queued_entries=[],
+        _consumed_reported=False,
+        _current_recovery_provenance=None,
+        _current_replay_message=None,
+        _incoming_message=None,
+        _directive_user_origin=None,
+        _mirror_echo_posted=False,
+        _prompt_on_channel=False,
+        _attachment_meta=None,
+        _prompt_depth=0,
+        _message_is_typed=False,
+    )
+
+
+def _signed_out_start(monkeypatch) -> tuple[list[str], list[str], Any]:
+    """The real sign-in arm, then the real dead-turn bell: (bells, reports, recovery)."""
+    from kiro_crew.acp.transport_errors import AcpAuthRequired
+    from kiro_crew.dashboard import chat_runner
+
+    rec, _resumed, filed = _counting_harness(monkeypatch)
+    rung: list[str] = []
+    _patch_ring(monkeypatch, rung)
+    stub_sign_in_arm_helpers(monkeypatch)
+    turn = cold_start_turn(rec.state)
+
+    async def main() -> None:
+        await chat_runner._on_auth_required(turn, AcpAuthRequired("Not signed in."))
+        assert turn.died_notice == "chat_stopped_signed_out"
+        # The dead turn's own task, not the schedule's loop it may start.
+        for task in list(_dead(monkeypatch, turn, turn.died_notice)):
+            await task
+        await asyncio.gather(*list(sfr._IN_FLIGHT))
+        if (loop := wr.recovery(rec.state).task) is not None:
+            loop.cancel()
+
+    asyncio.run(main())
+    return rung, filed, wr.recovery(rec.state)
+
+
+def test_off_a_start_that_meets_a_sign_out_is_reported_blocked_at_once(monkeypatch, switch) -> None:
+    item_id = _bound_item()
+    switch["on"] = False
+    rung, filed, rec = _signed_out_start(monkeypatch)
+    item = wl.read_work_item(CONDUCTOR, item_id)
+    assert item.status == "blocked", f"item left {item.status!r}; reports filed: {filed}"
+    assert filed == [item.summary] and item.summary.startswith(sfr._PREFIX)
+    assert "Not signed in." in item.summary
+    assert rung == ["chat_stopped_signed_out"] and not _parked(rec)
+
+
+def test_on_a_start_that_meets_a_sign_out_is_parked_not_reported(monkeypatch, switch) -> None:
+    item_id = _bound_item()
+    rung, filed, rec = _signed_out_start(monkeypatch)
+    assert filed == [] and wl.read_work_item(CONDUCTOR, item_id).status != "blocked"
+    assert "chat-w" in _parked(rec) and len(rung) == 1
+
+
 @pytest.mark.parametrize("reason", ["restart", "runtime_died", "signed_out"])
 def test_a_resume_due_when_the_switch_goes_off_is_announced_not_sent(
     monkeypatch, switch, reason

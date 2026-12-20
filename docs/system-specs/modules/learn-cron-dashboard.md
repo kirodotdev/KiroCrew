@@ -584,8 +584,9 @@ The turn ends as on main and a person presses Resume or sends again.
 `worker_recovery.auto_resume_on` reads it through `config.live.adopted()` at each
 death, so a change needs no restart, and an unreadable config keeps it on. Off,
 `retries_start` takes nothing (a failed start is reported `blocked` at once, as for
-an unbound session), and nothing is resumed: the turn waits for a person's Resume,
-which `continue_slot_turn` serves unchanged. A begun turn's death is still taken
+an unbound session, a start that met a sign-out included), and nothing is resumed:
+the turn waits for a person's Resume, which `continue_slot_turn` serves unchanged.
+A begun turn's death is still taken
 (`takes_dead_turn`, with the fabric on), so `on_dead_turn` rings the dead-turn bell
 and tells the item; a `_resume` that fires with the switch off (one scheduled before
 it went off, the replay after a restart, a parked signed-out worker) does the same
@@ -856,8 +857,11 @@ land is a miss (below): it is tried again, and the bell rings from the
   `takes_dead_turn` instead of ringing (not a content refusal), which schedules it
   with backoff. A failed session start (including the KAS MCP readiness timeout)
   that rang the bell goes through `setup_failure_report.note_turn_failure` to
-  `retries_start` instead of the immediate `blocked` report; a deterministic
-  refusal (no bell) is still reported `blocked` at once. A turn that died before it
+  `retries_start` instead of the immediate `blocked` report. Three error arms call
+  it once `died_notice` is set: `_on_error`, `_on_acp_error_card` and the sign-in
+  arm `_on_auth_required`, whose start `retries_start` leaves to the sign-in wait
+  below; a deterministic refusal (no bell) is still reported `blocked` at once. A
+  turn that died before it
   had a client and that `retries_start` did not take (the process died during its
   start, past the requeues) keeps its bell; it is not resumed.
 - A model throttle inside the pre-token retry ladder (`_on_acp_transient_retry`):

@@ -714,6 +714,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         # Main's live-session block, which holds two of _turn_admit's timing marks.
         ("kiro_crew.dashboard.chat_turn.live_session_settle", "_settle_live_session"),
         ("kiro_crew.dashboard.chat_turn.turn_failures", "_on_acp_error_card"),
+        ("kiro_crew.dashboard.chat_turn.turn_failures", "_on_auth_required"),
         ("kiro_crew.dashboard.chat_turn.turn_failures", "_on_error"),
         ("kiro_crew.dashboard.create_rate_limit", "allow_create"),
         ("kiro_crew.dashboard.create_rate_limit", "has_create_budget"),
