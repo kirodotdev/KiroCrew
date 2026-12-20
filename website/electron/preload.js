@@ -20,10 +20,13 @@ contextBridge.exposeInMainWorld("kirocrew", {
   platform: process.platform,
   isElectron: true,
   // True when this window is a frameless Linux window (a runtime decision --
-  // desktop environment + operator override -- made in main.js, carried here
-  // via webPreferences.additionalArguments). The SPA reserves header space
-  // for the injected caption controls only when this is set.
-  linuxFrameless: process.argv.includes("--kc-linux-frameless"),
+  // desktop environment + operator override -- made in main.js). The SPA
+  // reserves header space for the injected caption controls only when this is
+  // set. Asked of the window's own WebContents, not read from the renderer's
+  // command line: a renderer process can serve this view without the view's
+  // webPreferences.additionalArguments on it. Every window that loads this
+  // preload answers the ask, since an unanswered sendSync blocks the renderer.
+  linuxFrameless: ipcRenderer.sendSync("dashboard:linux-frameless") === true,
   // This shell serves the in-app application menu on a frameless Linux window:
   // `menuItems` and `executeMenu` in window-lifecycle.js answer for that
   // surface, not Windows alone. The SPA and the shell install separately, so an

@@ -11,7 +11,6 @@ function setupWindowContents(deps, win, windowBackendUrl) {
         preload: deps.path.join(deps.dirname, "preload.js"),
         contextIsolation: true,
         nodeIntegration: false,
-        additionalArguments: deps.LINUX_FRAMELESS ? ["--kc-linux-frameless"] : [],
         // Content text size, the durable half (chrome.js holds the why). Both
         // keys: standard alone leaves monospace at Chromium's 13px.
         defaultFontSize: (0, deps.getFontSize)(),
@@ -30,6 +29,11 @@ function setupWindowContents(deps, win, windowBackendUrl) {
         (0, deps.glog)(`dashboard:is-remote-gateway: ${err && err.message}`);
       }
       event.returnValue = remote;
+    });
+    // The preload's `linuxFrameless`: whether this window drew no native frame,
+    // so the SPA reserves the header space the injected caption controls use.
+    view.webContents.ipc.on("dashboard:linux-frameless", (event) => {
+      event.returnValue = !!deps.LINUX_FRAMELESS;
     });
     view.setBackgroundColor("#00000000");
     win.contentView.addChildView(view);
