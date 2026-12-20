@@ -27,8 +27,9 @@
 // Main to renderer, no payload: `desktop-agent:shortcut`,
 // `desktop-agent:summon` (the Ask app's `kirocrew://ask`, a link any program
 // can open: the field takes the keys, and it is never a listen, a send or a
-// stop) and `desktop-agent:shell-stop` (a stop the shell sent, so the panel
-// ends its own listening and sends) to the panel,
+// stop), `desktop-agent:shell-stop` (a stop the shell sent, so the panel
+// ends its own listening and sends) and `desktop-agent:panel-hidden` (the
+// panel's window hid, so the panel ends its listening) to the panel,
 // `desktop-agent:stop-other-voice` to every other dashboard document.
 
 const { SUGGESTED_HOTKEY } = require("./hotkey");

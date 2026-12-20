@@ -301,8 +301,9 @@ def _interactive_approval(
         # over a request-ID resolver because a tool permission ID names no agent,
         # unlike spawn approvals (``spawn:<agent_id>``). Treating a tool request ID
         # as an agent ID loses the dashboard slot and hides the approval prompt.
-        # ``dashboard_slot_key`` answers "which tab shows this conversation?", so a
-        # channel-born session gets its prompt in the tab it is open in too.
+        # Trust is read from the authorization slot ``dashboard_slot_key`` names,
+        # as before; a result tab's published name is used only for the prompt
+        # slot below, never to grant Trust.
         parent_slot = dashboard_slot_key(parent_session_key)
 
         # NO heuristic fallback. A background caller (cron / taskrunner /
@@ -331,16 +332,34 @@ def _interactive_approval(
                 approval_slot = ""
         else:
             approval_slot = ""
-        # A nested run's prompt is shown in the tab of the chat its spawn tree
-        # started from, while Trust below is still read from ``approval_slot``.
-        prompt_slot = approval_slot
+
+        # The prompt goes to the tab showing the parent, the one running its turn
+        # first (including a Task Runner result chat or workflow result tab), while
+        # Trust below is still read from ``approval_slot``.
+        def _prompt_tab_for(state: Any, key: str) -> str:
+            """The tab a prompt for session *key* belongs on, or ``""``."""
+            if state is not None and key and callable(getattr(state, "get_slot", None)):
+                try:
+                    from kiro_crew.dashboard.state import _displaying_slot
+
+                    slot = _displaying_slot(state, key)
+                except Exception:  # noqa: BLE001 -- unreadable state keeps the published name
+                    slot = None
+                name = getattr(slot, "key", "") if slot is not None else ""
+                if isinstance(name, str) and name:
+                    return name
+            from kiro_crew.session_surface import dashboard_tab_name
+
+            return dashboard_tab_name(key) if key else ""
+
+        prompt_slot = _prompt_tab_for(self.dashboard_state, parent_session_key) or approval_slot
         if parent_session_key.startswith("subagent:") and self.dashboard_state is not None:
             from kiro_crew.dashboard.handlers.files import _subagent_parent_session_key
 
+            root_key = _subagent_parent_session_key(self.dashboard_state, parent_session_key)
             prompt_slot = (
-                dashboard_slot_key(
-                    _subagent_parent_session_key(self.dashboard_state, parent_session_key)
-                )
+                _prompt_tab_for(self.dashboard_state, root_key)
+                or dashboard_slot_key(root_key)
                 or approval_slot
             )
 

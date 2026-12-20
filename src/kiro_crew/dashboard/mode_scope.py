@@ -440,19 +440,21 @@ async def approve_for_me_on(
     return True
 
 
-async def record_or_notify(state: DashboardState) -> None:
+async def record_or_notify(state: DashboardState, yolo_saved: bool = True) -> None:
     """Write the kept-chats record before a mode pick is answered.
 
     A write that fails (``record_acknowledged`` False: no signing key, a full
     disk) raises the not-saved safety notice, as a grant write the disk refused
     does (``finish_approval_change``): the mode is on, a restart may not keep it.
+    *yolo_saved* is whether the pick's own per-chat YOLO writes held
+    (``chat_yolo.Saved``), so another chat's later write cannot clear it.
     """
     from kiro_crew import kept_grants
     from kiro_crew.dashboard.chat_trust_restart import record_acknowledged
 
     # The chats record, and the per-chat YOLO record the pick may have written.
     saved = await asyncio.to_thread(record_acknowledged, state)
-    if not (saved and chat_yolo.last_write_saved()):
+    if not (saved and yolo_saved):
         state.notify(
             "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
         )
@@ -539,6 +541,7 @@ async def apply_all_chats(
     from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
 
     applied = 0
+    yolo_saved = chat_yolo.Saved()
     gens = _pick_gens(state)
     targets = plan if plan is not None else await all_chats_plan(state, pressed, pressed_seen)
     for slot, seen in targets:
@@ -590,6 +593,7 @@ async def apply_all_chats(
             _session_of(slot),
             reason="all_chats",
             unless=lambda: not _still_follows(),
+            saved=yolo_saved,
         )
         if (
             mode == "approve_for_me"
@@ -608,7 +612,7 @@ async def apply_all_chats(
         saved.release()
     note_trust_changed()
     # Written before the press is answered, as a pick in one chat is (``after_pick``).
-    await record_or_notify(state)
+    await record_or_notify(state, yolo_saved.ok)
     state.push_slots_update()
     return applied
 
@@ -785,6 +789,7 @@ async def _set_yolo_scope(state: DashboardState, scope: str, *, source: str) -> 
 
     if scope != chat_yolo.SCOPE_OFF and not yolo_policy_permits():
         return "mode_disabled_by_policy"
+    saved = chat_yolo.Saved()
     if scope == chat_yolo.SCOPE_GATEWAY:
         # The picker's own all-chats YOLO write: it arms the gateway grant and
         # answers every waiting card a live YOLO would not have drawn. Armed
@@ -801,7 +806,7 @@ async def _set_yolo_scope(state: DashboardState, scope: str, *, source: str) -> 
         )
         if answer.status != 200:
             return "mode_disabled_by_policy" if answer.status == 403 else "activation_refused"
-        await asyncio.to_thread(chat_yolo.set_available, False, reason="scope_gateway")
+        await asyncio.to_thread(chat_yolo.set_available, False, reason="scope_gateway", saved=saved)
     else:
         # Always, grant or none: an off before the boot restored a kept grant must
         # drop its record and fence the restore (``SafetyOverride.deactivate``).
@@ -809,13 +814,16 @@ async def _set_yolo_scope(state: DashboardState, scope: str, *, source: str) -> 
         if scope == chat_yolo.SCOPE_OFF:
             await cancel_old_yolo_move(state)
         if not await asyncio.to_thread(
-            chat_yolo.set_available, scope == chat_yolo.SCOPE_CHAT, reason=f"scope_{scope}"
+            chat_yolo.set_available,
+            scope == chat_yolo.SCOPE_CHAT,
+            reason=f"scope_{scope}",
+            saved=saved,
         ):
             # Saved before it is on: a write the disk refused, or an off since, left it off.
             await finish_approval_change(state)
             return "activation_refused"
     await finish_approval_change(state)
-    if not chat_yolo.last_write_saved():
+    if not saved.ok:
         from kiro_crew import kept_grants
 
         # The scope is in force; a restart may not keep it.
@@ -888,8 +896,14 @@ async def chat_yolo_pick(
             status=409,
         )
     session = _session_of(slot)
+    yolo_saved = chat_yolo.Saved()
     if not await asyncio.to_thread(
-        chat_yolo.arm, session, slot.key, pick=pick.gen or 0, current=pick.is_newest
+        chat_yolo.arm,
+        session,
+        slot.key,
+        pick=pick.gen or 0,
+        current=pick.is_newest,
+        saved=yolo_saved,
     ):
         if not yolo_policy_permits():
             return web.json_response(
@@ -912,6 +926,11 @@ async def chat_yolo_pick(
     note_own_pick(state, slot, True)
     sharing = [s for s in list(state._slots.values()) if _session_of(s) == session]
     await end_approve_for_me(state, sharing)
+    # Each rule's stop as saved now, read off the loop before the check below: a
+    # YOLO sweep answers an override card by it (``_sweep_pending_approvals``).
+    from kiro_crew.security import deny_scope
+
+    stop_of = await asyncio.to_thread(deny_scope.rule_stops_now)
     if not chat_yolo.live(session) or not pick.is_newest():
         # A newer pick in this chat (or a deny) ended the grant while this one
         # awaited: its waiting cards are not YOLO's to answer. No await from this
@@ -928,19 +947,22 @@ async def chat_yolo_pick(
         # turn keeps its card, as a live chat YOLO would still draw it.
         if not chat_yolo_reaches(s):
             continue
-        _sweep_pending_approvals(state, s, "yolo", audit_caller)
+        _sweep_pending_approvals(state, s, "yolo", audit_caller, stop_of)
         swept.add(s.key)
     # Its sub-agents' override cards wait in the gateway's coordinator, not the chat;
     # a card names its chat, not its run, so none is answered while a run under the
     # chat came from a turn its YOLO does not reach (as for the ordinary cards below).
     if _runs_under_follow_chat_mode(state, session):
         sweep_yolo_override_cards(
-            state, lambda aid: _audit_yolo_override(audit_caller, aid), session=session
+            state,
+            lambda aid: _audit_yolo_override(audit_caller, aid),
+            session=session,
+            stop_of=stop_of,
         )
     sweep_subagent_approvals(state, session, audit_caller)
     await finish_approval_change(state)
     # The own-pick mark is in the kept-chats record before the answer, as for any pick.
-    await record_or_notify(state)
+    await record_or_notify(state, yolo_saved.ok)
     await recheck_step_approvals(swept)
     return web.json_response({"ok": True, "mode": "yolo", "scope": chat_yolo.SCOPE_CHAT})
 
@@ -1095,20 +1117,21 @@ async def after_pick(
     """
     # The pick is in force: its saved record entries follow the live state now.
     pick.release()
+    yolo_saved = chat_yolo.Saved()
     if slot is None:
-        await asyncio.to_thread(chat_yolo.end_all, reason="picked")
-        await record_or_notify(state)
+        await asyncio.to_thread(chat_yolo.end_all, reason="picked", saved=yolo_saved)
+        await record_or_notify(state, yolo_saved.ok)
         return
     from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
 
-    await asyncio.to_thread(chat_yolo.end, _session_of(slot), after_pick=pick.gen)
+    await asyncio.to_thread(chat_yolo.end, _session_of(slot), after_pick=pick.gen, saved=yolo_saved)
     if owner_set:
         note_own_pick(state, slot, True)
     # Approve for me lives in a key set, not a slot flag: record the change now,
     # and write the record before the pick is answered, so a crash right after
     # the answer still restores the mode it acknowledged.
     note_trust_changed()
-    await record_or_notify(state)
+    await record_or_notify(state, yolo_saved.ok)
 
 
 async def api_yolo_migration_notice_dismiss(request: web.Request) -> web.Response:

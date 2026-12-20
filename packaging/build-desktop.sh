@@ -7,8 +7,7 @@
 #   3. pip-install kiro_crew + deps INTO the bundled interpreter
 #   4. Stage the dashboard into the package's static dir
 #   5. Prune caches/tests/unused stdlib to shrink the bundle
-#   6. (opt-in, BUNDLE_KIRO_CLI=1) Stage a pinned kiro-cli into backend-dist/kiro-cli/
-#   6b. Stage the pinned KAS engine bundle into backend-dist/kas/
+#   6. Stage the pinned KAS engine bundle into backend-dist/kas/ (no kiro-cli)
 #   7. Package the desktop app with electron-builder -> DMG / AppImage / NSIS
 #
 # The result is a double-clickable app that embeds the whole Python backend +
@@ -39,7 +38,6 @@
 #   UNIVERSAL=0 TARGET_ARCH=x86_64 bash ...    # macOS: single-arch DMG for a named arch
 #   SKIP_FRONTEND=1 bash packaging/...         # reuse an already-staged dist
 #   SKIP_ELECTRON=1 bash packaging/...         # stop after the backend binary
-#   BUNDLE_KIRO_CLI=1 bash packaging/...       # also stage a pinned kiro-cli (off by default)
 #   BUNDLE_KAS=0 bash packaging/...            # ship without the bundled KAS engine
 set -euo pipefail
 
@@ -1129,427 +1127,27 @@ case "${KIROCREW_BUILD_EDITION:-oss}" in
     ;;
 esac
 
-# --- 3c. Bundle kiro-cli into the app resources (opt-in) ----------------------
-# OFF by default. The shipped app detects the kiro-cli the user installed, and
-# the first-run gate tells them to install one when there is none; the KAS
-# bundle route (3d) needs no kiro-cli at all. A bundled copy ranks above every
-# system install (kiro_cli.known_kiro_cli_dirs), so a release that carries one
-# reads as "installed" to the gate -- the user never installs kiro-cli -- and
-# runs a copy frozen at this pin instead of following upstream. It is also the
-# largest single payload, ~250 MB of the macOS universal update zip.
-# BUNDLE_KIRO_CLI=1 stages a pinned, sha256-verified kiro-cli entry under
-# backend-dist/kiro-cli/ for a build that wants the runtime it was tested
-# against sealed in. Mirrors docker/Dockerfile's fail-closed manifest resolution.
-# On macOS/Linux that is ONE binary, the chat one, not the upstream layout.
-# The `kiro-cli` launcher
-# resolves `kiro-cli-chat` through $HOME/.local/bin and PATH and never through
-# its own directory, so a bundle entered through the launcher would run whatever
-# copy the user has installed (or fail on a clean machine) while answering
-# `--version` and `whoami` itself. `kiro-cli-chat` is the process every session
-# is anyway and carries every subcommand the app uses; the backend's
-# kiro_cli.bundled_kiro_cli_entry names it. Windows ships one self-contained
-# `kiro-cli.exe` inside its MSI, so that platform stages the executable directly.
-# Landing inside backend-dist/ means the electron-builder extraResources entry
-# and the macOS x64ArchFiles glob both cover it with zero config changes; the
-# Electron shell exports the directory as KIROCREW_BUNDLED_KIRO_DIR at gateway
-# spawn (main.js), and the backend ranks it above system installs but below the
-# KIROCREW_KIRO_BIN operator override (kiro_cli.known_kiro_cli_dirs). Without
-# the payload the shell exports nothing and the app is detect-only.
-#
-# Payload budget: the macOS universal DMG download is ~375 MB and each Linux zip
-# ~165 MB. The Windows MSI is ~385 MB and expands to one executable. What is
-# staged is one binary. On macOS that lands the signing zip near 1 GB;
-# packaging/signing/sign.sh's poll window and sign-and-notarize.yml's job timeout
-# are sized for that. A kiro-cli release that grows past it shows up as a signing
-# timeout, not a build error.
-KIRO_CLI_RELEASE_BASE="https://desktop-release.q.us-east-1.amazonaws.com"
-KIRO_CLI_WINDOWS_RELEASE_BASE="https://prod.download.cli.kiro.dev/stable"
-KIRO_CLI_MANIFEST_URL="$KIRO_CLI_RELEASE_BASE/latest/manifest.json"
-# The kiro-cli release this tree is built and tested against is pinned in TWO
-# files that travel together: packaging/kiro-cli-version names the version and
-# packaging/kiro-cli-sha256 holds the sha256 of each artifact the build stages
-# (the universal macOS DMG, the two Linux gnu zips, the Windows x64 MSI) in
-# sha256sum format, keyed
-# by the artifact's release path, <version>/<file> -- the manifest's own
-# download field. Upstream hosts every release under that prefix
-# (<base>/<version>/<file>) but publishes a manifest for "latest" alone, so a
-# pinned build fetches the pinned version's own artifact URL and verifies it
-# against the committed sha:
-# it never reads the mutable manifest, and a hotfix rebuild of an older tag
-# keeps working after upstream releases. A version bump without the matching
-# sha lines fails the sha check, closed. KIRO_CLI_VERSION overrides the file
-# (the lane passes it explicitly, read from that file); the value "latest"
-# resolves the manifest instead and takes the version and sha256 it names, for
-# a local build that wants the newest release -- the bytes are sha256-verified
-# either way, so "latest" trades reproducibility, never integrity. Bumping both
-# files, after testing the app against the release, is the whole procedure for
-# shipping a newer kiro-cli (docs/build/release.md).
-KIRO_CLI_PIN_FILE="$ROOT/packaging/kiro-cli-version"
-KIRO_CLI_SHA_FILE="$ROOT/packaging/kiro-cli-sha256"
-KIRO_CLI_VERSION="${KIRO_CLI_VERSION:-$(tr -d '[:space:]' < "$KIRO_CLI_PIN_FILE")}"
+# --- 3c. No kiro-cli in the app ----------------------------------------------
+# Every chat runs Kiro Crew's own KAS engine (3d), so the app carries no
+# kiro-cli; backend-dist/ is emptied at the start of the build, so no older
+# staged copy survives into the package either.
 
-# Layout gate for the staged copy. packaging/signing/generate-manifest.py signs
+# Layout gate for a staged payload. packaging/signing/generate-manifest.py signs
 # every loose Mach-O under Contents/Resources per file, but FAILS the sign on a
 # nested bundle there (the suffixes below mirror its _BUNDLE_SUFFIXES): bundles
 # need bundle-level signing that per-file entries cannot express. Catching that
 # here turns a nightly signing failure into a build error the developer sees.
-#   $1 = staged kiro-cli dir
-kiro_cli_layout_gate() {
+#   $1 = staged payload dir
+bundle_layout_gate() {
   local dest="$1" nested
   nested="$(find "$dest" -type d \( -name '*.app' -o -name '*.framework' -o -name '*.appex' \
     -o -name '*.xpc' -o -name '*.bundle' -o -name '*.plugin' \) -print -quit 2>/dev/null)"
   if [ -n "$nested" ]; then
-    echo "ERROR: bundled kiro-cli carries a nested bundle the signer cannot seal per-file:" >&2
+    echo "ERROR: staged payload carries a nested bundle the signer cannot seal per-file:" >&2
     echo "       $nested" >&2
     exit 1
   fi
 }
-
-# sha256 of one pinned artifact, read from KIRO_CLI_SHA_FILE (sha256sum
-# format, "<sha>  <version>/<file>"; the name may carry a space). Prints
-# nothing when the file has no line for it, which the caller fails closed on.
-pinned_kiro_cli_sha() {
-  awk -v want="$1" '{ name = $0; sub(/^[0-9a-f]+[ \t]+/, "", name)
-    if (name == want) { print $1; exit } }' "$KIRO_CLI_SHA_FILE"
-}
-
-# sha256 check that runs on both build hosts (macOS ships shasum, Linux
-# sha256sum); true when the file hashes to the expected digest.
-kiro_cli_sha_ok() {
-  local want="$1" path="$2" got
-  if command -v sha256sum >/dev/null 2>&1; then
-    got="$(sha256sum "$path" | cut -d' ' -f1)"
-  else
-    got="$(shasum -a 256 "$path" | cut -d' ' -f1)"
-  fi
-  [ "$got" = "$want" ]
-}
-
-fetch_kiro_cli() {
-  local dest="$ELECTRON_DIR/backend-dist/kiro-cli"
-  # Per-user download cache for the archive (and the manifest, when "latest"
-  # resolves it), so a rebuild against the same pin fetches nothing.
-  local cache="$HOME/.cache/kirocrew-build/kiro-cli"
-  local entry="kiro-cli-chat" release_base="$KIRO_CLI_RELEASE_BASE"
-  mkdir -p "$cache"
-
-  # The one artifact this host stages: the universal DMG on macOS (upstream
-  # publishes no per-arch zips there), the per-arch gnu zip on Linux, selected
-  # exactly as docker/Dockerfile does (matching architecture, musl excluded),
-  # or the x64 MSI on Windows.
-  local karch file
-  karch="$HOST_ARCH"
-  [ "$karch" = "arm64" ] && karch="aarch64"
-  if [ "$OS" = "darwin" ]; then
-    file="Kiro CLI.dmg"
-  elif [ "$OS" = "windows" ]; then
-    if [ "$karch" != "x86_64" ]; then
-      echo "ERROR: upstream publishes no Windows kiro-cli MSI for $karch" >&2
-      exit 1
-    fi
-    file="kiro-cli-x86_64-pc-windows-msvc.msi"
-    entry="kiro-cli.exe"
-    release_base="$KIRO_CLI_WINDOWS_RELEASE_BASE"
-  else
-    file="kirocli-$karch-linux.zip"
-  fi
-
-  local version sha
-  if [ "$KIRO_CLI_VERSION" = "latest" ]; then
-    log "Resolving kiro-cli from the release manifest (KIRO_CLI_VERSION=latest)…"
-    # Same shape as the archive fetch below: a fresh cache-local temp file,
-    # renamed over the entry, so a pre-planted symlink at the cache path is
-    # replaced rather than written through.
-    local fresh_manifest
-    fresh_manifest="$(mktemp "$cache/.manifest.XXXXXX")"
-    curl --proto '=https' --tlsv1.2 -fsSL "$KIRO_CLI_MANIFEST_URL" \
-      -o "$fresh_manifest"
-    rm -f "$cache/manifest.json"
-    mv -f "$fresh_manifest" "$cache/manifest.json"
-    # The manifest's download field is "<version>/<file>", the key the sha
-    # file uses too, so both modes converge on one URL below. Paths reach
-    # Python via argv, never string splicing.
-    local resolved
-    resolved="$(python3 -c 'import json,sys
-m = json.load(open(sys.argv[1]))
-want = sys.argv[2]
-p = next(x for x in m["packages"] if x["download"].split("/", 1)[1] == want)
-print(m["version"])
-print(p["sha256"])' "$cache/manifest.json" "$file")"
-    version="$(printf '%s\n' "$resolved" | sed -n 1p)"
-    sha="$(printf '%s\n' "$resolved" | sed -n 2p)"
-  else
-    version="$KIRO_CLI_VERSION"
-    sha="$(pinned_kiro_cli_sha "$version/$file")"
-    if [ -z "$sha" ]; then
-      echo "ERROR: $KIRO_CLI_SHA_FILE names no sha256 for '$version/$file'" >&2
-      echo "       Pin the release in both files: the version in $KIRO_CLI_PIN_FILE," >&2
-      echo "       each artifact's sha256 from its manifest in $KIRO_CLI_SHA_FILE" >&2
-      echo "       (docs/build/release.md), or build with KIRO_CLI_VERSION=latest." >&2
-      exit 1
-    fi
-  fi
-  echo "    kiro-cli version: $version ($file)"
-
-  # The file name contains a space ("Kiro CLI.dmg"), so the URL path is
-  # percent-encoded. The archive is verified against the sha fail-closed
-  # before anything is extracted; a cached copy that no longer matches is
-  # fetched again. The download lands in a fresh temp file in the cache dir
-  # and is renamed into place only once verified: `curl -o` onto the cache
-  # path would write THROUGH a pre-existing symlink there, and a rename
-  # replaces the link itself instead of following it.
-  local dl archive fresh
-  dl="$version/$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$file")"
-  archive="$cache/$version-$file"
-  if [ ! -f "$archive" ] || ! kiro_cli_sha_ok "$sha" "$archive"; then
-    fresh="$(mktemp "$cache/.download.XXXXXX")"
-    curl --proto '=https' --tlsv1.2 -fsSL "$release_base/$dl" -o "$fresh"
-    kiro_cli_sha_ok "$sha" "$fresh" \
-      || { rm -f "$fresh"; echo "ERROR: kiro-cli sha256 mismatch for $file: refusing to bundle" >&2; exit 1; }
-    rm -f "$archive"
-    mv -f "$fresh" "$archive"
-  fi
-
-  if [ "$OS" = "darwin" ]; then
-    # Extract the chat binary from the mounted app. One copy serves both
-    # backend trees: the Mach-O is already lipo'd universal.
-    local mnt
-    mnt="$(mktemp -d)"
-    hdiutil attach "$archive" -nobrowse -readonly -mountpoint "$mnt" >/dev/null
-    mkdir -p "$dest"
-    # Only the chat binary (see the section comment): the launcher, kiro-cli-term,
-    # q and qchat are never executed by the app and the launcher would resolve to
-    # a user install.
-    cp -a "$mnt/Kiro CLI.app/Contents/MacOS/$entry" "$dest/$entry"
-    hdiutil detach "$mnt" >/dev/null
-    rmdir "$mnt" 2>/dev/null || true
-  elif [ "$OS" = "windows" ]; then
-    # Administrative extraction lays out the MSI payload without installing it:
-    # no PATH or registry writes, and no dependency on a pre-existing kiro-cli.
-    # The verified 2.37.1 MSI has no custom actions and carries one executable.
-    local tmp archive_win tmp_win extracted
-    tmp="$(mktemp -d)"
-    archive_win="$(cygpath -w "$archive")"
-    tmp_win="$(cygpath -w "$tmp")"
-    MSYS2_ARG_CONV_EXCL='*' msiexec.exe /a "$archive_win" /qn "TARGETDIR=$tmp_win"
-    extracted="$(find "$tmp" -type f -iname "$entry" -print -quit)"
-    if [ -z "$extracted" ]; then
-      rm -rf "$tmp"
-      echo "ERROR: Windows kiro-cli MSI contains no $entry" >&2
-      exit 1
-    fi
-    if [ "$(find "$tmp" -type f -iname "$entry" | wc -l | tr -d '[:space:]')" != "1" ]; then
-      rm -rf "$tmp"
-      echo "ERROR: Windows kiro-cli MSI contains more than one $entry" >&2
-      exit 1
-    fi
-    mkdir -p "$dest"
-    cp -a "$extracted" "$dest/$entry"
-    rm -rf "$tmp"
-    # kiro-cli.exe imports VCRUNTIME140.dll, VCRUNTIME140_1.dll, MSVCP140.dll
-    # and MSVCP140_1.dll. Those ship with the Visual C++ redistributable and
-    # are not part of any Windows edition, so on a machine without it the exe
-    # cannot start: it exits 0xC0000135 (STATUS_DLL_NOT_FOUND) before running a
-    # line, which the probe below sees and the app would see at spawn time.
-    # Administrative extraction lays out the payload without running the
-    # installer, and the MSI carries exactly one file, so nothing supplies the
-    # runtime on the way in either.
-    #
-    # Stage the four beside the executable, where the loader looks first. This
-    # is the deployment the bundle already relies on elsewhere: the Python
-    # runtime it ships carries vcruntime140.dll next to its own interpreter,
-    # for the same reason. They come from Microsoft's redistributable, pinned
-    # in packaging/vc-runtime-pin.json (installer and each DLL sha256-verified,
-    # fail closed), never from this build host's System32: the application
-    # directory wins over System32, so a stale host copy would shadow a user's
-    # newer runtime. vc_runtime.py also records the version in
-    # VC-RUNTIME-VERSION beside BUNDLED-VERSION.
-    #
-    # The runtime is one of two things the executable needs and the MSI does not
-    # bring. The other is DirectML: it imports DMLCreateDevice1 from
-    # directml.dll as a static import, so the loader resolves it before main.
-    # DirectML is deliberately NOT bundled: it is an OS component on desktop
-    # Windows, which is where the app runs and what upstream's own standalone
-    # kiro-cli installer relies on too. A build host without it (a Windows
-    # Server Core image carries none) needs it supplied, and the probe below is
-    # where that shows up.
-    #
-    # Fetched exactly like the kiro-cli archive above: a sha-verified cache
-    # entry, else a fresh download into a cache-local temp file renamed into
-    # place only once it verifies.
-    local vcrt_cache vcrt_source vcrt_sha vcrt_url vcrt_bundle vcrt_fresh
-    vcrt_cache="$HOME/.cache/kirocrew-build/vc-runtime"
-    mkdir -p "$vcrt_cache"
-    vcrt_source="$(python3 "$ROOT/packaging/vc_runtime.py" source)"
-    # Native Windows Python prints CRLF; command substitution removes only LF.
-    vcrt_source="${vcrt_source%$'\r'}"
-    vcrt_sha="${vcrt_source%% *}"
-    vcrt_url="${vcrt_source#* }"
-    vcrt_bundle="$vcrt_cache/$vcrt_sha-VC_redist.x64.exe"
-    if [ ! -f "$vcrt_bundle" ] || ! kiro_cli_sha_ok "$vcrt_sha" "$vcrt_bundle"; then
-      vcrt_fresh="$(mktemp "$vcrt_cache/.download.XXXXXX")"
-      curl --proto '=https' --tlsv1.2 -fsSL "$vcrt_url" -o "$vcrt_fresh"
-      kiro_cli_sha_ok "$vcrt_sha" "$vcrt_fresh" \
-        || { rm -f "$vcrt_fresh"; echo "ERROR: VC++ redistributable sha256 mismatch: refusing to bundle" >&2; exit 1; }
-      rm -f "$vcrt_bundle"
-      mv -f "$vcrt_fresh" "$vcrt_bundle"
-    fi
-    python3 "$ROOT/packaging/vc_runtime.py" stage "$(cygpath -w "$dest")" \
-      --bundle "$(cygpath -w "$vcrt_bundle")"
-  else
-    local tmp
-    tmp="$(mktemp -d)"
-    unzip -q "$archive" -d "$tmp"
-    mkdir -p "$dest"
-    # Only the chat binary, for the reason the section comment gives.
-    cp -a "$tmp/kirocli/bin/$entry" "$dest/$entry"
-    rm -rf "$tmp"
-  fi
-
-  kiro_cli_layout_gate "$dest"
-
-  # Record provenance beside the payload, mirroring the Docker image's
-  # /usr/local/share/kirocrew/kiro-cli-version audit file.
-  printf '%s\n' "$version" > "$dest/BUNDLED-VERSION"
-  # Build-time gate: the staged copy must actually run on this host class, in a
-  # clean room -- empty HOME, minimal PATH -- so no user install on the build
-  # machine can answer for it (the launcher used to pass this gate that way).
-  # Three probes: `--version`, `login --help`, then one ACP `initialize` round trip,
-  # the call every Kiro Crew session opens with. A binary that answers it here,
-  # alone in its directory, is self-contained on THIS platform, which is the
-  # premise the resolver rests on when it hands sessions exactly this file.
-  # Enforced on EVERY platform: the Linux zip is selected by the build host's
-  # own architecture (karch=HOST_ARCH), so the binary is always executable here
-  # and a failure means a broken artifact, not a cross-arch limitation.
-  #
-  # Every probe runs under an EXPLICIT environment (`env -i` + the list below),
-  # never the job's: the release lanes hold the signing role's AWS_* session in
-  # the step env, and the probed file is a freshly downloaded executable. POSIX
-  # gets an empty HOME and a system-only PATH, so a signed-in system copy's
-  # state cannot answer. Windows keeps the runner's own profile and PATH: with
-  # HOME/USERPROFILE redirected to an empty directory the exe exits 1 at startup
-  # with "home directory not found" (observed on two consecutive runs), and ACP
-  # startup may invoke Windows helpers outside System32. The explicit staged
-  # executable is what pins which binary answers on both.
-  local clean_home probe_binary name
-  local -a probe_environ=()
-  clean_home="$(mktemp -d)"
-  probe_binary="$dest/$entry"
-  if [ "$OS" = "windows" ]; then
-    # Native Python does not perform Git Bash's MSYS path conversion.
-    probe_binary="$(cygpath -w "$probe_binary")"
-    for name in SYSTEMROOT SystemRoot SYSTEMDRIVE SystemDrive WINDIR windir COMSPEC ComSpec \
-      PATHEXT TEMP TMP USERPROFILE HOMEDRIVE HOMEPATH APPDATA LOCALAPPDATA \
-      PROGRAMDATA ProgramData USERNAME; do
-      [ -n "${!name:-}" ] && probe_environ+=("$name=${!name}")
-    done
-    probe_environ+=("PATH=$PATH")
-  else
-    probe_environ+=("HOME=$clean_home" "PATH=/usr/bin:/bin")
-  fi
-  probe_environ+=("KIRO_NO_AUTO_UPDATE=1")
-  # Keep what the probe saw. A binary that cannot start says so only through its
-  # exit status -- Windows reports a missing dependency as STATUS_DLL_NOT_FOUND
-  # with no output at all -- so discarding both leaves "does not execute" as the
-  # entire diagnosis and the reader with nothing to act on. The status a shell
-  # sees is the low 8 bits of the process's, so it is reported as-is rather than
-  # reconstructed into a code it cannot represent; silence beside a failure is
-  # itself the signal, and gets named.
-  local probe_out probe_status=0
-  probe_out="$(env -i "${probe_environ[@]}" "$dest/$entry" --version 2>&1)" || probe_status=$?
-  if [ "$probe_status" -ne 0 ]; then
-    rm -rf "$clean_home"
-    echo "ERROR: staged kiro-cli does not execute (exit $probe_status)" >&2
-    if [ -n "$probe_out" ]; then
-      printf '       %s\n' "$probe_out" >&2
-    else
-      echo "       It produced no output, so it failed before running: check that" >&2
-      echo "       every library it links against is present on this host." >&2
-    fi
-    exit 1
-  fi
-  # `login` is the command the setup gate gives a fresh machine. Prove the
-  # staged entry accepts the device-flow flag without starting a network login.
-  if ! env -i "${probe_environ[@]}" "$dest/$entry" login --help 2>/dev/null \
-    | grep -q -- '--use-device-flow'; then
-    rm -rf "$clean_home"
-    echo "ERROR: staged kiro-cli does not accept login --use-device-flow" >&2; exit 1
-  fi
-  # The interpreter runs in the build's own env; the CHILD gets exactly the
-  # list above, handed over as argv so one allowlist covers all three probes.
-  if ! python3 - "$probe_binary" "$OS" "${probe_environ[@]}" <<'PY'
-import json, os, queue, subprocess, sys, threading, time
-binary, build_os = sys.argv[1], sys.argv[2]
-child_env = dict(entry.split("=", 1) for entry in sys.argv[3:])
-started = time.monotonic()
-request = json.dumps({
-    "jsonrpc": "2.0", "id": 1, "method": "initialize",
-    "params": {"protocolVersion": 1, "clientCapabilities": {}},
-}).encode() + b"\n"
-# stdin stays open until the reply lands: the agent exits on EOF before
-# answering, so a write-then-close would read as a broken binary.
-proc = subprocess.Popen(
-    [binary, "acp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-    stderr=subprocess.STDOUT,
-    env=child_env,
-)
-proc.stdin.write(request)
-proc.stdin.flush()
-# Windows select() accepts sockets only, not subprocess pipes. A reader thread
-# gives every host the same bounded wait without closing stdin before the reply.
-lines = queue.Queue()
-def read_stdout():
-    while True:
-        line = proc.stdout.readline()
-        lines.put(line)
-        if not line:
-            return
-threading.Thread(target=read_stdout, daemon=True).start()
-deadline = time.monotonic() + 120
-answered = None
-while answered is None and time.monotonic() < deadline:
-    try:
-        remaining = max(0.0, deadline - time.monotonic())
-        line = lines.get(timeout=min(1.0, remaining))
-    except queue.Empty:
-        if proc.poll() is not None:
-            break
-        continue
-    if not line:
-        break
-    sys.stderr.write(line.decode(errors="replace"))
-    try:
-        msg = json.loads(line)
-    except ValueError:
-        continue
-    if isinstance(msg, dict) and msg.get("id") == 1 and "result" in msg:
-        answered = msg
-proc.stdin.close()
-try:
-    proc.wait(timeout=10)
-except subprocess.TimeoutExpired:
-    proc.kill()
-if answered is None:
-    elapsed = time.monotonic() - started
-    sys.exit("ERROR: staged kiro-cli did not answer ACP initialize "
-             f"(exit={proc.returncode}, elapsed={elapsed:.1f}s, "
-             f"python={sys.executable}, os.name={os.name}, build_os={build_os})")
-print("    acp initialize: answered (protocolVersion "
-      f"{answered['result'].get('protocolVersion')})")
-PY
-  then
-    rm -rf "$clean_home"
-    exit 1
-  fi
-  rm -rf "$clean_home"
-  echo "    staged kiro-cli $version -> backend-dist/kiro-cli/ ($(du -sh "$dest" 2>/dev/null | cut -f1))"
-}
-
-if [ "${BUNDLE_KIRO_CLI:-0}" = "1" ]; then
-  fetch_kiro_cli
-else
-  log "app ships without a bundled kiro-cli (BUNDLE_KIRO_CLI=1 stages one)"
-fi
 
 # --- 3d. Bundled KAS engine --------------------------------------------------
 # Stages the KAS engine bundle this release PINS (src/kiro_crew/acp/kas_pin.py:
@@ -1648,7 +1246,7 @@ PY
   kas_version="${kas_version%$'\r'}"
   "$py" -B -I "$ROOT/packaging/kas_notices.py" --extra-licenses "$ROOT/packaging/kas-licenses" \
     --output "$dest/$kas_version/THIRD-PARTY-NOTICES.txt"
-  kiro_cli_layout_gate "$dest"
+  bundle_layout_gate "$dest"
   if [ "$system" = "Windows" ]; then
     # The update path budget the backend payload is held to (build_backend_windows).
     "$py" -B -I "$ROOT/packaging/check_windows_path_budget.py" --root "$dest" --prefix 'resources\backend-dist\kas' \

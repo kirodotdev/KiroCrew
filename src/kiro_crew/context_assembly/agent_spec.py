@@ -50,6 +50,22 @@ logger = logging.getLogger("kiro_crew.context")
 _WIDGET_TOKEN = "{{WIDGET_BLOCK}}"
 
 
+def agent_prompt_not_held(agent_prompt: str, native_prompt: str) -> str:
+    """Return the part of *agent_prompt* absent from the harness's native prompt.
+
+    Harness records normalize the prompt they carry. Compare the same normalized
+    text, and remove a held prefix only at a line boundary so an appended contract
+    section still reaches the model.
+    """
+    prompt = agent_prompt.strip()
+    held = native_prompt.strip()
+    if held and prompt.startswith(held):
+        rest = prompt[len(held) :]
+        if not rest or rest.startswith("\n"):
+            return rest.strip()
+    return agent_prompt
+
+
 def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool:
     r"""Admission gate for a steering document's RESOLVED path.
 
@@ -1122,9 +1138,11 @@ def _crewmate_worker_prompt(
     try:
         disk = _worker_base().get("prompt")
         disk_prompt = disk if isinstance(disk, str) else ""
-        merged = worker_session_spec({"prompt": disk_prompt}, session_key, mounted=mounted).get(
-            "prompt"
-        )
+        # Without the channel rewrite, so the Bot's additions come off the disk prompt
+        # intact; a channel session's rewrite is applied to the whole block below.
+        merged = worker_session_spec(
+            {"prompt": disk_prompt}, session_key, mounted=mounted, channel=False
+        ).get("prompt")
     except (WorkerKitUnreadable, AgentSpecUnreadable):
         # The session itself is refused where its spec is projected; the
         # contract keeps the worker's base rather than failing the turn's assembly.
@@ -1132,7 +1150,11 @@ def _crewmate_worker_prompt(
         return worker_base
     merged = merged if isinstance(merged, str) else ""
     addition = merged[len(disk_prompt) :].strip() if merged.startswith(disk_prompt) else ""
-    return f"{worker_base}\n\n{addition}" if addition else worker_base
+    block = f"{worker_base}\n\n{addition}" if addition else worker_base
+    from kiro_crew.channel_host.bot_messaging_session import channel_session_spec
+
+    rewritten = channel_session_spec({"prompt": block}, session_key).get("prompt")
+    return rewritten if isinstance(rewritten, str) else block
 
 
 def _resolve_agent_prompt(

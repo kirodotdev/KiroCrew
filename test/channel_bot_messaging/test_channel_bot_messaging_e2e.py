@@ -1,0 +1,630 @@
+"""End to end over real HTTP: two fake Bots and one person in one channel.
+
+Starts the server as its own process (``python -m kirocrew_channel_bot_messaging``) on
+a free loopback port and talks MCP Streamable HTTP to it, as Kiro Crew's channel
+host does. Each fake Bot holds an action key (its model tools) and an events key
+(its ``events_poll``); the person acts through the UI key.
+
+One server serves the whole module, in its own ``xdist_group``: each case names a
+channel of its own, and a fake Bot starts its cursor after what came before.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from spawn_test_helpers import unblocked_signals
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
+
+pytestmark = pytest.mark.xdist_group("bot_messaging_server")
+
+#: The ``src`` folder holding ``kirocrew_channel_bot_messaging``.
+PKG = Path(__file__).resolve().parents[2] / "src"
+#: ``nova`` is told it may post by no case but the one that checks that gate.
+#: ``quill`` is the Bot the posture gate is asked about.
+BOTS = ("momo", "rusty", "nova", "quill")
+KEYS = {
+    "action": {f"act-{b}": b for b in BOTS},
+    "events": {f"ev-{b}": b for b in BOTS},
+    "ui": {"ui-key": "crew-api"},
+}
+#: A stand-in for ``python -m kiro_crew.channel_host posture --serve``: it allows
+#: every conversation but those starting ``closed-``.
+POSTURE_GATE = (
+    "import json, sys\n"
+    "for line in sys.stdin:\n"
+    "    req = json.loads(line)\n"
+    "    if 'args' in req:\n"
+    "        # The text scrub (scrub_gate.py), standing in: SECRET is the credential.\n"
+    "        args = json.loads(json.dumps(req['args']).replace('SECRET', '[redacted]'))\n"
+    "        print(json.dumps({'ok': True, 'args': args}), flush=True)\n"
+    "        continue\n"
+    "    conv = req['ids'].get('allowed_channel_ids', '')\n"
+    "    print(json.dumps({'ok': not conv.startswith('closed-')}), flush=True)\n"
+)
+BOT_TOOLS = {
+    "list_conversations",
+    "read_history",
+    "send_message",
+    "update_message",
+    "add_reaction",
+    "remove_reaction",
+}
+HARNESS_TOOLS = {"events_poll", "set_posting"}
+
+
+class ToolFailed(Exception):
+    pass
+
+
+class Mcp:
+    """A minimal MCP client: initialize, then tools/list and tools/call."""
+
+    def __init__(self, url: str, key: str):
+        self.url = url
+        self.headers = {
+            "Authorization": f"Bearer {key}",
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+        }
+        self.http = httpx.Client(timeout=FALLBACK_TIMEOUT_SECS)
+        self.n = 0
+        self.request(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "e2e", "version": "1"},
+            },
+        )
+        self.headers["MCP-Protocol-Version"] = "2025-06-18"
+        self.http.post(
+            self.url,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+            headers=self.headers,
+        )
+
+    def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        self.n += 1
+        body = {"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}
+        r = self.http.post(self.url, json=body, headers=self.headers)
+        r.raise_for_status()
+        if "mcp-session-id" in r.headers:
+            self.headers["Mcp-Session-Id"] = r.headers["mcp-session-id"]
+        if r.headers.get("content-type", "").startswith("application/json"):
+            return dict(r.json())
+        for line in r.text.splitlines():
+            if line.startswith("data:"):
+                msg = json.loads(line[5:])
+                if msg.get("id") == self.n:
+                    return dict(msg)
+        raise AssertionError(f"no answer to {method}: {r.text[:200]}")
+
+    def tool_list(self) -> list[dict[str, Any]]:
+        return list(self.request("tools/list", {})["result"]["tools"])
+
+    def tools(self) -> set[str]:
+        return {t["name"] for t in self.tool_list()}
+
+    def invoke(self, tool: str, /, **args: Any) -> dict[str, Any]:
+        r = self.request("tools/call", {"name": tool, "arguments": args})
+        res = r.get("result") or {}
+        text = (res.get("content") or [{}])[0].get("text", "")
+        if "error" in r or res.get("isError"):
+            raise ToolFailed(text or str(r.get("error")))
+        return dict(res.get("structuredContent") or json.loads(text))
+
+
+class FakeBot:
+    """A Bot as the channel host runs it: model tools, plus a cursor-keeping poller."""
+
+    def __init__(self, url: str, name: str, poll_name: str = "*"):
+        self.name = name
+        self.tools = Mcp(url, f"act-{name}")
+        self.events = Mcp(url, f"ev-{name}")
+        # The host says the policy lets this bot post, as it does at each start.
+        self.events.invoke("set_posting", allowed=True)
+        self.poll_name = poll_name
+        self.cursor = "0"
+        # The server is shared: start after every event an earlier case left.
+        while self.poll(0):
+            pass
+
+    def poll(self, timeout_ms: int = 2_000) -> list[dict[str, Any]]:
+        out = self.events.invoke(
+            "events_poll", name=self.poll_name, cursor=self.cursor, timeoutMs=timeout_ms
+        )
+        self.cursor = out["cursor"]
+        return list(out["events"])
+
+    def poll_until(self, pred: Any, timeout_s: float = 10) -> list[dict[str, Any]]:
+        got: list[dict[str, Any]] = []
+        end = time.monotonic() + timeout_s
+        while time.monotonic() < end:
+            got += self.poll(500)
+            if pred(got):
+                return got
+        raise AssertionError(f"{self.name} never saw it; got {got}")
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+#: Starts tried when the port _free_port handed out was taken before the child bound it.
+START_TRIES = 5
+
+
+class _PortTaken(Exception):
+    """The child exited because another listener bound its port first."""
+
+
+def _start(state: Path) -> tuple[subprocess.Popen[bytes], str]:
+    """The server on a free port. The child needs its port number before it can
+    listen (``CHANNEL_PORT``), so another process can bind that number between
+    _free_port and the child: then a new port is tried (D9)."""
+    for _ in range(START_TRIES - 1):
+        try:
+            return _start_once(state)
+        except _PortTaken:
+            continue
+    return _start_once(state)
+
+
+def _start_once(state: Path) -> tuple[subprocess.Popen[bytes], str]:
+    port = _free_port()
+    gate = state / "posture_gate.py"
+    gate.write_text(POSTURE_GATE, encoding="utf-8")
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(PKG),
+        "CHANNEL_PORT": str(port),
+        "CHANNEL_ACCOUNT": "test",
+        "CHANNEL_STATE_DIR": str(state),
+        "CHANNEL_ACTION_KEYS": json.dumps(KEYS["action"]),
+        "CHANNEL_EVENT_KEYS": json.dumps(KEYS["events"]),
+        "CHANNEL_UI_KEYS": json.dumps(KEYS["ui"]),
+        "CHANNEL_POSTURE_GATE": json.dumps({"argv": [sys.executable, str(gate)], "env": {}}),
+    }
+    # Its log goes to a file, not a pipe nobody reads: every request logs a line,
+    # and a full pipe (4 KiB on Windows) would stop the server mid-test.
+    log = state / f"server-{port}.log"
+    # The test terminates it: spawned with no signal ignored, as under nohup.
+    with unblocked_signals(), open(log, "wb") as err:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "kirocrew_channel_bot_messaging"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=err,
+        )
+    url = f"http://127.0.0.1:{port}/mcp"
+
+    def listening() -> bool:
+        if proc.poll() is not None:
+            text = log.read_text(encoding="utf-8", errors="replace")
+            # Linux and macOS say "Address already in use"; Windows says WinError 10048.
+            if "address already in use" in text.lower() or "10048" in text:
+                raise _PortTaken(port)
+            raise AssertionError(text or "exited")
+        Mcp(url, "ui-key")
+        return True
+
+    try:
+        # Waits on the server answering, not on a fixed time.
+        wait_until(listening, ignoring=(httpx.HTTPError,), describe=lambda: "server did not start")
+    except BaseException:
+        proc.kill()
+        raise
+    return proc, url
+
+
+def _stop(proc: subprocess.Popen[bytes]) -> None:
+    proc.terminate()
+    try:
+        proc.wait(10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(10)
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, Path]]:
+    state = tmp_path_factory.mktemp("bot_messaging")
+    proc, url = _start(state)
+    try:
+        yield url, state
+    finally:
+        _stop(proc)
+
+
+def test_a_port_taken_before_the_child_binds_it_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = _free_port
+    with socket.socket() as held:
+        # Bound, not listening: the child's bind fails, and nothing answers on it.
+        held.bind(("127.0.0.1", 0))
+        taken = int(held.getsockname()[1])
+        handed = iter([taken])
+        # The first number handed out is one another listener already holds.
+        monkeypatch.setitem(globals(), "_free_port", lambda: next(handed, 0) or real())
+        proc, url = _start(tmp_path)
+        try:
+            assert f":{taken}/" not in url
+        finally:
+            _stop(proc)
+
+
+def _channel(url: str, conversation: str) -> Mcp:
+    ui = Mcp(url, "ui-key")
+    ui.invoke("create_channel", conversation=conversation, title="Team")
+    for member, kind in (("momo", "bot"), ("rusty", "bot"), ("zezhen", "person")):
+        ui.invoke("add_member", conversation=conversation, member=member, kind=kind)
+    return ui
+
+
+def _ids(bot: Mcp) -> list[str]:
+    return [c["id"] for c in bot.invoke("list_conversations")["conversations"]]
+
+
+def _named(events: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
+    return [e for e in events if e["name"] == name]
+
+
+def test_each_key_lists_only_its_own_tools(server: tuple[str, Path]) -> None:
+    url, _ = server
+    C = "keys"
+    assert Mcp(url, "act-momo").tools() == BOT_TOOLS
+    assert Mcp(url, "ev-momo").tools() == HARNESS_TOOLS
+    assert "post_as_person" in Mcp(url, "ui-key").tools()
+    assert Mcp(url, "nobody").tools() == set()
+    # A shared MCP gate must not serialize the long poll behind writers.
+    poll = next(t for t in Mcp(url, "ev-momo").tool_list() if t["name"] == "events_poll")
+    assert poll["annotations"]["readOnlyHint"] is True
+    with pytest.raises(ToolFailed, match="no tool 'events_poll'"):
+        Mcp(url, "act-momo").invoke("events_poll")
+    with pytest.raises(ToolFailed, match="does not take thread_id"):
+        Mcp(url, "act-momo").invoke("send_message", conversation=C, text="x", thread_id="1")
+
+
+def test_two_bots_and_a_person_talk_and_a_removed_bot_cannot_send(
+    server: tuple[str, Path],
+) -> None:
+    url, _ = server
+    C = "talk"
+    ui = _channel(url, C)
+    momo, rusty = FakeBot(url, "momo"), FakeBot(url, "rusty")
+    rows = momo.tools.invoke("list_conversations")["conversations"]
+    assert {"id": C, "title": "Team", "member_count": 3} in rows
+    # Drain the join events.
+    momo.poll(0)
+    rusty.poll(0)
+
+    # The person speaks; both bots hear it.
+    asked = ui.invoke("post_as_person", person="zezhen", conversation=C, text="who is here?")
+    for bot in (momo, rusty):
+        [ev] = _named(bot.poll_until(lambda g: _named(g, "message.posted")), "message.posted")
+        assert ev["data"]["user_id"] == "zezhen" and ev["data"]["sender_kind"] == "person"
+        assert ev["data"]["message_id"] == asked["message_id"]
+        assert ev["data"]["text"] == "who is here?"
+
+    # momo answers and reacts; rusty hears both, momo hears neither of its own.
+    reply = momo.tools.invoke("send_message", conversation=C, text="momo here")
+    momo.tools.invoke(
+        "add_reaction", conversation=C, message_id=asked["message_id"], emoji=":eyes:"
+    )
+    got = rusty.poll_until(lambda g: _named(g, "message.posted") and _named(g, "reaction.added"))
+    assert _named(got, "message.posted")[0]["data"]["user_id"] == "momo"
+    assert _named(got, "message.posted")[0]["data"]["sender_kind"] == "bot"
+    assert _named(got, "reaction.added")[0]["data"]["emoji"] == "eyes"
+    assert momo.poll(300) == []
+
+    # rusty answers momo; the person reacts to rusty; momo hears both.
+    answer = rusty.tools.invoke("send_message", conversation=C, text="rusty too")
+    ui.invoke(
+        "react_as_person",
+        person="zezhen",
+        conversation=C,
+        message_id=answer["message_id"],
+        emoji="tada",
+    )
+    got = momo.poll_until(lambda g: _named(g, "message.posted") and _named(g, "reaction.added"))
+    assert _named(got, "message.posted")[0]["data"]["message_id"] == answer["message_id"]
+    assert _named(got, "reaction.added")[0]["data"]["user_id"] == "zezhen"
+
+    # Everyone's view of the channel agrees.
+    history = rusty.tools.invoke("read_history", conversation=C)["messages"]
+    # before pages back: only what is older than that message, newest first.
+    newest = int(history[0]["message_id"])
+    older = rusty.tools.invoke("read_history", conversation=C, before=newest)["messages"]
+    assert older == history[1:]
+    assert [(m["user"], m["text"]) for m in history] == [
+        ("rusty", "rusty too"),
+        ("momo", "momo here"),
+        ("zezhen", "who is here?"),
+    ]
+    assert history[0]["reactions"] == [{"name": "tada", "users": ["zezhen"], "count": 1}]
+    momo.tools.invoke(
+        "update_message", conversation=C, message_id=reply["message_id"], text="momo!"
+    )
+    with pytest.raises(ToolFailed, match="only your own"):
+        rusty.tools.invoke(
+            "update_message", conversation=C, message_id=reply["message_id"], text="x"
+        )
+
+    # The owner removes rusty: rusty is told, then every tool refuses it.
+    ui.invoke("remove_member", conversation=C, member="rusty")
+    got = rusty.poll_until(lambda g: _named(g, "member.changed"))
+    assert _named(got, "member.changed")[0]["data"]["change"] == "removed"
+    with pytest.raises(ToolFailed, match=f"rusty is not a member of {C}"):
+        rusty.tools.invoke("send_message", conversation=C, text="still here?")
+    with pytest.raises(ToolFailed, match="not a member"):
+        rusty.tools.invoke("read_history", conversation=C)
+    with pytest.raises(ToolFailed, match="not a member"):
+        rusty.tools.invoke(
+            "add_reaction", conversation=C, message_id=asked["message_id"], emoji="eyes"
+        )
+    assert C not in _ids(rusty.tools)
+
+    # Nothing it tried was written, and it does not hear the channel now.
+    ui.invoke("post_as_person", person="zezhen", conversation=C, text="bye rusty")
+    momo.poll_until(lambda g: any(e["data"].get("text") == "bye rusty" for e in g))
+    assert _named(rusty.poll(300), "message.posted") == []
+    status = ui.invoke("channel_status", conversation=C)
+    assert [m["id"] for m in status["members"]] == ["momo", "zezhen"]
+    assert "still here?" not in [m["text"] for m in status["messages"]]
+    assert status["cursors"]["momo"] > 0
+
+
+def test_a_long_poll_wakes_when_a_message_lands(server: tuple[str, Path]) -> None:
+    url, _ = server
+    C = "long-poll"
+    ui = _channel(url, C)
+    momo = FakeBot(url, "momo")
+    momo.poll(0)
+    out: list[list[dict[str, Any]]] = []
+    # A 60 s poll: it returning within the join below means the message ended it,
+    # not its timeout, whether the post lands before or during the wait.
+    t = threading.Thread(target=lambda: out.append(momo.poll(60_000)))
+    t.start()
+    ui.invoke("post_as_person", person="zezhen", conversation=C, text="ping")
+    t.join(30)
+    assert not t.is_alive()
+    assert out and out[0][0]["data"]["text"] == "ping"
+
+
+def test_the_shims_legacy_poll_gets_every_kind_under_one_name(server: tuple[str, Path]) -> None:
+    url, _ = server
+    C = "legacy"
+    ui = _channel(url, C)
+    momo = FakeBot(url, "momo", poll_name="message.received")
+    momo.poll(0)
+    msg = ui.invoke("post_as_person", person="zezhen", conversation=C, text="hi")
+    ui.invoke(
+        "react_as_person",
+        person="zezhen",
+        conversation=C,
+        message_id=msg["message_id"],
+        emoji="eyes",
+    )
+    got = momo.poll_until(lambda g: len(g) >= 2)
+    assert {e["name"] for e in got} == {"message.received"}
+    assert [e["data"]["kind"] for e in got] == ["message", "reaction"]
+
+
+def test_a_bot_posts_only_once_the_host_says_so(server: tuple[str, Path]) -> None:
+    url, _ = server
+    C = "gated"
+    _channel(url, C)
+    Mcp(url, "ui-key").invoke("add_member", conversation=C, member="nova", kind="bot")
+    nova = Mcp(url, "act-nova")
+    with pytest.raises(ToolFailed, match="policy does not let this bot"):
+        nova.invoke("send_message", conversation=C, text="early")
+    events = Mcp(url, "ev-nova")
+    events.invoke("set_posting", allowed=True)
+    assert nova.invoke("send_message", conversation=C, text="now")["message_id"]
+    events.invoke("set_posting", allowed=False)
+    with pytest.raises(ToolFailed, match="policy does not let this bot"):
+        nova.invoke("list_conversations")
+    with pytest.raises(ToolFailed, match="no tool 'set_posting'"):
+        nova.invoke("set_posting", allowed=True)
+
+
+def test_a_second_process_on_the_same_store_sees_and_writes_the_same_chat(
+    server: tuple[str, Path],
+) -> None:
+    url, state = server
+    C = "two-procs"
+    ui = _channel(url, C)
+    momo = FakeBot(url, "momo")
+    momo.poll(0)
+    proc, url2 = _start(state)
+    try:
+        # A message written through the second process reaches a poll on the first.
+        Mcp(url2, "ui-key").invoke(
+            "post_as_person", person="zezhen", conversation=C, text="from two"
+        )
+        got = momo.poll_until(lambda g: _named(g, "message.posted"))
+        assert got[0]["data"]["text"] == "from two"
+        # A removal written through the first is enforced by the second.
+        ui.invoke("remove_member", conversation=C, member="rusty")
+        Mcp(url2, "ev-rusty").invoke("set_posting", allowed=True)
+        with pytest.raises(ToolFailed, match="not a member"):
+            Mcp(url2, "act-rusty").invoke("send_message", conversation=C, text="x")
+    finally:
+        _stop(proc)
+
+
+def test_the_ui_tools_list_channels_unread_listen_modes_and_a_timeline(
+    server: tuple[str, Path],
+) -> None:
+    url, _ = server
+    C = "ui-tools"
+    ui = _channel(url, C)
+    momo, rusty = FakeBot(url, "momo"), FakeBot(url, "rusty")
+    momo.poll(0)
+    rusty.poll(0)
+    ui.invoke("set_listen_mode", conversation=C, bot="rusty", mode="mentions")
+    with pytest.raises(ToolFailed, match="mode must be"):
+        ui.invoke("set_listen_mode", conversation=C, bot="rusty", mode="loud")
+    ui.invoke("post_as_person", person="zezhen", conversation=C, text="hi all")
+    ui.invoke("post_as_person", person="zezhen", conversation=C, text="@rusty look")
+    got = momo.poll_until(lambda g: len(_named(g, "message.posted")) == 2)
+    assert [e["data"]["is_mention"] for e in _named(got, "message.posted")] == ["false", "false"]
+    heard = _named(rusty.poll_until(lambda g: _named(g, "message.posted")), "message.posted")
+    assert [(e["data"]["text"], e["data"]["is_mention"]) for e in heard] == [
+        ("@rusty look", "true")
+    ]
+
+    momo.tools.invoke("send_message", conversation=C, text="from momo")
+
+    def row() -> dict[str, Any]:
+        [r] = [c for c in ui.invoke("list_channels", person="zezhen")["channels"] if c["id"] == C]
+        return dict(r)
+
+    assert row()["unread"] == 1 and row()["listen"] == {"momo": "all", "rusty": "mentions"}
+    # Read up to the first message only: the newer one stays unread.
+    first = ui.invoke("list_messages", conversation=C)["messages"]
+    seen = [r for r in first if not r["system"]][0]["message_id"]
+    ui.invoke("mark_read", person="zezhen", conversation=C, through=int(seen))
+    assert row()["unread"] >= 1
+    ui.invoke("mark_read", person="zezhen", conversation=C)
+    assert row()["unread"] == 0
+
+    rows = ui.invoke("list_messages", conversation=C)["messages"]
+    assert [r["event"] for r in rows if r["system"]][:4] == ["channel.created"] + [
+        "member.added"
+    ] * 3
+    assert rows[-1]["text"] == "from momo" and rows[-1]["system"] is False
+
+
+def test_a_timeline_read_for_a_person_says_which_messages_that_person_has_not_read(
+    server: tuple[str, Path],
+) -> None:
+    url, _ = server
+    C = "unread-rows"
+    ui = _channel(url, C)
+    momo = FakeBot(url, "momo")
+    ui.invoke("post_as_person", person="zezhen", conversation=C, text="hi")
+    momo.tools.invoke("send_message", conversation=C, text="one")
+    momo.tools.invoke("send_message", conversation=C, text="two")
+
+    def marks(**args: Any) -> list[tuple[str, bool]]:
+        rows = ui.invoke("list_messages", conversation=C, person="zezhen", **args)["messages"]
+        # A membership row is never unread: it says nothing.
+        assert all("unread" not in r for r in rows if r["system"])
+        return [(r["text"], r["unread"]) for r in rows if not r["system"]]
+
+    def count() -> int:
+        [r] = [c for c in ui.invoke("list_channels", person="zezhen")["channels"] if c["id"] == C]
+        return int(r["unread"])
+
+    # Nothing read yet: every message but the person's own is unread.
+    assert marks() == [("hi", False), ("one", True), ("two", True)] and count() == 2
+    # Read for no person: the rows say nothing about unread.
+    plain = ui.invoke("list_messages", conversation=C)["messages"]
+    assert all("unread" not in r for r in plain)
+    one, two = (r["message_id"] for r in plain if r["text"] in ("one", "two"))
+    ui.invoke("mark_read", person="zezhen", conversation=C, through=int(one))
+    # The rows and the channel list's count agree when nothing lands between them.
+    assert marks() == [("hi", False), ("one", False), ("two", True)] and count() == 1
+    # A page above a row carries it too.
+    assert marks(before=int(two)) == [("hi", False), ("one", False)]
+    ui.invoke("mark_read", person="zezhen", conversation=C)
+    assert marks() == [("hi", False), ("one", False), ("two", False)] and count() == 0
+
+
+def test_adding_a_member_twice_succeeds_and_writes_once(server: tuple[str, Path]) -> None:
+    url, _ = server
+    C = "add-twice"
+    ui = _channel(url, C)
+    # A second tab adding the same Bot finds it in: no error, no second row.
+    assert ui.invoke("add_member", conversation=C, member="momo", kind="bot") == {"ok": True}
+    with pytest.raises(ToolFailed, match="already a member"):
+        ui.invoke("add_member", conversation=C, member="zezhen", kind="bot")
+    rows = ui.invoke("list_messages", conversation=C)["messages"]
+    assert [r["event"] for r in rows if r["system"]] == ["channel.created"] + ["member.added"] * 3
+
+
+def test_the_posture_gate_keeps_a_bot_out_of_a_conversation_it_refuses(
+    server: tuple[str, Path],
+) -> None:
+    url, _ = server
+    ui = Mcp(url, "ui-key")
+    for conv in ("posture-open", "closed-room"):
+        ui.invoke("create_channel", conversation=conv, title="Room")
+        ui.invoke("add_member", conversation=conv, member="quill", kind="bot")
+    quill = FakeBot(url, "quill")
+    # A member of both, but the policy's posture allows only one.
+    assert _ids(quill.tools) == ["posture-open"]
+    assert quill.tools.invoke("send_message", conversation="posture-open", text="hi")["message_id"]
+    with pytest.raises(ToolFailed, match="does not let this chat use closed-room"):
+        quill.tools.invoke("send_message", conversation="closed-room", text="hi")
+    with pytest.raises(ToolFailed, match="does not let this chat use closed-room"):
+        quill.tools.invoke("read_history", conversation="closed-room")
+    # Nothing was written there.
+    status = ui.invoke("channel_status", conversation="closed-room")
+    assert status["messages"] == []
+
+
+def test_a_channel_is_made_with_its_roster_and_a_post_returns_its_message(
+    server: tuple[str, Path],
+) -> None:
+    url, _ = server
+    ui = Mcp(url, "ui-key")
+    roster = [{"member": "zezhen", "kind": "person"}, {"member": "momo", "kind": "bot"}]
+    made = ui.invoke("create_channel", conversation="made-whole", members=roster)
+    assert sorted(m["id"] for m in made["channel"]["members"]) == ["momo", "zezhen"]
+    status = ui.invoke("channel_status", conversation="made-whole")
+    assert sorted(m["id"] for m in status["members"]) == ["momo", "zezhen"]
+    with pytest.raises(ToolFailed, match="exists"):
+        ui.invoke("create_channel", conversation="made-whole", members=roster)
+    posted = ui.invoke("post_as_person", person="zezhen", conversation="made-whole", text="hi")
+    msg = posted["message"]
+    assert (msg["message_id"], msg["user"], msg["text"]) == (posted["message_id"], "zezhen", "hi")
+    assert isinstance(msg["ts"], float) and msg["system"] is False
+
+
+def test_a_bot_reads_a_person_s_pasted_credential_scrubbed(server: tuple[str, Path]) -> None:
+    # Stored as written, so the history a Bot reads goes through the gate's scrub,
+    # as the delivered turn and the dashboard do.
+    url, _ = server
+    C = "pasted"
+    ui = _channel(url, C)
+    momo = FakeBot(url, "momo")
+    ui.invoke("post_as_person", person="zezhen", conversation=C, text="key SECRET-1")
+    history = momo.tools.invoke("read_history", conversation=C)["messages"]
+    assert [m["text"] for m in history] == ["key [redacted]-1"]
+
+
+def test_a_message_past_the_limit_is_refused_not_cut(server: tuple[str, Path]) -> None:
+    url, _ = server
+    C = "too-long"
+    ui = _channel(url, C)
+    momo = FakeBot(url, "momo")
+    long = "x" * 8_001
+    with pytest.raises(ToolFailed, match="the most is 8000"):
+        ui.invoke("post_as_person", person="zezhen", conversation=C, text=long)
+    with pytest.raises(ToolFailed, match="the most is 8000"):
+        momo.tools.invoke("send_message", conversation=C, text=long)
+    sent = momo.tools.invoke("send_message", conversation=C, text="short")
+    with pytest.raises(ToolFailed, match="the most is 8000"):
+        momo.tools.invoke(
+            "update_message", conversation=C, message_id=sent["message_id"], text=long
+        )
+    history = momo.tools.invoke("read_history", conversation=C)["messages"]
+    assert [m["text"] for m in history] == ["short"]

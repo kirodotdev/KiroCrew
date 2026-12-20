@@ -17,7 +17,7 @@ import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
 import { guidanceDirs, rulesDirs, WORKER_GUIDANCE_DOC } from '../../lib/workerGuidance'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_PAUSE, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, readPreviewFlag, setPreviewFlag, setRemoteCrewChat, PREVIEW_KAS_BACKGROUND_JOBS } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BACKGROUND_COMPACTION, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BOT_MESSAGING, PREVIEW_BRIDGE_APPROVALS, PREVIEW_MCP_EVENTS, PREVIEW_SLACK_V2, previewMissing, SLACK_V2_DOC, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_API_DATA, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_USAGE_LIMIT_PAUSE, PREVIEW_USAGE_LIMIT_WINDOWS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, readPreviewFlag, setPreviewFlag, setRemoteCrewChat, PREVIEW_KAS_BACKGROUND_JOBS } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -134,6 +134,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_WEBHOOKS: return i18nT('pages.developer.featurePreviewsTab.webhooks')
     case PREVIEW_EXPLORE: return i18nT('pages.developer.featurePreviewsTab.explore')
     case PREVIEW_CREW_OAUTH: return i18nT('pages.developer.featurePreviewsTab.crew_oauth')
+    case PREVIEW_BOT_MESSAGING: return i18nT('pages.developer.featurePreviewsTab.bot_messaging')
     case PREVIEW_REMOTE_CREW_CHAT: return i18nT('pages.developer.featurePreviewsTab.chat_on_a_crew')
     case PREVIEW_FOLDER_CONDUCTOR: return i18nT('pages.developer.featurePreviewsTab.folder_conductor')
     case PREVIEW_DASHBOARD_STALE_FIELDS: return i18nT('pages.developer.featurePreviewsTab.dashboard_stale_fields')
@@ -148,6 +149,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_WORKER_GRILL: return i18nT('pages.developer.featurePreviewsTab.worker_grill')
     case PREVIEW_USAGE_LIMIT_WINDOWS: return i18nT('pages.developer.featurePreviewsTab.usage_limit_windows')
     case PREVIEW_USAGE_LIMIT_PAUSE: return i18nT('pages.developer.featurePreviewsTab.usage_limit_pause')
+    case PREVIEW_BACKGROUND_COMPACTION: return i18nT('pages.developer.featurePreviewsTab.background_compaction')
     case PREVIEW_CONDUCTOR_WORKER_GUIDANCE: return i18nT('pages.developer.featurePreviewsTab.conductor_worker_guidance')
     case PREVIEW_CREW_REPLY_STATUS: return i18nT('pages.developer.featurePreviewsTab.crew_reply_status')
     case PREVIEW_CREW_API_DATA: return i18nT('pages.developer.featurePreviewsTab.crew_api_data')
@@ -217,12 +219,16 @@ let slackV2RestartAt = 0
 /** The MCP events switch as the gateway applies it (`mcp_events_at_start`), kept the
  *  same way as Slack v2's: it is also read only at gateway start. */
 let mcpEventsAtLoad: boolean | undefined
+/** Bot messaging as the gateway runs it (`bot_messaging_at_start`), kept the same
+ *  way as Slack v2's: the gateway starts its server at start only. */
+let botMessagingAtLoad: boolean | undefined
 
 /** Tests only: forget what this page load first read, as a fresh load would. */
 export function resetSlackV2AtLoadForTests(): void {
   slackV2AtLoad = undefined
   slackV2RestartAt = 0
   mcpEventsAtLoad = undefined
+  botMessagingAtLoad = undefined
 }
 
 const INGRESS_BUTTON_CLASS =
@@ -266,7 +272,7 @@ export function FeaturePreviewsSection() {
   // still needs a restart after a reload; the baseline is what it started with.
   const slackV2StatusQuery = useQuery({
     queryKey: ['slack-v2-at-start'],
-    queryFn: async () => (await api.status()) as { slack_v2_at_start?: unknown; slack_v2_configured?: unknown; mcp_events_at_start?: unknown },
+    queryFn: async () => (await api.status()) as { slack_v2_at_start?: unknown; slack_v2_configured?: unknown; mcp_events_at_start?: unknown; bot_messaging_at_start?: unknown },
     // Re-read on a timer too: a restart from outside this row keeps the page, and
     // the new gateway's start value replaces the baseline.
     staleTime: 30_000,
@@ -299,6 +305,7 @@ export function FeaturePreviewsSection() {
   const workerGrill = usePreviewFlag(PREVIEW_WORKER_GRILL)
   const usageLimitWindows = usePreviewFlag(PREVIEW_USAGE_LIMIT_WINDOWS)
   const usageLimitPause = usePreviewFlag(PREVIEW_USAGE_LIMIT_PAUSE)
+  const backgroundCompaction = usePreviewFlag(PREVIEW_BACKGROUND_COMPACTION)
   const workerGuidance = usePreviewFlag(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
   const crewReplyStatus = usePreviewFlag(PREVIEW_CREW_REPLY_STATUS)
   const crewApiData = usePreviewFlag(PREVIEW_CREW_API_DATA)
@@ -320,6 +327,16 @@ export function FeaturePreviewsSection() {
   const botChatAppTools = usePreviewFlag(PREVIEW_BOT_CHAT_APP_TOOLS)
   const explore = usePreviewFlag(PREVIEW_EXPLORE)
   const crewOauth = usePreviewFlag(PREVIEW_CREW_OAUTH)
+  // Bot messaging: its one switch, the events it needs included.
+  const botMessaging = usePreviewFlag(PREVIEW_BOT_MESSAGING)
+  // The gateway's own answer, not this page's first read: a reload after an
+  // unapplied flip must still offer the restart.
+  const botMessagingAtStart = slackV2Status?.bot_messaging_at_start
+  if (typeof botMessagingAtStart === 'boolean' && slackV2StatusQuery.dataUpdatedAt > slackV2RestartAt) {
+    botMessagingAtLoad = botMessagingAtStart
+  }
+  if (botMessagingAtLoad === undefined) botMessagingAtLoad = botMessaging
+  const botMessagingNeedsRestart = botMessaging !== botMessagingAtLoad
   const visualRefresh = usePreviewFlag(PREVIEW_VISUAL_REFRESH)
   const writeError = usePreviewFlagWriteError()
   // An LTS build ships no Feature Preview (RFC D12): the flag rows, their "See what
@@ -665,8 +682,19 @@ export function FeaturePreviewsSection() {
             {restartRow === 'slack' && slackV2RestartUnanswered && <ErrorNotice variant="inline" askAgent message={i18nT('pages.developer.featurePreviewsTab.slack_v2_restart_unanswered')} testId="slack-v2-restart-unanswered" />}
           </div>
         )}
-        {/* Bot messaging (`bot_messaging`) goes here, after Slack v2: it
-            needs MCP events too (`PREVIEW_REQUIRES`). */}
+        {/* Bot messaging (`bot_messaging`): a gateway switch read once at start
+            (`channel_host/bot_messaging_boot.py`). It needs no other preview: its own
+            host delivers its server's events, so MCP events may stay off. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
+            label={i18nT('pages.developer.featurePreviewsTab.bot_messaging')}
+            hint={i18nT('pages.developer.featurePreviewsTab.bot_messaging_desc')}
+            descriptionBadge={botMessagingNeedsRestart ? restartBadge : undefined}
+            checked={botMessaging}
+            onChange={v => setPreviewFlag(PREVIEW_BOT_MESSAGING, v)}
+          />
+        )}
       </PreviewGroup>
 
       <PreviewGroup title={i18nT('pages.settings.developerPanel.group_chats_and_dashboards')}>
@@ -882,6 +910,19 @@ export function FeaturePreviewsSection() {
             hint={i18nT('pages.developer.featurePreviewsTab.usage_limit_pause_desc')}
             checked={usageLimitPause}
             onChange={v => setPreviewFlag(PREVIEW_USAGE_LIMIT_PAUSE, v)}
+          />
+        )}
+        {/* Background compaction (`background_compaction`): a gateway switch
+            (`edition_locks.preview_on("background_compaction")`). NO ingress button: the
+            switch to a fresh session happens between two turns of a KAS chat. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a preview flag, synced to the gateway by previewFlags.ts */
+            label={i18nT('pages.developer.featurePreviewsTab.background_compaction')}
+            description={i18nT('pages.developer.featurePreviewsTab.background_compaction_cost')}
+            hint={i18nT('pages.developer.featurePreviewsTab.background_compaction_desc')}
+            checked={backgroundCompaction}
+            onChange={v => setPreviewFlag(PREVIEW_BACKGROUND_COMPACTION, v)}
           />
         )}
         {/* App tools in a Bot's chat (`bot_chat_app_tools`): a gateway switch read at

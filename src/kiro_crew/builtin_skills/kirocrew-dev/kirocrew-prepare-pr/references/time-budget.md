@@ -75,8 +75,10 @@ limit", a sentinel, a unit), every reader of that value is in the class, and the
 base gains readers while the PR waits. Grep every reader on a fresh
 `refs/remotes/origin/<base>`, new ones included, at three moments: before the first push, whenever
 `green_age.py` reports that the base moved in this PR's files, and right before
-the merge. A reader that still assumes the old meaning turns the base red after
-the merge, and the fix PR then blocks every other PR on it.
+the merge. With auto-merge armed GitHub lands the head with no further turn, so
+"right before the merge" means before `enable_automerge.py`, and again on every
+wake while it is armed. A reader that still assumes the old meaning turns the
+base red after the merge, and the fix PR then blocks every other PR on it.
 
 ## Waiting on someone else
 
@@ -86,6 +88,9 @@ the merge, and the fix PR then blocks every other PR on it.
   told when it merges left one PR idle for two hours after its base was ready.
 - **A PR that waits on another PR watches that PR too**: a stack's lower layer,
   a red-main fix. When it merges, sync in the same cycle.
+- **The merge ends the loop.** Report and stop in that wake. Do not hold a turn
+  open for the base's own CI: one loop waited 50 minutes on a queue that had not
+  started. A red base is found by the next PR's checks (`main-red.md`).
 - **A push voids what a person gave the old head**: it resets the
   `Sensitive Change Review` record and every SHA-pinned override, and may
   dismiss approvals. Ask for them on the head you expect to merge. While the

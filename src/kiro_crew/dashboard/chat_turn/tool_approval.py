@@ -13,11 +13,11 @@ from kiro_crew.agent_sdk.spec_hooks import post_tool_identity, spec_keys_notice
 from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool, open_construct_at_end
 from kiro_crew.dashboard.crew_api_unattended import gate_fails_closed
 from kiro_crew.dashboard.deny_override import (
-    DENY_OVERRIDE_META_KEY,
     DenyOverrideOffer,
     client_accepts_deny_waivers,
     deny_key_family,
     deny_key_note_label,
+    deny_override_key_fields,
     override_offer_scoped,
     slot_deny_waivers,
 )
@@ -1211,10 +1211,10 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             return _Flow.CONTINUE
         turn._pre_tool_hooks_fired = True
         await _lesson_triggers_advise(turn, event)
-        # An installed App's turn that holds ``turns.unattended`` runs a listed call.
-        from kiro_crew.dashboard.crew_api_unattended import approve_listed_call
+        # A ``json_schema`` turn's result call, or an unattended App turn's listed call.
+        from kiro_crew.dashboard.crew_api_unattended import approve_unattended_call
 
-        _unattended = await approve_listed_call(
+        _unattended = await approve_unattended_call(
             turn, event, bool(_held) or bool(_web_ask), _deny_waiver_kwargs(turn)
         )
         if _unattended:
@@ -1815,8 +1815,8 @@ def _deny_override_card_meta(perm_meta: dict[str, str], offer: DenyOverrideOffer
         perm_meta.pop(field, None)
     shown, _ = redact_exfiltration_urls(offer.key)
     shown, _ = redact_credentials(shown)
-    # Non-empty on every card: the approve route reads the field as the marker.
-    perm_meta[DENY_OVERRIDE_META_KEY] = shown or "?"
+    # Non-empty on every card (the approve route's marker); a changed key is marked.
+    perm_meta.update(deny_override_key_fields(offer.key, shown))
     perm_meta["deny_override_reason"] = offer.reason
     # The family slug picks the card's one translated line on what the rule
     # protects; the expert text below sits behind the card's "Details".

@@ -624,6 +624,11 @@ re-adds, once:
    briefing and permanent rules back, not the pre-compaction copy;
 5. `[AGENT SYSTEM PROMPT]` — the managed spec prompt is a stub pointing at this
    block, so a compaction that drops it leaves the session with no contract.
+   On Claude Code, whose compaction keeps the session's system prompt, the
+   block is left out when the native `template://<agent>#prompt` record holds
+   the prompt (both sides whitespace-trimmed); when the record is a prefix
+   ending at a line break, only the text after it is restored. Every other
+   harness gets the block back.
    The stub (`agent_parts/spec_build.py` → `_NATIVE_PROMPT_STUB`) is also the system-role text
    that tells the model the block is gateway-written, arrives inside the first
    user turn and again here, and is not a prompt injection — without it, the
@@ -667,7 +672,12 @@ re-adds, once:
    `compaction_preferences_block`: the same `MemoryStore.get_context(include_activity=False)`
    read as session start, so the whole `preferences.md` (cut only at the model-safe
    ceiling) and the `pref.*` rows under `_PREFS_STARTUP_CAP`, ranked against the
-   user's text for that turn, with the same omission line. Same store and gates as
+   user's text for that turn (on a turn that matches no skill, such as a runner
+   continuation, the last request a person sent in the session on a dashboard slot
+   or from a Slack door, and for an `@prompt` turn the prompt body session start
+   ranks; a wake or a trusted bot's Slack post keeps nothing:
+   `store_admission.lesson_query`),
+   with the same omission line. Same store and gates as
    session start: nothing on a read-blocked turn, when the `memory` group or
    `memory.inject_memory` withholds it, on a provider route that replaces Crew's
    memory, or for a private member (its own preferences ride its essentials).
@@ -679,7 +689,7 @@ re-adds, once:
    store choice (`_lessons_renderer`), startup budgets and gates as session start
    (`lessons` group and `memory.inject_lessons`, nothing on a read-blocked turn,
    nothing for a private member whose own store is not prepared), ranked against
-   the user's text for that turn. With per-message lessons on (the
+   the same text as the preferences block. With per-message lessons on (the
    `[Learned corrections — relevant to this message …]` row above), the
    shown-lesson record restarts from this block, so that block does not repeat it.
 9. `[REINJECTED AFTER COMPACTION — steering resources]` — row 12's text, Claude

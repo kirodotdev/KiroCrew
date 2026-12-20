@@ -22,6 +22,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from kiro_prerequisite_helpers import _agents_dir_never_the_real_home  # noqa: F401
 from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 from kiro_prerequisite_helpers import _FakeRuntime, _make_executable, _no_audit
 
 from kiro_crew import kiro_prerequisite as prerequisite_module
@@ -913,7 +914,13 @@ class TestKiroCrewNeverSetsUpKiroCli:
     async def test_auto_poll_serves_latched_state_while_slow_probe_runs(
         self,
         tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        # A role runs kiro-cli here, so every poll after first-run setup still probes
+        # it (where none does, crewmate_harness.kiro_cli_outside_installation skips it).
+        monkeypatch.setattr(
+            "kiro_crew.kiro_prerequisite_probe._kiro_cli_outside_installation", lambda: False
+        )
         # The identity probe can legitimately run for the full IdP budget. A
         # machine poll arriving mid-probe must answer immediately from the
         # latched state — queueing behind _probe_lock would freeze the gate's
@@ -965,7 +972,13 @@ class TestKiroCrewNeverSetsUpKiroCli:
     async def test_auto_poll_is_coalesced_but_check_again_always_probes(
         self,
         tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        # A role runs kiro-cli here, so every poll after first-run setup still probes
+        # it (where none does, crewmate_harness.kiro_cli_outside_installation skips it).
+        monkeypatch.setattr(
+            "kiro_crew.kiro_prerequisite_probe._kiro_cli_outside_installation", lambda: False
+        )
         # The blocking first-run gate polls with refresh=1 every 5s, and each
         # browser tab polls independently. Without a floor, N tabs mean N times
         # the kiro-cli spawns; with it they collapse onto one probe per interval.

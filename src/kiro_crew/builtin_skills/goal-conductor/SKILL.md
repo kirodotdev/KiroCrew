@@ -64,8 +64,8 @@ item, for its own worker, when **all three** hold:
    deliberately no "run this command" kind; never invent a condition. Read
    `<this skill's dir>/references/work-items.md` before you write an
    acceptance, and `references/acceptance-kinds.md` before a kind new to this goal.
-3. **Long-running** — judged per line, after the count: long enough that the
-   user would plausibly want to open it and steer it while it runs. A shorter
+3. **Long-running** — judged per line, after the count: long enough that
+   running it in parallel saves more than a worker costs. A shorter
    line rides in its closest line's seed, except a check (your prompt's
    check-item rule); two long lines never merge.
 
@@ -117,7 +117,7 @@ that produces it, a report and the read that proves it, a `session_send` and the
 **Look before you plan.** In the same turn: `resource_status`, your lessons
 (`session_ledger_read`), and at most ~8K characters of how the goal's repo
 builds and tests. Read `<this skill's dir>/references/round-0.md` when that does
-not fit or you hold no lesson about the repo. A scout never records a secret's
+not fit. A scout never records a secret's
 value or the contents of `~/.aws`, `~/.ssh`, `.env` or a credential file.
 
 Your FIRST reply to a goal is the plan itself — never a round of questions.

@@ -810,6 +810,18 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # the gateway itself wrote into a fresh private temp dir. No argument,
         # path or cwd comes from the request.
         "git_no_index_diff.py::no_index_diff",
+        # The paged file diff's git calls: the same hardened list-argv
+        # (`-c diff.textconv= -c core.attributesFile=/dev/null -c core.fsmonitor=`,
+        # `--no-textconv --no-ext-diff`, no shell) and `git_command_env()` pins as
+        # the editor's `_run`, run only after `repo_exec_driver_reason` refuses a
+        # repository-named driver. A ref the caller names is checked with
+        # `rev-parse --verify --end-of-options` first, so it cannot be an option.
+        "dashboard/file_diff/sides.py::run_git",
+        # The editor's size probe names HEAD and the file's blob once, by object
+        # id: the same fixed list-argv and `git_command_env()` as `_run`; the
+        # caller's path is one argument after `--end-of-options`, so it cannot be
+        # an option.
+        "dashboard/file_api/editor.py::_object",
         "dashboard/file_api/desktop.py::api_screenshot",
         "dashboard/file_api/desktop.py::api_upload",
         "dashboard/handlers/knowledge_sources.py::_run_folder_dialog",
@@ -930,7 +942,9 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # A shared MCP backend: inside the global sandbox through
         # ``_sandboxed_backend_argv`` (the limited spawn below). The unlimited
         # branch is only Kiro Crew's own managed servers, and a host with no
-        # confinement (Windows), as before this spawn moved here.
+        # confinement (Windows), as before this spawn moved here. There a
+        # ``.cmd`` or ``.bat`` head starts through the system ``cmd.exe`` on the
+        # line ``deploy.engine.aws_spawn_command`` writes, with the same argv.
         "mcp_gateway/backend.py::_spawn_backend_process",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run`` (attr
         # ``run`` on base ``asyncio``), used here only to drive the one-shot
@@ -1100,6 +1114,15 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # resource ceiling adds nothing to a fixed caffeinate/systemd-inhibit.
         "power.py::_spawn_posix_inhibitor",
         "pod/cli.py::_logs",
+        # `kirocrew pod create/up --env KIROCREW_KAS_ENGINE_DIR=<root>` asks the pod
+        # checkout's own venv python (provision.venv_bin_dir, the interpreter
+        # provision.py::_run built) to run the literal _ENGINE_PROBE through the
+        # resolver the pod gateway uses. The only variable is the engine root the
+        # operator typed on their own command line, passed as an env value, never
+        # argv; no shell, cwd is the checkout, bounded timeout, read-only answer.
+        # Same trust as the pod's own gateway start, which runs that checkout
+        # unsandboxed today.
+        "pod/env_overrides.py::engine_root_refusal",
         # launchd twin of pod/runtime.py::_run below: the single chokepoint for
         # `launchctl <verb> gui/<uid>/dev.kirocrew.pod.<name>`. Argv is a fixed
         # verb set plus a label built from a validate_name-checked pod name —
@@ -1244,6 +1267,13 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # makes to warn the operator when runtimes would die at logout. No shell,
         # no agent-influenced argument, nothing written.
         "service/linux_unit.py::_linger_enabled",
+        # Gateway maintenance of its own account: `loginctl enable-linger <own uid>`,
+        # binary from trusted_system_bin's fixed directories, the uid from
+        # os.getuid(), no sudo and no shell. Nothing an agent supplies reaches it.
+        "service/linger_keep.py::_enable_linger",
+        # Read-only state query: `systemctl --user is-system-running`, a fixed argv
+        # from trusted_system_bin, run after a refused scope start. No agent input.
+        "acp/user_manager_exit.py::manager_state",
         "service/linux_systemctl.py::_sudo_run",
         "service/linux_systemctl.py::_systemctl",
         "service/linux_install.py::_write_unit_via_sudo",
@@ -1351,6 +1381,11 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # nothing is written to stdin, and the one output line is compared, never
         # run. Fixed argv + read-only output => benign, not routed.
         "powershell_language_mode.py::full_language",
+        # The macOS proxy settings read behind the setup-script (PAC) startup
+        # notice: `/usr/sbin/scutil --proxy` by absolute path, fixed argv, no
+        # shell or cwd, stdin DEVNULL, a 2 s timeout. Its output is parsed for two
+        # keys and never run. Nothing from a request or an agent reaches it.
+        "http_proxy.py::_macos_pac_script_url",
     }
 )
 

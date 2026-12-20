@@ -420,23 +420,28 @@ async def _start_channel_transports(
     # detached so a slow server start never holds boot open (channel-host.md).
     from kiro_crew.channel_host.boot import start_channel_host
 
-    def _channel_owner(member: str, user_id: str, workspace: str) -> bool:
+    def _channel_owner(member: str, user_id: str, workspace: str, entry_owner: str) -> bool:
         # Slack is the one chat app the gateway holds a verified owner id for
         # (``KIROCREW_OWNER_ID``); read per message, so a claim made since counts.
         # The built-in Slack's own owner check answers whose id it is.
         # A Slack id names one person inside one workspace (or organization) only,
         # and the owner id is the built-in Slack's: the channel server must have
-        # signed in to that same one. No built-in Slack connected names nobody.
+        # signed in to that same one.
+        # Or the owner id the Bot's own entry holds (*entry_owner*, written by the
+        # owner on the Bot's card), matched in the workspace this entry's server
+        # proved with its own token (*workspace*, "" when it proved none). Words for
+        # the model only: the answer picks a label, never a grant.
+        from kiro_crew.config.sections_slack import is_slack_user_id
         from kiro_crew.slack import handler as slack_handler
+        from kiro_crew.slack import shared_access
         from kiro_crew.slack.enterprise import validated_workspace
 
+        if member != "slack" or not workspace:
+            return False
         own_workspace = validated_workspace()
-        return (
-            member == "slack"
-            and bool(own_workspace)
-            and workspace == own_workspace
-            and slack_handler.is_owner(user_id)
-        )
+        if own_workspace and workspace == own_workspace and slack_handler.is_owner(user_id):
+            return True
+        return is_slack_user_id(entry_owner) and shared_access.is_owner_id(user_id, entry_owner)
 
     await start_channel_host(self, _channel_transport_permitted, _channel_owner)
     # Auto MCP-events shim (``mcp_events`` preview, off by default).

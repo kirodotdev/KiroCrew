@@ -1,5 +1,6 @@
 import type { ChatSlot, SubagentActivity } from '../../../types'
 import { isAwaitingSpawnApproval } from '../../../store/chatSlice'
+import { slotRowByKey } from '../../../store/slotIndex'
 import { slotApprovalMode } from '../../../utils/slotApprovalMode'
 import type { ApprovalModeKey } from '../../../components/ApprovalModePicker'
 import { i18nT } from '../../../i18n/t'
@@ -184,11 +185,14 @@ export function slotKey(key: string): string {
 /** The slot *key* and every slot it was created under, nearest first: the roots
  * whose `scopedSlots` team contains it. A cycle in `created_by` stops the walk. */
 export function teamRoots(slots: ChatSlot[], key: string): string[] {
-  const byKey = new Map(slots.map(s => [s.key, s]))
   const roots: string[] = []
+  // `slotRowByKey` is the shared index over this same array. A repeated key
+  // resolves to its first row, as every other slot lookup in the dashboard
+  // does (a local Map took the last one); it is built once per `slots` identity
+  // rather than once per call, and the walk is almost always one or two links.
   for (let current = slotKey(key); current && !roots.includes(current); ) {
     roots.push(current)
-    const creator = byKey.get(current)?.created_by
+    const creator = slotRowByKey(slots, current)?.created_by
     current = creator ? slotKey(creator) : ''
   }
   return roots

@@ -25,9 +25,11 @@ from kiro_crew.kiro_prerequisite import (
     identity_stamp_mismatch,
     mark_identity_parked,
     spawn_identity_of,
+    spawned_on_other_credential,
     spawned_under,
 )
 from kiro_crew.metrics.sessions import END_REASON_RETIRED, record_sessions_ended
+from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 
 if TYPE_CHECKING:
     from kiro_crew.session_lifecycle import SessionLifecycleService
@@ -42,7 +44,7 @@ def holds_kiro_process_of_unknown_account(self: SessionLifecycleService, live: s
     check acts only on a proven mismatch, and the warm-pool claim already refuses a
     provider older than the sweep's identity epoch. A busy companion or background runtime
     is left out because the sweep cannot retire it until it is idle, and it counts again
-    once idle.
+    once idle, unless it provably started on another credential: the sweep parks that one.
     """
     owner = self._owner
 
@@ -60,13 +62,16 @@ def holds_kiro_process_of_unknown_account(self: SessionLifecycleService, live: s
         except Exception:
             return False
 
+    def _sweep_moves(runtime: Any) -> bool:
+        return not _provably_busy(runtime) or spawned_on_other_credential(runtime, live)
+
     for session in tuple(owner._sessions.values()):
         if not session.retire_on_identity_change and _of_unknown_account(session.provider):
             return True
     for runtime in tuple(owner._subagent_runtimes.values()):
-        if _of_unknown_account(runtime) and not _provably_busy(runtime):
+        if _of_unknown_account(runtime) and _sweep_moves(runtime):
             return True
-    if _of_unknown_account(owner._bg_runtime) and not _provably_busy(owner._bg_runtime):
+    if _of_unknown_account(owner._bg_runtime) and _sweep_moves(owner._bg_runtime):
         return True
     for provider in owner.warm_providers():
         if _of_unknown_account(provider):
@@ -201,8 +206,10 @@ async def retire_kiro_identity_sessions(
     could not be read: nothing is spared (and see the comment at the fence).
 
     *defer_sessions* marks every Kiro session for its next turn, including live-stamped
-    holders, without cancelling children. A LOGIN/API_KEY priority switch uses it:
-    both credentials remain valid and their combined fingerprint can stay unchanged.
+    holders, without cancelling children, closes every Kiro engine process to new chats
+    joining it, and parks every Kiro-backed companion runtime on its drain list, one still
+    starting included, so new work starts a fresh one. A LOGIN/API_KEY priority switch uses
+    it: both credentials remain valid and their combined fingerprint can stay unchanged.
 
     *spare_children* is the per-turn identity-change path opting an idle
     parent with live ``spawn_run`` children OUT of retirement: the sweep
@@ -379,6 +386,12 @@ async def retire_kiro_identity_sessions(
                         # Do not clear _compact_pending_verdict: the identity
                         # recycle preserves that deferred verdict.
                         doomed.append((key, sess.provider))
+                    if defer_sessions:
+                        # Every Kiro engine process, a founder's too: it publishes inside
+                        # its permit but registers its chat after this scan.
+                        RUNTIME_OWNERSHIP.close_runtimes_to_joins(
+                            self._deps.provider_uses_kiro_identity_store
+                        )
                     # Same lock hold as the removals, not down in the shutdown
                     # loop below: that loop awaits, and a replacement session can
                     # register under a retired key while it does. Recorded as one
@@ -616,6 +629,19 @@ async def retire_kiro_identity_sessions(
         if pending_cancel is not None:
             raise pending_cancel
 
+    if defer_sessions:
+        # The live-stamp spare below cannot tell a priority switch's two credentials
+        # apart, so park every companion runtime to drain, as its sessions are deferred.
+        # Companions are parked twice: now, so none registered stays claimable while
+        # the waits below suspend, and after them for each start that published meanwhile.
+        await self._retire_kiro_subagent_runtimes(should_retire=lambda _runtime: True)
+        await self._retire_kiro_bg_runtime(should_retire=lambda _runtime: True)
+        # A companion start launched before the switch publishes under its per-parent
+        # lock: wait for each, outside the barrier (a holder may wait for a permit).
+        for lock in list(owner._subagent_runtime_locks.values()):
+            async with lock:
+                pass
+        await self._retire_kiro_subagent_runtimes(should_retire=lambda _runtime: True)
     # Warm-pool policy remains owned by the pool service; route through the
     # facade to retain direct manager monkeypatches and its fill-lock policy.
     if not await owner._retire_kiro_warm_pool():
@@ -705,9 +731,12 @@ async def _retire_kiro_subagent_runtimes(
     fires only on a later pass, only once the park grace has elapsed, and
     only when the runtime still has no active or initializing sessions
     (probes fail toward busy, preserving work). The unfiltered sweep
-    keeps its skip-busy contract untouched: its completeness signal is
-    what drives retries, and its busy sessions are already flagged for
-    next-turn retirement.
+    skips a busy runtime it does not spare, its completeness signal
+    driving retries, unless the runtime provably started on another
+    credential (``spawned_on_other_credential``): that one is parked the
+    same way, since the stamp gate cannot see a key replaced in use, as
+    long as this sweep's change is still the pending one, but its
+    per-parent lock is left registered.
     """
     owner = self._owner
     logger = self._deps.logger
@@ -755,9 +784,17 @@ async def _retire_kiro_subagent_runtimes(
             continue
         if should_retire is None and spawned_under(runtime, live):
             continue
-        if should_retire is not None:
-            if not should_retire(runtime):
-                continue
+        if should_retire is not None and not should_retire(runtime):
+            continue
+        busy = should_retire is None and runtime.has_active_or_initializing_sessions()
+        # A busy one the stamp proves is on another credential (a key replaced while
+        # it ran, which the stamp gate cannot see) would take new sub-agents until idle.
+        # Only while this sweep's change is the pending one: a newer key may be this stamp's.
+        if should_retire is not None or (
+            busy
+            and self.state.identity_sweep_fingerprint == live
+            and spawned_on_other_credential(runtime, live)
+        ):
             # Proven wrong-account: make it unclaimable NOW and drain it
             # in the park -- busy or idle alike. Killing on the same pass
             # that proved the mismatch is the race this closes: the idle
@@ -766,13 +803,25 @@ async def _retire_kiro_subagent_runtimes(
             # waits for a LATER pass (plus the park grace) rather than
             # trusting one probe. Pop under the per-parent lock so an
             # in-flight get_subagent_runtime waiter re-checks the
-            # canonical map instead of racing the displacement (mirrors
-            # release_subagent_runtime's dance, minus the kill).
+            # canonical map instead of racing the displacement (the
+            # filtered park mirrors release_subagent_runtime's dance,
+            # minus the kill).
             lock = owner._subagent_runtime_locks.get(parent_key)
             if lock is not None:
                 async with lock:
-                    displaced = owner._subagent_runtimes.pop(parent_key, None)
-                    owner._subagent_runtime_locks.pop(parent_key, None)
+                    if should_retire is not None:
+                        displaced = owner._subagent_runtimes.pop(parent_key, None)
+                        owner._subagent_runtime_locks.pop(parent_key, None)
+                    # A busy park re-checks after the wait: a respawn may have replaced
+                    # this runtime, or a newer key change may own the sweep now.
+                    elif (
+                        owner._subagent_runtimes.get(parent_key) is runtime
+                        and self.state.identity_sweep_fingerprint == live
+                    ):
+                        # The lock stays: a task-run step queued on it does not re-check it.
+                        displaced = owner._subagent_runtimes.pop(parent_key, None)
+                    else:
+                        displaced = None
             else:
                 displaced = owner._subagent_runtimes.pop(parent_key, None)
             if displaced is not None:
@@ -786,7 +835,7 @@ async def _retire_kiro_subagent_runtimes(
                     parent_key,
                 )
             continue
-        if runtime.has_active_or_initializing_sessions():
+        if busy:
             complete = False
             continue
         try:
@@ -855,9 +904,15 @@ async def _retire_kiro_bg_runtime(
             return complete
         if should_retire is None and spawned_under(runtime, live):
             return complete
-        if should_retire is not None:
-            if not should_retire(runtime):
-                return complete
+        if should_retire is not None and not should_retire(runtime):
+            return complete
+        busy = should_retire is None and runtime.has_active_or_initializing_sessions()
+        # A busy one on another credential is parked as on the companion reaper.
+        if should_retire is not None or (
+            busy
+            and self.state.identity_sweep_fingerprint == live
+            and spawned_on_other_credential(runtime, live)
+        ):
             # Proven wrong-account: free the slot NOW so the next
             # acquisition spawns under the live account, and park the
             # runtime on the existing drain list -- busy or idle alike.
@@ -877,7 +932,7 @@ async def _retire_kiro_bg_runtime(
             if retired is not None:
                 retired.append("background-runtime")
             return False
-        if runtime.has_active_or_initializing_sessions():
+        if busy:
             return False
         try:
             await runtime.kill(expected=True, reason=reason)

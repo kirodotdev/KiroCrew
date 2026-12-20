@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
-import { bridge, calls, endDesktopAgentPageCase, enter, field, fx, installBridge, mount, openIsland, ready, reply, resetDesktopAgentPageCase, runningStore, sendDispatched, sendFailed, shortcut, SLOT, state, tool, type, userRow, viewIs } from '../../test/desktopAgentPageSetup'
+import { bridge, calls, echoSteer, endDesktopAgentPageCase, enter, field, fx, installBridge, mount, openIsland, ready, reply, resetDesktopAgentPageCase, runningStore, sendDispatched, sendFailed, shortcut, SLOT, state, tool, type, userRow, viewIs } from '../../test/desktopAgentPageSetup'
 import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import { api, ApiError } from '../../api/client'
 import { createTestStore, renderWithProviders } from '../../test/helpers'
@@ -15,6 +15,7 @@ import { appendSlotMessage, confirmOptimisticSend, setQuestionCard } from '../..
 import { i18nT } from '../../i18n/t'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import DesktopAgentPage from './DesktopAgentPage'
+import { speaksRepliesBySentence, speaksRepliesOf, speaksRepliesWithFallback } from '../../lib/autoSpeakSlots'
 import { INPUT_MODE_STORAGE_KEY, LIVE_ACK_TIMEOUT_MS, SUMMON_WAIT_TIMEOUT_MS } from './useDesktopAgentPanel'
 
 beforeEach(() => {
@@ -258,22 +259,55 @@ describe('desktop agent panel: sending', () => {
     await openIsland()
     type('use the second window')
     enter()
-    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith({ slot: SLOT, message: 'use the second window', steer: true }))
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith({ slot: SLOT, message: 'use the second window', steer: true, meta: { sendId: expect.any(String) } }))
     expect(api.askDesktopAgent).not.toHaveBeenCalled()
     expect(field().value).toBe('')
   })
 
-  it('speaks the finished reply when Speak replies is on', async () => {
+  it('with Speak replies on, the chat is read aloud as its reply streams, by the webview when the gateway cannot', async () => {
     const view = mount(state('idle', { speak_replies: true }))
     await ready()
-    type('what is 2+2')
-    enter()
-    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalled())
+    await waitFor(() => expect(speaksRepliesOf(SLOT)).toBe(true))
+    expect(speaksRepliesWithFallback(SLOT)).toBe(true)
+    // The hands-free echo rule reads what plays by the sentence.
+    expect(speaksRepliesBySentence(SLOT)).toBe(true)
     act(() => {
-      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
-      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle', { speak_replies: true }), run: { state: 'idle', reason: 'done', target_app: '' } })
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { speak_replies: false }))
     })
-    await waitFor(() => expect(fx.speakText).toHaveBeenCalledWith(expect.any(Function), SLOT, 'It is 4.'))
+    await waitFor(() => expect(speaksRepliesOf(SLOT)).toBe(false))
+  })
+
+  it('with Speak replies off, the chat is not read aloud', async () => {
+    mount(state('idle'))
+    await ready()
+    expect(speaksRepliesOf(SLOT)).toBe(false)
+  })
+
+  it('the shortcut ends a reading in typing mode too', async () => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    mount(state('idle', { speak_replies: true }))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    await waitFor(() => expect(fx.stopSpeaking).toHaveBeenCalledTimes(1))
+    expect(document.activeElement).toBe(field())
+  })
+
+  it('switching to voice ends a reading, even before macOS lets the panel listen', async () => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    installBridge('not-determined')
+    mount(state('idle', { speak_replies: true }))
+    await ready()
+    fireEvent.click(screen.getByTestId('desktop-agent-mode'))
+    await waitFor(() => expect(fx.stopSpeaking).toHaveBeenCalledTimes(1))
+    expect(fx.startVoice).not.toHaveBeenCalled()
+  })
+
+  it('Stop ends a reading', async () => {
+    mount(state('running', { speak_replies: true }))
+    await viewIs('mark')
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    expect(fx.stopSpeaking).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -489,6 +523,43 @@ describe('desktop agent panel: each send receipt', () => {
     expect(field().value).toBe('the other one')
     expect(fx.sendTurn).toHaveBeenCalledTimes(1)
     expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+  })
+
+  /** The field's words steered into the running turn, the chat's answer held
+   *  until the returned function gives it; with *echoed*, the gateway's echo
+   *  of the steer lands first. */
+  async function steerHeld(echoed: boolean) {
+    let answerSend: (value: Record<string, unknown>) => void = () => {}
+    const store = runningStore()
+    mount(state('running'), store)
+    await viewIs('mark')
+    await openIsland()
+    fx.sendTurn.mockImplementation(() => new Promise(resolve => { answerSend = resolve }))
+    type('the other one')
+    enter()
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    if (echoed) echoSteer(store, fx.sendTurn.mock.calls[0][0])
+    return async (receipt: Record<string, unknown>) => { await act(async () => { answerSend({ body: {}, ...receipt }) }) }
+  }
+
+  it.each([
+    ['answered too late', 'response-late'],
+    ['lost on its way back', 'transport-error'],
+  ])('a steer %s after the gateway echoed it stays sent: nothing comes back and no line or error shows', async (_how, status) => {
+    const answer = await steerHeld(true)
+    await answer({ status })
+    expect(field().value).toBe('')
+    expect(unconfirmedLine()).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-error')).toBeNull()
+    expect(fx.sendTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('a steer lost on its way back with no echo puts the words back with the error', async () => {
+    const answer = await steerHeld(false)
+    await answer({ status: 'transport-error' })
+    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
+    expect(field().value).toBe('the other one')
+    expect(unconfirmedLine()).toBeNull()
   })
 })
 
@@ -997,7 +1068,7 @@ describe('desktop agent panel: words a send did not deliver come back into a foc
     expect(document.activeElement).toBe(field())
     bareEnter()
     await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(2))
-    expect(fx.sendTurn).toHaveBeenLastCalledWith({ slot: SLOT, message: 'the other one', steer: true })
+    expect(fx.sendTurn).toHaveBeenLastCalledWith({ slot: SLOT, message: 'the other one', steer: true, meta: { sendId: expect.any(String) } })
     expect(api.askDesktopAgent).not.toHaveBeenCalled()
   })
 

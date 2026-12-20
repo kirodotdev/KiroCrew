@@ -109,14 +109,14 @@ def test_a_glob_with_many_stars_that_matches_nothing_keeps_the_loader():
 def test_the_engine_version_gate(version, gives):
     class Bundle:
         bundle_engine_version = version
-        relay_engine_version = ""
 
     class Relay:
+        # A relay reading is no engine Crew runs: it never answers the gate.
         bundle_engine_version = ""
         relay_engine_version = version
 
     assert kas_engine_loader.engine_gives_loader(Bundle()) is gives
-    assert kas_engine_loader.engine_gives_loader(Relay()) is gives
+    assert kas_engine_loader.engine_gives_loader(Relay()) is False
     assert kas_engine_loader.engine_gives_loader(object()) is False
 
 
@@ -169,7 +169,7 @@ class _Gate:
 
     @staticmethod
     def harness(engine="0.66.157-node22.23.4"):
-        return type("H", (), {"bundle_engine_version": engine, "relay_engine_version": ""})()
+        return type("H", (), {"bundle_engine_version": engine})()
 
     def defers(self, spec=None, *, key=_CHAT, engine="0.66.157-node22.23.4", agent="my-agent"):
         return kas_engine_loader.defers_behind_engine_loader(

@@ -1077,7 +1077,10 @@ built as an argument list from validated parts), `local_url` and `invites`
 first-share acknowledgement (409 `first_share_ack_required`; one acknowledgement covers
 both transports, and an SSM invite counts as access for it), and is limited to 64
 (409 `ssm_invite_limit`). `DELETE .../ssm/invites/{id}` revokes. Create and revoke
-write one SEL `shared_crew.ssm_invite.<op>` record.
+write one SEL `shared_crew.ssm_invite.<op>` record. `local_url` and the invite `url`
+name `http://127.0.0.1:<port>/` (`ssm.local_url`), the one loopback address the
+Session Manager plugin's forward listens on; the listener still serves both SSM
+origins, so a `localhost` link already sent keeps working.
 
 **UI.** SSM is a tab of the one Invite dialog, beside Tailscale, and the tabs appear
 only when both transports are on (`InviteDialog`). The tab is a status line (the
@@ -2494,6 +2497,8 @@ calls opens a window of its own. In a browser the dashboard opens a new tab and
 the gateway (`POST /api/relay-viewer/browser-open`, owner-only, direct local
 request only) mints the token, keeps it, and relays the Crew on an origin of its
 own per open, `http://kcr-<sid>.localhost:<port>` (`relay_viewer/browser_origin.py`).
+The gateway dials the relay through the proxy the environment names (`HTTPS_PROXY`,
+`NO_PROXY`; `relay_client/proxy_env.py`'s `env_proxy_for`), as the Crew list and lease calls do.
 Each relayed page gets one gateway-served same-origin script (`/.kcr/watch.js`)
 that holds `/.kcr/alive` open; the gateway answers it the moment the open is
 dropped (sign-out, sign-in, account change), or the sign-in it compares on each

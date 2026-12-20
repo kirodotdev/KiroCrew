@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,30 +22,28 @@ from pod_helpers import (  # noqa: F401 -- the autouse fixtures register by impo
     requires_posix_pod_lifecycle,
 )
 
+from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
 from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import env_overrides
 from kiro_crew.pod import runtime as rt
-from kiro_crew.pod import runtime_boot
 from kiro_crew.pod.config import PodConfig
 
-KEY = env_overrides.KIRO_BIN_KEY
+KEY = BUNDLED_KAS_DIR_ENV
+RETIRED = "KIROCREW_KIRO_BIN"
 LINE_BREAKS = ("\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\n", "\r")
 
 
-def _fake_bin(tmp_path: Path, *, executable: bool = True) -> Path:
-    """A fake kiro-cli. The ``.py`` suffix keeps it runnable on Windows too."""
-    path = tmp_path / "fake-kiro-cli.py"
-    path.write_text(
-        "import sys\nsys.stderr.write(\"error: unexpected argument '--auth-method'\")\n"
-    )
-    path.chmod(0o755 if executable else 0o644)
-    return path
+def _fake_bin(tmp_path: Path) -> Path:
+    """A fake KAS engine root, written by the packaged writer the recipe uses."""
+    from kiro_crew.testing.fake_kas_engine import fake_kas_engine_root
+
+    return fake_kas_engine_root(tmp_path / "fake-engine")
 
 
 # Parsing and the allowlist
 
 
-def test_an_allowed_key_with_an_executable_path_is_accepted(tmp_path: Path) -> None:
+def test_an_allowed_key_with_an_engine_root_is_accepted(tmp_path: Path) -> None:
     fake = _fake_bin(tmp_path)
     assert env_overrides.parse_assignments([f"{KEY}={fake}"]) == {KEY: str(fake)}
 
@@ -65,17 +64,125 @@ def test_a_key_outside_the_allowlist_is_refused(entry: str) -> None:
         env_overrides.parse_assignments([entry])
 
 
-def test_an_unusable_kiro_bin_is_refused(tmp_path: Path) -> None:
-    # The resolver silently skips a path that is not an executable file and falls
-    # back to the real kiro-cli, so each of these would boot a pod that only looks
-    # overridden.
+def test_an_unusable_engine_root_is_refused(tmp_path: Path) -> None:
+    # The resolver silently skips a root without the pinned engine and falls back
+    # to the real one, so each of these would boot a pod that only looks overridden.
+    stray = tmp_path / "file"
+    stray.write_text("x")
     for entry, why in (
-        (f"{KEY}=relative/kiro-cli", "not an absolute path"),
-        (f"{KEY}={tmp_path / 'missing'}", "not an executable file"),
-        (f"{KEY}={tmp_path}", "not an executable file"),
+        (f"{KEY}=relative/engine", "not an absolute path to a directory"),
+        (f"{KEY}={tmp_path / 'missing'}", "not an absolute path to a directory"),
+        (f"{KEY}={stray}", "not an absolute path to a directory"),
     ):
         with pytest.raises(env_overrides.EnvOverrideError, match=why):
             env_overrides.parse_assignments([entry])
+
+
+def _with_python(checkout: Path, *, pin: str = "") -> Path:
+    """Give *checkout*'s venv a ``python`` that runs this interpreter, so the resolver
+    question is answered by real code; *pin* stands in for a checkout pinned elsewhere."""
+    from kiro_crew.pod import provision
+
+    python = provision.venv_bin_dir(checkout) / "python"
+    python.parent.mkdir(parents=True, exist_ok=True)
+    pin_line = f"KIROCREW_KAS_VERSION={pin}; export KIROCREW_KAS_VERSION\n" if pin else ""
+    python.write_text(f'#!/bin/sh\n{pin_line}exec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    return checkout
+
+
+@requires_posix_pod_lifecycle
+class TestEngineRootTheGatewayRuns:
+    """``engine_root_refusal`` asks the pod checkout's own resolver with the pod's home."""
+
+    def test_a_fake_root_the_resolver_picks_is_accepted(self, tmp_path: Path) -> None:
+        co = _with_python(_ready_worktree(tmp_path, "co"))
+        root = str(_fake_bin(tmp_path))
+        assert env_overrides.engine_root_refusal(root, co, tmp_path / "absent-home") == ""
+
+    def test_a_root_with_an_empty_launcher_is_refused(self, tmp_path: Path) -> None:
+        from kiro_crew.agent_sdk.kas_bundle import pinned_version
+
+        co = _with_python(_ready_worktree(tmp_path, "co"))
+        root = _fake_bin(tmp_path)
+        launcher = root / pinned_version() / "node"
+        launcher.write_text("")
+        launcher.chmod(0o755)
+        why = env_overrides.engine_root_refusal(str(root), co, tmp_path / "absent-home")
+        assert "empty or unreadable launcher" in why
+
+    def test_a_root_without_a_complete_engine_is_refused(self, tmp_path: Path) -> None:
+        from kiro_crew.agent_sdk.kas_bundle import pinned_version
+
+        co = _with_python(_ready_worktree(tmp_path, "co"))
+        root = _fake_bin(tmp_path)
+        # The record stays; the launcher it names is gone, so the resolver skips it.
+        (root / pinned_version() / "node").unlink()
+        why = env_overrides.engine_root_refusal(str(root), co, tmp_path / "absent-home")
+        assert "holds no complete engine" in why and "fake_kas_engine" in why
+
+    def test_an_engine_in_the_pod_home_wins_and_refuses_the_root(self, tmp_path: Path) -> None:
+        from kiro_crew.testing.fake_kas_engine import fake_kas_engine_root
+
+        co = _with_python(_ready_worktree(tmp_path, "co"))
+        home = tmp_path / "pod-home"
+        fake_kas_engine_root(home / "engines" / "kas")
+        why = env_overrides.engine_root_refusal(str(_fake_bin(tmp_path)), co, home)
+        assert "picks engine" in why and str(home / "engines" / "kas") in why
+
+    def test_the_checkout_pin_decides_not_the_cli(self, tmp_path: Path) -> None:
+        co = _with_python(_ready_worktree(tmp_path, "co"), pin="0.0.1-other")
+        why = env_overrides.engine_root_refusal(str(_fake_bin(tmp_path)), co, tmp_path / "h")
+        assert "holds no complete engine 0.0.1-other" in why
+
+    def test_a_checkout_that_cannot_answer_is_refused(self, tmp_path: Path) -> None:
+        co = _ready_worktree(tmp_path, "co")
+        why = env_overrides.engine_root_refusal(str(_fake_bin(tmp_path)), co, tmp_path / "h")
+        assert "could not be checked" in why
+
+    def test_an_absent_pod_home_is_not_created(self, tmp_path: Path) -> None:
+        co = _with_python(_ready_worktree(tmp_path, "co"))
+        env_overrides.engine_root_refusal(str(_fake_bin(tmp_path)), co, tmp_path / "h")
+        assert not (tmp_path / "h").exists()
+
+    def test_boot_drops_a_root_the_gateway_would_not_run(self, tmp_path: Path) -> None:
+        from kiro_crew.agent_sdk.kas_bundle import pinned_version
+
+        co = _with_python(_ready_worktree(tmp_path, "co"))
+        root = _fake_bin(tmp_path)
+        (root / pinned_version() / "node").unlink()
+        applied, refused = env_overrides.overrides_from_env_data(
+            {KEY: str(root)}, checkout=co, home=tmp_path / "h"
+        )
+        assert applied == {} and "holds no complete engine" in refused[0]
+
+
+def test_the_service_env_drops_the_callers_engine_pins_and_takes_the_planes() -> None:
+    env = env_overrides.service_engine_env(
+        {"KIROCREW_KAS_VERSION": "shell", KEY: "/shell", "PATH": "/bin"}, {KEY: "/plane"}
+    )
+    assert env == {KEY: "/plane", "PATH": "/bin"}
+
+
+def test_the_kiro_cli_launcher_is_refused_with_the_engine_root_to_use(tmp_path: Path) -> None:
+    # Chats never start kiro-cli, so a fake one would boot a pod that only looks
+    # overridden; the refusal names the engine-root key and its writer.
+    launcher = tmp_path / "kiro-cli"
+    launcher.write_text("#!/bin/sh\n")
+    launcher.chmod(0o755)
+    with pytest.raises(env_overrides.EnvOverrideError) as raised:
+        env_overrides.parse_assignments([f"{RETIRED}={launcher}"])
+    assert f"--env {KEY}=" in str(raised.value)
+    assert "kiro_crew.testing.fake_kas_engine" in str(raised.value)
+
+
+def test_a_retired_key_left_in_an_env_file_is_named_and_cleared(tmp_path: Path) -> None:
+    # A pod recorded before the key retired: boot says why it is ignored, and the
+    # next up clears the line.
+    applied, refused = env_overrides.overrides_from_env_data({RETIRED: "/old/kiro-cli"})
+    assert applied == {}
+    assert len(refused) == 1 and refused[0].startswith(f"--env {RETIRED}: ")
+    assert env_overrides.env_file_updates({}, {RETIRED: "/old/kiro-cli"}) == {RETIRED: ""}
 
 
 @pytest.mark.parametrize("key", env_overrides.FAKE_FILE_KEYS)
@@ -86,36 +193,6 @@ def test_a_fake_file_must_be_an_absolute_file(key: str, tmp_path: Path) -> None:
     for value in ("relative/fake.json", str(tmp_path / "missing.json"), str(tmp_path)):
         with pytest.raises(env_overrides.EnvOverrideError, match="not an absolute path to a file"):
             env_overrides.parse_assignments([f"{key}={value}"])
-
-
-def test_an_empty_kiro_bin_is_refused(tmp_path: Path) -> None:
-    # Executable discovery never runs an empty file, so it could not be the child.
-    empty = tmp_path / "empty-kiro-cli.py"
-    empty.write_text("")
-    empty.chmod(0o755)
-    with pytest.raises(env_overrides.EnvOverrideError, match="empty file"):
-        env_overrides.parse_assignments([f"{KEY}={empty}"])
-
-
-def test_a_kiro_bin_that_vanishes_mid_check_is_refused_not_raised(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Boot re-checks the value; an OSError there must be a refusal it can log.
-    fake = _fake_bin(tmp_path)
-
-    def _gone(_p: object) -> int:
-        raise FileNotFoundError(str(fake))
-
-    monkeypatch.setattr(env_overrides.os.path, "getsize", _gone)
-    applied, refused = env_overrides.overrides_from_env_data({KEY: str(fake)})
-    assert applied == {} and "cannot be read" in refused[0]
-
-
-@pytest.mark.skipif(os.name == "nt", reason="Windows has no execute bit")
-def test_a_kiro_bin_without_the_execute_bit_is_refused(tmp_path: Path) -> None:
-    fake = _fake_bin(tmp_path, executable=False)
-    with pytest.raises(env_overrides.EnvOverrideError, match="not an executable file"):
-        env_overrides.parse_assignments([f"{KEY}={fake}"])
 
 
 def test_malformed_and_repeated_entries_are_refused(tmp_path: Path) -> None:
@@ -212,39 +289,6 @@ def test_boot_reads_only_allowed_keys_and_rechecks_them(tmp_path: Path) -> None:
     assert len(refused) == 1 and "not an absolute path" in refused[0]
 
 
-# The child-viability probe
-
-
-def _dead_probe(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kiro_crew.agent_sdk import pod_child_probe
-
-    monkeypatch.setattr(
-        pod_child_probe,
-        "probe_pod_child_bootstrap",
-        lambda env, timeout_secs: pod_child_probe.ProbeResult(
-            pod_child_probe.PROBE_DEAD,
-            "exited immediately (2): error: unexpected argument '--auth-method'",
-            "/abs/fake",
-            "/pod/os-home",
-        ),
-    )
-
-
-def test_a_dead_test_double_boots_anyway(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    # The double was chosen to reproduce exactly this failure, so refusing the
-    # boot would hide the state the operator came to see.
-    _dead_probe(monkeypatch)
-    runtime_boot._probe_pod_child_bootstrap({}, test_double=True)
-    out = capsys.readouterr().out
-    assert "--auth-method" in out and "booting anyway" in out
-
-
-def test_a_dead_real_child_still_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    _dead_probe(monkeypatch)
-    with pytest.raises(rt.PodError, match="every agent turn in this pod"):
-        runtime_boot._probe_pod_child_bootstrap({})
-
-
 # Boot, pod exec and pod up
 
 
@@ -253,59 +297,66 @@ def _plane(root: Path, monkeypatch: pytest.MonkeyPatch) -> PodConfig:
     monkeypatch.setenv("KIROCREW_POD_ROOT", str(root / "pods"))
     monkeypatch.delenv(KEY, raising=False)
     c = PodConfig.load()
-    rt.pin_checkout(c, "x", _ready_worktree(root, "x"))
+    rt.pin_checkout(c, "x", _with_python(_ready_worktree(root, "x")))
     return c
 
 
-def _boot(c: PodConfig, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, dict]:
-    """Boot pod ``x``; return (the exec env, the probe's keyword arguments)."""
-    probed: dict = {}
+def _boot(c: PodConfig, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Boot pod ``x``; return the exec env."""
     execs: list[dict] = []
-
-    def _probe(pod_env: dict, **kw: object) -> None:
-        probed.update(kw, env=dict(pod_env))
-
-    monkeypatch.setattr(runtime_boot, "_probe_pod_child_bootstrap", _probe)
     monkeypatch.setattr(rt, "derive_port", lambda cfg, n: 7811)
     monkeypatch.setattr(os, "execve", lambda path, argv, e: execs.append(e))
     rt.boot(c, "x")
     assert len(execs) == 1, "boot did not exec exactly once"
-    return execs[0], probed
+    return execs[0]
 
 
 @requires_posix_pod_lifecycle
-def test_boot_hands_the_override_to_the_gateway_and_the_probe(
+def test_boot_hands_the_override_to_the_gateway(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     c = _plane(tmp_path, monkeypatch)
     fake = str(_fake_bin(tmp_path))
     rt.write_env_file(c, "x", {KEY: fake})
-    env, probed = _boot(c, monkeypatch)
+    env = _boot(c, monkeypatch)
     assert env[KEY] == fake
-    assert probed["env"][KEY] == fake
-    assert probed["test_double"] is True
 
 
 @requires_posix_pod_lifecycle
-def test_boot_without_an_override_probes_as_before(
+def test_boot_without_an_override_sets_none(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     c = _plane(tmp_path, monkeypatch)
-    env, probed = _boot(c, monkeypatch)
+    env = _boot(c, monkeypatch)
     assert KEY not in env
-    assert probed["test_double"] is False
 
 
 @requires_posix_pod_lifecycle
-def test_boot_drops_a_hand_edited_value_that_fails_the_check(
+def test_boot_refuses_an_engine_root_it_cannot_honour(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
+    """A kept root that does not resolve stops the boot instead of starting the
+    real engine, and the override stays recorded for the operator to repair or clear."""
     c = _plane(tmp_path, monkeypatch)
-    rt.write_env_file(c, "x", {KEY: "relative/kiro-cli"})
-    env, probed = _boot(c, monkeypatch)
-    assert KEY not in env
-    assert probed["test_double"] is False
-    assert "ignoring env override" in capsys.readouterr().out
+    rt.write_env_file(c, "x", {KEY: "relative/engine"})
+    execs: list[dict] = []
+    monkeypatch.setattr(rt, "derive_port", lambda cfg, n: 7811)
+    monkeypatch.setattr(os, "execve", lambda path, argv, e: execs.append(e))
+    assert rt.boot(c, "x") == 3
+    assert execs == []
+    out = capsys.readouterr().out
+    assert "does not start on another engine" in out and f"without --env {KEY}" in out
+    assert rt.read_env_file(c, "x")[KEY] == "relative/engine"
+
+
+@requires_posix_pod_lifecycle
+def test_pod_exec_refuses_an_engine_root_it_cannot_honour(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = _plane(tmp_path, monkeypatch)
+    rt.write_env_file(c, "x", {KEY: "relative/engine"})
+    with pytest.raises(rt.PodError, match="does not start on another engine"):
+        rt.pod_context(c, "x")
 
 
 @requires_posix_pod_lifecycle
@@ -339,7 +390,7 @@ class TestPodUp:
         monkeypatch.setenv("KIROCREW_POD_ENV_DIR", str(tmp_path / "env"))
         monkeypatch.setattr(rt, "_git_worktrees", lambda ref: {})
         monkeypatch.setattr(rt, "require_backend", lambda: None)
-        _ready_worktree(tmp_path / "wts", "demo")
+        _with_python(_ready_worktree(tmp_path / "wts", "demo"))
         monkeypatch.setattr(rt, "derive_port", lambda cfg, n: 7811)
         self.active = False
         monkeypatch.setattr(rt, "is_active", lambda cfg, n: self.active)
@@ -382,6 +433,29 @@ class TestPodUp:
         c = self._prep(tmp_path, monkeypatch)
         self._up(c, None)
         assert KEY not in rt.read_env_file(c, "demo")
+
+    def test_a_root_the_gateway_would_not_run_stops_up_before_anything_changes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        from kiro_crew.agent_sdk.kas_bundle import pinned_version
+
+        c = self._prep(tmp_path, monkeypatch)
+        root = _fake_bin(tmp_path)
+        (root / pinned_version() / "node").unlink()
+        with pytest.raises(SystemExit):
+            self._up(c, [f"{KEY}={root}"])
+        assert "holds no complete engine" in capsys.readouterr().err
+        assert not c.env_file("demo").exists()
+
+    def test_up_asks_with_the_service_pin_not_the_callers_shell(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The booted service never sees a pin the caller's shell exports.
+        c = self._prep(tmp_path, monkeypatch)
+        root = str(_fake_bin(tmp_path))
+        monkeypatch.setenv("KIROCREW_KAS_VERSION", "0.0.1-shell-only")
+        self._up(c, [f"{KEY}={root}"])
+        assert rt.read_env_file(c, "demo")[KEY] == root
 
     def test_a_refused_key_stops_up_before_anything_changes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys

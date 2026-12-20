@@ -192,6 +192,16 @@ the absence of another harness while the references are removed
 Entry condition: phases 1 to 3 are on main and the sign-in validation named
 under Non-goals has passed for all four identity types.
 
+Phase 4 lands in two parts. 4a makes the harness unreachable: Kiro CLI leaves
+the selectable set and the governance floor, every stored or requested
+`"kiro"` resolves to KAS, the policy id is aliased, the gateway's kiro-cli
+start-up probe and the CLI's verdict probe are gone, and the Agent Harness
+panel lists no Kiro CLI row. 4b deletes the code 4a leaves unreachable
+(`acp/harness/kiro.py`, the client's kiro-cli launch arm, `kiro_cli*.py`, the
+`KIROCREW_KIRO_BIN` test seam the offline tests and the scripted test model
+still use) together with the tests that drive it; the exit criteria below are
+4b's.
+
 Exit criteria: `git grep -n 'kiro-cli' src/kiro_crew` returns only the
 migration notice and the stored-value reader; no subprocess argv names
 `kiro-cli`.
@@ -202,15 +212,19 @@ migration notice and the stored-value reader; no subprocess argv names
   `src/kiro_crew/agent_sdk/backends.py` keeps reading `"kiro"` and resolves it
   to KAS, for `agent.acp_backend`, a Bot's `agents.<name>.acp_backend` and a
   workflow step's `backend=`. The config file is not rewritten. The dashboard
-  shows a one-time notice, with the one-click save of `kas` the 2026-10-28
-  decision already added, so the user can make the stored value match.
+  shows a one-time notice. (Superseded: the one-click save of `kas` was removed in
+  the removal PR. On macOS the confinement carry is now the host rule of the
+  maintainer decision at
+  https://github.com/kirodotdev/KiroCrew/pull/55007#issuecomment-7862587050: an
+  `off` session on a Mac with kiro-cli installed runs at `auto`.)
 - **kiro-cli sign-in.** It is not copied, as today. A user who only signed in
   to kiro-cli signs in to Kiro Crew once; the sign-in prompt says so.
 - **kiro-cli state.** Kiro Crew stops reading and writing kiro-cli's files
   (`~/.kiro/agents` specs it wrote for the v2 harness, `cli.json`). It deletes
   nothing the user owns.
 - **Governance.** A policy that names the backend `"kiro"` (`POLICY_ID_KIRO`)
-  is an open question below.
+  is read as naming `"kas"` (open question 1, settled). KAS is the floor in
+  every build; outside LTS an explicit deny of it removes it.
 
 ## Known cost
 
@@ -282,10 +296,13 @@ where it reverses it, ships a superseding entry in its own pull request, as
 
 ## Open questions
 
-1. A governance policy that allows backend `"kiro"` and denies `"kas"`: refuse
-   the session with a message naming the policy (the conservative choice), or
-   map the allow onto KAS? Recommended: refuse, since mapping would widen what
-   the operator allowed.
+1. A governance policy that names backend `"kiro"`. Settled by the maintainer
+   ruling at
+   https://github.com/kirodotdev/KiroCrew/issues/21843#issuecomment-7812521302:
+   `"kiro"` names KAS for allow and deny alike: a deny of either id denies
+   KAS, asked through the scope's own matcher and logged, and the policy file
+   is never rewritten. A policy that allows `"kiro"` and denies `"kas"`
+   therefore denies KAS.
 2. Should `kirocrew doctor` offer to uninstall kiro-cli? Recommended: no; it
    names kiro-cli as unused and leaves it.
 3. How long does the one-time notice for a stored `"kiro"` stay before the

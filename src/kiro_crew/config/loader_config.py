@@ -99,6 +99,7 @@ from kiro_crew.config.sections import (
     DiscordConfig,
     ExternalRegistryConfig,
     FeishuConfig,
+    FilesConfig,
     HeartbeatConfig,
     IMessageConfig,
     InstancesConfig,
@@ -280,6 +281,14 @@ class KiroCrewConfig:
             "Browser",
             "Which browser the agent drives and how its live view streams into the "
             "chat. Settings -> Browser edits every key; nothing here is gated by it.",
+        ),
+    )
+    files: FilesConfig = field(
+        default_factory=FilesConfig,
+        metadata=_meta(
+            "Files",
+            "Disk budgets of the file viewer: its diff cache, and whole copies of "
+            "large files a chat turn changed, for the Files tab's complete diff.",
         ),
     )
     decisions: DecisionsConfig = field(
@@ -878,6 +887,7 @@ class KiroCrewConfig:
             "monitoring": asdict(self.monitoring),
             "decisions": asdict(self.decisions),
             "browser": asdict(self.browser),
+            "files": asdict(self.files),
             "skills": asdict(self.skills),
             "session_summary": asdict(self.session_summary),
             "session_environments": asdict(self.session_environments),
@@ -1012,9 +1022,8 @@ class KiroCrewConfig:
         # reader about one host. On a fresh install there is no file yet, which reads
         # as undeclared and is exactly right: the document this call creates should
         # not contain the key at all.
-        # ``agent.kas_bundle`` is stripped the same way: undeclared, it resolves
-        # to ``False`` and the build prefers the engine per spawn
-        # (``acp.kas_build_default``); writing the ``False`` would turn that off.
+        # ``agent.kas_bundle`` is stripped the same way: it is ignored, and Kiro
+        # Crew never writes a key the user did not save.
         strip_undeclared_resolved_defaults(d)
         # Same rule for ``telemetry.enabled``: its absence is load-bearing too.
         # The default is on, and ``metrics.provider.outbound_consented`` reads a

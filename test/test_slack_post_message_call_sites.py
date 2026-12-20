@@ -114,8 +114,10 @@ BASELINE: dict[str, tuple[int, str]] = {
     "slack/gateway_runtime/service_boot.py": (1, "owner DM with a boot notice"),
     "slack/gateway_runtime/subagent_wiring.py": (1, "owner DM with a subagent notice"),
     "slack/handler_runtime/commands.py": (
-        85,
+        86,
         "slash and text command replies: fixed status and help text, the"
+        " !jobs list and stop reply (descriptions redacted and escaped in"
+        " slack/thread_jobs.py), the"
         " channel-agent link refusal, the !channel and !voice global"
         " config-save refusals, the !voice global usage reply, the !bot"
         " list and its refusals, the !ta memory-binding refusals, the"
@@ -197,6 +199,10 @@ BASELINE: dict[str, tuple[int, str]] = {
     "slack/transport_dispatch.py": (
         5,
         "hook reply, stats, ping, transport error text and the shared-user refusal",
+    ),
+    "slack/wake_turns.py": (
+        1,
+        "_post_notice: the job-end turn's fixed notices (wake cap, turn ceiling, resend)",
     ),
 }
 

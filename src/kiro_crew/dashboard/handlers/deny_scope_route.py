@@ -26,6 +26,9 @@ other denied-commands write (``security._apply_mutation``).
 
 from __future__ import annotations
 
+import copy
+from typing import Any, Iterable
+
 from aiohttp import web
 
 from kiro_crew.security import deny_scope
@@ -71,13 +74,78 @@ def add_scope_fields(builtins: list[dict], user_added: list[dict], state: dict) 
         )
     for row in (*builtins, *user_added):
         row["scope_min"] = deny_scope.policy_min_stop(row["id"])
-        if not row["enabled"]:
-            row["scope"] = deny_scope.STOP_OFF
-        elif row["scope_fixed"]:
-            row["scope"] = deny_scope.STOP_YOLO
-        else:
-            # The stop the gate reads: the strictest of every rule with this pattern.
-            row["scope"] = deny_scope.stop_in_state(state, row["pattern"], edition)
+        row["scope"] = _shown_stop(row, row["enabled"], state, edition)
+    _add_set_all_preview(builtins, user_added, state, edition)
+
+
+def _shown_stop(row: dict, enabled: bool, state: dict, edition: Any) -> str:
+    """The stop a snapshot row shows while it is *enabled* or not in *state*."""
+    if not enabled:
+        return deny_scope.STOP_OFF
+    if row["scope_fixed"]:
+        return deny_scope.STOP_YOLO
+    # The stop the gate reads: the strictest of every rule with this pattern.
+    return deny_scope.stop_in_state(state, row["pattern"], edition)
+
+
+def _rows_by_id(builtins: list[dict], user_added: list[dict]) -> dict[str, tuple[str, dict]]:
+    """Each rule id -> (``builtin`` / ``user``, its snapshot row); a custom rule wins an id."""
+    rows = {r["id"]: ("builtin", r) for r in builtins}
+    rows.update({r["id"]: ("user", r) for r in user_added})
+    return rows
+
+
+def _set_all_targets(rows: Iterable[tuple[str, dict]], stop: str) -> dict[str, str]:
+    """The rules Set all rules moves to *stop*: rule id -> ``builtin`` / ``user``.
+
+    Only the rules that are on: one the owner left off stays off (Off itself turns
+    every movable rule off).
+    """
+    return {
+        row["id"]: kind
+        for kind, row in rows
+        if not row["scope_fixed"] and (row["enabled"] or stop == deny_scope.STOP_OFF)
+    }
+
+
+def _add_set_all_preview(
+    builtins: list[dict], user_added: list[dict], state: dict, edition: Any
+) -> None:
+    """Add ``scope_after``: each row's shown stop once Set all rules moved every rule to each stop.
+
+    Set all rules writes each rule's own stop, but a row shows the strictest stop of
+    every rule with its pattern, so the dialog counts what this reads back, not the
+    pick raised to the row's own minimum.
+    """
+    from kiro_crew.hooks import _coerce_bool
+
+    by_id = _rows_by_id(builtins, user_added)
+    shown = [*(("builtin", r) for r in builtins), *(("user", r) for r in user_added)]
+    after: list[dict[str, str]] = [{} for _row in shown]
+    for stop in deny_scope.STOPS:
+        # The PATCH's own selection, from the same table; ``_apply_stop`` then moves
+        # every row of the chosen kind with a chosen id, so a row moves exactly then.
+        targets = _set_all_targets(by_id.values(), stop)
+        moved = copy.deepcopy(state)
+        _apply_stop(moved, targets, stop)
+        users = iter(_user_entries(moved))
+        for i, (kind, row) in enumerate(shown):
+            if kind == "user":
+                # Read back from the moved copy, row for row as the snapshot reads the
+                # file, so the preview turns off exactly the entries the PATCH turns off.
+                enabled = _coerce_bool(next(users, {}).get("enabled", True), default=True)
+            else:
+                target = targets.get(row["id"]) == kind
+                enabled = stop != deny_scope.STOP_OFF if target else row["enabled"]
+            after[i][stop] = _shown_stop(row, enabled, moved, edition)
+    for (_kind, row), stops in zip(shown, after):
+        row["scope_after"] = stops
+
+
+def _user_entries(state: dict) -> list[dict]:
+    """*state*'s custom rule entries, as the snapshot keeps them (one row per dict)."""
+    users = state.get("user_added")
+    return [e for e in users if isinstance(e, dict)] if isinstance(users, list) else []
 
 
 def _bad(request: web.Request, op: str, why: str, message: str, status: int = 400):
@@ -113,16 +181,9 @@ async def api_denied_commands_scope(request: web.Request) -> web.Response:
         return _bad(request, op, "bad_ids", "ids must be a list of rule ids")
 
     snap = await sec.build_denied_commands_snapshot_async()
-    rows = {r["id"]: ("builtin", r) for r in snap["builtins"]}
-    rows.update({r["id"]: ("user", r) for r in snap["user_added"]})
+    rows = _rows_by_id(snap["builtins"], snap["user_added"])
     if ids is None:
-        # Set all rules moves only the rules that are on: one the owner left off
-        # stays off (Off itself turns every movable rule off).
-        targets = {
-            rid: kind
-            for rid, (kind, row) in rows.items()
-            if not row["scope_fixed"] and (row["enabled"] or stop == deny_scope.STOP_OFF)
-        }
+        targets = _set_all_targets(rows.values(), stop)
     else:
         targets = {}
         for rid in ids:
@@ -193,7 +254,11 @@ def _still_eligible(state: dict, targets: dict[str, str], stop: str) -> dict[str
 
 
 def _apply_stop(state: dict, targets: dict[str, str], stop: str) -> None:
-    """Set each of *targets* (rule id -> ``builtin`` / ``user``) to *stop* in *state*."""
+    """Set each of *targets* (rule id -> ``builtin`` / ``user``) to *stop* in *state*.
+
+    Only string ids are matched: a hand-edited entry of another type names no rule,
+    so it is kept as it is, never hashed (an unhashable one would raise).
+    """
     on = stop != deny_scope.STOP_OFF
     enabled = state.get("enabled_ids")
     enabled = [i for i in enabled if isinstance(i, str)] if isinstance(enabled, list) else []
@@ -204,7 +269,9 @@ def _apply_stop(state: dict, targets: dict[str, str], stop: str) -> None:
     if on:
         enabled += [rid for rid in targets if rid in builtin_ids and rid not in enabled]
         if isinstance(opted_out, list):
-            state["disabled_ids"] = [i for i in opted_out if i not in builtin_ids]
+            state["disabled_ids"] = [
+                i for i in opted_out if not (isinstance(i, str) and i in builtin_ids)
+            ]
         # Set all rules raises each rule to the policy's minimum for it.
         scope.update(
             {rid: deny_scope.higher(stop, deny_scope.policy_min_stop(rid)) for rid in targets}
@@ -214,8 +281,10 @@ def _apply_stop(state: dict, targets: dict[str, str], stop: str) -> None:
         for rid in targets:
             scope.pop(rid, None)
     state["enabled_ids"] = enabled
-    for entry in state.get("user_added") or ():
-        if isinstance(entry, dict) and targets.get(entry.get("id", "")) == "user":
+    users = state.get("user_added")
+    for entry in users if isinstance(users, list) else ():
+        entry_id = entry.get("id") if isinstance(entry, dict) else None
+        if isinstance(entry_id, str) and targets.get(entry_id) == "user":
             entry["enabled"] = on
     if scope:
         state["scope"] = scope

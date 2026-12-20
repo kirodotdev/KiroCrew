@@ -34,6 +34,9 @@ vi.mock('../api/client', () => ({
     chatSlotEnvironment: vi.fn(() => Promise.resolve({ profile: null, profiles: [] })),
     // Nothing to connect to and no link: the header shows no channel chip.
     channelTargets: vi.fn(() => Promise.resolve([])),
+    // A session's recap, which a session link is checked against: unread unless
+    // a case answers it.
+    crewWorkerRecap: vi.fn(() => Promise.reject(new Error('no recap'))),
     memberThread: vi.fn(),
     // Mate's first greeting: the server decides, so the page only asks.
     memberGreet: vi.fn(() => Promise.resolve({ outcome: 'started' })),
@@ -266,7 +269,10 @@ const chatPaneMounts = vi.hoisted(() => ({ count: 0 }))
 const paneSearchOpen = vi.hoisted(() => ({ fn: (() => {}) as () => void }))
 vi.mock('../components/ChatPane', async () => {
   const { useEffect } = await import('react')
+  const { useNavigate } = await import('react-router-dom')
+  const { resolveInternalNav } = await import('../utils/internalNav')
   function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown } & Record<string, unknown>) {
+    const navigate = useNavigate()
     // Mount count: the New crewmate card must HIDE the pane, never unmount it.
     useEffect(() => { chatPaneMounts.count += 1 }, [])
     const register = rest.onHistorySearchOpener as ((fn: (() => void) | null) => void) | undefined
@@ -285,6 +291,13 @@ vi.mock('../components/ChatPane', async () => {
         <a href="/members?create=1&goal=Second%20idea" data-testid="chat-link-proposal-2">second</a>
         <a href="http://[::1" data-testid="chat-link-malformed">bad</a>
         <a href="https://elsewhere.example/members?create=1&name=evil" data-testid="chat-link-foreign">foreign</a>
+        {/* Another Bot's session link: the transcript's renderer opens it in place
+            when `openInternalLink` accepts it, else in a new tab, never here. */}
+        <a href="/members?member=research&session=chat-r1" data-testid="chat-link-session" onClick={(e) => {
+          e.preventDefault()
+          const path = resolveInternalNav(e.currentTarget.getAttribute('href'))
+          if (path) navigate(path)
+        }}>session</a>
         {/* What the transcript's renderer hands the host for a plain click on either
             staged-dashboard link form (see dashboardPreview.link.test.tsx). */}
         {typeof rest.onArtifactOpen === 'function' && (

@@ -329,6 +329,7 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/crons/{job_id}/history"),
         ("GET", "/api/crons/{job_id}/history/{run_id}"),
         ("GET", "/api/crons/{job_id}/script"),
+        ("GET", "/api/crons/{job_id}/background-jobs"),
         ("GET", "/api/cron-folders"),
         ("POST", "/api/cron-folders"),
         ("PATCH", "/api/cron-folders/{folder_id}"),
@@ -345,6 +346,8 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/spawn/{agent_id}/continue"),
         ("POST", "/api/spawn/{agent_id}/steer"),
         ("POST", "/api/spawn/{agent_id}/release"),
+        ("GET", "/api/spawn/{agent_id}/background-jobs"),
+        ("POST", "/api/spawn/{agent_id}/background-jobs/{task_id}/stop"),
     }
 )
 

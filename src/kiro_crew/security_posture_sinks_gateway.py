@@ -1031,6 +1031,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "it is written to the record.",
     ),
     (
+        "Crew API json_schema result",
+        "dashboard/crew_api_structured_output.py",
+        "The result a json_schema turn of POST /v1/responses hands in with its "
+        "submit_result tool. Each string in it, property names included, is redacted "
+        "with the route's _redact, and then the whole JSON text is; a result that "
+        "either pass would change past its schema or when read back is refused as the "
+        "tool's error and never kept. The kept result is the turn's reply text.",
+    ),
+    (
         "Crew API response read-back",
         "dashboard/crew_api_response_reads.py",
         "The reply text, the failure reason and the input texts of a kept POST "
@@ -1100,6 +1109,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "knowledge redactor (exfiltration URLs, then credentials) before the snippet is "
         "cut to its length cap. The score is a number and source_id an id; the query is "
         "never logged or audited.",
+    ),
+    (
+        "Crew API Kiro bot messaging timeline",
+        "dashboard/crew_api_bot_messaging.py",
+        "The text of each message row served by /v1/crew/bot-messaging/* to the owner "
+        "passes the URL and credential redactors, the owner's own posts too, since a Bot "
+        "can write to the chat with its own key past the facade's scrub.",
     ),
     (
         "Crew API memory recall",

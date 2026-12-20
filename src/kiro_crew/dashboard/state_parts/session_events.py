@@ -137,7 +137,12 @@ def _slots_showing(state: Any, key: str) -> list[Any]:
     """The open slots whose turns run on session *key*, in slot order."""
     from kiro_crew.dashboard.chat_utils import effective_session_key
 
-    return [s for s in _open_slots(state) if effective_session_key(s) == key]
+    # A stubbed state can hand back a stand-in with no ``key``; it names no session.
+    return [
+        s
+        for s in _open_slots(state)
+        if isinstance(getattr(s, "key", None), str) and effective_session_key(s) == key
+    ]
 
 
 def _displaying_slot(state: Any, key: str) -> Any:
@@ -158,7 +163,8 @@ def _displaying_slot(state: Any, key: str) -> Any:
         if getattr(slot, "_active_turn_session_key", "") == key:
             return slot
     slot_key = dashboard_slot_key(key)
-    named = state.get_slot(slot_key) if slot_key else None
+    getter = getattr(state, "get_slot", None)
+    named = getter(slot_key) if slot_key and callable(getter) else None
     if named is not None:
         return named
     return showing[0] if showing else None
@@ -762,13 +768,12 @@ async def _notify_inbound_unbind(
 def _unbind_notice_title(self: DashboardState, key: str) -> str:
     """Name the detached session the way the user saw it, falling back to *key*.
 
-    A title only exists while a slot is displaying the session; the raw key
-    still identifies it, so nothing beyond the in-memory slot is worth a lookup.
+    A title only exists while a slot is displaying the session
+    (``_displaying_slot``, so a Task Runner result chat and a workflow result tab
+    are found too); the raw key still identifies it, so nothing beyond the
+    in-memory slot is worth a lookup.
     """
-    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-    slot_key = dashboard_slot_key(key)
-    slot = self.get_slot(slot_key) if slot_key else None
+    slot = _displaying_slot(self, key)
     if slot is None:
         return key
     return slot.display_title or key

@@ -148,8 +148,10 @@ class TestTheBackendChoice:
     def test_lts_kas_runs_on_kas_instead_of_refusing(self, lts):
         assert _get_acp_backend(KAS_CONFIG, sessions=FakeSessions(KAS)) == KAS
 
-    def test_without_a_session_manager_kas_falls_back_as_before(self):
-        assert _get_acp_backend(KAS_CONFIG) == KIRO
+    def test_without_a_session_manager_kas_is_refused(self):
+        # No Kiro CLI harness to fall back to.
+        with pytest.raises(KnowledgeHarnessUnavailable):
+            _get_acp_backend(KAS_CONFIG)
 
     def test_lts_without_a_session_manager_still_refuses(self, lts):
         with pytest.raises(KnowledgeHarnessUnavailable):
@@ -160,18 +162,19 @@ class TestTheBackendChoice:
         [FakeSessions(KIRO), FakeSessions(KAS, runtime=False)],
         ids=["runtime-on-another-backend", "no-shared-runtime"],
     )
-    def test_kas_falls_back_when_the_runtime_does_not_run_kas(self, sessions):
-        assert _get_acp_backend(KAS_CONFIG, sessions=sessions) == KIRO
+    def test_kas_runs_on_the_pool_s_own_process_when_the_runtime_does_not(self, sessions):
+        assert _get_acp_backend(KAS_CONFIG, sessions=sessions) == KAS
 
     def test_codex_never_takes_the_session_path(self):
         # Codex runs some calls without asking, so a zero-tool spec is no ban there.
         config = {"agent": {"acp_backend": "codex"}}
-        assert _get_acp_backend(config, sessions=FakeSessions(CODEX)) == KIRO
+        with pytest.raises(KnowledgeHarnessUnavailable):
+            _get_acp_backend(config, sessions=FakeSessions(CODEX))
 
-    def test_an_unreadable_session_manager_falls_back(self):
+    def test_an_unreadable_session_manager_keeps_kas_on_the_pool_s_own_process(self):
         broken = MagicMock()
         broken._bg_backend_supports_runtime.side_effect = RuntimeError("closing")
-        assert _get_acp_backend(KAS_CONFIG, sessions=broken) == KIRO
+        assert _get_acp_backend(KAS_CONFIG, sessions=broken) == KAS
 
 
 class TestExtractionEffort:
@@ -337,21 +340,19 @@ class TestExtractionOnKas:
             await pool.shutdown()
 
     @pytest.mark.asyncio
-    async def test_kiro_pick_keeps_the_acp_client_worker(self, monkeypatch, toolless):
+    async def test_a_kiro_pick_runs_on_the_kas_session_worker(
+        self, monkeypatch, toolless, oneliner
+    ):
         monkeypatch.setattr(
             llm_pool_mod, "_read_config", lambda: {"agent": {"acp_backend": "kiro"}}
         )
-        started = []
-
-        async def _start(self):
-            started.append(self._acp_backend)
-
-        monkeypatch.setattr(AcpWorker, "start", _start)
+        monkeypatch.setattr(
+            AcpWorker, "start", lambda self: pytest.fail("no Kiro CLI client may start")
+        )
         pool = LLMPool(pool_size=1, sessions=lambda: FakeSessions(KAS))
         try:
             await pool.start()
-            assert isinstance(pool._workers[0], AcpWorker)
-            assert started == [KIRO]
+            assert isinstance(pool._workers[0], SessionWorker)
         finally:
             await pool.shutdown()
 
@@ -756,14 +757,16 @@ class TestLifecycle:
         try:
             await pool.start()
             first = pool._workers[0]
-            sessions.backend = KIRO
+            # The background runtime moved off KAS: the pool's own KAS process
+            # takes the next chunk.
+            sessions.backend = "claude"
             assert not first.is_alive()
-            with patch.object(AcpWorker, "start", autospec=True) as start:
-                monkey_config = {"agent": {"acp_backend": "kiro"}}
-                with patch.object(llm_pool_mod, "_read_config", lambda: monkey_config):
-                    _idx, worker = await pool.acquire()
-                    pool.release(_idx)
-            assert isinstance(worker, AcpWorker)
+            from kiro_crew.knowledge.llm_pool_runtime import RuntimeWorker
+
+            with patch.object(RuntimeWorker, "start", autospec=True) as start:
+                _idx, worker = await pool.acquire()
+                pool.release(_idx)
+            assert isinstance(worker, RuntimeWorker)
             start.assert_called_once()
         finally:
             await pool.shutdown()

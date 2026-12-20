@@ -55,7 +55,7 @@ class TestPackageSkillDetailReadsThroughTheGate:
         from kiro_crew.dashboard.handlers import prompts
 
         loader = MagicMock()
-        loader.load_skill = lambda _name: None
+        loader.load_skill = lambda _name, **_kw: None
         monkeypatch.setattr(prompts, "_get_skills", lambda _state: loader)
 
         mgr = MagicMock()

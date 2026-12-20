@@ -22,6 +22,7 @@ import logging
 from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import budget as _budgets
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
@@ -158,6 +159,13 @@ def post_compaction_parts(
         # The live session's own mount, which a crewmate worker's conducting rules follow.
         member_dispatch_mounted=getattr(context_provider, "member_dispatch_mounted", None),
     )
+    if is_cc and context_provider is not None:
+        # Claude Code keeps the session's system prompt through its compaction, so a
+        # prompt the envelope carried is still held; other harnesses get the block back.
+        _agent_prompt = _agent_spec.agent_prompt_not_held(
+            _agent_prompt,
+            context_provider.native_context_documents.get(f"template://{agent}#prompt") or "",
+        )
     if _agent_prompt:
         parts.append(f"[AGENT SYSTEM PROMPT]\n{_agent_prompt}\n[END AGENT SYSTEM PROMPT]\n\n")
     # The reply contract went with it, and only its short reminder rides the next

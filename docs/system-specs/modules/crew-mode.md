@@ -1,6 +1,6 @@
 # Crews
 
-<!-- docs-lint: wrong-on-purpose crew_chat, CrewCapabilitiesPane -->
+<!-- docs-lint: wrong-on-purpose CrewCapabilitiesPane -->
 
 A **crew** is a named entry in the config's `agents` map. It binds a kiro-cli
 agent template plus a workspace, a memory store, a model and a reasoning effort,
@@ -1431,8 +1431,18 @@ Four sibling start refusals get the same row treatment, each with its own fix.
 `parent_identity_changed` and `foreign_private_copy` open the member editor at
 `/capabilities?tab=crews&crew=<member>`, where Built from picks a different
 agent; the `parent_identity_changed` copy also offers putting the parent back,
-since no dashboard surface stops following it. `project_identity_changed`
-offers no button, and the copy names the fix. A `private_template_shadowed`
+since no dashboard surface stops following it. A `project_identity_changed`
+row offers one button: "Switch to {{folder}}" (`components.folderProjectHint.use_folder_project`)
+moves this chat to `meta.project`, and when the row names no project, "Choose
+project" (`pages.chat.errorCard.choose_project`) opens the chat's project
+picker. The button shows only on the newest unresolved refusal
+(`capabilityRefusalIsNewest`), and never in an embedded or popout chat, a
+project-locked chat, a remote-bound chat, or one not yet confirmed to run on
+this machine (`useSlotRunsHere`); the copy still names the fix there. A chat
+pane (`ChatPane`: a Split View pane, and the chat on the Members page) offers
+it through its own project picker. It is withheld in a project-locked,
+remote-bound or not-yet-confirmed-local pane (`useSlotRunsHere`), and also on a
+surface without Kiro Crew's sign-in (`noSignIn`). A `private_template_shadowed`
 row offers Open file for `<meta.project>/.kiro/agents/<meta.file>` when
 `meta.project` is absolute; the fix is to move the file out of .kiro/agents or
 remove it, then send the message again. A
@@ -3316,9 +3326,22 @@ its `tools` fold. A session with no report (no item, or an item with no summary 
 status) carries `task` and `task_at`: up to four lines of the newest message the Bot (the root, or the
 worker's own dispatcher on a live row) sent it: a `[sent by session <key> via
 session_send|create|broadcast]` row with no human-turn marker, markdown
-stripped, redacted, then cut to 400 characters, with the row's time, shown as "Last
-task given". A loaded window is read first; a window still pending after a restart, a
-window with no such row left, and a closed session read the bounded saved transcript
+stripped, redacted, then cut to 400 characters, shown as "Last task given". A direct
+send shows the row's time. The recap omits the time for a task delivered after a hold
+or a queue. A restored queue entry counts only if its relay names the sender in the
+message header. If the opener is recovered before its transcript row was saved, its
+copy keeps the recap's exclusion and delay verdicts, never the sender or authority
+marks used to decide them. A new fork records the id of its last copied row. The
+recap skips the copied prefix. A fork with a recorded head or tail direction can also prove a copy by
+finding the row id in the named parent's bounded transcript. Keeping a fork carries
+its existing marker only if it identifies exactly one kept row. A kept chat never
+reads its temporary source. If its marker is absent or cannot be found, it shows the
+newest task as an ordinary chat would. An older copy with neither a direction nor a
+marker does the same. If the parent of a directed fork cannot be read or its bounded
+read does not contain the row, the worker's task remains visible. The parent lookup
+uses only current page indexes already in memory; it does not build one under lock.
+A loaded window is read first. A window still pending after a
+restart, a window with no such row left, and a closed session read the bounded saved transcript
 (`crew_workers._closed_rows`) (`2026-11-12-a-bots-sessions-tab-opens-a-session-and-shows-the-task-it-was-last-given.md`).
 It says "No report yet" only when the Bot never sent one; open
 approvals and questions still show. The work item is looked up on the root's ledger
@@ -3343,7 +3366,11 @@ on another crew says where it runs. A row whose session's browser is live
 (`isBrowsingNow` over the live-browser store) shows **Live**, which opens that
 session's browser big in the panel's Preview tab. Its accessible name is the
 visible "Live" and then the row's title (`aria-labelledby`), so several Live
-buttons read apart.
+buttons read apart. A link `/members?member=<Bot>&session=<key>` opens in place
+and, once that Bot's thread is confirmed, opens this tab on that session when the
+list or the key's recap names it as one of the Bot's. The tab says so when the
+server answers that the key is not the Bot's, or when the recap could not be
+read, and in that case the link waits for the next read.
 Child subagent runs remain presence for the roster but are not dashboard
 sessions. Every page-level request to open Profile — including a second use of
 the quiet-chat Sessions link after the reader changed card tabs or pushed a
@@ -3837,7 +3864,21 @@ view: a stage opened for another of its sessions closes the older one.
   wording and the review ride only while `agent.crew_panel` mounts the page tools
   (`goal_reminder._page_tools_on`, off when unreadable); without them the daily
   reminder keeps its readings-led chat message, since there is no page to put
-  them on.
+  them on. A Bot whose chat mounts the work ledger
+  (`member_mate_tools.member_has_ledger_tools`) also gets, before it goes on
+  with its next task, the count of its open items
+  (`goal_reminder.open_item_count`; the store skips an unreadable item file, and
+  the count is left out only when the store raises) and
+  `goal_reminder.daily_retro`: a review of how it worked since the last reminder, read from the ledger and
+  from its own chat history (`search_chat_history`, `get_chat_session`, which
+  reach past its context window), looking for a stale or unanswered item acted
+  on late, a quiet turn that showed text, a ruling that replaced an earlier one
+  by mistake, a message to someone else with a wrong line, link or name, and
+  something told to the user that was wrong; one `learn_add` lesson per real
+  mistake when the chat mounts `learn_add`
+  (`member_mate_tools.member_has_learn_tool`), otherwise each lesson listed in
+  the reminder's one thread message. The review writes no text of its own: a mistake that reached the user
+  goes into the reminder's one thread message.
 - the **`crewmate.memory` card** (`propose_memory_changes`, `change_card_memory.py`):
   how a Bot cleans up its own facts, experiences and lessons on the user's word. It reads
   them first with `memory_list` (`POST /api/member/self/memory/list`,
@@ -5734,12 +5775,10 @@ parts:
   a disabled app's, an HTTP app server whose backend is down, an app server whose
   declared name has a `/`, because the alias it is mounted under can be another
   server's) keeps the launch line the file recorded, and the file is never
-  rewritten. One residue: a server the user routes through the shared MCP broker
-  gets its stub from the file's own line (`mate_overlays`), so while that line's
-  old target still exists the stub starts it; once the target is gone, no stub is
-  made and the worker starts the registered entry, except for a server whose env
-  names a `secret://` reference: it stays wrapped
-  (`rewriter_env._must_stay_wrapped`), so it does not start.
+  rewritten. A server the user routes through the shared MCP broker gets its stub
+  from the same line: the broker overlay pass applies the same re-point to the
+  file's content before it wraps it (`mate_overlays._write_each`), so the stub
+  starts the registered entry, not the file's old line.
   **A whole-server switch-off is a restriction, not an addition:** a file entry
   for a server the base declares that reads as muted (`mcp_cleanup.mcp_entry_is_muted`:
   any `disabled` but absent or `false`) is carried by name
@@ -7496,7 +7535,7 @@ after the crew's own key passes that rule and is refused
 `409 template_name_in_use` (the route and `agent create`): the Bot's file is
 resolved under its name, so the copy would be skipped. A stored `member_acp_backend: "kiro"` runs as `kas`, the Kiro
 backend that carries a member DM's dispatch tools, logged once per process at
-load (`loader_builders._note_member_remap`); `config.json` keeps `kiro`.
+load (`backend_from_stored`); `config.json` keeps `kiro`.
 
 **The ceiling holds on the merged spec.** `merge_worker_spec` runs
 `sanitize_agent_config_governance` over the result, and the projection's own
@@ -7548,7 +7587,10 @@ kiro-cli spelling check is judged on the harness the pin runs on
 (`kiro_spelling_applies(backend)`), pinned or inherited. A pin to a harness Bots cannot run on (outside the saved-spec,
 dispatch and worker-kit sets: goose, opencode, ...) runs the Bot on KAS
 (`CrewBackendPin.checked`, `harness_fallback`), logged once as an error and rung in
-the bell as an error; a pin that cannot start at all still refuses (H17). The Bot's
+the bell as an error; a pin that cannot start at all still refuses (H17). Where a
+policy denies KAS the gate lands elsewhere, so the Bot runs on the first selectable
+harness in sorted order that carries a Bot (`crewmate_harness.bot_fallback_backend`,
+also what `kas_pin_landing` shows), and the pin refuses when none does. The Bot's
 model follows the harness it lands on: `resolve_effective_model` is scoped to the
 gate's backend, so a model that harness cannot serve gives that harness's default.
 A person whose unpinned Bots left KAS only because they follow the Settings harness
@@ -7557,7 +7599,7 @@ first Bot cold start (`crewmate_harness_notice.deliver_moved`, awaited from
 `refresh_session_verdict`): it names the harness and how to set a Bot back to KAS,
 in the dashboard's language (`bots_follow_settings_harness`).
 It is claimed with an `O_EXCL` marker (`announced-bots-follow-settings-harness`)
-under the data home before it goes out, as `kiro_on_kas_notice` does. The cold
+under the data home before it goes out. The cold
 start also rings the per-Bot KAS note above when the fresh read says the Bot's own
 file now keeps it on KAS (an edit made outside Crew is not a config change, so no
 applier rang it), once per fact. Both cold-start notes go to the bell
@@ -7567,11 +7609,6 @@ only the Slack init publishes, so a gateway without Slack rings them too. A Bot'
 scheduled turn runs on its worker under the job's `cron:<id>` key and is such a
 cold start: a Bot that only ever runs through its cron jobs gets the note at its
 first run.
-Because a Bot can land on KAS with neither harness field naming it (an inherited
-member harness, or a pin that runs on KAS), the kiro-cli floor
-(`platform.bootstrap.apply_kas_cli_floor`) also probes when
-`crewmate_harness.bots_may_run_on_kas` says so, and marks KAS unservable on a
-kiro-cli that lacks its engine.
 
 - **One gate, one more tier.** `members.select_provider_backend` takes the pin as
   `crew_backend`: an explicit `spawn_run(backend=...)` still wins, then the pin,
@@ -7602,19 +7639,15 @@ kiro-cli that lacks its engine.
   argument, so the gate only ever sees a confirmed pin and never raises
   (harness-parity H17, the one exception to H3). Displays that name the pin as
   stored read `crewmate_stored_pin`, which never raises.
-- **A `kiro` pin on a v3 kiro-cli.** A stored `kiro` pin moves onto KAS on
-  kiro-cli's help verdict, without the v3 start a stored `agent.acp_backend: kiro`
-  waits for (`CrewBackendPin.resolve` calls `kiro_cli_listed_backend()` when
-  `agent.kas_bundle` is off), for the DM chat and the workers alike, while the
-  stored value still reads `kiro`
-  (`docs/decisions/2026-10-28-a-kiro-cli-choice-runs-on-kas.md`).
+- **A `kiro` pin.** A stored `kiro` pin runs on KAS (`backends.backend_from_stored`),
+  for the DM chat and the workers alike, while the stored value still reads `kiro`;
+  no kiro-cli is asked.
 - **Save time.** `PUT /api/agents/{name}` accepts `acp_backend` only as `""` or a
   harness in `crewmate_harness.crewmate_harnesses(config)`: selectable now
   (`selectable_backends()`, which the `agent_backend` governance scope narrows)
   AND in `ACP_BACKENDS_MEMBER_CAPABILITIES` ∩ `ACP_BACKENDS_MEMBER_DISPATCH` ∩
   `ACP_BACKENDS_MATE_WORKER_KIT` (RFC O6 and 5.4: KAS, Claude Code, Codex, Pi; never
-  deepseek), judged on the runtime the pin resolves to (so `kiro` counts as KAS only where
-  `kiro_cli_listed_backend()` moves it there), and that this host's session start
+  deepseek), judged on the runtime the pin resolves to (so `kiro` counts as KAS), and that this host's session start
   does not refuse (`tool_gate.sandbox_floor_refusal`: an enforced harness whose
   credential mask cannot apply here is refused with the launch's own sentence).
   A stored pin outside that list is
@@ -7632,9 +7665,9 @@ kiro-cli that lacks its engine.
 - **From the CLI.** `kirocrew agent create|update --backend <id>` stores the pin
   through the same `harness_pin_rejected` rule (`cli_commands_agent._agent_backend_or_exit`;
   `--backend=` clears it), exiting 1 with nothing written for any other value.
-  The CLI reads none of the gateway floor's host verdicts (`apply_kas_cli_floor`
-  runs in the gateway alone), so a pin to a harness that floor marked
-  unservable is stored and then refused at the Bot's next session (H17).
+  The CLI reads none of the gateway's host verdicts, so a pin to a harness the
+  gateway marked unservable is stored and then refused at the Bot's next
+  session (H17). A stored `kiro` pin reads as KAS.
   A harness change re-judges the stored `model` and `worker_model` against the
   new harness with the offline checks `--model` runs (`_agent_model_or_exit`
   with the pending pin), and `update` writes only `acp_backend` beside the other
@@ -7664,6 +7697,11 @@ kiro-cli that lacks its engine.
   that named the backend is told to name one that carries the kit. The
   `capability_tool_limits_unsupported` row names the harness the session runs
   on, as the selection gate answers it (`turn_failures._chat_harness_name`).
+  Its `notice_args.harnesses` lists the stored ids of the harnesses that can
+  apply the limits (`crewmate_harness.tool_limits_harnesses`); the card keeps the
+  ids Settings → Agent Harness gives a row (`harnessList`'s `rows`, through
+  `useListedHarnessNames`) and names them in the reader's language. A row without
+  ids, or with none left, names no harness; its button stays.
 - **Read path.** Only the owner-only `GET /api/agents/resolved-model` reads the
   pin (`acp_backend`, the effective `harness`, `harnesses` from
   `crewmate_harnesses`, `worker_harnesses` (`ACP_BACKENDS_MATE_WORKER_KIT`), and

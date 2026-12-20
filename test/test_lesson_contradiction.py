@@ -45,6 +45,11 @@ _TOKEN = github_classic(seed=61)
 pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 _CRON_LOGGER = "kiro_crew.dashboard.handlers.cron"
+#: A contradiction verdict in the prompt's full JSON shape; a bare verdict keeps the lesson.
+_CONTRADICTS = (
+    '{"verdict": "CONTRADICTORY", "situation": "formatting a file", '
+    '"old": "use X format", "new": "do not use X format"}'
+)
 
 
 def _discriminating_embed(text: str) -> list[float]:
@@ -206,7 +211,7 @@ class TestResolveContradictions:
         from kiro_crew.dashboard.handlers.cron import _resolve_contradictions
 
         state = MagicMock()
-        session = _FakeBgSession("CONTRADICTORY")
+        session = _FakeBgSession(_CONTRADICTS)
         state.sessions.get_bg_session = AsyncMock(return_value=session)
 
         candidates = [{"key": "lesson.old", "rule": "Use X format", "similarity": 0.65}]
@@ -249,7 +254,7 @@ class TestResolveContradictions:
         from kiro_crew.dashboard.handlers import cron
 
         state = MagicMock()
-        session = _FakeBgSession("CONTRADICTORY", emit_permission=True)
+        session = _FakeBgSession(_CONTRADICTS, emit_permission=True)
         state.sessions.get_bg_session = AsyncMock(return_value=session)
 
         candidates = [{"key": "lesson.old", "rule": "Use X", "similarity": 0.6}]
@@ -350,7 +355,7 @@ class TestResolveAndSupersede:
                 # A person-saved row is never swept, so seed extracted findings.
                 await asyncio.to_thread(vs.set_semantic, key, value, 1.0, "consolidation")
             state = MagicMock()
-            session = _FakeBgSession("CONTRADICTORY")
+            session = _FakeBgSession(_CONTRADICTS)
             state.sessions.get_bg_session = AsyncMock(return_value=session)
             candidates = [{"key": "lesson.old", "rule": old_rule["rule"], "similarity": 0.6}]
 

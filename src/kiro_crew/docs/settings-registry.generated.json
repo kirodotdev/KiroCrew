@@ -1922,6 +1922,14 @@
       "guidable": true
     },
     {
+      "id": "developer.bot-messaging",
+      "label": "Bot messaging",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.bot-messaging",
+      "hint": "Channels and DMs where your bots and people talk. Restart Kiro Crew after turning it on or off.",
+      "guidable": true
+    },
+    {
       "id": "developer.chat-on-a-crew",
       "label": "Chat on a crew",
       "tab": "developer",
@@ -2144,6 +2152,15 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.shared-crew",
       "hint": "Adds the People tab, invites and shared sessions. Takes effect after a gateway restart.",
+      "guidable": true
+    },
+    {
+      "id": "developer.summarize-long-kiro-agent-chats-ahead-of-time",
+      "label": "Summarize long Kiro Agent chats ahead of time",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.summarize-long-kiro-agent-chats-ahead-of-time",
+      "description": "Each summary is one extra request on the chat's model, which uses credits.",
+      "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
       "guidable": true
     },
     {

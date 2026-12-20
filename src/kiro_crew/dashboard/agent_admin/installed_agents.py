@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         _read_agent_spec,
         _remove_member_leftovers,
         _require_owner,
+        _revoke_bot_messaging_keys,
         _sel,
         _spec_stem_on_disk,
         coerce_dict_section,
@@ -411,6 +412,7 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                     if outcome == "failed":
                         logger.warning("sync: could not remove the %s of %r", kind, gone)
                 await _close_member_thread_workers(request.app.get("state"), gone, captured)
+                await _revoke_bot_messaging_keys(gone, captured)
         try:
             _sel().log_api_access(
                 caller=request.get("user", "dashboard"),

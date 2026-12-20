@@ -51,15 +51,6 @@ def test_harness_mcp_events_table(backend: str, version: str, native: bool) -> N
     assert got.native is native and got.why
 
 
-@pytest.fixture(autouse=True)
-def _relay_route(_floor_monkeypatch: Any) -> None:
-    """A cold KAS session takes the relay route unless a test says otherwise: the
-    real route read resolves kiro-cli on this host."""
-    import kiro_crew.agent_sdk.kas_bundle as kas_bundle
-
-    _floor_monkeypatch.setattr(kas_bundle, "kas_spawn_takes_bundle", lambda agent, pin="": False)
-
-
 def _init(*methods: str) -> dict[str, Any]:
     return {"agentCapabilities": {"_meta": {"kiro": {"extensionMethods": list(methods)}}}}
 
@@ -97,17 +88,31 @@ def _sessions(provider: Any) -> Any:
     return SimpleNamespace(sessions=SimpleNamespace(get_provider=lambda key: provider))
 
 
-def test_session_harness_reads_the_relay_engine_of_the_live_provider() -> None:
-    state = _sessions(_provider(ACP_BACKEND_KAS, kas_relay_engine_version="0.66.168"))
+def test_session_harness_reads_the_engine_of_the_live_provider() -> None:
+    state = _sessions(_provider(ACP_BACKEND_KAS, kas_bundle_engine_version="0.66.168"))
     got = auto_detect.session_harness_events(state, "dashboard:member-bot")
     assert got is not None and got.native is False and "0.66.168" in got.why
     state = _sessions(_provider(ACP_BACKEND_KAS, kas_bundle_engine_version="0.66.177"))
     assert auto_detect.session_harness_events(state, "k").native is True  # type: ignore[union-attr]
 
 
+def test_a_live_session_with_no_recorded_version_reads_crews_engine(monkeypatch: Any) -> None:
+    """Before the session records its engine, the installed engine answers; no
+    reader of kiro-cli's unpacked engine exists."""
+    import kiro_crew.acp.chat_runtime_sharing as chat_runtime_sharing
+    import kiro_crew.agent_sdk.kas_engine as kas_engine
+
+    assert not hasattr(chat_runtime_sharing, "relay_engine_version")
+    assert not hasattr(kas_engine, "relay_engine_version")
+
+    monkeypatch.setattr(kas_engine, "bundle_engine_version", lambda: "0.66.177")
+    got = auto_detect.session_harness_events(_sessions(_provider(ACP_BACKEND_KAS)), "k")
+    assert got is not None and got.native is True
+
+
 def test_session_harness_reads_the_running_engines_initialize_answer() -> None:
-    # The running relay engine is 0.66.168 but lists the method: native.
-    provider = _provider(ACP_BACKEND_KAS, kas_relay_engine_version="0.66.168")
+    # The running engine is 0.66.168 but lists the method: native.
+    provider = _provider(ACP_BACKEND_KAS, kas_bundle_engine_version="0.66.168")
     provider.initialize_result = None
     provider.client = SimpleNamespace(initialize_result=_init("_kiro/events/unsubscribe"))
     got = auto_detect.session_harness_events(_sessions(provider), "k")
@@ -125,17 +130,17 @@ def test_a_cold_session_is_judged_by_its_pinned_backend(monkeypatch: Any) -> Non
         return ACP_BACKEND_KAS
 
     monkeypatch.setattr(members, "select_provider_backend", select)
-    monkeypatch.setattr(kas_engine, "relay_engine_version", lambda: "0.66.168")
+    monkeypatch.setattr(kas_engine, "bundle_engine_version", lambda: "0.66.168")
     got = auto_detect.session_harness_events(_sessions(None), "dashboard:member-bot")
     assert got is not None and got.native is False and "no harness running yet" in got.why
-    monkeypatch.setattr(kas_engine, "relay_engine_version", lambda: "0.66.177")
+    monkeypatch.setattr(kas_engine, "bundle_engine_version", lambda: "0.66.177")
     got = auto_detect.session_harness_events(_sessions(None), "dashboard:member-bot")
     assert got is not None and got.native is True
     # The gate got the member backend, the default and the crewmate pin.
     assert asked[0][0] == "dashboard:member-bot" and "crew_backend" in asked[0][3]
 
 
-def test_a_cold_session_made_on_kiro_cli_is_judged_kiro_cli(monkeypatch: Any) -> None:
+def test_a_cold_session_made_on_a_kiro_pick_is_judged_on_kas(monkeypatch: Any) -> None:
     import kiro_crew.agent_sdk.kas_engine as kas_engine
     import kiro_crew.crewmate_harness as harness
     from kiro_crew.config.loader import KiroCrewConfig
@@ -144,15 +149,15 @@ def test_a_cold_session_made_on_kiro_cli_is_judged_kiro_cli(monkeypatch: Any) ->
     # The default is a KAS engine with MCP events.
     cfg = KiroCrewConfig()
     cfg.agent.acp_backend = ACP_BACKEND_KAS
-    cfg.agent.kas_bundle = False  # the relay route: its engine version is known
     monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
     monkeypatch.setattr(harness, "crewmate_backend_pin", lambda c, key: None)
-    monkeypatch.setattr(kas_engine, "relay_engine_version", lambda: "0.66.177")
+    monkeypatch.setattr(kas_engine, "bundle_engine_version", lambda: "0.66.177")
     # After a restart the stored pick is restored (``note_session_backend_pick``).
     monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
     member_sessions.note_session_backend_pick("dashboard:made-on-kiro", "kiro")
     got = auto_detect.session_harness_events(_sessions(None), "dashboard:made-on-kiro")
-    assert got is not None and got.native is False and "kiro-cli" in got.why
+    # The removed Kiro CLI harness's pick runs on KAS, so it is judged as KAS.
+    assert got is not None and got.native is True and "kiro-cli" not in got.why
     # Without the pick the same session is judged on the KAS default.
     member_sessions.note_session_backend_pick("dashboard:made-on-kiro", "")
     got = auto_detect.session_harness_events(_sessions(None), "dashboard:made-on-kiro")
@@ -163,19 +168,14 @@ def test_a_cold_session_made_on_kiro_cli_is_judged_kiro_cli(monkeypatch: Any) ->
     "installed, native",
     [("", None), ("0.66.168", False), ("0.66.177", True)],
 )
-def test_a_cold_session_on_the_kas_bundle_is_judged_by_the_installed_bundle(
+def test_a_cold_session_is_judged_by_the_installed_engine(
     monkeypatch: Any, installed: str, native: bool | None
 ) -> None:
-    import kiro_crew.agent_sdk.kas_bundle as kas_bundle
     import kiro_crew.agent_sdk.kas_engine as kas_engine
     import kiro_crew.crewmate_harness as harness
     import kiro_crew.members as members
 
-    # The bundle route, whether by ``agent.kas_bundle`` or the automatic switch.
-    monkeypatch.setattr(kas_bundle, "kas_spawn_takes_bundle", lambda agent, pin="": True)
     monkeypatch.setattr(kas_engine, "bundle_engine_version", lambda: installed)
-    # The relay runs a native engine: never asked on the bundle route.
-    monkeypatch.setattr(kas_engine, "relay_engine_version", lambda: "0.66.177")
     monkeypatch.setattr(harness, "crewmate_backend_pin", lambda c, key: None)
     monkeypatch.setattr(members, "select_provider_backend", lambda *a, **k: ACP_BACKEND_KAS)
     got = auto_detect.session_harness_events(_sessions(None), "dashboard:member-bot")
@@ -1216,28 +1216,6 @@ async def test_an_answered_probe_is_asked_again_after_its_ttl(monkeypatch: Any) 
     clock.advance(auto_detect.PROBE_SUCCESS_TTL_SECS + 1)
     await auto_detect.probe_server_events("x", _STDIO, client=_Once)
     assert calls == ["probe", "probe"]
-
-
-def test_a_cold_session_reads_the_route_with_the_bots_pin(monkeypatch: Any) -> None:
-    import kiro_crew.agent_sdk.kas_bundle as kas_bundle
-    import kiro_crew.agent_sdk.kas_engine as kas_engine
-    import kiro_crew.crewmate_harness as harness
-    import kiro_crew.members as members
-
-    pins: list[str] = []
-
-    def takes(agent: Any, pin: str = "") -> bool:
-        pins.append(pin)
-        return pin == "kas-bundle"
-
-    monkeypatch.setattr(kas_bundle, "kas_spawn_takes_bundle", takes)
-    monkeypatch.setattr(harness, "route_pin", lambda cfg, key, pick: "kas-bundle")
-    monkeypatch.setattr(harness, "crewmate_backend_pin", lambda c, key: None)
-    monkeypatch.setattr(kas_engine, "bundle_engine_version", lambda: "0.66.177")
-    monkeypatch.setattr(kas_engine, "relay_engine_version", lambda: "0.66.168")
-    monkeypatch.setattr(members, "select_provider_backend", lambda *a, **k: ACP_BACKEND_KAS)
-    got = auto_detect.session_harness_events(_sessions(None), "dashboard:pinned-bot")
-    assert pins == ["kas-bundle"] and got is not None and got.native is True
 
 
 @pytest.mark.asyncio

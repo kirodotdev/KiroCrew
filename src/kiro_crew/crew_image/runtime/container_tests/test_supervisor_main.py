@@ -10,6 +10,7 @@ ordering guarantees, proven by the recorded call sequence.
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import json
 import os
 import sys
@@ -123,11 +124,6 @@ def wired(monkeypatch):
     monkeypatch.setattr(backend_mod, "build_backend_env", lambda settings: {})
     monkeypatch.setattr(backend_mod, "seed_model_identity", lambda settings, **kw: True)
     monkeypatch.setattr(backend_mod, "require_model_identity", lambda settings: None)
-    # The kiro-cli login-check row shells out to create a store; it has its own
-    # tests, and the ORDERING tests here neutralise it like the rest. Silent on
-    # purpose: the happy-path assertion below pins the whole startup list, and this
-    # seam's ordering is pinned by a dedicated test rather than by widening that.
-    monkeypatch.setattr(entry.kiro_login_mod, "seed_kiro_cli_login", lambda **kw: None)
     monkeypatch.setattr(entry, "verify_sandbox", lambda settings, **kw: None)
     monkeypatch.setattr(entry.bundle_mod, "install_bundle", lambda settings, **kw: None)
     return events
@@ -468,114 +464,25 @@ def test_no_bucket_still_boots(wired, tmp_path):
     assert "start_front" in wired
 
 
-# --- run() seeds kiro-cli's own login store before the backend ------------
+# --- run() seeds no kiro-cli login store: the image carries no kiro-cli ---------
 
 
-def test_run_seeds_the_kiro_cli_login_store_before_the_backend(wired, tmp_path, monkeypatch):
-    """The copy must exist before anything could spawn ``kiro-cli acp``.
+def test_the_supervisor_ships_no_kiro_cli_login_seed():
+    """The task runs Kiro Crew's own engine, so no kiro-cli store is ever written."""
+    import container.supervisor as supervisor_pkg
 
-    ``kiro-cli`` validates its own credential store ahead of the ACP handshake, so
-    a copy written after the backend is serving would leave the first turns of the
-    task refusing with the same 503 the vault seed already looks like it fixed.
-    """
+    assert not hasattr(entry, "kiro_login_mod")
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("container.supervisor.kiro_login")
+    assert not (Path(supervisor_pkg.__file__).parent / "kiro_login.py").exists()
 
-    def recording_seed(**kw):
-        wired.append("seed_kiro_cli_login")
 
-    monkeypatch.setattr(entry.kiro_login_mod, "seed_kiro_cli_login", recording_seed)
+def test_run_starts_the_backend_without_touching_a_kiro_cli_store(wired, tmp_path, monkeypatch):
+    """A default config boots the backend and leaves no kiro-cli data store behind."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     entry.run(make_settings(tmp_path), wait_for_shutdown=lambda c: "signal")
-    assert "seed_kiro_cli_login" in wired
-    assert wired.index("seed_kiro_cli_login") < wired.index("start_backend")
-
-
-def test_run_refuses_when_the_kiro_cli_login_store_cannot_be_written(wired, tmp_path, monkeypatch):
-    """Fail closed: never a silent fall-through to the 503 this seed removes."""
-
-    def refusing_seed(**kw):
-        raise ConfigError("kiro-cli login store is unwritable")
-
-    monkeypatch.setattr(entry.kiro_login_mod, "seed_kiro_cli_login", refusing_seed)
-    with pytest.raises(ConfigError, match="kiro-cli login store"):
-        entry.run(make_settings(tmp_path), wait_for_shutdown=lambda c: "signal")
-    assert "start_backend" not in wired
-
-
-def test_the_login_probe_gets_the_scrubbed_env_not_this_process_environment(
-    wired, tmp_path, monkeypatch
-):
-    """The step shells out to kiro-cli while this process still holds the credential.
-
-    ``build_backend_env`` runs before the vault seed, so the pop of this process's own
-    environment cannot happen until after it -- which leaves the delivered credential
-    in ``os.environ`` at the moment the login probe spawns. An inherited copy would
-    land in a child kiro-cli may outlive through a helper, readable by the later
-    same-uid model worker. So the caller hands over the scrubbed dictionary, and this
-    test asserts it at the seam rather than trusting the call site to keep doing it.
-    """
-    seen: list[dict[str, str]] = []
-
-    def recording_seed(**kw):
-        seen.append(dict(kw.get("env") or {}))
-
-    monkeypatch.setattr(backend_mod, "build_backend_env", _real_build_backend_env)
-    monkeypatch.setattr(backend_mod, "seed_model_identity", _real_seed_model_identity)
-    monkeypatch.setattr(backend_mod, "require_model_identity", _real_require_model_identity)
-    monkeypatch.setattr(entry.kiro_login_mod, "seed_kiro_cli_login", recording_seed)
-    monkeypatch.setenv("KIRO_IDENTITY", IDENTITY_JSON)
-    monkeypatch.setenv("KIRO_API_KEY", "sk-live")
-
-    entry.run(make_settings(tmp_path), wait_for_shutdown=lambda c: "signal")
-
-    assert seen, "the login probe seam was never reached"
-    handed = seen[-1]
-    assert handed, "an empty env would fall back to this process's own environment"
-    assert "KIRO_IDENTITY" not in handed
-    assert "KIRO_API_KEY" not in handed
-    # The credential really was delivered and consumed, so the absence above is the
-    # withholding rather than a test that delivered nothing. Read from the VAULT: by
-    # the time run() returns it has popped both names from this process's own
-    # environment, which is the later half of the same interlock.
-    backend_mod.require_model_identity(make_settings(tmp_path))
-
-
-# --- run() picks the sign-in program from the config it just wrote -----------
-
-
-def test_the_login_seed_runs_after_the_config_it_decides_on_is_written(
-    wired, tmp_path, monkeypatch
-):
-    """Which program owns the sign-in is a property of the WRITTEN config (a crew
-    bundle may ship one), so the kiro-cli seed must follow `write_backend_config`,
-    and still precede the backend."""
-    order: list[str] = []
-    real_write = backend_mod.write_backend_config
-
-    def recording_write(settings):
-        order.append("write_backend_config")
-        return real_write(settings)
-
-    def recording_seed(**kw):
-        order.append("seed_kiro_cli_login")
-        wired.append("seed_kiro_cli_login")
-
-    monkeypatch.setattr(backend_mod, "write_backend_config", recording_write)
-    monkeypatch.setattr(entry.kiro_login_mod, "seed_kiro_cli_login", recording_seed)
-    entry.run(make_settings(tmp_path), wait_for_shutdown=lambda c: "signal")
-    assert order == ["write_backend_config", "seed_kiro_cli_login"]
-    assert wired.index("seed_kiro_cli_login") < wired.index("start_backend")
-
-
-def test_on_the_bundle_route_the_kiro_cli_store_is_not_seeded(wired, tmp_path, monkeypatch):
-    """A bundle-route task has no kiro-cli: nothing to seed, and the backend still starts."""
-    settings = make_settings(tmp_path)
-    settings.config_dir.mkdir(parents=True, exist_ok=True)
-    (settings.config_dir / "config.json").write_text(
-        json.dumps({"agent": {"kas_bundle": True}}), encoding="utf-8"
-    )
-
-    def never_seed(**kw):
-        raise AssertionError("kiro-cli's store must not be seeded on the bundle route")
-
-    monkeypatch.setattr(entry.kiro_login_mod, "seed_kiro_cli_login", never_seed)
-    entry.run(settings, wait_for_shutdown=lambda c: "signal")
     assert "start_backend" in wired
+    assert not (home / ".local" / "share" / "kiro-cli").exists()

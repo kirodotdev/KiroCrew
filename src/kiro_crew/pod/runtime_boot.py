@@ -210,7 +210,12 @@ def pod_context(cfg: PodConfig, name: str) -> tuple[Path, dict[str, str]]:
     # a `pod exec` command is another process the host refuses, so it keeps the
     # pod's own sign-in instead of picking a bundle engine it cannot authenticate.
     env.pop(pod_host_sign_in.SOCKET_ENV, None)
-    env.update(env_overrides.overrides_from_env_data(env_data)[0])
+    applied, refused = env_overrides.overrides_from_env_data(
+        env_data, checkout=checkout, home=cfg.home_dir(name), base_env=env
+    )
+    if env_overrides.engine_root_unhonoured(env_data, applied):
+        raise PodError(env_overrides.engine_root_boot_refusal(name, refused))
+    env.update(applied)
     return bin_path, env
 
 
@@ -407,85 +412,6 @@ def target_supports_flag(checkout: Path, flag: str) -> bool:
         if f'"{flag}"' in stripped or f"'{flag}'" in stripped:
             return True
     return False
-
-
-#: Bound on the child-bootstrap probe. A harness that has not reached either
-#: terminal state by now is treated as VIABLE, not as a failure: staying alive on
-#: stdin is exactly what a healthy ``acp`` child does, and a slow host must not
-#: turn a working pod into a refusal.
-_CHILD_VIABILITY_TIMEOUT_SECS = 20.0
-
-
-def _probe_pod_child_bootstrap(pod_env: dict[str, str], *, test_double: bool = False) -> None:
-    """Refuse the boot when the pod's kiro-cli child cannot bootstrap.
-
-    Raises :class:`PodError`, which ``boot``'s guard turns into a RECORDED
-    terminal refusal (``_refuse`` + ``EXIT_REFUSED_UNRECOVERABLE``), so a pod
-    whose child cannot start never reaches health 200 and systemd does not
-    restart into the same failure every 5s.
-
-    A pod remaps the child's ``HOME``, and a child that cannot start still leaves
-    ``/health`` at 200, surfacing only as ``agent_unreachable`` on Connect/Test. A
-    pod that cannot run an agent turn must fail at ``pod up``, recorded where
-    ``kirocrew pod status`` shows it.
-
-    The probe is the real spawn path (through
-    ``acp.client.apply_pod_bundle_spawn``), because a bare ``--version`` exits
-    before the harness bootstraps and would report a broken child as healthy.
-
-    Three outcomes, and only one refuses:
-
-    * Still running when the bound expires -- a healthy ``acp`` child waiting on
-      stdin. Killed and accepted.
-    * Exited naming its own login gate -- started fine, has no credential.
-      Accepted with a warning, because seeding is best-effort.
-    * Exited any other way -- could not bootstrap. REFUSED, with the captured
-      stderr tail as the recorded reason.
-
-    A missing kiro-cli is NOT a refusal: it is a separate prerequisite Kiro Crew
-    does not bundle, it has its own message elsewhere, and failing the boot for it
-    would break every pod on a host that simply has not installed it.
-    """
-    # Function-local: this runs on the gateway boot path, where a module-level
-    # import would pull the agent stack into every pod process that never spawns a
-    # child. Reached through ``agent_sdk`` -- the ONE sanctioned surface for the
-    # agent backend (``scripts/check_agent_sdk_boundary.py``); application code,
-    # this module included, may not import ``kiro_crew.acp`` directly. The probe's
-    # spawn logic lives there for that reason, and returns a VERDICT because
-    # refusing a boot is a pod concept this function owns, not the SDK's.
-    from kiro_crew.agent_sdk.pod_child_probe import (
-        PROBE_DEAD,
-        PROBE_SIGNED_OUT,
-        PROBE_UNAVAILABLE,
-        probe_pod_child_bootstrap,
-    )
-
-    result = probe_pod_child_bootstrap(pod_env, timeout_secs=_CHILD_VIABILITY_TIMEOUT_SECS)
-    if result.verdict == PROBE_UNAVAILABLE:
-        print("kirocrew-pod: child viability probe skipped (no kiro-cli on this host)")
-        return
-    if result.verdict == PROBE_SIGNED_OUT:
-        print(
-            "kirocrew-pod: child bootstrapped but is signed out; "
-            f"sign in inside the pod. Child said: {result.detail}"
-        )
-        return
-    if result.verdict == PROBE_DEAD and test_double:
-        # The operator chose this binary as a pod env override (`pod up --env`) to
-        # reproduce an agent failure, so a child that cannot start is the state
-        # under test. Booting anyway lets the dashboard show the error; refusing
-        # would hide it.
-        print(
-            f"kirocrew-pod: the {env_overrides.KIRO_BIN_KEY} test double {result.detail}; "
-            "booting anyway because it is a pod env override"
-        )
-        return
-    if result.verdict == PROBE_DEAD:
-        raise PodError(
-            f"the pod's kiro-cli child {result.detail}, so every agent turn in this pod "
-            f"would fail while /health still answered 200. "
-            f"Child: {result.child} with HOME={result.home}."
-        )
 
 
 def boot(cfg: PodConfig, name: str) -> int:
@@ -707,7 +633,14 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
     )
     # Applied after the scrub, which is safe because only allowlisted test-seam
     # keys are read; a hand-edited value that fails the check is named and dropped.
-    overrides, refused_overrides = env_overrides.overrides_from_env_data(env_data)
+    overrides, refused_overrides = env_overrides.overrides_from_env_data(
+        env_data, checkout=checkout, home=home_dir, base_env=pod_env
+    )
+    if env_overrides.engine_root_unhonoured(env_data, overrides):
+        # A kept fake root that does not resolve must not boot the real engine.
+        return _refuse(
+            cfg, name, 3, env_overrides.engine_root_boot_refusal(name, refused_overrides)
+        )
     for reason in refused_overrides:
         print(f"kirocrew-pod: ignoring env override: {reason}")
     pod_env.update(overrides)
@@ -733,16 +666,13 @@ def _boot_unguarded(cfg: PodConfig, name: str) -> int:
             f"kirocrew-pod: embeddings off ({runtime.SKIP_MODEL_DOWNLOAD_ENV}=1, {source}) — the "
             f"model is not downloaded and memory/knowledge search uses the keyword fallback"
         )
-    # Last gate before the gateway serves: a pod whose kiro-cli child cannot
-    # bootstrap answers /health 200 while every agent turn fails, so it must
-    # refuse HERE rather than present itself as up. Raises PodError, which
-    # ``boot``'s guard records as a terminal refusal.
-    _probe_pod_child_bootstrap(pod_env, test_double=env_overrides.KIRO_BIN_KEY in overrides)
+    # No harness runs kiro-cli, so the boot spawns no agent child: a KAS pod's
+    # engine is checked by its own spawn, which refuses with the reason.
     # Everything this function printed is still sitting in Python's block-buffered
     # stdout (the journal is a pipe, not a tty), and the exec below REPLACES the
     # process image, discarding that buffer. A refusal survives because it returns
-    # and exits, which flushes; the success path does not, so the probe's own
-    # "signed out" and boot banner lines were being lost. Flush before the exec.
+    # and exits, which flushes; the success path does not, so the boot banner
+    # lines were being lost. Flush before the exec.
     sys.stdout.flush()
     sys.stderr.flush()
     argv = ["gateway"]

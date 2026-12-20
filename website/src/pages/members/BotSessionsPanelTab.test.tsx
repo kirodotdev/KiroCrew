@@ -1,10 +1,11 @@
 /**
  * The Bot page side panel's Sessions tab, for a session that is not open: it says
  * so and offers a reopen through the chat page's own resume path, then shows the
- * reopened session in the tab. A failed reopen stays put and says why.
+ * reopened session in the tab. A failed reopen stays put and says why. A session
+ * link opens its key only once the server says it is one of the Bot's sessions.
  */
 import { useState, type ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -21,9 +22,10 @@ vi.mock('../../components/ChatPane', async () => {
   const { useContext } = await import('react')
   const { RunInTerminalScope } = await import('../../components/runInTerminalScope')
   return {
-    default: function ChatPaneStub({ slotKey, focused, pushToTalk, onFocus }: { slotKey: string; focused?: boolean; pushToTalk?: boolean; onFocus?: () => void }) {
+    default: function ChatPaneStub({ slotKey, focused, pushToTalk, onFocus, onOpenCapabilities }: { slotKey: string; focused?: boolean; pushToTalk?: boolean; onFocus?: () => void; onOpenCapabilities?: (member: string, fix: 'profile') => void }) {
       const scope = useContext(RunInTerminalScope)
       return <>
+        {onOpenCapabilities && <button type="button" data-testid="chat-pane-open-bot" onClick={() => onOpenCapabilities('Ada', 'profile')}>Open Ada</button>}
         <button type="button" data-testid="chat-pane-stub" data-chat-pane={focused ? 'focused' : ''} data-push-to-talk={pushToTalk ? '1' : '0'} data-scope={scope ?? ''} onFocus={onFocus}>{slotKey}</button>
         <textarea aria-label="session composer" onKeyDown={e => { if (e.key === 'Escape' && composer.takesEscape) e.preventDefault() }} />
       </>
@@ -32,6 +34,7 @@ vi.mock('../../components/ChatPane', async () => {
 })
 
 import BotSessionsPanelTab from './BotSessionsPanelTab'
+import { mateRecapQueryKey } from './MateSessionsList'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { RunInTerminalScope } from '../../components/runInTerminalScope'
 import { pressMouse } from '../../test/mousePress'
@@ -166,14 +169,14 @@ describe('BotSessionsPanelTab Escape order', () => {
 })
 
 describe('BotSessionsPanelTab open session pane', () => {
-  function mountLive(onPaneFocusChange = vi.fn()) {
+  function mountLive(onPaneFocusChange = vi.fn(), onOpenCapabilities?: (member: string, fix: string) => void) {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const store = createTestStore({ dashboard: { slots: [{ key: 'chat-live', title: 'Live task', mate_root: ROOT, project: '/w/live', messages: 1, running: false }] } } as never)
     const tree = (panelHidden: boolean) => (
       <QueryClientProvider client={qc}><Provider store={store}>
         <RunInTerminalScope.Provider value="page-scope">
           <BotSessionsPanelTab root={ROOT} mateName="Ada" liveSlots={[]} slotsLoaded openKey="chat-live"
-            onOpenKey={vi.fn()} onOpenInChat={vi.fn()} onPaneFocusChange={onPaneFocusChange} panelHidden={panelHidden} />
+            onOpenKey={vi.fn()} onOpenInChat={vi.fn()} onPaneFocusChange={onPaneFocusChange} panelHidden={panelHidden} onOpenCapabilities={onOpenCapabilities} />
           <div data-chat-pane=""><input aria-label="bot composer" /></div>
           <p>Bot reply text</p>
         </RunInTerminalScope.Provider>
@@ -182,6 +185,13 @@ describe('BotSessionsPanelTab open session pane', () => {
     const { rerender } = render(tree(false))
     return { hide: (hidden: boolean) => rerender(tree(hidden)) }
   }
+
+  it('hands the host\'s bot-settings opener to the session pane', async () => {
+    const open = vi.fn()
+    mountLive(vi.fn(), open)
+    fireEvent.click(await screen.findByTestId('chat-pane-open-bot'))
+    expect(open).toHaveBeenCalledWith('Ada', 'profile')
+  })
 
   it('gives the dictation key back while the side panel is hidden with focus still inside', async () => {
     const onPaneFocusChange = vi.fn()
@@ -473,5 +483,165 @@ describe('BotSessionsPanelTab app wake', () => {
     expect(screen.getByTestId('bot-session-title').previousElementSibling).toHaveClass('text-danger')
     expect(result.querySelector('[role="alert"]')).not.toBeNull()
     expect(screen.queryByTestId('bot-session-wake-no-reply')).toBeNull()
+  })
+})
+
+// A session link (`?session=`) names a key: the tab opens it only once the list
+// or the key's own recap says it is one of this Bot's sessions.
+describe('BotSessionsPanelTab session link', () => {
+  const closed = (key: string, title: string) => ({ key, title, agent: 'kirocrew', status: 'closed', group: 'done', last_activity: '', ledger_item: '', created_by: ROOT })
+  const notAWorker = () => new ApiError(404, 'that session is not one of this conductor\'s crew members', JSON.stringify({ error: 'that session is not one of this conductor\'s crew members', code: 'not_a_worker' }))
+  afterEach(() => { api.crewWorkerRecap.mockReset() })
+
+  function mountLink(linkKey: string, queries: { staleTime?: number } = {}) {
+    const onOpenKey = vi.fn()
+    const onLinkSettled = vi.fn()
+    const opener: { open: (key: string | null) => void; link: (key: string | null) => void } = { open: () => {}, link: () => {} }
+    function Host() {
+      const [openKey, setOpenKey] = useState<string | null>(null)
+      const [link, setLink] = useState<string | null>(linkKey)
+      opener.open = setOpenKey
+      opener.link = setLink
+      return <BotSessionsPanelTab root={ROOT} mateName="Ada" liveSlots={[]} slotsLoaded openKey={openKey}
+        onOpenKey={k => { onOpenKey(k); setOpenKey(k) }} onOpenInChat={vi.fn()}
+        linkKey={link} onLinkSettled={() => { onLinkSettled(); setLink(null) }} />
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, ...queries } } })
+    render(
+      <QueryClientProvider client={qc}><Provider store={createTestStore({ dashboard: { slots: [] } } as never)}>
+        <Host />
+      </Provider></QueryClientProvider>,
+    )
+    return { onOpenKey, onLinkSettled, opener, qc }
+  }
+
+  it('opens a closed session the list names, with its reopen', async () => {
+    api.crewWorkers.mockResolvedValue({ root: ROOT, workers: [closed('chat-old', 'Old task')] })
+    const { onOpenKey, onLinkSettled } = mountLink('chat-old')
+    expect(await screen.findByTestId('bot-session-reopen')).toBeInTheDocument()
+    expect(screen.getByTestId('bot-session-title')).toHaveTextContent('Old task')
+    expect(onOpenKey).toHaveBeenCalledWith('chat-old')
+    expect(onLinkSettled).toHaveBeenCalledTimes(1)
+    expect(api.crewWorkerRecap).not.toHaveBeenCalled()
+  })
+
+  it('opens a closed session the list left out once its recap answers', async () => {
+    api.crewWorkers.mockResolvedValue({ root: ROOT, workers: [closed('chat-new', 'New task')], closed_omitted: 250 })
+    api.crewWorkerRecap.mockResolvedValue({ status: 'done', title: 'Far task' })
+    const { onOpenKey } = mountLink('chat-far')
+    expect(await screen.findByTestId('bot-session-reopen')).toBeInTheDocument()
+    expect(api.crewWorkerRecap).toHaveBeenCalledWith(ROOT, 'chat-far')
+    expect(onOpenKey).toHaveBeenCalledWith('chat-far')
+    expect(screen.queryByTestId('bot-sessions-link-missed')).toBeNull()
+  })
+
+  it("heads a session the list left out with its recap's title, and reopens it under that title", async () => {
+    api.crewWorkers.mockResolvedValue({ root: ROOT, workers: [closed('chat-new', 'New task')], closed_omitted: 250 })
+    api.crewWorkerRecap.mockResolvedValue({ status: 'done', title: 'Far task' })
+    api.resumeChatSlot.mockResolvedValue({ ok: false, key: 'chat-far', messages: [] })
+    const { onLinkSettled, qc } = mountLink('chat-far')
+    expect(await screen.findByTestId('bot-session-title')).toHaveTextContent('Far task')
+    // Once the link settles the tab stops watching that recap; the open view
+    // watches it, or the cache would drop the title after its gcTime.
+    await waitFor(() => expect(onLinkSettled).toHaveBeenCalled())
+    expect(qc.getQueryCache().find({ queryKey: mateRecapQueryKey(ROOT, 'chat-far') })?.getObserversCount()).toBeGreaterThan(0)
+    fireEvent.click(screen.getByTestId('bot-session-reopen'))
+    expect(api.resumeChatSlot).toHaveBeenCalledWith('dashboard_chat-far', 'Far task')
+    await waitFor(() => expect(screen.getByTestId('bot-session-reopen')).not.toHaveAttribute('aria-busy'))
+  })
+
+  it('opens the session when the list read fails but its recap answers', async () => {
+    api.crewWorkers.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }))
+    api.crewWorkerRecap.mockResolvedValue({ status: 'done', title: 'Old task' })
+    const { onOpenKey } = mountLink('chat-old')
+    expect(await screen.findByTestId('bot-session-reopen')).toBeInTheDocument()
+    expect(onOpenKey).toHaveBeenCalledWith('chat-old')
+    expect(screen.queryByTestId('bot-sessions-link-missed')).toBeNull()
+  })
+
+  it("says so when the server says the key is not one of the Bot's sessions", async () => {
+    api.crewWorkers.mockResolvedValue({ root: ROOT, workers: [closed('chat-old', 'Old task')] })
+    api.crewWorkerRecap.mockRejectedValue(notAWorker())
+    const { onOpenKey, onLinkSettled } = mountLink('chat-other')
+    expect(await screen.findByTestId('bot-sessions-link-missed')).toHaveTextContent("The linked session is not one of Ada's sessions.")
+    expect(screen.getByTestId('bot-sessions-link-missed')).toHaveAttribute('role', 'alert')
+    expect(screen.getByTestId('bot-sessions-panel')).toHaveTextContent('Old task')
+    expect(screen.queryByText('Could not load the full session list. Showing the open sessions.')).toBeNull()
+    expect(onOpenKey).not.toHaveBeenCalled()
+    expect(onLinkSettled).toHaveBeenCalledTimes(1)
+    // Opening a session clears the notice; Back does not bring it back.
+    fireEvent.click(screen.getByText('Old task'))
+    fireEvent.click(await screen.findByTestId('bot-session-back'))
+    expect(await screen.findByTestId('bot-sessions-panel')).toBeInTheDocument()
+    expect(screen.queryByTestId('bot-sessions-link-missed')).toBeNull()
+  })
+
+  it("retires a rejected link's notice when the next link is checked", async () => {
+    api.crewWorkers.mockResolvedValue({ root: ROOT, workers: [closed('chat-old', 'Old task')] })
+    api.crewWorkerRecap.mockImplementation((_root: string, key: string) => Promise.reject(key === 'chat-other' ? notAWorker() : Object.assign(new Error('boom'), { status: 500 })))
+    const { onLinkSettled, opener } = mountLink('chat-other')
+    expect(await screen.findByTestId('bot-sessions-link-missed')).toBeInTheDocument()
+    expect(onLinkSettled).toHaveBeenCalledTimes(1)
+    act(() => { opener.link('chat-far') })
+    await waitFor(() => expect(api.crewWorkerRecap).toHaveBeenCalledWith(ROOT, 'chat-far'))
+    expect(await screen.findByTestId('bot-sessions-link-failed')).toBeInTheDocument()
+    expect(screen.queryByTestId('bot-sessions-link-missed')).toBeNull()
+  })
+
+  it('makes no claim and keeps the link waiting when the recap read fails', async () => {
+    api.crewWorkers.mockResolvedValue({ root: ROOT, workers: [] })
+    api.crewWorkerRecap.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }))
+    const { onOpenKey, onLinkSettled } = mountLink('chat-far')
+    await waitFor(() => expect(api.crewWorkerRecap).toHaveBeenCalled())
+    expect(await screen.findByTestId('bot-sessions-panel-empty')).toBeInTheDocument()
+    expect(await screen.findByTestId('bot-sessions-link-failed')).toHaveTextContent('Could not open the linked session.')
+    expect(screen.queryByTestId('bot-sessions-link-missed')).toBeNull()
+    expect(onOpenKey).not.toHaveBeenCalled()
+    expect(onLinkSettled).not.toHaveBeenCalled()
+  })
+
+  it('opens the session once a later recap answers, and the failure notice goes', async () => {
+    api.crewWorkers.mockResolvedValue({ root: ROOT, workers: [] })
+    api.crewWorkerRecap.mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }))
+    api.crewWorkerRecap.mockResolvedValue({ status: 'done', title: 'Far task' })
+    const { onOpenKey, onLinkSettled, qc } = mountLink('chat-far')
+    expect(await screen.findByTestId('bot-sessions-link-failed')).toBeInTheDocument()
+    // The recap's next poll, without waiting out its interval.
+    await act(async () => { await qc.refetchQueries({ queryKey: mateRecapQueryKey(ROOT, 'chat-far') }) })
+    expect(await screen.findByTestId('bot-session-reopen')).toBeInTheDocument()
+    expect(onOpenKey).toHaveBeenCalledWith('chat-far')
+    expect(onLinkSettled).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('bot-sessions-link-failed')).toBeNull()
+  })
+
+  it('asks the recap again on the next link, so a cached answer does not reopen a deleted session', async () => {
+    api.crewWorkers.mockResolvedValue({ root: ROOT, workers: [closed('chat-new', 'New task')], closed_omitted: 250 })
+    api.crewWorkerRecap.mockResolvedValue({ status: 'done', title: 'Far task' })
+    // The app's own default: a query never goes stale on its own.
+    const { onOpenKey, onLinkSettled, opener } = mountLink('chat-far', { staleTime: Infinity })
+    expect(await screen.findByTestId('bot-session-title')).toHaveTextContent('Far task')
+    await waitFor(() => expect(onLinkSettled).toHaveBeenCalledTimes(1))
+    act(() => { opener.open(null) })
+    expect(await screen.findByTestId('bot-sessions-panel')).toBeInTheDocument()
+    // Deleted from History since: the recap route no longer counts it as the Bot's.
+    api.crewWorkerRecap.mockRejectedValue(notAWorker())
+    act(() => { opener.link('chat-far') })
+    expect(await screen.findByTestId('bot-sessions-link-missed')).toBeInTheDocument()
+    expect(onOpenKey).toHaveBeenCalledTimes(1)
+    expect(onOpenKey).toHaveBeenCalledWith('chat-far')
+    expect(screen.queryByTestId('bot-session-view')).toBeNull()
+  })
+
+  it('keeps a session the person opened while the link waited', async () => {
+    api.crewWorkers.mockResolvedValue({ root: ROOT, workers: [closed('chat-old', 'Old task')] })
+    let answer: (v: unknown) => void = () => {}
+    api.crewWorkerRecap.mockReturnValue(new Promise(r => { answer = r }))
+    const { onOpenKey, onLinkSettled, opener } = mountLink('chat-far')
+    await waitFor(() => expect(api.crewWorkerRecap).toHaveBeenCalled())
+    act(() => { opener.open('chat-old') })
+    expect(onLinkSettled).toHaveBeenCalledTimes(1)
+    await act(async () => { answer({ status: 'done', title: 'Far task' }) })
+    expect(screen.getByTestId('bot-session-title')).toHaveTextContent('Old task')
+    expect(onOpenKey).not.toHaveBeenCalledWith('chat-far')
   })
 })

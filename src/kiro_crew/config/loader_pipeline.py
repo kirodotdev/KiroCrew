@@ -140,6 +140,7 @@ from kiro_crew.config.sections import (
     BrowserConfig,
     ChannelConfig,
     DecisionsConfig,
+    FilesConfig,
     InstancesConfig,
     KiroCrewAgentConfig,
     MemoryStoreConfig,
@@ -618,6 +619,17 @@ def read_config_document() -> ConfigDocument:
             logger.warning("Failed to load config.local.json: %s", e)
             _mark_file_degraded(local_path)
 
+    # A non-bool ``taskrunner.enabled`` in the overlay is unset, so config.json's value
+    # shows through: earlier builds read such a value as on, the default is now off,
+    # and only a literal ``true`` turns it on. The overlay file itself is not touched.
+    overlay_runner = local_data.get("taskrunner")
+    if isinstance(overlay_runner, dict) and not isinstance(
+        overlay_runner.get("enabled", False), bool
+    ):
+        local_data = {
+            **local_data,
+            "taskrunner": {k: v for k, v in overlay_runner.items() if k != "enabled"},
+        }
     if local_data:
         # Remember the base copy of what the overlay is about to shadow —
         # the last moment both documents exist. See _shadowed_base_sections.
@@ -1091,6 +1103,7 @@ def build_config(
     power_data = _coerced_section(data, "power", _degraded)
     decisions_data = _coerced_section(data, "decisions", _degraded)
     browser_data = _coerced_section(data, "browser", _degraded)
+    files_data = _coerced_section(data, "files", _degraded)
     resource_limits_data = _coerced_section(data, "resource_limits", _degraded)
 
     # Parse agents section into dict[str, KiroCrewAgentConfig]
@@ -1442,6 +1455,7 @@ def build_config(
         monitoring=_build_monitoring_config(monitoring_data, monitoring_prefer_structured_arming),
         decisions=DecisionsConfig.from_raw(decisions_data),
         browser=BrowserConfig.from_raw(browser_data),
+        files=FilesConfig.from_raw(files_data),
         skills=_build_skills_config(skills_data),
         session_summary=_build_session_summary_config(session_summary_data),
         session_environments=_sections.SessionEnvironmentsConfig.from_raw(
@@ -1743,6 +1757,7 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
                     {
                         "migrated_at": datetime.now(timezone.utc).isoformat(),
                         "stripped_stale_false": MIGRATE_CONNECTIONS_UI in pending,
+                        _migration.NEW_HOME_MARKER_FIELD: True,
                     },
                     indent=2,
                 )

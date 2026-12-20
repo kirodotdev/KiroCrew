@@ -19,6 +19,9 @@ from kiro_crew.workflows import agent_exec, agent_pool, service
 from kiro_crew.workflows.library import WorkflowDefinitionLibrary
 from kiro_crew.workflows.registry import RunHandle
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 SCRIPT = 'META = {"name": "lease"}\nasync def workflow(ctx):\n    return await ctx.agent("work")\n'
 PARENT = "dashboard:private-workflow-parent"
 

@@ -14,6 +14,7 @@ gets.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 from collections.abc import Iterator
@@ -35,10 +36,14 @@ from kiro_crew.context import (
     _scrub_turn_lesson,
     _ShownLessons,
 )
+from kiro_crew.context_assembly import store_admission
+from kiro_crew.dashboard.chat_utils_injected_rows import _COMPACTION_CONTINUE_MSG
+from kiro_crew.eval.bench import lesson_budget
 from kiro_crew.hooks import HookResult
 from kiro_crew.learn import LessonStore
 from kiro_crew.memory import MemoryStore
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.validation import MAX_LONG_STRING
 from kiro_crew.vector_memory import VectorMemoryStore
 
 # Common words most rules share, so they are never what earns a rule its place.
@@ -649,6 +654,52 @@ def reinjected_lessons(rendered: str) -> str:
     return match.group(1) if match else ""
 
 
+# A loop's message, as a dashboard wake sends it.
+WAKE = "Check whether the nightly build finished and post its status."
+
+
+@pytest.fixture
+def bench(tmp_path: Path, home: Path) -> Iterator[tuple[lesson_budget._Lesson, ContextBuilder]]:
+    """A builder over the lesson-budget bench's store, and one finding the person's request
+    ranks in and neither no text, the continuation's own words nor a wake's do."""
+    lessons = lesson_budget.synthetic_lessons(200, 0)
+    bench_store = VectorMemoryStore(db_path=tmp_path / "bench.db")
+    with lesson_budget._reads_in_process():
+        try:
+            bench_store.init()
+            lesson_budget._write(bench_store, lessons)
+
+            def carried(lesson, query: str) -> bool:
+                block = lesson_budget._startup_block(bench_store, query)
+                return lesson_budget._present(lesson, block)
+
+            finding = next(
+                les
+                for les in lessons
+                if not les.standing
+                and carried(les, les.question)
+                and not any(carried(les, query) for query in ("", _COMPACTION_CONTINUE_MSG, WAKE))
+            )
+            yield finding, make_builder(bench_store, tmp_path)
+        finally:
+            bench_store.close()
+
+
+def after_compaction(
+    context: ContextBuilder, key: str, skill_trigger_text: str | None, *, resumed: bool = False
+) -> str:
+    """The lessons a turn of the continuation's text re-sends after a compaction on *key*."""
+    rendered, _ = context.build_message(
+        _COMPACTION_CONTINUE_MSG,
+        resumed,
+        key,
+        resumed=resumed,
+        needs_reinjection=True,
+        skill_trigger_text=skill_trigger_text,
+    )
+    return reinjected_lessons(rendered)
+
+
 class TestCompactionReinjection:
     """A compaction drops the session-start lessons; the next turn gets them back."""
 
@@ -714,6 +765,183 @@ class TestCompactionReinjection:
 
         assert reinjected_lessons(rendered) == ""
         assert "flywheel telemetry canary" in rendered
+
+    def test_a_turn_the_person_did_not_write_ranks_by_their_last_request(self, bench) -> None:
+        """A runner continuation re-sends the finding the person's request named, after a resume too."""
+        finding, context = bench
+
+        for key in ("asked", "restarted"):
+            context.build_message(finding.question, True, key, directive_user_origin=True)
+        continued = after_compaction(context, "asked", "")
+        after_resume = after_compaction(context, "asked", "", resumed=True)
+        # A new conversation on the key, opened by a turn the person did not write.
+        context.build_message(_COMPACTION_CONTINUE_MSG, True, "restarted", skill_trigger_text="")
+        after_restart = after_compaction(context, "restarted", "")
+        unasked = after_compaction(context, "new", "")
+        typed = after_compaction(context, "asked", None)
+
+        assert lesson_budget._present(finding, continued)
+        assert lesson_budget._present(finding, after_resume)
+        assert not lesson_budget._present(finding, after_restart)
+        assert not lesson_budget._present(finding, unasked)
+        assert not lesson_budget._present(finding, typed)
+
+    def test_a_wake_does_not_replace_the_request_the_person_sent(self, bench) -> None:
+        """A wake keeps nothing: the next continuation ranks by the person's request."""
+        finding, context = bench
+
+        context.build_message(finding.question, True, "woken", directive_user_origin=True)
+        context.build_message(
+            WAKE, False, "woken", skill_trigger_text=WAKE, directive_user_origin=False
+        )
+
+        assert lesson_budget._present(finding, after_compaction(context, "woken", ""))
+
+    def test_a_question_after_a_long_paste_is_kept(self, bench) -> None:
+        """A question after a long paste still ranks the continuation by its words."""
+        finding, context = bench
+        request = "lorem " * 1_200 + finding.question
+
+        context.build_message(request, True, "pasted", directive_user_origin=True)
+
+        assert lesson_budget._present(finding, after_compaction(context, "pasted", ""))
+
+    def test_a_trusted_bot_post_does_not_replace_the_request_the_person_sent(self, bench) -> None:
+        """A trusted bot's Slack post keeps nothing, so the person's request still ranks."""
+        finding, context = bench
+
+        context.build_message(finding.question, True, "bot-posted", directive_user_origin=True)
+        context.build_message(
+            WAKE,
+            False,
+            "bot-posted",
+            skill_trigger_text=WAKE,
+            slack_sender="B0TRUSTED1",
+            from_trusted_bot=True,
+        )
+
+        assert lesson_budget._present(finding, after_compaction(context, "bot-posted", ""))
+
+    def test_an_expanded_prompt_is_kept_as_the_request(self, bench) -> None:
+        """An `@prompt` turn's empty span keeps the prompt body, as session start ranks it."""
+        finding, context = bench
+
+        context.build_message(
+            finding.question,
+            True,
+            "prompted",
+            user_text_range=(0, 0),
+            directive_user_origin=True,
+            skill_trigger_text=finding.question,
+        )
+
+        assert lesson_budget._present(finding, after_compaction(context, "prompted", ""))
+
+    def test_the_record_keeps_the_head_of_a_long_request(self, builder, caplog) -> None:
+        """Past the message cap later turns rank by the request's head; the cut is logged."""
+        request = "flywheel telemetry canary " * 2_000
+
+        with caplog.at_level(logging.INFO, logger=store_admission.logger.name):
+            ranked = store_admission.lesson_query(
+                builder,
+                "long",
+                request,
+                request=request,
+                matches_skills=True,
+                person_sent=True,
+                fresh=True,
+            )
+        kept = store_admission.lesson_query(
+            builder,
+            "long",
+            "",
+            request="",
+            matches_skills=False,
+            person_sent=False,
+            fresh=False,
+        )
+        cut = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == store_admission.logger.name
+            and "Kept requests for continuation lessons" in record.getMessage()
+        ]
+
+        assert ranked == request
+        assert kept == request[:MAX_LONG_STRING]
+        assert cut == [
+            "Kept requests for continuation lessons: kept the first"
+            f" {MAX_LONG_STRING} of a {len(request)}-character request"
+        ]
+
+    def test_new_sessions_no_person_sent_do_not_evict_the_request(self, builder) -> None:
+        """Sub-agent and cron first turns on other keys leave the person's request kept."""
+        request = "flywheel telemetry canary"
+        store_admission.lesson_query(
+            builder,
+            "asked",
+            request,
+            request=request,
+            matches_skills=True,
+            person_sent=True,
+            fresh=True,
+        )
+        for n in range(store_admission._LESSONS_SHOWN_SESSIONS):
+            store_admission.lesson_query(
+                builder,
+                f"run-{n}",
+                "Run the step.",
+                request="Run the step.",
+                matches_skills=True,
+                person_sent=False,
+                fresh=True,
+            )
+
+        kept = store_admission.lesson_query(
+            builder,
+            "asked",
+            "",
+            request="",
+            matches_skills=False,
+            person_sent=False,
+            fresh=False,
+        )
+
+        assert kept == request
+
+    def test_a_dropped_request_is_counted_and_logged(self, builder, caplog) -> None:
+        """Past the session bound the oldest request goes, counted and logged without its text."""
+        with caplog.at_level(logging.INFO, logger=store_admission.logger.name):
+            for n in range(store_admission._LESSONS_SHOWN_SESSIONS + 1):
+                store_admission.lesson_query(
+                    builder,
+                    f"asked-{n}",
+                    f"secret request {n}",
+                    request=f"secret request {n}",
+                    matches_skills=True,
+                    person_sent=True,
+                    fresh=True,
+                )
+        kept = store_admission.lesson_query(
+            builder,
+            "asked-0",
+            "",
+            request="",
+            matches_skills=False,
+            person_sent=False,
+            fresh=False,
+        )
+        dropped = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == store_admission.logger.name
+            and "Kept requests for continuation lessons" in record.getMessage()
+        ]
+
+        assert builder._lesson_queries_dropped == 1
+        assert len(dropped) == 1
+        assert "secret request" not in dropped[0] and "asked-" not in dropped[0]
+        assert kept == ""
 
 
 def make_builder(store: VectorMemoryStore, tmp_path: Path) -> ContextBuilder:

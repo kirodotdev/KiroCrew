@@ -389,9 +389,6 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 + _cap_hint
                 + " Validate all results before declaring the user task complete."
                 " Follow the returned parent-work boundary; do not poll or duplicate child work."
-                " If result batches from a previous spawn are still arriving,"
-                " do not start a new spawn until all of them have been"
-                " delivered and processed."
                 " A shared-session spawn costs about 200ms and little memory; a per-spawn"
                 " model or reasoning_effort can run each subagent in its own process"
                 " (~3-5s, ~0.55 GB), so check resource_status before a wide wave."

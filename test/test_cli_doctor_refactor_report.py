@@ -124,11 +124,13 @@ _FAMILY_ONLY = {
 
 _GATED_OFF = frozenset({"kirocrew-computer"})
 _KIRO = "/opt/kiro/bin/kiro-cli"
-#: What follows a kiro-cli version inside the tested range, and the engine row the
-#: KAS relay route adds under it.
+#: What follows a kiro-cli version inside the tested range.
 _TESTED = " (tested range 2.27.0 to 3.x)"
-_ENGINE_ROW = "               KAS engine: 0.66.40 (unpacked by this kiro-cli for its relay)\n"
-_KIRO_ROWS = f"  kiro-cli:    ✅ kiro-cli 3.1.0{_TESTED}\n{_ENGINE_ROW}"
+#: The Connectivity row of a Kiro CLI role: the version the launcher answers.
+_KIRO_ROWS = f"  kiro-cli:    ✅ kiro-cli 3.1.0{_TESTED}\n"
+#: The Connectivity row of the default host: KAS runs Kiro Crew's own engine, so
+#: the row names that engine and never spawns kiro-cli.
+_ENGINE_ROWS = "  engine:      ⏭  no KAS bundle installed (see the KAS backend section)\n"
 
 
 #: Where a section's signature puts the shared ``issues`` list, for the ones that do
@@ -208,14 +210,16 @@ class _Host:
         # A test run from an agent's shell is itself confined: pin the vantage.
         mp.setattr(confinement, "_doctor_vantage_confined", lambda: False)
         mp.setattr(cli_doctor, "resolve_kiro_cli", lambda: self.kiro)
+        # The engine KAS runs: none installed, whatever an engine root on this
+        # host or an earlier test in this worker holds.
+        mp.setattr(cli_doctor.kas_bundle, "installed_bundle", lambda *a, **k: None)
+        mp.setattr(cli_doctor.kas_bundle, "installed_engine_label", lambda: None)
         mp.setattr(cli_doctor.shutil, "which", lambda name, **_kw: self.which.get(name))
         mp.setattr(cli_doctor.gateway_lock, "lock_holder", self._lock_holder)
         mp.setattr(
             cli_doctor, "derive_capability", lambda: SimpleNamespace(managed_by=self.managed_by)
         )
         mp.setattr(cli_doctor.subprocess, "run", self._run)
-        # The relay's engine is read from kiro-cli's own data directory on this host.
-        mp.setattr(kiro_cli_release, "kas_relay_engine_version", self._relay_engine_version)
         mp.setattr(cli_doctor.urllib.request, "urlopen", self._urlopen)
         mp.setattr(loopback_http, "loopback_urlopen", self._urlopen)
         mp.setattr(services, "_direct_urlopen", self._urlopen)
@@ -306,7 +310,6 @@ class _Host:
             mp.setattr(cli_doctor, name, self._marker(name))
 
         self.kiro: str | None = _KIRO
-        self.relay_engine: tuple[int, int, int] | None = (0, 66, 40)
         self.gateway_pid: int | str | None = None
         self.managed_by = "wheel"
         self.ctx = SimpleNamespace(
@@ -357,10 +360,6 @@ class _Host:
     def _model_pins(self, project_dir=None, provider="acp"):
         self.calls.append(("_agent_spec_model_problems", (), {"project_dir": project_dir}))
         return self.pins
-
-    def _relay_engine_version(self, cli):
-        self.calls.append(("kas_relay_engine_version", (cli,), {}))
-        return self.relay_engine
 
     def _run(self, argv, *args, **kwargs):
         key = tuple(str(part) for part in argv)
@@ -538,13 +537,16 @@ Loop-stall Crash Dumps
   <<_doctor_session_tree_checkpoint>>
 
 Connectivity
-  kiro-cli:    ✅ kiro-cli 3.1.0 (tested range 2.27.0 to 3.x)
-               KAS engine: 0.66.40 (unpacked by this kiro-cli for its relay)
+  engine:      ⏭  no KAS bundle installed (see the KAS backend section)
   <<_doctor_kiro_chat_delegate>>
   gateway:     ⏹  not running
 
 ✅ Kiro Crew is ready!
 """
+
+#: The same host with the Kiro CLI backend selected for both roles: its
+#: Connectivity row asks the launcher for its version.
+_READY_KIRO = _READY.replace(_ENGINE_ROWS, _KIRO_ROWS)
 
 
 def _ready(host: _Host) -> None:
@@ -619,41 +621,49 @@ def _run_with_launch_failure(host, capsys, failure: BaseException) -> tuple[str,
         pytest.fail(f"doctor raised {exc!r} instead of printing the kiro-cli row")
 
 
-@_LAUNCH_FAILURES
-def test_a_kiro_cli_no_selected_route_runs_is_a_warning_row_and_doctor_passes(
-    host, capsys, failure: BaseException, reason: str
+@pytest.mark.parametrize(
+    "member_backend", ["claude", ACP_BACKEND_KAS], ids=["claude-member", "kas-member"]
+)
+def test_a_kiro_cli_no_selected_route_runs_is_never_launched_and_doctor_passes(
+    host, capsys, member_backend: str
 ) -> None:
+    """A launcher left on PATH that no role runs is reported, never executed.
+
+    No ``--version`` answer is pinned, so a spawn fails the run as an unpinned
+    command: a stale launcher that hangs cannot hold doctor for the timeout.
+    """
     _ready(host)
     host.cfg.agent.acp_backend = "claude"
-    host.cfg.agent.member_acp_backend = "claude"
+    host.cfg.agent.member_acp_backend = member_backend
+    host.runs.pop((_KIRO, "--version"), None)
 
-    out, code = _run_with_launch_failure(host, capsys, failure)
+    out, code = host.run(capsys)
 
-    row = f"  kiro-cli:    ⚠  {reason} (optional backend)\n"
-    assert out == _READY.replace(_KIRO_ROWS, row)
+    if member_backend == ACP_BACKEND_KAS:
+        # KAS crewmates run Crew's own engine: the engine row reports it, as on a
+        # KAS main, and kiro-cli is still never launched.
+        assert out == _READY
+    else:
+        row = "  kiro-cli:    ⏭  not probed (no selected backend runs it)\n"
+        assert out == _READY.replace(_ENGINE_ROWS, row)
     assert code is None
 
 
 @pytest.mark.parametrize(
-    ("backend", "member_backend", "relay_entry"),
+    ("backend", "member_backend"),
     [
-        (ACP_BACKEND_KIRO, "claude", None),
-        ("claude", ACP_BACKEND_KIRO, None),
-        # Relay KAS with no vault-named sibling enters through the launcher.
-        (ACP_BACKEND_KAS, "claude", None),
-        # The Kiro CLI role still runs the launcher beside a relay sibling.
-        (ACP_BACKEND_KIRO, ACP_BACKEND_KAS, "/opt/kiro/bin/kiro-cli-chat"),
+        (ACP_BACKEND_KIRO, "claude"),
+        ("claude", ACP_BACKEND_KIRO),
+        (ACP_BACKEND_KIRO, ACP_BACKEND_KAS),
     ],
 )
 @_LAUNCH_FAILURES
 def test_a_kiro_cli_a_selected_route_runs_is_an_issue_and_doctor_still_summarizes(
-    host, capsys, monkeypatch, backend, member_backend, relay_entry, failure, reason
+    host, capsys, backend, member_backend, failure, reason
 ) -> None:
     _ready(host)
     host.cfg.agent.acp_backend = backend
     host.cfg.agent.member_acp_backend = member_backend
-    host.cfg.agent.kas_bundle = False
-    monkeypatch.setattr(services, "kas_relay_entry", lambda kiro: relay_entry)
 
     out, code = _run_with_launch_failure(host, capsys, failure)
 
@@ -662,20 +672,27 @@ def test_a_kiro_cli_a_selected_route_runs_is_an_issue_and_doctor_still_summarize
     assert code == 1
 
 
+@pytest.mark.parametrize("kas_bundle", [False, True])
 @_LAUNCH_FAILURES
-def test_relay_kas_through_a_vault_named_sibling_keeps_the_launcher_optional(
-    host, capsys, monkeypatch, failure: BaseException, reason: str
+def test_a_kas_host_never_launches_kiro_cli_whatever_kas_bundle_says(
+    host, capsys, kas_bundle: bool, failure: BaseException, reason: str
 ) -> None:
+    """KAS runs Kiro Crew's own engine, so a broken launcher is never asked."""
     _ready(host)
     host.cfg.agent.acp_backend = ACP_BACKEND_KAS
     host.cfg.agent.member_acp_backend = "claude"
-    host.cfg.agent.kas_bundle = False
-    monkeypatch.setattr(services, "kas_relay_entry", lambda kiro: "/opt/kiro/bin/kiro-cli-chat")
+    host.cfg.agent.kas_bundle = kas_bundle
 
     out, code = _run_with_launch_failure(host, capsys, failure)
 
-    assert f"  kiro-cli:    ⚠  {reason} (optional backend)\n" in out
+    assert out == _READY
+    assert reason not in out
     assert code is None
+
+
+def _kiro_roles(host: _Host) -> None:
+    host.cfg.agent.acp_backend = ACP_BACKEND_KIRO
+    host.cfg.agent.member_acp_backend = ACP_BACKEND_KIRO
 
 
 @pytest.mark.parametrize("version", ["4.0.0", "2.26.9"], ids=["newer", "older"])
@@ -683,6 +700,7 @@ def test_a_kiro_cli_outside_the_tested_range_is_a_warning_row_and_doctor_passes(
     host, capsys, version: str
 ) -> None:
     _ready(host)
+    _kiro_roles(host)
     host.runs[(_KIRO, "--version")] = _done(f"kiro-cli {version}\n")
 
     out, code = host.run(capsys)
@@ -690,53 +708,43 @@ def test_a_kiro_cli_outside_the_tested_range_is_a_warning_row_and_doctor_passes(
     # The row carries the notice a new chat shows, in the chat's own words.
     notice = kiro_cli_release.kiro_cli_untested_version_notice(version)
     assert notice.startswith(f"kiro-cli {version} is outside the tested range 2.27.0 to 3.x")
-    rows = (
-        f"  kiro-cli:    ✅ kiro-cli {version}{_TESTED}\n{_ENGINE_ROW}               ⚠  {notice}\n"
-    )
-    assert out == _READY.replace(_KIRO_ROWS, rows)
+    rows = f"  kiro-cli:    ✅ kiro-cli {version}{_TESTED}\n               ⚠  {notice}\n"
+    assert out == _READY_KIRO.replace(_KIRO_ROWS, rows)
     assert code is None
 
 
 def test_a_kiro_cli_inside_the_tested_range_shows_the_range_and_no_warning(host, capsys) -> None:
     _ready(host)
+    _kiro_roles(host)
     host.runs[(_KIRO, "--version")] = _done("kiro-cli 3.6.0\n")
 
     out, code = host.run(capsys)
 
-    assert out == _READY.replace("kiro-cli 3.1.0", "kiro-cli 3.6.0")
-    assert host.called("kas_relay_engine_version")[0] == ((3, 6, 0),)
+    assert out == _READY_KIRO.replace("kiro-cli 3.1.0", "kiro-cli 3.6.0")
     assert code is None
 
 
 def test_a_kiro_cli_version_that_does_not_parse_keeps_the_bare_row(host, capsys) -> None:
     _ready(host)
+    _kiro_roles(host)
     host.runs[(_KIRO, "--version")] = _done("kiro-cli (dev build)\n")
 
     out, code = host.run(capsys)
 
-    assert out == _READY.replace(_KIRO_ROWS, "  kiro-cli:    ✅ kiro-cli (dev build)\n")
-    assert code is None
-
-
-def test_a_relay_engine_that_cannot_be_read_says_so_and_doctor_passes(host, capsys) -> None:
-    _ready(host)
-    host.relay_engine = None
-
-    out, code = host.run(capsys)
-
-    assert out == _READY.replace("KAS engine: 0.66.40", "KAS engine: version not read")
+    assert out == _READY_KIRO.replace(_KIRO_ROWS, "  kiro-cli:    ✅ kiro-cli (dev build)\n")
     assert code is None
 
 
 def test_a_host_whose_roles_run_no_kas_relay_gets_no_engine_row(host, capsys) -> None:
     _ready(host)
-    host.cfg.agent.acp_backend = ACP_BACKEND_KIRO
-    host.cfg.agent.member_acp_backend = ACP_BACKEND_KIRO
+    _kiro_roles(host)
 
     out, _code = host.run(capsys)
 
     assert f"  kiro-cli:    ✅ kiro-cli 3.1.0{_TESTED}\n  <<_doctor_kiro_chat_delegate>>\n" in out
     assert "KAS engine" not in out
+    # Doctor has no reader of a relay engine kiro-cli unpacked: no route runs it.
+    assert not hasattr(kiro_cli_release, "kas_relay_engine_version")
 
 
 @pytest.mark.parametrize(
@@ -746,7 +754,7 @@ def test_a_host_whose_roles_run_no_kas_relay_gets_no_engine_row(host, capsys) ->
         ("claude", ACP_BACKEND_KIRO, False, True),
         # The main role on Crew's own engine does not cover a Bot role on Kiro CLI.
         (ACP_BACKEND_KAS, ACP_BACKEND_KIRO, True, True),
-        # Relay KAS is not counted: with no kiro-cli its spawn takes Crew's own engine.
+        # KAS is not counted: it runs Crew's own engine, whatever kas_bundle says.
         ("claude", ACP_BACKEND_KAS, False, False),
     ],
 )
@@ -766,7 +774,10 @@ def test_a_missing_kiro_cli_is_an_issue_only_when_a_selected_kiro_cli_role_runs_
         assert out.endswith("❌ Fix these issues: kiro-cli not found\n")
         assert code == 1
     else:
-        assert "  kiro-cli:    ⏭  not found (the default agent backend)\n" in out
+        assert (
+            "  kiro-cli:    ⏭  not installed; not needed (KAS runs Kiro Crew's own engine bundle)\n"
+            in out
+        )
         assert code is None
 
 
@@ -790,8 +801,7 @@ Kiro Crew Doctor 👻
 Platform
   edition:     ❌ composition failed: companion missing
 Dependencies
-  kiro-cli:    ⏭  not found (the default agent backend)
-               Install kiro-cli per its docs, then: kiro-cli login
+  kiro-cli:    ⏭  not installed; not needed (no selected harness runs it)
   <<_doctor_claude_backend>>
   <<_doctor_codex_backend>>
   <<_doctor_agent_auth>>
@@ -944,6 +954,10 @@ def test_a_broken_host_reports_every_issue_in_order_and_exits_one(
     root.mkdir()
     host = _Host(root, monkeypatch)
     host.kiro = None
+    # A role that runs Node from PATH, so the old Node below is a fault: the default
+    # KAS backend runs its engine bundle's own Node instead.
+    host.cfg.agent.acp_backend = "claude"
+    host.cfg.agent.member_acp_backend = "claude"
     # A git checkout without git, and a running gateway without its agent spec:
     # both are real faults, so both rows stay red.
     host.managed_by = cli_doctor.MANAGED_BY_GIT
@@ -1102,42 +1116,34 @@ def test_slack_and_cloud_transcription_rows(host, capsys) -> None:
     ("backend", "member_backend", "kas_bundle", "required"),
     [
         (ACP_BACKEND_KIRO, "claude", False, True),
-        (ACP_BACKEND_KAS, "claude", False, True),
+        # KAS runs Kiro Crew's own engine, never kiro-cli-chat, whatever a saved
+        # agent.kas_bundle says.
+        (ACP_BACKEND_KAS, "claude", False, False),
         (ACP_BACKEND_KAS, ACP_BACKEND_KAS, True, False),
         ("claude", "claude", False, False),
-        # Crewmate DM sessions run on member_acp_backend, so a relay-served KAS
-        # there needs kiro-cli-chat even when the main backend does not.
-        ("claude", ACP_BACKEND_KAS, False, True),
+        ("claude", ACP_BACKEND_KAS, False, False),
         ("claude", ACP_BACKEND_KAS, True, False),
         # The loader resolves member_acp_backend through the selection gate, so
         # an unservable crewmate pick arrives here as the Kiro CLI floor.
         ("claude", ACP_BACKEND_KIRO, False, True),
         ("claude", ACP_BACKEND_KIRO, True, True),
-        # Mixed selection: both the launcher's delegate and the relay entry run.
         (ACP_BACKEND_KIRO, ACP_BACKEND_KAS, False, True),
     ],
 )
 def test_chat_delegate_row_is_fatal_only_for_a_harness_that_spawns_kiro_cli(
-    host, capsys, monkeypatch, backend, member_backend, kas_bundle, required
+    host, capsys, backend, member_backend, kas_bundle, required
 ) -> None:
     _ready(host)
     host.cfg.agent.acp_backend = backend
     host.cfg.agent.member_acp_backend = member_backend
     host.cfg.agent.kas_bundle = kas_bundle
-    entry = "/opt/kiro/bin/kiro-cli-chat"
-    monkeypatch.setattr(services, "kas_relay_entry", lambda kiro: entry)
 
     host.run(capsys)
 
     args, kwargs = host.called("_doctor_kiro_chat_delegate")
     assert args[0] == _KIRO
-    # The vault-signed relay entry is passed whenever relay KAS is selected for
-    # either role, including next to the Kiro CLI backend, so both binaries a
-    # mixed selection runs are probed.
-    relay_role = not kas_bundle and ACP_BACKEND_KAS in (backend, member_backend)
     assert kwargs == {
         "required": required,
-        "relay_entry": entry if relay_role else None,
         "kiro_role": ACP_BACKEND_KIRO in (backend, member_backend),
     }
 
@@ -1146,10 +1152,10 @@ def test_chat_delegate_row_is_fatal_only_for_a_harness_that_spawns_kiro_cli(
     ("backend", "member_backend", "kas_bundle", "required"),
     [
         (ACP_BACKEND_KIRO, "claude", False, True),
-        (ACP_BACKEND_KAS, "claude", False, True),
+        (ACP_BACKEND_KAS, "claude", False, False),
         (ACP_BACKEND_KAS, ACP_BACKEND_KAS, True, False),
         ("claude", "claude", False, False),
-        ("claude", ACP_BACKEND_KAS, False, True),
+        ("claude", ACP_BACKEND_KAS, False, False),
         ("claude", ACP_BACKEND_KIRO, True, True),
     ],
 )
@@ -1339,7 +1345,7 @@ def test_bundle_route_without_node_on_path_reads_the_bundles_node(
     _ready(host)
     host.kiro = None
     del host.which["node"]
-    monkeypatch.setattr(cli_doctor.kas_bundle, "kas_bundle_route", lambda: True)
+    monkeypatch.setattr(cli_doctor.kas_bundle, "kas_selected_for_a_role", lambda: True)
     monkeypatch.setattr(
         cli_doctor.kas_bundle,
         "installed_bundle",
@@ -1368,7 +1374,7 @@ def test_bundle_route_judges_an_old_node_by_every_selected_role(
     host.runs[("/usr/bin/node", "-v")] = _done("v18.19.0\n")
     host.cfg.agent.acp_backend = ACP_BACKEND_KAS
     host.cfg.agent.member_acp_backend = member_backend
-    monkeypatch.setattr(cli_doctor.kas_bundle, "kas_bundle_route", lambda: True)
+    monkeypatch.setattr(cli_doctor.kas_bundle, "kas_selected_for_a_role", lambda: True)
     monkeypatch.setattr(
         cli_doctor.kas_bundle,
         "installed_bundle",

@@ -1,8 +1,8 @@
 """KAS-native background jobs: the setting, which sessions get it, and the frames it brings.
 
 With the ``kas_background_jobs`` Feature Preview on, a person's own dashboard chat, a
-dispatched worker or a conductor on Kiro Agent (KAS) (:data:`JOB_CHAT_KINDS`), and a
-Bot's own thread (:func:`is_bot_thread`), starts
+dispatched worker, a conductor or a native Slack thread on Kiro Agent (KAS)
+(:data:`JOB_CHAT_KINDS`), and a Bot's own thread (:func:`is_bot_thread`), starts
 with ``universalBackgroundTool`` on and ``autoMoveToBackground`` on
 (``_meta.kiro.settings``, :func:`jobs_settings`): a long tool call moves to a job when
 the turn stops waiting for it, and when the job ends KAS starts a turn of its own on the
@@ -112,6 +112,7 @@ CHAT_WORKER = bt.CHAT_WORKER
 CHAT_CONDUCTOR = bt.CHAT_CONDUCTOR
 CHAT_BOT = bt.CHAT_BOT
 CHAT_CHANNEL = bt.CHAT_CHANNEL
+CHAT_SLACK_THREAD = bt.CHAT_SLACK_THREAD
 CHAT_CRON = bt.CHAT_CRON
 CHAT_SUBAGENT = bt.CHAT_SUBAGENT
 CHAT_OTHER = bt.CHAT_OTHER
@@ -222,12 +223,13 @@ def note_drained(session_id: str, frames: list[Any]) -> None:
         logger.debug("drained KAS frames not recorded", exc_info=True)
 
 
-def _is_turn_end(msg: Any) -> bool:
-    """Whether *msg* is a ``turn_end`` boundary."""
+def is_turn_end(msg: Any) -> bool:
+    """Whether *msg* is a ``turn_end`` boundary (any turn's, any stop reason)."""
     from kiro_crew.acp import kas_wire
 
     params = getattr(msg, "params", None)
-    boundary = kas_wire.turn_boundary(params.get("update") if isinstance(params, dict) else None)
+    update = params.get("update") if isinstance(params, dict) else None
+    boundary = kas_wire.turn_boundary(update) if isinstance(update, dict) else None
     return boundary is not None and boundary[0] == kas_wire.KIND_TURN_END
 
 
@@ -277,16 +279,21 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             if reason is not None:
                 bt.STORE.note_wake_reason(session_id, reason)
             return False
-        if _is_turn_end(msg):
+        if is_turn_end(msg):
             bt.STORE.note_turn_end(session_id, msg)
+            bt.STORE.note_wake_running(session_id, False)
             return False
         start = _turn_start_of(msg)
         if start == "wake":
-            bt.STORE.note_wake_start(session_id, msg)
+            if bt.STORE.note_wake_start(session_id, msg):
+                # From here the engine runs a turn no message opened, whoever reads
+                # it: the owner-data gate reads this (``dashboard.shared_turn``).
+                bt.STORE.note_wake_running(session_id, True)
         elif start == "prompt":
             # A prompt's turn reads any wake still queued as its own (the pre-turn
             # drain hands it the pending turn's frames), so no queued origin is left.
             bt.STORE.note_prompt_start(session_id)
+            bt.STORE.note_wake_running(session_id, False)
     except Exception:  # noqa: BLE001 -- a record is a view; the frame must still route
         logger.debug("KAS job frame not recorded", exc_info=True)
     finally:

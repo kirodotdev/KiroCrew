@@ -45,6 +45,22 @@ def trust_reaches_subagents(slot: Any) -> bool:
     return not running_asks_nobody(slot)
 
 
+def session_trust_writes_auto(state: Any, session: str) -> bool:
+    """Whether a slot on *session* holds a Trust that writes its stored ``"auto"``.
+
+    The Trust half of what ``sync_session_policies`` writes for *session*
+    (:func:`trust_reaches_subagents`), read by ``chat_yolo.refuses_auto``, so a mask
+    on the chat's own YOLO does not refuse the ``"auto"`` its Trust also wrote.
+    """
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    return any(
+        trust_reaches_subagents(slot)
+        for slot in list(state._slots.values())
+        if effective_session_key(slot) == session
+    )
+
+
 def trust_carries(slot: Any) -> bool:
     """Whether *slot*'s ``_trust`` passes to the new sessions, forks and workflows it starts.
 

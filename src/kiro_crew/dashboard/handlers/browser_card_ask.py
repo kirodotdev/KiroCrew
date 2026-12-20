@@ -39,9 +39,14 @@ which every call reaches:
   session, was opened for this exact call (op and arguments, by digest), and was
   answered Allow; the ask is then spent, so one answer runs one call;
 * where nobody can answer (no dashboard slot, no open window, a Crew Mode worker),
-  the call is refused; a sub-agent run's refusal (a ``subagent:`` key) says no
-  mode lifts it and to report the step to whoever started the run
-  (:data:`RUN_TEXT`);
+  the call is refused; an open Task Runner result chat (``task-review-<token>`` on
+  its ``taskrunner:<task>:chat:<token>`` key) and an open workflow result tab
+  (``workflow-<run>`` on its closed chat's ``dashboard:<chat>`` key) are named
+  apart from the key folded by ``dashboard_slot_key``, so this lookup finds no
+  slot for either and both are refused on purpose: whether a result tab may
+  raise this approval card is the owner's decision. A sub-agent run's refusal (a
+  ``subagent:`` key) says no mode lifts it and to report the step to whoever
+  started the run (:data:`RUN_TEXT`);
 * the card shows the whole call (the script and the tab it runs in, the DevTools
   method and its params, the address with its query and headers, or the files), redacted as every question card is,
   so a call too long to show is refused rather than cut.
@@ -483,6 +488,10 @@ async def open_card(
     from kiro_crew.dashboard.handlers.ask_question import _crew_worker_refusal
 
     slots = getattr(state, "_slots", None)
+    # The lookup folds the session key, so an open Task Runner result chat
+    # (``task-review-<token>``) and a workflow result tab (``workflow-<run>``)
+    # name no slot and are refused below. That refusal is intended: whether a
+    # result tab may raise this approval card is the owner's decision.
     slot_key = dashboard_slot_key(session_key) if session_key.startswith("dashboard:") else ""
     if not slot_key or not isinstance(slots, dict) or slot_key not in slots:
         return harness_ops.refusal("needs_person", RUN_TEXT if run else NOBODY_TEXT)
@@ -493,7 +502,7 @@ async def open_card(
             "does not put cards in front of the user: report a question to your "
             "conductor instead",
         )
-    if _arrived_asking_nobody(request):
+    if arrived_asking_nobody(request):
         # A Bot's job wake when this request arrived (``open_agent_ask`` reads it now).
         return harness_ops.refusal("needs_person", NOBODY_TEXT)
     ask_id = uuid.uuid4().hex
@@ -541,13 +550,13 @@ def asks_nobody(state: Any, session_key: str, request: Any = None) -> bool:
     """
     from kiro_crew.dashboard.background_tasks import slot_asks_nobody, wake_waits
 
-    if _arrived_asking_nobody(request):
+    if arrived_asking_nobody(request):
         return True
     slot = _person_slot(state, session_key)
     return slot is not None and (slot_asks_nobody(slot) or wake_waits(state, slot))
 
 
-def _arrived_asking_nobody(request: Any) -> bool:
+def arrived_asking_nobody(request: Any) -> bool:
     """Whether *request* arrived from a turn that asks nobody (:func:`note_arrival`)."""
     try:
         return request is not None and request.get(WAKE_AT_ARRIVAL) is True

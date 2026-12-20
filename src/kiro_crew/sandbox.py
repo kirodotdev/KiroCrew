@@ -4,8 +4,8 @@ Hides sensitive credential paths from the kiro-cli subprocess tree using
 platform-native isolation, per tier:
 
 - ``standard`` (what the default ``"auto"`` resolves to) masks ``~/.gnupg``,
-  ``~/.docker``, ``~/.azure``, ``~/.config/gcloud``, the crew vault and the
-  governance cache -- and DELIBERATELY leaves ``~/.aws``, ``~/.ssh`` and
+  ``~/.docker``, ``~/.azure``, ``~/.config/gcloud``, the crew vault, the
+  governance cache and the desktop app's cookie jar -- and DELIBERATELY leaves ``~/.aws``, ``~/.ssh`` and
   ``~/.kube`` visible so the aws CLI, ``credential_process``, git-over-SSH and
   kubectl keep working inside the agent (see ``_STANDARD_DIRS``). The file
   tools still refuse those paths through ``is_sensitive_path``; a spawned
@@ -86,6 +86,7 @@ from kiro_crew.constants import (  # noqa: F401
 from kiro_crew.identity_stores import AUTH_SQLITE_DB, AUTH_SQLITE_SIDECAR_SUFFIXES  # noqa: F401
 from kiro_crew.pinned_fs import fd_real_path  # noqa: F401
 from kiro_crew.platform import current_context  # noqa: F401
+from kiro_crew.security.paths_lists import _DESKTOP_COOKIE_DIRS  # noqa: F401
 from kiro_crew.terminal_safe import safe_terminal_line  # noqa: F401
 
 try:
@@ -366,6 +367,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _user_bus_socket_paths,
         _user_slice_controllers_path,
         _warn_cgroup_unavailable,
+        expire_cgroup_scope_probe,
     )
     from kiro_crew.sandbox_delegation import (  # noqa: F401
         _CONNECT_HELPER_WORKSPACE,
@@ -539,6 +541,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SHIM_CHDIR_FLAG,
         _SHIM_CLOSE_FDS_FLAG,
         _SHIM_CTTY_FD_FLAG,
+        _SHIM_GROUP_ANCHOR_FD_FLAG,
         _SHIM_NICE_FLAG,
         _SHIM_SETSID_FLAG,
         _SHIM_UNAVAILABLE_LOGGED,

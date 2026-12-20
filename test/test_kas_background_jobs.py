@@ -47,6 +47,7 @@ def test_the_setting_is_stated_on_or_off_never_left_out():
         ("dashboard:chat-1", "default", True),
         ("dashboard_chat-1", "kirocrew", True),
         ("cron:nightly", "default", False),
+        # A native Slack thread no typed turn recorded as unbound: a channel's session.
         ("slack:123.4", "default", False),
         ("subagent:abc", "default", False),
         ("dashboard:chat-1", "kirocrew-worker", True),
@@ -54,8 +55,16 @@ def test_the_setting_is_stated_on_or_off_never_left_out():
     ],
 )
 def test_a_plain_chat_a_worker_and_a_conductor_get_jobs(key, agent, expected):
-    # Every kind of chat: test_kas_background_jobs_workers.py.
+    # Every kind of chat: test_kas_background_jobs_workers.py and
+    # test_kas_background_jobs_one_classifier.py.
     assert jobs.chat_gets_jobs(key, agent) is expected
+
+
+def test_a_native_slack_thread_its_typed_turn_ran_unbound_gets_jobs(monkeypatch):
+    monkeypatch.setattr(bt, "_SLACK_BINDINGS", {})
+    bt.note_slack_binding("slack:123.4", bound=False)
+    assert jobs.chat_kind("slack:123.4", "default") == jobs.CHAT_SLACK_THREAD
+    assert jobs.chat_gets_jobs("slack:123.4", "default") is True
 
 
 def test_a_conductor_chat_gets_jobs(monkeypatch):

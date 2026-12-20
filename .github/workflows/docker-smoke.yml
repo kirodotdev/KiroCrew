@@ -9,12 +9,12 @@ name: Docker Smoke Test
 #      (an unauthenticated protected call is rejected),
 #   3. the unauthenticated liveness probe (/api/health) works — the image
 #      HEALTHCHECK depends on it,
-#   4. kiro-cli is installed and runnable inside the image,
+#   4. the image carries no kiro-cli,
 #   5. channel credentials passed as container env are moved into the data
 #      home's .env and scrubbed from every long-lived process environ,
-#   6. the default image carries no KAS engine, and a BUNDLE_KAS=1 build
-#      stages the pinned one where `docker exec ... kirocrew kas status`
-#      finds it.
+#   6. the default image stages the pinned KAS engine where
+#      `docker exec ... kirocrew kas status` finds it, and a BUNDLE_KAS=0
+#      build carries none.
 #
 # amd64-only and load-to-daemon (no push, no registry, no credentials):
 # multi-arch assembly is the publish lane's job; this check verifies the
@@ -169,14 +169,14 @@ jobs:
           '
           echo "Credential scrub: OK (.env populated, no resident environ copy)"
 
-      - name: Assert kiro-cli present and container healthy
+      - name: Assert no kiro-cli and container healthy
         run: |
           set -euo pipefail
-          docker exec smoke kiro-cli --version
+          # Every chat runs Kiro Crew's own engine: no kiro-cli binary may
+          # resolve anywhere on the image's PATH.
+          docker exec smoke sh -c '! command -v kiro-cli && ! command -v kiro-cli-chat' || {
+            echo "::error::the image still carries kiro-cli"; exit 1; }
           docker exec smoke kirocrew --version
-          # Supply-chain audit record: the resolved (checksum-verified)
-          # kiro-cli version must be recorded in the image.
-          docker exec smoke cat /usr/local/share/kirocrew/kiro-cli-version
           # Wait out the HEALTHCHECK start period, then require "healthy".
           for i in $(seq 1 12); do
             HEALTH=$(docker inspect --format '{{.State.Health.Status}}' smoke)
@@ -205,35 +205,33 @@ jobs:
             echo "::error::env var overrode the baked stamp (got '${SPOOFED}')"; exit 1; }
           echo "env-var override correctly ignored"
 
-      - name: Assert the default image carries no KAS engine
+      - name: Assert the default image carries the pinned KAS engine
         run: |
           set -euo pipefail
-          # BUNDLE_KAS defaults to 0 while the route is in shadow testing, so the
-          # default image's bundled root is an empty directory and nothing reads
-          # as built in.
-          docker exec smoke sh -c 'test -d "$KIROCREW_BUNDLED_KAS_DIR" && test -z "$(ls -A "$KIROCREW_BUNDLED_KAS_DIR")"'
-          if docker exec smoke kirocrew kas status | grep -F "(built into the app)"; then
-            echo "::error::the default image reports a bundled KAS engine"; exit 1
-          fi
-          echo "default image: no bundled KAS engine"
-
-      # The opt-in bake, built on top of the layers the default build cached:
-      # only the KAS step and what follows it run again. It fetches the pinned
-      # engine from the project's CDN and checks it against the release's pin.
-      # Read back through `docker exec`, which skips the entrypoint, so the
-      # image ENV is what has to carry the root.
-      - name: Build with the KAS engine baked in and read it back
-        run: |
-          set -euo pipefail
-          docker build --build-arg BUNDLE_KAS=1 -f docker/Dockerfile -t kirocrew-smoke:kas .
-          docker run -d --name smoke-kas kirocrew-smoke:kas
-          STATUS=$(docker exec smoke-kas kirocrew kas status)
+          # BUNDLE_KAS defaults to 1: the image ships Kiro Crew's own engine, so
+          # the first chat downloads nothing. Read back through `docker exec`,
+          # which skips the entrypoint, so the image ENV is what has to carry
+          # the root.
+          STATUS=$(docker exec smoke kirocrew kas status)
           echo "${STATUS}"
           echo "${STATUS}" | grep -F "(built into the app)" || {
-            echo "::error::the BUNDLE_KAS=1 image does not report its baked KAS engine"; exit 1; }
+            echo "::error::the default image does not report its baked KAS engine"; exit 1; }
           echo "${STATUS}" | grep -F "engine: /usr/local/share/kirocrew/kas/" || {
             echo "::error::the baked KAS engine is not read from /usr/local/share/kirocrew/kas"; exit 1; }
-          docker rm -f smoke-kas
+
+      # The opt-out build, on top of the layers the default build cached: only
+      # the KAS step and what follows it run again. Its bundled root must be an
+      # empty directory, so nothing reads as built in.
+      - name: Build without the KAS engine and read the empty root back
+        run: |
+          set -euo pipefail
+          docker build --build-arg BUNDLE_KAS=0 -f docker/Dockerfile -t kirocrew-smoke:small .
+          docker run -d --name smoke-small kirocrew-smoke:small
+          docker exec smoke-small sh -c 'test -d "$KIROCREW_BUNDLED_KAS_DIR" && test -z "$(ls -A "$KIROCREW_BUNDLED_KAS_DIR")"'
+          if docker exec smoke-small kirocrew kas status | grep -F "(built into the app)"; then
+            echo "::error::the BUNDLE_KAS=0 image reports a bundled KAS engine"; exit 1
+          fi
+          docker rm -f smoke-small
           docker image ls kirocrew-smoke
 
       - name: Container logs (post-mortem aid)
@@ -243,7 +241,7 @@ jobs:
   # The publish lane builds linux/amd64 AND linux/arm64; the smoke job above
   # only exercises amd64. This job builds (no run — QEMU can't meaningfully
   # boot the gateway) the arm64 image so architecture-specific failures in
-  # the kiro-cli manifest selection, per-arch zip download, and installer
+  # the KAS engine's per-arch bundle, its Node probe and the wheel install
   # surface on the PR instead of at publish time. Parallel to the smoke job.
   arm64-build:
     name: Build image (arm64 cross-build)
@@ -294,7 +292,7 @@ jobs:
       - name: Build image (arm64, no load)
         run: |
           set -euo pipefail
-          # Build-only: RUN steps (kiro-cli arm64 zip + sha256 verify +
-          # install.sh, pip install of the wheel) execute under emulation,
-          # which is the coverage this job exists for.
+          # Build-only: RUN steps (pip install of the wheel, the KAS engine's
+          # arm64 bundle with its sha256 checks and `node --version` probe)
+          # execute under emulation, which is the coverage this job exists for.
           docker buildx build --platform linux/arm64 -f docker/Dockerfile .

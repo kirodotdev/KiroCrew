@@ -41,9 +41,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 ENTRYPOINT = REPO_ROOT / "docker" / "entrypoint.sh"
 
 SEED_AUTO_JSON = {"agent": {"sandbox": "auto"}}
-SEED_CONSENT_JSON = {
-    "agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": True}
-}
+SEED_CONSENT_JSON = {"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": True}}
 
 
 def _write_stub(path: Path, body: str) -> None:
@@ -56,7 +54,9 @@ def _run_entrypoint(
     *args: str,
     probe_backend_available: bool = False,
     resolver_python: str | None = None,
+    verdict_python: str | None = None,
     extra_env: dict[str, str] | None = None,
+    command: str = "doctor",
 ) -> subprocess.CompletedProcess[str]:
     """Run the real entrypoint with fake ``kirocrew``/``python3``/``tini``
     on PATH.
@@ -68,7 +68,8 @@ def _run_entrypoint(
     throwaway ``$HOME``), while the sandbox probe (``detect_backend``)
     returns a scripted exit so posture tests are deterministic on any host.
     ``resolver_python`` overrides the resolver interpreter (e.g.
-    ``/usr/bin/false`` to simulate a broken install). The ``kirocrew`` shim
+    ``/usr/bin/false`` to simulate a broken install), and ``verdict_python`` the
+    interpreter of the ``KIRO_API_KEY`` verdict. The ``kirocrew`` shim
     dumps its inherited environment to ``$HOME/captured-env`` for
     credential-scrub assertions; the ``tini`` stub mirrors exec-through.
     """
@@ -80,12 +81,13 @@ def _run_entrypoint(
     )
     _write_stub(
         shim_dir / "python3",
-        '#!/bin/sh\n'
+        "#!/bin/sh\n"
         'case "${2:-}" in\n'
         '  *ensure_data_home*) exec "$ENTRYPOINT_TEST_REAL_PYTHON" "$@" ;;\n'
-        f'  *detect_backend*) exit {0 if probe_backend_available else 1} ;;\n'
+        f"  *detect_backend*) exit {0 if probe_backend_available else 1} ;;\n"
+        '  *container_api_key_verdict*) exec "$ENTRYPOINT_TEST_VERDICT_PYTHON" "$@" ;;\n'
         '  *) exec "$ENTRYPOINT_TEST_REAL_PYTHON" "$@" ;;\n'
-        'esac\n',
+        "esac\n",
     )
     _write_stub(
         shim_dir / "tini",
@@ -99,16 +101,18 @@ def _run_entrypoint(
         "PATH": f"{shim_dir}:{os.environ.get('PATH', '')}",
         "ENTRYPOINT_TEST_ENV_CAPTURE": str(home / "captured-env"),
         "ENTRYPOINT_TEST_REAL_PYTHON": resolver_python or sys.executable,
+        "ENTRYPOINT_TEST_VERDICT_PYTHON": verdict_python or sys.executable,
     }
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
         # "doctor" (any non-gateway arg) exercises the passthrough exec —
         # the seeding/sync logic is command-independent and runs first.
-        ["/bin/sh", str(ENTRYPOINT), "doctor", *args],
+        ["/bin/sh", str(ENTRYPOINT), command, *args],
         env=env,
         capture_output=True,
-        text=True, encoding="utf-8",
+        text=True,
+        encoding="utf-8",
         timeout=60,
         check=False,
     )
@@ -150,9 +154,9 @@ def test_first_run_without_backend_stays_fail_closed_without_consent(tmp_path: P
     )
     assert json.loads(config.read_text(encoding="utf-8")) == SEED_AUTO_JSON
     assert "DISABLED (fail-closed)" in result.stdout
-    assert "KIROCREW_ALLOW_UNSANDBOXED=1" in result.stdout, (
-        "the message must document the explicit consent path"
-    )
+    assert (
+        "KIROCREW_ALLOW_UNSANDBOXED=1" in result.stdout
+    ), "the message must document the explicit consent path"
 
 
 def test_first_run_without_backend_seeds_opt_out_with_explicit_consent(tmp_path: Path) -> None:
@@ -228,6 +232,256 @@ def test_existing_config_without_key_gets_note_but_no_write(tmp_path: Path) -> N
     assert "sandbox_allow_unsandboxed_exec is not set" in result.stdout
 
 
+def test_first_run_with_api_key_seeds_the_engine_key_sign_in(tmp_path: Path) -> None:
+    """The image has no kiro-cli, so KIRO_API_KEY reaches Kiro Crew's own engine
+    only with ``agent.kas_api_key_sign_in`` on; a first run seeds it beside the
+    sandbox posture, so a container started with the key signs in with it."""
+    result = _run_entrypoint(
+        tmp_path, probe_backend_available=True, extra_env={"KIRO_API_KEY": "test-key"}
+    )
+    assert result.returncode == 0, result.stderr
+    config = tmp_path / ".kiro" / "crew" / "config.json"
+    assert json.loads(config.read_text(encoding="utf-8")) == {
+        "agent": {"sandbox": "auto", "kas_api_key_sign_in": True}
+    }
+
+
+def test_first_run_without_backend_and_api_key_seeds_both(tmp_path: Path) -> None:
+    result = _run_entrypoint(
+        tmp_path,
+        probe_backend_available=False,
+        extra_env={"KIRO_API_KEY": "test-key", "KIROCREW_ALLOW_UNSANDBOXED": "1"},
+    )
+    assert result.returncode == 0, result.stderr
+    config = tmp_path / ".kiro" / "crew" / "config.json"
+    assert json.loads(config.read_text(encoding="utf-8")) == {
+        "agent": {
+            "sandbox": "auto",
+            "sandbox_allow_unsandboxed_exec": True,
+            "kas_api_key_sign_in": True,
+        }
+    }
+
+
+def test_existing_config_with_stored_api_key_gets_a_note_but_no_write(tmp_path: Path) -> None:
+    """An upgraded volume holds the key in .env from an earlier start and its own
+    config.json: name the setting, never write the operator's file."""
+    home_dir = tmp_path / ".kiro" / "crew"
+    home_dir.mkdir(parents=True)
+    (home_dir / ".env").write_text("KIRO_API_KEY=test-key\n", encoding="utf-8")
+    config = home_dir / "config.json"
+    config.write_text(
+        '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": false}}\n',
+        encoding="utf-8",
+    )
+    before = config.read_bytes()
+    result = _run_entrypoint(tmp_path, probe_backend_available=True)
+    assert result.returncode == 0, result.stderr
+    assert config.read_bytes() == before
+    assert "agent.kas_api_key_sign_in is not true" in result.stdout
+    assert "kirocrew config set agent.kas_api_key_sign_in true" in result.stdout
+
+
+@pytest.mark.parametrize(("value", "noted"), [("false", True), ("true", False)])
+def test_a_stored_key_switch_gets_the_note_only_while_it_is_off(
+    tmp_path: Path, value: str, noted: bool
+) -> None:
+    """A config that turns the switch off keeps the key unused, so it still gets the
+    note; one that turns it on needs none."""
+    home_dir = tmp_path / ".kiro" / "crew"
+    home_dir.mkdir(parents=True)
+    (home_dir / ".env").write_text("KIRO_API_KEY=test-key\n", encoding="utf-8")
+    config = home_dir / "config.json"
+    config.write_text(
+        '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": false, '
+        f'"kas_api_key_sign_in": {value}}}}}\n',
+        encoding="utf-8",
+    )
+    before = config.read_bytes()
+    result = _run_entrypoint(tmp_path, probe_backend_available=True)
+    assert result.returncode == 0, result.stderr
+    assert config.read_bytes() == before
+    assert ("agent.kas_api_key_sign_in is not true" in result.stdout) is noted
+
+
+_SIGN_IN_LINE = "kirocrew kas login"
+_KEY_LINE = "KIRO_API_KEY sign-in is on"
+
+
+@pytest.mark.parametrize(
+    ("env", "stored", "signs_in_with_key"),
+    [
+        ({"KIRO_API_KEY": "test-key"}, None, True),
+        ({}, None, False),
+        # A stored key the operator's own config leaves off is unused: sign in.
+        ({}, "false", False),
+        ({}, "true", True),
+    ],
+    ids=["first-run-key", "no-key", "stored-key-off", "stored-key-on"],
+)
+def test_the_gateway_names_the_sign_in_only_without_a_key_in_use(
+    tmp_path: Path, env: dict[str, str], stored: str | None, signs_in_with_key: bool
+) -> None:
+    """A key in use signs the engine in, and a sign-in made after it would replace
+    the key with a stored account, so the gateway start names no sign-in then."""
+    if stored is not None:
+        home_dir = tmp_path / ".kiro" / "crew"
+        home_dir.mkdir(parents=True)
+        (home_dir / ".env").write_text("KIRO_API_KEY=test-key\n", encoding="utf-8")
+        (home_dir / "config.json").write_text(
+            '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": false, '
+            f'"kas_api_key_sign_in": {stored}}}}}\n',
+            encoding="utf-8",
+        )
+    result = _run_entrypoint(
+        tmp_path, probe_backend_available=True, extra_env=env, command="gateway"
+    )
+    assert result.returncode == 0, result.stderr
+    assert (_KEY_LINE in result.stdout) is signs_in_with_key
+    assert ("signed in:" in result.stdout and _SIGN_IN_LINE in result.stdout) is (
+        not signs_in_with_key
+    )
+
+
+@pytest.mark.parametrize(
+    ("base", "local", "signs_in_with_key"),
+    [
+        ("true", "false", False),
+        ("false", "true", True),
+        (None, "true", True),
+    ],
+    ids=["local-turns-it-off", "local-turns-it-on", "local-only"],
+)
+def test_the_sign_in_line_follows_the_merged_switch(
+    tmp_path: Path, base: str | None, local: str, signs_in_with_key: bool
+) -> None:
+    """``config.local.json`` wins over ``config.json`` for the engine, so the
+    startup line and the note follow the merged value, not the base file."""
+    home_dir = tmp_path / ".kiro" / "crew"
+    home_dir.mkdir(parents=True)
+    (home_dir / ".env").write_text("KIRO_API_KEY=test-key\n", encoding="utf-8")
+    switch = "" if base is None else f', "kas_api_key_sign_in": {base}'
+    (home_dir / "config.json").write_text(
+        '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": false' f"{switch}}}}}\n",
+        encoding="utf-8",
+    )
+    (home_dir / "config.local.json").write_text(
+        f'{{"agent": {{"kas_api_key_sign_in": {local}}}}}\n', encoding="utf-8"
+    )
+    result = _run_entrypoint(tmp_path, probe_backend_available=True, command="gateway")
+    assert result.returncode == 0, result.stderr
+    assert (_KEY_LINE in result.stdout) is signs_in_with_key
+    assert ("agent.kas_api_key_sign_in is not true" in result.stdout) is not signs_in_with_key
+
+
+@pytest.mark.parametrize(
+    ("base", "local", "command"),
+    [
+        ("true", "false", "kirocrew config set --local agent.kas_api_key_sign_in true"),
+        ("false", None, "kirocrew config set agent.kas_api_key_sign_in true"),
+    ],
+    ids=["overlay-owns-it", "base-owns-it"],
+)
+def test_the_note_names_the_file_that_sets_the_switch(
+    tmp_path: Path, base: str, local: str | None, command: str
+) -> None:
+    """A base-file write cannot change a value the overlay sets, so the note names
+    ``--local`` when ``config.local.json`` holds the switch."""
+    home_dir = tmp_path / ".kiro" / "crew"
+    home_dir.mkdir(parents=True)
+    (home_dir / ".env").write_text("KIRO_API_KEY=test-key\n", encoding="utf-8")
+    (home_dir / "config.json").write_text(
+        '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": false, '
+        f'"kas_api_key_sign_in": {base}}}}}\n',
+        encoding="utf-8",
+    )
+    if local is not None:
+        (home_dir / "config.local.json").write_text(
+            f'{{"agent": {{"kas_api_key_sign_in": {local}}}}}\n', encoding="utf-8"
+        )
+    result = _run_entrypoint(tmp_path, probe_backend_available=True)
+    assert result.returncode == 0, result.stderr
+    assert f"docker exec <container> {command} " in result.stdout
+
+
+@pytest.mark.parametrize("section", ["null", "[]", '"x"'])
+def test_an_overlay_that_replaces_the_agent_section_reads_off(tmp_path: Path, section: str) -> None:
+    """The load merges whole documents, so ``{"agent": null}`` in the overlay drops
+    the base's switch: the start names the sign-in step, not the key."""
+    home_dir = tmp_path / ".kiro" / "crew"
+    home_dir.mkdir(parents=True)
+    (home_dir / ".env").write_text("KIRO_API_KEY=test-key\n", encoding="utf-8")
+    (home_dir / "config.json").write_text(
+        '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": false, '
+        '"kas_api_key_sign_in": true}}\n',
+        encoding="utf-8",
+    )
+    (home_dir / "config.local.json").write_text(f'{{"agent": {section}}}\n', encoding="utf-8")
+    result = _run_entrypoint(tmp_path, probe_backend_available=True, command="gateway")
+    assert result.returncode == 0, result.stderr
+    assert _KEY_LINE not in result.stdout
+    assert _SIGN_IN_LINE in result.stdout
+    # A base-file write cannot undo the overlay, so the note names the overlay instead.
+    assert 'fix the "agent" section of config.local.json' in result.stdout
+    assert "kirocrew config set" not in result.stdout
+
+
+def test_an_enabled_key_names_no_credential_it_cannot_prove(tmp_path: Path) -> None:
+    """A stored sign-in comes before the key at spawn, so the start says the key
+    sign-in is on and when it is not used, never that no sign-in is needed."""
+    result = _run_entrypoint(
+        tmp_path,
+        probe_backend_available=True,
+        extra_env={"KIRO_API_KEY": "test-key"},
+        command="gateway",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "no sign-in is needed" not in result.stdout
+    assert "comes first unless agent.kas_api_key_first is true" in result.stdout
+
+
+@pytest.mark.parametrize("line", ["KIRO_API_KEY = test-key\n", "KIRO_API_KEY =test-key\n"])
+def test_a_stored_key_with_spaces_is_seen_as_the_gateway_reads_it(
+    tmp_path: Path, line: str
+) -> None:
+    """The gateway's ``.env`` parser trims the key name, so a key written with a
+    space before ``=`` is a key: a first run seeds the switch and needs no sign-in."""
+    home_dir = tmp_path / ".kiro" / "crew"
+    home_dir.mkdir(parents=True)
+    (home_dir / ".env").write_text(line, encoding="utf-8")
+    result = _run_entrypoint(tmp_path, probe_backend_available=True, command="gateway")
+    assert result.returncode == 0, result.stderr
+    config = home_dir / "config.json"
+    assert json.loads(config.read_text(encoding="utf-8")) == {
+        "agent": {"sandbox": "auto", "kas_api_key_sign_in": True}
+    }
+    assert _KEY_LINE in result.stdout
+
+
+def test_an_unreadable_verdict_warns_and_names_the_sign_in(tmp_path: Path) -> None:
+    """A broken install cannot answer: the start says so and treats the key as unset."""
+    result = _run_entrypoint(
+        tmp_path,
+        probe_backend_available=True,
+        extra_env={"KIRO_API_KEY": "test-key"},
+        command="gateway",
+        verdict_python="/usr/bin/false",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "could not read the KIRO_API_KEY setup" in result.stderr
+    assert _SIGN_IN_LINE in result.stdout
+    config = tmp_path / ".kiro" / "crew" / "config.json"
+    assert json.loads(config.read_text(encoding="utf-8")) == SEED_AUTO_JSON
+
+
+def test_first_run_without_api_key_seeds_no_engine_key_sign_in(tmp_path: Path) -> None:
+    result = _run_entrypoint(tmp_path, probe_backend_available=True)
+    assert result.returncode == 0, result.stderr
+    assert "kas_api_key_sign_in" not in result.stdout
+    config = tmp_path / ".kiro" / "crew" / "config.json"
+    assert "kas_api_key_sign_in" not in config.read_text(encoding="utf-8")
+
+
 def test_explicit_kirocrew_home_env_is_honored(tmp_path: Path) -> None:
     """KIROCREW_HOME overrides the default seed location (parity with the
     backend's env handling)."""
@@ -290,8 +544,7 @@ def test_system_dir_override_is_rejected_like_the_backend(tmp_path: Path) -> Non
     assert result.returncode == 0, result.stderr
     config = tmp_path / ".kiro" / "crew" / "config.json"
     assert config.is_file(), (
-        "rejected override must fall through to the default home, same as "
-        "the backend"
+        "rejected override must fall through to the default home, same as " "the backend"
     )
 
 
@@ -432,9 +685,7 @@ def test_unreadable_env_file_is_preserved_not_replaced(tmp_path: Path) -> None:
     home_dir.mkdir(parents=True)
     (home_dir / "config.json").write_text("{}", encoding="utf-8")
     env_file = home_dir / ".env"
-    env_file.write_text(
-        "OTHER_CRED=must-survive\nSLACK_BOT_TOKEN=old\n", encoding="utf-8"
-    )
+    env_file.write_text("OTHER_CRED=must-survive\nSLACK_BOT_TOKEN=old\n", encoding="utf-8")
     before = env_file.read_bytes()
     env_file.chmod(0)  # unreadable -> grep exits 2
 
