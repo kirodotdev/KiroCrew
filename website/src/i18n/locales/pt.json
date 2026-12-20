@@ -11235,7 +11235,20 @@
         "kas_route_relay": "Seu agente roda pelo kiro-cli.",
         "kas_route_bundle": "Seu agente roda no mecanismo próprio do {{productName}}.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "A assinatura do recurso {{subscription}} em {{server}} atingiu seus {{limit}} despertares de {{day}} (UTC) e está pausada até o próximo dia UTC. As atualizações nesse meio-tempo são reunidas em um único despertar após a pausa."
+        "resource_wake_budget_paused": "A assinatura do recurso {{subscription}} em {{server}} atingiu seus {{limit}} despertares de {{day}} (UTC) e está pausada até o próximo dia UTC. As atualizações nesse meio-tempo são reunidas em um único despertar após a pausa.",
+        "batch_restart_unstarted_many": "O {{productName}} reiniciou antes de {{count}} itens de trabalho começarem ({{reason}}). Peça a este chat que os inicie de novo, ou feche-os no Painel do crew.",
+        "batch_restart_unstarted_one": "O {{productName}} reiniciou antes de {{count}} item de trabalho começar ({{reason}}). Peça a este chat que o inicie de novo, ou feche-o no Painel do crew.",
+        "batch_restart_unstarted_other": "O {{productName}} reiniciou antes de {{count}} itens de trabalho começarem ({{reason}}). Peça a este chat que os inicie de novo, ou feche-os no Painel do crew.",
+        "batch_restart_close_only_many": "O {{productName}} reiniciou antes de {{count}} itens de trabalho começarem ({{reason}}). Feche-os no Painel do crew.",
+        "batch_restart_close_only_one": "O {{productName}} reiniciou antes de {{count}} item de trabalho começar ({{reason}}). Feche-o no Painel do crew.",
+        "batch_restart_close_only_other": "O {{productName}} reiniciou antes de {{count}} itens de trabalho começarem ({{reason}}). Feche-os no Painel do crew.",
+        "batch_restart_reason_needs_person": "é preciso a sua aprovação, e neste chat nem o YOLO nem “Confiar em todas as ferramentas” estão ativos",
+        "batch_restart_reason_hook": "primeiro precisa rodar um hook PreToolUse",
+        "batch_restart_reason_denied": "uma regra deste chat proíbe iniciar trabalho",
+        "batch_restart_reason_held": "uma regra de Bot deste chat deixa o início do trabalho para uma pessoa decidir",
+        "batch_restart_reason_gate_error": "uma verificação de ferramentas não conseguiu responder",
+        "batch_restart_reason_close_only": "este chat não pode iniciar trabalho",
+        "batch_restart_reason_other": "uma verificação de início recusou"
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} etapas anteriores",

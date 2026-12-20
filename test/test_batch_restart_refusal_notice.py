@@ -22,6 +22,7 @@ from test_batch_restart_real_writes import (  # noqa: F401 - autouse fixtures
 )
 
 from kiro_crew import work_ledger as wl
+from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard import state as dstate
 from kiro_crew.dashboard import work_dispatch_batch as batch
 
@@ -74,6 +75,47 @@ def test_a_refused_restart_pass_writes_one_notice_on_the_conductor_chat(monkeypa
     assert all(not item.worker_session_key for item in items)  # nothing started
     assert all("(needs a person)" in (item.decision or "") for item in items)  # each says why
     assert gateway.sent == []
+
+
+def test_the_notice_row_names_its_token_count_and_reason_for_the_dashboard(monkeypatch) -> None:
+    """The dashboard words the row from its token (``gatewayNotice.ts``), in the reader's
+    language; the English stays the row's content, for channel mirrors and the model."""
+    gateway = _Gateway(monkeypatch)
+    _dispatch(gateway, 3)
+    rows = _rows(monkeypatch)
+    _refuse(monkeypatch, "needs a person")
+    _restart(gateway)
+    (notice,) = _notices(rows)
+    assert notice["meta"] == {
+        "kind": batch.RESTART_NOTICE_KIND,
+        gn.GATEWAY_NOTICE_META_KEY: gn.GATEWAY_NOTICE_BATCH_RESTART_UNSTARTED,
+        gn.GATEWAY_NOTICE_ARGS_KEY: {"count": 3, "reason": "needs_person"},
+    }
+    assert notice["content"] == batch.unstarted_notice(3, "needs a person")
+
+
+@pytest.mark.parametrize(
+    ("why", "reason"),
+    [
+        ("needs a person", "needs_person"),
+        ("hook", "hook"),
+        ("denied", "denied"),
+        ("held", "held"),
+        ("gate error", "gate_error"),
+        ("code channel", "close_only"),
+        ("channel session", "close_only"),
+        ("not recognised", "close_only"),
+        ("restricted", "close_only"),
+        ("member_scope_denied", "close_only"),
+        ("no agent", "other"),
+        ("member_identity_unavailable", "other"),
+    ],
+)
+def test_every_refusal_reads_as_one_reason_of_the_closed_set(why: str, reason: str) -> None:
+    assert batch.notice_reason(why) == reason
+    assert reason in gn.BATCH_RESTART_UNSTARTED_REASONS
+    # The card names closing alone exactly where the decide does (``unstarted_decision``).
+    assert (reason in gn.BATCH_RESTART_CLOSE_ONLY_REASONS) is (why in batch._CLOSE_ONLY)
 
 
 def test_the_same_refusal_is_noticed_once_across_restarts(monkeypatch) -> None:

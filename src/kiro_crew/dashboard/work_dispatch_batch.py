@@ -142,8 +142,30 @@ _REFUSAL_WORDS = {
 }
 
 
+#: The tool gate's answers by their reason in the notice's ``notice_args``; another
+#: close-only refusal reads ``close_only``, and any other answer ``other``.
+_NOTICE_REASONS = {
+    "needs a person": "needs_person",
+    "hook": "hook",
+    "denied": "denied",
+    "held": "held",
+    "gate error": "gate_error",
+}
+
+
+def notice_reason(why: str) -> str:
+    """*why* as one reason of ``gateway_notice.BATCH_RESTART_UNSTARTED_REASONS``."""
+    if why in _NOTICE_REASONS:
+        return _NOTICE_REASONS[why]
+    return "close_only" if why in _CLOSE_ONLY else "other"
+
+
 def unstarted_notice(count: int, why: str) -> str:
-    """The one notice a restart pass refused for *why* writes in the conductor's chat."""
+    """The one notice a restart pass refused for *why* writes in the conductor's chat.
+
+    The English the chat's mirrors and the model read; the dashboard words the row
+    from its token (:func:`_tell_unstarted`).
+    """
     items = "1 work item" if count == 1 else f"{count} work items"
     head = (
         f"Kiro Crew restarted and did not start {items} this chat dispatched: "
@@ -163,15 +185,22 @@ async def _tell_unstarted(state: Any, slot: Any, count: int, why: str) -> None:
     Shown once per text and reason (``session_notice_marks``, kept on the chat's
     metadata line), so a restart loop over the same refusal does not repeat it. It
     starts no turn: the conductor reads its items' decides at its next board read.
+    The row carries its notice token with the count and the reason, which the
+    dashboard words in the reader's language.
     """
     text = unstarted_notice(count, why)
     try:
+        from kiro_crew.dashboard import gateway_notice as gn
         from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
         from kiro_crew.dashboard.state import append_and_surface, load_window_off_loop
 
         await load_window_off_loop(slot)
         if _session_notice_is_new(slot, text, RESTART_NOTICE_KIND, why):
-            meta = {"kind": RESTART_NOTICE_KIND}
+            token = gn.GATEWAY_NOTICE_BATCH_RESTART_UNSTARTED
+            meta = {
+                "kind": RESTART_NOTICE_KIND,
+                **gn.gateway_notice_meta(token, count=count, reason=notice_reason(why)),
+            }
             append_and_surface(state, slot, "notice", text, "msg msg-warn", meta=meta)
     except Exception:  # noqa: BLE001 - the decides on the items still say it
         logger.debug("batch dispatch: the restart notice was not written", exc_info=True)

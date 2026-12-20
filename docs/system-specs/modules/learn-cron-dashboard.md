@@ -796,7 +796,17 @@ land is a miss (below): it is tried again, and the bell rings from the
   needing the person's approval with neither YOLO nor Trust on; `kirocrew restart`
   starts the gateway again without its `--approval yolo`), and the way forward
   (ask the chat to run `work_dispatch` with `retry_unbound=true`, or only close them
-  for the close-only reasons above). It is shown once per text and reason
+  for the close-only reasons above). That English is the row's content, which channel
+  mirrors and the model read; the row also carries the gateway notice token
+  `batch_restart_unstarted` with `notice_args` `count` and `reason`, one of the closed
+  set `gateway_notice.BATCH_RESTART_UNSTARTED_REASONS` (`needs_person`, `hook`,
+  `denied`, `held`, `gate_error`, `close_only` for another close-only refusal, `other`
+  for any other answer), and the dashboard words it from those in the reader's
+  language with no tool syntax: "Kiro Crew restarted before N work items started
+  (<reason>). Ask this chat to start them again, or close them on the Crew board.",
+  closing alone for `denied` and `close_only` (`BATCH_RESTART_CLOSE_ONLY_REASONS`,
+  pinned to the frontend's table by `test_transient_notice_parity.py`), and a reason
+  it does not know as `other`. It is shown once per text and reason
   (`session_notice_marks`), so a restart loop does not repeat it, also when the
   decides were refused, and it starts no turn either. A plain install carries
   none (its built-in specs have one `postToolUse` hook). A parent's limits (`spec_parent_limits`) are not read: every

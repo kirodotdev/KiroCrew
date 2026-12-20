@@ -10992,7 +10992,18 @@
         "kas_route_relay": "তোমার এজেন্ট kiro-cli দিয়ে চলে।",
         "kas_route_bundle": "তোমার এজেন্ট {{productName}}-এর নিজস্ব ইঞ্জিনে চলে।",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "{{server}}-এ রিসোর্স সাবস্ক্রিপশন {{subscription}} {{day}} (UTC)-এর জন্য তার {{limit}}টি জাগানোর সীমায় পৌঁছেছে এবং পরের UTC দিন পর্যন্ত বিরতিতে আছে। এর মধ্যে আসা আপডেটগুলো বিরতির পরে একটি জাগানোয় একত্র করা হবে।"
+        "resource_wake_budget_paused": "{{server}}-এ রিসোর্স সাবস্ক্রিপশন {{subscription}} {{day}} (UTC)-এর জন্য তার {{limit}}টি জাগানোর সীমায় পৌঁছেছে এবং পরের UTC দিন পর্যন্ত বিরতিতে আছে। এর মধ্যে আসা আপডেটগুলো বিরতির পরে একটি জাগানোয় একত্র করা হবে।",
+        "batch_restart_unstarted_one": "{{count}}টি কাজের আইটেম শুরু হওয়ার আগে {{productName}} রিস্টার্ট হয়েছে ({{reason}})। এই চ্যাটকে সেটি আবার শুরু করতে বলো, অথবা ক্রু বোর্ডে সেটি বন্ধ করো।",
+        "batch_restart_unstarted_other": "{{count}}টি কাজের আইটেম শুরু হওয়ার আগে {{productName}} রিস্টার্ট হয়েছে ({{reason}})। এই চ্যাটকে সেগুলো আবার শুরু করতে বলো, অথবা ক্রু বোর্ডে সেগুলো বন্ধ করো।",
+        "batch_restart_close_only_one": "{{count}}টি কাজের আইটেম শুরু হওয়ার আগে {{productName}} রিস্টার্ট হয়েছে ({{reason}})। ক্রু বোর্ডে সেটি বন্ধ করো।",
+        "batch_restart_close_only_other": "{{count}}টি কাজের আইটেম শুরু হওয়ার আগে {{productName}} রিস্টার্ট হয়েছে ({{reason}})। ক্রু বোর্ডে সেগুলো বন্ধ করো।",
+        "batch_restart_reason_needs_person": "তোমার অনুমোদন দরকার, আর এই চ্যাটে YOLO বা “সব টুল বিশ্বাস করুন” কোনোটিই চালু নেই",
+        "batch_restart_reason_hook": "আগে একটি PreToolUse হুক চালাতে হবে",
+        "batch_restart_reason_denied": "এই চ্যাটের একটি নিয়ম কাজ শুরু করতে দেয় না",
+        "batch_restart_reason_held": "এই চ্যাটের একটি Bot নিয়ম কাজ শুরু করাকে একজন মানুষের সিদ্ধান্ত পর্যন্ত আটকে রাখে",
+        "batch_restart_reason_gate_error": "টুল যাচাই উত্তর দিতে পারেনি",
+        "batch_restart_reason_close_only": "এই চ্যাট কাজ শুরু করতে পারে না",
+        "batch_restart_reason_other": "শুরুর একটি যাচাই প্রত্যাখ্যান করেছে"
       },
       "turnBlock": {
         "earlier_step_one": "আগের {{count}}টি ধাপ",

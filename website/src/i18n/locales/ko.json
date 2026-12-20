@@ -10749,7 +10749,16 @@
         "kas_route_relay": "에이전트가 kiro-cli를 통해 실행 중입니다.",
         "kas_route_bundle": "에이전트가 {{productName}} 자체 엔진에서 실행 중입니다.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "{{server}}의 리소스 구독 {{subscription}}이(가) {{day}}(UTC) 깨우기 한도 {{limit}}회에 도달해 다음 UTC 날짜까지 일시 중지되었습니다. 그동안의 업데이트는 일시 중지가 끝난 뒤 한 번의 깨우기로 합쳐집니다."
+        "resource_wake_budget_paused": "{{server}}의 리소스 구독 {{subscription}}이(가) {{day}}(UTC) 깨우기 한도 {{limit}}회에 도달해 다음 UTC 날짜까지 일시 중지되었습니다. 그동안의 업데이트는 일시 중지가 끝난 뒤 한 번의 깨우기로 합쳐집니다.",
+        "batch_restart_unstarted_other": "작업 항목 {{count}}개가 시작되기 전에 {{productName}}이(가) 다시 시작되었습니다({{reason}}). 이 채팅에 다시 시작하도록 요청하거나 크루 보드에서 닫으세요.",
+        "batch_restart_close_only_other": "작업 항목 {{count}}개가 시작되기 전에 {{productName}}이(가) 다시 시작되었습니다({{reason}}). 크루 보드에서 닫으세요.",
+        "batch_restart_reason_needs_person": "승인이 필요하며, 이 채팅에서는 YOLO와 ‘모든 도구 신뢰’가 모두 꺼져 있습니다",
+        "batch_restart_reason_hook": "PreToolUse 훅을 먼저 실행해야 합니다",
+        "batch_restart_reason_denied": "이 채팅의 규칙이 작업 시작을 거부합니다",
+        "batch_restart_reason_held": "이 채팅의 Bot 규칙이 작업 시작을 사람의 판단까지 보류합니다",
+        "batch_restart_reason_gate_error": "도구 확인이 응답하지 못했습니다",
+        "batch_restart_reason_close_only": "이 채팅에서는 작업을 시작할 수 없습니다",
+        "batch_restart_reason_other": "시작 확인이 거부했습니다"
       },
       "turnBlock": {
         "earlier_step_other": "이전 단계 {{count}}개",

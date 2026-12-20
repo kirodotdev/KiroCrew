@@ -10992,7 +10992,18 @@
         "kas_route_relay": "Dein Agent läuft über kiro-cli.",
         "kas_route_bundle": "Dein Agent läuft auf der eigenen Engine von {{productName}}.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "Das Ressourcenabo {{subscription}} auf {{server}} hat seine {{limit}} Weckaufrufe für {{day}} (UTC) erreicht und pausiert bis zum nächsten UTC-Tag. Updates aus der Zwischenzeit werden nach der Pause zu einem Weckaufruf zusammengefasst."
+        "resource_wake_budget_paused": "Das Ressourcenabo {{subscription}} auf {{server}} hat seine {{limit}} Weckaufrufe für {{day}} (UTC) erreicht und pausiert bis zum nächsten UTC-Tag. Updates aus der Zwischenzeit werden nach der Pause zu einem Weckaufruf zusammengefasst.",
+        "batch_restart_unstarted_one": "{{productName}} wurde neu gestartet, bevor {{count}} Arbeitselement begonnen hatte ({{reason}}). Bitte diesen Chat, es erneut zu starten, oder schließe es im Crew-Board.",
+        "batch_restart_unstarted_other": "{{productName}} wurde neu gestartet, bevor {{count}} Arbeitselemente begonnen hatten ({{reason}}). Bitte diesen Chat, sie erneut zu starten, oder schließe sie im Crew-Board.",
+        "batch_restart_close_only_one": "{{productName}} wurde neu gestartet, bevor {{count}} Arbeitselement begonnen hatte ({{reason}}). Schließe es im Crew-Board.",
+        "batch_restart_close_only_other": "{{productName}} wurde neu gestartet, bevor {{count}} Arbeitselemente begonnen hatten ({{reason}}). Schließe sie im Crew-Board.",
+        "batch_restart_reason_needs_person": "deine Freigabe ist nötig, und in diesem Chat ist weder YOLO noch „Allen Tools vertrauen“ aktiv",
+        "batch_restart_reason_hook": "zuerst muss ein PreToolUse-Hook laufen",
+        "batch_restart_reason_denied": "eine Regel in diesem Chat verbietet, Arbeit zu starten",
+        "batch_restart_reason_held": "eine Bot-Regel in diesem Chat hält den Start von Arbeit für eine Person zurück",
+        "batch_restart_reason_gate_error": "eine Tool-Prüfung konnte nicht antworten",
+        "batch_restart_reason_close_only": "dieser Chat kann keine Arbeit starten",
+        "batch_restart_reason_other": "eine Startprüfung hat abgelehnt"
       },
       "turnBlock": {
         "earlier_step_one": "{{count}} früherer Schritt",

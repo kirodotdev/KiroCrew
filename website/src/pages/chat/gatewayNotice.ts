@@ -13,7 +13,8 @@ import type { NoticeTone } from './NoticeCard'
  * cancelled recovery replay, the end-of-turn checks, the queue and agent-switch
  * notices, a Bot chat that keeps its agent after the Bot was set to another, the
  * permission mode a harness's session moved to, a harness's background task that
- * ended, and Claude Code retrying a failed request).
+ * ended, Claude Code retrying a failed request, and a restart that left a chat's
+ * batch work items unstarted).
  *
  * Each such row carries a structured wire token in `meta.notice`
  * (`TRANSIENT_NOTICE_*` in `src/kiro_crew/dashboard/chat_utils.py` and
@@ -154,6 +155,7 @@ const NOTICE_FAMILIES = {
   credentials_refused: { role: 'error', card: 'error' },
   credentials_reload_failed: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
+  batch_restart_unstarted: { role: 'notice', card: 'notice', tone: 'warn' },
 } as const satisfies Record<string, Family>
 
 export type GatewayNoticeToken = keyof typeof NOTICE_FAMILIES
@@ -270,6 +272,7 @@ const COPY_KEY = {
   credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
   credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
+  batch_restart_unstarted: 'pages.chat.gatewayNotice.batch_restart_unstarted',
 } as const satisfies Record<GatewayNoticeToken, string>
 
 /** Copy for a row whose args carry a recovery ordinal (`n` of `max`). */
@@ -352,6 +355,40 @@ const RETRY_REASON_KEY: Readonly<Record<string, string>> = {
   cloud_credential_error: 'pages.chat.gatewayNotice.harness_api_retry_cloud_credential_error',
 }
 const RETRY_STATUS_KEY = 'pages.chat.gatewayNotice.harness_api_retry_status'
+/**
+ * Why a restart left a chat's batch items unstarted: the closed set the gateway sends
+ * (`gateway_notice.BATCH_RESTART_UNSTARTED_REASONS`), each worded here. A reason this
+ * build does not know reads as `other`.
+ */
+const BATCH_RESTART_REASON_KEY = {
+  needs_person: 'pages.chat.gatewayNotice.batch_restart_reason_needs_person',
+  hook: 'pages.chat.gatewayNotice.batch_restart_reason_hook',
+  denied: 'pages.chat.gatewayNotice.batch_restart_reason_denied',
+  held: 'pages.chat.gatewayNotice.batch_restart_reason_held',
+  gate_error: 'pages.chat.gatewayNotice.batch_restart_reason_gate_error',
+  close_only: 'pages.chat.gatewayNotice.batch_restart_reason_close_only',
+  other: 'pages.chat.gatewayNotice.batch_restart_reason_other',
+} as const
+/** The reasons the chat's own new start meets too, so the card names closing alone
+ *  (`gateway_notice.BATCH_RESTART_CLOSE_ONLY_REASONS`). */
+const BATCH_RESTART_CLOSE_ONLY: ReadonlySet<string> = new Set(['denied', 'close_only'])
+const BATCH_RESTART_CLOSE_ONLY_KEY = 'pages.chat.gatewayNotice.batch_restart_close_only'
+
+/** The restart notice's reason, worded; `other` for a reason this build does not know. */
+function batchRestartReason(args: Args): string {
+  const reason = typeof args.reason === 'string' && Object.hasOwn(BATCH_RESTART_REASON_KEY, args.reason) ? args.reason : 'other'
+  return i18nT(BATCH_RESTART_REASON_KEY[reason as keyof typeof BATCH_RESTART_REASON_KEY])
+}
+
+/** The restart notice: its count picks the plural form, and a close-only reason has no start remedy. */
+function batchRestartCopy(args: Args, vars: Record<string, string>): string {
+  const n = typeof args.count === 'number' ? args.count : Number(vars.count)
+  const closeOnly = typeof args.reason === 'string' && BATCH_RESTART_CLOSE_ONLY.has(args.reason)
+  return i18nT(closeOnly ? BATCH_RESTART_CLOSE_ONLY_KEY : COPY_KEY.batch_restart_unstarted, {
+    ...vars,
+    count: Number.isFinite(n) ? n : 0,
+  })
+}
 
 /** A retry's reason: its category localized, an unknown one as its token, else its HTTP status. */
 function retryReason(args: Args): string {
@@ -390,6 +427,7 @@ function composedCardVars(token: GatewayNoticeToken, args: Args, vars: Record<st
     const detail = typeof args.detail === 'string' ? args.detail : ''
     return { ...vars, detail: detail ? ` — ${detail}` : '' }
   }
+  if (token === 'batch_restart_unstarted') return { ...vars, reason: batchRestartReason(args) }
   if (token === 'harness_api_retry') {
     // The frame abuts `{{reason}}` ("…request{{reason}}, attempt…").
     const reason = retryReason(args)
@@ -834,6 +872,7 @@ function copyOf({ token, args }: Shape): string {
     if (Number.isFinite(n)) return i18nT(COPY_KEY[token], { ...vars, count: n })
   }
   if (token === 'kas_signed_out') return withKasRoute(args, i18nT(COPY_KEY[token], vars))
+  if (token === 'batch_restart_unstarted') return batchRestartCopy(args, vars)
   // Another session's message: its sender is told on its own transcript, so
   // this chat's notice names no resend step.
   if (token === 'queued_message_dropped' && args.from_session === 1) {

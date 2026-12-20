@@ -10749,7 +10749,16 @@
         "kas_route_relay": "你的代理通过 kiro-cli 运行。",
         "kas_route_bundle": "你的代理在 {{productName}} 自带的引擎上运行。",
         "kas_route_lead": "{{route}}{{message}}",
-        "resource_wake_budget_paused": "{{server}} 上的资源订阅 {{subscription}} 已达到 {{day}}（UTC）的 {{limit}} 次唤醒上限，将暂停到下一个 UTC 日。期间的更新会在暂停结束后合并为一次唤醒。"
+        "resource_wake_budget_paused": "{{server}} 上的资源订阅 {{subscription}} 已达到 {{day}}（UTC）的 {{limit}} 次唤醒上限，将暂停到下一个 UTC 日。期间的更新会在暂停结束后合并为一次唤醒。",
+        "batch_restart_unstarted_other": "{{productName}} 在 {{count}} 个工作项开始前重启了（{{reason}}）。请让此聊天重新启动它们，或在小队面板上关闭它们。",
+        "batch_restart_close_only_other": "{{productName}} 在 {{count}} 个工作项开始前重启了（{{reason}}）。请在小队面板上关闭它们。",
+        "batch_restart_reason_needs_person": "需要你的批准，而此聊天既未开启 YOLO，也未开启“信任所有工具”",
+        "batch_restart_reason_hook": "需要先运行一个 PreToolUse 钩子",
+        "batch_restart_reason_denied": "此聊天中的一条规则禁止开始工作",
+        "batch_restart_reason_held": "此聊天中的一条 Bot 规则把开始工作留给人来决定",
+        "batch_restart_reason_gate_error": "工具检查无法给出答复",
+        "batch_restart_reason_close_only": "此聊天无法开始工作",
+        "batch_restart_reason_other": "一项开始检查拒绝了"
       },
       "turnBlock": {
         "earlier_step_other": "之前的 {{count}} 个步骤",
