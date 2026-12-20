@@ -45,7 +45,11 @@ from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard import session_control, session_deliver
 from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
 from kiro_crew.dashboard.chat_utils import effective_session_key, subagent_event_slot
-from kiro_crew.dashboard.chat_utils_injected_rows import RESOURCE_WAKE_KIND
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    RESOURCE_INSTRUCTION_META_KEY,
+    RESOURCE_WAKE_KIND,
+    instruction_revision,
+)
 from kiro_crew.dashboard.handlers.mcp_apps import _bounded_label
 from kiro_crew.dashboard.session_owners import session_closure_recorded, session_owned
 from kiro_crew.dashboard.state import (
@@ -191,13 +195,58 @@ def slot_key_for(session_key: str) -> str:
     return subagent_event_slot(session_key)
 
 
-def queued_wake(slot: "_ChatSlot", subscription_id: str) -> bool:
-    """Whether a wake for *subscription_id* is still queued behind *slot*'s turn."""
-    return any(
-        entry.get("kind") == RESOURCE_WAKE_KIND
-        and (entry.get("meta") or {}).get("resourceSubscription") == subscription_id
-        for entry in getattr(slot, "_queue", ())
+def queued_wake(
+    slot: "_ChatSlot",
+    subscription_id: str,
+    instruction: Optional[str] = None,
+    *,
+    notice: bool = False,
+    opted_in: bool = False,
+) -> bool:
+    """Whether a wake for *subscription_id* under *instruction* is still queued.
+
+    A same-id resubscribe replaces the instruction, so an entry rendered under an
+    older one (empty included) does not stand in for a newer update. An entry with
+    no recorded revision (queued before the record existed), or a call that passes
+    no instruction, matches by id alone, so nothing already queued runs twice.
+
+    A steered wake the running turn has not taken yet counts too: it is still
+    owed to that turn, and a turn that ends without it requeues it, so a later
+    update folds into it as it does into a queued entry. With *notice* (a
+    "may have changed" is owed) it counts only when its text already says so,
+    and so does a queued entry of an *opted_in* (steer) subscription, since a
+    steer the turn did not take is requeued as one. Unflagged entries are as before.
+    A steer counts only on a client that echoes consumption when the turn reads it:
+    on one that confirms only at turn end (``steer_needs_loss_recovery``) a pending
+    steer may already be read, so a later update stays owed.
+    """
+    revision = None if instruction is None else instruction_revision(instruction)
+    automation = getattr(slot, "_steer_automation", {})
+    client = getattr(slot, "_acp_client", None)
+    unread_while_pending = getattr(client, "steer_needs_loss_recovery", False) is not True
+    steered = (
+        (automation.get(message) or {}).get(session_deliver.RESOURCE_STEER_IDENTITY)
+        for message in (getattr(slot, "_pending_steers", ()) if unread_while_pending else ())
+        if not notice or _says_may_have_changed(message)
     )
+    queued = (
+        entry.get("meta") or {}
+        for entry in getattr(slot, "_queue", ())
+        if entry.get("kind") == RESOURCE_WAKE_KIND
+        and not (notice and opted_in and not _says_may_have_changed(entry.get("content")))
+    )
+    for meta in (*queued, *(s for s in steered if isinstance(s, dict))):
+        if meta.get("resourceSubscription") != subscription_id:
+            continue
+        recorded = meta.get(RESOURCE_INSTRUCTION_META_KEY)
+        if recorded is None or revision is None or recorded == revision:
+            return True
+    return False
+
+
+def _says_may_have_changed(text: object) -> bool:
+    """Whether *text*, a wake :func:`build_wake_text` rendered, carries the notice."""
+    return isinstance(text, str) and text.split("\n")[2:3] == [f"- {KIND_MAY_HAVE_CHANGED}"]
 
 
 @dataclass
@@ -266,7 +315,7 @@ class ResourceWakeDispatcher:
             return
         if event.kind not in (EVENT_UPDATED, EVENT_MAY_HAVE_CHANGED):
             return
-        if self._folds_into_queued(key):
+        if self._folds_into_queued(key, notice=event.kind == EVENT_MAY_HAVE_CHANGED):
             return
         pending = self._pending.get(key)
         if pending is None:
@@ -390,13 +439,15 @@ class ResourceWakeDispatcher:
         )
         return max(0.0, (resets_at - now).total_seconds())
 
-    def _folds_into_queued(self, key: Key) -> bool:
+    def _folds_into_queued(self, key: Key, *, notice: bool) -> bool:
         state = self._state()
         meta = self._service.subscription(*key)
         if state is None or meta is None:
             return False
         slot = state.get_slot(slot_key_for(key[0]))
-        return slot is not None and queued_wake(slot, meta.id)
+        return slot is not None and queued_wake(
+            slot, meta.id, meta.instruction, notice=notice, opted_in=meta.steer
+        )
 
     async def _fire(self, key: Key) -> None:
         """Deliver the owed wake for *key*, or keep it owed."""
@@ -435,7 +486,8 @@ class ResourceWakeDispatcher:
                 return
             await self._retire(state, session_key)
             return
-        if queued_wake(slot, meta.id):
+        notice = pending.may_have_changed or key in self._missed
+        if queued_wake(slot, meta.id, meta.instruction, notice=notice, opted_in=meta.steer):
             return
         day = self._today()
         used = meta.wakes if meta.wake_day == day else 0
@@ -445,13 +497,7 @@ class ResourceWakeDispatcher:
             self._owe(key, pending, delay_secs=self._delay_until_day_after(day))
             await self._report_budget_pause(state, slot, key, meta.id, day)
             return
-        text = build_wake_text(
-            server,
-            meta.id,
-            uri,
-            meta.instruction,
-            may_have_changed=pending.may_have_changed or key in self._missed,
-        )
+        may_have_changed = notice
         # The budget is charged before the wake goes out, so a store that cannot
         # take the charge delivers nothing and the wake stays owed as it was.
         charge = asyncio.create_task(
@@ -490,20 +536,34 @@ class ResourceWakeDispatcher:
             else:
                 self._missed.discard(key)
             return
-        if not self._subscription_is_current(key, meta.id):
+        # The charge's await is a window in which a re-subscribe can change the
+        # subscription's steer choice and instruction and keep its id, so the
+        # wake text, the delivery and its bookkeeping read the subscription as it
+        # is now, with no await between.
+        current = self._service.subscription(*key)
+        if current is None or current.id != meta.id:
             await self._refund(key, meta.id, day)
             self._missed.discard(key)
             return
+        meta = current
         if self._service.paused(session_key, server, uri):
             await self._refund(key, meta.id, day)
             self._missed.add(key)
             return
+        text = build_wake_text(
+            server, meta.id, uri, meta.instruction, may_have_changed=may_have_changed
+        )
         try:
             outcome = await session_deliver.deliver(
                 state,
                 slot,
                 text,
-                session_deliver.resource(server_label(server), meta.id),
+                session_deliver.resource(
+                    server_label(server),
+                    meta.id,
+                    steer=meta.steer,
+                    instruction_rev=instruction_revision(meta.instruction),
+                ),
                 admission=session_control.containment_meta(state, slot),
             )
         except asyncio.CancelledError:
@@ -522,9 +582,17 @@ class ResourceWakeDispatcher:
             else:
                 self._missed.discard(key)
             return
-        if outcome == session_deliver.DELIVERED_QUEUED and not queued_wake(slot, meta.id):
+        if outcome == session_deliver.DELIVERED_QUEUED and not queued_wake(
+            slot, meta.id, meta.instruction
+        ):
             # The drain dropped the wake before it could become a turn.
             outcome = session_deliver.NOT_DELIVERED
+        if outcome == session_deliver.DISCARDED:
+            # A person stopped it mid-steer: given back and not owed, as a Force
+            # Stop that clears a queued wake leaves nothing owed.
+            await self._refund(key, meta.id, day)
+            self._missed.discard(key)
+            return
         if outcome in (session_deliver.QUEUE_FULL, session_deliver.NOT_DELIVERED):
             await self._refund(key, meta.id, day)
             if self._subscription_is_current(key, meta.id):
@@ -533,9 +601,32 @@ class ResourceWakeDispatcher:
                 self._missed.discard(key)
             return
         newer = self._pending.get(key)
-        if newer is not None and newer.task is None:
+        # An update recorded during the delivery's await is covered by this wake
+        # only while the subscription still says what the wake said: after a
+        # same-id resubscribe changed the instruction or the steer choice, it
+        # stays owed on both paths. A steer's await is also a window the queued
+        # path does not have, so a reconnect's may-have-changed wake folded in
+        # during it is not covered either.
+        now = self._service.subscription(*key)
+        same = (
+            now is not None
+            and now.id == meta.id
+            and (now.instruction, now.steer) == (meta.instruction, meta.steer)
+        )
+        if (
+            same
+            and newer is not None
+            and newer.task is None
+            and not (meta.steer and newer.may_have_changed)
+            and (
+                outcome != session_deliver.DELIVERED_STEERED
+                or queued_wake(slot, meta.id, meta.instruction, opted_in=meta.steer)
+            )
+        ):
+            # A steer the turn already read covers nothing that came after it.
             self._pending.pop(key, None)
-        self._missed.discard(key)
+        if not meta.steer or (now is not None and now.id == meta.id):
+            self._missed.discard(key)
         try:
             state.push_slots_update()
         except Exception as exc:  # noqa: BLE001 - a stale sidebar is all this costs

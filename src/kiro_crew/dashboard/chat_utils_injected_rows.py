@@ -460,6 +460,23 @@ MCP_APP_MESSAGE_KIND = "mcp_app_message"
 #: never be mirrored to a linked channel as the person's words.
 RESOURCE_WAKE_KIND = "resource_wake"
 
+#: Queue-entry meta key for the revision of the instruction a resource wake was
+#: rendered under (:func:`instruction_revision`), so ``queued_wake`` does not let
+#: an entry from before a same-id resubscribe stand in for an update after it.
+#: Absent on entries written before the key existed, which match by id alone.
+RESOURCE_INSTRUCTION_META_KEY = "resourceInstructionRev"
+
+
+def instruction_revision(instruction: str) -> str:
+    """An opaque revision of a subscription *instruction*, empty included.
+
+    Queue and row meta are not display-redacted, so the instruction itself, which
+    may hold a secret the wake text redacts, never rides them; only this digest does.
+    """
+    # surrogatepass: the store keeps any str the route accepts, a lone surrogate too.
+    return hashlib.sha256(instruction.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
+
+
 #: A runner notice re-routed into a crew member's own next turn — today the
 #: automation arm/revision/stop or person-only refusal (``session_directive_apply``). A member
 #: DM draws messages only and never replays a ``notice`` row to the model, so a

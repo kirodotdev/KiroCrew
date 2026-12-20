@@ -123,4 +123,23 @@ describe('NudgeCard', () => {
     render(<NudgeCard message={makeMsg({ content: 'bare text' })} />)
     expect(screen.getByText('Auto-nudge')).toBeTruthy()
   })
+
+  it('labels a steered resource wake as a resource update, never as an auto-nudge cycle', () => {
+    // The gateway steers a resource wake on the automation path with a placeholder
+    // cycle 0 and a `resource:` loop_id; no automation loop exists for it.
+    const msg = makeMsg({
+      content: 'botbus: new message in botbus://director/inbox',
+      meta: { nudge: { cycle: 0, loop_id: 'resource:rsub_1' } },
+    })
+    render(<NudgeCard message={msg} />)
+    expect(screen.getByText('Resource update')).toBeTruthy()
+    expect(screen.queryByText(/Auto-nudge/)).toBeNull()
+    expect(screen.getByTestId('nudge-card').getAttribute('data-cycle')).toBe('')
+  })
+
+  it('keeps the cycle label for a real automation loop at cycle 0', () => {
+    const msg = makeMsg({ meta: { nudge: { cycle: 0, loop_id: 'loop_abc' } } })
+    render(<NudgeCard message={msg} />)
+    expect(screen.getByText('Auto-nudge · cycle 0')).toBeTruthy()
+  })
 })
