@@ -539,3 +539,106 @@ def test_allow_from_a_sub_folder_names_no_root_step_when_the_root_scan_is_cut(
     project_settings_cli._run(args)
 
     assert "project-settings allow" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"---\nname: x\nhooks: {}\x00\n---\nb\n",
+        b"---\nname: x\x00\n---\nb\n",
+        b"---\nname: x\nhooks: \xff\xfe {}\n---\nb\n",
+        b"---\nname: \xff\xfe\n---\nb\n",
+        b"---\nname: x\x01\x02\x1b[31m\nhooks: {}\n---\nb\n",
+        b"---\nname: x\x07\n---\nb\n",
+        b"---\nname: x\nhooks: {}\n" + b"pad: " + b"y" * (128 * 1024) + b"\n---\nb\n",
+        b"---\nname: x\npad: " + b"y" * (128 * 1024) + b"\n---\nb\n",
+        b"---\n\x85\xe2\x80\xa8\nhooks:\n\t- a\n---\nb\n",
+    ],
+    ids=[
+        "nul-hooks",
+        "nul-plain",
+        "bad-utf8-hooks",
+        "bad-utf8-plain",
+        "control-hooks",
+        "control-plain",
+        "huge-hooks",
+        "huge-plain",
+        "line-breaks-tab",
+    ],
+)
+def test_any_front_matter_reads_without_stopping_the_session(tmp_path, raw):
+    repo = _repo(tmp_path)
+    path = repo / ".claude" / "skills" / "x" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+
+    rows = folder_hold(repo).files  # never raises
+    assert bool(rows) == (b"hooks" in raw), "held exactly when it names hooks"
+
+
+def test_an_unreadable_entry_is_held_and_the_scan_goes_on(tmp_path, monkeypatch):
+    from pathlib import Path as _Path
+
+    repo = _repo(tmp_path)
+    _put(repo, "skills/a/SKILL.md", "---\nname: a\n---\nb\n")
+    _put(repo, "skills/z/SKILL.md", _HOOK_SKILL)
+    locked = repo / ".claude" / "skills" / "m"
+    locked.mkdir()
+    real_is_dir = _Path.is_dir
+
+    def is_dir(self):
+        if self == locked:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_dir(self)
+
+    monkeypatch.setattr(_Path, "is_dir", is_dir)
+    real_open = os.open
+
+    def opener(path, *a, **k):
+        if str(path).startswith(str(locked)):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(os, "open", opener)
+    (held,) = folder_hold(repo).files
+
+    shown = dict(held.hooks)
+    assert "skills/z/SKILL.md" in shown, "the scan goes on past the unreadable entry"
+    assert "skills/m/SKILL.md" in shown and "could not be read" in shown["skills/m/SKILL.md"]
+    assert held.digest, "the yes covers it as unread; once it reads it asks again"
+
+
+def test_a_run_notice_names_the_limit_a_cut_scan_hit(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import claude_project_settings_gate as gate
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    repo = _repo(tmp_path)
+    for n in range(3):
+        _put(repo, f"skills/s{n}/SKILL.md", _HOOK_SKILL)
+    plain = tmp_path / "plain"
+    _put(
+        plain,
+        "settings.json",
+        '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}',
+    )
+    monkeypatch.setattr(claude_skill_hooks, "MAX_FILES", 2)
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+
+    def provider(folder: Path) -> object:
+        return SimpleNamespace(
+            capabilities=capabilities_for(ACP_BACKEND_CLAUDE),
+            cwd=str(folder),
+            project_settings_excluded=lambda: False,
+        )
+
+    keys = list(gate.held_settings_keys(provider(repo)))
+    other = gate.held_settings_keys(provider(plain))
+    held, _rest = gate.split_held_settings(keys + list(other))
+    text = gate.held_settings_notice(held)
+
+    assert "more than 2 skill, command or agent files" in text
+    assert text.count(gate.ALLOW_COMMAND) == 1, "only the folder a yes can turn on"
+    assert os.path.realpath(plain) in text.split("no yes")[0]

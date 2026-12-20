@@ -801,6 +801,10 @@ def folder_hold(work_dir: str | Path | None) -> ProjectSettingsHold:
 #: notice it already gives (``spec_hooks.spec_keys_notice``).
 HELD_SETTINGS_KEY_PREFIX = "claude.projectSettings["
 
+#: Parts a held folder from the cut-scan key it carries in a :func:`held_settings_keys`
+#: entry; a path never holds it.
+_CUT_SEP = "\0"
+
 #: The host command that turns a folder's settings on without a dashboard.
 ALLOW_COMMAND = "kirocrew project-settings allow"
 
@@ -836,11 +840,20 @@ def held_settings_keys(provider: object) -> tuple[str, ...]:
         cwd = getattr(provider, "cwd", "")
         if not isinstance(cwd, str) or not cwd:
             return ()
-        folders = dict.fromkeys(str(f.folder) for f in folder_hold(cwd).files)
+        from kiro_crew.agent_sdk.claude_skill_hooks import CUT_PREFIX
+
+        folders: dict[str, str] = {}
+        for f in folder_hold(cwd).files:
+            cut = next((k for k in f.keys if k.startswith(CUT_PREFIX)), "")
+            folders[str(f.folder)] = folders.get(str(f.folder)) or cut
     except Exception:  # noqa: BLE001 - a notice must never fail a turn
         logger.debug("could not check the folder's Claude settings", exc_info=True)
         return ()
-    return tuple(f"{HELD_SETTINGS_KEY_PREFIX}{folder}]" for folder in folders)
+    # A folder no yes can cover carries why, after a NUL no path holds.
+    return tuple(
+        f"{HELD_SETTINGS_KEY_PREFIX}{folder}{_CUT_SEP + cut if cut else ''}]"
+        for folder, cut in folders.items()
+    )
 
 
 def split_held_settings(keys: list[str]) -> tuple[list[str], list[str]]:
@@ -868,10 +881,29 @@ def held_notice_first(keys: list[str], rest_notice: Any) -> tuple[str, list[str]
 
 
 def held_settings_notice(folders: list[str]) -> str:
-    """The run notice for held folders: what is off, and the two ways to turn it on."""
-    names = ", ".join(folders)
-    return (
-        f"ℹ The Claude Code settings in {names} are off in this run: they can run "
-        "commands or approve tools, so Kiro Crew waits for your yes. Turn them on in a "
-        f"dashboard chat on that folder, or run: {ALLOW_COMMAND} <folder>"
-    )
+    """The run notice for held folders: what is off, and the two ways to turn it on.
+
+    A folder whose skills scan was cut (:func:`held_settings_keys`) names the limit it
+    hit instead, since no yes can turn it on.
+    """
+    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_PREFIX
+
+    plain = [f for f in folders if _CUT_SEP not in f]
+    parts: list[str] = []
+    if plain:
+        parts.append(
+            f"ℹ The Claude Code settings in {', '.join(plain)} are off in this run: they "
+            "can run commands or approve tools, so Kiro Crew waits for your yes. Turn them "
+            f"on in a dashboard chat on that folder, or run: {ALLOW_COMMAND} <folder>"
+        )
+    for entry in folders:
+        if _CUT_SEP not in entry:
+            continue
+        folder, key = entry.split(_CUT_SEP, 1)
+        why = key[len(CUT_PREFIX) : -1] if key.startswith(CUT_PREFIX) else key
+        parts.append(
+            f"ℹ The Claude Code settings in {folder} are off in this run, and no yes can "
+            f"turn them on: Kiro Crew could not check every skill, command or agent file "
+            f"there ({why}). Remove or shorten some, or end the front matter."
+        )
+    return " ".join(parts)

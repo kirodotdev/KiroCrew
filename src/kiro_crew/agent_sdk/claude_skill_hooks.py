@@ -19,6 +19,7 @@ is held rather than trusted. A top-level ``- item`` after a key is that key's li
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -68,6 +69,9 @@ _MAX_PARSE = 64 * 1024
 _FENCE = "---"
 #: Stands in for a frontmatter that does not close within :data:`_MAX_READ`.
 _UNCLOSED = "\0unclosed"
+#: Stands in for a file or folder the scan could not read (a permission error):
+#: held, and the yes covers it as unread, so once it reads it asks again.
+_UNREAD = "\0unread"
 
 
 @dataclass(frozen=True)
@@ -89,14 +93,17 @@ class SkillHooks:
         return hashlib.sha256(b"skills\0" + text.encode("utf-8")).hexdigest()
 
 
-def _head(path: Path) -> bytes | None:
-    """Up to :data:`_MAX_READ` + 1 bytes of a regular file, read non-blocking, or None."""
-    from kiro_crew.bounded_read import bounded_read_regular_file
+def _head(path: Path) -> bytes | str | None:
+    """Up to :data:`_MAX_READ` + 1 bytes of a regular file, read non-blocking; None
+    when nothing a session could read is there; :data:`_UNREAD` when it cannot be read."""
+    from kiro_crew.bounded_read import NotRegularFileError, bounded_read_regular_file
 
     try:
         return bounded_read_regular_file(str(path), _MAX_READ + 1)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError, NotRegularFileError):
         return None
+    except OSError as exc:
+        return None if exc.errno == errno.ELOOP else _UNREAD
 
 
 def rows(files: tuple[tuple[str, str], ...]) -> tuple[tuple[tuple[str, str], ...], bool]:
@@ -145,7 +152,17 @@ def _clean_mapping(text: str) -> tuple[Any, bool]:
 
     if len(text) > _MAX_PARSE:
         return None, False
-    loader = NestingCappedSafeLoader(text)
+    try:
+        return _parse_clean(text, yaml, NestingCappedSafeLoader)
+    except Exception:  # noqa: BLE001 - the repository's text picks the error
+        # Any refusal, from building the reader (a NUL or a control character) to
+        # building a value (a date past the month's end), reads as text the loader
+        # refuses: never a reason to stop the session.
+        return None, False
+
+
+def _parse_clean(text: str, yaml: Any, loader_cls: Any) -> tuple[Any, bool]:
+    loader = loader_cls(text)
     try:
         while not loader.check_event(yaml.events.StreamEndEvent):
             event = loader.get_event()
@@ -153,21 +170,14 @@ def _clean_mapping(text: str) -> tuple[Any, bool]:
                 return None, False
             if getattr(event, "tag", None) is not None:
                 return None, False
-    except yaml.YAMLError:
-        return None, False
     finally:
         loader.dispose()
-    loader = NestingCappedSafeLoader(text)
+    loader = loader_cls(text)
     try:
         node = loader.get_single_node()
         if node is not None:
             loader.construct_document(node)  # merge keys and escapes resolve here
         return node, True
-    except Exception:  # noqa: BLE001 - the repository's text picks the error
-        # A value no constructor can build (a date past the month's end raises
-        # ValueError) is read as text the loader refuses, never a reason to stop
-        # the session.
-        return None, False
     finally:
         loader.dispose()
 
@@ -188,6 +198,8 @@ def hook_lines(text: str) -> str:
     """
     if text == _UNCLOSED:
         return text
+    if text == _UNREAD:
+        return "(this file could not be read)"
     node, clean = _clean_mapping(text)
     if not clean:
         return text if "hooks" in text.lower() or "\\" in text else ""
@@ -245,18 +257,23 @@ def _candidates(claude: Path, bound: str) -> tuple[list[Path], str]:
     skills = claude / "skills"
     try:
         for entry in skills.iterdir():
-            if entry.is_dir():
+            try:
+                folder = entry.is_dir()
+            except OSError:
+                folder = True  # unknown: the read below marks it unread
+            if folder:
                 found.append(entry / "SKILL.md")
                 if len(found) > MAX_FILES:
                     return [], "files"
     except OSError:
         pass
     found.sort()
+    unread: list[OSError] = []
     seen: set[str] = set()
     count = len(found)
     for top in ("commands", "agents"):
         # Each real folder is read once.
-        for root, dirs, names in os.walk(claude / top, followlinks=True):
+        for root, dirs, names in os.walk(claude / top, onerror=unread.append, followlinks=True):
             real = os.path.realpath(root)
             if real in seen or not _inside(real, bound):
                 dirs[:] = []
@@ -271,6 +288,14 @@ def _candidates(claude: Path, bound: str) -> tuple[list[Path], str]:
                     if count > MAX_FILES:
                         return found, "files"
                     found.append(Path(root, name))
+    # A folder the walk could not list stays a candidate: its read marks it unread.
+    found.extend(
+        Path(e.filename)
+        for e in unread
+        if not isinstance(e, (FileNotFoundError, NotADirectoryError))
+        and e.filename
+        and _inside(os.path.realpath(e.filename), bound)
+    )
     return found, ""
 
 
@@ -300,7 +325,7 @@ def scan(folder: Path) -> SkillHooks | None:
         if _sensitive(path):
             continue
         raw = _head(path)
-        text = frontmatter(raw) if raw is not None else None
+        text = raw if isinstance(raw, str) else frontmatter(raw) if raw is not None else None
         if text is None or not declares_hooks(text):
             continue
         kept += len(text)

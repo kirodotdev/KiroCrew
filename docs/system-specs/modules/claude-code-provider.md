@@ -1704,7 +1704,12 @@ The command and agent walks follow links only into folders inside the repository
 folder past `claude_skill_hooks.MAX_FILES` files or `MAX_DIRS` folders, past `_MAX_KEPT`
 characters of hook front matter, or with a hook front matter that does not close within
 the first MiB, is held with no digest (`cut_key`, which names the limit hit): no yes
-covers it, and neither the card nor the CLI offers one for that folder. Skills Claude Code finds in `.claude/skills` folders below
+covers it, and neither the card, the CLI nor a run's notice (`held_settings_notice`, which
+names that limit) offers one for that folder. Any error the YAML loader raises reads as
+front matter it refuses, never as a failed session start. A skill, command or agent entry,
+or a commands / agents folder, that cannot be read (a permission error) stays in the
+scan as an unread row covered by the yes, so a later read of it asks again, and the
+scan goes on with the next entry. Skills Claude Code finds in `.claude/skills` folders below
 the work dir, the first time it reads a file there, are not scanned.
 
 A yes for one checkout of a repository also covers another checkout of it, for each
