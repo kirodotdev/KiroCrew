@@ -25,6 +25,7 @@ Nothing in this module imports ctypes: all native work goes through
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 
 from kiro_crew.computer_use import (
     app_identity,
@@ -269,12 +270,17 @@ def list_apps() -> tuple[AppRef, ...]:
     # returning () would report "no applications on screen" — indistinguishable
     # from an empty desktop — and resolve_app would then name computer_list_apps
     # as the remedy, pointing the model at the call that just lied to it.
+    return _apps_of(windows_ffi.window_list())
+
+
+def _apps_of(infos: "Iterable[windows_ffi.WindowInfo]") -> tuple[AppRef, ...]:
+    """The :func:`list_apps` entries for the windows *infos* names, filtered as it says."""
     seen: dict[int, AppRef] = {}
     bot_name = enable_state.dashboard_bot_name()
     # The window-host readings run here, after the enumeration returned, so the
     # ``EnumWindows`` callback itself does no file I/O.
     memo = _Identities()
-    for info in windows_ffi.window_list():
+    for info in infos:
         if info.class_name in _SHELL_CLASSES:
             continue
         # A popup is dropped UNLESS its title is denied. The exception is not a
@@ -373,10 +379,7 @@ def find_window_for(name: str) -> "AppRef | None":
         logger.debug("window lookup failed while matching %r", name, exc_info=True)
         return None
     for app in apps:
-        stem = app.bundle_id.lower()
-        if stem.endswith(".exe"):
-            stem = stem[:-4]
-        if wanted in (app.name.lower(), app.bundle_id.lower(), stem):
+        if _is_named(app, wanted):
             return app
     # Only now the title, and only as a substring: a hosted window's identity IS its
     # title, so this is the sole form that can match a packaged app.
@@ -384,6 +387,53 @@ def find_window_for(name: str) -> "AppRef | None":
         if wanted in app.window_title.lower():
             return app
     return None
+
+
+def find_parked_window_for(name: str) -> "AppRef | None":
+    """A minimized or cloaked window of the app *name* identifies, or ``None``.
+
+    The launch verb's "is it already running?" check, for the windows
+    :func:`find_window_for` cannot see. Its list holds on-screen windows only, so without
+    this check an app whose only window is minimized, or on another virtual desktop (which
+    DWM reports as cloaked), reads as not running, and the launch starts a second copy of
+    it: for an editor a second unsaved document, which the model then drives instead of
+    the user's window. A refusal costs the model one turn; a second copy is a process
+    that cannot be taken back. :func:`list_apps` keeps leaving these windows out, since
+    nothing may read or drive a window the operator cannot see.
+
+    Matched on the exact names only (display name, executable, its stem), never on the
+    title, and a HOSTED window is passed over. A title substring is there for a packaged
+    app's window, whose identity is its title (:func:`find_window_for`), and a packaged
+    app is the one case this check must leave alone: DWM cloaks a SUSPENDED packaged app
+    too, although nothing of it is open, and a launch of a running packaged app
+    activates its own instance unless the app opts in to several, so a spawn makes no
+    second copy of it.
+
+    An enumeration failure answers ``None``, as :func:`find_window_for` does, so the
+    launch goes on as it would have without this check.
+    """
+    wanted = (name or "").strip().lower()
+    if not wanted:
+        return None
+    try:
+        parked = _apps_of(
+            info for info in windows_ffi.window_list(include_parked=True) if info.parked
+        )
+    except Exception:
+        logger.debug("parked window lookup failed while matching %r", name, exc_info=True)
+        return None
+    for app in parked:
+        if app.anchor != ANCHOR_HOST_TITLE and _is_named(app, wanted):
+            return app
+    return None
+
+
+def _is_named(app: AppRef, wanted: str) -> bool:
+    """Whether *wanted*, lower-cased, is *app*'s display name, executable or its stem."""
+    stem = app.bundle_id.lower()
+    if stem.endswith(".exe"):
+        stem = stem[:-4]
+    return wanted in (app.name.lower(), app.bundle_id.lower(), stem)
 
 
 def windows_of(app: AppRef) -> tuple[AppRef, ...]:
@@ -522,6 +572,7 @@ def _is_agent_cursor(hwnd: int) -> bool:
 
 
 __all__ = [
+    "find_parked_window_for",
     "find_window_for",
     "hwnd_owns_point",
     "list_apps",

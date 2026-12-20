@@ -1640,6 +1640,19 @@ Three outcomes, and the third is the one that matters:
   reply is the refusal any verb gives for that window, with no read, and nothing is
   started. A walk that fails leaves the plain refusal ending in
   `Call computer_get_state to read it`;
+- **already running, its only window parked (native Windows driver)** → *refused*,
+  naming no window. The on-screen list leaves out a minimized window and a DWM-cloaked
+  one (a window on another virtual desktop is cloaked), so the driver also hands
+  `run_launch` a `running_unread` check: `apps_windows.find_parked_window_for` asks
+  `windows_ffi.window_list(include_parked=True)` for such a window of the target,
+  matched on its display name, executable or stem, never its title. The reply is
+  `ERR_LAUNCH_RUNNING_PARKED`, a plain refusal with no window in it, since nothing may
+  read or drive a window the operator cannot see; it tells the model to ask the user to
+  bring the window forward, then call `computer_list_apps`. A window fronted by
+  `ApplicationFrameHost` is passed over: DWM cloaks a suspended packaged app too,
+  although nothing of it is open, and a launch of a running packaged app activates its
+  own instance. `computer_list_apps` and every other verb still read the on-screen
+  list only;
 - **no window inside 30s** → **success with a caveat**, not a failure. The process
   really did start. Reporting failure is what makes a model launch again, and the
   second attempt is what produces two copies of the application.
@@ -9360,7 +9373,7 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `computer_use/windows_ffi_com.py` | ABI constants and structures, the flat-function table and the one vtable-slot table, the library loader and `vcall`, COM reference discipline, the per-thread apartment and UI Automation client (`CUIAutomation8` with its connection and transaction timeouts where the system's client supports it, `CUIAutomation` otherwise) |
 | `computer_use/windows_ffi_uia.py` | VARIANT/BSTR marshalling, the fail-closed secure read, the control-pattern ladder and focus, the bounded cached walk, and `UiaTimedOut` for a read that got no answer |
 | `computer_use/windows_ffi_window.py` | The DPI scope, window enumeration and geometry, `window_render_scale`, the `WM_NULL` responsiveness probe (`window_responds`), `quantize_point`, the hit test and `root_window_beneath` (the window below the agent cursor's own at a point) |
-| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, each ref's program-file anchor and the system-host test (only a host-named path is resolved, once, after the enumeration), `find_window_for` (the launch verb's non-raising lookup) + `hwnd_owns_point`, the confinement predicate, which passes over the live agent cursor's own window, and `blocking_window`, the dialog that holds a disabled window's input |
+| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, each ref's program-file anchor and the system-host test (only a host-named path is resolved, once, after the enumeration), `find_window_for` (the launch verb's non-raising lookup) and `find_parked_window_for` (its minimized or cloaked counterpart, for the already-running check only) + `hwnd_owns_point`, the confinement predicate, which passes over the live agent cursor's own window, and `blocking_window`, the dialog that holds a disabled window's input |
 | `computer_use/app_identity.py` | The platform-free half of the allowed-apps identity check: the anchor kinds and reasons, the names an anchored ref is matched by, and the per-call verifier that memoizes the driver's answer and turns any failure into a refusal |
 | `computer_use/windows_program_identity.py` | Whether a window's program file may satisfy `allowed_apps` on Windows: the reported path naming itself, the installed-program verdict, the elevated and 32-bit gateway facts, the system window host test, and the refusal texts |
 | `computer_use/snapshot_windows.py` | Iterative bounded UIA walk of the one window it names (`_WalkReads`), UIA role vocabulary, window-local frames, truncation flags, the index lookup (`addressed`, and `addressed_chain` with the path to the window), and the checks a walk or lookup runs first (`_answering`: the gate, liveness, the probe, a timed-out read refused) |

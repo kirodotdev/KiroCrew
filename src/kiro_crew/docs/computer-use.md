@@ -1114,7 +1114,10 @@ agent that stops without ending its turn does not keep its outlines and screensh
 in memory: half a minute or so after they are 90 seconds old they are let go, and the
 age of each outline is kept for 15 minutes more so a late action still gets the
 window read again. When the agent asks to open an app that already has a window, no
-second copy starts, and the reply carries that window's outline the same way.
+second copy starts, and the reply carries that window's outline the same way. On
+Windows this holds too when the app's window is minimized or on another virtual
+desktop: no second copy starts, and the reply asks the agent to have you bring the
+window forward, since it cannot read a window you cannot see.
 
 On macOS and Windows, the reply to an action also says when the action closed the
 window it acted on, such as Cancel in a dialog, instead of showing an outline of a
