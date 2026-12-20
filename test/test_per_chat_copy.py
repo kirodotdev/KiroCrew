@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -422,6 +423,101 @@ async def test_a_copy_is_spawned_in_its_own_process_group(
             key, launch, "srv", ["--stdio"], {"A": "1"}, str(tmp_path), 10.0, "g", "a"
         )
     assert seen.get("creationflags") == 0x200
+
+
+def _copy_key(tmp_path: Path) -> PoolKey:
+    return PoolKey(
+        server_name="browser",
+        command_args_hash="a" * 8,
+        effective_env_hash="e" * 8,
+        work_dir=str(tmp_path),
+        binary_version="1.0",
+        os_uid=1000,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("beside", "managed"),
+    [(True, False), (False, False), (True, True)],
+    ids=["exe-beside", "no-match", "managed-control-plane"],
+)
+async def test_a_windows_copy_starts_the_pathext_match_of_an_extensionless_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, beside: bool, managed: bool
+) -> None:
+    """As the pooled spawn (``backend.spawn_backend``): CreateProcess adds no extension
+    to a path, so a launcher ``srv`` with ``srv.exe`` beside it starts ``srv.exe``, the
+    path as given when nothing matches. A managed control plane starts the binary the
+    daemon attested, as given."""
+    from kiro_crew import platform_compat
+
+    seen: dict[str, Any] = {}
+
+    async def limited(*argv: str, **kwargs: Any) -> Any:
+        seen["argv"] = list(argv)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(sandbox_mod, "create_subprocess_limited", limited)
+    monkeypatch.setattr(
+        per_chat_copy,
+        "wrap_argv_for_copy",
+        lambda launch, cmd, args, **kw: ([cmd, *args], None),
+    )
+    (tmp_path / "srv").write_text("#!/bin/sh\n")
+    if beside:
+        (tmp_path / "srv.exe").write_bytes(b"MZ")
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+
+    def _windows_which(cmd: str, mode: int = os.F_OK | os.X_OK, path: Any = None) -> Any:
+        # Windows' answer for a path: the PATHEXT match, extension spelled as PATHEXT has it.
+        return cmd + ".EXE" if os.path.isfile(cmd + ".exe") else None
+
+    monkeypatch.setattr(shutil, "which", _windows_which)
+    command = str(tmp_path / "srv")
+    launch = per_chat_copy.parse_launch(_wire())
+    assert launch is not None
+    with pytest.raises(OSError):
+        await per_chat_copy.spawn_copy(
+            _copy_key(tmp_path),
+            launch,
+            command,
+            ["--stdio"],
+            {"A": "1"},
+            str(tmp_path),
+            10.0,
+            "g",
+            "a",
+            managed_control_plane=managed,
+        )
+    started = str(tmp_path / "srv.exe") if beside and not managed else command
+    assert seen["argv"] == [started, "--stdio"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("managed", [False, True])
+async def test_the_pooled_spawn_hands_a_copy_its_managed_control_plane_mark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, managed: bool
+) -> None:
+    """``spawn_backend`` hands a chat's copy to ``spawn_copy`` with the mark it got, so
+    the copy starts what the pooled spawn would start."""
+    from kiro_crew.mcp_gateway import backend as backend_mod
+
+    copy = AsyncMock(return_value="backend")
+    monkeypatch.setattr(per_chat_copy, "spawn_copy", copy)
+    launch = per_chat_copy.parse_launch(_wire())
+    assert launch is not None
+    got = await backend_mod.spawn_backend(
+        _copy_key(tmp_path),
+        "srv",
+        ["--stdio"],
+        {"A": "1"},
+        str(tmp_path),
+        per_chat=launch,
+        managed_control_plane=managed,
+    )
+    assert got == "backend"
+    assert copy.await_args is not None
+    assert copy.await_args.kwargs["managed_control_plane"] is managed
 
 
 @pytest.mark.asyncio

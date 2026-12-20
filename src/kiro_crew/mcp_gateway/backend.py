@@ -769,6 +769,7 @@ async def spawn_backend(
             _effective_initialize_timeout_secs(initialize_timeout_secs),
             generation_id,
             attempt_id,
+            managed_control_plane=managed_control_plane,
         )
     # Tells a first-party server it may exit to be replaced (its install was
     # pruned): this pool respawns it. Constant, so PoolKey-safe like the above.

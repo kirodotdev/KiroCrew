@@ -3207,9 +3207,10 @@ starts nothing: the launcher exits unstartable and the fallback raises
 when one exists (`shutil.which` on the path, as cmd.exe does: `CreateProcess`
 adds no extension to a path), else the path as given, and POSIX keeps
 `os.execvpe`. The pooled backend spawn (`backend.spawn_backend`, except for a
-managed control plane, which starts the binary the daemon attested) and the
-dashboard probe start an absolute command through the same helper on Windows,
-so a launcher `srv` with `srv.exe` beside it starts `srv.exe` on every launch
+managed control plane, which starts the binary the daemon attested), with the
+Runtime Fabric on its per-chat copy (`per_chat_copy.spawn_copy`, the same
+exception), and the dashboard probe start an absolute command through the same
+helper on Windows, so a launcher `srv` with `srv.exe` beside it starts `srv.exe` on every launch
 path. Before starting the child, the two launchers put their own process
 in an anonymous Windows job with kill-on-close
 (`kas_env_shim.windows_bind_children_to_self`), so a launcher that is

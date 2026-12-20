@@ -411,26 +411,41 @@ async def spawn_copy(
     initialize_timeout_secs: float,
     generation_id: str,
     attempt_id: str,
+    *,
+    managed_control_plane: bool = False,
 ) -> Any:
     """Wrap the copy as the engine's child (:func:`wrap_argv_for_copy`), start it, return its ``Backend``.
 
     Through ``create_subprocess_limited``, the engine's own spawn primitive, with the
     engine's rlimit profile, in its own session so the daemon's kill paths reach it.
     The wrap's launcher or profile file goes when the copy exits, or at once when the
-    start fails.
+    start fails. On Windows an absolute *command* starts its ``PATHEXT`` match, as the
+    pooled spawn does (``backend.spawn_backend``), unless *managed_control_plane*.
     """
     import asyncio
     import contextlib
+    import os
     import time
 
     from kiro_crew import platform_compat, sandbox
     from kiro_crew.mcp_gateway import backend as backend_mod
     from kiro_crew.sandbox import create_subprocess_limited
 
+    launch_command = command
+    if platform_compat.IS_WINDOWS and os.path.isabs(command) and not managed_control_plane:
+        from kiro_crew.env import saved_command_casing
+        from kiro_crew.kas_env_shim import windows_child_command
+
+        # CreateProcess adds no extension to a path, so an extension-less launcher
+        # with its .exe beside it fails with WinError 193. A managed control plane
+        # starts the very binary the daemon attested.
+        launch_command = await asyncio.to_thread(
+            lambda: saved_command_casing(windows_child_command(command, env) or command)
+        )
     argv, cleanup = await asyncio.to_thread(
         wrap_argv_for_copy,
         launch,
-        command,
+        launch_command,
         args,
         cgroup_scope_argv=sandbox.cgroup_scope_argv,
     )
