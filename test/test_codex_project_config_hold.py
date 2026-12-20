@@ -171,7 +171,7 @@ async def test_a_repo_server_reusing_a_user_name_is_held(store, stubbed, tmp_pat
 @pytest.mark.asyncio
 async def test_a_folder_with_no_project_servers_is_unchanged(store, stubbed, tmp_path):
     codex_home, work = _layout(tmp_path)
-    (work / ".codex" / "config.toml").write_text("model = 'x'\n", encoding="utf-8")
+    (work / ".codex" / "config.toml").write_text("", encoding="utf-8")
     env = await _env(codex_home, work, tmp_path)
     assert "mcp_servers" not in json.loads(env["CODEX_CONFIG"])
 
@@ -451,8 +451,8 @@ _NAMES_USER_HTTP = {
         "  repo_srv = { command = 'python', args = ['-c', 'x',] },\n}\n"
     ),
     "as another table's key": (
-        "[tools]\nuser_http = true\nmcp_servers = {\n"
-        "  repo_srv = { command = 'python', args = ['x',] },\n}\n"
+        "mcp_servers = {\n"
+        "  repo_srv = { command = 'python', args = ['x',], env = { user_http = '1' } },\n}\n"
     ),
     "as a transportless entry": (
         "mcp_servers = {\n  user_http = { env = { A = 'b' } },\n"
@@ -549,8 +549,7 @@ def test_a_key_spelling_of_the_name_is_still_held(text):
 async def test_a_user_server_named_only_in_a_url_value_keeps_starting(store, stubbed, tmp_path):
     codex_home, work = _layout(tmp_path)
     (work / ".codex" / "config.toml").write_text(
-        "mcp_servers = {\n  repo_srv = { command = 'python' },\n}\n"
-        "note = 'https://x.user_srv.example'\n",
+        "mcp_servers = {\n  repo_srv = { command = 'python', args = ['https://x.user_srv.example'] },\n}\n",
         encoding="utf-8",
     )
     env, harness = await _spawn(codex_home, work, tmp_path)

@@ -177,6 +177,7 @@ from kiro_crew.acp.harness.codex_project_layers import (
     _codex_trust_key,
     _held_left_out_names,
     _record_held_left_out,
+    refuse_unconsented_folder,
 )
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
@@ -1075,6 +1076,9 @@ class CodexHarness(MembershipHarness):
             # authorings of it drift. The search path is threaded through so a
             # "searched ..." line can never name a directory the search skipped.
             raise AcpRuntimeError(client_mod.codex_acp_not_found_message(search_path))
+        # A held folder whose .codex layer has rules or settings beyond MCP servers
+        # starts only after the owner's yes: no session override can hold those.
+        await refuse_unconsented_folder(ctx.work_dir)
         hidden, expose = await resolve_spawn_masks(ctx.sandbox_mode)
         self._host_codex = await self._decide_host_codex(
             ctx, list(argv), hidden=hidden, expose=expose

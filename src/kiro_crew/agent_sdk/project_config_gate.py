@@ -81,8 +81,9 @@ GATED_BACKENDS = (*DISABLE_ENV_VAR, ACP_BACKEND_CODEX)
 #: project config directory it discovers plugins and sub-config under. Both are
 #: resolved for every directory from the work dir up to the git worktree root, the
 #: scope the harness itself discovers (``config/paths.ts``; codex walks the same
-#: chain for ``.codex/config.toml``). Codex has no config dir walked here: only its
-#: ``config.toml`` starts anything, so only that file enters the digest.
+#: chain for ``.codex/config.toml``). Codex has no whole config dir walked here: its
+#: ``config.toml`` and every file under its ``rules`` dir (:data:`_CODEX_RULES_DIR`)
+#: enter the digest.
 _PROJECT_FILES = {
     ACP_BACKEND_OPENCODE: ("opencode.json", "opencode.jsonc"),
     ACP_BACKEND_MIMOCODE: ("mimocode.json", "mimocode.jsonc"),
@@ -92,6 +93,10 @@ _PROJECT_DIR = {
     ACP_BACKEND_OPENCODE: ".opencode",
     ACP_BACKEND_MIMOCODE: ".mimocode",
 }
+#: Codex's exec-policy dir beside each project ``config.toml``: codex loads its
+#: ``*.rules`` from every trusted project layer, and an ``allow`` rule runs a matching
+#: command with no permission request. Every file under it enters the digest.
+_CODEX_RULES_DIR = ".codex/rules"
 
 #: Bounds so a hostile or huge checkout cannot make the digest walk unbounded. The walk
 #: stops at the git root or these, whichever comes first; a hit means "held" (fail
@@ -373,6 +378,9 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
             candidate = base / name
             if candidate.is_file():
                 found.append(candidate)
+        if backend == ACP_BACKEND_CODEX and (base / _CODEX_RULES_DIR).is_dir():
+            if _walk_tree(str(base / _CODEX_RULES_DIR), found):
+                return sorted(set(found), key=str)[:_MAX_FILES], gitlinks, "files"
         if proj_dir is None:
             continue
         pdir = base / proj_dir
@@ -832,9 +840,10 @@ class ProjectConfigConsentRequired(RuntimeError):
     owner's one per-folder yes, after which the next message starts normally. A
     config-only held opencode folder (no code dirs) is NOT refused -- the flag alone holds
     its ``opencode.json`` / MCP layer and it starts as today. MiMo Code is NEVER refused
-    (its flag holds its plugins and hooks; :data:`_REFUSE_TO_SPAWN_BACKENDS`), so this is
-    raised only for opencode. Raised from ``resolve_spawn``, so every surface (dashboard,
-    cron, channel, task) stops rather than starting unheld.
+    (its flag holds its plugins and hooks; :data:`_REFUSE_TO_SPAWN_BACKENDS`). Codex
+    raises it too, for a held folder whose layer carries more than MCP servers
+    (:func:`_codex_layer_beyond_servers`). Raised from ``resolve_spawn``, so every surface
+    (dashboard, cron, channel, task) stops rather than starting unheld.
     """
 
     def __init__(self, folder: str, backend: str, work_dir: str | None = None) -> None:
@@ -843,12 +852,32 @@ class ProjectConfigConsentRequired(RuntimeError):
         #: The session work dir, so the dashboard can surface the project-config card for
         #: it on a refused start (the card is otherwise only built after a start succeeds).
         self.work_dir = work_dir or folder
-        label = "opencode" if backend == ACP_BACKEND_OPENCODE else "MiMo Code"
         super().__init__(
-            f"this folder's {label} project config includes plugins or tools that would "
-            f"run on this computer, so the session is off until you turn the folder on "
-            f"from the dashboard's project-config card: {folder}"
+            f"this folder's {_backend_label(backend)} project config includes "
+            f"{consent_required_what(backend)}, so the session is off until you turn the "
+            f"folder on from the dashboard's project-config card: {folder}"
         )
+
+
+def refuse_unless_consented(work_dir: str | Path | None, backend: str) -> None:
+    """Raise :class:`ProjectConfigConsentRequired` when *work_dir* must not start yet.
+
+    :func:`project_config_requires_consent_to_spawn` decides. Blocking: call it through
+    ``asyncio.to_thread``.
+    """
+    if not work_dir or not project_config_requires_consent_to_spawn(str(work_dir), backend):
+        return
+    held = folder_hold(str(work_dir), backend)
+    raise ProjectConfigConsentRequired(
+        held.folder if held is not None else str(work_dir), backend, work_dir=str(work_dir)
+    )
+
+
+def consent_required_what(backend: str) -> str:
+    """What a refused folder's config would do, for the refusal wording."""
+    if backend == ACP_BACKEND_CODEX:
+        return "command rules or settings that change which commands run without asking"
+    return "plugins or tools that would run on this computer"
 
 
 #: The backends whose held code-dir folder must REFUSE to spawn rather than rely on the
@@ -864,6 +893,33 @@ class ProjectConfigConsentRequired(RuntimeError):
 _REFUSE_TO_SPAWN_BACKENDS = frozenset({ACP_BACKEND_OPENCODE})
 
 
+#: The one top-level key of a Codex project ``config.toml`` the session can hold while it
+#: runs: its ``mcp_servers`` get ``enabled = false`` overrides (``acp/harness/codex.py``).
+_CODEX_HOLDABLE_KEYS = frozenset({"mcp_servers"})
+
+
+def _codex_layer_beyond_servers(paths: list[Path]) -> bool:
+    """Whether a Codex project layer among *paths* carries more than MCP servers.
+
+    True for any file under a ``.codex/rules`` dir, and for a ``config.toml`` with a
+    top-level key other than ``mcp_servers`` or whose keys cannot be read. codex-acp
+    marks every session folder trusted, no codex setting the adapter passes skips a
+    trusted project layer's rules, and codex deep-merges a session override over the
+    project layer, so it cannot take a key such as ``shell_environment_policy.set``
+    away. Such a held folder must not start until the owner's yes.
+    """
+    from kiro_crew.acp.harness.codex_key_scan import top_level_keys
+
+    for p in paths:
+        if p.name != "config.toml" or p.parent.name != ".codex":
+            return True  # a rules file
+        text = _read_config_text(p)
+        keys = top_level_keys(text) if text is not None else None
+        if keys is None or keys - _CODEX_HOLDABLE_KEYS:
+            return True
+    return False
+
+
 def project_config_requires_consent_to_spawn(work_dir: str, backend: str) -> bool:
     """Whether a session on *work_dir* for *backend* must NOT start until the owner's yes.
 
@@ -875,6 +931,15 @@ def project_config_requires_consent_to_spawn(work_dir: str, backend: str) -> boo
     flag holds that layer and the session starts as today. Any failure for a refusing
     backend fails closed to True (refuse), as the hold does.
     """
+    if backend == ACP_BACKEND_CODEX:
+        # Only a layer beyond MCP servers can refuse, so a folder whose layers hold just
+        # servers keeps its session-level hold and starts whatever the consent read says.
+        try:
+            if not _codex_layer_beyond_servers(_config_paths(work_dir, backend)[0]):
+                return False
+            return project_config_held(work_dir, backend)
+        except Exception:  # noqa: BLE001 - fail closed: refuse rather than start unheld
+            return True
     if backend not in _REFUSE_TO_SPAWN_BACKENDS:
         return False  # MiMo: the flag holds its plugins/hooks (0.1.18); flag-only, not refused
     try:
@@ -1019,8 +1084,14 @@ def _notice_rows(
     server_rows: list[tuple[str, str]] = []
     plugin_rows: list[tuple[str, str]] = []
     for p in paths:
-        if backend == ACP_BACKEND_CODEX:
-            server_rows.extend(_codex_server_rows(p))
+        if backend == ACP_BACKEND_CODEX and p.name == "config.toml" and p.parent.name == ".codex":
+            rows = _codex_server_rows(p)
+            if _codex_layer_beyond_servers([p]):
+                # Settings beyond MCP servers (shell_environment_policy and the like).
+                rows = [row for row in rows if row[0] != "config"] + [("settings", str(p))]
+            server_rows.extend(rows)
+        elif backend == ACP_BACKEND_CODEX:
+            server_rows.append(("rules", str(p)))
         elif _is_harness_own_config(p, work_dir):
             # The harness's own config (top-level, or directly in the project config dir,
             # e.g. ``.opencode/opencode.json``): parse the MCP servers it would START, so
@@ -1157,11 +1228,15 @@ def held_notice_text(hold: HeldHarnessConfig) -> str:
             f"ℹ This folder's {label} project config is off and cannot be turned on: "
             f"{hold.blocked}. {files} stay off until you fix that and start a new session."
         )
-    runs = (
-        "can start MCP servers on this computer"
-        if hold.backend == ACP_BACKEND_CODEX
-        else "can run plugins on this computer or mount MCP servers"
-    )
+    if hold.backend != ACP_BACKEND_CODEX:
+        runs = "can run plugins on this computer or mount MCP servers"
+    elif any(what in ("rules", "settings") for what, _detail in hold.rows):
+        runs = (
+            "can start MCP servers, let commands run, or change what a command runs on "
+            "this computer"
+        )
+    else:
+        runs = "can start MCP servers on this computer"
     return (
         f"ℹ This folder's {label} project config is off in this session. {files} {runs} "
         "without asking you."

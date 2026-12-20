@@ -15,7 +15,7 @@ from pathlib import Path
 
 from kiro_crew.atomic_write import read_bytes_with_retry
 
-__all__ = ["read_config_text", "server_transports"]
+__all__ = ["read_config_text", "server_transports", "top_level_keys"]
 
 
 def read_config_text(
@@ -347,3 +347,49 @@ def server_transports(text: str) -> dict[str, str]:
             transport = by_header.get(header_of[index])
         own[name] = transport
     return {name: transport or "command" for name, transport in own.items()}
+
+
+def top_level_keys(text: str) -> set[str] | None:
+    """The top-level keys of a codex ``config.toml``, or ``None`` when they cannot be told.
+
+    ``tomllib`` answers for a file it parses. For one it refuses (TOML 1.1), the
+    lexed text answers: each key that starts a line outside any inline table or array
+    before the first ``[header]``, and each header's first name. ``None`` when the
+    text does not lex or a header names no key, so a caller can fail closed.
+    """
+    import tomllib
+
+    try:
+        return set(tomllib.loads(text))
+    except (tomllib.TOMLDecodeError, RecursionError):
+        pass
+    lexed = _key_occurrences(text)
+    if lexed is None:
+        return None
+    masked, keys = lexed
+    starts = {start: name for name, start, _end in keys}
+    found: set[str] = set()
+    depth = 0
+    in_table = False
+    i = 0
+    while i < len(masked):
+        ch = masked[i]
+        if ch == "[" and not depth and _before(masked, i)[1]:
+            j = i + (2 if masked.startswith("[[", i) else 1)
+            while j < len(masked) and masked[j] in " \t":
+                j += 1
+            if j not in starts:
+                return None
+            found.add(starts[j])
+            in_table = True
+            line_end = masked.find("\n", i)
+            i = len(masked) if line_end == -1 else line_end
+            continue
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth = max(depth - 1, 0)
+        elif not depth and not in_table and i in starts and _before(masked, i)[1]:
+            found.add(starts[i])
+        i += 1
+    return found

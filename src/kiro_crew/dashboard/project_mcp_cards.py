@@ -110,8 +110,11 @@ async def offer_cards_for_refused_start(
                 "start a new chat in this folder."
             )
         elif hold is not None:
+            from kiro_crew.agent_sdk.project_config_gate import consent_required_what
+
+            what = consent_required_what(consent.backend)
             msg = (
-                "This folder's project config includes plugins or tools that would run, so the "
+                f"This folder's project config includes {what}, so the "
                 "session is off. Turn it on from the project-config card above, then send your "
                 "message again."
             )

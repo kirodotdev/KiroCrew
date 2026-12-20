@@ -1,12 +1,14 @@
 """Which project ``.codex/config.toml`` layers codex loads for a session folder.
 
 Pure path logic, no parsing: the folders codex walks (cwd up to the nearest
-``.git``), and which of them its project trust lets load; and, per folder, the
-names of the Crew servers a held layer kept out of the last session start.
+``.git``), and which of them its project trust lets load; per folder, the names of
+the Crew servers a held layer kept out of the last session start; and the refusal of
+a start whose held layer carries more than MCP servers.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 from collections.abc import Mapping
@@ -20,6 +22,7 @@ __all__ = [
     "_codex_main_checkout",
     "_codex_project_config_files",
     "_codex_trust_key",
+    "refuse_unconsented_folder",
 ]
 
 
@@ -124,6 +127,23 @@ def _codex_loaded_project_layers(
 #: only; bounded to :data:`_HELD_LEFT_OUT_MAX` folders, oldest dropped first.
 _HELD_LEFT_OUT: dict[str, tuple[str, ...]] = {}
 _HELD_LEFT_OUT_MAX = 64
+
+
+async def refuse_unconsented_folder(work_dir: str | Path | None) -> None:
+    """Refuse a Codex start in a held folder whose layer carries more than MCP servers.
+
+    ``project_config_gate.refuse_unless_consented`` decides. Raised as the same
+    non-retryable, user-worded error ``AcpClient`` raises for a refused opencode start,
+    with the gate's refusal as its cause, so the chat shows the project-config card.
+    """
+    from kiro_crew.acp.transport_errors import AcpHeldProjectConfig
+    from kiro_crew.acp.types import ACP_BACKEND_CODEX
+    from kiro_crew.agent_sdk import project_config_gate as gate
+
+    try:
+        await asyncio.to_thread(gate.refuse_unless_consented, work_dir, ACP_BACKEND_CODEX)
+    except gate.ProjectConfigConsentRequired as exc:
+        raise AcpHeldProjectConfig(str(exc), transient=False, user_worded=True) from exc
 
 
 def _record_held_left_out(work_dir: str | Path, names: list[str]) -> None:

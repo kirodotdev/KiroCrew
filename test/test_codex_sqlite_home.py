@@ -674,7 +674,7 @@ async def test_a_runtime_keeps_a_bounded_name_list_and_counts_the_rest(
         for i in range(base_mod.CONFIG_MCP_NAMES_MAX + 1):
             fh.write(f"[mcp_servers.{long_name if i == 0 else f's{i}'}]\ncommand = 'x'\n")
     (work / ".codex" / "config.toml").write_text(
-        "a = " + "[" * 5000 + "]" * 5000 + "\n", encoding="utf-8"
+        "mcp_servers = " + "[" * 5000 + "]" * 5000 + "\n", encoding="utf-8"
     )
     names, unnamed = await _spawn_names(work, tmp_path, {"CODEX_HOME": str(codex_home)})
     assert len(names) == base_mod.CONFIG_MCP_NAMES_MAX
