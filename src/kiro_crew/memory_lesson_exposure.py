@@ -60,9 +60,10 @@ def read_shown(
     lesson came within the re-teach bar of it). The first time is that of the earliest line of
     either kind. Every shard is read and each line is judged by its own ``ts``. A line that is
     not a mapping, has no readable time, names no lesson or belongs to another store is skipped.
-    A ``learn_add`` line exists only for a person's lesson written while a memory stage observes,
-    within a per-day line budget, and it names a bounded number of keys, so a re-teach count is
-    a floor.
+    A ``learn_add`` line names every stored lesson within the re-teach similarity bar, in any
+    scope, so one taught lesson can count for several stored ones; and a line exists only while a
+    memory stage observes, within a per-day budget. A re-teach count is a count of similarity
+    matches, neither a floor nor exact.
     """
     lines = 0
     first: datetime | None = None
@@ -200,7 +201,7 @@ def render_text(report: dict[str, Any], *, limit: int = 20) -> list[str]:
             out.append(f"  {row['key']}  {row['group']:<8}  {row['retaught']}x  {row['rule'][:80]}")
     out.append(
         "Receipts cover dashboard turns only; a channel, cron or CLI turn and an incognito "
-        "chat write none. A re-teach is recorded only while a memory stage is on, within a "
-        "daily budget, so 'again' is a floor."
+        "chat write none. 'again' counts similarity matches of newly taught lessons, in any "
+        "scope, recorded only while a memory stage is on: an estimate, not an exact count."
     )
     return out
