@@ -1117,8 +1117,9 @@ given. Any other bare editor name keeps its argv. An MCP server whose command re
 (`mcp_gateway.backend._spawn_backend_process`, through
 `platform_compat_offloop_spawn.create_subprocess_command_line`, which hands the line to the
 loop's subprocess transport as written, whose debug log names only the program, as for an argv
-start) and from the stub's fallback child, so each argument reaches the server as written in
-its config.
+start), from the stub's fallback child and from the discovery probe
+(`mcp_discovery_probe.probe_server`, through the same function), so each argument reaches the
+server as written in its config.
 
 When a program the user chose goes through an OS opener that takes no environment, call
 `startfile_with_user_lookup(os.startfile, target)` or
