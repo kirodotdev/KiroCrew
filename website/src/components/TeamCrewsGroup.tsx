@@ -32,8 +32,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Check, ExternalLink, Lock, Pin, Users } from 'lucide-react'
 import type { RelayCrewEntry } from '../api/client'
 import {
-  clearRelayCrewsUnseen, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen, relayCrewStatusText,
-  relayRefusalText, useRelayViewerCrews, RELAY_DOMAIN_SETTING,
+  clearRelayCrewsUnseen, isRelayCrewConnecting, isRelayCrewOnline, isSignedOutRefusal, noteRelayCrewsWatched, openRelayCrewTab, recordRelayCrewsSeen,
+  relayCrewStatusText, relayRefusalText, useRelayViewerCrews, RELAY_DOMAIN_SETTING,
 } from '../hooks/useRelayViewerCrews'
 import { useAppDispatch, useAppSelector } from '../store'
 import { relayOpenRequests, relayPaneBridge, useRelayTabs } from '../lib/relayCrewPanes'
@@ -111,6 +111,13 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
   const TypeIcon = kind === 'TEAM' ? Users : kind === 'PERSONAL' ? Lock : null
   const state = relayRowState(!!onShow, current, online)
   const row = ROW[state]
+  // A row whose host is connecting, the Crew in front included, is described by its
+  // status line; one that can't open yet also says so in its tooltip, not that the
+  // Crew is offline. One clock reading for both, so a row read as its last renewal
+  // ages past the cutoff can't say offline while its tooltip still says connecting.
+  const now = Date.now()
+  const connecting = isRelayCrewConnecting(crew, now)
+  const status = relayCrewStatusText(crew, now)
   const stateId = `relay-crew-state-${crew.endpointId}`
   const statusId = `relay-crew-status-${crew.endpointId}`
   const pinLabel = pinned
@@ -130,8 +137,8 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
         // The Crew in front is marked as the local rows are: a checked radio item.
         {...(state === 'current' ? { role: 'menuitemradio', 'aria-checked': true } : {})}
         aria-label={row.action === 'open' ? t('components.relayCrews.connect_crew', { name: crew.name }) : crew.name}
-        aria-describedby={state === 'connected' ? stateId : state === 'openOffline' ? statusId : undefined}
-        title={state === 'unavailable' ? t('components.relayCrews.refusal_offline') : undefined}
+        aria-describedby={state === 'connected' ? stateId : state === 'openOffline' || connecting ? statusId : undefined}
+        title={state === 'unavailable' ? (connecting ? status : t('components.relayCrews.refusal_offline')) : undefined}
         onSelect={(e: Event) => {
           // The menu closes only once the Crew's window opened; a refusal stays on screen.
           // Selecting the row is the only thing that connects it: nothing here
@@ -154,9 +161,11 @@ function TeamCrewItem({ crew, refusal, onOpen, onShow, current = false, ownWindo
               </span>
             ) : null}
           </span>
-          <span id={statusId} className="truncate text-[12px] text-muted">
+          {/* A connecting status wraps rather than truncates: a translated wait is
+              longer than the menu is wide, and an open row has no tooltip to show the rest. */}
+          <span id={statusId} className={`${connecting ? 'break-words' : 'truncate'} text-[12px] text-muted`}>
             {TypeIcon && <TypeIcon className="lucide-inline mr-1" aria-hidden data-testid="relay-crew-type-icon" data-type={kind} />}
-            {type} · {relayCrewStatusText(crew)}
+            {type} · {status}
           </span>
         </span>
         {/* The end mark is the state's own (`ROW`). */}

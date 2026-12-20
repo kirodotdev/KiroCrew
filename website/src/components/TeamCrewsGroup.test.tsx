@@ -415,6 +415,12 @@ describe('TeamCrewsGroup', () => {
     expect(row('Tunnel down').getAttribute('aria-disabled')).toBe('true')
     expect(row('Late').getAttribute('aria-disabled')).toBeNull()
     expect(row('Down').title).toBe('This Crew is offline.')
+    expect(row('Down').getAttribute('aria-describedby')).toBeNull()
+    // Its host renews its lease, so its tooltip and description say connecting, as its status line does.
+    const tunnelDown = row('Tunnel down')
+    expect(tunnelDown.title).toBe('connecting · usually under a minute')
+    expect(document.getElementById(tunnelDown.getAttribute('aria-describedby') ?? '')?.textContent)
+      .toBe('Private · connecting · usually under a minute')
     await u.click(row('Tunnel down'))
     await u.click(row('Down'))
     expect(open).not.toHaveBeenCalled()
@@ -422,7 +428,7 @@ describe('TeamCrewsGroup', () => {
     expect(screen.getByTestId('team-crews-group')).toBeTruthy()
   })
 
-  it('words a row that cannot open from its presence, with last seen, and a connected row as online', async () => {
+  it('words a row that cannot open from its presence, a connecting host with its usual wait, and a connected row as online', async () => {
     withBridge()
     // Only Date is faked, so react-query's timers stay real.
     vi.useFakeTimers({ toFake: ['Date'] })
@@ -459,13 +465,44 @@ describe('TeamCrewsGroup', () => {
     const ago = `last seen ${timeAgo(seen)}`
     expect(status).toEqual([
       'Private · online',
-      `Private · reconnecting · last seen ${timeAgo(recent)}`,
-      'Private · reconnecting',
+      'Private · connecting · usually under a minute',
+      'Private · connecting · usually under a minute',
       `Private · offline · ${ago}`,
       'Private · offline',
       'Private · offline',
       `Private · offline · ${ago}`,
     ])
+  })
+
+  it('reads the clock once per row, so a row aging past the cutoff says one thing in its line, tooltip and description', async () => {
+    withBridge()
+    vi.spyOn(api, 'relayViewerCrews').mockResolvedValue({
+      crews: [crew({ endpointId: 'ep-3', name: 'Tunnel down', relayConnectionStatus: 'NOT_CONNECTED', lastSeenAt: null })],
+    })
+    const client = mount()
+    await openGroup(userEvent.setup())
+    // Each read of the clock lands on the other side of the two-minute cutoff from the
+    // one before, so a row that read it twice would say both connecting and offline.
+    const renewed = Date.UTC(2026, 0, 1, 12)
+    let reads = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => renewed + (reads++ % 2) * 3 * 60_000)
+    // The query tells its readers on a later tick, so the update is flushed before reading.
+    await act(async () => {
+      client.setQueryData<{ crews: RelayCrewEntry[] }>(RELAY_VIEWER_CREWS_KEY, old => ({
+        ...old,
+        // A new name, so finding the row by it shows the row drew again from this list.
+        crews: [crew({ endpointId: 'ep-3', name: 'Tunnel late', relayConnectionStatus: 'NOT_CONNECTED', lastSeenAt: renewed / 1000 })],
+      }))
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    const item = row('Tunnel late')
+    const line = item.querySelector('#relay-crew-status-ep-3')
+    vi.mocked(Date.now).mockRestore()
+    const saysConnecting = !!line?.textContent?.includes('connecting')
+    expect(item.getAttribute('title'))
+      .toBe(saysConnecting ? 'connecting · usually under a minute' : 'This Crew is offline.')
+    expect(item.getAttribute('aria-describedby')).toBe(saysConnecting ? 'relay-crew-status-ep-3' : null)
+    expect(line?.classList.contains('break-words')).toBe(saysConnecting)
   })
 
   it('Open sends only the endpoint ID to the desktop bridge, then closes the menu', async () => {
@@ -634,10 +671,16 @@ describe('TeamCrewsGroup', () => {
     for (const id of ['relay-crew-current', 'relay-crew-connected', 'relay-crew-not-connected']) {
       expect(!!within(item).queryByTestId(id)).toBe(id === end)
     }
-    if (state === 'openOffline') {
-      // Its status line names the state, and no offline title hides that the tab is there.
-      expect(document.getElementById(item.getAttribute('aria-describedby') ?? '')?.textContent).toMatch(/offline|reconnecting/i)
-      expect(item.getAttribute('title')).toBeNull()
+    if (!online) {
+      // The host renews its lease, so whatever the row's state, the Crew in front
+      // included, it is described by its status line, which says connecting. Only a
+      // row that can't open has the tooltip, and no offline title hides an open tab.
+      const statusLine = document.getElementById(item.getAttribute('aria-describedby') ?? '')
+      expect(statusLine?.textContent).toBe('Private · connecting · usually under a minute')
+      expect(item.getAttribute('title')).toBe(state === 'unavailable' ? 'connecting · usually under a minute' : null)
+      // It wraps instead of cutting the wait off: an open row has no tooltip to show the rest.
+      expect(statusLine?.classList.contains('truncate')).toBe(false)
+      expect(statusLine?.classList.contains('break-words')).toBe(true)
     }
     expect(screen.queryByTestId('relay-crew-close-ep-9')).toBeNull()
     await u.click(item)
