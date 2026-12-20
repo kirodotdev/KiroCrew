@@ -1898,9 +1898,10 @@ execution record is derived and before the manager counts the submission:
   tell from Kiro Crew's, it keeps every server, as with the preview off, and the
   receipt's note says so (`automated_mcp_scope.child_selection`, on the run's own
   backend, `mate_worker.subagent_start_backend`). A named server is kept beside it.
-- A run on any other agent, and a Bot's run (its record carries the Bot's
-  `member_id`), keep that agent's own servers when nothing is named; a list narrows
-  them.
+- A run on any other agent, and a Bot's run (its record names the Bot: its
+  `member_id`, or for an older Bot with no persisted id its member selection,
+  `automated_mcp_scope.run_member`), keep that agent's own servers when nothing is
+  named; a list narrows them.
 - A person's own typed turn in their own dashboard chat on the default agent, not
   narrowed, keeps every server for a run that names nothing, as with the preview off
   (`dashboard/messaging_api/spawn.py`: the call's session is the chat's, under the

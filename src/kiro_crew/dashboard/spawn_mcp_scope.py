@@ -93,7 +93,8 @@ async def spawn_mcp_scope(
     if (
         raw is None
         and sel.selection_of(execution) is None
-        and scope.start_default(scope.KIND_SUBAGENT, template, member=execution.member_id) is None
+        and scope.start_default(scope.KIND_SUBAGENT, template, member=scope.run_member(execution))
+        is None
     ):
         return execution, {}, None
     try:

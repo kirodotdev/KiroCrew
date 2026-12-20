@@ -173,6 +173,37 @@ def test_a_named_agent_keeps_its_own_servers_with_nothing_named():
     assert child.mcp_selection is None and receipt == {}
 
 
+def _bot_run(member_id: str | None) -> ExecutionContext:
+    """A Bot's run on the default agent. With no *member_id*, an older Bot's record,
+    which names the Bot by its selection alone (``ExecutionContext.with_template``)."""
+    store = MemoryStoreRef("helper-store", member_id) if member_id else MemoryStoreRef("default")
+    return ExecutionContext(member_id, store, "member", DEFAULT, selection_name="helper")
+
+
+@pytest.mark.parametrize("member_id", ["helper", None], ids=["member-id", "selection-only"])
+@pytest.mark.parametrize("kind", [scope.KIND_SUBAGENT, scope.KIND_STEP])
+def test_a_bots_run_on_the_default_agent_keeps_every_server(kind, member_id):
+    run = _bot_run(member_id)
+    child, receipt = scope.child_selection(
+        kind, None, run, template=DEFAULT, backend=ACP_BACKEND_KAS, spec=_spec()
+    )
+
+    assert child.mcp_selection is None and child.mcp_bare is False and receipt == {}
+    assert scope.run_member(run) == "helper"
+
+
+def test_a_bots_step_with_nothing_named_is_bound_as_it_is():
+    run = _bot_run(None)
+
+    assert scope.step_execution(run, None) is run
+    assert scope.step_receipt(run, None) == {}
+
+
+def test_only_a_member_selection_names_a_bot():
+    assert scope.run_member(_execution()) is None
+    assert scope.run_member(_execution(NAMED)) is None
+
+
 # ── never more than the starter ────────────────────────────────────────
 
 

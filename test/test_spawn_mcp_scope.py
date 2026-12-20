@@ -191,14 +191,27 @@ def _omitted_list_text(tool: str) -> str:
 )
 def test_the_bots_run_a_text_names_is_the_start_that_carries_a_bots_id(tool, kind):
     """The start each ``mcp_servers`` text says keeps every server as "a Bot's run" is
-    ``start_default``'s *member*: the Bot's id the run's record carries (``member_id``;
-    a crew member is a Bot). The same default-agent start without it is narrowed."""
+    ``start_default``'s *member*: the Bot the run's record names
+    (``automated_mcp_scope.run_member``; a crew member is a Bot). The same
+    default-agent start without it is narrowed."""
     from kiro_crew import automated_mcp_scope as scope
 
     assert kind in (scope.KIND_SUBAGENT, scope.KIND_STEP)
     assert "it is a Bot's run" in _omitted_list_text(tool)
     assert scope.start_default(kind, DEFAULT) is not None
     assert scope.start_default(kind, DEFAULT, member="bot") is None
+
+
+def test_an_older_bots_spawn_with_nothing_named_comes_back_unchanged(monkeypatch):
+    """A Bot's record that names it by its selection alone, with no ``member_id``, is
+    still a Bot's run: the route returns it as it is and reads no spec."""
+    seen: list = []
+    monkeypatch.setattr(route, "_scoped", lambda *a: seen.append(a))
+    run = ExecutionContext(None, MemoryStoreRef("default"), "member", DEFAULT, selection_name="b")
+
+    out = asyncio.run(route.spawn_mcp_scope(None, run, agent="", backend=None, cwd=""))
+
+    assert out == (run, {}, None) and seen == []
 
 
 @pytest.fixture
