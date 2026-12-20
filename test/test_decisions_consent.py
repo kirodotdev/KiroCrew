@@ -291,6 +291,7 @@ class TestWrite:
             "compaction": False,
             "memory_text": False,
             "nudge_evidence": False,
+            "desktop_text": False,
             # Neither browser scope is written: both are on by default, so an enable
             # that does not mention them leaves them absent.
         }
@@ -312,6 +313,7 @@ class TestWrite:
             "compaction": False,
             "memory_text": False,
             "nudge_evidence": False,
+            "desktop_text": False,
         }
         assert consent.permits(CUSTOM) is False
 
@@ -327,6 +329,7 @@ class TestWrite:
             "compaction": False,
             "memory_text": False,
             "nudge_evidence": False,
+            "desktop_text": False,
         }
 
     def test_records_the_history_ceiling_it_was_given(self, keystone):
@@ -560,6 +563,7 @@ class TestHandler:
             "compaction": False,
             "memory_text": False,
             "nudge_evidence": False,
+            "desktop_text": False,
             # Both browser scopes read TRUE when absent (on by default once consent
             # stands).
             "browser": True,
@@ -1575,6 +1579,7 @@ class TestPointProjection:
             consent.STATE_KEY_MEMORY_TEXT,
             consent.STATE_KEY_NUDGE_EVIDENCE,
             consent.STATE_KEY_BROWSER,
+            consent.STATE_KEY_DESKTOP_TEXT,
         }
 
     @pytest.mark.asyncio

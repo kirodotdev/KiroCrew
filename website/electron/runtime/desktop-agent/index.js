@@ -29,6 +29,16 @@
 // stop of its own, since a second one would find the first winding down and
 // end the turn hard. The panel's own Stop button is the panel's one request.
 //
+// The panel never listens while its window is hidden. Whatever hid it (the
+// agent turned off, the gateway no longer this app's, the panel's own hide,
+// macOS), the window's `hide` tells the panel's document so
+// (`desktop-agent:panel-hidden`), and the document ends its listening. A
+// screen lock, which leaves the window on screen behind it, tells it the same.
+// Either one drops a press still waiting for the document to load, and a press
+// or the tray's Ask behind a locked screen starts nothing. A document that
+// reports listening while the window is hidden or the screen is locked (a
+// press it heard only after either) is told the same.
+//
 // The Ask app (native/ask-app/) reaches the panel through one link the
 // deep-link handler hands here: `kirocrew://ask` is `ask()`, which shows the
 // panel as the tray's Ask does, but the panel hears `desktop-agent:summon`,
@@ -104,7 +114,7 @@ function init({
   fetchFn,
   log = () => {},
 }) {
-  const { app, ipcMain, globalShortcut, BrowserWindow, screen, webContents, systemPreferences } = electron;
+  const { app, ipcMain, globalShortcut, BrowserWindow, screen, webContents, systemPreferences, powerMonitor } = electron;
 
   let offered = false;
   let live = false;
@@ -123,6 +133,8 @@ function init({
   let asks = 0;
   /** The panel's document last reported it is listening. */
   let listening = false;
+  /** The screen is locked: from `lock-screen` until `unlock-screen`. */
+  let locked = false;
 
   const stopper = createRunStopper({ backendUrl, mintLocalToken, fetchFn, log });
 
@@ -146,6 +158,7 @@ function init({
     openExternal,
     log,
     onGone: () => panelGone(),
+    onHidden: () => tellHidden(),
   });
   const mic = createMicOwner({ webContents, systemPreferences, platform, backendUrl, log });
   const hotkey = createDesktopAgentHotkey({
@@ -155,6 +168,29 @@ function init({
     onPress: () => press(),
     log,
   });
+  // A screen lock leaves the panel's window on screen behind the lock, so no
+  // hide reaches its document, and nothing in reach ends its listening: the
+  // document is told as a hide tells it, until the screen unlocks. Electron
+  // emits `lock-screen` and `unlock-screen` on macOS and Windows only, as for
+  // the dashboard's relay (session-lock.js).
+  const onScreenLocked = () => {
+    locked = true;
+    tellHidden();
+  };
+  const onScreenUnlocked = () => {
+    locked = false;
+  };
+  let unwatchLock = () => {};
+  try {
+    powerMonitor.on("lock-screen", onScreenLocked);
+    powerMonitor.on("unlock-screen", onScreenUnlocked);
+    unwatchLock = () => {
+      powerMonitor.removeListener("lock-screen", onScreenLocked);
+      powerMonitor.removeListener("unlock-screen", onScreenUnlocked);
+    };
+  } catch (err) {
+    log(`desktop agent: could not watch for screen lock: ${err && err.message}`);
+  }
 
   function setLive(next) {
     if (live === next) return;
@@ -211,6 +247,14 @@ function init({
       }
       return;
     }
+  }
+
+  /** The panel's document ends its listening: nothing on screen could end it.
+   *  A press still waiting for a document that loads is dropped with it, so
+   *  that document does not start listening there either. */
+  function tellHidden() {
+    panel.drop("desktop-agent:shortcut");
+    panel.notify("desktop-agent:panel-hidden");
   }
 
   // The agent turned off, or this app no longer runs its gateway: the panel
@@ -331,7 +375,8 @@ function init({
   // During a run a press is the shell's stop. Otherwise what it means (listen,
   // send) is the panel document's to decide.
   function press() {
-    if (!usable()) return;
+    // Behind a locked screen a press never listens; during a run it still stops.
+    if (!usable() || (locked && !live)) return;
     present();
     if (live) {
       void shellStop();
@@ -357,7 +402,7 @@ function init({
       // stop it, even with the agent turned off or its panel gone.
       live: live && offered && !disposed,
       onAsk: () => {
-        if (!usable()) return;
+        if (!usable() || locked) return;
         present();
         // During a run the tray's own Stop is the stop; Ask only shows the panel.
         if (!live) panel.send("desktop-agent:shortcut");
@@ -386,7 +431,12 @@ function init({
         reports += 1;
         orphaned = false;
         listening = hearing === true;
+        const hidden = !panel.isVisible();
         setLive(running === true);
+        // A window hidden, or a screen locked, before this report did so while
+        // its document was not listening yet, so the one listening now is told
+        // here. A hide setLive makes tells the document itself.
+        if (listening && (hidden || locked)) tellHidden();
       },
       hidePanel: () => panel.hide(),
       // Settings' Open: only while the panel could show, as the button reads it.
@@ -443,6 +493,7 @@ function init({
       }
       disposed = true;
       offered = false;
+      unwatchLock();
       try {
         hotkey.dispose();
       } catch (err) {

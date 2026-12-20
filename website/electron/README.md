@@ -202,7 +202,14 @@ runs the gateway, so a reserved chord can always be given back.
   route on the dashboard's own session, signed in as the dashboard window is,
   and is created on first use and reused. It hides when the agent is turned off
   or the gateway stops being this app's, except during a run, whose Stop stays
-  on screen until the run ends. The local-dashboard gate admits its sender through
+  on screen until the run ends. Every hide, whatever made it (macOS included),
+  reaches the owner through the window's own `hide` event, which sends the
+  panel `desktop-agent:panel-hidden`, never kept for a later document, so the
+  panel ends its listening; a screen lock, which leaves the window on screen,
+  and a panel that reports listening while its window is hidden or the screen
+  is locked are told the same. Either notice drops a press still waiting for
+  the panel's document to load, and behind a locked screen a press or the
+  tray's Ask starts nothing (a press during a run still stops it). The local-dashboard gate admits its sender through
   `ipcRegistrar.admitLocalSurface`, and its mic requests never raise the macOS
   prompt (`mayAskForMic`). The window is frameless and transparent, with no
   vibrancy and the window's own shadow, redrawn after each fit: the page

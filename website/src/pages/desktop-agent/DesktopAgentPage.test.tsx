@@ -13,7 +13,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
-import { bridge, calls, commandD, endDesktopAgentPageCase, enter, escape, field, fx, installBridge, mount, openIsland, panel, press, pressOn, ready, reply, resetDesktopAgentPageCase, runningStore, shellStop, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
+import { bridge, calls, commandD, echoSteer, endDesktopAgentPageCase, enter, escape, field, fx, installBridge, mount, openIsland, panel, press, pressOn, ready, reply, resetDesktopAgentPageCase, runningStore, sendFailed, shellStop, shortcut, SLOT, state, tool, type, viewIs } from '../../test/desktopAgentPageSetup'
 import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import { api, ApiError } from '../../api/client'
 import { createTestStore, renderHookWithProviders } from '../../test/helpers'
@@ -24,6 +24,7 @@ import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
 import { INPUT_MODE_STORAGE_KEY, panelStatusKey, useDesktopAgentPanel } from './useDesktopAgentPanel'
 import { WINDOW_GROW_WAIT_MS } from './useIslandWindow'
+import { ghostMood } from './desktopAgentIsland'
 
 /** Whether a browser would hand *el* a press. jsdom dispatches to any element, so this
  *  reads what decides it there: the nearest `pointer-events`, on *el* or an ancestor. */
@@ -42,6 +43,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  // A case may answer the send itself; its answer ends with the case.
+  fx.sendTurn.mockReset()
   endDesktopAgentPageCase()
 })
 
@@ -451,6 +454,13 @@ describe('desktop agent panel: live run', () => {
     expect(panelStatusKey(stopped('computer_use_off'), true, false, false)).not.toBe('desktopAgent.panel.status_stopping')
   })
 
+  it('while it listens a reply read aloud reads Speaking; a live run keeps its own status', () => {
+    expect(panelStatusKey(state('idle'), false, true, false, false, true)).toBe('desktopAgent.panel.status_speaking')
+    expect(panelStatusKey(state('idle'), false, true, false, false, false)).toBe('desktopAgent.panel.status_listening')
+    expect(panelStatusKey(state('running'), true, true, false, false, true)).toBe('desktopAgent.panel.status_working_in')
+    expect(ghostMood('desktopAgent.panel.status_speaking', false)).toBe('listening')
+  })
+
   it('reports live to the app; a stop the shell sent sends nothing more from here', async () => {
     const view = mount(state('running'))
     await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: true, listening: false }))
@@ -470,7 +480,8 @@ describe('desktop agent panel: live run', () => {
     act(() => shortcut())
     await waitFor(() => expect(bridge.reportState).toHaveBeenLastCalledWith({ live: false, listening: true }))
     await act(async () => { shellStop() })
-    expect(fx.stopVoice).toHaveBeenCalledTimes(1)
+    // The session's capture is dropped with whatever nothing judged yet.
+    expect(fx.cancelVoice).toHaveBeenCalledTimes(1)
     expect(api.stopDesktopAgent).not.toHaveBeenCalled()
   })
 })
@@ -730,14 +741,22 @@ describe('desktop agent panel: Escape and Command+D', () => {
     expect(typing).not.toHaveAttribute('aria-pressed')
   })
 
-  it('while listening the switch still offers typing, unpressed', async () => {
+  it('while listening, Stop listening takes the switch\'s place, and Command+D still switches to typing', async () => {
     mount(state('idle'))
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
     act(() => shortcut())
     await waitFor(() => expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'listening'))
+    expect(screen.queryByTestId('desktop-agent-mode')).toBeNull()
+    const stop = screen.getByTestId('desktop-agent-stop-listening')
+    // A recorder's stop, not a crossed-out microphone, named by its press.
+    expect(stop.querySelector('.lucide-circle-stop')).not.toBeNull()
+    expect(stop.querySelector('.lucide-mic-off')).toBeNull()
+    expect(stop).toHaveAttribute('title', i18nT('desktopAgent.panel.stop_listening'))
+    commandD()
     const mode = screen.getByTestId('desktop-agent-mode')
-    expect(mode).toHaveAccessibleName(i18nT('components.chatInput.type_label'))
+    expect(mode).toHaveAttribute('data-mode', 'typing')
     expect(mode).not.toHaveAttribute('aria-pressed')
+    expect(screen.queryByTestId('desktop-agent-stop-listening')).toBeNull()
   })
 
   it('Command+Shift+D does not switch', async () => {
@@ -1152,8 +1171,52 @@ describe('desktop agent panel: questions', () => {
     ask(view.store, { card_id: 'card-1', native: true })
     await viewIs('island')
     answer('Work')
-    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith({ slot: SLOT, message: 'Work', steer: true }))
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith({ slot: SLOT, message: 'Work', steer: true, meta: { sendId: expect.any(String) } }))
     expect(api.askDesktopAgent).not.toHaveBeenCalled()
+  })
+
+  /** A native card answered with Work while its turn runs, the chat's answer
+   *  to that steer held until the returned function gives it; with *echoed*,
+   *  the gateway's echo of the steer lands first. */
+  async function nativeAnswerHeld(echoed: boolean) {
+    let answerSend: (value: Record<string, unknown>) => void = () => {}
+    const store = runningStore()
+    mount(state('running'), store)
+    await viewIs('mark')
+    fx.sendTurn.mockImplementation(() => new Promise(resolve => { answerSend = resolve }))
+    ask(store, { card_id: 'card-1', native: true })
+    await viewIs('island')
+    answer('Work')
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    if (echoed) echoSteer(store, fx.sendTurn.mock.calls[0][0])
+    return async (receipt: Record<string, unknown>) => { await act(async () => { answerSend({ body: {}, ...receipt }) }) }
+  }
+  const fieldWords = () => (screen.queryByTestId('desktop-agent-field') as HTMLInputElement | null)?.value ?? ''
+
+  it.each([
+    ['answered too late', 'response-late'],
+    ['lost on its way back', 'transport-error'],
+  ])('a native card\'s answer %s after the gateway echoed it stays sent: nothing comes back', async (_how, status) => {
+    const settle = await nativeAnswerHeld(true)
+    await settle({ status })
+    expect(fieldWords()).toBe('')
+    expect(screen.queryByTestId('desktop-agent-unconfirmed')).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-error')).toBeNull()
+    expect(fx.sendTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('a native card\'s answer answered too late with no echo comes back into the field with the line', async () => {
+    const settle = await nativeAnswerHeld(false)
+    await settle({ status: 'response-late' })
+    expect(await screen.findByTestId('desktop-agent-unconfirmed')).toBeInTheDocument()
+    expect(field().value).toBe('Work')
+  })
+
+  it('a native card\'s answer lost on its way back with no echo comes back into the field with the error', async () => {
+    const settle = await nativeAnswerHeld(false)
+    await settle({ status: 'transport-error' })
+    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
+    expect(field().value).toBe('Work')
   })
 
   it('any other answer is sent as a request and leaves the field\'s words', async () => {
