@@ -138,3 +138,50 @@ def test_a_load_never_writes_the_switch() -> None:
     _write(OLD, earlier_build=True)
     KiroCrewConfig.load()
     assert "taskrunner" not in json.loads(config_path().read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]"])
+def test_an_unreadable_config_never_stops_the_start(text: str) -> None:
+    # The settle is best-effort: the load reports the file, the start goes on.
+    config_path().parent.mkdir(parents=True, exist_ok=True)
+    _marker().write_text("{}", encoding="utf-8")
+    config_path().write_text(text, encoding="utf-8")
+    settle_task_runner_default()
+    assert config_path().read_text(encoding="utf-8") == text
+
+
+def test_an_upgraded_empty_config_keeps_task_runner_on() -> None:
+    _write({}, earlier_build=True)
+    settle_task_runner_default()
+    assert _stored() == {"enabled": True}
+
+
+def test_the_start_settles_beside_the_boot_and_logs_a_failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import threading
+
+    from kiro_crew import taskrunner_switch
+
+    ran_on: list[str] = []
+
+    def boom() -> None:
+        ran_on.append(threading.current_thread().name)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(taskrunner_switch, "settle_task_runner_default", boom)
+    thread = taskrunner_switch.settle_in_background()
+    thread.join(timeout=10)
+    assert ran_on and ran_on[0] != threading.current_thread().name
+    assert thread.daemon
+    assert "Could not store the Task Runner switch" in caplog.text
+
+
+def test_the_gateway_start_does_not_await_the_settle() -> None:
+    import inspect
+
+    from kiro_crew import cli_server
+
+    source = inspect.getsource(cli_server._gateway)
+    assert "settle_task_runner_default" not in source
+    assert source.index("settle_in_background()") > source.index("KiroCrewConfig.load()")

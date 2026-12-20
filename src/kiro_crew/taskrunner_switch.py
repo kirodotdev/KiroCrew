@@ -2,7 +2,8 @@
 
 The setting defaults off, so a new install shows no Task Runner. An install an
 earlier build used keeps the state it had: the gateway's start stores it once in
-``config.json`` (:func:`settle_task_runner_default`), before any agent runs.
+``config.json`` (:func:`settle_in_background`), beside the start, so the start
+never waits on it.
 
 An install that still holds a ``projects`` app record (the built-in app Task Runner
 was) has that record's off state carried into the setting once by the dashboard's
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 
 #: The built-in app Task Runner was, and the name the ``apps`` allowlist knows it by.
 TASK_RUNNER_FORMER_APP = "projects"
@@ -128,20 +130,21 @@ def settle_task_runner_default() -> None:
     """Store ``taskrunner.enabled`` once, at the gateway's start, when ``config.json`` has no bool.
 
     An upgraded install gets the state it had (those builds shipped it on, and read
-    any value but a literal ``false`` as on); a new one gets ``false``. Runs before any
-    agent, so the answer is in the sealed file before in-sandbox code could touch the
-    marker. Only the gateway calls it: no config load and no CLI command writes this.
+    any value but a literal ``false`` as on); a new one gets ``false``. The gateway runs it
+    once per start, a moment after its first load, so the answer is in the sealed
+    file before an agent is likely to run. Only the gateway calls it: no config load
+    and no CLI command writes this.
     A lock another writer holds is not waited on, so the start never stalls; the
     next start settles it. Blocking file IO.
     """
-    from kiro_crew.config.loader import config_path, update_config_locked
+    from kiro_crew.config.loader import ConfigReadError, config_path, update_config_locked
 
     if not config_path().is_file():
         return  # the start creates a default config, which holds ``false``
 
     def _mutate(data: dict) -> dict | None:
         section = data.get("taskrunner", {})
-        if not data or not isinstance(section, dict):
+        if not isinstance(section, dict):
             return None  # a malformed section is the owner's to fix, never replaced
         if isinstance(section.get("enabled"), bool):
             return None
@@ -157,5 +160,27 @@ def settle_task_runner_default() -> None:
 
     try:
         update_config_locked(mutate=_mutate, wait_for_lock=False)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, ConfigReadError) as exc:
+        # An unreadable file is left untouched; the load reports it.
         logging.getLogger(__name__).warning("Could not store the Task Runner switch: %s", exc)
+
+
+def settle_in_background() -> threading.Thread:
+    """Run :func:`settle_task_runner_default` on a daemon thread and return at once.
+
+    The gateway starts it right after its first load, so the start never waits on
+    it. That load leaves an earlier build's marker as it was, so the answer is the
+    same as before the load. A failure is logged; the next start tries again.
+    """
+
+    def _run() -> None:
+        try:
+            settle_task_runner_default()
+        except Exception:  # noqa: BLE001 - best-effort; the next start tries again
+            logging.getLogger(__name__).warning(
+                "Could not store the Task Runner switch", exc_info=True
+            )
+
+    thread = threading.Thread(target=_run, name="kirocrew-taskrunner-settle", daemon=True)
+    thread.start()
+    return thread

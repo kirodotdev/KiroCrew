@@ -232,13 +232,6 @@ async def _gateway(
                 "Could not restore the launchd live-gateway launcher: %s", exc
             )
 
-    # Store the Task Runner switch once, before the first load and before any agent
-    # runs: an upgraded install keeps its state, a new one starts off. Imported here:
-    # this module's import list is a frozen facade inventory.
-    from kiro_crew.taskrunner_switch import settle_task_runner_default
-
-    await asyncio.to_thread(settle_task_runner_default)
-
     if not config_path().exists():
         cfg = KiroCrewConfig()
         # Boot has installed the context, so an edition's default STT provider is
@@ -259,6 +252,12 @@ async def _gateway(
         print(f"👻 Created default config: {config_path()}")
 
     cfg = KiroCrewConfig.load()
+    # Store the Task Runner switch once (an upgraded install keeps its state, a new
+    # one starts off), on a daemon thread so the boot never waits on it. Imported
+    # here: this module's import list is a frozen facade inventory.
+    from kiro_crew.taskrunner_switch import settle_in_background
+
+    settle_in_background()
     # Local recording is on by default; the start says so in one stderr line,
     # once per notice version. On a daemon thread, so it neither runs on
     # the loop nor holds the boot back. Imported here: this module's import list
