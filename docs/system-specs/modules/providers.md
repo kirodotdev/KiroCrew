@@ -2648,14 +2648,16 @@ Computer Use (`kirocrew-computer`) and the guide (`kirocrew-guide`) are admitted
 only as the gateway's broker stub, and only in its exact shape
 (`is_session_bound_single_binary_stub`, which calls the shape check codex uses,
 `providers/mirrors/crew_stubs.py`): a stdio element running the broker stub module
-under one `--server <name>`, whose `env` is exactly one stub-token pair equal to
-this session's nonempty token. It still passes the `tools` allowlist and `disabled`.
-A switched-off tool keeps the stub mounted on opencode only while its deny rule is
-in force; on goose, copilot, deepseek, strands and antigravity the stub starts
-through the relay (next section), which hides the tool. A spec-described entry for one of these servers,
-an unbound or foreign stub, and every other identity-bound server (`kirocrew-mate`
-included) stay withheld. So a user of these harnesses gets Computer Use and the
-guide by listing them in `mcp_gateway.stub_servers`.
+under one `--server <name>`, whose `env` is one stub-token pair equal to this
+session's nonempty token, followed for a confined session by only the per-chat
+mark (`session_confinement.PER_CHAT_ENV` set to `1`). It still passes the `tools`
+allowlist and `disabled`. A switched-off tool keeps the stub mounted on opencode
+only while its deny rule is in force; on goose, copilot, deepseek, strands and
+antigravity the stub starts through the relay (next section), which hides the
+tool. A spec-described entry for one of these servers, an unbound or foreign stub,
+and every other identity-bound server (`kirocrew-mate` included) stay withheld. So
+a user of these harnesses gets Computer Use and the guide by listing them in
+`mcp_gateway.stub_servers`, as long as the agent spec's `tools` grants them.
 
 ### The MCP relay in a session's array
 

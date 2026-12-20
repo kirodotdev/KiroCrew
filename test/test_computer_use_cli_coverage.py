@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import sys
 from pathlib import Path
@@ -11,11 +12,15 @@ import pytest
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent_sdk.backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CODEX,
+    ACP_BACKEND_COPILOT,
+    ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
     ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
+    ACP_BACKEND_STRANDS,
 )
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.computer_use import cli as cu_cli
@@ -250,6 +255,15 @@ class TestDoctorCommand:
             ("opencode", None, [(ACP_BACKEND_OPENCODE,)], _ROUTE_OR_KIRO.format("opencode")),
             ("opencode", "served", [], None),
             ("goose", None, [(ACP_BACKEND_GOOSE,)], _ROUTE_OR_KIRO.format("goose")),
+            ("copilot", None, [(ACP_BACKEND_COPILOT,)], _ROUTE_OR_KIRO.format("copilot")),
+            ("deepseek", None, [(ACP_BACKEND_DEEPSEEK,)], _ROUTE_OR_KIRO.format("deepseek")),
+            ("strands", None, [(ACP_BACKEND_STRANDS,)], _ROUTE_OR_KIRO.format("strands")),
+            (
+                "antigravity",
+                None,
+                [(ACP_BACKEND_ANTIGRAVITY,)],
+                _ROUTE_OR_KIRO.format("antigravity"),
+            ),
             ("mimocode", "served", [(ACP_BACKEND_MIMOCODE,)], _KIRO_ONLY.format("mimocode")),
             # A stored "kiro" (the removed Kiro CLI harness) runs on KAS.
             ("kiro", None, [(ACP_BACKEND_KAS,)], None),
@@ -261,6 +275,10 @@ class TestDoctorCommand:
             "opencode",
             "opencode-served",
             "goose",
+            "copilot",
+            "deepseek",
+            "strands",
+            "antigravity",
             "mimocode-served",
             "kiro-runs-on-kas",
         ],
@@ -305,6 +323,28 @@ class TestDoctorCommand:
             assert "Chat backend:" not in out
         else:
             assert line in out.splitlines()
+
+    def test_the_routable_backends_are_codex_and_every_single_binary_harness(self):
+        mirrors = Path(cu_cli.__file__).parent.parent / "providers" / "mirrors"
+        callers = {
+            p.stem
+            for p in mirrors.glob("*.py")
+            if any(
+                isinstance(node, ast.Call)
+                and (
+                    (
+                        isinstance(node.func, ast.Name)
+                        and node.func.id == "place_single_binary_array"
+                    )
+                    or (
+                        isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "place_single_binary_array"
+                    )
+                )
+                for node in ast.walk(ast.parse(p.read_text(encoding="utf-8")))
+            )
+        }
+        assert cu_cli._ROUTABLE_BACKENDS == {ACP_BACKEND_CODEX, *callers}
 
     def test_report_errors_go_to_stderr_and_exit_one(self, monkeypatch, capsys):
         _render(monkeypatch, errors=["the probe broke"])
