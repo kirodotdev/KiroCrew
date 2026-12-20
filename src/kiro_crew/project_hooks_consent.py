@@ -1311,8 +1311,15 @@ def set_choice(
                         # and gets its own row.
                         kept = claude.get(key, {}) if was_on else {}
                         claude[key] = {**kept, **shown_claude_prints}
+                    vetoed = before == OFF or key in doc.get(_CLAUDE_OFF_KEY, [])
+                    if vetoed and any(claude[key].get(n) != d for n, d in current.items()):
+                        # A file this on did not cover stays off here: no carry for it.
+                        claude_off.append(key)
                 elif not was_on:
                     claude[key] = {}
+                    if before == OFF and key not in claude_off:
+                        # An off saved before this list existed: keep it for Claude.
+                        claude_off.append(key)
                 if do_kas:
                     # An incomplete scan is fingerprinted with its marker: the folder then
                     # reads as on but blocked until its files read again (and ask again).

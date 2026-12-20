@@ -323,6 +323,43 @@ def test_a_kas_only_on_does_not_undo_a_claude_off(tmp_path):
     assert _held(wt) == set()
 
 
+def test_an_off_saved_before_the_carry_survives_a_kas_only_on(tmp_path):
+    """An ``off`` written before ``claude_project_off`` existed still blocks a carry."""
+    repo = _repo(tmp_path)
+    wt = _worktree(repo, tmp_path / "wt")
+    consent.set_choice(wt, False)
+    path = consent.project_hooks_consent_path()
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc.pop("claude_project_off", None)
+    doc.pop("harness_project_off", None)
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    consent.set_choice(repo, True)
+
+    consent.set_choice(wt, True, tier=consent.TIER_KAS)
+
+    assert _held(wt) == {"settings.local.json", "settings.json"}
+
+
+@pytest.mark.parametrize("kas_on_first", [False, True], ids=["after-off", "after-kas-on"])
+def test_a_claude_on_for_some_files_keeps_the_others_off(tmp_path, kas_on_first):
+    """A row that showed one file lifts the off for that file only."""
+    repo = _repo(tmp_path)
+    wt = _worktree(repo, tmp_path / "wt")
+    consent.set_choice(wt, False)
+    consent.set_choice(repo, True)
+    if kas_on_first:
+        consent.set_choice(wt, True, tier=consent.TIER_KAS)
+    local = consent.claude_settings_prints(consent.folder_key(wt))["settings.local.json"]
+
+    consent.set_choice(
+        wt, True, tier=consent.TIER_CLAUDE, shown_claude_prints={"settings.local.json": local}
+    )
+
+    assert _held(wt) == {"settings.json"}
+    consent.set_choice(wt, True, tier=consent.TIER_CLAUDE)
+    assert _held(wt) == set()
+
+
 def test_the_record_keeps_the_shape_an_older_crew_reads(tmp_path):
     """The carry is read from the record; only new top-level off lists are written."""
     repo = _repo(tmp_path)

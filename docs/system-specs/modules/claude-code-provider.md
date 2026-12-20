@@ -1692,7 +1692,9 @@ files is opened only when it is a regular file, not a symlink, and read up to 4 
 same bytes in another repository, a non-git folder and an edit all still ask. A folder
 whose own record is `off` never takes a carried yes, nor does one turned off and since
 turned on only for KAS hooks: it is listed under the top-level `claude_project_off`
-(`[folder]`, ignored and kept by an older Crew) until its own Claude `on`. An `off` (the card or `kirocrew
+(`[folder]`, ignored and kept by an older Crew) until its own Claude `on` covers every
+Claude settings file it holds; a folder whose `off` was saved before that list existed
+is added to it on such a KAS-only `on`. An `off` (the card or `kirocrew
 project-settings hold`) also pops, from every other checkout of the same repository, the
 Claude digest equal to this folder's current one for that name, so Off covers every
 checkout On covered; the turned-on row and the CLI hold line say so.
