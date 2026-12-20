@@ -1,0 +1,68 @@
+"""The numbers three specs give for the runtime fabric's reach are the code's numbers.
+
+- runtime-ownership.md: how far one engine's death reaches with the fabric on, the
+  sessions one engine serves when no number is stored.
+- learn-cron-dashboard.md: a Stop of a live bound worker files nothing, so its item
+  is left to the stall wake after the quiet window, on the patrol's interval.
+- resource-protection.md, row ``macOS memory (none)``: what the fabric lifts on macOS
+  where chats share engines, and the agent budget's width there.
+
+Each test reads the number from the code, so a changed constant fails here and names
+the paragraph to update.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parents[1]
+_SPECS = _ROOT / "docs" / "system-specs" / "modules"
+
+
+def _text(path: Path) -> str:
+    return " ".join(path.read_text(encoding="utf-8").split())
+
+
+def test_runtime_ownership_states_how_far_one_engine_death_reaches() -> None:
+    from kiro_crew.config.sections_defaults import (
+        DEFAULT_CHAT_RUNTIME_SHARING_MAX_SESSIONS,
+        FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS,
+    )
+
+    fabric = FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS
+    text = _text(_SPECS / "runtime-ownership.md")
+    hint = "update runtime-ownership.md after `chat_runtime_cap` reads"
+    assert f"`FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS` ({fabric})" in text, hint
+    assert f"main's default is {DEFAULT_CHAT_RUNTIME_SHARING_MAX_SESSIONS}" in text, hint
+    assert f"re-sends up to {fabric} steps at once" in text, hint
+
+
+def test_learn_cron_dashboard_leaves_a_plain_stop_to_the_stall_wake() -> None:
+    from kiro_crew.conductor_patrol import PATROL_INTERVAL_SECS
+    from kiro_crew.work_ledger_records import DEFAULT_STALE_WINDOW_SECS
+
+    text = _text(_SPECS / "learn-cron-dashboard.md")
+    hint = "update learn-cron-dashboard.md, the Stop passage of worker recovery"
+    assert f"`DEFAULT_STALE_WINDOW_SECS` ({int(DEFAULT_STALE_WINDOW_SECS)} s)" in text, hint
+    assert f"`PATROL_INTERVAL_SECS`, {PATROL_INTERVAL_SECS} s" in text, hint
+    cited = "test_a_plain_stop_on_an_idle_worker_that_did_not_die_tells_nothing"
+    assert f"`{cited}`" in text, hint
+    pinned = (_ROOT / "test" / "test_worker_recovery_stop_told.py").read_text(encoding="utf-8")
+    assert re.search(rf"^def {cited}\(", pinned, re.MULTILINE), "the cited test is gone"
+
+
+def test_resource_protection_names_the_macos_lifts_and_the_budget_width() -> None:
+    from kiro_crew.agent_budget import machine_slots
+
+    path = _ROOT / "docs" / "architecture" / "resource-protection.md"
+    rows = [
+        line
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| macOS memory (none) |")
+    ]
+    assert len(rows) == 1
+    hint = "update resource-protection.md, row `macOS memory (none)`"
+    assert "`agent_budget.machine_slots`" in rows[0], hint
+    assert f"{machine_slots(48 * 1024)} turns on 48 GiB" in rows[0], hint
+    assert "kernel memory-pressure hold" in rows[0], hint

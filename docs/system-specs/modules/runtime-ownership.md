@@ -265,7 +265,19 @@ Only a harness whose founder's spec decides the process's tool surface keys the 
 for it (`keys_tool_surface`, KAS). `chat_runtime_cap`
 reads `agent.chat_runtime_sharing_max_sessions` (0 is no cap; clamped to 0..512),
 forced back to `CHAT_RUNTIME_CAP` whenever sharing is off. With sharing off the
-paragraph above is the shipped behaviour exactly.
+paragraph above is the shipped behaviour exactly. With the runtime fabric on and no
+number stored the cap is `FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS` (64), through
+`limits_off.unless_unshared`; main's default is 10, read only under main's ACP runtime
+sharing preview, and 1 (`CHAT_RUNTIME_CAP`) without it. That cap is how far one engine's
+death reaches. Each chat on the engine with a turn in flight recovers as on a process of
+its own, through `acp_recovery._on_process_died`, as on main: the prompt again, verbatim,
+when the turn showed no token and no tool call, else the check-first connection-lost
+continuation. So one death re-sends up to 64 steps at once, where a death
+on main without its preview re-sends one. The `spawn_run` sub-agents of those chats run
+on the same process (`limits_off.PARENT_PLACES` lifts main's bound of 8 a parent) and die
+with it. A person's start and a background start take engines of separate classes
+("People and background on their own engines", above), so a worker engine's death does
+not reach a person's chat.
 
 Who shares is `isolates_people`. `agent.chat_runtime_sharing_isolate_people` wins
 when the operator wrote `true` or `false`; unset (the default) it follows Shared Crew,
