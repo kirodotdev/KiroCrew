@@ -79,11 +79,11 @@ def test_an_agentic_source_may_not_also_name_a_fold():
 
 def test_parity_refuses_both_directions():
     m = parse_manifest(_raw())
-    check_parity(m, PAGE)
+    check_parity(m, PAGE, ())
     with pytest.raises(ManifestError, match="declares 'phase'"):
-        check_parity(m, '<div><b data-dashboard-field="credits"></b></div>')
+        check_parity(m, '<div><b data-dashboard-field="credits"></b></div>', ())
     with pytest.raises(ManifestError, match="binds 'extra'"):
-        check_parity(m, PAGE.replace("</div>", '<s data-dashboard-field="extra"></s></div>'))
+        check_parity(m, PAGE.replace("</div>", '<s data-dashboard-field="extra"></s></div>'), ())
 
 
 def test_a_page_may_carry_a_script(tmp_path):

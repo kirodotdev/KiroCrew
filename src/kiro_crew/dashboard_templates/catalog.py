@@ -202,28 +202,30 @@ _left_out_logged: dict[str, str] = {}
 #: Guards :data:`_left_out_logged`: :func:`_scan` runs in worker threads, and two
 #: scans of one root can overlap.
 _left_out_lock = threading.Lock()
-#: How many left-out names one log line spells out before it says how many more.
-_LEFT_OUT_NAMED: Final[int] = 20
 
 
-def _log_left_out(directory: Path, left_out: tuple[str, ...]) -> None:
-    """Log, once per manifest change, the fields a template declares past the ceiling."""
+def _log_left_out(directory: Path, left_out: tuple[str, ...], count: int) -> None:
+    """Log, once per manifest change, the fields a template declares past the ceiling.
+
+    *left_out* is the manifest's sample of their names and *count* how many there are.
+    """
     key = str(directory)
-    digest = hashlib.sha256("\n".join(left_out).encode("utf-8")).hexdigest()
+    text = f"{count}\n" + "\n".join(left_out)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     with _left_out_lock:
-        if not left_out:
+        if not count:
             _left_out_logged.pop(key, None)
             return
         if _left_out_logged.get(key) == digest:
             return
         _left_out_logged[key] = digest
-    named = ", ".join(left_out[:_LEFT_OUT_NAMED])
-    if len(left_out) > _LEFT_OUT_NAMED:
-        named += f" and {len(left_out) - _LEFT_OUT_NAMED} more"
+    named = ", ".join(left_out)
+    if count > len(left_out):
+        named += f" and {count - len(left_out)} more"
     logger.info(
         "dashboard template %s: %d fields past the %d-field limit are left out: %s",
         directory.name,
-        len(left_out),
+        count,
         MAX_FIELDS,
         named,
     )
@@ -267,7 +269,7 @@ def _scan(root: Path, origin: str) -> tuple[list[CatalogEntry], list[tuple[str, 
         except ManifestError as exc:
             problems.append((name, str(exc)))
             continue
-        _log_left_out(directory, manifest.left_out)
+        _log_left_out(directory, manifest.left_out, manifest.left_out_count)
         if manifest.id != name:
             problems.append(
                 (name, f"manifest id {manifest.id!r} does not match its directory name")

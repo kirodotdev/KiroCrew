@@ -295,11 +295,14 @@ async def api_dashboard_fields(request: web.Request) -> web.Response:
             written_at=written_at,
             slug=slug,
         )
-        # Fields a template declares past its ceiling: named, so the agent knows
-        # which ones it cannot write (``manifest.TemplateManifest.left_out``).
-        left_out = getattr(getattr(instance, "manifest", None), "left_out", ())
-        if left_out:
-            payload["left_out"] = list(left_out)
+        # Fields a template declares past its ceiling: counted, and a bounded sample
+        # named, so the agent knows it cannot write them
+        # (``manifest.TemplateManifest.left_out`` and ``left_out_count``).
+        manifest = getattr(instance, "manifest", None)
+        left_out_count = getattr(manifest, "left_out_count", 0)
+        if left_out_count:
+            payload["left_out"] = list(getattr(manifest, "left_out", ()))
+            payload["left_out_count"] = left_out_count
         return payload
 
     # How a page draws the types a text cell shows raw, on the read an agent makes

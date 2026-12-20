@@ -34,8 +34,8 @@ instance version ambiguous -- two different pages would both have been "version 
 a client that caches by version would keep serving the page it was told was replaced.
 
 **An edit that breaks the format is refused, not stored.** Every write runs the same
-:func:`~kiro_crew.dashboard_templates.manifest.parse_manifest` and
-``check_parity`` the registry runs, so a page binding a field its manifest does not
+:func:`~kiro_crew.dashboard_templates.manifest.parse_checked` (``parse_manifest`` and
+``check_parity``) the registry runs, so a page binding a field its manifest does not
 declare never becomes a version. :data:`STATE_ERROR` is therefore about a record that
 was damaged or hand-edited after it landed, which is a real state a reader must be able
 to see, not a shape this module will write.
@@ -79,7 +79,7 @@ from kiro_crew.dashboard_templates import catalog, instance_read
 from kiro_crew.dashboard_templates.manifest import (
     MAX_FIELDS,
     ManifestError,
-    check_parity,
+    parse_checked,
     parse_manifest,
 )
 from kiro_crew.lock_deadline_record import try_lock_at_deadline
@@ -906,8 +906,7 @@ def _state_of(template_id: str, copied_version: int, manifest: Any, html: str) -
     first and the registry is not consulted for it.
     """
     try:
-        parsed = parse_manifest(manifest)
-        check_parity(parsed, html)
+        parse_checked(manifest, html)
     except ManifestError as exc:
         return STATE_ERROR, f"the stored copy no longer loads: {exc}"
     try:
@@ -1185,8 +1184,7 @@ def _check(manifest: Any, html: str) -> dict[str, Any]:
             f"the page is {size} bytes, over the {MAX_INSTANCE_HTML_BYTES}-byte ceiling"
         )
     try:
-        parsed = parse_manifest(manifest)
-        check_parity(parsed, html)
+        parsed = parse_checked(manifest, html)
     except ManifestError as exc:
         raise InstanceRefused(f"this page and manifest do not load: {exc}") from None
     if parsed.source not in RENDERABLE_SOURCES:

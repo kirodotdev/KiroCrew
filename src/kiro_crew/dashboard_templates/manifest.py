@@ -67,7 +67,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Mapping
+from typing import Any, Final, Iterable, Mapping
 
 from kiro_crew.crew_log.entry_types import CUSTOM_MAX_AGE_MAX_S, CUSTOM_MAX_AGE_MIN_S
 from kiro_crew.crew_log.projection import (
@@ -88,6 +88,7 @@ __all__ = [
     "TemplateManifest",
     "Upkeep",
     "load_template",
+    "parse_checked",
     "parse_manifest",
 ]
 
@@ -127,8 +128,17 @@ _PATH = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*\Z")
 #: budget is sized from (``dashboard_frame.MAX_PAGE_BYTES``). Spelled here rather than
 #: imported so this loader stays clear of the artifact store; a test pins the two
 #: equal. A manifest declaring more still loads: the first ``MAX_FIELDS`` in manifest
-#: order are kept and the rest are named in :attr:`TemplateManifest.left_out`.
+#: order are kept, the rest are counted in :attr:`TemplateManifest.left_out_count` and
+#: the first :data:`LEFT_OUT_SAMPLE` of them named in :attr:`TemplateManifest.left_out`.
 MAX_FIELDS: Final[int] = 64
+#: How many left-out names a manifest keeps. The count is exact; the names are a
+#: sample, because a manifest may declare any number past the ceiling and every reply
+#: and log line that names them would otherwise grow with it.
+LEFT_OUT_SAMPLE: Final[int] = 20
+#: How much of a refused name a problem line quotes: a bad name may be any length.
+_NAME_SHOWN: Final[int] = 80
+#: How many names one parity problem line spells out before it says how many more.
+_PARITY_NAMED: Final[int] = 5
 #: The keys a shape may carry beside ``type``.
 SHAPE_KEYS: Final[frozenset[str]] = frozenset({"items", "properties", "required", "values", "enum"})
 #: A key inside an object value. Wider than a field name because the page reads
@@ -353,10 +363,13 @@ class TemplateManifest:
     description: str
     source: str
     fields: Mapping[str, FieldSpec]
-    #: Fields the manifest declares past :data:`MAX_FIELDS`, in manifest order. They
-    #: are not loaded: nothing reads or writes them, and the page leaves their cells
-    #: empty. Named so the person and the agent can see which ones.
+    #: The first :data:`LEFT_OUT_SAMPLE` fields the manifest declares past
+    #: :data:`MAX_FIELDS`, in manifest order. They are not loaded: nothing reads or
+    #: writes them, and the page leaves their cells empty. Named so the person and the
+    #: agent can see which ones; :attr:`left_out_count` says how many there are in all.
     left_out: tuple[str, ...] = ()
+    #: How many fields the manifest declares past :data:`MAX_FIELDS`, exactly.
+    left_out_count: int = 0
 
     @property
     def folds(self) -> frozenset[str]:
@@ -366,7 +379,7 @@ class TemplateManifest:
 
 def _field(name: str, raw: Any, problems: list[str]) -> FieldSpec | None:
     if not _FIELD.match(name):
-        problems.append(f"field {name!r}: name must match {_FIELD.pattern}")
+        problems.append(f"field {name[:_NAME_SHOWN]!r}: name must match {_FIELD.pattern}")
         return None
     if not isinstance(raw, dict):
         problems.append(f"field {name!r}: spec must be an object")
@@ -426,17 +439,21 @@ def parse_manifest(raw: Any) -> TemplateManifest:
         problems.append(f"source {tsource!r} is not one of {sorted(SOURCES)}")
     raw_fields = raw.get("fields")
     fields: dict[str, FieldSpec] = {}
-    left_out: tuple[str, ...] = ()
+    past: list[str] = []
     if not isinstance(raw_fields, dict) or not raw_fields:
         problems.append("fields must be a non-empty object")
     else:
         # Past the ceiling the card still loads with its first MAX_FIELDS fields:
         # refusing the manifest would take the whole card off the page for one field.
         names = list(raw_fields)
-        left_out = tuple(str(n) for n in names[MAX_FIELDS:])
-        for name in left_out:
-            if not _FIELD.match(name):
-                problems.append(f"field {name!r}: name must match {_FIELD.pattern}")
+        past = [str(n) for n in names[MAX_FIELDS:]]
+        # One problem line however many names are bad, so the refusal stays short.
+        bad = [n for n in past if not _FIELD.match(n)]
+        if bad:
+            more = f" (and {len(bad) - 1} more past the limit)" if len(bad) > 1 else ""
+            problems.append(
+                f"field {bad[0][:_NAME_SHOWN]!r}{more}: name must match {_FIELD.pattern}"
+            )
         for name in names[:MAX_FIELDS]:
             spec = raw_fields[name]
             parsed = _field(str(name), spec, problems)
@@ -457,28 +474,55 @@ def parse_manifest(raw: Any) -> TemplateManifest:
         description=raw["description"],
         source=raw["source"],
         fields=fields,
-        left_out=left_out,
+        left_out=tuple(past[:LEFT_OUT_SAMPLE]),
+        left_out_count=len(past),
     )
 
 
-def check_parity(manifest: TemplateManifest, html: str) -> None:
-    """The page binds exactly the manifest's fields, in both directions."""
+def _parity_problems(names: set[str], says: str) -> list[str]:
+    """One line per name up to :data:`_PARITY_NAMED`, then one line counting the rest."""
+    ordered = sorted(names)
+    lines = [says.format(repr(n)) for n in ordered[:_PARITY_NAMED]]
+    if len(ordered) > _PARITY_NAMED:
+        lines.append(says.format(f"{len(ordered) - _PARITY_NAMED} more fields"))
+    return lines
+
+
+def check_parity(manifest: TemplateManifest, html: str, left_out: Iterable[str]) -> None:
+    """The page binds exactly the manifest's fields, in both directions.
+
+    *left_out* is every name the manifest declares past :data:`MAX_FIELDS`: the page
+    may bind one, and its cell stays empty. It is required because the manifest keeps
+    only a sample of them; :func:`parse_checked` reads the whole set from the raw
+    manifest, and a manifest within the ceiling passes ``()``.
+    """
     try:
         bound = html_fields(html)
     except ExtractionRefused as exc:
         raise ManifestError([f"template.html: {exc}"]) from None
     declared = set(manifest.fields)
-    # A left-out field is still declared: the page may bind it, and its cell stays empty.
-    problems = [
-        f"template.html binds {n!r}, which the manifest does not declare"
-        for n in sorted(bound - declared - set(manifest.left_out))
-    ]
-    problems += [
-        f"manifest declares {n!r}, which template.html never binds"
-        for n in sorted(declared - bound)
-    ]
+    problems = _parity_problems(
+        bound - declared - set(left_out),
+        "template.html binds {}, which the manifest does not declare",
+    )
+    problems += _parity_problems(
+        declared - bound, "manifest declares {}, which template.html never binds"
+    )
     if problems:
         raise ManifestError(problems)
+
+
+def parse_checked(raw: Any, html: str) -> TemplateManifest:
+    """:func:`parse_manifest`, then :func:`check_parity` against every declared name.
+
+    The one entry for a caller holding both the raw manifest and its page: the parsed
+    manifest names only a sample of the fields past the ceiling, so parity reads the
+    full set from *raw* here and nothing keeps it.
+    """
+    manifest = parse_manifest(raw)
+    left_out = list(raw["fields"])[MAX_FIELDS:] if manifest.left_out_count else ()
+    check_parity(manifest, html, (str(n) for n in left_out))
+    return manifest
 
 
 def load_template(directory: Path) -> tuple[TemplateManifest, str]:
@@ -490,8 +534,7 @@ def load_template(directory: Path) -> tuple[TemplateManifest, str]:
     # bare ValueError would carry past `_scan` and fail the whole registry read.
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ManifestError([f"{directory.name}: {exc}"]) from None
-    manifest = parse_manifest(raw)
-    check_parity(manifest, html)
+    manifest = parse_checked(raw, html)
     missing = [
         f"field {n!r}: upkeep helper helpers/{f.upkeep.helper} is not in {directory.name}"
         for n, f in sorted(manifest.fields.items())

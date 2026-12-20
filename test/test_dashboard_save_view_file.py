@@ -22,9 +22,10 @@ from kiro_crew.artifact_store.dashboard_package import MAX_MODEL_FIELDS, parse_p
 from kiro_crew.dashboard.handlers import agent_panel as routes
 from kiro_crew.dashboard.handlers import dashboard_view_file
 from kiro_crew.dashboard_templates.manifest import (
+    LEFT_OUT_SAMPLE,
     MAX_FIELDS,
     ManifestError,
-    check_parity,
+    parse_checked,
     parse_manifest,
 )
 from kiro_crew.messaging import outbound_files
@@ -270,16 +271,14 @@ def test_the_template_ceiling_is_the_packages():
 
 
 def test_a_39_field_template_loads_whole():
-    manifest = parse_manifest(_manifest(39))
-    check_parity(manifest, _page(39))
+    manifest = parse_checked(_manifest(39), _page(39))
     assert len(manifest.fields) == 39 and manifest.left_out == ()
 
 
 def test_a_template_past_the_ceiling_keeps_its_first_fields_and_names_the_rest():
     count = MAX_FIELDS + 6
-    manifest = parse_manifest(_manifest(count))
     # The page binds every declared field, the left-out ones included.
-    check_parity(manifest, _page(count))
+    manifest = parse_checked(_manifest(count), _page(count))
     assert list(manifest.fields) == [f"f{i:03d}" for i in range(MAX_FIELDS)]
     assert manifest.left_out == tuple(f"f{i:03d}" for i in range(MAX_FIELDS, count))
 
@@ -305,6 +304,117 @@ def test_dashboard_fields_names_the_left_out_fields():
         {"template": {"id": "demo", "version": 1}, "fields": [], "left_out": ["f064", "f065"]}
     )
     assert "Left out (2 past the 64-field limit" in text and "`f064`, `f065`" in text
+
+
+def test_a_template_far_past_the_ceiling_keeps_a_count_and_a_bounded_sample():
+    count = MAX_FIELDS + 1500
+    # The page binds every declared name, so parity needs the whole set, not the sample.
+    manifest = parse_checked(_manifest(count), _page(count))
+
+    assert manifest.left_out_count == 1500
+    assert manifest.left_out == tuple(
+        f"f{i:03d}" for i in range(MAX_FIELDS, MAX_FIELDS + LEFT_OUT_SAMPLE)
+    )
+    payload = {
+        "template": {"id": "demo", "version": 1},
+        "fields": [{"field": "f000", "type": "number", "source": "agentic"}],
+        "left_out": list(manifest.left_out),
+        "left_out_count": manifest.left_out_count,
+        "mistakes": [{"field": "f000", "code": "wrong_type", "count": 2, "reason": "a number"}],
+    }
+    unfiltered = mcp_panel._render_fields(payload)
+    assert "Left out (1500 past the 64-field limit" in unfiltered
+    assert f"`f{MAX_FIELDS + LEFT_OUT_SAMPLE - 1:03d}` and 1480 more" in unfiltered
+    assert len(unfiltered) < 2000
+    # A filtered read lists only the left-out names it asked for, and still reaches
+    # the mistake book after them.
+    asked = mcp_panel._render_fields(payload, ["f000", "f065", "f065"])
+    assert "Left out (1500 past the 64-field limit" in asked
+    assert asked.count("`f065`") == 1 and "`f064`" not in asked and "more" not in asked
+    assert "Not a field on your page" not in asked
+    assert "2 times: wrong_type on `f000`" in asked
+    # A filtered read asking for none of them prints no left-out line at all.
+    assert "Left out" not in mcp_panel._render_fields(payload, ["f000"])
+
+
+def test_a_page_binding_a_name_no_manifest_declares_is_still_refused_past_the_ceiling():
+    count = MAX_FIELDS + 1500
+    with pytest.raises(ManifestError, match="binds 'zz_stray'"):
+        parse_checked(_manifest(count), _page(count) + '<p data-dashboard-field="zz_stray"></p>')
+
+
+def test_many_bad_names_past_the_ceiling_make_one_problem_line():
+    raw = _manifest(MAX_FIELDS)
+    for i in range(500):
+        raw["fields"][f"Bad{i}"] = {"type": "number", "source": {"agentic": True}}
+
+    with pytest.raises(ManifestError) as refused:
+        parse_manifest(raw)
+
+    assert refused.value.problems == [
+        "field 'Bad0' (and 499 more past the limit): name must match " "^[a-z][a-z0-9_]{0,63}\\Z"
+    ]
+
+
+def test_a_filtered_read_of_a_name_past_the_sample_says_it_may_be_left_out():
+    payload = {
+        "template": {"id": "demo", "version": 1},
+        "fields": [{"field": "f000", "type": "number", "source": "agentic"}],
+        "left_out": [f"f{i:03d}" for i in range(MAX_FIELDS, MAX_FIELDS + LEFT_OUT_SAMPLE)],
+        "left_out_count": 1500,
+    }
+    text = mcp_panel._render_fields(payload, ["f500", "f500"])
+    assert text.count("`f500`") == 1 and "Left out" not in text
+    assert "also leaves out 1500 fields past the 64-field limit and names only 20" in text
+
+
+def test_a_filtered_read_echoes_a_bounded_number_of_unknown_names():
+    payload = {"template": {"id": "demo", "version": 1}, "fields": []}
+    text = mcp_panel._render_fields(payload, [f"x{i}" for i in range(500)])
+    assert "`x19` and 480 more" in text and "`x20`" not in text
+
+
+def test_a_page_binding_many_undeclared_names_gets_a_bounded_refusal():
+    with pytest.raises(ManifestError) as refused:
+        parse_checked(
+            _manifest(1),
+            _page(1) + "".join(f'<p data-dashboard-field="g{i}"></p>' for i in range(2000)),
+        )
+    assert len(refused.value.problems) == 6
+    assert refused.value.problems[-1] == (
+        "template.html binds 1995 more fields, which the manifest does not declare"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_fields_route_sends_a_count_and_a_sample_far_past_the_ceiling(monkeypatch):
+    from kiro_crew import dashboard_agentic
+    from kiro_crew.dashboard.handlers import agent_panel_dashboard as fields_route
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    record = SimpleNamespace(
+        state=instance_store.STATE_LIVE,
+        manifest=_manifest(MAX_FIELDS + 1500),
+        package_slug="",
+        instance_version=1,
+    )
+    monkeypatch.setattr(instance_store, "read", lambda _slug: record)
+    monkeypatch.setattr(dashboard_agentic, "package_on_screen", lambda _slug: "")
+    monkeypatch.setattr(fields_route, "_mistake_book", lambda _slot: {})
+    monkeypatch.setattr(fields_route, "_instance_history", lambda *_a: ((), ()))
+    monkeypatch.setattr(fields_route, "_current_values", lambda *_a, **_k: ({}, {}))
+    monkeypatch.setattr(
+        dashboard_agentic, "fields_for_agent", lambda *_a, **_k: {"template": {"id": "demo"}}
+    )
+    async with _client(monkeypatch) as client:
+        resp = await client.get("/api/agent-panel/dashboard/fields")
+        payload = await resp.json()
+
+    assert resp.status == 200, payload
+    assert payload["left_out_count"] == 1500
+    assert payload["left_out"] == [
+        f"f{i:03d}" for i in range(MAX_FIELDS, MAX_FIELDS + LEFT_OUT_SAMPLE)
+    ]
 
 
 @pytest.mark.asyncio
@@ -334,7 +444,7 @@ async def test_the_fields_route_names_the_left_out_fields(monkeypatch):
         payload = await resp.json()
 
     assert resp.status == 200, payload
-    assert payload["left_out"] == ["f064", "f065"]
+    assert payload["left_out"] == ["f064", "f065"] and payload["left_out_count"] == 2
 
 
 def test_the_catalog_logs_left_out_fields_once_per_manifest(monkeypatch, tmp_path, caplog):
@@ -468,3 +578,28 @@ async def test_a_decomposed_unicode_file_name_is_read_as_that_exact_file(
     assert status == 200, reply
     [record] = store.records.values()
     assert parse_package(record.content)["view"] == {"html": _PAGE}
+
+
+def test_the_instance_store_adopts_a_page_binding_names_past_the_sample(monkeypatch, tmp_path):
+    """The store's write check and state read both see every left-out name."""
+    import json
+
+    from kiro_crew.dashboard_templates import catalog
+    from kiro_crew.dashboard_templates import instance as instance_store
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    count = MAX_FIELDS + 300
+    page = tmp_path / "builtin" / "demo"
+    page.mkdir(parents=True)
+    (page / "manifest.json").write_text(
+        json.dumps({**_manifest(count), "source": "builtin"}), encoding="utf-8"
+    )
+    (page / "template.html").write_text(_page(count), encoding="utf-8")
+    monkeypatch.setattr(catalog, "builtin_dir", lambda: page.parent)
+
+    instance_store.adopt("demo-bot", "demo")
+
+    record = instance_store.read("demo-bot")
+    assert record.state == instance_store.STATE_LIVE, record
+    parsed = parse_manifest(dict(record.manifest))
+    assert parsed.left_out_count == 300 and len(parsed.left_out) == LEFT_OUT_SAMPLE

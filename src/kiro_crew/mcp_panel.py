@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import Any, Final
 from urllib.parse import quote
 
 from kiro_crew import mcp_panel_snapshot
@@ -707,6 +707,10 @@ def _render_preview(preview: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+#: How many unknown requested names one reply echoes back.
+_NAMES_ECHOED: Final[int] = 20
+
+
 def _only_named(payload: dict[str, Any], names: list[str]) -> tuple[dict[str, Any], str]:
     """*payload* cut to the fields *names* lists, and a line naming any the page lacks.
 
@@ -726,11 +730,51 @@ def _only_named(payload: dict[str, Any], names: list[str]) -> tuple[dict[str, An
             and (row.get("field") in wanted or row.get("use_instead") in wanted)
         ],
     }
-    unknown = [name for name in names if name not in on_page]
+    # A requested name the template leaves out is answered on the left-out line.
+    left_out = payload.get("left_out")
+    held = set(left_out) if isinstance(left_out, list) else set()
+    cut["left_out"] = [name for name in dict.fromkeys(names) if name in held]
+    cut["left_out_filtered"] = True
+    unknown = [n for n in dict.fromkeys(names) if n not in on_page and n not in held]
     if not unknown:
         return cut, ""
-    missing = ", ".join(f"`{name}`" for name in unknown)
-    return cut, f"Not a field on your page: {missing}. Its fields are: {', '.join(on_page)}."
+    missing = ", ".join(f"`{name[:64]}`" for name in unknown[:_NAMES_ECHOED])
+    if len(unknown) > _NAMES_ECHOED:
+        missing += f" and {len(unknown) - _NAMES_ECHOED} more"
+    line = f"Not a field on your page: {missing}. Its fields are: {', '.join(on_page)}."
+    count = payload.get("left_out_count")
+    if isinstance(count, int) and isinstance(left_out, list) and count > len(left_out):
+        # The route names only a sample of the left-out fields, so a name past it
+        # cannot be told apart from one the template never declared.
+        line += (
+            f" This template also leaves out {count} fields past the "
+            f"{MAX_TEMPLATE_FIELDS}-field limit and names only {len(left_out)}, so "
+            "such a name may be one of them; either way it is not loaded and a write "
+            "to it is refused."
+        )
+    return cut, line
+
+
+def _left_out_line(payload: dict[str, Any]) -> str:
+    """The fields past the template's ceiling: not loaded, so a write to one is refused.
+
+    The count is exact and the names are the route's bounded sample; after a
+    *names* filter (:func:`_only_named`) only the requested ones are listed.
+    """
+    left_out = payload.get("left_out")
+    count = payload.get("left_out_count")
+    if not isinstance(left_out, list) or not left_out:
+        return ""
+    if not isinstance(count, int) or isinstance(count, bool) or count < len(left_out):
+        count = len(left_out)
+    shown = ", ".join(f"`{n}`" for n in left_out)
+    more = count - len(left_out)
+    if more and not payload.get("left_out_filtered"):
+        shown += f" and {more} more"
+    return (
+        f"Left out ({count} past the {MAX_TEMPLATE_FIELDS}-field limit; not loaded, "
+        f"their cells stay empty): {shown}"
+    )
 
 
 def _render_fields(payload: dict[str, Any], names: list[str] | None = None) -> str:
@@ -811,14 +855,10 @@ def _render_fields(payload: dict[str, Any], names: list[str] | None = None) -> s
                         f"{row.get('fold')} fold at {row.get('path')}"
                         + (f"; now: {summary}" if summary else "")
                     )
-    left_out = payload.get("left_out")
-    if isinstance(left_out, list) and left_out:
-        # Past the template's field ceiling: not loaded, so a write to one is refused.
+    left_out_line = _left_out_line(payload)
+    if left_out_line:
         lines.append("")
-        lines.append(
-            f"Left out ({len(left_out)} past the {MAX_TEMPLATE_FIELDS}-field limit; not "
-            "loaded, their cells stay empty): " + ", ".join(f"`{n}`" for n in left_out)
-        )
+        lines.append(left_out_line)
     mistakes = payload.get("mistakes")
     if isinstance(mistakes, list) and mistakes:
         lines.append("")

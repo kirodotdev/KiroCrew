@@ -124,9 +124,17 @@ each rule is also asserted against a deliberately broken input in the same run.
    over-cap card whole, so a page one field too large stops appearing rather than
    degrading. This card-data cap is separate from the manifest's own field ceiling,
    `manifest.MAX_FIELDS` (64, the package's `MAX_MODEL_FIELDS`): a manifest that declares
-   more than 64 still loads, with its first 64 fields in manifest order kept and the rest
-   named in `TemplateManifest.left_out`, in the `dashboard_fields` reply and once in the
-   gateway log.
+   more than 64 still loads, with its first 64 fields in manifest order kept. The rest
+   are counted exactly in `TemplateManifest.left_out_count`, and only the first 20
+   (`manifest.LEFT_OUT_SAMPLE`) are named in `TemplateManifest.left_out`, so a manifest
+   with thousands of extra fields cannot grow the reply or the log. The full list is read
+   only once, in `manifest.parse_checked`, so the page may bind any left-out field.
+   Every load goes through that function. An unfiltered `dashboard_fields` reply
+   gives the count, the sample and "and N more"; a `names`-filtered reply lists only the
+   requested left-out names that are in the sample. A requested name past the sample is
+   reported as not loaded, and the reply says it may be one of the left-out fields. A
+   parity refusal names at most five fields in each direction and counts the rest. The
+   gateway logs the count and the sample once.
 4. Run the skill's `scaffold.py` with that list. Edit the provider where the fold spells a
    value differently; lay the page out properly.
 5. Add the registration line, run `mypy` and the scoped tests, open the pull request

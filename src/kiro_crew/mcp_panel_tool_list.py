@@ -114,7 +114,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "properties": {
                     "names": {
                         "type": "array",
-                        "items": {"type": "string"},
+                        "items": {"type": "string", "maxLength": 64},
+                        "maxItems": 64,
                         "description": (
                             "Optional. Field names to read: only those fields and "
                             "the mistake-book rows about them come back. Leave it "
