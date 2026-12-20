@@ -208,6 +208,28 @@ def test_repos_whose_git_dirs_share_a_folder_do_not_share_a_yes(tmp_path, layout
     assert _held(b_wt) == {"settings.local.json", "settings.json"}
 
 
+@requires_symlinks
+def test_a_git_file_symlink_is_not_followed_for_reading(tmp_path, monkeypatch):
+    """A ``.git`` symlink to a file is never opened: it could point anywhere."""
+    repo = _repo(tmp_path)
+    wt = _worktree(repo, tmp_path / "wt")
+    target = tmp_path / "elsewhere.txt"
+    target.write_text((wt / ".git").read_text(encoding="utf-8"), encoding="utf-8")
+    link = tmp_path / "link"
+    link.mkdir()
+    (link / ".git").symlink_to(target)
+    opened: list[str] = []
+    real_open = Path.open
+
+    def _spy(self, *args, **kwargs):
+        opened.append(os.path.realpath(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", _spy)
+    assert checkout_of(link) is None
+    assert os.path.realpath(target) not in opened
+
+
 def test_a_normal_repo_answers_its_own_git_dir(tmp_path):
     repo = _repo(tmp_path)
     wt = _worktree(repo, tmp_path / "wt")

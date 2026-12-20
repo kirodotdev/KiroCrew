@@ -1687,7 +1687,8 @@ the same git common dir (`agent_sdk.linked_worktree.checkout_of`), so bare
 repositories side by side or `--separate-git-dir` stores in one folder stay apart. A `.git` file
 counts only when git's back-link holds: it names `<common>/worktrees/<name>`, whose
 `commondir` is `<common>` and whose `gitdir` points at this folder's own `.git` path (a
-`.git` symlink to another worktree's `.git` does not pass). A hand-made `.git` file, the
+`.git` symlink to another worktree's `.git` does not pass). Each of the three pointer
+files is opened only when it is a regular file, not a symlink, and read up to 4 KiB. A hand-made `.git` file, the
 same bytes in another repository, a non-git folder and an edit all still ask. A folder
 whose own record is `off` never takes a carried yes, nor does one turned off and since
 turned on only for KAS hooks: it is listed under the top-level `claude_project_off`
@@ -1703,9 +1704,10 @@ is listed under the top-level `harness_project_off` (`{folder: [backend]}`, igno
 kept by an older Crew) and takes no carried yes until its own; `kirocrew
 project-settings hold` lists every backend, even one with no config there now, so
 config that comes back later stays held. The Claude Turn on row says the yes covers
-other worktrees of the repository with the same files. That list never drops
-an entry: a new folder's `off` at the folder cap is refused with `StoreFull`, as
-`folders` is.
+other worktrees of the repository with the same files. That list never drops a
+live folder's entry and never refuses an `off`: at the folder cap it first frees the
+entries of folders that no longer exist, and if it is still full the `off` still
+revokes the yes but leaves that folder unlisted (logged).
 
 `_claude_session_meta` then sends `settingSources` without the held tiers
 (`["user", "local"]` or `["user", "project"]`), carries the held files'

@@ -19,6 +19,24 @@ from pathlib import Path
 
 __all__ = ["checkout_of"]
 
+#: git writes one short line to each of these files; anything longer is not git's.
+_MAX_POINTER_BYTES = 4096
+
+
+def _pointer_line(path: Path) -> str:
+    """The first line of git pointer file *path*, read only when it is a regular file.
+
+    A symlink or a special file is never opened, so a ``.git`` entry pointing elsewhere
+    makes the gateway read nothing outside the checkout. Raises ``OSError`` otherwise.
+    """
+    if path.is_symlink() or not path.is_file():
+        raise OSError(f"{path.name} is not a regular file")
+    with path.open("rb") as fh:
+        raw = fh.read(_MAX_POINTER_BYTES + 1)
+    if len(raw) > _MAX_POINTER_BYTES:
+        raise OSError(f"{path.name} is too long to be git's")
+    return raw.decode("utf-8").strip()
+
 
 def _main_checkout(root: Path) -> Path | None:
     """The git common dir of the repository whose ``.git`` entry sits in *root*, or None.
@@ -36,15 +54,15 @@ def _main_checkout(root: Path) -> Path | None:
         if dot_git.is_dir():
             # The repository is its git dir; a .git symlink keeps the folder itself.
             return root.resolve() if dot_git.is_symlink() else root.resolve() / ".git"
-        line = dot_git.read_text(encoding="utf-8").strip()
+        line = _pointer_line(dot_git)
         if not line.startswith("gitdir:"):
             return None
         admin = (root / line[len("gitdir:") :].strip()).resolve()
-        common = (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve()
+        common = (admin / _pointer_line(admin / "commondir")).resolve()
         if admin.parent != common / "worktrees" or not common.is_dir():
             return None
         # Absolute by default; relative to the admin folder with worktree.useRelativePaths.
-        back = (admin / (admin / "gitdir").read_text(encoding="utf-8").strip()).resolve()
+        back = (admin / _pointer_line(admin / "gitdir")).resolve()
         if back != root.resolve() / ".git":
             return None
     except (OSError, ValueError, RuntimeError):

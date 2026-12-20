@@ -340,19 +340,38 @@ def test_a_malformed_off_entry_is_unreadable_not_a_crash(tmp_path, _store):
         consent.set_choice(repo, False, tier=consent.TIER_HARNESS, backend="opencode")
 
 
-def test_a_full_off_list_refuses_instead_of_dropping_an_off(tmp_path, _store, monkeypatch):
+def test_a_full_off_list_never_drops_an_off_and_never_refuses_one(tmp_path, _store, monkeypatch):
     repo = _repo(tmp_path)
     _approve(repo)
     wt1 = _worktree(repo, tmp_path / "wt1")
     wt2 = _worktree(repo, tmp_path / "wt2")
     monkeypatch.setattr(consent, "_MAX_FOLDERS", 1)
     consent.set_choice(wt1, False, tier=consent.TIER_HARNESS, backend="opencode")
+    _approve(wt2)
+    assert not _held(wt2)
 
-    with pytest.raises(consent.StoreFull):
-        consent.set_choice(wt2, False, tier=consent.TIER_HARNESS, backend="opencode")
+    consent.set_choice(wt2, False, tier=consent.TIER_HARNESS, backend="opencode")
 
+    assert _refused(wt2), "Turn off always revokes, even with the off list full"
     doc = json.loads(_store.read_text(encoding="utf-8"))
     assert doc["harness_project_off"] == {consent.folder_key(wt1): ["opencode"]}
+
+
+def test_a_full_off_list_frees_the_marks_of_deleted_folders(tmp_path, _store, monkeypatch):
+    repo = _repo(tmp_path)
+    _approve(repo)
+    gone = _worktree(repo, tmp_path / "gone")
+    wt = _worktree(repo, tmp_path / "wt")
+    monkeypatch.setattr(consent, "_MAX_FOLDERS", 1)
+    gone_key = consent.folder_key(gone)
+    consent.set_choice(gone, False, tier=consent.TIER_HARNESS, backend="opencode")
+    _git("-C", repo, "worktree", "remove", "--force", gone)
+
+    consent.set_choice(wt, False, tier=consent.TIER_HARNESS, backend="opencode")
+
+    doc = json.loads(_store.read_text(encoding="utf-8"))
+    assert doc["harness_project_off"] == {consent.folder_key(wt): ["opencode"]}
+    assert gone_key not in doc["harness_project_off"]
 
 
 def test_the_turned_on_text_says_off_covers_every_worktree(tmp_path):

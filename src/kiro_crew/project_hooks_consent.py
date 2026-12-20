@@ -1070,11 +1070,18 @@ def _drop_carried_harness_on(key: str, backend: str, harness: dict[str, dict[str
 def _mark_harness_off(off: dict[str, list[str]], key: str, backend: str) -> None:
     """Record *key* as turned off for *backend*, so no other checkout's yes carries to it.
 
-    Raises :class:`StoreFull` for a new folder when the list is full.
+    Never evicts a live folder's mark, and never refuses: the caller has already
+    revoked the yes. A full list first frees the marks of deleted folders.
     """
     if key not in off and len(off) >= _MAX_FOLDERS:
-        # Never evict: a dropped off mark would let a sibling's later yes carry back in.
-        raise StoreFull("the project-hooks record holds the most folders it can")
+        for gone in [k for k in off if not os.path.isdir(k)]:
+            del off[gone]
+    if key not in off and len(off) >= _MAX_FOLDERS:
+        # shortcut: with 1000 live folders already off, this one keeps its revoked yes
+        # gone but is not marked, so a later sibling yes could carry in; a per-folder
+        # off record in the harness digests would remove the cap.
+        logger.warning("project-hooks off list is full; %s is not marked off", key)
+        return
     off[key] = sorted({*off.get(key, []), backend})
 
 
