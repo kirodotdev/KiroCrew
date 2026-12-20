@@ -3783,7 +3783,9 @@ default install no Slack session was ever LLM-titled.
 - `clean_title` keeps the first line, trims quoting (the ASCII, curly and CJK
   forms of `label_guard.TITLE_WRAP_CHARS`, the set the dashboard title trims, so
   `“Fix login bug”`, `「…」` and a final `。` come off and a quoted `“SKIP”` is
-  still the verdict), and drops `<`/`>` — they open
+  still the verdict; a 《》, 「」 or 『』 mark whose partner sits inside the name
+  goes back, so `《三体》读后感` keeps both marks, as the dashboard title does
+  through `label_guard.keep_paired_marks`), and drops `<`/`>` — they open
   a link in Slack's mrkdwn and a tag in Telegram's HTML, and a title is rendered
   as-is on both. It then runs the two checks every label path shares from
   `kiro_crew.label_guard`: the taught `SKIP` verdict means "no title" alone or

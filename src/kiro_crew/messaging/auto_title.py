@@ -81,6 +81,7 @@ from kiro_crew.label_guard import (
     TITLE_WRAP_CHARS,
     ends_like_sentence,
     is_verdict_reply,
+    keep_paired_marks,
     looks_like_prose,
 )
 from kiro_crew.llm_helpers import _steer_host_deny, background_turn
@@ -295,7 +296,8 @@ def clean_title(raw: str) -> str:
     first, so a reply that opens with a blank line still keeps its title),
     trims quoting, trailing punctuation and a carriage return (the ASCII,
     curly and CJK forms the dashboard title trims, so a zh/ja reply's 「」 and
-    。 come off), drops angle brackets (they open a link in Slack's mrkdwn and a tag in Telegram's
+    。 come off, while a 《》, 「」 or 『』 mark whose partner sits inside the
+    name stays, as in the dashboard title: "《三体》读后感"), drops angle brackets (they open a link in Slack's mrkdwn and a tag in Telegram's
     HTML, and a title is rendered as-is on both), then redacts and caps. Returns
     ``""`` for an empty reply or the SKIP verdict, which the caller treats as
     "not nameable yet" rather than as a failure.
@@ -308,7 +310,7 @@ def clean_title(raw: str) -> str:
     passed, so a refusal stored here renames a conversation other people see.
     """
     first_line = raw.lstrip().split("\n")[0]
-    title = first_line.strip(TITLE_WRAP_CHARS + " \t\r")
+    title = keep_paired_marks(first_line, first_line.strip(TITLE_WRAP_CHARS + " \t\r"))
     title = title.replace("<", "").replace(">", "")
     if not title or is_verdict_reply(title, (TITLE_SKIP_VERDICT,)):
         return ""

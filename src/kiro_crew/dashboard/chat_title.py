@@ -39,7 +39,6 @@ from kiro_crew.dashboard.title_audit import (  # noqa: F401 - read by chat_title
     record_manual_rename,
     record_rename_route_access,
 )
-from kiro_crew.dashboard.title_paired_marks import keep_paired_marks
 from kiro_crew.execution_context import canonical_memory_mode, stricter_memory_mode
 from kiro_crew.history import HUMAN_TURN_META_KEY, is_incognito_transcript
 from kiro_crew.history_schema import is_retracted_steer_row
@@ -48,6 +47,7 @@ from kiro_crew.label_guard import (
     TITLE_WRAP_CHARS,
     ends_like_sentence,
     is_verdict_reply,
+    keep_paired_marks,
     looks_like_prose,
     unspaced_script_chars,
 )
@@ -809,7 +809,7 @@ def _clean_title(s: str) -> str:
     title rather than reducing to the blank line.
 
     A CJK mark the trim took goes back when the mark it pairs with sits inside
-    the title (``title_paired_marks``): "《三体》读后感" keeps both marks, while
+    the title (``label_guard.keep_paired_marks``): "《三体》读后感" keeps both marks, while
     a pair wrapping the whole title is still trimmed.
     """
     line = s.strip().split("\n", 1)[0].strip()
