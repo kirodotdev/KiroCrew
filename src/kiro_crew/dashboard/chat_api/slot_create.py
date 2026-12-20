@@ -232,6 +232,13 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     title_error = string_field_error("title", raw_title)
     if title_error is not None:
         return title_error
+    from kiro_crew.dashboard import slot_create_mute
+
+    open_muted = body.get("muted", False)
+    if not isinstance(open_muted, bool):
+        return web.json_response(
+            {"error": "muted must be a boolean", "code": "invalid_muted"}, status=400
+        )
     nest_parent, nest_refusal = _requested_nest_parent(request, body)  # display-only parent
     if nest_refusal is not None:
         return nest_refusal
@@ -652,6 +659,9 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         )
         if refusal is not None:
             return refusal
+    # The person mutes every other tab from its menu; a cron's new tab rings before they can.
+    if open_muted and not cron_creator:
+        return slot_create_mute.muted_create_refusal(request, str(name or ""))
 
     # Whether this request will MINT a new live slot, decided before
     # get_or_create_slot runs. `name` can address an already-open slot, which
@@ -844,6 +854,21 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # Same attribution as the send auto-create: a cron-opened slot
             # carries its creator and never reads as a person's own tab.
             slot._created_by = cron_creator_stamp(state, cron_creator)
+            # A reopen takes the mute its saved line holds, so a person's unmute stays.
+            if open_muted and not reopening_persisted_cron:
+                slot.muted = True
+                # The person's unmute saves through the metadata line, which a newborn lacks.
+                state.begin_slot_construction(slot.key)
+                creation_stack.callback(state.end_slot_construction, slot.key)
+                if not await slot_create_mute.write_birth_line_unlisted(
+                    state, slot, _persist_birth_line
+                ):
+                    _retract_failed_newborn(state, slot)
+                    return slot_create_mute.muted_create_unpersisted(
+                        request, slot.key, cron_creator
+                    )
+                state.end_slot_construction(slot.key)
+                slot_create_mute.muted_create_recorded(request, slot.key, cron_creator)
         if nest_parent and is_new_slot:  # before the coalesced broadcast, so it nests at once
             slot._nest_parent, slot._nest_minted = nest_parent, True
         if is_new_slot:

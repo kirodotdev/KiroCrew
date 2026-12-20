@@ -1462,10 +1462,23 @@ def _cron_preview(args: argparse.Namespace) -> None:
             return {"id": f"{self.job.id}-folder", "name": name, "parent_id": parent_id}
 
         def open_session(
-            self, name: str = "", *, folder_id: str = "", agent: str = "", model: str = ""
+            self,
+            name: str = "",
+            *,
+            folder_id: str = "",
+            agent: str = "",
+            model: str = "",
+            muted: bool = False,
         ) -> str:
+            from kiro_crew.cron_script import require_bool_muted
+
             self._suppressed(
-                "open_session", name=name, folder_id=folder_id, agent=agent, model=model
+                "open_session",
+                name=name,
+                folder_id=folder_id,
+                agent=agent,
+                model=model,
+                muted=require_bool_muted(muted),
             )
             return f"{self.job.id}-slot"
 

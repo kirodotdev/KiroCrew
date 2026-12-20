@@ -1466,6 +1466,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _scan_reason,
         _scanned_tool_args,
         logger,
+        require_bool_muted,
     )
     from kiro_crew.cron_script_grants import (  # noqa: F401
         _GRANT_EPOCHS_LOCK,
