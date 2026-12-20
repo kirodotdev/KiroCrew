@@ -45,6 +45,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew import session_head
 from kiro_crew.acp import kas_client_secret
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpError
 from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged
@@ -258,6 +259,10 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
     from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
 
     person = getattr(old, "kas_folder_hooks_projected", False) is True
+    # And its session head: a reload that sent the stub would take the head's blocks
+    # out of a conversation whose messages never carried them.
+    held = getattr(old, "native_context_documents", None) or {}
+    head_source = session_head.HEAD_SOURCE if session_head.applied(held) else ""
     # Whether this apply sent ``session/close``: after it the engine holds nothing
     # of the session, so a failed load cannot fall back to the resident copy.
     closed = False
@@ -312,7 +317,11 @@ async def _apply_pending_mcp_reinjection(self: AcpSessionProvider) -> None:
                 return True
 
             compare["before_send"] = _send_if_changed
-        with runtime.keep_record_on_teardown(sid), person_turn_claim(person):
+        with (
+            runtime.keep_record_on_teardown(sid),
+            person_turn_claim(person),
+            session_head.claimed_for(head_source),
+        ):
             if not comparable:
                 closed = True
                 await runtime.evict_session(sid)

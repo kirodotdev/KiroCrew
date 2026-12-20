@@ -1386,12 +1386,14 @@ async def _spawn_admitted_prefetch(
         # which case the speculative session/load runs here and the
         # resumed=True observation is armed for the real turn. See
         # get_or_create's docstring.
+        from kiro_crew import session_head
         from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
 
         try:
-            # The tab's own next turn is its person's, so the start it prefetches is
-            # marked as that turn's (``kas_project_hooks.PERSON_TURN``).
-            with person_turn_claim(True):
+            # The tab's own next turn is its person's, typed in the dashboard, so the
+            # start it prefetches is marked as that turn's
+            # (``kas_project_hooks.PERSON_TURN``, ``session_head.claimed_for``).
+            with person_turn_claim(True), session_head.claimed_for(session_head.HEAD_SOURCE):
                 _provider, is_new, resumed = await sessions.get_or_create(
                     session_key,
                     speculative=True,

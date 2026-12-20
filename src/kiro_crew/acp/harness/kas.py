@@ -1175,9 +1175,12 @@ class KasHarness(MembershipHarness):
                 )
                 if n
             )
-            # Only an engine known to apply a client prompt carries the session head.
+            # Only an engine known to apply a client prompt carries the session head,
+            # and only for a session its claim names a dashboard turn's.
             if self.agent_prompt_applied:
-                head = session_head.head_blocks(agent, spec, session_key, PROVIDER_LABEL_KAS)
+                head = session_head.head_blocks(
+                    agent, spec, session_key, PROVIDER_LABEL_KAS, session_head.claim_source()
+                )
                 custom_agents = session_head.with_head(custom_agents, head)
             folder = session_cwd or work_dir
             from kiro_crew.agent_sdk.kas_project_hooks import with_folder_pre_tool_mark
