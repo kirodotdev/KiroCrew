@@ -512,6 +512,42 @@ def test_the_ui_tools_list_channels_unread_listen_modes_and_a_timeline(
     assert rows[-1]["text"] == "from momo" and rows[-1]["system"] is False
 
 
+def test_a_timeline_read_for_a_person_says_which_messages_that_person_has_not_read(
+    server: tuple[str, Path],
+) -> None:
+    url, _ = server
+    C = "unread-rows"
+    ui = _channel(url, C)
+    momo = FakeBot(url, "momo")
+    ui.invoke("post_as_person", person="zezhen", conversation=C, text="hi")
+    momo.tools.invoke("send_message", conversation=C, text="one")
+    momo.tools.invoke("send_message", conversation=C, text="two")
+
+    def marks(**args: Any) -> list[tuple[str, bool]]:
+        rows = ui.invoke("list_messages", conversation=C, person="zezhen", **args)["messages"]
+        # A membership row is never unread: it says nothing.
+        assert all("unread" not in r for r in rows if r["system"])
+        return [(r["text"], r["unread"]) for r in rows if not r["system"]]
+
+    def count() -> int:
+        [r] = [c for c in ui.invoke("list_channels", person="zezhen")["channels"] if c["id"] == C]
+        return int(r["unread"])
+
+    # Nothing read yet: every message but the person's own is unread.
+    assert marks() == [("hi", False), ("one", True), ("two", True)] and count() == 2
+    # Read for no person: the rows say nothing about unread.
+    plain = ui.invoke("list_messages", conversation=C)["messages"]
+    assert all("unread" not in r for r in plain)
+    one, two = (r["message_id"] for r in plain if r["text"] in ("one", "two"))
+    ui.invoke("mark_read", person="zezhen", conversation=C, through=int(one))
+    # The rows and the channel list's count agree when nothing lands between them.
+    assert marks() == [("hi", False), ("one", False), ("two", True)] and count() == 1
+    # A page above a row carries it too.
+    assert marks(before=int(two)) == [("hi", False), ("one", False)]
+    ui.invoke("mark_read", person="zezhen", conversation=C)
+    assert marks() == [("hi", False), ("one", False), ("two", False)] and count() == 0
+
+
 def test_adding_a_member_twice_succeeds_and_writes_once(server: tuple[str, Path]) -> None:
     url, _ = server
     C = "add-twice"

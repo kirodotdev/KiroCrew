@@ -252,6 +252,21 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/chat/slots/{slot}/background-tasks/{task_id}/output"): RouteAccess(
         "chat.background_tasks.output", UNSTABLE
     ),
+    # A cron run's and a sub-agent run's jobs (handlers/run_background_jobs.py): behind
+    # the gates of the run's own stop (``POST /api/crons/{id}/cancel``,
+    # ``DELETE /api/spawn/{id}``); the list writes nothing, a stop asks the engine.
+    ("GET", "/api/crons/{job_id}/background-jobs"): RouteAccess(
+        "crons.background_jobs.list", UNSTABLE
+    ),
+    ("POST", "/api/crons/{job_id}/background-jobs/{task_id}/stop"): RouteAccess(
+        "crons.background_jobs.stop", UNSTABLE
+    ),
+    ("GET", "/api/spawn/{agent_id}/background-jobs"): RouteAccess(
+        "spawn.background_jobs.list", UNSTABLE
+    ),
+    ("POST", "/api/spawn/{agent_id}/background-jobs/{task_id}/stop"): RouteAccess(
+        "spawn.background_jobs.stop", UNSTABLE
+    ),
     # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
     # caller gets 0.
     ("GET", "/api/chat/slots/{slot}/close-preview"): RouteAccess(

@@ -963,8 +963,10 @@
             "nudge.wake",
             "other",
             "skills.select",
-            "tool.risk",
             "voice.addressed"
+          ],
+          "deprecated_values": [
+            "tool.risk"
           ]
         },
         "provider_kind": {

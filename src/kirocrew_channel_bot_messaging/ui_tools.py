@@ -205,18 +205,28 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
         meta=ui,
         annotations=READ_ONLY,
         description="Crew API only: a channel's latest messages and membership changes, "
-        "oldest first; with before, the ones older than that row.",
+        "oldest first; with before, the ones older than that row; with person, each "
+        "message says whether that person has not read it (unread).",
     )
     async def list_messages(
-        ctx: Context, conversation: str, limit: int = 100, before: int = 0
+        ctx: Context, conversation: str, limit: int = 100, before: int = 0, person: str = ""
     ) -> dict[str, Any]:
         w.caller(ctx, AUDIENCE_UI)
         if store.channel(conversation) is None:
             raise ToolError(f"no channel {conversation}")
         if before < 0:
             raise ToolError("before must be a message id")
+        # The read mark is read before the rows: a message that lands in between is
+        # in the rows and past the mark, so it is unread. A mark that lands in
+        # between leaves its rows unread until the next read, never read early.
+        read = store.cursor(store.read_key(person, conversation)) if person else 0
         # before: the page above the oldest row already shown (0: the latest page).
         rows = store.timeline(conversation, max(1, min(limit, HISTORY_MAX)), before or None)
+        if person:
+            # What Store.unread counts, row by row: another member's message past the mark.
+            for row in rows:
+                if not row["system"]:
+                    row["unread"] = row["user"] != person and int(row["message_id"]) > read
         return {"messages": rows}
 
     @mcp.tool(

@@ -225,7 +225,7 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     # The runs that read their own jobs.
     settle = sys.modules.get("kiro_crew.agent_sdk.background_settle")
     if settle is not None:
-        for attr in ("_ADMITTED", "_PROVIDERS", "_STARTED", "_EVENTS", "_SEEN"):
+        for attr in ("_ADMITTED", "_PROVIDERS", "_STARTED", "_EVENTS", "_SEEN", "_EARLIER"):
             _floor_monkeypatch.setattr(settle, attr, {})
         _floor_monkeypatch.setattr(settle, "_STOPPING", set())
         _floor_monkeypatch.setattr(settle, "_LAST_STAMP", [0.0])

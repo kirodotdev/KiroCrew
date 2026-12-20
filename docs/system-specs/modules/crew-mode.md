@@ -5775,12 +5775,10 @@ parts:
   a disabled app's, an HTTP app server whose backend is down, an app server whose
   declared name has a `/`, because the alias it is mounted under can be another
   server's) keeps the launch line the file recorded, and the file is never
-  rewritten. One residue: a server the user routes through the shared MCP broker
-  gets its stub from the file's own line (`mate_overlays`), so while that line's
-  old target still exists the stub starts it; once the target is gone, no stub is
-  made and the worker starts the registered entry, except for a server whose env
-  names a `secret://` reference: it stays wrapped
-  (`rewriter_env._must_stay_wrapped`), so it does not start.
+  rewritten. A server the user routes through the shared MCP broker gets its stub
+  from the same line: the broker overlay pass applies the same re-point to the
+  file's content before it wraps it (`mate_overlays._write_each`), so the stub
+  starts the registered entry, not the file's old line.
   **A whole-server switch-off is a restriction, not an addition:** a file entry
   for a server the base declares that reads as muted (`mcp_cleanup.mcp_entry_is_muted`:
   any `disabled` but absent or `false`) is carried by name
@@ -6290,7 +6288,14 @@ things here and leaves every other git step to the worker's prompt
    its folder goes), since a clean worktree is no proof that nothing runs in it;
    `kirocrew agent delete` has no slot map, so it keeps every worker's own folder
    that way.
-   Branches stay, and the repositories' own checkouts are never touched. The
+   Branches stay, and the repositories' own checkouts are never touched. A
+   removal git leaves half done (on Windows, a file in the tree held open: git
+   drops the registration and keeps the folder) is cleared as
+   `crewmate_worktree_leftover.clear_half_removed` says; a folder still holding a
+   file is kept and recorded in the sealed `worktree-leftovers/` folder
+   ([security](security.md)), and the next lookup at that path removes it once
+   nothing in it is held and it is as recorded (`crewmate_worktree_leftover.reclaim`),
+   then makes the worktree again. The
    `workers/` folder is searched too. A worker's own worktrees also go, the same
    way, when its session is closed (`chat_api.slot_lifecycle.close_slot` calls
    `crewmate_worktree_scope.release_closed_worker` once the close commits, in the

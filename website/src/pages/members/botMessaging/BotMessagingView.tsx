@@ -561,25 +561,41 @@ export function Conversation({ channelId, bot, onToggleInfo, infoOpen, covered, 
   // message shows, so a mark the server keeps refusing cannot loop.
   const tried = useRef('')
   const isMember = !!c && c.members.includes(me)
-  // The unread messages are the newest ones by others: when there are more of them
-  // than such rows are loaded and older pages are left, some were never shown, and
-  // a mark through the newest would clear them too. No mark until they are loaded.
+  // The unread messages are the newest ones by others. Each row says whether it is
+  // unread as of the read that returned it (`Msg.unread`), so the rows shown and
+  // which of them are unread come from one read. The channel list's count is an
+  // earlier read: a reply that landed since is in the rows and not in the count,
+  // and a run cut by that count leaves out the oldest unread reply (#56006).
   const others = msgs.filter(m => !m.system && m.by !== me)
-  const unreadHidden = paging.hasOlder && unread > others.length
+  // The run ends at the newest row that is read: a row above it kept from an
+  // earlier read may still say unread.
+  let firstUnread = others.length
+  while (firstUnread > 0 && others[firstUnread - 1].unread) firstUnread -= 1
+  // A row by others with no `unread` came from a server older than this page: the
+  // list's count stands in, for every row, until each one loaded carries it.
+  const rowsSayUnread = others.every(m => m.unread !== undefined)
+  const unreadRows = rowsSayUnread ? others.slice(firstUnread) : unread > 0 ? others.slice(-unread) : []
+  // When the run reaches the oldest row loaded (or the count is past the rows
+  // loaded) and older pages are left, some unread ones were never shown, and a
+  // mark through the newest would clear them too. No mark until they are loaded.
+  // shortcut: when the read mark sits right above the oldest row loaded, the page
+  // above is asked for though it holds nothing unread; send the mark's own id
+  // with the rows if that one extra "Show older" matters.
+  const unreadHidden = paging.hasOlder && (rowsSayUnread ? unreadRows.length > 0 && firstUnread === 0 : unread > others.length)
   // A mark is a cursor that reads everything at or below it, so it goes only
   // through the unbroken run of unread messages, oldest first, the pane has shown.
   let shownThrough = 0
-  for (const m of unread > 0 ? others.slice(-unread) : []) {
+  for (const m of unreadRows) {
     if (!shown.has(m.id)) break
     shownThrough = m.id
   }
   useEffect(() => {
     const key = `${channelId}:${shownThrough}`
-    if (unread > 0 && isMember && !unreadHidden && history.isSuccess && shownThrough > 0 && tried.current !== key) {
+    if (isMember && !unreadHidden && history.isSuccess && shownThrough > 0 && tried.current !== key) {
       tried.current = key
       markRead(channelId, shownThrough).then(() => setMarkFailed(false), () => setMarkFailed(true))
     }
-  }, [channelId, unread, isMember, unreadHidden, history.isSuccess, shownThrough]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [channelId, isMember, unreadHidden, history.isSuccess, shownThrough]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!c) return null
   return (
     <ConversationBody

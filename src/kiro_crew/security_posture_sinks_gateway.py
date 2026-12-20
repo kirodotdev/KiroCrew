@@ -180,36 +180,21 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "the route is owner-only.",
     ),
     (
-        "Tool-call risk questions sent to the decision judge",
-        "decisions/points/tool_risk.py",
-        "The tool name, its arguments and the message excerpt that one `tool.risk` "
-        "question carries to the third-party judge. Unlike its sibling "
-        "`decisions/gate.py` -- which SCANS the same request and refuses the whole "
-        "call on a hit, emitting nothing -- this module scrubs, and the scrubbed "
-        "bytes are what leaves the machine: a credential in a tool argument is "
-        "ordinary (an `aws` command, a curl header), so refusing on it would mean "
-        "the seam never looks at the calls most worth looking at. Each field passes "
-        "the shared credential chain (inside URLs too) and is clipped only "
-        "AFTER that, because clipping first can halve a secret into a fragment "
-        "neither redactor matches; a scanner that raises drops the field instead of "
-        "sending it. The gate then scans the placeholder, so a request it clears "
-        "carries no unredacted byte.",
-    ),
-    (
         "Mid-turn handling decisions",
         "decisions/points/message_steer.py",
         "The running turn's own request and its newest assistant text and tool "
         "activity, sent to the third-party judge that decides whether a message "
-        "typed into that turn interrupts it or waits for the next one. Unlike the "
-        "gate above it, this module EMITS its redacted bytes: the cleaned excerpt "
+        "typed into that turn interrupts it or waits for the next one. Unlike "
+        "`decisions/gate.py`, which scans the same request and refuses the whole "
+        "call on a hit, this module EMITS its redacted bytes: the cleaned excerpt "
         "is what leaves the machine, because refusing on it would turn 'the reply "
         "quoted an env file' into 'the seam stopped deciding'. Both scanners run, "
         "in the order credential-then-URL, over each half in FULL, and the clip to "
         "the consented budget is taken AFTER them -- a cut placed first can halve a "
-        "secret, and a half is a fragment neither pattern matches, which is the "
-        "same order `tool_risk.scrubbed` states; a scanner that fails yields the empty "
-        "string rather than the input, and the gate's own scan still refuses the "
-        "whole request for a spelling this pass missed. Nothing else about the "
+        "secret, and a half is a fragment neither pattern matches; a scanner that "
+        "fails yields the empty string rather than the input, and the gate's own "
+        "scan still refuses the whole request for a spelling this pass missed. "
+        "Nothing else about the "
         "turn is sent -- private reasoning is excluded at the read.",
     ),
     (
@@ -221,7 +206,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "never leaves the machine at any fitting stage -- each result is replaced by "
         "its own character count (`result_placeholder`), which is the widest single "
         "omission in this table and is what keeps the largest half of a transcript "
-        "local. Like the two points above it this module EMITS its redacted bytes "
+        "local. Like the point above it this module EMITS its redacted bytes "
         "rather than refusing on a hit: a credential in a tool argument is ordinary, "
         "and refusing would mean the measurement never runs on the transcripts most "
         "worth measuring. Both scanners run, credential-then-URL, over each field in "
@@ -238,20 +223,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "URL pass runs on top, because the shim covers credentials. "
         "Authorized by a THIRD keystone scope (`consent.STATE_KEY_COMPACTION`), "
         "because neither the message excerpt the main switch records nor the "
-        "single-call `tool_args` scope describes it.",
+        "single-argument `tool_args` scope describes it.",
     ),
     (
         "Recalled-memory questions sent to the decision judge",
         "decisions/points/memory_recall.py",
         "A snippet of each memory vector similarity recalled for this turn, sent to "
         "the third-party judge that decides which of them are worth their place in "
-        "the prompt. Like the three points above it this module EMITS its redacted "
+        "the prompt. Like the two points above it this module EMITS its redacted "
         "bytes rather than refusing: a recalled episode is text the agent wrote down "
         "turns or days ago, so refusing on a single episode that happens to quote an "
         "env file would stop the point firing on that store at all. Both scanners "
         "run over each snippet in FULL, credential then URL, and the clip to 200 "
         "characters is taken AFTER them -- a cut placed first can halve a secret into "
-        "a fragment neither pattern matches, the same order `tool_risk.scrubbed` "
+        "a fragment neither pattern matches, the same order the mid-turn row above "
         "states; a scanner that fails yields the empty string rather than the input, "
         "and the gate's own scan still refuses the whole request for a spelling this "
         "pass missed.",

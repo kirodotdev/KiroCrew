@@ -8682,6 +8682,12 @@
       "message": "Dein altes YOLO ist jetzt Vertrauen für alle Chats, ohne 6-Stunden-Timer. Vertrauen fragt weiterhin bei gehaltenen Regeln, Cloud-Löschungen, Subagenten-Karten und Sperrregeln, die du eingeschaltet hast. Das neue YOLO liegt unter Einstellungen > Sicherheit und genehmigt alles.",
       "message_normal": "YOLO ist jetzt unter Einstellungen > Sicherheit und dort aus. Die Richtlinie deiner Organisation erlaubt Vertrauen nicht, deshalb bleiben deine Chats auf Normal und fragen vor jedem Tool.",
       "dismiss_failed": "Dass du diesen Hinweis geschlossen hast, konnte nicht gespeichert werden. Er kann wieder erscheinen."
+    },
+    "runBackgroundJobs": {
+      "list_failed": "Die Hintergrundaufgaben dieses Laufs konnten nicht gelesen werden",
+      "scope_note": "Stop beendet nur diese Aufgabe. Der Lauf geht weiter.",
+      "stop_failed_named": "{{name}} konnte nicht gestoppt werden",
+      "stop_unconfirmed": "Wird gestoppt… noch nicht bestätigt"
     }
   },
   "hooks": {
@@ -11501,17 +11507,6 @@
         "memory_detail_loading": "Wird geladen…",
         "memory_detail_not_found": "Diese Erinnerung ist nicht mehr gespeichert."
       },
-      "toolRiskBadge": {
-        "annotation_title": "Das Entscheidungsmodell hat diesen Aufruf angesehen und markiert. Das hat nichts daran geändert, ob der Aufruf erlaubt war: darüber hat die Berechtigungseinstellung dieser Sitzung entschieden, und der Aufruf kann trotzdem abgelehnt worden sein.",
-        "annotation_note": "nur ein Hinweis, hat nichts erlaubt oder blockiert",
-        "confidence_title": "Das Vertrauen des Entscheidungsmodells in die eigene Antwort, von 0 bis 1",
-        "labelled_tier": "Entscheidungsmodell: {{tier}}",
-        "rate_label": "Nur Feedback",
-        "rate_right_jev": "Das Entscheidungsmodell hat das Risiko richtig eingeschätzt",
-        "rate_wrong_jev": "Das Entscheidungsmodell hat das Risiko falsch eingeschätzt",
-        "tier_caution": "einen Blick wert",
-        "tier_risky": "riskant"
-      },
       "compactionKeep": {
         "summary": "Das Entscheidungsmodell würde {{kept}} von {{total}} Tool-Aufrufen behalten",
         "chars_share": "bis zu {{percent}} der Zeichen",
@@ -13175,8 +13170,8 @@
         "decisions_point_logged_as": "protokolliert als",
         "decisions_config_unavailable": "Die Einstellungen konnten nicht gelesen werden, daher wird dieser Schalter nicht angeboten. Neu laden und erneut versuchen.",
         "decisions_save_failed": "Diese Änderung konnte nicht gespeichert werden. Die gespeicherte Einstellung ist unverändert, du kannst es also erneut versuchen.",
-        "decisions_tool_args": "Auch die Argumente der Aufrufe senden, damit das Entscheidungsmodell riskante markiert",
-        "decisions_tool_args_desc": "In einer Sitzung, die ihre Tool-Aufrufe selbst genehmigt, sendet dies zusätzlich Name und Argumente jedes Aufrufs an das Entscheidungsmodell, das die markiert, die es für einen Blick wert hält. Passwörter und Schlüssel werden vor dem Senden ersetzt. Es ändert nichts daran, welche Aufrufe erlaubt sind. Aus, bis du es einschaltest, auch wenn der Schalter darüber schon an ist.",
+        "decisions_tool_args": "Auch Sub-Agent-Aufgaben senden, damit das Entscheidungsmodell ihr Modell wählt",
+        "decisions_tool_args_desc": "Startet ein Sub-Agent ohne Modell, geht seine Aufgabe an das Entscheidungsmodell, das eines wählt. Eine Aufgabe, die einem bekannten Schlüssel- oder Token-Muster entspricht, wird nicht gesendet.",
         "decisions_compaction": "Auch das Gespräch und die Eingaben der Tool-Aufrufe senden, damit das Entscheidungsmodell die Verdichtung bewerten kann",
         "decisions_compaction_desc": "Jedes Mal, wenn der Kontext voll wird und {{productName}} eine Sitzung von selbst verdichtet, sendet das dieses Gespräch und die Eingaben der Tool-Aufrufe darin an das Entscheidungsmodell und fragt, welche es wert gewesen wären, behalten zu werden. Die AUSGABE der Tools wird nie gesendet, nur wie viele Zeichen sie war. Passwörter und Schlüssel werden vor dem Senden ersetzt. Es ist eine Messung: Die Verdichtung läuft genau wie heute, was das Entscheidungsmodell auch antwortet, und die Antwort erscheint als eine Zeile auf dem Verdichtungshinweis. Es reicht weiter als das Senden der Argumente eines einzelnen Tool-Aufrufs (es geht die Unterhaltung einer ganzen Sitzung, nicht ein Aufruf), also ist es aus, bis du es einschaltest, ganz gleich, wozu du sonst schon zugestimmt hast.",
         "decisions_point_compaction_keep": "Welche Tool-Aufrufe eine Verdichtung behalten würde (nur gemessen)",
@@ -13185,11 +13180,9 @@
         "decisions_memory_text": "Auch Ausschnitte geholter Erinnerungen senden, damit das Entscheidungsmodell die nutzlosen verwerfen kann",
         "decisions_memory_text_desc": "Wenn der Assistent seinem eigenen Gedächtnis eine Frage stellt, kommen die Einträge mit der größten Wortähnlichkeit zurück. Damit gehen auch die id jedes Eintrags und die ersten 200 Zeichen seines Textes an das Entscheidungsmodell, das dann sagt, welche bleiben. Es kann nur welche entfernen, nie einen hinzufügen oder umsortieren, und wenn es langsam oder nicht erreichbar ist, kommen alle wie bisher zurück. Passwörter und Schlüssel werden vor dem Senden ersetzt. Aus, bis du es anschaltest, auch wenn der Schalter darüber schon an ist.",
         "decisions_scope_save_failed": "„{{switch}}“ konnte nicht gespeichert werden. Der Schalter zeigt wieder den gespeicherten Wert.",
-        "decisions_point_tool_risk": "Hinweise zu riskanten Tool-Aufrufen",
         "decisions_point_message_steer": "Nachrichten mitten im Durchlauf",
         "decisions_point_model_route": "Modell je Schwierigkeit des Durchlaufs",
         "decisions_what_skills_select": "Wählt, welcher deiner Skills zu der Nachricht passt, die du gerade gesendet hast – oder dass keiner passt.",
-        "decisions_what_tool_risk": "Markiert in einer Sitzung, die ihre Tool-Aufrufe selbst freigibt, die Aufrufe, die einen zweiten Blick wert sind. Blockiert wird nie einer.",
         "decisions_what_message_steer": "Entscheidet, ob eine Nachricht, die du in einen laufenden Durchlauf schickst, diesen Durchlauf lenkt oder auf den nächsten wartet.",
         "decisions_what_model_route": "Bewertet, wie schwierig ein Chat-Durchlauf ist, und diese Bewertung wählt das Modell, nur in einem Chat, dessen eigene Modellauswahl Auto (Entscheidungsmodell) anzeigt.",
         "decisions_status_active": "Aktiv",

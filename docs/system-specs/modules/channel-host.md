@@ -143,7 +143,13 @@ longer its parent.
   second read after either. `list_messages` pages: the Crew API reads up to
   `TIMELINE_PAGE` (200) rows, the latest or, with `?before=<row id>`, the ones above
   that row; the page shows "Show older" while a full page may have more above it,
-  and marks a channel read only once every unread message is loaded. Its state (key files, cursors, queue, store, routes) lives in its own folder,
+  and marks a channel read only once every unread message is loaded. With
+  `person` (the Crew API passes the owner), each message row carries `unread`:
+  whether it is another member's message past that person's read mark, read
+  just before the rows. The page takes its unread rows from that field, not from
+  the channel list's count, which is an earlier read: a reply that lands between
+  the two reads is in the rows and stays unread until its own row is shown. The
+  field is additive; against rows without it the page falls back to the count. Its state (key files, cursors, queue, store, routes) lives in its own folder,
   `<data home>/channel-host/builtin` (`boot.BUILTIN_DIRNAME`), and its facade passes
   `connect --builtin` to read its key file there, so a `channel_servers.servers`
   entry named `bot-messaging` shares nothing with it.
