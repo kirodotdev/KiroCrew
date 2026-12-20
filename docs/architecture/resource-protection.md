@@ -557,7 +557,7 @@ stays. So a restore never leaves `memory.high` above `memory.max`. A gateway who
 start pair, as on main, so after an off process of another configuration writes main's pair it
 writes neither half and the off pair stays, as on main, which has no restore. The restore logs which half it found past, at WARNING the first
 time and at INFO after. `infinity` wins and the lower `MemoryMax` wins, so two gateways never
-take turns. With the fabric off the
+take turns, and an off gateway beside an on one loses its soft ceiling (Known gaps, 5). With the fabric off the
 self-heal reads and calls exactly what main's does (`test_agents_slice_sticky.py`). Each write logs the slice's previous `pids.max` and `memory.max`, at WARNING when
 it lowers either:
 
@@ -892,6 +892,20 @@ itself and the injection works as described above.
    jointly over-commit" property holds at *spawn* instant only. Refreshing the value at
    command-execution time (a pre-tool-use boundary rather than process birth) is the
    planned follow-up.
+
+5. **With the runtime fabric on, a gateway lifts the slice soft ceiling an off gateway of
+   the same user wrote (Linux).** `kirocrew-agents.slice` is one per user. A gateway whose
+   own answer lifts `MemoryHigh` puts `infinity` back on each pressure-sampler tick where
+   the slice reads it finite (`sandbox_slice_fabric.restore_own_slice_pair`), and a
+   gateway with the fabric off writes its line only once per process per login session,
+   so it never takes the line back while the other runs
+   (`test_e_two_gateways_do_not_take_turns`). And nothing puts that line back when the
+   gateway stops: the slice keeps `MemoryHigh=infinity` until a process with the fabric
+   off applies its line again (the first agent spawn of its next start, or of a new login
+   session). So a gateway run with the switch on beside an everyday gateway with it off
+   removes the off one's aggregate soft ceiling for the login session; the slice's hard
+   `MemoryMax` stays at main's value or lower. A reset at a clean stop would not cover a
+   killed gateway; a slice of each gateway's own is the real fix.
 
 ## Interaction notes
 

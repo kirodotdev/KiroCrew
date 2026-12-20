@@ -8,7 +8,8 @@
   "not resumed" rule names worker recovery as its subject.
 - resource-protection.md, row ``macOS memory (none)``: what the fabric lifts on macOS
   where chats share engines, the agent budget's width there per machine size, and
-  what bounds a fast batch there with no CPU class.
+  what bounds a fast batch there with no CPU class. Its Known gaps name the
+  cross-gateway slice line: an on gateway lifts the soft ceiling an off one wrote.
 
 Each test reads the number from the code, so a changed constant fails here and names
 the paragraph to update.
@@ -90,3 +91,14 @@ def test_resource_protection_names_the_macos_lifts_and_the_budget_width() -> Non
     assert "kernel memory-pressure hold" in rows[0], hint
     assert "no background `CPUWeight`" in rows[0], hint
     assert f"`work_dispatch_batch.BATCH_START_WIDTH` ({BATCH_START_WIDTH})" in rows[0], hint
+
+
+def test_resource_protection_names_the_cross_gateway_slice_line() -> None:
+    text = _RESOURCE_PROTECTION.read_text(encoding="utf-8")
+    gaps = " ".join(text.split("\n## Known gaps\n", 1)[1].split("\n## ", 1)[0].split())
+    hint = "update resource-protection.md, Known gaps: the cross-gateway slice line"
+    assert "`sandbox_slice_fabric.restore_own_slice_pair`" in gaps, hint
+    assert "nothing puts that line back when the gateway stops" in gaps, hint
+    cited = "test_e_two_gateways_do_not_take_turns"
+    assert f"`{cited}`" in gaps, hint
+    assert _defines_test("test_agents_slice_sticky.py", cited), "the cited test is gone"
