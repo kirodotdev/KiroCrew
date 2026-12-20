@@ -363,24 +363,27 @@ def test_real_shared_runtime_ends_only_this_sessions_shell(tmp_path: Path) -> No
         cleanup_session_id=lambda: "session-a",
         sandbox_wrapped_by_crew=lambda: False,
     )
-    procs = [
-        subprocess.Popen(
-            ["/bin/sh", "-c", command],
+    # Each child joins ``procs`` as soon as it starts, inside the cleanup scope, so a
+    # launch that fails after an earlier one succeeded still kills and reaps it.
+    procs: list[subprocess.Popen] = []
+    try:
+        for command, session in ((own_command, "session-a"), (sibling_command, "session-b")):
+            procs.append(
+                subprocess.Popen(
+                    ["/bin/sh", "-c", command],
+                    cwd=tmp_path,
+                    env={**os.environ, "KIRO_SESSION_ID": session},
+                    start_new_session=True,
+                )
+            )
+        server = subprocess.Popen(
+            [sys.executable, "-c", "import signal; signal.pause()"],
             cwd=tmp_path,
-            env={**os.environ, "KIRO_SESSION_ID": session},
+            env={key: value for key, value in os.environ.items() if key != "KIRO_SESSION_ID"},
             start_new_session=True,
         )
-        for command, session in ((own_command, "session-a"), (sibling_command, "session-b"))
-    ]
-    server = subprocess.Popen(
-        [sys.executable, "-c", "import signal; signal.pause()"],
-        cwd=tmp_path,
-        env={key: value for key, value in os.environ.items() if key != "KIRO_SESSION_ID"},
-        start_new_session=True,
-    )
-    procs.append(server)
-    own, sibling = procs[0], procs[1]
-    try:
+        procs.append(server)
+        own, sibling = procs[0], procs[1]
         wait_until(
             lambda: oracle.check_tool(os.getpid(), tool)[0] == liveness.VERDICT_WORKING,
             interval=0.02,
