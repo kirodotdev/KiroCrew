@@ -11998,7 +11998,7 @@
         "chat_entry_cache_max_bytes": 33554432,
         "cautious_boot": true,
         "default_memory_mode": "persistent",
-        "default_approval_mode": "normal",
+        "default_approval_mode": "off",
         "new_chat_crew_mode": false,
         "widget_density": "more",
         "browser_local_origins": [],
@@ -13279,15 +13279,16 @@
       "sensitive": false,
       "tags": [],
       "label": "All chats mode",
-      "help": "The approval mode the chat picker's All chats pill sets: plain chats you start from the dashboard open on it, and open chats with no pick of their own take it when it is set. 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'approve_for_me' lets the engine approve the calls it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without asking, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
+      "help": "The approval mode the chat picker's All chats pill turned on, or 'off'. Pressing a mode's pill puts every open chat you drive on it, a mode you picked in a chat included, and plain chats you start from the dashboard open on it; pressing the lit pill again turns All chats off, so new chats open on Normal and open chats keep the mode they have. 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'approve_for_me' lets the engine approve the calls it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without asking, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
       "hasChildren": false,
       "enumValues": [
-        "normal",
+        "off",
+        "normal_all_chats",
         "trust_reads",
         "approve_for_me",
         "trust"
       ],
-      "defaultValue": "normal"
+      "defaultValue": "off"
     },
     {
       "path": "dashboard.new_chat_crew_mode",

@@ -536,7 +536,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and every internal-auth caller get 403. Ends YOLO for every session.
     ("POST", "/api/chat/yolo-off"): RouteAccess("chat.yolo.turn_off", UNSTABLE),
     # Machine owner only (dashboard/mode_scope.py); 403 for anyone else.
-    # Sets the All chats mode and applies it to every open chat with no own pick.
+    # Sets the All chats mode and applies it to every open chat, own picks included;
+    # "off" changes only the new-chat default.
     ("POST", "/api/chat/all-chats-mode"): RouteAccess("chat.all_chats_mode.set", UNSTABLE),
     # Machine owner only; moves YOLO to off, the whole gateway or per chat.
     ("POST", "/api/chat/yolo-scope"): RouteAccess("chat.yolo_scope.set", UNSTABLE),

@@ -43,7 +43,7 @@ SEED_CALLER = "chat_default_mode"
 
 
 def configured_mode(cfg: Any) -> str:
-    """The stored start mode; a missing, unknown or mistyped value reads as ``normal``."""
+    """The stored start mode; All chats off, or a missing, unknown or mistyped value, is ``normal``."""
     from kiro_crew.config.sections import DEFAULT_APPROVAL_MODES
 
     dashboard = getattr(cfg, "dashboard", None)

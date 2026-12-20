@@ -9,7 +9,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
-        DEFAULT_APPROVAL_MODES,
+        ALL_CHATS_CHOICES,
         LINK_PATTERN_PATTERN_MAX_LEN,
         LINK_PATTERN_URL_MAX_LEN,
         LINK_PATTERNS_MAX,
@@ -20,6 +20,8 @@ if TYPE_CHECKING:
         VALID_MEMORY_MODES,
         _body_err_code,
         _sel,
+        all_chats_choice,
+        all_chats_stored,
         body_int,
         bytes_to_mb_figure,
         dashboard_replacing_non_object,
@@ -281,19 +283,19 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=403,
                 )
             val = body["default_approval_mode"]
-            if not isinstance(val, str) or val not in DEFAULT_APPROVAL_MODES:
+            if not isinstance(val, str) or val not in ALL_CHATS_CHOICES:
                 _sel().log_tool_invocation(
                     session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
                 )
                 return web.json_response(
                     {
-                        "error": "default_approval_mode must be 'normal', 'trust_reads', "
-                        "'approve_for_me' or 'trust'",
+                        "error": "default_approval_mode must be 'off', 'normal', "
+                        "'trust_reads', 'approve_for_me' or 'trust'",
                         "code": "invalid_default_approval_mode",
                     },
                     status=400,
                 )
-            updates["default_approval_mode"] = val
+            updates["default_approval_mode"] = all_chats_stored(val)
         if "new_chat_crew_mode" in body:
             val = body["new_chat_crew_mode"]
             if not isinstance(val, bool):
@@ -923,7 +925,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "restore_window_minutes": cfg.dashboard.restore_window_minutes,
             "merge_queued_messages": cfg.dashboard.merge_queued_messages,
             "default_memory_mode": cfg.dashboard.default_memory_mode,
-            "default_approval_mode": cfg.dashboard.default_approval_mode,
+            "default_approval_mode": all_chats_choice(cfg.dashboard.default_approval_mode),
             "new_chat_crew_mode": cfg.dashboard.new_chat_crew_mode,
             "new_chat_previous_project": cfg.dashboard.new_chat_previous_project,
             "widget_density": cfg.dashboard.widget_density,

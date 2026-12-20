@@ -222,8 +222,13 @@ def _default_memory_mode_from(raw: object) -> str:
 
 
 def _default_approval_mode_from(raw: object) -> str:
-    """The stored start mode for the owner's new chats; anything else reads as ``normal``."""
-    return raw if isinstance(raw, str) and raw in _sections.DEFAULT_APPROVAL_MODES else "normal"
+    """The stored All chats mode; an absent or unknown value, or a bare legacy
+    ``normal`` (the old default every full save wrote), reads as All chats off."""
+    return (
+        raw
+        if isinstance(raw, str) and raw in _sections.ALL_CHATS_VALUES
+        else _sections.ALL_CHATS_OFF
+    )
 
 
 def _folder_sort_from(raw: object, default: str) -> str:

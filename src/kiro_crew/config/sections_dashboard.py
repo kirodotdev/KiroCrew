@@ -32,12 +32,38 @@ EXTERNAL_TERMINAL_APPS: tuple[str, ...] = (
     "xfce4-terminal",
 )
 
-# The values ``dashboard.default_approval_mode`` takes: the picker's "All chats"
-# mode, which a plain chat the owner starts from the dashboard opens on
-# (``dashboard.chat_default_mode``) and which every open chat with no pick of its
-# own takes when it is set (``dashboard.mode_scope``). ``yolo`` is set in
+# The modes ``dashboard.default_approval_mode`` can turn on: the picker's "All
+# chats" mode, which a plain chat the owner starts from the dashboard opens on
+# (``dashboard.chat_default_mode``) and which every open chat the owner drives
+# takes when it is set (``dashboard.mode_scope``). ``yolo`` is set in
 # Settings > Security, never as All chats.
 DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "approve_for_me", "trust")
+# All chats is off: no pill is lit, new chats open on Normal, and no open chat is
+# changed. Pressing the lit pill stores it; a config with no value reads as it.
+ALL_CHATS_OFF = "off"
+# Normal turned on for all chats by a press. Stored apart from a bare "normal",
+# which every config saved before ``off`` existed holds as the old default (a
+# full save writes each field), so a bare "normal" reads as off.
+ALL_CHATS_NORMAL = "normal_all_chats"
+# Every value ``dashboard.default_approval_mode`` stores.
+ALL_CHATS_VALUES: tuple[str, ...] = (
+    ALL_CHATS_OFF,
+    ALL_CHATS_NORMAL,
+    *(mode for mode in DEFAULT_APPROVAL_MODES if mode != "normal"),
+)
+# What the picker and ``PUT /api/dashboard/config`` name: ``off`` or a mode.
+ALL_CHATS_CHOICES: tuple[str, ...] = (ALL_CHATS_OFF, *DEFAULT_APPROVAL_MODES)
+
+
+def all_chats_stored(choice: str) -> str:
+    """The stored value for *choice* (``off`` or a mode): Normal is its own token."""
+    return ALL_CHATS_NORMAL if choice == "normal" else choice
+
+
+def all_chats_choice(stored: str) -> str:
+    """The picker's name for a stored value: ``off`` or the mode that is on."""
+    return "normal" if stored == ALL_CHATS_NORMAL else stored
+
 
 # Feature previews that run only while each preview they name is on too. The
 # stored switches are never changed for it: a dependent whose prerequisite is off
@@ -758,19 +784,21 @@ class DashboardConfig:
         ),
     )
     default_approval_mode: str = field(
-        default="normal",
+        default=ALL_CHATS_OFF,
         metadata=_meta(
             "All chats mode",
-            "The approval mode the chat picker's All chats pill sets: plain chats you "
-            "start from the dashboard open on it, and open chats with no pick of their "
-            "own take it when it is set. 'normal' asks before each tool; 'trust_reads' "
-            "runs read-only tools and read-only shell commands without asking; "
-            "'approve_for_me' lets the engine approve the calls it judges safe, where the "
-            "chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without "
-            "asking, as picking Trust in the chat does. Crewmates, channels, "
-            "schedules and agents keep their own settings, and the approval-modes "
-            "policy can hold a chat on 'normal'.",
-            enum=list(DEFAULT_APPROVAL_MODES),
+            "The approval mode the chat picker's All chats pill turned on, or 'off'. "
+            "Pressing a mode's pill puts every open chat you drive on it, a mode you "
+            "picked in a chat included, and plain chats you start from the dashboard "
+            "open on it; pressing the lit pill again turns All chats off, so new chats "
+            "open on Normal and open chats keep the mode they have. 'normal' asks "
+            "before each tool; 'trust_reads' runs read-only tools and read-only shell "
+            "commands without asking; 'approve_for_me' lets the engine approve the "
+            "calls it judges safe, where the chat can hold it, and is 'normal' "
+            "elsewhere; 'trust' runs tools without asking, as picking Trust in the "
+            "chat does. Crewmates, channels, schedules and agents keep their own "
+            "settings, and the approval-modes policy can hold a chat on 'normal'.",
+            enum=list(ALL_CHATS_VALUES),
         ),
     )
     new_chat_crew_mode: bool = field(
