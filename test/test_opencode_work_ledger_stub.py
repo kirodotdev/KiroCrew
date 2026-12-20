@@ -1,6 +1,6 @@
 """Single-binary harnesses admit the gateway's broker stub for three Crew servers only.
 
-The work ledger, Computer Use and the guide are Crew's identity-bound servers, so the
+The work ledger, Computer Use and the guide are three of Crew's identity-bound servers, so the
 projection opencode, goose, copilot, deepseek, strands and antigravity share withholds
 them. The gateway's broker stub for each is the one form that works on this transport:
 the rewriter authored its launch and the stub token names this session.
@@ -211,17 +211,17 @@ def test_a_switched_off_tool_is_denied_on_the_stub_or_the_stub_is_withheld(
 def test_every_other_identity_bound_stub_stays_withheld(agents_dir):
     others = sorted(identity_bound_crew_servers() - _ADMITTED)
     assert others
-    _grant(agents_dir, _WORK, _COMPUTER, *others)
-    stubs = [_stub(_WORK), _stub(_COMPUTER)]
+    _grant(agents_dir, *sorted(_ADMITTED), *others)
+    stubs = [_stub(admitted) for admitted in sorted(_ADMITTED)]
     for name in others:
         stubs.append(_stub(name))
         # An admitted server's shape under another name is no admission either.
-        for admitted in (_WORK, _COMPUTER):
+        for admitted in sorted(_ADMITTED):
             renamed = _stub(admitted)
             renamed["name"] = name
             stubs.append(renamed)
     mounted = _mounted(stubs)
-    assert {_WORK, _COMPUTER} <= set(mounted)
+    assert _ADMITTED <= set(mounted)
     assert not set(others) & set(mounted)
 
 
@@ -256,21 +256,26 @@ def test_every_single_binary_harness_admits_only_the_three_crew_stubs(agents_dir
 _EVERY_HARNESS = {"opencode": opencode_projection, **_WHOLE_SERVER_HARNESSES}
 
 
+@pytest.mark.parametrize("server", sorted(_ADMITTED))
 @pytest.mark.parametrize("project", list(_EVERY_HARNESS.values()), ids=list(_EVERY_HARNESS))
-def test_a_confined_sessions_stub_with_the_per_chat_mark_is_mounted(agents_dir, project):
+def test_a_confined_sessions_stub_with_the_per_chat_mark_is_mounted(agents_dir, project, server):
     """A session fenced tighter than a shared backend marks its stubs; the mark is no look-alike."""
     from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
 
-    _grant(agents_dir, _WORK)
-    stub = _stub(per_chat=True)
+    _grant(agents_dir, server)
+    stub = _stub(server, per_chat=True)
     assert stub["env"][-1] == {"name": PER_CHAT_ENV, "value": "1"}
-    assert _mounted([stub], project=project).get(_WORK) == stub
+    assert _mounted([stub], project=project).get(server) == stub
 
     # Any other value, or a pair after the mark, is not the stub this session was handed.
-    for extra in ({"name": PER_CHAT_ENV, "value": "0"}, {"name": "OTHER", "value": "1"}):
-        forged = _stub()
-        forged["env"] = [*forged["env"], extra]
-        assert _WORK not in _mounted([forged], project=project)
+    for base, extra in (
+        (_stub(server), {"name": PER_CHAT_ENV, "value": "0"}),
+        (_stub(server), {"name": "OTHER", "value": "1"}),
+        (_stub(server, per_chat=True), {"name": "OTHER", "value": "1"}),
+        (_stub(server, per_chat=True), {"name": PER_CHAT_ENV, "value": "1"}),
+    ):
+        forged = {**base, "env": [*base["env"], extra]}
+        assert server not in _mounted([forged], project=project)
 
 
 def test_the_admitted_names_are_each_servers_own():
@@ -292,30 +297,40 @@ def test_a_spec_described_computer_or_guide_entry_stays_withheld(agents_dir, ser
     assert server not in _mounted([])
 
 
-def _computer_with(**over) -> dict:
-    stub = _stub(_COMPUTER)
+def _admitted_with(server: str, **over) -> dict:
+    stub = _stub(server)
     stub.update(over)
     return stub
 
 
-_COMPUTER_LOOK_ALIKES = {
-    "registers another server": _computer_with(args=_stub_args(_GUIDE)),
-    "registers the work ledger": _computer_with(args=_stub_args(_WORK)),
-    "token for another session": _stub(_COMPUTER, token="session-token-b"),
-    "extra env pair": _computer_with(
-        env=[dict(_TOKEN_PAIR), {"name": "KIROCREW_SESSION_KEY", "value": "x"}]
-    ),
-    "unbound, no token": _computer_with(env=[]),
-    "not the stub module": _computer_with(
-        args=["-m", "kiro_crew.mcp_computer", "--server", _COMPUTER]
-    ),
+def _look_alikes(server: str, other: str, module: str) -> dict[str, dict]:
+    return {
+        "registers another server": _admitted_with(server, args=_stub_args(other)),
+        "registers the work ledger": _admitted_with(server, args=_stub_args(_WORK)),
+        "token for another session": _stub(server, token="session-token-b"),
+        "extra env pair": _admitted_with(
+            server, env=[dict(_TOKEN_PAIR), {"name": "KIROCREW_SESSION_KEY", "value": "x"}]
+        ),
+        "unbound, no token": _admitted_with(server, env=[]),
+        "not the stub module": _admitted_with(server, args=["-m", module, "--server", server]),
+    }
+
+
+_ADMITTED_LOOK_ALIKES = {
+    f"{server}: {case}": stub
+    for server, other, module in (
+        (_COMPUTER, _GUIDE, mcp_computer.__name__),
+        (_GUIDE, _COMPUTER, mcp_guide_tool_list.__name__),
+    )
+    for case, stub in _look_alikes(server, other, module).items()
 }
 
 
 @pytest.mark.parametrize(
-    "stub", list(_COMPUTER_LOOK_ALIKES.values()), ids=list(_COMPUTER_LOOK_ALIKES)
+    "stub", list(_ADMITTED_LOOK_ALIKES.values()), ids=list(_ADMITTED_LOOK_ALIKES)
 )
-def test_a_computer_look_alike_is_withheld(agents_dir, stub):
-    _grant(agents_dir, _COMPUTER)
-    assert _COMPUTER in _mounted([_stub(_COMPUTER)])
-    assert _COMPUTER not in _mounted([stub])
+def test_a_computer_or_guide_look_alike_is_withheld(agents_dir, stub):
+    server = stub["name"]
+    _grant(agents_dir, server)
+    assert server in _mounted([_stub(server)])
+    assert server not in _mounted([stub])

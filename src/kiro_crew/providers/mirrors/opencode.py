@@ -112,7 +112,8 @@ def is_session_bound_single_binary_stub(stub: Mapping[str, Any], session_token: 
     still works, so it is admitted for the work ledger, Computer Use and the guide, in
     exactly the shape :func:`~kiro_crew.providers.mirrors.crew_stubs.is_session_bound_crew_stub`
     recognises: the stub module under that one ``--server``, and an ``env`` carrying
-    only this session's stub token. Other caller-aware Crew servers stay withheld here.
+    only this session's stub token, plus the per-chat mark for a confined session.
+    Other caller-aware Crew servers stay withheld here.
 
     Fails closed: anything unreadable answers ``False``. Restrictions, ``disabled`` and
     the ``tools`` allowlist are not decided here; the caller still applies them.
