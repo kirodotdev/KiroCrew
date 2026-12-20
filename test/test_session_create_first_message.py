@@ -492,3 +492,115 @@ def test_a_padded_create_entry_still_counts_as_granting_create(tmp_path, turns, 
 
     assert status == 403, body
     assert task is None and turns == []
+
+
+@pytest.mark.parametrize("mode", ["incognito", "temporary"])
+def test_a_private_child_takes_its_creators_first_message(tmp_path, turns, mode):
+    status, body, state, task = _create(
+        tmp_path, {"title": "worker", "memory_mode": mode, "message": "do the thing"}
+    )
+
+    assert status == 200, body
+    child = state.get_slot(body["target"])
+    assert child.memory_mode == mode
+    assert body["memory_mode"] == mode
+    assert body["delivery"]["started"] is True, body
+    assert [key for key, _ in turns] == [body["target"]]
+
+
+def test_no_memory_mode_keeps_the_callers(tmp_path, turns):
+    status, body, state, _task = _create(tmp_path, {"title": "worker"})
+
+    assert status == 200, body
+    assert state.get_slot(body["target"]).memory_mode == "persistent"
+    assert "memory_mode" not in body
+
+
+@pytest.mark.parametrize("mode", ["normal", "", "TEMPORARY", 1, True])
+def test_an_unknown_memory_mode_is_refused_and_creates_nothing(tmp_path, turns, mode):
+    status, body, state, _task = _create(tmp_path, {"title": "worker", "memory_mode": mode})
+
+    assert status == 400, body
+    assert body["code"] == "invalid_memory_mode"
+    assert [s for s in state._slots if s != "chat-1"] == []
+    with pytest.raises(sc.SessionControlError) as exc:
+        asyncio.run(sc.create_session(state, caller_session_key="chat-1", memory_mode="normal"))
+    assert exc.value.code == "invalid_memory_mode"
+
+
+def test_the_tool_schemas_take_only_the_three_memory_modes():
+    from kiro_crew.validation import ValidationError
+    from kiro_crew.validation_parts.messaging_session_schemas import WORK_DISPATCH_SCHEMA
+
+    base = {"title": "t", "acceptance": {}, "agent": "kirocrew-worker", "seed": "go"}
+    for mode in ("persistent", "incognito", "temporary"):
+        assert (
+            validate_tool_args({"memory_mode": mode}, SESSION_CREATE_SCHEMA)["memory_mode"] == mode
+        )
+        assert validate_tool_args({**base, "memory_mode": mode}, WORK_DISPATCH_SCHEMA)
+    with pytest.raises(ValidationError):
+        validate_tool_args({"memory_mode": "normal"}, SESSION_CREATE_SCHEMA)
+    with pytest.raises(ValidationError):
+        validate_tool_args({**base, "memory_mode": "normal"}, WORK_DISPATCH_SCHEMA)
+
+
+def _private_child(tmp_path):
+    state = _make_state(tmp_path)
+    creator = state.get_or_create_slot("chat-1")
+    created = asyncio.run(
+        sc.create_session(
+            state, caller_session_key=slot_history_key(creator), memory_mode="temporary"
+        )
+    )
+    return state, creator, state.get_slot(created["target"])
+
+
+def _authorize_seed(state, caller, child, **kw):
+    return sc.authorize_target(
+        state,
+        caller_session_key=slot_history_key(caller),
+        target=child.key,
+        operation="send",
+        **kw,
+    )
+
+
+def test_only_the_creator_may_seed_its_unstarted_private_child(tmp_path):
+    state, creator, child = _private_child(tmp_path)
+    other = state.get_or_create_slot("chat-2")
+
+    assert _authorize_seed(state, creator, child, allow_creator_seed=True) is child
+    for caller, kw in ((creator, {}), (other, {"allow_creator_seed": True})):
+        with pytest.raises(sc.SessionControlError) as exc:
+            _authorize_seed(state, caller, child, **kw)
+        assert exc.value.code == "ephemeral_target"
+    with pytest.raises(sc.SessionControlError) as exc:
+        sc.authorize_target(
+            state, caller_session_key=slot_history_key(creator), target=child.key, operation="read"
+        )
+    assert exc.value.code == "ephemeral_target"
+
+
+@pytest.mark.parametrize("started", ["messages", "running"])
+def test_a_started_private_child_refuses_even_its_creator(tmp_path, started):
+    state, creator, child = _private_child(tmp_path)
+    if started == "messages":
+        child.messages = [{"role": "user", "content": "first"}]
+    else:
+        child._turn_admission_reserved = True
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _authorize_seed(state, creator, child, allow_creator_seed=True)
+    assert exc.value.code == "ephemeral_target"
+
+
+def test_the_tool_forwards_memory_mode_and_names_what_it_costs():
+    client = _Client({"target": "chat-7", "title": "w", "memory_mode": "temporary"})
+    ctx = SimpleNamespace(client=client, caller_key="chat-1")
+
+    out = mcp_dashboard_session_runs._run_session_create(
+        {"title": "w", "agent": "kirocrew-worker", "memory_mode": "temporary"}, ctx
+    )
+
+    assert client.posts[-1]["memory_mode"] == "temporary"
+    assert "temporary memory mode" in out

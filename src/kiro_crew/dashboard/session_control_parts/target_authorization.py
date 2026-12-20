@@ -58,6 +58,9 @@ from kiro_crew.dashboard.session_control_parts.delivery_containment import (
     _read_mirror_binding,
     record_audience_admission,
 )
+from kiro_crew.dashboard.session_control_parts.session_create_memory_mode import (
+    is_creator_first_message,
+)
 from kiro_crew.dashboard.session_control_parts.slack_owner_dm_clause import (
     is_slack_thread,
     slack_owner_dm_refusal,
@@ -1061,7 +1064,8 @@ def _live_target_refusal(
     on its own sidebar label (``chat_rename``). An incognito or temporary session
     is refused here because another session must not address it; renaming itself
     addresses nothing else, and the background titler already names such
-    sessions.
+    sessions. ``authorize_target`` also passes it for a creator's first message
+    to its own unstarted child (``allow_creator_seed``).
     """
     if slot.key.casefold().startswith(UNATTENDED_SLOT_PREFIXES):
         return ("unattended sessions (scheduled runs) cannot be controlled", "unattended_target")
@@ -1124,6 +1128,7 @@ def authorize_target(
     skip_enabled_check: bool = False,
     precomputed_ownership_fenced: bool | None = None,
     allow_self: bool = False,
+    allow_creator_seed: bool = False,
 ) -> "_ChatSlot":
     """Resolve *target* and decide whether *caller* may act on it.
 
@@ -1172,6 +1177,12 @@ def authorize_target(
     itself acts on nothing but its own sidebar label. It waives nothing else -- an ephemeral, app-scoped or
     channel-linked caller is still refused, and a target that is not the caller is
     still judged by every rule above.
+
+    ``allow_creator_seed`` waives the ``ephemeral_target`` refusal alone, for the
+    first message a session's own creator sends it while it has no message and no
+    turn (``session_create_memory_mode.is_creator_first_message``). Only the
+    create's first message and ``work_dispatch``'s seed pass it; every other rule
+    still runs, and any later send, read or stop is refused as before.
     """
 
     deny = _deny_factory(caller_session_key=caller_session_key, operation=operation, target=target)
@@ -1198,7 +1209,11 @@ def authorize_target(
         raise deny("a session cannot control itself", "self_target")
     # Reads the verdict `prewarm_app_reach` resolved off the loop, never a file.
     app_reachable = app_admits_reach(slot, operation)
-    if (refusal := _live_target_refusal(slot, app_reachable=app_reachable)) is not None:
+    seeds_own_child = allow_creator_seed and is_creator_first_message(slot, caller_key)
+    refusal = _live_target_refusal(
+        slot, allow_ephemeral=seeds_own_child, app_reachable=app_reachable
+    )
+    if refusal is not None:
         raise deny(refusal[0], refusal[1])
     if _has_channel_mirror(state, slot):
         # Same boundary as the channel-link refusal, reached by the other

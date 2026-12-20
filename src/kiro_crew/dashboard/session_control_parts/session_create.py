@@ -68,6 +68,9 @@ from kiro_crew.dashboard.session_control_parts.session_create_folder import (
     folder_project_for_create,
     inherited_project_folder,
 )
+from kiro_crew.dashboard.session_control_parts.session_create_memory_mode import (
+    requested_memory_mode,
+)
 from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
     _child_model_pin,
     _inherited_pin_foreign_to_child,
@@ -163,6 +166,7 @@ async def create_session(
     backend: str | None = None,
     trigger_skills: object = None,
     context_withheld: frozenset[str] = frozenset(),
+    memory_mode: str | None = None,
 ) -> dict[str, Any]:
     """Open a new session in the caller's workspace, persisted at birth.
 
@@ -782,6 +786,7 @@ async def create_session(
             reasoning_effort = ""
     effort_name = reasoning_effort or ""
 
+    memory_mode = requested_memory_mode(memory_mode)
     # The child's own compaction threshold, checked here for the reason the model
     # is: the HTTP route reaches this without the MCP schema. The finite and range
     # check is the slider route's own (`parse_autocompact_pct`).
@@ -845,6 +850,9 @@ async def create_session(
                 getattr(caller_slot, "memory_mode", "persistent"),
                 selection_name=agent_name,
             )
+        if memory_mode is not None:
+            # Only tightens (``with_mode``); see ``session_create_memory_mode``.
+            child_execution = child_execution.with_mode(memory_mode)
         bindings = replace(
             bindings,
             execution_context=child_execution,
@@ -1702,6 +1710,7 @@ async def create_session(
         **({"reasoning_effort": effort_name} if effort_name else {}),
         **({"backend": backend_stored} if backend_stored else {}),
         **({"autocompact_pct": pct_override} if pct_override is not None else {}),
+        **({"memory_mode": slot.memory_mode} if memory_mode is not None else {}),
         **({"skills": list(listed)} if listed else {}),
         **withheld_meta,
         **({"inherited": inherited_fields} if inherited_fields else {}),

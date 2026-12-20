@@ -340,6 +340,8 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         payload["message"] = args["message"]
     if args.get("skills") is not None:
         payload["skills"] = args["skills"]
+    if args.get("memory_mode"):
+        payload["memory_mode"] = args["memory_mode"]
     for switch in ("include_memory", "include_lessons"):
         # Only a False is sent: an absent or true switch keeps its group, and a
         # body without the key is the one this call always sent.
@@ -456,6 +458,11 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
         on_model += (
             " (your Bot profile's worker model is not usable here, so the "
             "session starts on the default model; fix the profile or pass `model`)"
+        )
+    if resp.get("memory_mode") in ("incognito", "temporary"):
+        on_model += (
+            f", in {resp['memory_mode']} memory mode (private: after its first message "
+            "you cannot send to, read or stop it)"
         )
     if resp.get("autocompact_pct") is not None:
         on_model += f", auto-compacting at {resp['autocompact_pct']:g}%"
@@ -1636,7 +1643,15 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
             "title": args.get("session_title") or args["title"],
             **{
                 k: args[k]
-                for k in ("agent", "agent_kind", "folder", "model", "reasoning_effort", "backend")
+                for k in (
+                    "agent",
+                    "agent_kind",
+                    "folder",
+                    "model",
+                    "reasoning_effort",
+                    "backend",
+                    "memory_mode",
+                )
                 if args.get(k)
             },
             **({"skills": args["skills"]} if args.get("skills") is not None else {}),

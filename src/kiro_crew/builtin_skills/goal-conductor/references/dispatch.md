@@ -19,6 +19,8 @@ refused `no_ledger`. A reply with
 `outcome=outcome_unknown` lost a reply rather than being refused: read the board
 and the sidebar (or, for a lost seed, the session) before dispatching again.
 
+**`memory_mode` picks the worker's memory.** Omit it and the worker runs on yours. Pass `temporary` (reads and saves no memory) or `incognito` (reads memory, saves none) when the person asks for a worker that starts fresh or leaves nothing behind. Such a worker is private: the seed is the only message it gets from you, and you cannot `session_send`, steer, read or stop it afterwards. Put the whole task in the seed and follow it through its `work_report`.
+
 ## Seed details
 
 **A seed stays short.** Leave out what the worker's prompt, memory and lessons carry: how to code, test, open a pull request or report. About 500 characters does most tasks; each 100 more cost the worker a second.

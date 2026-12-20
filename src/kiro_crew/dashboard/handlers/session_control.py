@@ -33,6 +33,9 @@ from kiro_crew.dashboard.handlers._shared import (
     internal_memory_scope,
     member_scope_denied_refusal,
 )
+from kiro_crew.dashboard.session_control_parts.session_create_memory_mode import (
+    requested_memory_mode,
+)
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.metrics.http_metrics import mark_session_control_path
 from kiro_crew.metrics.session_control_calls import (
@@ -355,6 +358,7 @@ async def _deliver_first_message(
             message=message,
             caller_fenced=_carried_fence(request),
             via="session_create",
+            allow_creator_seed=True,
         )
     except sc.SessionControlError as exc:
         return {"delivery_error": {"error": exc.message, "code": exc.code}}
@@ -555,6 +559,7 @@ async def _create(request: web.Request) -> web.Response:
             # Typed and checked against the child's scope by `create_session`.
             "trigger_skills": body.get("skills"),
             "context_withheld": context_withheld,
+            "memory_mode": requested_memory_mode(body.get("memory_mode")),
         }
         # A conductor that recorded its goal may hold a ready worker: a create that
         # asks for exactly that session takes it, and any other create closes it.
@@ -1153,6 +1158,9 @@ async def _send(request: web.Request) -> web.Response:
             message=message,
             steer=steer,
             caller_fenced=_carried_fence(request),
+            # A work_dispatch seed, or a session_send, to an unstarted incognito
+            # or temporary child of this caller's own (``authorize_target``).
+            allow_creator_seed=True,
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)

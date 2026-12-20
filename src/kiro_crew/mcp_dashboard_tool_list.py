@@ -18,6 +18,7 @@ import copy
 from typing import Any
 
 from kiro_crew.config.sections import AUTOCOMPACT_PCT_MAX, AUTOCOMPACT_PCT_MIN
+from kiro_crew.execution_context import MEMORY_MODES
 from kiro_crew.mcp_instructions import SESSION_CONTROL
 from kiro_crew.mcp_shared_listing import StdioServer
 from kiro_crew.mcp_tool_titles import with_titles
@@ -42,6 +43,19 @@ _TRIGGER_SKILLS_PROPERTY = {
         "Nothing else narrows: skill_search and $key reach its whole scope. A key "
         "outside that scope refuses the create (`unknown_skills`). Omit for today's "
         "matching."
+    ),
+}
+
+#: ``session_create``'s ``memory_mode``, which ``work_dispatch`` passes on.
+_MEMORY_MODE_PROPERTY = {
+    "type": "string",
+    "enum": list(MEMORY_MODES),
+    "description": (
+        "The new session's memory mode. Omit to keep yours (persistent). incognito: "
+        "it reads memory but saves none. temporary: it reads and saves no memory. "
+        "An incognito or temporary session is private: only its first message, from "
+        "you, reaches it, and after that you cannot session_send, steer, read or "
+        "stop it; it reaches you only through its own work_report."
     ),
 }
 
@@ -740,6 +754,7 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                     ),
                 },
                 "skills": _TRIGGER_SKILLS_PROPERTY,
+                "memory_mode": _MEMORY_MODE_PROPERTY,
                 "include_lessons": {
                     "type": "boolean",
                     "description": (
@@ -1317,6 +1332,14 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                 "skills": {
                     **_TRIGGER_SKILLS_PROPERTY,
                     "description": "As session_create takes it.",
+                },
+                "memory_mode": {
+                    **_MEMORY_MODE_PROPERTY,
+                    "description": (
+                        "As session_create takes it. The seed is the first message "
+                        "an incognito or temporary worker gets, and the last you can "
+                        "send it; read its progress from work_report."
+                    ),
                 },
                 "guidance": {
                     "type": "string",

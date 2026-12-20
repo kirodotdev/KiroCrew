@@ -175,6 +175,7 @@ async def open_after_goal(request: "web.Request", state: "DashboardState") -> No
                 "backend": None,
                 "trigger_skills": None,
                 "context_withheld": frozenset(),
+                "memory_mode": None,
             },
             frozenset(state._slots),
             _place(conductor),

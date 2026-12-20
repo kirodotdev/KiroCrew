@@ -102,7 +102,7 @@ def _refuse_unattested(request: web.Request, operation: str) -> web.Response | N
 
 
 async def _caller_key(
-    request: web.Request, operation: str
+    request: web.Request, operation: str, *, private_worker: bool = False
 ) -> tuple[str, None] | tuple[None, web.Response]:
     """Vet the calling session and fold its key to the ledger spelling.
 
@@ -112,6 +112,13 @@ async def _caller_key(
     at all, and the fold is the lossless
     dashboard-prefix strip so one session's two legitimate spellings reach one
     record while two distinct channel keys can never collide.
+
+    ``private_worker`` (``work_brief`` and ``work_report`` only) admits an open
+    incognito or temporary session that is the bound worker of an item, which a
+    conductor created in that mode (``session_create_memory_mode``). Its short
+    status is the one thing that leaves the private session, into the conductor's
+    ledger. Every other ledger route, and an unbound private session, is still
+    refused ``restricted_session``.
     """
     internal = _refuse_non_internal(request, operation)
     if internal is None:
@@ -120,12 +127,16 @@ async def _caller_key(
         return None, internal
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
-    refusal = await _recognize_session(
-        state, sk, operation, blocks_persisted_mode=is_incognito_transcript
-    )
-    if refusal is not None:
-        return None, refusal
-    if _is_restricted_session(state, request):
+    bound_private = private_worker and await _is_bound_private_worker(state, sk)
+    if bound_private:
+        _audit(sk, operation, "allowed", resources="bound_private_worker")
+    else:
+        refusal = await _recognize_session(
+            state, sk, operation, blocks_persisted_mode=is_incognito_transcript
+        )
+        if refusal is not None:
+            return None, refusal
+    if _is_restricted_session(state, request) and not bound_private:
         _audit(
             sk,
             operation,
@@ -425,6 +436,20 @@ async def _worker_binding(
             "only that session can use the worker tools.",
         )
     return binding, None
+
+
+async def _is_bound_private_worker(state: DashboardState, sk: str) -> bool:
+    """Whether *sk* is an open incognito or temporary slot bound to a work item."""
+    slot = state.get_slot(sk.split(":", 1)[-1]) if sk else None
+    if slot is None or getattr(slot, "memory_mode", "persistent") not in (
+        "incognito",
+        "temporary",
+    ):
+        return False
+    try:
+        return await asyncio.to_thread(session_is_bound_worker, sk)
+    except OSError:
+        return False
 
 
 def session_is_bound_worker(session_key: str) -> bool:

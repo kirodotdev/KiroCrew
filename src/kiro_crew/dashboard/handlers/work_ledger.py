@@ -28,7 +28,9 @@ and every tool call fails with 403 before this module's own recognition can run.
 
 Restricted (incognito / temporary / guest) sessions are refused: a ledger is
 durable on-disk state, which is exactly what those modes promise not to leave
-behind.
+behind. One exception: an open incognito or temporary session bound to an item
+(a conductor created it in that mode) may call ``work_brief`` and ``work_report``,
+so its status reaches the conductor's ledger.
 
 One spelling note that is load-bearing. Every key — the caller's own, and the
 ``worker_session_key`` a conductor supplies at ``bind`` — is folded through
