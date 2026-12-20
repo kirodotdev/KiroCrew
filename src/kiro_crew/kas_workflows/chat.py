@@ -24,6 +24,8 @@ import asyncio
 import logging
 from typing import Any, NamedTuple
 
+from kiro_crew.agent_sdk.tool_search import _kas_pattern_matches
+
 logger = logging.getLogger(__name__)
 
 #: The one gateway setting that opts dashboard chats in (``agent.kas_workflows``),
@@ -220,7 +222,7 @@ class _StepTool(NamedTuple):
 
     id: str
     #: Its tags in Kiro Agent (``tools/tool-tags.ts``), which an entry also matches.
-    tags: frozenset[str]
+    tags: tuple[str, ...]
 
 
 #: The tools a run's steps use whatever the chat agent's list says: Kiro Agent's
@@ -232,15 +234,13 @@ class _StepTool(NamedTuple):
 #: ``delete_file``). ``code`` is tagged ``write`` too but is not counted: Kiro
 #: Agent mounts it only with code intelligence on, so an agent whose only write
 #: tool is ``code`` gets no workflows.
-_STEP_SHELL = tuple(
-    _StepTool(i, frozenset({"shell", "@builtin"})) for i in ("execute_bash", "execute_pwsh")
-)
+_STEP_SHELL = tuple(_StepTool(i, ("shell", "@builtin")) for i in ("execute_bash", "execute_pwsh"))
 _STEP_WRITES = tuple(
-    _StepTool(i, frozenset({"write", "@builtin"}))
+    _StepTool(i, ("write", "@builtin"))
     for i in ("fs_write", "str_replace", "fs_append", "delete_file")
 )
 #: The tool that starts a run (``tools/run-workflow.ts``); a list naming it asks for runs.
-_RUN_TOOL = (_StepTool("run_workflow", frozenset({"@builtin"})),)
+_RUN_TOOL = (_StepTool("run_workflow", ("@builtin",)),)
 #: The shell's two ids, which Kiro Agent's matcher pairs for an exact entry
 #: (``tools/tool-filter.ts`` ``PLATFORM_TOOL_ALIASES``).
 _PLATFORM_ALIASES = {"execute_bash": "execute_pwsh", "execute_pwsh": "execute_bash"}
@@ -249,41 +249,15 @@ _PLATFORM_ALIASES = {"execute_bash": "execute_pwsh", "execute_pwsh": "execute_ba
 def _matches(tool: _StepTool, pattern: str) -> bool:
     """Kiro Agent's ``matchesPattern`` (``tools/tool-filter.ts``): *pattern* against *tool*.
 
-    A ``*`` or ``?`` pattern matches the tool's id or a tag as a whole; any other
-    entry equals the id, the id's shell pair, or a tag. Nothing else: the list read
-    is the projected one Kiro Agent filters its tools with.
+    Tool search's reading of an entry (:func:`_kas_pattern_matches`: a ``*`` or
+    ``?`` glob against the id or a tag whole, else the id or a tag exactly), plus
+    the shell's id pair for an exact entry. Nothing else: the list read is the
+    projected one Kiro Agent filters its tools with.
     """
-    words = (tool.id, *tool.tags)
-    if "*" in pattern or "?" in pattern:
-        return any(_glob_matches(pattern, word) for word in words)
-    return pattern in words or _PLATFORM_ALIASES.get(pattern) == tool.id
-
-
-def _glob_matches(pattern: str, word: str) -> bool:
-    """Whether *word* matches *pattern* whole: ``*`` any run of characters, ``?`` any one.
-
-    Walks both strings once and, on a mismatch, goes back only to the last ``*``, so
-    it takes at most ``len(pattern) * len(word)`` steps. A regex with one ``.*`` per
-    ``*`` instead tries every way of splitting the word between them: for a glob with
-    many ``*`` and a suffix that never matches, enough to stall the event loop that
-    session create and load run on.
-    """
-    p = w = 0
-    star = -1  # where the last ``*`` read is in the pattern, -1 before any
-    star_end = 0  # where the run that ``*`` stands for ends in the word
-    while w < len(word):
-        if p < len(pattern) and pattern[p] == "*":
-            star, star_end = p, w
-            p += 1
-        elif p < len(pattern) and pattern[p] in ("?", word[w]):
-            p += 1
-            w += 1
-        elif star >= 0:
-            star_end += 1
-            p, w = star + 1, star_end
-        else:
-            return False
-    return pattern[p:].strip("*") == ""
+    return (
+        _kas_pattern_matches(pattern, tool.id, tool.tags)
+        or _PLATFORM_ALIASES.get(pattern) == tool.id
+    )
 
 
 def agent_allows_workflows(agents: list[dict[str, Any]] | None, active_agent: str) -> bool:
